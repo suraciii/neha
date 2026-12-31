@@ -92,6 +92,9 @@ export default function ChatPage(props: ChatPageProps) {
     setFocus,
     setFocusMessage,
     screenOpen,
+    screenState,
+    reportScreenState,
+    clearScreenState,
     controlRequestClaim,
     setScreenOpen,
     setControlRequestClaim,
@@ -101,6 +104,14 @@ export default function ChatPage(props: ChatPageProps) {
     threadOf: runThreadOf,
   } = page.run;
   const { mounted: panes, leaving: leavingChat, finishRetire: finishChatRetire } = page.panes;
+  // Leaving the Chat forgets what its Screen last reported; a late callback
+  // from the departing panel must not paint the next Chat's Computer row.
+  createEffect(
+    () => leavingChat(),
+    (leaving) => {
+      if (leaving) clearScreenState();
+    },
+  );
   const {
     send: sendMessage,
     saveChatBotModel: onBotModel,
@@ -1087,6 +1098,11 @@ export default function ChatPage(props: ChatPageProps) {
               onDigestDismiss: digest.dismiss,
               onDigestOpenSheet: () => props.shell.navigate.onOpenAttentionSheet(),
               screenOpen: () => !leavingChat() && screenOpen(),
+              screenPhase: () => (!leavingChat() && screenOpen() ? screenState() : null),
+              onScreenPhaseChange: (state) => {
+                if (untrack(() => leavingChat())) return;
+                reportScreenState(state);
+              },
               onScreenToggle: () => {
                 if (leavingChat()) return;
                 setScreenOpen(!screenOpen());
@@ -1183,6 +1199,7 @@ export default function ChatPage(props: ChatPageProps) {
                 status={chatStatus()}
                 activity={shownActivity() ?? (chatStatus() === "waiting" ? activity() : null)}
                 screenOpen={!leavingChat() && screenOpen()}
+                screenState={!leavingChat() && screenOpen() ? screenState() : null}
                 onWatch={watchScreen}
                 onOpenRun={onOpenRun}
                 onOpenPlan={currentPlan() ? openPlanPeek : undefined}

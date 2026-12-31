@@ -17,6 +17,7 @@ import { setLocale, t } from "@/shared/i18n";
 import { dateTimeLabel, dayLabel, timeOfDay } from "@/shared/lib/format";
 import { botUsageOf, runListItem } from "@/test/builders";
 import type { AutomationState } from "../model/automation";
+import type { ScreenState } from "../model/screen";
 import ComputerPanel from "./ComputerPanel";
 import { preloadScreenPanel } from "./preloadScreenPanel";
 import type { SidebarScheduleProps } from "./SidebarSchedule";
@@ -178,6 +179,7 @@ function view(
     commands?: Commands;
     background?: NonNullable<Chat["background"]>;
     screenOpen?: boolean;
+    screenState?: ScreenState | null;
     status?: ChatStatus;
     accountId?: string;
     activity?: RunActivity | null;
@@ -211,6 +213,7 @@ function view(
       status={options.status ?? "idle"}
       activity={options.activity ?? null}
       screenOpen={options.screenOpen}
+      screenState={options.screenState}
       schedule={options.schedule}
       onWatch={onWatch}
       onOpenRun={options.onOpenRun}
@@ -291,12 +294,47 @@ describe("ComputerPanel screen capability", () => {
 
     // One Computer shows one screen: with the Screen open, the static preview
     // is gone instead of sitting beside it.
-    const open = view({ kind: "hosted", screen: true }, undefined, bot, { screenOpen: true });
+    const open = view({ kind: "hosted", screen: true }, undefined, bot, {
+      screenOpen: true,
+      screenState: "live",
+    });
     expect(open.container.querySelector("button.computer__machine-head--action")).toBeNull();
     expect(
       machineRow(open.container, "p1").querySelector(".computer__machine-note")?.textContent,
     ).toBe("Screen is open");
     expect(open.container.querySelector(".computer__note")).toBeNull();
+  });
+
+  it("states the open screen's real phase and hides it when the panel is closed", () => {
+    const cases: [ScreenState | null | undefined, string][] = [
+      ["starting", "Screen is starting…"],
+      ["live", "Screen is open"],
+      ["failed", "Screen unavailable"],
+      ["closed", "Screen ended"],
+      [null, "Screen is starting…"],
+      [undefined, "Screen is starting…"],
+    ];
+    for (const [screenState, expected] of cases) {
+      const panel = view({ kind: "hosted", screen: true }, undefined, bot, {
+        screenOpen: true,
+        screenState,
+      });
+      const note = within(machineRow(panel.container, "p1")).getByText(expected);
+      // The row's note stays neutral ink even when the screen failed: the
+      // Screen header already carries the failure mark.
+      expect(note.className).toBe("computer__machine-note");
+      panel.unmount();
+    }
+
+    // With the Screen closed the row returns to its preview action even if a
+    // stale phase is passed; a live phase is not shown outside an open panel.
+    const preview = view({ kind: "hosted", screen: true }, undefined, bot, {
+      screenOpen: false,
+      screenState: "live",
+    });
+    expect(
+      within(machineRow(preview.container, "p1")).getByRole("button", { name: /Open screen/ }),
+    ).toBeTruthy();
   });
 
   it("shows a Local screen capability without offering remote screen sharing", () => {

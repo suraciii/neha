@@ -2,8 +2,10 @@
 // queries, timers, lifted keysyms, error and intent wording, and the picture to
 // display-pixel mapping. Nothing here touches reactive state, so every screen
 // submodule reads the same authoritative values.
-import type { ScreenIntent } from "@/shared/api";
-import { t } from "@/shared/i18n";
+import type { Computer, ScreenIntent } from "@/shared/api";
+import { type MessageKey, t } from "@/shared/i18n";
+import { quotaFailureOf } from "@/shared/lib/errors";
+import { computeDrainingReason } from "@/shared/lib/usage";
 import type { IconName } from "@/shared/ui/Icon";
 import { KEYSYMS } from "../model/input";
 import type { ScreenCapabilities } from "../model/screen";
@@ -86,41 +88,196 @@ export const UP_KEY = keyOf("ArrowUp");
 export const DOWN_KEY = keyOf("ArrowDown");
 export const RIGHT_KEY = keyOf("ArrowRight");
 
-// The Space's stable error codes, in the reader's language. An error without
-// one, or with a code this client does not know, keeps the Space's message.
-export function errorText(message: string, code?: string): string {
-  switch (code) {
-    case "invalid_input":
-      return t("screen.error.invalidInput");
-    case "input_rejected":
-      return t("screen.error.inputRejected");
-    case "text_unsupported":
-      return t("screen.error.textUnsupported");
-    case "no_screen":
-      return t("screen.error.noScreen");
-    case "offline":
-      return t("screen.error.offline");
-    case "moved":
-      return t("screen.error.moved");
-    case "not_taking_work":
-      return t("screen.error.notTakingWork");
-    case "taken":
-      return t("screen.error.taken");
-    case "read_only":
-      return t("screen.error.readOnly");
-    case "not_started":
-      return t("screen.note.failed");
-    case "image_pull_failed":
-      return t("screen.error.imagePullFailed");
-    case "queue_exhausted":
-      return t("screen.error.queueExhausted");
-    case "not_controlling":
-      return t("screen.error.notControlling");
-    case "vault_fill_failed":
-      return t("screen.error.vaultFailed");
-    default:
-      return message;
+// What one failed Screen connection means to the reader: the localized copy
+// it shows, whether retrying the connection can recover, and whether a
+// Computer restart is a fitting next step. The panel still decides whether a
+// restart is allowed for the Computer and the Chat's status.
+export interface ScreenFailure {
+  key: MessageKey;
+  retryable: boolean;
+  restartable: boolean;
+}
+
+const UNKNOWN_FAILURE: ScreenFailure = {
+  key: "screen.note.failed",
+  retryable: true,
+  restartable: true,
+};
+
+const DISCONNECTED_FAILURE: ScreenFailure = {
+  key: "screen.error.disconnected",
+  retryable: true,
+  restartable: true,
+};
+
+const DESKTOP_FAILED_FAILURE: ScreenFailure = {
+  key: "screen.error.desktopFailed",
+  retryable: true,
+  restartable: true,
+};
+
+const SCREEN_FAILURES: Readonly<Record<string, ScreenFailure>> = {
+  // A dropped connection or a failed/refused desktop start: retrying is useful,
+  // and a repeated failure can be a stuck Hosted Computer.
+  screen_disconnected: DISCONNECTED_FAILURE,
+  not_started: DESKTOP_FAILED_FAILURE,
+  desktop_failed: DESKTOP_FAILED_FAILURE,
+  refused: DESKTOP_FAILED_FAILURE,
+  // The Computer itself is busy or offline: retrying later can work, but a
+  // restart is not the answer.
+  offline: {
+    key: "screen.error.offline",
+    retryable: true,
+    restartable: false,
+  },
+  not_taking_work: {
+    key: "screen.error.notTakingWork",
+    retryable: true,
+    restartable: false,
+  },
+  queue_exhausted: {
+    key: "screen.error.queueExhausted",
+    retryable: true,
+    restartable: false,
+  },
+  image_pull_failed: {
+    key: "screen.error.imagePullFailed",
+    retryable: true,
+    restartable: false,
+  },
+  // Retrying cannot fix these: the Bot moved, the session ended, the screen
+  // does not exist, or Hosted Compute is stopped or paused.
+  moved: {
+    key: "screen.error.moved",
+    retryable: false,
+    restartable: false,
+  },
+  no_screen: {
+    key: "screen.error.noScreen",
+    retryable: false,
+    restartable: false,
+  },
+  unauthorized: {
+    key: "screen.error.unauthorized",
+    retryable: false,
+    restartable: false,
+  },
+  quota_exceeded: {
+    key: "chat.quotaBanner.computeFilesKept",
+    retryable: false,
+    restartable: false,
+  },
+  credit_suspended: {
+    key: "chat.quotaBanner.computeFilesKept",
+    retryable: false,
+    restartable: false,
+  },
+  compute_paused: {
+    key: "computer.panel.computePaused",
+    retryable: false,
+    restartable: false,
+  },
+  unavailable: {
+    key: "chat.quotaBanner.computeUnavailable",
+    retryable: true,
+    restartable: false,
+  },
+  // Local errors on a live screen keep the existing precise words.
+  invalid_input: {
+    key: "screen.error.invalidInput",
+    retryable: false,
+    restartable: false,
+  },
+  input_rejected: {
+    key: "screen.error.inputRejected",
+    retryable: false,
+    restartable: false,
+  },
+  text_unsupported: {
+    key: "screen.error.textUnsupported",
+    retryable: false,
+    restartable: false,
+  },
+  taken: {
+    key: "screen.error.taken",
+    retryable: false,
+    restartable: false,
+  },
+  read_only: {
+    key: "screen.error.readOnly",
+    retryable: false,
+    restartable: false,
+  },
+  not_controlling: {
+    key: "screen.error.notControlling",
+    retryable: false,
+    restartable: false,
+  },
+  vault_fill_failed: {
+    key: "screen.error.vaultFailed",
+    retryable: false,
+    restartable: false,
+  },
+};
+
+// A draining Hosted Computer explains its refusal in its own record even when
+// the viewer only hears a generic disconnect or an older Space sends no code.
+function drainingFailure(
+  computer: Pick<Computer, "draining_reason"> | null | undefined,
+): ScreenFailure | null {
+  const reason = computeDrainingReason(computer);
+  if (reason === null) return null;
+  const kind = quotaFailureOf(undefined, reason);
+  if (kind === "compute_paused") {
+    return {
+      key: "computer.panel.computePaused",
+      retryable: false,
+      restartable: false,
+    };
   }
+  if (kind === "compute_unavailable") {
+    return {
+      key: "chat.quotaBanner.computeUnavailable",
+      retryable: true,
+      restartable: false,
+    };
+  }
+  return {
+    key: "chat.quotaBanner.computeFilesKept",
+    retryable: false,
+    restartable: false,
+  };
+}
+
+// Classifies one Screen failure from the Space's stable code, or from the
+// viewer's own detail when no code arrived. Unknown codes and details never
+// reach the reader verbatim: they fall back to the safe generic sentence, and
+// the caller keeps the diagnostic context in the console.
+export function classifyScreenFailure(
+  code: string | null | undefined,
+  detail?: string | null,
+  computer?: Pick<Computer, "draining_reason"> | null,
+): ScreenFailure {
+  const explicit = typeof code === "string" && code !== "" ? SCREEN_FAILURES[code] : undefined;
+  const draining = drainingFailure(computer);
+  if (draining !== null && (explicit === undefined || explicit.retryable)) {
+    return draining;
+  }
+  if (explicit !== undefined) return explicit;
+  // An explicit but unknown code is still a Space error frame; keep the safe
+  // fallback instead of letting the later generic disconnect replace it.
+  if (typeof code === "string" && code !== "") return UNKNOWN_FAILURE;
+  if (detail === "disconnected") return DISCONNECTED_FAILURE;
+  if (detail === "refused") return DESKTOP_FAILED_FAILURE;
+  return UNKNOWN_FAILURE;
+}
+
+// The Space's stable error codes, in the reader's language. An error without a
+// code, or with a code this client does not know, shows the safe generic
+// sentence instead of echoing the Space's raw message.
+export function errorText(_message: string, code?: string): string {
+  const known = typeof code === "string" ? SCREEN_FAILURES[code] : undefined;
+  return t(known?.key ?? "screen.note.failed");
 }
 
 // The one-line name of the Bot's current screen gesture. Any kind the panel

@@ -3,8 +3,10 @@ import { createEffect, createSignal, createUniqueId, onCleanup, Show } from "sol
 import type {
   Account,
   Bot,
+  ChatStatus,
   Commands,
   Computer,
+  ComputerCapability,
   FileSummary,
   RunActivity,
   VaultEntry,
@@ -13,6 +15,7 @@ import { t } from "@/shared/i18n";
 import { holdFocusIn, openShortcutLayer } from "@/shared/lib/interaction";
 import IconButton from "@/shared/ui/IconButton";
 import { computerCanControl } from "../../model/computer";
+import type { ScreenState } from "../../model/screen";
 import {
   loadScreenPanel,
   preloadScreenPanelWhenIdle,
@@ -32,7 +35,12 @@ interface ChatScreenProps {
   computer: Computer | null;
   localComputerId?: string | null;
   screenOpen: boolean;
+  // What the open Screen panel last reported, while it is open.
+  screenPhase?: ScreenState | null;
+  onScreenPhaseChange?: (state: ScreenState) => void;
   bot: Bot | null;
+  status: ChatStatus;
+  computerCapability?: ComputerCapability | null;
   onScreenToggle: () => void;
   claim: boolean;
   onClaimed: () => void;
@@ -54,11 +62,21 @@ function ChunkFallback(props: {
   mobile: boolean;
   failed: boolean;
   onClose: () => void;
+  onPhaseChange?: (state: ScreenState) => void;
 }) {
   let root: HTMLElement | undefined;
   let close: HTMLButtonElement | undefined;
   const title = () =>
     props.botName ? t("screen.titleFor", { name: props.botName }) : t("screen.title");
+
+  // A chunk that is still loading reports starting; a failed chunk reports
+  // failed, so the Computer panel never claims an unopened screen is live.
+  createEffect(
+    () => props.failed,
+    (failed) => {
+      props.onPhaseChange?.(failed ? "failed" : "starting");
+    },
+  );
 
   // Both the keyboard trap and Escape follow the room as the viewport crosses
   // the phone boundary, including while this failed fallback stays open.
@@ -112,14 +130,18 @@ function ChunkFallback(props: {
       </header>
       <div class={props.failed ? "screen__viewport screen__viewport--failed" : "screen__viewport"}>
         <div class="screen__overlay">
-          <p class="screen__note" role={props.failed ? "alert" : "status"}>
-            <span>{props.failed ? t("screen.note.failed") : t("screen.note.starting")}</span>
+          <div class="screen__note">
+            <span class="screen__message" role={props.failed ? "alert" : "status"}>
+              <span>{props.failed ? t("screen.note.failed") : t("screen.note.starting")}</span>
+            </span>
             <Show when={props.failed}>
-              <a class="screen__retry" href="/">
-                {t("screen.retry")}
-              </a>
+              <div class="screen__actions">
+                <a class="screen__retry" href="/">
+                  {t("screen.retry")}
+                </a>
+              </div>
             </Show>
-          </p>
+          </div>
         </div>
       </div>
     </section>
@@ -292,6 +314,7 @@ export default function ChatScreen(props: ChatScreenProps) {
                   mobile={props.mobile === true}
                   failed={false}
                   onClose={props.onScreenToggle}
+                  onPhaseChange={props.onScreenPhaseChange}
                 />
               }
             >
@@ -305,6 +328,10 @@ export default function ChatScreen(props: ChatScreenProps) {
                   onClaimed={props.onClaimed}
                   readOnly={readOnly()}
                   computer={props.computer}
+                  accountId={props.account.id}
+                  status={props.status}
+                  computerCapability={props.computerCapability}
+                  onStateChange={props.onScreenPhaseChange}
                   vaultEntries={props.vaultEntries}
                   commands={props.commands}
                   files={props.files}
@@ -320,6 +347,7 @@ export default function ChatScreen(props: ChatScreenProps) {
             mobile={props.mobile === true}
             failed={true}
             onClose={props.onScreenToggle}
+            onPhaseChange={props.onScreenPhaseChange}
           />
         </Show>
       )}

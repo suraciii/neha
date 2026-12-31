@@ -54,6 +54,7 @@ import type { BotTemplateCardReference, BotTemplateCardStatus } from "../../mode
 import type { ChatQuote } from "../../model/chatQuote";
 import type { GroupMembersRequest } from "../../model/groupView";
 import type { ChatLocateRequest } from "../../model/libraryOrigin";
+import type { ScreenState } from "../../model/screen";
 import type { DigestCardView } from "../../model/surface";
 import type { GroupAction } from "../GroupActionDialog";
 
@@ -464,6 +465,11 @@ export interface ChatChromePort {
   onDigestOpenSheet?: () => void;
   // Whether the reader has the Bot's screen open beside the Messages.
   screenOpen: Accessor<boolean>;
+  // What the open Screen panel last reported it is doing, separate from the
+  // panel's open state; null while no Screen is open.
+  screenPhase: Accessor<ScreenState | null>;
+  // The panel's phase report, so the page can drive the Computer panel.
+  onScreenPhaseChange: (state: ScreenState) => void;
   onScreenToggle: () => void;
   sidebarOpen: Accessor<boolean | undefined>;
   // The reader left this Chat: the view is kept mounted, hidden by the page,

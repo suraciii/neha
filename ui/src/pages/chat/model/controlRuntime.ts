@@ -11,6 +11,7 @@ import { messageFor } from "@/shared/lib/errors";
 import { computerCanControl } from "./computer";
 import type { RunStep } from "./runs";
 import type { RuntimeEpochs } from "./runtimeEpochs";
+import type { ScreenState } from "./screen";
 import type { ChatState } from "./store";
 
 export interface TakeoverDeps {
@@ -32,6 +33,11 @@ export interface TakeoverDeps {
 export interface ControlRuntime {
   screenOpen: Accessor<boolean>;
   setScreenOpen: Setter<boolean>;
+  // The phase the mounted Screen panel last reported, separate from whether
+  // the panel is open. Null while no Screen is open or before its first report.
+  screenState: Accessor<ScreenState | null>;
+  reportScreenState(state: ScreenState): void;
+  clearScreenState(): void;
   controlRequestClaim: Accessor<boolean>;
   setControlRequestClaim: Setter<boolean>;
   controlRequestIntent: Accessor<{ run: string; request: string } | null>;
@@ -72,7 +78,25 @@ export interface ControlRuntime {
 
 export function createControlRuntime(deps: TakeoverDeps): ControlRuntime {
   // The Bot's screen, open beside the Messages of the Chat on screen.
-  const [screenOpen, setScreenOpen] = createSignal(false);
+  const [screenOpen, setScreenOpenSignal] = createSignal(false);
+  // What the open panel reports it is doing, so the Computer panel states the
+  // real screen phase. Opening or closing the panel forgets the last report,
+  // and a late report from a closed panel is ignored.
+  const [screenState, setScreenState] = createSignal<ScreenState | null>(null);
+  const setScreenOpen: Setter<boolean> = (value) => {
+    const current = untrack(screenOpen);
+    const next =
+      typeof value === "function" ? (value as (previous: boolean) => boolean)(current) : value;
+    if (next !== current) setScreenState(null);
+    return setScreenOpenSignal(next);
+  };
+  const reportScreenState = (next: ScreenState): void => {
+    if (!untrack(screenOpen)) return;
+    setScreenState(next);
+  };
+  const clearScreenState = (): void => {
+    setScreenState(null);
+  };
   // The User accepted a takeover request: the panel claims the screen once its
   // picture is live, and the page forgets the request once it holds it.
   const [controlRequestClaim, setControlRequestClaim] = createSignal(false);
@@ -97,6 +121,7 @@ export function createControlRuntime(deps: TakeoverDeps): ControlRuntime {
       if (key === screenComputer) return;
       screenComputer = key;
       setScreenOpen(false);
+      setScreenState(null);
       setControlRequestClaim(false);
       setControlRequestIntent(null);
     },
@@ -320,6 +345,9 @@ export function createControlRuntime(deps: TakeoverDeps): ControlRuntime {
   return {
     screenOpen,
     setScreenOpen,
+    screenState,
+    reportScreenState,
+    clearScreenState,
     controlRequestClaim,
     setControlRequestClaim,
     controlRequestIntent,

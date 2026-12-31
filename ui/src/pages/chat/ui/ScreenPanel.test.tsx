@@ -1,13 +1,15 @@
 // The panel's controls: watching, taking the screen, giving it back, and the
 // Space's word about who holds it. The frame buffer client is stood in, so the
 // panel is checked without a picture or a browser.
-import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type {
+  ChatStatus,
   Commands,
   Computer,
+  ComputerCapability,
   FileSummary,
   RunActivity,
   ScreenIntent,
@@ -198,6 +200,104 @@ function processCommands(sessions: ReturnType<typeof processSession>[] = []) {
     throw new Error(`unexpected command ${name}`);
   });
   return { commands: { command } as unknown as Commands, command };
+}
+
+function hostedComputer(overrides: Partial<Computer> = {}): Computer {
+  return {
+    id: "p1",
+    owner: "u1",
+    kind: "hosted",
+    online: true,
+    working_dir: "/work",
+    name: "Studio Laptop",
+    sharing: "exclusive",
+    space: false,
+    screen: true,
+    app_control: false,
+    permissions: [],
+    asleep: false,
+    starting: false,
+    supports_grants: true,
+    supports_full_access: false,
+    supports_cwd: false,
+    path_style: "posix",
+    ...overrides,
+  } as Computer;
+}
+
+const hostedCapability: ComputerCapability = {
+  hosted_computers: true,
+  limit: 3,
+  used: 0,
+  space_limit: 5,
+  space_used: 0,
+  always_on: false,
+  compute_supported: true,
+  compute_rate_micro_usd_per_hour: 60_000,
+  compute_paused: false,
+};
+
+function restartCommands(
+  options: {
+    sessions?: ReturnType<typeof processSession>[];
+    listError?: boolean;
+    stop?: "resolve" | "reject" | "pending";
+  } = {},
+) {
+  let releaseStop: (() => void) | null = null;
+  const command = vi.fn(async (name: string) => {
+    if (name === "background_process_list") {
+      if (options.listError) throw new Error("the process list failed");
+      return { sessions: options.sessions ?? [] };
+    }
+    if (name === "computer_stop") {
+      if (options.stop === "reject") throw new Error("the Space refused the stop");
+      if (options.stop === "pending") {
+        await new Promise<void>((resolve) => {
+          releaseStop = resolve;
+        });
+      }
+      return { computer: { id: "p1" } };
+    }
+    throw new Error(`unexpected command ${name}`);
+  });
+  return {
+    commands: { command } as unknown as Commands,
+    command,
+    releaseStop: () => releaseStop?.(),
+  };
+}
+
+function restartPanel(
+  options: {
+    bot?: string;
+    status?: ChatStatus;
+    computer?: Computer;
+    capability?: ComputerCapability | null;
+    accountId?: string;
+    readOnly?: boolean;
+    claim?: boolean;
+    onClaimed?: () => void;
+    onClose?: () => void;
+    immersive?: boolean;
+    commands?: Commands;
+  } = {},
+) {
+  return render(() => (
+    <ScreenPanel
+      bot={options.bot ?? "b1"}
+      onClose={options.onClose ?? (() => {})}
+      computer={options.computer ?? hostedComputer()}
+      accountId={options.accountId ?? "u1"}
+      status={options.status ?? "idle"}
+      computerCapability={options.capability === undefined ? hostedCapability : options.capability}
+      readOnly={options.readOnly}
+      claim={options.claim}
+      onClaimed={options.onClaimed}
+      immersive={options.immersive}
+      commands={options.commands ?? restartCommands().commands}
+    />
+  ));
 }
 
 function live() {
@@ -443,7 +543,7 @@ describe("the screen panel's controls", () => {
     expect(control(view).textContent).toBe("I'm done");
     expect(control(view).disabled).toBe(false);
     expect(view.container.querySelector(".screen__note--error")?.textContent).toContain(
-      "the screen could not be given back",
+      "The screen could not be shown.",
     );
     expect(view.container.querySelector(".screen__control")?.textContent).toBe(
       "You have the screen",
@@ -466,7 +566,7 @@ describe("the screen panel's controls", () => {
     fireEvent.click(control(view));
     flush(() => current().callbacks.onError("another viewer is using this screen"));
     expect(view.container.querySelector(".screen__note--error")?.textContent).toContain(
-      "another viewer is using this screen",
+      "The screen could not be shown.",
     );
     // The reader asks again; nothing retries in the background.
     expect(control(view).textContent).toBe("Take control");
@@ -474,7 +574,7 @@ describe("the screen panel's controls", () => {
     await waitFor(() => expect(current().screen.claim).toHaveBeenCalledTimes(1));
   });
 
-  it("words a refused screen by its code and keeps an unknown message", () => {
+  it("words a refused screen by its code and hides an unknown message", () => {
     const view = render(() => <ScreenPanel bot="b1" onClose={() => {}} />);
     const note = () => view.container.querySelector(".screen__note")?.textContent ?? "";
     const cases = [
@@ -483,7 +583,16 @@ describe("the screen panel's controls", () => {
       ["moved", "The Bot moved to another Computer. Open its screen from the Chat again."],
       ["not_taking_work", "The Computer is not taking new work. Try again in a moment."],
       ["taken", "Another viewer is using this screen."],
-      ["not_started", "The screen could not be shown."],
+      ["not_started", "The screen could not start. Try again."],
+      ["desktop_failed", "The screen could not start. Try again."],
+      ["refused", "The screen could not start. Try again."],
+      ["screen_disconnected", "The screen connection was interrupted. Try again."],
+      ["unauthorized", "Your sign-in expired. Refresh the page and try again."],
+      [
+        "quota_exceeded",
+        "The Hosted Computer stopped; files in its working directory are kept. After more quota is added, send a message to resume.",
+      ],
+      ["compute_paused", "Hosted Compute is paused. This Computer cannot wake until it resumes."],
       ["queue_exhausted", "Hosted Computers are busy and could not start right now."],
       [
         "image_pull_failed",
@@ -503,10 +612,15 @@ describe("the screen panel's controls", () => {
     expect(note()).toContain("运行环境镜像下载失败，请稍后重试。");
     expect(note()).not.toContain("the Space's own words");
 
-    // An older Space, or a code this client does not know yet, keeps the
-    // Space's message rather than hiding the reason.
+    // An older Space, or a code this client does not know yet, shows the safe
+    // generic sentence and keeps the Space's raw words in the console only.
     flush(() => current().callbacks.onError("the screen did not start", "future_code"));
-    expect(note()).toContain("the screen did not start");
+    expect(note()).toContain("无法显示这个屏幕。");
+    expect(note()).not.toContain("the screen did not start");
+    flush(() => setLocale("en-US"));
+    flush(() => current().callbacks.onError("the screen did not start", "future_code"));
+    expect(note()).toContain("The screen could not be shown.");
+    expect(note()).not.toContain("the screen did not start");
   });
 
   it("claims as soon as the picture is live after a takeover was accepted", async () => {
@@ -545,6 +659,392 @@ describe("the screen panel's controls", () => {
     const view = render(() => <ScreenPanel bot="b1" onClose={onClose} />);
     fireEvent.click(button(view, "screen__close"));
     expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("the screen panel's failure recovery", () => {
+  const restartButton = (view: ReturnType<typeof render>) =>
+    view.queryByRole<HTMLButtonElement>("button", { name: "Restart computer" });
+  const retryButton = (view: ReturnType<typeof render>) =>
+    view.queryByRole<HTMLButtonElement>("button", { name: "Retry" });
+
+  it("shows only Retry first, then Restart computer after two Hosted failures", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const view = restartPanel({ status: "waiting" });
+    const before = opened.screens.length;
+    flush(() => current().callbacks.onState("failed", "disconnected"));
+    expect(note(view)).toContain("The screen connection was interrupted. Try again.");
+    expect(note(view)).not.toContain("Still unable to show this screen.");
+    expect(button(view, "screen__retry").textContent).toBe("Retry");
+    expect(restartButton(view)).toBeNull();
+
+    fireEvent.click(button(view, "screen__retry"));
+    await waitFor(() => expect(opened.screens).toHaveLength(before + 1));
+    flush(() => current().callbacks.onState("failed", "disconnected"));
+    expect(note(view)).toContain(
+      "Still unable to show this screen. Try again, or restart this Computer (your files and logins stay saved).",
+    );
+    expect(button(view, "screen__retry").textContent).toBe("Retry");
+    expect(restartButton(view)?.textContent).toBe("Restart computer");
+    expect(warn).toHaveBeenCalledWith(
+      "[neha:screen]",
+      expect.objectContaining({ state: "failed", detail: "disconnected", attempt: 1 }),
+    );
+  });
+
+  it("keeps Restart computer out of reach for a non-Hosted, read-only, working, or unowned Computer", async () => {
+    const cases: Parameters<typeof restartPanel>[0][] = [
+      { computer: hostedComputer({ kind: "local" }) },
+      { readOnly: true },
+      { status: "working" },
+      { accountId: "u2" },
+      { capability: null },
+      { capability: { ...hostedCapability, always_on: true } },
+    ];
+    for (const options of cases) {
+      const before = opened.screens.length;
+      const view = restartPanel(options);
+      flush(() => current().callbacks.onState("failed", "disconnected"));
+      fireEvent.click(button(view, "screen__retry"));
+      await waitFor(() => expect(opened.screens).toHaveLength(before + 2));
+      flush(() => current().callbacks.onState("failed", "disconnected"));
+      expect(restartButton(view)).toBeNull();
+      expect(note(view)).toContain("The screen connection was interrupted. Try again.");
+      expect(note(view)).not.toContain("Still unable to show this screen.");
+      view.unmount();
+    }
+  });
+
+  it("keeps transient busy failures retryable but never offers Restart computer", async () => {
+    const view = restartPanel();
+    const before = opened.screens.length;
+    flush(() => current().callbacks.onError("the Computer is offline", "offline"));
+    flush(() => current().callbacks.onState("failed", "disconnected"));
+    expect(note(view)).toContain("The Computer is offline.");
+    expect(button(view, "screen__retry")).toBeTruthy();
+    expect(restartButton(view)).toBeNull();
+
+    fireEvent.click(button(view, "screen__retry"));
+    await waitFor(() => expect(opened.screens).toHaveLength(before + 1));
+    flush(() => current().callbacks.onError("the Computer is offline", "offline"));
+    flush(() => current().callbacks.onState("failed", "disconnected"));
+    expect(note(view)).toContain("The Computer is offline.");
+    expect(note(view)).not.toContain("Still unable to show this screen.");
+    expect(restartButton(view)).toBeNull();
+  });
+
+  it("hides every action for terminal failures and keeps the backend message out of the view", () => {
+    const cases = [
+      ["no_screen", "This Computer has no screen."],
+      ["moved", "The Bot moved to another Computer. Open its screen from the Chat again."],
+      ["unauthorized", "Your sign-in expired. Refresh the page and try again."],
+      [
+        "quota_exceeded",
+        "The Hosted Computer stopped; files in its working directory are kept. After more quota is added, send a message to resume.",
+      ],
+      ["compute_paused", "Hosted Compute is paused. This Computer cannot wake until it resumes."],
+    ] as const;
+    for (const [code, expected] of cases) {
+      const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+      const view = restartPanel();
+      const raw = `Xvnc blacklist: ${code}`;
+      flush(() => current().callbacks.onError(raw, code));
+      flush(() => current().callbacks.onState("failed", "disconnected"));
+      expect(note(view)).toContain(expected);
+      expect(note(view)).not.toContain(raw);
+      expect(retryButton(view)).toBeNull();
+      expect(restartButton(view)).toBeNull();
+      expect(view.queryByRole("button", { name: "Reopen" })).toBeNull();
+      expect(warn).toHaveBeenCalledWith(
+        "[neha:screen]",
+        expect.objectContaining({
+          code,
+          message: raw,
+          computerId: "p1",
+          attempt: 0,
+        }),
+      );
+      warn.mockRestore();
+      view.unmount();
+    }
+  });
+
+  it("shows the safe sentence for an unknown backend code without leaking its words", () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const view = restartPanel();
+    const raw = "RFB 003.003 Broken pipe while connecting to Xvnc";
+    flush(() => current().callbacks.onError(raw, "future_code"));
+    flush(() => current().callbacks.onState("failed", "disconnected"));
+    expect(note(view)).toContain("The screen could not be shown.");
+    expect(note(view)).not.toContain("RFB");
+    expect(note(view)).not.toContain("Xvnc");
+    expect(button(view, "screen__retry")).toBeTruthy();
+    expect(restartButton(view)).toBeNull();
+    expect(warn).toHaveBeenCalledWith(
+      "[neha:screen]",
+      expect.objectContaining({ code: "future_code", message: raw }),
+    );
+  });
+
+  it("shows Reopen after a clean close and reopens the connection", async () => {
+    const view = restartPanel();
+    const before = opened.screens.length;
+    live();
+    flush(() => current().callbacks.onState("closed", null));
+    expect(note(view)).toContain("The screen ended.");
+    const reopen = button(view, "screen__retry");
+    expect(reopen.textContent).toBe("Reopen");
+    expect(restartButton(view)).toBeNull();
+    fireEvent.click(reopen);
+    await waitFor(() => expect(opened.screens).toHaveLength(before + 1));
+    expect(note(view)).toContain("Starting the Hosted Computer and browser…");
+  });
+
+  it("resets the failure streak when the picture is live again", async () => {
+    const view = restartPanel();
+    const before = opened.screens.length;
+    flush(() => current().callbacks.onState("failed", "disconnected"));
+    fireEvent.click(button(view, "screen__retry"));
+    await waitFor(() => expect(opened.screens).toHaveLength(before + 1));
+    live();
+    flush(() => current().callbacks.onState("failed", "disconnected"));
+    expect(restartButton(view)).toBeNull();
+    expect(note(view)).toContain("The screen connection was interrupted. Try again.");
+    expect(note(view)).not.toContain("Still unable to show this screen.");
+  });
+
+  it("resets the failure streak when the Bot changes", async () => {
+    const [bot, setBot] = createSignal("b1");
+    const commands = restartCommands();
+    const view = render(() => (
+      <ScreenPanel
+        bot={bot()}
+        onClose={() => {}}
+        computer={hostedComputer()}
+        accountId="u1"
+        status="idle"
+        computerCapability={hostedCapability}
+        commands={commands.commands}
+      />
+    ));
+    const before = opened.screens.length;
+    flush(() => current().callbacks.onState("failed", "disconnected"));
+    fireEvent.click(button(view, "screen__retry"));
+    await waitFor(() => expect(opened.screens).toHaveLength(before + 1));
+    flush(() => current().callbacks.onState("failed", "disconnected"));
+    expect(restartButton(view)).not.toBeNull();
+
+    setBot("b2");
+    flush();
+    expect(opened.screens).toHaveLength(before + 2);
+    flush(() => current().callbacks.onState("failed", "disconnected"));
+    expect(restartButton(view)).toBeNull();
+    expect(note(view)).not.toContain("Still unable to show this screen.");
+  });
+
+  it("keeps the takeover claim through Retry and Restart computer", async () => {
+    const claimed = vi.fn();
+    const commands = restartCommands();
+    const view = restartPanel({ claim: true, onClaimed: claimed, commands: commands.commands });
+    const before = opened.screens.length;
+    flush(() => current().callbacks.onError("the desktop failed", "desktop_failed"));
+    flush(() => current().callbacks.onState("failed", "disconnected"));
+    fireEvent.click(button(view, "screen__retry"));
+    await waitFor(() => expect(opened.screens).toHaveLength(before + 1));
+    live();
+    await waitFor(() => expect(current().screen.claim).toHaveBeenCalledTimes(1));
+    expect(claimed).not.toHaveBeenCalled();
+    view.unmount();
+
+    const restartClaimed = vi.fn();
+    const restart = restartCommands();
+    const restartView = restartPanel({
+      claim: true,
+      onClaimed: restartClaimed,
+      commands: restart.commands,
+    });
+    const restartBefore = opened.screens.length;
+    flush(() => current().callbacks.onError("the desktop failed", "desktop_failed"));
+    flush(() => current().callbacks.onState("failed", "disconnected"));
+    fireEvent.click(button(restartView, "screen__retry"));
+    await waitFor(() => expect(opened.screens).toHaveLength(restartBefore + 1));
+    flush(() => current().callbacks.onError("the desktop failed", "desktop_failed"));
+    flush(() => current().callbacks.onState("failed", "disconnected"));
+    fireEvent.click(button(restartView, "screen__restart"));
+    await waitFor(() => expect(opened.screens).toHaveLength(restartBefore + 2));
+    live();
+    await waitFor(() => expect(current().screen.claim).toHaveBeenCalledTimes(1));
+    expect(restartClaimed).not.toHaveBeenCalled();
+  });
+
+  it("restarts directly when no background process is running and keeps the layout steady while restarting", async () => {
+    const commands = restartCommands({ stop: "pending" });
+    const view = restartPanel({ commands: commands.commands });
+    const before = opened.screens.length;
+    flush(() => current().callbacks.onState("failed", "disconnected"));
+    fireEvent.click(button(view, "screen__retry"));
+    await waitFor(() => expect(opened.screens).toHaveLength(before + 1));
+    flush(() => current().callbacks.onState("failed", "disconnected"));
+
+    fireEvent.click(button(view, "screen__restart"));
+    await waitFor(() =>
+      expect(commands.command).toHaveBeenCalledWith("background_process_list", {
+        computer: "p1",
+      }),
+    );
+    await waitFor(() =>
+      expect(commands.command).toHaveBeenCalledWith("computer_stop", { computer: "p1" }),
+    );
+    expect(view.queryByRole("group")).toBeNull();
+    expect(button(view, "screen__retry").parentElement?.getAttribute("aria-busy")).toBe("true");
+    expect(button(view, "screen__retry").disabled).toBe(true);
+    expect(button(view, "screen__restart").disabled).toBe(true);
+    expect(view.getByText("Restarting computer…")).toBeTruthy();
+    const placeholder = view.getByText(
+      "Still unable to show this screen. Try again, or restart this Computer (your files and logins stay saved).",
+    );
+    expect(placeholder.getAttribute("aria-hidden")).toBe("true");
+
+    // A duplicate press cannot submit a second stop while the first is in flight.
+    fireEvent.click(button(view, "screen__restart"));
+    expect(commands.command.mock.calls.filter(([name]) => name === "computer_stop")).toHaveLength(
+      1,
+    );
+
+    commands.releaseStop();
+    await waitFor(() => expect(opened.screens).toHaveLength(before + 2));
+    expect(note(view)).toContain("Starting the Hosted Computer and browser…");
+    live();
+    flush(() => current().callbacks.onState("failed", "disconnected"));
+    expect(restartButton(view)).toBeNull();
+    expect(note(view)).not.toContain("Still unable to show this screen.");
+  });
+
+  it("confirms a restart when processes run, focuses Cancel, and keeps Escape inside the card", async () => {
+    const onClose = vi.fn();
+    const commands = restartCommands({
+      sessions: [processSession({ session_id: "s1" }), processSession({ session_id: "s2" })],
+      stop: "reject",
+    });
+    const view = restartPanel({
+      immersive: true,
+      onClose,
+      commands: commands.commands,
+    });
+    const before = opened.screens.length;
+    flush(() => current().callbacks.onState("failed", "disconnected"));
+    fireEvent.click(button(view, "screen__retry"));
+    await waitFor(() => expect(opened.screens).toHaveLength(before + 1));
+    flush(() => current().callbacks.onState("failed", "disconnected"));
+
+    fireEvent.click(button(view, "screen__restart"));
+    const card = await waitFor(() => {
+      const found = view.queryByRole<HTMLElement>("group");
+      if (!found) throw new Error("no restart confirmation");
+      return found;
+    });
+    expect(card.getAttribute("role")).toBe("group");
+    const title = document.getElementById(card.getAttribute("aria-labelledby") ?? "");
+    const hint = document.getElementById(card.getAttribute("aria-describedby") ?? "");
+    expect(title?.textContent).toBe("Stop Studio Laptop and 2 background processes?");
+    expect(hint?.textContent).toBe(
+      "The Hosted Computer sleeps, 2 background processes end, and its files and working directory stay saved.",
+    );
+    const cancel = within(card).getByRole<HTMLButtonElement>("button", { name: "Cancel" });
+    const confirm = within(card).getByRole<HTMLButtonElement>("button", {
+      name: "Stop and restart",
+    });
+    expect(cancel.textContent).toBe("Cancel");
+    expect(confirm.textContent).toBe("Stop and restart");
+    expect(cancel.compareDocumentPosition(confirm) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(cancel));
+
+    // Escape closes only the confirmation and hands focus back to Restart computer.
+    expect(closeShortcutLayer()).toBe(true);
+    flush();
+    expect(view.queryByRole("group")).toBeNull();
+    expect(onClose).not.toHaveBeenCalled();
+    await waitFor(() => expect(document.activeElement).toBe(restartButton(view)));
+    // The room layer is still there for the next Escape.
+    expect(closeShortcutLayer()).toBe(true);
+    flush();
+    expect(onClose).toHaveBeenCalledTimes(1);
+    view.unmount();
+
+    const failedCommands = restartCommands({
+      sessions: [processSession()],
+      stop: "reject",
+    });
+    const failed = restartPanel({ commands: failedCommands.commands });
+    const failedBefore = opened.screens.length;
+    flush(() => current().callbacks.onState("failed", "disconnected"));
+    fireEvent.click(button(failed, "screen__retry"));
+    await waitFor(() => expect(opened.screens).toHaveLength(failedBefore + 1));
+    flush(() => current().callbacks.onState("failed", "disconnected"));
+    fireEvent.click(button(failed, "screen__restart"));
+    const failedCard = await waitFor(() => {
+      const found = failed.queryByRole<HTMLElement>("group");
+      if (!found) throw new Error("no restart confirmation");
+      return found;
+    });
+    fireEvent.click(within(failedCard).getByRole("button", { name: "Stop and restart" }));
+    await waitFor(() => expect(note(failed)).toContain("The Computer could not be stopped."));
+    expect(failed.queryByRole("group")).toBeNull();
+    expect(button(failed, "screen__retry").disabled).toBe(false);
+    expect(button(failed, "screen__restart").disabled).toBe(false);
+    expect(opened.screens).toHaveLength(failedBefore + 1);
+  });
+
+  it("uses the unknown hint when the process list fails and confirms a restart with one process", async () => {
+    const commands = restartCommands({ listError: true });
+    const view = restartPanel({ commands: commands.commands });
+    const before = opened.screens.length;
+    flush(() => current().callbacks.onState("failed", "disconnected"));
+    fireEvent.click(button(view, "screen__retry"));
+    await waitFor(() => expect(opened.screens).toHaveLength(before + 1));
+    flush(() => current().callbacks.onState("failed", "disconnected"));
+
+    fireEvent.click(button(view, "screen__restart"));
+    const card = await waitFor(() => {
+      const found = view.queryByRole<HTMLElement>("group");
+      if (!found) throw new Error("no restart confirmation");
+      return found;
+    });
+    expect(document.getElementById(card.getAttribute("aria-labelledby") ?? "")?.textContent).toBe(
+      "Stop Studio Laptop?",
+    );
+    expect(document.getElementById(card.getAttribute("aria-describedby") ?? "")?.textContent).toBe(
+      "The Hosted Computer sleeps and its files and working directory stay saved. Background processes it is running may end too.",
+    );
+    const cancel = within(card).getByRole<HTMLButtonElement>("button", { name: "Cancel" });
+    fireEvent.click(cancel);
+    flush();
+    expect(view.queryByRole("group")).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(restartButton(view)));
+
+    const one = restartCommands({ sessions: [processSession()] });
+    const oneView = restartPanel({ commands: one.commands });
+    const oneBefore = opened.screens.length;
+    flush(() => current().callbacks.onState("failed", "disconnected"));
+    fireEvent.click(button(oneView, "screen__retry"));
+    await waitFor(() => expect(opened.screens).toHaveLength(oneBefore + 1));
+    flush(() => current().callbacks.onState("failed", "disconnected"));
+    fireEvent.click(button(oneView, "screen__restart"));
+    const oneCard = await waitFor(() => {
+      const found = oneView.queryByRole<HTMLElement>("group");
+      if (!found) throw new Error("no one-process confirmation");
+      return found;
+    });
+    expect(
+      document.getElementById(oneCard.getAttribute("aria-labelledby") ?? "")?.textContent,
+    ).toBe("Stop Studio Laptop and 1 background process?");
+    const confirm = within(oneCard).getByRole<HTMLButtonElement>("button", {
+      name: "Stop and restart",
+    });
+    fireEvent.click(confirm);
+    fireEvent.click(confirm);
+    await waitFor(() => expect(opened.screens).toHaveLength(oneBefore + 2));
+    expect(one.command.mock.calls.filter(([name]) => name === "computer_stop")).toHaveLength(1);
   });
 });
 
@@ -1193,12 +1693,12 @@ describe("the screen panel's text input", () => {
     // A release refusal is not an input error; typing must not hide it.
     flush(() => current().callbacks.onError("the screen could not be given back"));
     expect(view.container.querySelector(".screen__note--error")?.textContent).toContain(
-      "the screen could not be given back",
+      "The screen could not be shown.",
     );
     fireEvent.keyDown(bridge, { key: "b", code: "KeyB" });
     flush();
     expect(view.container.querySelector(".screen__note--error")?.textContent).toContain(
-      "the screen could not be given back",
+      "The screen could not be shown.",
     );
   });
 
@@ -1844,7 +2344,7 @@ describe("the landscape phone's floating chrome", () => {
       flush();
       expect(view.container.querySelector(".screen--chrome-collapsed")).toBeNull();
       expect(view.container.querySelector(".screen__note--error")?.textContent).toContain(
-        "the screen did not start",
+        "The screen could not be shown.",
       );
       view.unmount();
     } finally {
@@ -3441,7 +3941,7 @@ describe("the screen's expanded and landscape surfaces", () => {
       flush(() => current().callbacks.onError("the screen did not start"));
       expect(view.container.querySelector(".screen--chrome-collapsed")).toBeNull();
       expect(view.container.querySelector(".screen__note--error")?.textContent).toContain(
-        "the screen did not start",
+        "The screen could not be shown.",
       );
 
       // Rotating again while the error is showing keeps the chrome open.

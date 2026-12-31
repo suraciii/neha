@@ -638,6 +638,8 @@ export function chatPortsFromFlat(flat: Record<string, unknown>): ChatViewProps 
       onDigestDismiss: fn("onDigestDismiss"),
       onDigestOpenSheet: fn("onDigestOpenSheet"),
       screenOpen: read("screenOpen"),
+      screenPhase: read("screenPhase"),
+      onScreenPhaseChange: fn("onScreenPhaseChange"),
       onScreenToggle: fn("onScreenToggle"),
       sidebarOpen: read("sidebarOpen"),
       retiring: read("retiring"),

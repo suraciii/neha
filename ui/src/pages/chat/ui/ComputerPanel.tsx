@@ -56,6 +56,7 @@ import { LoadingState } from "@/shared/ui/Spinner";
 import { BackgroundProcessPeek } from "@/widgets/background-processes";
 import { ComputerUpdateControls, ComputerUpdatePolicyControl } from "@/widgets/computer-update";
 import {
+  canStopHostedComputer,
   computerKind,
   computerSharing,
   isComputerTool,
@@ -67,6 +68,7 @@ import {
 } from "../model/computer";
 import { planProgress } from "../model/runs";
 import { listSubagents, type SubagentItem, type SubagentListItem } from "../model/runtime";
+import type { ScreenState } from "../model/screen";
 import { SubagentList } from "./chat/ChatHeader";
 import { exportConversation } from "./exportConversation";
 import { preloadScreenPanel, screenAvailable } from "./preloadScreenPanel";
@@ -116,6 +118,9 @@ interface ComputerPanelProps {
   // Whether the Chat's Screen is open over the conversation. The static
   // preview collapses while it is, so one Computer never shows two screens.
   screenOpen?: boolean;
+  // What the open Screen reports it is doing, so the row states the real
+  // screen fact instead of assuming an open panel means a live picture.
+  screenState?: ScreenState | null;
   // The Bot overview's scheduled tasks. The Chat page owns the read and the
   // writes; the panel is handed the record as one group so a standalone panel
   // (or a Group's panel) simply leaves the section out.
@@ -594,15 +599,9 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   // idle, because the Space refuses a Stop with a Run or watcher in flight, and
   // never on an always-on Space or a Computer this Space does not bill.
   const canStopComputer = () =>
-    props.computer?.kind === "hosted" &&
-    props.computer.owner === props.accountId &&
-    props.status === "idle" &&
-    resolvedCapability() !== null &&
-    computeSupported() &&
-    resolvedCapability()?.always_on !== true &&
-    (props.computer.restoring === true ||
-      (props.computer.asleep !== true &&
-        (props.computer.online === true || props.computer.starting === true)));
+    canStopHostedComputer(props.computer, props.accountId, resolvedCapability(), {
+      status: props.status,
+    });
   async function stopComputer() {
     const computer = props.computer;
     if (computer === null || stopping()) return;
@@ -937,7 +936,21 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   // above, so offline and an unwatchable screen never collapse into one fact.
   const homeRowNote = (): string => {
     if (screenOffered()) {
-      return preview() ? previewAction() : t("computer.panel.screenOpen");
+      if (preview()) return previewAction();
+      switch (props.screenState) {
+        case "starting":
+          return t("computer.panel.screenStarting");
+        case "live":
+          return t("computer.panel.screenOpen");
+        case "failed":
+          return t("computer.panel.screenUnavailable");
+        case "closed":
+          return t("computer.panel.screenClosed");
+        default:
+          // The panel has not reported its first phase yet: do not claim the
+          // screen is already open.
+          return t("computer.panel.screenStarting");
+      }
     }
     return compactText();
   };
