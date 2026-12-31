@@ -953,6 +953,13 @@ pub struct GroupRunSummary {
     /// The Run's plan progress, when it holds a plan.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<PlanProgress>,
+    /// Whether the requesting User may stop this Run.
+    ///
+    /// Filled by viewer-scoped read commands from [`super::State::may_stop_run`]
+    /// and omitted in the shared record projection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub can_stop: Option<bool>,
 }
 
 /// A Group.

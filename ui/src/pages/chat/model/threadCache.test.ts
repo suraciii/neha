@@ -357,4 +357,39 @@ describe("the thread cache", () => {
     expect(cache.getGroup("g1")?.dirty).toBe(true);
     expect(cache.getGroup("g1")?.summaries).toHaveLength(1);
   });
+
+  it("evicts missing Threads strictly by container kind and invalidates in-flight fetches", () => {
+    const cache = createThreadCache();
+    cache.saveThread("g1", "t1", draft({ kind: "group", messages: [message(1, "g1")] }));
+    cache.saveThread("g2", "t1", draft({ kind: "group", messages: [message(2, "g2")] }));
+    cache.saveThread("b1", "t1", draft({ kind: "board", messages: [message(3, "b1")] }));
+    cache.saveThread("h1", "t1", draft({ kind: "chat", messages: [message(4, "h1")] }));
+    const inFlightGroup = cache.beginThreadFetch("g3", "t1", "group");
+    const inFlightBoard = cache.beginThreadFetch("b2", "t1", "board");
+    const inFlightGroupWorkspace = cache.beginGroupFetch("g3", "summaries");
+    cache.saveGroup("g1", { summaries: [summary("t1", "g1")] });
+    cache.saveGroup("g2", { summaries: [summary("t1", "g2")] });
+
+    cache.evictMissingThreads("group", ["g1"]);
+    cache.evictMissingGroups(["g1"]);
+    expect(cache.getThread("g1", "t1")).toBeDefined();
+    expect(cache.getThread("g2", "t1")).toBeUndefined();
+    expect(cache.isThreadInvalidated(inFlightGroup)).toBe(true);
+    expect(cache.commitThread("g3", "t1", inFlightGroup, draft({ kind: "group" }))).toBe(false);
+    expect(cache.getGroup("g1")).toBeDefined();
+    expect(cache.getGroup("g2")).toBeUndefined();
+    expect(cache.isGroupInvalidated(inFlightGroupWorkspace)).toBe(true);
+    expect(cache.commitGroup("g3", inFlightGroupWorkspace, { summaries: [] })).toBe(false);
+    // Board and Chat threads remain untouched by Group eviction.
+    expect(cache.getThread("b1", "t1")).toBeDefined();
+    expect(cache.isThreadInvalidated(inFlightBoard)).toBe(false);
+    expect(cache.getThread("h1", "t1")).toBeDefined();
+
+    cache.evictMissingThreads("board", []);
+    expect(cache.getThread("b1", "t1")).toBeUndefined();
+    expect(cache.isThreadInvalidated(inFlightBoard)).toBe(true);
+    expect(cache.commitThread("b2", "t1", inFlightBoard, draft({ kind: "board" }))).toBe(false);
+    expect(cache.getThread("g1", "t1")).toBeDefined();
+    expect(cache.getThread("h1", "t1")).toBeDefined();
+  });
 });

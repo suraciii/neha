@@ -1346,12 +1346,33 @@ pub(crate) async fn chat_list(
     })
 }
 
+/// Loads active Tasks bound to any of `active_runs`, keyed by Run ID.
+async fn load_tasks_for_active_runs(
+    context: &ChatsEnv<'_>,
+    active_runs: &[Id],
+) -> Result<std::collections::HashMap<Id, neha_record::state::TaskView>, ApiError> {
+    if active_runs.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
+    let tasks = context
+        .core
+        .store
+        .reader()
+        .tasks_for_active_runs(active_runs)
+        .await
+        .map_err(store_error)?;
+    Ok(tasks
+        .into_iter()
+        .filter_map(|task| task.active_run.map(|run| (run, task)))
+        .collect())
+}
+
 /// Lists the caller's Chats and Groups as Conversations, with latest Message previews.
 pub(crate) async fn conversation_list(
     context: &ChatsEnv<'_>,
     account: &Account,
 ) -> Result<Outcome, ApiError> {
-    let (mut conversations, preview_ids) = {
+    let (mut conversations, preview_ids, active_run_ids) = {
         let state = context
             .core
             .state
@@ -1360,6 +1381,7 @@ pub(crate) async fn conversation_list(
         let mut backgrounds = state.background_for_chats(Some(account.id));
         let mut conversations = Vec::new();
         let mut preview_ids = Vec::new();
+        let mut active_run_ids = Vec::new();
         for chat in state.chats.values().filter(|chat| {
             chat.owner == account.id && state.can_use_bot(chat.bot, account.id).is_some()
         }) {
@@ -1372,6 +1394,7 @@ pub(crate) async fn conversation_list(
             if let Some(group) = state.reads_group(*id, account.id) {
                 let mut group = group.listed();
                 group.background = Some(backgrounds.remove(&group.id).unwrap_or_default());
+                active_run_ids.extend(group.active_runs.iter().map(|summary| summary.run));
                 preview_ids.push(group.id);
                 conversations.push(ConversationView::Group(group));
             }
@@ -1381,7 +1404,7 @@ pub(crate) async fn conversation_list(
                 conversations.push(ConversationView::Board(board.listed()));
             }
         }
-        (conversations, preview_ids)
+        (conversations, preview_ids, active_run_ids)
     };
     let mut previews = context
         .core
@@ -1390,6 +1413,7 @@ pub(crate) async fn conversation_list(
         .last_message_previews(&preview_ids)
         .await
         .map_err(store_error)?;
+    let tasks_by_run = load_tasks_for_active_runs(context, &active_run_ids).await?;
     for conversation in &mut conversations {
         match conversation {
             ConversationView::Chat(chat) => {
@@ -1410,6 +1434,11 @@ pub(crate) async fn conversation_list(
             ConversationView::Group(group) => state.reads_group(group.id, account.id).is_some(),
             ConversationView::Board(board) => state.reads_board(board.board, account.id).is_some(),
         });
+        for conversation in &mut conversations {
+            if let ConversationView::Group(group) = conversation {
+                state.annotate_group_run_stop(&mut group.active_runs, &tasks_by_run, account.id);
+            }
+        }
         Ok(conversations)
     })
 }
@@ -1438,6 +1467,10 @@ pub(crate) async fn group_list(
             .collect::<Vec<_>>()
     };
     let group_ids = groups.iter().map(|group| group.id).collect::<Vec<_>>();
+    let active_run_ids = groups
+        .iter()
+        .flat_map(|group| group.active_runs.iter().map(|summary| summary.run))
+        .collect::<Vec<_>>();
     let mut previews = context
         .core
         .store
@@ -1445,37 +1478,55 @@ pub(crate) async fn group_list(
         .last_message_previews(&group_ids)
         .await
         .map_err(store_error)?;
+    let tasks_by_run = load_tasks_for_active_runs(context, &active_run_ids).await?;
     for group in &mut groups {
         group.last_message_preview = previews.remove(&group.id);
     }
     read_json(context.core.state, |state| {
         groups.retain(|group| state.reads_group(group.id, account.id).is_some());
+        for group in &mut groups {
+            state.annotate_group_run_stop(&mut group.active_runs, &tasks_by_run, account.id);
+        }
         Ok(groups)
     })
 }
 
 /// Reads one Group the caller may see.
-pub(crate) fn group_show(
+pub(crate) async fn group_show(
     context: &ChatsEnv<'_>,
     account: &Account,
     group: Id,
 ) -> Result<Outcome, ApiError> {
-    read(context.core.state, |state| {
-        state
+    let mut view = {
+        let state = context
+            .core
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let group = state
             .reads_group(group, account.id)
-            .ok_or_else(|| ApiError::not_found("no such Group"))
-            .map(|group| {
-                let mut group = group.clone();
-                group.canvas_present = Some(
-                    group
-                        .canvas
-                        .as_ref()
-                        .is_some_and(|canvas| !canvas.content.trim().is_empty()),
-                );
-                group.background = Some(state.background_for_chat(group.id, Some(account.id)));
-                group
-            })
-            .and_then(|group| serde_json::to_value(group).map_err(json_error))
+            .ok_or_else(|| ApiError::not_found("no such Group"))?;
+        let mut view = group.clone();
+        view.canvas_present = Some(
+            view.canvas
+                .as_ref()
+                .is_some_and(|canvas| !canvas.content.trim().is_empty()),
+        );
+        view.background = Some(state.background_for_chat(view.id, Some(account.id)));
+        view
+    };
+    let active_run_ids = view
+        .active_runs
+        .iter()
+        .map(|summary| summary.run)
+        .collect::<Vec<_>>();
+    let tasks_by_run = load_tasks_for_active_runs(context, &active_run_ids).await?;
+    read_json(context.core.state, |state| {
+        if state.reads_group(group, account.id).is_none() {
+            return Err(ApiError::not_found("no such Group"));
+        }
+        state.annotate_group_run_stop(&mut view.active_runs, &tasks_by_run, account.id);
+        Ok(view)
     })
 }
 

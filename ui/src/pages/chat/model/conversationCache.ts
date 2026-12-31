@@ -81,7 +81,7 @@ export interface ConversationCache {
   get(id: string): ConversationSnapshot | undefined;
   save(id: string, draft: ConversationSnapshotDraft): ConversationSnapshot;
   /** Reserves the next fetch sequence for one Conversation. */
-  beginFetch(id: string): ConversationCacheToken;
+  beginFetch(id: string, kind?: "chat" | "group"): ConversationCacheToken;
   /** Whether the token is still the newest fetch and was not evicted. */
   isCurrent(token: ConversationCacheToken): boolean;
   /** Whether a newer fetch for the same Conversation superseded the token. */
@@ -103,6 +103,8 @@ export interface ConversationCache {
   markAllGapped(): void;
   evict(id: string): void;
   evictByBot(bot: string, extraIds?: Iterable<string>): void;
+  /** Evicts cached Conversations and in-flight fetches of `kind` absent from the readable list. */
+  evictMissing(kind: "chat" | "group", readableIds: Iterable<string>): void;
   reset(): void;
   invalidationVersion(id: string): number;
   fetchSeq(id: string): number;
@@ -113,6 +115,7 @@ interface VersionState {
   invalidationVersion: number;
   fetchSeq: number;
   mutationVersion: number;
+  kind?: "chat" | "group";
 }
 
 function clampLimit(value: number, fallback: number): number {
@@ -252,6 +255,7 @@ export function createConversationCache(
   function save(id: string, draft: ConversationSnapshotDraft): ConversationSnapshot {
     const existing = entries.get(id);
     const version = versionState(id);
+    version.kind = draft.kind;
     version.mutationVersion += 1;
     const entry = buildEntry(id, draft, {
       dirty: draft.dirty ?? false,
@@ -264,8 +268,9 @@ export function createConversationCache(
     return cloneSnapshot(entry);
   }
 
-  function beginFetch(id: string): ConversationCacheToken {
+  function beginFetch(id: string, kind?: "chat" | "group"): ConversationCacheToken {
     const version = versionState(id);
+    if (kind !== undefined) version.kind = kind;
     version.fetchSeq += 1;
     return {
       id,
@@ -318,6 +323,7 @@ export function createConversationCache(
   ): boolean {
     if (token.id !== id || !isCurrent(token)) return false;
     const version = versionState(id);
+    version.kind = draft.kind;
     const gappedDuringFetch = token.gapEpoch !== gapEpoch;
     const mutatedDuringFetch = version.mutationVersion !== token.mutationVersion;
     const entry = buildEntry(id, draft, {
@@ -452,6 +458,18 @@ export function createConversationCache(
     for (const id of ids) evict(id);
   }
 
+  function evictMissing(kind: "chat" | "group", readableIds: Iterable<string>): void {
+    const readable = new Set(readableIds);
+    const ids = new Set<string>();
+    for (const [id, entry] of entries) {
+      if (entry.kind === kind && !readable.has(id)) ids.add(id);
+    }
+    for (const [id, version] of versions) {
+      if (version.kind === kind && !readable.has(id)) ids.add(id);
+    }
+    for (const id of ids) evict(id);
+  }
+
   function reset(): void {
     entries.clear();
     versions.clear();
@@ -479,6 +497,7 @@ export function createConversationCache(
     markAllGapped,
     evict,
     evictByBot,
+    evictMissing,
     reset,
     invalidationVersion: (id) => versions.get(id)?.invalidationVersion ?? 0,
     fetchSeq: (id) => versions.get(id)?.fetchSeq ?? 0,

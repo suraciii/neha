@@ -20,6 +20,7 @@ export interface TaskThreadSnapshot {
 }
 
 export interface TaskThreadSnapshotDraft {
+  kind?: "chat" | "group" | "board";
   messages: readonly Message[];
   hasEarlierMessages: boolean;
   olderCursor: string | null;
@@ -52,7 +53,11 @@ export interface TaskThreadCards {
 
 export interface TaskThreadCache {
   getThread(conversationId: string, threadId: string): TaskThreadSnapshot | undefined;
-  beginThreadFetch(conversationId: string, threadId: string): TaskThreadToken;
+  beginThreadFetch(
+    conversationId: string,
+    threadId: string,
+    kind?: "chat" | "group" | "board",
+  ): TaskThreadToken;
   isThreadInvalidated(token: TaskThreadToken): boolean;
   commitThread(
     conversationId: string,

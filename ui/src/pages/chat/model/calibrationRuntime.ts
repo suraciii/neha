@@ -37,6 +37,7 @@ export interface CalibrationDeps {
   isBoardConversation(id: string): boolean;
   readsConversation(id: string): boolean;
   publishChatList(chats: Chat[]): Chat | undefined;
+  evictMissingGroups?: (readableGroupIds: readonly string[]) => void;
   restoreActiveBot(chat: Chat): Promise<void>;
   seedGroups(groups: Group[]): void;
   seedChat(chat: string): void;
@@ -171,6 +172,7 @@ export function createCalibrationRuntime(deps: CalibrationDeps) {
         try {
           groups = await deps.commands.command("group_list");
           if (session !== deps.epochs.session()) return;
+          deps.evictMissingGroups?.(groups.map((group) => group.id));
           deps.seedGroups(groups);
           deps.updateChat({
             groups: [...groups].sort((left, right) => left.id.localeCompare(right.id)),

@@ -1393,6 +1393,12 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     takeover.setScreenOpen(true);
   }
 
+  function evictMissingGroups(readableGroupIds: readonly string[]): void {
+    conversationCache.evictMissing("group", readableGroupIds);
+    threadCache.evictMissingGroups(readableGroupIds);
+    threadCache.evictMissingThreads("group", readableGroupIds);
+  }
+
   const calibration = createCalibrationRuntime({
     commands,
     epochs,
@@ -1402,6 +1408,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     isBoardConversation,
     readsConversation,
     publishChatList,
+    evictMissingGroups,
     restoreActiveBot,
     seedGroups: (groups) => seedGroups(groups),
     seedChat: (chat) => registry.seed(chat),
@@ -1439,6 +1446,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     accountId: () => account()?.id ?? null,
     chatOf: registry.chatOf,
     seedGroups: (list) => seedGroups(list),
+    evictMissingGroups,
     backToList: () => backToList(),
     retireActiveChat: () => retireActiveChat(),
     selectGroup: (group) => selectGroup(group),
@@ -1703,6 +1711,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // also updates the open Chat, whose Bot may have left the usable Bot list.
   function publishChatList(chats: Chat[]): Chat | undefined {
     const ordered = [...chats].sort((left, right) => compareBotIds(left.id, right.id));
+    const readableChatIds = ordered.map((chat) => chat.id);
+    conversationCache.evictMissing("chat", readableChatIds);
+    threadCache.evictMissingThreads("chat", readableChatIds);
     // A list snapshot names every Subagent working in each Chat: the page takes
     // those Runs into its own record before anything reads them.
     seedChats(ordered);

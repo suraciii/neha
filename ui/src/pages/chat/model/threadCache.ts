@@ -17,6 +17,8 @@ export const MAX_CACHED_THREADS = 24;
 export const MAX_CACHED_THREAD_MESSAGES = 100;
 export const MAX_CACHED_GROUPS = 20;
 
+export type ThreadContainerKind = "chat" | "group" | "board";
+
 export interface ThreadCacheLimits {
   maxThreads: number;
   maxMessages: number;
@@ -43,6 +45,7 @@ export interface ThreadSnapshot {
 }
 
 export interface ThreadSnapshotDraft {
+  kind?: ThreadContainerKind;
   messages: readonly Message[];
   hasEarlierMessages: boolean;
   olderCursor: string | null;
@@ -106,7 +109,11 @@ export interface GroupCacheToken {
 export interface ThreadCache {
   getThread(conversationId: string, threadId: string): ThreadSnapshot | undefined;
   saveThread(conversationId: string, threadId: string, draft: ThreadSnapshotDraft): ThreadSnapshot;
-  beginThreadFetch(conversationId: string, threadId: string): ThreadCacheToken;
+  beginThreadFetch(
+    conversationId: string,
+    threadId: string,
+    kind?: ThreadContainerKind,
+  ): ThreadCacheToken;
   isThreadCurrent(token: ThreadCacheToken): boolean;
   isThreadSuperseded(token: ThreadCacheToken): boolean;
   isThreadInvalidated(token: ThreadCacheToken): boolean;
@@ -123,6 +130,8 @@ export interface ThreadCache {
   markThreadDirty(conversationId: string, threadId: string): void;
   evictThread(conversationId: string, threadId: string): void;
   evictThreadsByConversation(conversationId: string): void;
+  /** Evicts cached Threads and in-flight fetches for containers of `kind` absent from the readable list. */
+  evictMissingThreads(kind: ThreadContainerKind, readableConversationIds: Iterable<string>): void;
   getGroup(groupId: string): GroupSnapshot | undefined;
   saveGroup(groupId: string, draft: GroupSnapshotDraft): GroupSnapshot;
   beginGroupFetch(groupId: string, part?: GroupFetchPart): GroupCacheToken;
@@ -132,6 +141,8 @@ export interface ThreadCache {
   commitGroup(groupId: string, token: GroupCacheToken, draft: GroupSnapshotDraft): boolean;
   markGroupDirty(groupId: string): void;
   evictGroup(groupId: string): void;
+  /** Evicts cached Group workspace snapshots and in-flight fetches absent from the readable list. */
+  evictMissingGroups(readableGroupIds: Iterable<string>): void;
   markAllGapped(): void;
   reset(): void;
   invalidationVersion(conversationId: string, threadId: string): number;
@@ -191,6 +202,7 @@ export function createThreadCache(limits: Partial<ThreadCacheLimits> = {}): Thre
   const threads = new Map<string, ThreadSnapshot>();
   const threadVersions = new Map<string, ThreadVersionState>();
   const conversationInvalidations = new Map<string, number>();
+  const conversationKinds = new Map<string, ThreadContainerKind>();
   const groups = new Map<string, GroupSnapshot>();
   const groupVersions = new Map<string, GroupVersionState>();
   let epoch = 0;
@@ -301,6 +313,7 @@ export function createThreadCache(limits: Partial<ThreadCacheLimits> = {}): Thre
     threadId: string,
     draft: ThreadSnapshotDraft,
   ): ThreadSnapshot {
+    if (draft.kind !== undefined) conversationKinds.set(conversationId, draft.kind);
     const key = threadCacheKey(conversationId, threadId);
     const existing = threads.get(key);
     const version = threadVersion(key);
@@ -316,7 +329,12 @@ export function createThreadCache(limits: Partial<ThreadCacheLimits> = {}): Thre
     return cloneThread(entry);
   }
 
-  function beginThreadFetch(conversationId: string, threadId: string): ThreadCacheToken {
+  function beginThreadFetch(
+    conversationId: string,
+    threadId: string,
+    kind?: ThreadContainerKind,
+  ): ThreadCacheToken {
+    if (kind !== undefined) conversationKinds.set(conversationId, kind);
     const key = threadCacheKey(conversationId, threadId);
     const version = threadVersion(key);
     version.fetchSeq += 1;
@@ -374,6 +392,7 @@ export function createThreadCache(limits: Partial<ThreadCacheLimits> = {}): Thre
   ): boolean {
     if (token.conversationId !== conversationId || token.threadId !== threadId) return false;
     if (!isThreadCurrent(token)) return false;
+    if (draft.kind !== undefined) conversationKinds.set(conversationId, draft.kind);
     const key = threadCacheKey(conversationId, threadId);
     const existing = threads.get(key);
     const version = threadVersion(key);
@@ -456,6 +475,18 @@ export function createThreadCache(limits: Partial<ThreadCacheLimits> = {}): Thre
     for (const key of keys) evictThreadKey(key);
   }
 
+  function evictMissingThreads(
+    kind: ThreadContainerKind,
+    readableConversationIds: Iterable<string>,
+  ): void {
+    const readable = new Set(readableConversationIds);
+    for (const [conversationId, recordedKind] of [...conversationKinds.entries()]) {
+      if (recordedKind !== kind || readable.has(conversationId)) continue;
+      evictThreadsByConversation(conversationId);
+      conversationKinds.delete(conversationId);
+    }
+  }
+
   function getGroup(groupId: string): GroupSnapshot | undefined {
     const entry = groups.get(groupId);
     if (!entry) return undefined;
@@ -465,6 +496,7 @@ export function createThreadCache(limits: Partial<ThreadCacheLimits> = {}): Thre
   }
 
   function saveGroup(groupId: string, draft: GroupSnapshotDraft): GroupSnapshot {
+    conversationKinds.set(groupId, "group");
     const existing = groups.get(groupId);
     const version = groupVersion(groupId);
     version.mutationVersion += 1;
@@ -486,6 +518,7 @@ export function createThreadCache(limits: Partial<ThreadCacheLimits> = {}): Thre
   }
 
   function beginGroupFetch(groupId: string, part: GroupFetchPart = "summaries"): GroupCacheToken {
+    conversationKinds.set(groupId, "group");
     const version = groupVersion(groupId);
     if (part === "summaries") version.summariesFetchSeq += 1;
     else version.tasksFetchSeq += 1;
@@ -534,6 +567,7 @@ export function createThreadCache(limits: Partial<ThreadCacheLimits> = {}): Thre
     draft: GroupSnapshotDraft,
   ): boolean {
     if (token.groupId !== groupId || !isGroupCurrent(token)) return false;
+    conversationKinds.set(groupId, "group");
     const existing = groups.get(groupId);
     const version = groupVersion(groupId);
     const mutatedDuringFetch = version.mutationVersion !== token.mutationVersion;
@@ -567,6 +601,13 @@ export function createThreadCache(limits: Partial<ThreadCacheLimits> = {}): Thre
     evictGroupKey(groupId);
   }
 
+  function evictMissingGroups(readableGroupIds: Iterable<string>): void {
+    const readable = new Set(readableGroupIds);
+    for (const groupId of new Set<string>([...groups.keys(), ...groupVersions.keys()])) {
+      if (!readable.has(groupId)) evictGroup(groupId);
+    }
+  }
+
   function markAllGapped(): void {
     gapEpoch += 1;
     for (const entry of threads.values()) {
@@ -580,6 +621,7 @@ export function createThreadCache(limits: Partial<ThreadCacheLimits> = {}): Thre
     threads.clear();
     threadVersions.clear();
     conversationInvalidations.clear();
+    conversationKinds.clear();
     groups.clear();
     groupVersions.clear();
     epoch += 1;
@@ -600,6 +642,7 @@ export function createThreadCache(limits: Partial<ThreadCacheLimits> = {}): Thre
     markThreadDirty,
     evictThread,
     evictThreadsByConversation,
+    evictMissingThreads,
     getGroup,
     saveGroup,
     beginGroupFetch,
@@ -609,6 +652,7 @@ export function createThreadCache(limits: Partial<ThreadCacheLimits> = {}): Thre
     commitGroup,
     markGroupDirty,
     evictGroup,
+    evictMissingGroups,
     markAllGapped,
     reset,
     invalidationVersion: (conversationId, threadId) =>

@@ -4,6 +4,7 @@ import type {
   AttentionEntry,
   Group,
   GroupApproval,
+  GroupRunSummary,
   InFlightMode,
   Message,
   MessageRoute,
@@ -139,6 +140,10 @@ type ThreadViewProps = {
 
 type TaskStateTransition = NonNullable<TaskView["state_history"]>[number];
 
+function canStopGroupRun(run: GroupRunSummary, owned: ReadonlySet<string>): boolean {
+  return run.can_stop !== undefined ? run.can_stop : owned.has(run.run);
+}
+
 // One Group Thread, opened from Stream, Threads, or a new Thread send. It uses
 // the Chat's own timeline and composer so Files, Pages, Apps, Cards, Approvals,
 // Questions, identities, and Handoffs keep the same rendering and authority.
@@ -222,7 +227,7 @@ export default function ThreadView(props: ThreadViewProps) {
       if (run.status !== "running" && run.status !== "waiting") {
         continue;
       }
-      if (!owned.has(run.run)) continue;
+      if (!canStopGroupRun(run, owned)) continue;
       if (seen.has(run.run)) continue;
       seen.add(run.run);
       runs.push(run.run);
@@ -236,7 +241,8 @@ export default function ThreadView(props: ThreadViewProps) {
     if (view.chrome.mobile() !== true) return false;
     const owned = ownedThreadRuns();
     return (props.group.active_runs ?? []).some(
-      (run) => run.thread_id === props.thread && run.status === "running" && !owned.has(run.run),
+      (run) =>
+        run.thread_id === props.thread && run.status === "running" && !canStopGroupRun(run, owned),
     );
   });
   async function refreshThreadBackground(): Promise<readonly BackgroundWorkItem[]> {
@@ -502,7 +508,7 @@ export default function ThreadView(props: ThreadViewProps) {
     const current = ++generation;
     const hot = options.hot === true;
     const cache = untrack(() => props.threadCache);
-    const token = cache?.beginThreadFetch(conversation, thread);
+    const token = cache?.beginThreadFetch(conversation, thread, "group");
     loadingInFlight = true;
     if (!hot) setLoading(true);
     setError(null);
@@ -528,6 +534,7 @@ export default function ThreadView(props: ThreadViewProps) {
       setLoaded(true);
       if (cache && token) {
         cache.commitThread(conversation, thread, token, {
+          kind: "group",
           messages: next,
           hasEarlierMessages: nextHasEarlier,
           olderCursor: nextOlderCursor,

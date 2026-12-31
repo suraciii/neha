@@ -1729,6 +1729,66 @@ describe("calibration", () => {
       });
     }
   });
+
+  it("evicts missing Groups and kind-matched Threads on authoritative roster refreshes without touching Boards", async () => {
+    let currentGroups: Group[] = [group];
+    const command = vi.fn(async (name: string) => {
+      const base = baseCommands(name);
+      if (base !== undefined) return base;
+      if (name === "chat_list") return [chat];
+      if (name === "group_list") return currentGroups;
+      if (name === "attention_list") return { items: [] } satisfies AttentionListResult;
+      throw new Error(`unexpected command ${name}`);
+    });
+    const { value, handlers } = runtimeWith(command);
+
+    await value.startFollowing();
+    // Seed cached Threads for a missing Chat, a missing Group, a kept Group, and a Board.
+    value.threadCache.saveThread("c-gone", "t1", {
+      kind: "chat",
+      messages: [],
+      hasEarlierMessages: false,
+      olderCursor: null,
+    });
+    value.threadCache.saveThread("g-gone", "t1", {
+      kind: "group",
+      messages: [],
+      hasEarlierMessages: false,
+      olderCursor: null,
+    });
+    value.threadCache.saveGroup("g-gone", { summaries: [] });
+    value.threadCache.saveThread("g1", "t1", {
+      kind: "group",
+      messages: [],
+      hasEarlierMessages: false,
+      olderCursor: null,
+    });
+    value.threadCache.saveGroup("g1", { summaries: [] });
+    value.threadCache.saveThread("board1", "t1", {
+      kind: "board",
+      messages: [],
+      hasEarlierMessages: false,
+      olderCursor: null,
+    });
+
+    handlers().onSnapshot?.([], "1", false);
+    await settle(() => {
+      expect(value.threadCache.getThread("c-gone", "t1")).toBeUndefined();
+      expect(value.threadCache.getThread("g-gone", "t1")).toBeUndefined();
+      expect(value.threadCache.getGroup("g-gone")).toBeUndefined();
+    });
+    // Kept Group and Board Threads survive Chat/Group roster eviction.
+    expect(value.threadCache.getThread("g1", "t1")).toBeDefined();
+    expect(value.threadCache.getGroup("g1")).toBeDefined();
+    expect(value.threadCache.getThread("board1", "t1")).toBeDefined();
+
+    // Removing g1 on a subsequent refreshGroups evicts g1 while keeping board1.
+    currentGroups = [];
+    await value.refreshGroups();
+    expect(value.threadCache.getThread("g1", "t1")).toBeUndefined();
+    expect(value.threadCache.getGroup("g1")).toBeUndefined();
+    expect(value.threadCache.getThread("board1", "t1")).toBeDefined();
+  });
 });
 
 const bot = {
