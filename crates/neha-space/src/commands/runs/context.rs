@@ -42,9 +42,6 @@ pub(crate) async fn run_context(
     )
     .await;
     let deployment_models = deployment.map(|catalog| catalog.models).unwrap_or_default();
-    // The RunsEnv carries the Deployment seam alongside the billing seam; the
-    // read-only handler resolves the catalog through the latter.
-    let _deployment = context.deployment;
     let breakdown = estimate_context_parts(
         context.core.store,
         context.core.state,

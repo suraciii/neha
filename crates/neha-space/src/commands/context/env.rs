@@ -151,7 +151,6 @@ pub(crate) struct RunsEnv<'a> {
     pub(crate) core: &'a Core<'a>,
     pub(crate) computers: &'a Computers<'a>,
     pub(crate) billing: Billing<'a>,
-    pub(crate) deployment: Deployment<'a>,
 }
 
 /// Core commands that must recheck the acting Member with the Control Plane.
@@ -289,7 +288,6 @@ impl CommandContext<'_> {
             core: &self.core,
             computers: &self.computers,
             billing: self.billing,
-            deployment: self.deployment,
         }
     }
 

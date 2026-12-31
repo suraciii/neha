@@ -1551,6 +1551,9 @@ describe("RunDetailSheet", () => {
     );
     expect(within(dialog).getByLabelText("Breakdown of current usage")).toBeTruthy();
 
+    fireEvent.keyDown(toggle, { key: "Enter", repeat: true });
+    fireEvent.keyDown(toggle, { key: " ", ctrlKey: true });
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
     fireEvent.keyDown(toggle, { key: "Enter" });
     await waitFor(() => expect(toggle.getAttribute("aria-expanded")).toBe("false"));
     expect(panel?.hidden).toBe(true);
@@ -1560,6 +1563,34 @@ describe("RunDetailSheet", () => {
 
     pressEscape();
     await waitFor(() => expect(h.onClose).toHaveBeenCalledOnce());
+  });
+
+  it("omits zero-value segments from the bar while keeping all four rows", async () => {
+    setup(
+      { kind: "usage" },
+      {
+        trace: runTrace({ usage: USAGE }),
+        answer: (name) => {
+          if (name === "run_context") return contextAnswer({ memory: 0, actions: 0 });
+          throw new Error(`unexpected ${name}`);
+        },
+      },
+    );
+    const dialog = await waitFor(() => screen.getByRole("dialog", { name: "Model and usage" }));
+    const toggle = await waitFor(() =>
+      within(dialog).getByRole("button", { name: /Current context/ }),
+    );
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle.getAttribute("aria-expanded")).toBe("true"));
+    const segments = dialog.querySelectorAll("[data-context-seg]");
+    expect(segments).toHaveLength(2);
+    expect(dialog.querySelector('[data-context-seg="fixed"]')).not.toBeNull();
+    expect(dialog.querySelector('[data-context-seg="conversation"]')).not.toBeNull();
+    expect(dialog.querySelector('[data-context-seg="memory"]')).toBeNull();
+    expect(dialog.querySelector('[data-context-seg="actions"]')).toBeNull();
+    const rows = within(dialog).getByLabelText("Breakdown of current usage");
+    expect(rows.querySelectorAll("[data-context-swatch]")).toHaveLength(4);
+    expect(within(rows).getAllByText("0")).toHaveLength(2);
   });
 
   it("does not prefetch run_context for other detail targets", async () => {

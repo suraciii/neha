@@ -261,7 +261,7 @@ pub async fn estimate_context_parts(
         .await
         .unwrap_or_default();
     let conversation = if run.subagent.is_some() {
-        subagent_conversation_tokens(state_ref, run)
+        subagent_conversation_tokens(state_ref, run, step)
     } else {
         main_conversation_tokens(store, state_ref, run).await?
     };
@@ -347,24 +347,7 @@ fn estimate_fixed(state: StateRef<'_>, run: &RunView, limit: u32) -> u64 {
         })
         .unwrap_or((false, false, false, false));
     if run.subagent.is_some() {
-        tools.retain(|tool| match tool.name.as_str() {
-            neha_loop::tools::ASK_USER
-            | neha_loop::tools::HANDOFF_TO_BOT
-            | neha_loop::tools::REQUEST_CONTROL
-            | neha_loop::tools::PRESENT_CARD
-            | neha_loop::tools::PRESENT_WIDGET
-            | neha_loop::tools::REMEMBER
-            | neha_loop::tools::FORGET
-            | neha_loop::tools::REQUEST_CREDENTIAL
-            | neha_loop::tools::CANVAS_EDIT => false,
-            name => {
-                !neha_loop::tools::is_screen(name)
-                    && !neha_loop::tools::is_automation(name)
-                    && !neha_loop::tools::is_space_management(name)
-                    && !neha_loop::tools::is_self_container(name)
-                    && !neha_loop::tools::is_task(name)
-            }
-        });
+        tools.retain(|tool| neha_loop::tools::offered_to_subagent(&tool.name));
     } else {
         if run.origin != neha::record::RunOrigin::ProcessEvent {
             tools.extend(neha_loop::tools::subagent_specs());
@@ -501,32 +484,28 @@ fn current_turn_picture_count(
     count
 }
 
-/// Estimates a Subagent Run's conversation from its delegated input and its
-/// own recorded reply text.
-fn subagent_conversation_tokens(state: StateRef<'_>, run: &RunView) -> u64 {
+/// Estimates a Subagent Run's conversation from its delegated input and the
+/// replies recorded before the measured Step.
+///
+/// The measured Step's input does not include its own reply or the final
+/// `run.result` output, so both stay out of the conversation estimate.
+fn subagent_conversation_tokens(state: StateRef<'_>, run: &RunView, last_usage_step: u32) -> u64 {
     let mut messages = Vec::new();
     if let Some(input) = run.input.as_deref().filter(|input| !input.is_empty()) {
         messages.push(LoopMessage::user(input));
     }
-    let mut replies: Vec<String> = state
+    let replies: Vec<String> = state
         .read()
         .map(|guard| {
             guard
                 .run_replies(run.id)
                 .iter()
+                .filter(|reply| reply.step < last_usage_step)
                 .filter_map(|reply| reply.content.clone())
                 .filter(|content| !content.trim().is_empty())
                 .collect()
         })
         .unwrap_or_default();
-    if let Some(result) = run
-        .result
-        .as_deref()
-        .filter(|result| !result.trim().is_empty())
-        && !replies.iter().any(|reply| reply == result)
-    {
-        replies.push(result.to_owned());
-    }
     for reply in replies {
         messages.push(LoopMessage::assistant(reply));
     }
@@ -849,6 +828,73 @@ mod tests {
             estimate_actions(&run, 3)
         };
         assert_eq!(only_measured, 0);
+    }
+
+    fn reply(run: Id, step: u32, content: &str) -> neha::record::RunReply {
+        serde_json::from_value(json!({
+            "run": run,
+            "step": step,
+            "content": content,
+            "calls": [],
+        }))
+        .expect("a RunReply")
+    }
+
+    fn state_ref(state: State) -> SharedState {
+        SharedState::new(state, Arc::new(FatalHandlers::default()))
+    }
+
+    #[test]
+    fn a_subagent_conversation_counts_only_replies_before_the_measured_step() {
+        let mut run = run_view();
+        run.subagent = Some(Id::new());
+        run.input = Some("Find the receipt".to_owned());
+        let input_only = subagent_conversation_tokens(&state_ref(State::default()), &run, 1);
+
+        // The final result is output, never input to the measured Step.
+        let mut with_result = run.clone();
+        with_result.result = Some("very long final report ".repeat(500));
+        assert_eq!(
+            subagent_conversation_tokens(&state_ref(State::default()), &with_result, 1),
+            input_only
+        );
+
+        // A reply recorded for the measured Step itself is its output.
+        let mut same_step = State::default();
+        same_step.replies.insert(
+            run.id,
+            vec![reply(run.id, 1, &"step one output ".repeat(200))],
+        );
+        assert_eq!(
+            subagent_conversation_tokens(&state_ref(same_step), &with_result, 1),
+            input_only
+        );
+
+        // An earlier Step's reply is input to the measured Step.
+        let mut prior = State::default();
+        prior
+            .replies
+            .insert(run.id, vec![reply(run.id, 1, "earlier answer")]);
+        assert!(
+            subagent_conversation_tokens(&state_ref(prior), &run, 2) > input_only,
+            "a prior Step's reply belongs to the next Step's input"
+        );
+    }
+
+    #[test]
+    fn a_subagent_tool_offer_excludes_schedule_wake_and_interactive_tools() {
+        assert!(!neha_loop::tools::offered_to_subagent(
+            neha_loop::tools::SCHEDULE_WAKE
+        ));
+        assert!(!neha_loop::tools::offered_to_subagent(
+            neha_loop::tools::ASK_USER
+        ));
+        assert!(!neha_loop::tools::offered_to_subagent(
+            neha_loop::tools::HANDOFF_TO_BOT
+        ));
+        assert!(neha_loop::tools::offered_to_subagent(
+            neha_loop::tools::SHELL
+        ));
     }
 
     #[test]

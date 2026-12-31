@@ -528,6 +528,7 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
       { key: "actions", label: t("runDetails.contextActions"), value: value.actions },
     ];
   };
+  const contextBarParts = () => contextParts().filter((part) => part.value > 0);
 
   const statsText = (): string => {
     const lines: string[] = [];
@@ -1608,6 +1609,7 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
                   aria-controls={contextPanelId}
                   onClick={() => setContextOpen((open) => !open)}
                   onKeyDown={(event) => {
+                    if (event.repeat || event.altKey || event.ctrlKey || event.metaKey) return;
                     if (event.key === "Enter" || event.key === " ") {
                       event.preventDefault();
                       setContextOpen((open) => !open);
@@ -1634,7 +1636,7 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
                         })}
                       </span>
                       <div class="run-detail-sheet__context-bar" aria-hidden="true">
-                        <For each={contextParts()}>
+                        <For each={contextBarParts()}>
                           {(part) => (
                             <span
                               class={`run-detail-sheet__context-seg run-detail-sheet__context-seg--${part.key}`}
