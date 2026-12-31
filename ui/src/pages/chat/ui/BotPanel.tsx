@@ -132,6 +132,13 @@ export default function BotPanel(props: BotPanelPorts) {
     );
   const entryValue = createMemo(entry);
   const [section, setSection] = createSignal<Section>(untrack(entryValue));
+  const [activityDrill, setActivityDrill] = createSignal(false);
+  createEffect(
+    () => section(),
+    (current) => {
+      if (current !== "activity") setActivityDrill(false);
+    },
+  );
   // The Share sheet is the owner's one entry for access and copies. An old
   // share link (the panel entry or a recorded phone section) opens it directly
   // instead of the retired access page.
@@ -710,34 +717,37 @@ export default function BotPanel(props: BotPanelPorts) {
       aria-label={t("bot.panel.aria", { name: props.bot.bot()?.name ?? t("bot.loading") })}
       aria-busy={props.bot.bot() === null ? "true" : "false"}
       data-bot-section={section()}
+      data-activity-drill={section() === "activity" && activityDrill() ? "true" : undefined}
       ref={root}
       tabindex="-1"
     >
-      <PageHeader
-        class="bot-panel__head"
-        measure="full"
-        backClass="bot-panel__back"
-        backDataAttr="data-bot-back"
-        backLabel={section() === "info" ? t("common.back") : t("bot.settings.backHome")}
-        onBack={back}
-        title={
-          section() === "info"
-            ? t("bot.settings.title")
-            : (props.bot.bot()?.name ?? t("bot.loading"))
-        }
-        actions={
-          <Show when={section() === "info" && moreItems().length > 0}>
-            <div class="bot-panel__more" data-bot-more>
-              <ActionMenu
-                label={t("bot.settings.more")}
-                items={moreItems()}
-                actionShape="circle"
-                actionVariant="quiet"
-              />
-            </div>
-          </Show>
-        }
-      />
+      <Show when={!(section() === "activity" && activityDrill())}>
+        <PageHeader
+          class="bot-panel__head"
+          measure="full"
+          backClass="bot-panel__back"
+          backDataAttr="data-bot-back"
+          backLabel={section() === "info" ? t("common.back") : t("bot.settings.backHome")}
+          onBack={back}
+          title={
+            section() === "info"
+              ? t("bot.settings.title")
+              : (props.bot.bot()?.name ?? t("bot.loading"))
+          }
+          actions={
+            <Show when={section() === "info" && moreItems().length > 0}>
+              <div class="bot-panel__more" data-bot-more>
+                <ActionMenu
+                  label={t("bot.settings.more")}
+                  items={moreItems()}
+                  actionShape="circle"
+                  actionVariant="quiet"
+                />
+              </div>
+            </Show>
+          }
+        />
+      </Show>
 
       <Show when={props.bot.error()}>
         <Banner tone="error" class="page__error">
@@ -908,6 +918,20 @@ export default function BotPanel(props: BotPanelPorts) {
                       botId={() => bot().id}
                       groupIds={props.bot.groupIds()}
                       onOpenRun={props.nav.openRun}
+                      runEvents={props.workspace.runEvents}
+                      connectionUncertain={props.workspace.connectionUncertain}
+                      current={props.workspace.current}
+                      isAdmin={() => {
+                        const account = props.workspace.account();
+                        return (
+                          account.is_admin === true ||
+                          account.role === "owner" ||
+                          account.role === "admin"
+                        );
+                      }}
+                      onOpenActiveRun={props.nav.openActiveRun}
+                      onOpenLimit={props.nav.openConcurrencySettings}
+                      onDrillChange={setActivityDrill}
                     />
                   </Match>
 

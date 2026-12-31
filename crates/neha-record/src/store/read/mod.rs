@@ -117,6 +117,10 @@ pub enum ReadRequest {
     Message {
         message: Id,
     },
+    /// Reads specific Messages by ID in one batched projection query.
+    MessagesByIds {
+        ids: Vec<Id>,
+    },
     Run {
         run: Id,
     },

@@ -245,6 +245,10 @@ use crate::commands::runs::{UnreadableSecret, VaultValueRef, secret_environment}
 use crate::commands::runs::{
     VaultRead, read_selected_vault_value, read_selected_vault_value_bounded, recorded_pictures,
 };
+use crate::commands::runs::{
+    bot_active_runs, fill_run_summaries, run_context, run_item_detail, run_list, run_show,
+    run_stop, run_trace, run_usage,
+};
 #[cfg(test)]
 use crate::commands::runs::{browsers_offered_in, screens_offered_in};
 #[cfg(test)]
@@ -253,10 +257,6 @@ use crate::commands::runs::{compaction_span, history_messages_for_run, model_mes
 use crate::commands::runs::{content_carries_vault, scrubbed_app_card, serialized_redacted};
 #[cfg(test)]
 use crate::commands::runs::{distinct_forms, percent_encoded, redaction_spans};
-use crate::commands::runs::{
-    fill_run_summaries, run_context, run_item_detail, run_list, run_show, run_stop, run_trace,
-    run_usage,
-};
 #[cfg(test)]
 use crate::commands::runs::{history_messages, system_prompt, system_prompt_with_memories};
 #[cfg(test)]
@@ -575,6 +575,7 @@ pub(crate) fn dispatch_class(command: &CommandCall) -> DispatchClass {
         | CommandCall::RunUsage { .. }
         | CommandCall::RunContext { .. }
         | CommandCall::RunList { .. }
+        | CommandCall::BotActiveRuns(_)
         | CommandCall::RunTrace { .. }
         | CommandCall::RunItemDetail { .. }
         | CommandCall::SubagentList { .. }

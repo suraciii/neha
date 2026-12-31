@@ -141,14 +141,14 @@ pub(crate) fn help_text(locale: ChannelLocale, kind: ChannelKind) -> &'static st
 <回答> #Q<编号>：回答指定提问；/skip #Q<编号> 跳过
 0 #V<编号> / #V<编号> 0：拒绝指定凭证请求
 0 #T<编号> / #T<编号> 0：暂不控制指定屏幕请求
-1 #S<编号> / 0 #S<编号>：保存或取消指定的流程草稿
+1 #S<编号> / 0 #S<编号>：保存或取消指定的技能草稿
 全部允许：允许当前对话中所有待批操作
 直接回复编号或文字：回答提问
 /skip：跳过当前提问
-/stop：停止正在运行的任务
-/status：查看 Bot、Chat 与待处理事项
-发送图片、文件或语音：保存到 Chat
-任务完成后 24 小时内，我会把结果推送到这里。"
+/stop：停止当前运行
+/status：查看 Bot、聊天与待处理事项
+发送图片、文件或语音：保存到聊天
+运行完成后 24 小时内，我会把结果推送到这里。"
         }
         (ChannelLocale::En, ChannelKind::Weixin) => {
             "How to reply:
@@ -158,11 +158,11 @@ pub(crate) fn help_text(locale: ChannelLocale, kind: ChannelKind) -> &'static st
 <answer> #Q<tag>: Answer a tagged question; /skip #Q<tag> to skip
 0 #V<tag> or #V<tag> 0: Decline a tagged credential request
 0 #T<tag> or #T<tag> 0: Decline a tagged control request
-1 #S<tag> / 0 #S<tag>: Save or dismiss a tagged workflow draft
+1 #S<tag> / 0 #S<tag>: Save or dismiss a tagged skill draft
 allow all: Allow all pending approvals in this Chat
 Reply with a number or text: Answer a single question
 /skip: Skip the current question
-/stop: Stop the running task
+/stop: Stop the current run
 /status: Show current Bot, Chat, and pending items
 Send images, files, or voice: Saved to Chat
 Results are pushed here within 24 hours of your last message."
@@ -174,11 +174,11 @@ Results are pushed here within 24 hours of your last message."
 1 #A<n> / 2 #A<n> / 0 #A<n>：审批指定操作
 <回答> #Q<编号> 或 /skip #Q<编号>：回答或跳过指定提问
 0 #V<编号> / 0 #T<编号>：拒绝凭证或控制请求
-1 #S<编号> / 0 #S<编号>：保存或取消指定的流程草稿
+1 #S<编号> / 0 #S<编号>：保存或取消指定的技能草稿
 全部允许：允许当前对话中所有待批操作
-/stop：停止正在运行的任务
-/status：查看 Bot、Chat 与待处理事项
-发送图片、文件或语音：保存到 Chat（凭证密钥仅在 Neha 客户端填写）。"
+/stop：停止当前运行
+/status：查看 Bot、聊天与待处理事项
+发送图片、文件或语音：保存到聊天（凭证密钥仅在 Neha 客户端填写）。"
         }
         (ChannelLocale::En, ChannelKind::Telegram) => {
             "How to use this Bot:
@@ -187,9 +187,9 @@ You can also reply with text:
 1 #A<n> / 2 #A<n> / 0 #A<n>: Decide a tagged approval
 <answer> #Q<tag> or /skip #Q<tag>: Answer or skip a tagged question
 0 #V<tag> / 0 #T<tag>: Decline a credential or control request
-1 #S<tag> / 0 #S<tag>: Save or dismiss a tagged workflow draft
+1 #S<tag> / 0 #S<tag>: Save or dismiss a tagged skill draft
 allow all: Allow all pending approvals in this Chat
-/stop: Stop the running task
+/stop: Stop the current run
 /status: Show current Bot, Chat, and pending items
 Send photos, files, or voice notes: Saved to Chat (Vault secrets are entered only in Neha)."
         }
@@ -226,15 +226,15 @@ pub(crate) fn action_not_completed(
 
 pub(crate) fn no_running_task(locale: ChannelLocale) -> &'static str {
     match locale {
-        ChannelLocale::Zh => "当前没有运行中的任务。",
-        ChannelLocale::En => "No task is currently running.",
+        ChannelLocale::Zh => "当前没有正在运行的工作。",
+        ChannelLocale::En => "No run is currently active.",
     }
 }
 
 pub(crate) fn task_stopped(locale: ChannelLocale) -> &'static str {
     match locale {
-        ChannelLocale::Zh => "已停止正在运行的任务。",
-        ChannelLocale::En => "Stopped the running task.",
+        ChannelLocale::Zh => "已停止当前运行。",
+        ChannelLocale::En => "Stopped the current run.",
     }
 }
 
@@ -256,7 +256,7 @@ pub(crate) fn queued_status_line(
     match (locale, queued, busy_elsewhere) {
         (ChannelLocale::Zh, 0, _) => "排队中的请求：无".to_owned(),
         (ChannelLocale::Zh, count, true) => {
-            format!("排队中的请求：{count} 个（{bot_name} 正在其他对话处理任务）")
+            format!("排队中的请求：{count} 个（{bot_name} 正在其他对话中运行）")
         }
         (ChannelLocale::Zh, count, false) => format!("排队中的请求：{count} 个"),
         (ChannelLocale::En, 0, _) => "Queued requests: none".to_owned(),
@@ -278,7 +278,7 @@ pub(crate) fn queued_light_notice(
     let ahead = position.saturating_sub(1);
     match (locale, busy_elsewhere) {
         (ChannelLocale::Zh, true) => {
-            format!("{bot_name} 正在其他对话处理任务，你的消息已排队，发送 /stop 可取消。")
+            format!("{bot_name} 正在其他对话中运行，你的消息已排队，发送 /stop 可取消。")
         }
         (ChannelLocale::En, true) => format!(
             "{bot_name} is busy in another conversation; your message is queued. Send /stop to cancel."
@@ -396,8 +396,8 @@ pub(crate) fn control_request_tag_handled(locale: ChannelLocale, tag: &str) -> S
 
 pub(crate) fn control_request_declined(locale: ChannelLocale) -> &'static str {
     match locale {
-        ChannelLocale::Zh => "已回复不需要你控制屏幕，任务会继续。",
-        ChannelLocale::En => "Declined control request; the task will continue.",
+        ChannelLocale::Zh => "已回复不需要你控制屏幕，运行会继续。",
+        ChannelLocale::En => "Declined control request; the run will continue.",
     }
 }
 
@@ -410,29 +410,29 @@ pub(crate) fn vault_declined(locale: ChannelLocale) -> &'static str {
 
 pub(crate) fn skill_tag_missing(locale: ChannelLocale, tag: &str) -> String {
     match locale {
-        ChannelLocale::Zh => format!("没有找到 {tag} 对应的待确认流程。"),
-        ChannelLocale::En => format!("No pending workflow draft found for {tag}."),
+        ChannelLocale::Zh => format!("没有找到 {tag} 对应的待确认技能。"),
+        ChannelLocale::En => format!("No pending skill draft found for {tag}."),
     }
 }
 
 pub(crate) fn skill_tag_handled(locale: ChannelLocale, tag: &str) -> String {
     match locale {
-        ChannelLocale::Zh => format!("{tag} 对应的流程已处理或已失效。"),
-        ChannelLocale::En => format!("Workflow draft {tag} was already handled or expired."),
+        ChannelLocale::Zh => format!("{tag} 对应的技能已处理或已失效。"),
+        ChannelLocale::En => format!("Skill draft {tag} was already handled or expired."),
     }
 }
 
 pub(crate) fn skill_draft_saved(locale: ChannelLocale, title: &str) -> String {
     match locale {
-        ChannelLocale::Zh => format!("已保存流程：{title}。"),
-        ChannelLocale::En => format!("Saved workflow: {title}."),
+        ChannelLocale::Zh => format!("已保存技能：{title}。"),
+        ChannelLocale::En => format!("Saved skill: {title}."),
     }
 }
 
 pub(crate) fn skill_draft_dismissed(locale: ChannelLocale) -> &'static str {
     match locale {
-        ChannelLocale::Zh => "已取消该流程草稿。",
-        ChannelLocale::En => "Dismissed the workflow draft.",
+        ChannelLocale::Zh => "已取消该技能草稿。",
+        ChannelLocale::En => "Dismissed the skill draft.",
     }
 }
 
@@ -570,8 +570,8 @@ pub(crate) fn voice_saved_echo(
 
 pub(crate) fn run_failed(locale: ChannelLocale, error: &str) -> String {
     match locale {
-        ChannelLocale::Zh => format!("任务失败：{error}"),
-        ChannelLocale::En => format!("Task failed: {error}"),
+        ChannelLocale::Zh => format!("运行失败：{error}"),
+        ChannelLocale::En => format!("Run failed: {error}"),
     }
 }
 
@@ -624,7 +624,7 @@ pub(crate) fn localized_run_failure(
             "The model service rejected this request. Please try again.",
         )),
         Some("budget_exceeded") => Some((
-            "这次任务达到了用量上限。",
+            "这次运行达到了用量上限。",
             "This run reached its usage limit.",
         )),
         Some("quota_exceeded") => Some((
@@ -654,8 +654,8 @@ pub(crate) fn localized_run_failure(
 
 pub(crate) fn run_completed_fallback(locale: ChannelLocale) -> &'static str {
     match locale {
-        ChannelLocale::Zh => "任务已完成。",
-        ChannelLocale::En => "Task completed.",
+        ChannelLocale::Zh => "运行已完成。",
+        ChannelLocale::En => "Run completed.",
     }
 }
 
@@ -785,7 +785,7 @@ pub(crate) fn interactive_view_card_hint(locale: ChannelLocale, origin: Option<&
 
 pub(crate) fn invitation_link(locale: ChannelLocale, url: &str) -> String {
     match locale {
-        ChannelLocale::Zh => format!("空间邀请链接：{url}"),
+        ChannelLocale::Zh => format!("Space 邀请链接：{url}"),
         ChannelLocale::En => format!("Space invitation link: {url}"),
     }
 }
@@ -1297,15 +1297,14 @@ mod tests {
             }
         }
         assert!(
-            queued_light_notice(ChannelLocale::Zh, true, 1, "Scout")
-                .contains("正在其他对话处理任务")
+            queued_light_notice(ChannelLocale::Zh, true, 1, "Scout").contains("正在其他对话中运行")
         );
         assert!(
             queued_light_notice(ChannelLocale::Zh, false, 2, "Scout").contains("前面还有 1 个请求")
         );
         assert!(
             !queued_light_notice(ChannelLocale::Zh, false, 2, "Scout")
-                .contains("正在其他对话处理任务")
+                .contains("正在其他对话中运行")
         );
         assert_eq!(
             queued_request_cancelled(ChannelLocale::Zh),
@@ -1315,5 +1314,275 @@ mod tests {
             queued_request_cancelled(ChannelLocale::En),
             "Cancelled the queued request."
         );
+    }
+
+    #[test]
+    fn terminology_hygiene() {
+        use neha::record::{OutgoingDraftKind, OutgoingDraftValues};
+
+        let forbidden = [
+            "流程草稿",
+            "待确认流程",
+            "已保存流程",
+            "空间邀请",
+            "保存到 Chat",
+            "Bot、Chat",
+            "\u{51ED}\u{636E}",
+            "接管",
+            "子智能体",
+        ];
+        let mut outputs = vec![
+            telegram_paired_confirmation(ChannelLocale::Zh, Some("Ada")),
+            telegram_paired_confirmation(ChannelLocale::Zh, None),
+            no_target_bot(ChannelLocale::Zh).to_owned(),
+            target_bot_unavailable(ChannelLocale::Zh).to_owned(),
+            help_text(ChannelLocale::Zh, ChannelKind::Weixin).to_owned(),
+            help_text(ChannelLocale::Zh, ChannelKind::Telegram).to_owned(),
+            ambiguous_reply(ChannelLocale::Zh).to_owned(),
+            status_read_failed(ChannelLocale::Zh, &"timeout"),
+            action_not_completed(ChannelLocale::Zh, &"timeout"),
+            no_running_task(ChannelLocale::Zh).to_owned(),
+            task_stopped(ChannelLocale::Zh).to_owned(),
+            queued_request_cancelled(ChannelLocale::Zh).to_owned(),
+            queued_status_line(ChannelLocale::Zh, 0, false, "Ada"),
+            queued_status_line(ChannelLocale::Zh, 1, true, "Ada"),
+            queued_status_line(ChannelLocale::Zh, 1, false, "Ada"),
+            queued_light_notice(ChannelLocale::Zh, true, 1, "Ada"),
+            queued_light_notice(ChannelLocale::Zh, false, 1, "Ada"),
+            queued_light_notice(ChannelLocale::Zh, false, 2, "Ada"),
+            approval_allowed(ChannelLocale::Zh).to_owned(),
+            approval_always_allowed(ChannelLocale::Zh).to_owned(),
+            approval_denied(ChannelLocale::Zh).to_owned(),
+            approval_lasting_unsupported(ChannelLocale::Zh).to_owned(),
+            approval_tag_missing(ChannelLocale::Zh, "#A1"),
+            approval_tag_handled(ChannelLocale::Zh, "#A1"),
+            question_tag_handled(ChannelLocale::Zh, "#Q1"),
+            question_tag_missing(ChannelLocale::Zh, "#Q1"),
+            question_tag_conflict(ChannelLocale::Zh, "#Q1"),
+            vault_tag_missing(ChannelLocale::Zh, "#V1"),
+            vault_tag_handled(ChannelLocale::Zh, "#V1"),
+            control_request_tag_missing(ChannelLocale::Zh, "#T1"),
+            control_request_tag_handled(ChannelLocale::Zh, "#T1"),
+            control_request_declined(ChannelLocale::Zh).to_owned(),
+            vault_declined(ChannelLocale::Zh).to_owned(),
+            skill_tag_missing(ChannelLocale::Zh, "#S1"),
+            skill_tag_handled(ChannelLocale::Zh, "#S1"),
+            skill_draft_saved(ChannelLocale::Zh, "整理照片"),
+            skill_draft_dismissed(ChannelLocale::Zh).to_owned(),
+            question_skipped(ChannelLocale::Zh).to_owned(),
+            question_choice_submitted(ChannelLocale::Zh).to_owned(),
+            question_answer_submitted(ChannelLocale::Zh).to_owned(),
+            allow_all_drafts_only(ChannelLocale::Zh).to_owned(),
+            allow_all_none(ChannelLocale::Zh).to_owned(),
+            allow_all_result(ChannelLocale::Zh, 1, 0, 0),
+            allow_all_result(ChannelLocale::Zh, 1, 1, 2),
+            chat_status_label(ChannelLocale::Zh, ChatStatus::Idle).to_owned(),
+            chat_status_label(ChannelLocale::Zh, ChatStatus::Working).to_owned(),
+            chat_status_label(ChannelLocale::Zh, ChatStatus::Waiting).to_owned(),
+            chat_status_label(ChannelLocale::Zh, ChatStatus::Failed).to_owned(),
+            quote_prefix(ChannelLocale::Zh, "问", "答"),
+            file_receive_failed(ChannelLocale::Zh, Some(&"timeout")),
+            file_receive_failed(ChannelLocale::Zh, None),
+            file_save_failed(ChannelLocale::Zh, &"timeout"),
+            message_send_failed(ChannelLocale::Zh, &"timeout"),
+            voice_saved_echo(ChannelLocale::Zh, ChannelKind::Weixin, None),
+            voice_saved_echo(ChannelLocale::Zh, ChannelKind::Telegram, Some(3)),
+            voice_saved_echo(ChannelLocale::Zh, ChannelKind::Telegram, None),
+            run_failed(ChannelLocale::Zh, "boom"),
+            run_completed_fallback(ChannelLocale::Zh).to_owned(),
+            unknown_reason(ChannelLocale::Zh).to_owned(),
+            file_too_large(ChannelLocale::Zh, "a.bin", 5),
+            page_link(
+                ChannelLocale::Zh,
+                "https://x.test",
+                "标题",
+                neha::id::Id::new(),
+                1,
+            ),
+            page_fallback(ChannelLocale::Zh, "标题", Some("摘要")),
+            page_fallback(ChannelLocale::Zh, "标题", None),
+            app_card_summary(ChannelLocale::Zh, "标题", Some("https://x.test")),
+            app_card_summary(ChannelLocale::Zh, "标题", None),
+            widget_card_summary(
+                ChannelLocale::Zh,
+                "标题",
+                Some("说明"),
+                Some("https://x.test"),
+            ),
+            widget_card_summary(ChannelLocale::Zh, "标题", None, None),
+            interactive_view_card_hint(ChannelLocale::Zh, Some("https://x.test")),
+            interactive_view_card_hint(ChannelLocale::Zh, None),
+            invitation_link(ChannelLocale::Zh, "https://x.test"),
+            action_link(ChannelLocale::Zh, "https://x.test", "dsl"),
+            keepalive_text(ChannelLocale::Zh).to_owned(),
+            terminal_assist_system(ChannelLocale::Zh).to_owned(),
+            button_allow_once(ChannelLocale::Zh).to_owned(),
+            button_always_allow(ChannelLocale::Zh).to_owned(),
+            button_deny(ChannelLocale::Zh).to_owned(),
+            button_skip(ChannelLocale::Zh).to_owned(),
+            button_decline(ChannelLocale::Zh).to_owned(),
+            button_open_control_request(ChannelLocale::Zh).to_owned(),
+            button_open_vault(ChannelLocale::Zh).to_owned(),
+            callback_already_settled(ChannelLocale::Zh).to_owned(),
+            settled_expired(ChannelLocale::Zh).to_owned(),
+            settled_question_elsewhere(ChannelLocale::Zh, true, None),
+            settled_question_elsewhere(ChannelLocale::Zh, false, Some("答")),
+            settled_question_elsewhere(ChannelLocale::Zh, false, None),
+            settled_vault_elsewhere(ChannelLocale::Zh, true).to_owned(),
+            settled_vault_elsewhere(ChannelLocale::Zh, false).to_owned(),
+            settled_control_request_elsewhere(ChannelLocale::Zh, true).to_owned(),
+            settled_control_request_elsewhere(ChannelLocale::Zh, false).to_owned(),
+            missed_notices_digest(ChannelLocale::Zh, &["动态".to_owned()]),
+        ];
+        for (allow, lasting) in [(true, true), (true, false), (false, false)] {
+            outputs.push(settled_approval_elsewhere(ChannelLocale::Zh, allow, lasting).to_owned());
+        }
+        for caution in [
+            Caution::NotUndoable,
+            Caution::ChangesSecurity,
+            Caution::SharesData,
+        ] {
+            outputs.push(caution_text(ChannelLocale::Zh, caution).to_owned());
+            outputs.push(caution_short(ChannelLocale::Zh, caution).to_owned());
+        }
+        for code in [
+            "truncated",
+            "empty_reply",
+            "rate_limited",
+            "provider_unavailable",
+            "stream_ended",
+            "filtered",
+            "context_too_long",
+            "auth_failed",
+            "request_rejected",
+            "budget_exceeded",
+            "quota_exceeded",
+            "interrupted",
+        ] {
+            outputs.push(localized_run_failure(ChannelLocale::Zh, Some(code), "raw"));
+        }
+        outputs.push(localized_run_failure(ChannelLocale::Zh, None, "raw"));
+        outputs.push(localized_run_failure(ChannelLocale::Zh, None, ""));
+        let id = neha::id::Id::new();
+        let settings = [
+            SettingsSection::Preferences,
+            SettingsSection::Models,
+            SettingsSection::Computers,
+            SettingsSection::Channels,
+            SettingsSection::Approvals,
+            SettingsSection::Usage,
+            SettingsSection::Vault,
+            SettingsSection::Account,
+            SettingsSection::General,
+            SettingsSection::Members,
+        ];
+        let mut targets = vec![
+            ActionTarget::RemoteAccess,
+            ActionTarget::PluginAddUrl {
+                add_url: "https://mcp.test".to_owned(),
+                name: Some("MCP".to_owned()),
+            },
+            ActionTarget::PluginsTab {
+                tab: PluginsTab::Discover,
+            },
+            ActionTarget::PluginsTab {
+                tab: PluginsTab::Added,
+            },
+            ActionTarget::Plugin {
+                plugin: "office".to_owned(),
+            },
+            ActionTarget::Automations,
+            ActionTarget::Board {
+                board_id: id,
+                open: BoardOpen::View,
+            },
+            ActionTarget::Board {
+                board_id: id,
+                open: BoardOpen::Share,
+            },
+            ActionTarget::Group {
+                group_id: id,
+                open: GroupOpen::View,
+            },
+            ActionTarget::Group {
+                group_id: id,
+                open: GroupOpen::Members,
+            },
+        ];
+        for section in settings {
+            for add in [false, true] {
+                targets.push(ActionTarget::Settings {
+                    section,
+                    add,
+                    computer_id: None,
+                });
+            }
+        }
+        for target in &targets {
+            outputs.push(action_guidance(ChannelLocale::Zh, target));
+        }
+        let scopes = vec![
+            ApprovalScope::Shell {
+                prefix: "ls".to_owned(),
+            },
+            ApprovalScope::Files {
+                path: "/tmp".to_owned(),
+            },
+            ApprovalScope::Root {},
+            ApprovalScope::Tool {
+                tool: "shell".to_owned(),
+            },
+            ApprovalScope::Script {
+                skill: "整理".to_owned(),
+                script: "run.py".to_owned(),
+            },
+            ApprovalScope::Server {
+                server: "docs".to_owned(),
+            },
+            ApprovalScope::Screen {},
+            ApprovalScope::LocalComputer { computer: id },
+            ApprovalScope::AppControl { computer: id },
+            ApprovalScope::AppGrant {
+                computer: id,
+                app_id: "app".to_owned(),
+                app_name: "Notes".to_owned(),
+                allow_foreground: false,
+                also_allow_local: false,
+            },
+            ApprovalScope::AppGrant {
+                computer: id,
+                app_id: "app".to_owned(),
+                app_name: "Notes".to_owned(),
+                allow_foreground: true,
+                also_allow_local: false,
+            },
+            ApprovalScope::ComputerUpdate { computer: id },
+            ApprovalScope::Grant {
+                folder: "/tmp".to_owned(),
+            },
+            ApprovalScope::ReadGrant {
+                folder: "/tmp".to_owned(),
+            },
+            ApprovalScope::Legacy("旧范围".to_owned()),
+        ];
+        for scope in &scopes {
+            outputs.push(scope_text(ChannelLocale::Zh, scope));
+        }
+        let draft = OutgoingDraft {
+            source: "mail".to_owned(),
+            kind: OutgoingDraftKind::Email,
+            values: OutgoingDraftValues {
+                to: "ada@example.com".to_owned(),
+                subject: Some("主题".to_owned()),
+                body: "正文".to_owned(),
+            },
+            ..OutgoingDraft::default()
+        };
+        outputs.push(outgoing_draft_text(ChannelLocale::Zh, &draft));
+        for output in &outputs {
+            for term in forbidden {
+                assert!(!output.contains(term), "{term} in {output}");
+            }
+        }
     }
 }

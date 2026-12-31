@@ -8,7 +8,7 @@
     "smoke": "node smoke.mjs"
   },
   "devDependencies": {
-    "playwright": "1.57.0"
+    "playwright": "1.66.1"
   },
   "engines": {
     "node": ">=22"

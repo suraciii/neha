@@ -64,6 +64,15 @@ import { LoadingState } from "@/shared/ui/Spinner";
 import { BackgroundProcessPeek } from "@/widgets/background-processes";
 import { ComputerUpdateControls, ComputerUpdatePolicyControl } from "@/widgets/computer-update";
 import {
+  type ActiveWorkController,
+  activeCounts,
+  createActiveWorkController,
+  isAggregate,
+  runTitle,
+  waitingIcon,
+  waitingRun,
+} from "../model/activeWork";
+import {
   canStopHostedComputer,
   computerKind,
   computerSharing,
@@ -76,6 +85,7 @@ import {
 } from "../model/computer";
 import { planProgress } from "../model/runs";
 import type { ScreenState } from "../model/screen";
+import ActiveCounts from "./active/ActiveCounts";
 import { exportConversation } from "./exportConversation";
 import { preloadScreenPanel, screenAvailable } from "./preloadScreenPanel";
 import SidebarSchedule, { type SidebarScheduleProps } from "./SidebarSchedule";
@@ -133,6 +143,10 @@ interface ComputerPanelProps {
   // writes; the panel is handed the record as one group so a standalone panel
   // (or a Group's panel) simply leaves the section out.
   schedule?: SidebarScheduleProps;
+  // The Bot's live active work, shared with the Chat page's queue row and
+  // drawer. Standalone panels read it themselves.
+  activeWork?: ActiveWorkController;
+  onOpenActiveWork?: (trigger: HTMLElement) => void;
 }
 
 // The Chat's current state in the reader's language. A wait names the User it
@@ -458,10 +472,25 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   );
   const paused = () => props.connectionUncertain === true;
   const effectiveStatus = () => (paused() && props.status === "working" ? "idle" : props.status);
-  const activeWork = () =>
+  const chatWorking = () =>
     effectiveStatus() === "working" ||
     effectiveStatus() === "waiting" ||
     effectiveStatus() === "failed";
+  const localActiveWork =
+    props.activeWork === undefined
+      ? createActiveWorkController({
+          commands: props.commands,
+          botId: () => props.bot?.id ?? null,
+          uncertain: () => paused(),
+        })
+      : null;
+  const activeWork = () => props.activeWork ?? localActiveWork!;
+  const activeData = () => activeWork().data();
+  const activeTotal = () => activeCounts(activeData()).total;
+  const showSummary = () => {
+    const data = activeData();
+    return data !== null && isAggregate(data, props.conversationId);
+  };
   // The Computers the panel offers: the Bot's Home Computer, then each Local
   // Computer a Computer Grant lets it use. Each machine keeps its own row.
   const targets = (): PanelTarget[] => {
@@ -478,7 +507,7 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   // The Computer the Run works on now: the newest action's target while the Run
   // is in flight. No grant means the only target is the Home Computer.
   const actingId = (): string | null => {
-    if (!activeWork()) return null;
+    if (!chatWorking()) return null;
     const acting = latestActionComputer(props.activity, props.bot?.computer ?? null);
     return acting !== null && targets().some((target) => target.id === acting) ? acting : null;
   };
@@ -983,7 +1012,11 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   let recentGeneration = 0;
   let recentKey = "";
   createEffect(
-    () => ({ bot: props.bot?.id ?? null, idle: !activeWork(), uncertain: paused() }),
+    () => ({
+      bot: props.bot?.id ?? null,
+      idle: !chatWorking() && activeTotal() === 0,
+      uncertain: paused(),
+    }),
     ({ bot, idle, uncertain }) => {
       const key = `${bot ?? ""}:${idle ? 1 : 0}:${uncertain ? 1 : 0}`;
       if (key === recentKey) return;
@@ -1089,7 +1122,44 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   return (
     <>
       {/* Only the summary belongs here. An idle Chat shows the last Run. */}
-      <Show when={activeWork()}>
+      <Show when={showSummary()}>
+        {(() => {
+          const data = () => activeData();
+          const waiting = () => waitingRun(data());
+          return (
+            <section class="computer__work" aria-labelledby="computer-work-title">
+              <h3 class="computer__work-title" id="computer-work-title">
+                {t("computer.work.title")}
+              </h3>
+              <button
+                type="button"
+                class={`computer__summary${waiting() !== null || paused() ? " computer__summary--clue" : ""}`}
+                onClick={(event) => props.onOpenActiveWork?.(event.currentTarget)}
+              >
+                <span class="computer__summary-lead">
+                  <ActiveCounts data={data()} offline={paused()} />
+                  <Icon name="chevron-right" size="sm" />
+                </span>
+                <Show when={paused()}>
+                  <span class="computer__summary-clue">
+                    <Icon name="wifi-off" size="sm" />
+                    <span>{t("active.offline")}</span>
+                  </span>
+                </Show>
+                <Show when={!paused() && waiting()}>
+                  {(run) => (
+                    <span class="computer__summary-clue computer__summary-clue--wait">
+                      <Icon name={waitingIcon(run().waiting_kind)} size="sm" />
+                      <span>{runTitle(run())}</span>
+                    </span>
+                  )}
+                </Show>
+              </button>
+            </section>
+          );
+        })()}
+      </Show>
+      <Show when={!showSummary() && chatWorking()}>
         <section class="computer__work" aria-labelledby="computer-work-title">
           <h3 class="computer__work-title" id="computer-work-title">
             {t("computer.work.title")}
@@ -1108,7 +1178,7 @@ export default function ComputerPanel(props: ComputerPanelProps) {
           work stays above the words that describe the Bot. */}
       <About description={props.bot?.description ?? ""} />
 
-      <Show when={!activeWork() && recentRun()}>
+      <Show when={!showSummary() && !chatWorking() && activeTotal() === 0 && recentRun()}>
         {(entry) => (
           <section
             class="computer__work computer__work--recent"

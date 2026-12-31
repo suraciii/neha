@@ -24,12 +24,14 @@ import type {
   ResponseMode,
   Rule,
   RunActivity,
+  RunListItem,
   Skill,
   ThinkingLevel,
   User,
   VoiceConfig,
 } from "@/shared/api";
 import type { WriteOutcome } from "@/shared/lib/errors";
+import type { ActiveWorkFocus } from "../../model/activeWork";
 import type { AutomationState } from "../../model/automation";
 import type { MemorySave } from "../../model/botPage";
 import type { Draft } from "../../model/botPanel";
@@ -79,6 +81,9 @@ export interface BotPanelWorkspacePort {
   templateLink: Accessor<BotTemplateStatusResult | null>;
   channelsEnabled: Accessor<boolean | undefined>;
   settingsOpen: Accessor<boolean | undefined>;
+  runEvents?: Accessor<number>;
+  connectionUncertain?: Accessor<boolean>;
+  current?: Accessor<ActiveWorkFocus | null>;
 }
 
 // The writes the page performs. The Chat runtime satisfies this port
@@ -132,6 +137,8 @@ export interface BotPanelNavPort {
   openApprovals?: () => void;
   openComputers?: () => void;
   openRun?: (run: string, trigger: HTMLElement) => void;
+  openActiveRun?: (run: RunListItem) => void;
+  openConcurrencySettings?: () => void;
 }
 
 // The 3-method notifications port: whether one scope is muted or busy, and the

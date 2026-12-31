@@ -241,7 +241,7 @@ function formatComputerStatus(status, locale) {
   if (status === "Offline") return "离线";
   if (status === "Online") return "在线";
   if (status === "Pairing") return "配对中";
-  if (status === "Being watched remotely") return "正在被远程查看";
+  if (status === "Being watched remotely") return "正在被远程观看";
   if (status === "Controlled remotely") return "正在被远程控制";
   if (status === "Needs update") return "需要更新";
   if (status === "Space needs update") return "需要更新 Space";
@@ -462,8 +462,8 @@ function buildChineseMessages(appName) {
     trayTooltip: (/** @type {string} */ status) => `${appName} — 本地电脑：${status}`,
     trayTooltipVoice: (/** @type {string} */ status, /** @type {string} */ callLabel) =>
       `${appName} — 本地电脑：${status} — ${callLabel}`,
-    voiceCallActive: "语音通话进行中",
-    voiceCallActiveWithBot: (/** @type {string} */ bot) => `与 ${bot} 语音通话中`,
+    voiceCallActive: "语音对话进行中",
+    voiceCallActiveWithBot: (/** @type {string} */ bot) => `与 ${bot} 语音对话中`,
     voiceCallHangUp: "挂断语音",
     localComputerStatus: (/** @type {string} */ status) => `本地电脑：${status}`,
     remoteAccessOff: "远程访问：未开启",
@@ -567,7 +567,7 @@ function buildChineseMessages(appName) {
       `重启 ${appName} 以安装每日构建 #${run}？`,
     updateRestartAction: "重启并更新",
     updateStopDetail: "本地 Space 和本地电脑将临时停止。",
-    updateStopDetailRemote: "本地 Space 和本地电脑将临时停止。当前的远程查看或控制会话将断开。",
+    updateStopDetailRemote: "本地 Space 和本地电脑将临时停止。当前的远程观看或控制会话将断开。",
     quitFailedTitle: `${appName} 没有退出`,
     quitFailedMessage: `${appName} 无法停止本地 Space 或本地电脑。请再次退出以重试。`,
     keepRunningNoticeTitle: `${appName} 仍在运行`,

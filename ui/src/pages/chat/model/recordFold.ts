@@ -274,6 +274,16 @@ function foldBoardMessageUnread(
 export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
   if (host.notifications.applyEvent(event)) return;
   host.desktop.notify(event);
+  if (
+    event.kind.startsWith("neha.run.") ||
+    event.kind.startsWith("neha.approval.") ||
+    event.kind.startsWith("neha.question.") ||
+    event.kind.startsWith("neha.vault.") ||
+    event.kind.startsWith("neha.credential.") ||
+    event.kind.startsWith("neha.computer.")
+  ) {
+    host.setRunEvents?.((count) => count + 1);
+  }
   // A Computer notice can change a cached Conversation's Computer snapshot:
   // move the generation so hydration drops the older Computer record.
   if (event.kind.startsWith("neha.computer.")) host.noteComputerChanged?.();

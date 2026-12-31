@@ -1,5 +1,6 @@
 use super::super::*;
 use super::test_support::*;
+use neha::record::RunOrigin;
 use neha_record::state::{ModelView, RunStatus};
 
 fn empty_history_snapshot() -> neha_record_sql::store::read::HistorySnapshot {
@@ -7264,7 +7265,8 @@ mod read_details {
     use super::*;
     use crate::commands::reasoning_row;
     use neha::surface::{
-        CommandCall, RunItemDetail, RunItemTarget, RunList, RunTrace, TraceAction, TraceDirection,
+        BotActiveRuns, CommandCall, RunItemDetail, RunItemTarget, RunList, RunTrace, TraceAction,
+        TraceDirection,
     };
     use neha_loop::model::ReasoningCapture;
     use neha_record::state::{
@@ -7505,6 +7507,237 @@ mod read_details {
                 .await
                 .unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn bot_active_runs_scopes_titles_stop_and_process_to_the_reader() {
+        let details = Details::open().await;
+        let member = details.outsider();
+        let group = Id::new();
+        let group_run = {
+            let mut run = run_view(None);
+            run.id = Id::new();
+            run.bot = details.bot;
+            run.chat = group;
+            run.acting = details.owner.id;
+            run.status = RunStatus::Running;
+            run.seq = Seq::from_i64(10).unwrap();
+            run
+        };
+        let message = Id::new();
+        details
+            .space
+            .record(
+                Id::new(),
+                "active-message",
+                vec![EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(details.owner.id),
+                    json!({
+                        "message": message,
+                        "chat": details.chat,
+                        "text": "整理周五的演示提纲。后面还有更多内容",
+                    }),
+                )],
+                json!({}),
+            )
+            .await;
+        let chat_run = {
+            let mut run = run_view(None);
+            run.id = Id::new();
+            run.bot = details.bot;
+            run.chat = details.chat;
+            run.acting = details.owner.id;
+            run.message = message;
+            run.status = RunStatus::Running;
+            run.seq = Seq::from_i64(11).unwrap();
+            run
+        };
+        {
+            let mut state = details.space.plane.state.write().unwrap();
+            state.runs.remove(&details.run.id);
+            state.bots.get_mut(&details.bot).unwrap().access = neha::record::BotAccess::Everyone;
+            state.groups.insert(
+                group,
+                GroupView {
+                    description: None,
+                    id: group,
+                    owner: details.owner.id,
+                    name: "Shared".to_owned(),
+                    created: Timestamp::UNIX_EPOCH,
+                    members: Vec::new(),
+                    everyone: Some(neha::record::GroupRole::Read),
+                    status: ChatStatus::Idle,
+                    active_runs: Vec::new(),
+                    deleted_bots: Vec::new(),
+                    board_id: None,
+                    archived: false,
+                    background: None,
+                    canvas: None,
+                    canvas_present: None,
+                    last_message_preview: None,
+                    has_archived_tasks: None,
+                },
+            );
+            state.runs.insert(group_run.id, group_run.clone());
+            state.runs.insert(chat_run.id, chat_run.clone());
+        }
+
+        let member_view = details
+            .call(
+                &member,
+                CommandCall::BotActiveRuns(BotActiveRuns { bot: details.bot }),
+            )
+            .await
+            .unwrap();
+        let member_runs = member_view["runs"].as_array().unwrap();
+        assert_eq!(member_runs.len(), 1, "{member_view}");
+        assert_eq!(member_runs[0]["run"], json!(group_run.id));
+        assert_eq!(member_runs[0]["conversation_name"], json!("Shared"));
+        assert_eq!(member_runs[0]["can_stop"], json!(false));
+        assert_eq!(member_runs[0]["can_view_process"], json!(false));
+        assert!(
+            !member_view.to_string().contains(&chat_run.id.to_string()),
+            "a member never reads the owner's private Chat run: {member_view}"
+        );
+        assert_eq!(
+            refused(
+                details
+                    .call(
+                        &member,
+                        CommandCall::BotActiveRuns(BotActiveRuns { bot: Id::new() }),
+                    )
+                    .await
+            )
+            .code(),
+            ErrorCode::NotFound
+        );
+
+        let owner_view = details
+            .call(
+                &details.owner,
+                CommandCall::BotActiveRuns(BotActiveRuns { bot: details.bot }),
+            )
+            .await
+            .unwrap();
+        let owner_runs = owner_view["runs"].as_array().unwrap();
+        assert_eq!(owner_runs.len(), 2, "{owner_view}");
+        let chat_row = owner_runs
+            .iter()
+            .find(|run| run["run"] == json!(chat_run.id))
+            .expect("the owner sees the private Chat run");
+        assert_eq!(chat_row["title"], json!("整理周五的演示提纲"));
+        assert!(chat_row.get("conversation_name").is_none());
+        assert_eq!(chat_row["can_stop"], json!(true));
+        assert_eq!(chat_row["can_view_process"], json!(true));
+        let group_row = owner_runs
+            .iter()
+            .find(|run| run["run"] == json!(group_run.id))
+            .expect("the owner sees the shared Group run");
+        assert_eq!(group_row["conversation_name"], json!("Shared"));
+        assert_eq!(group_row["thread_id"], json!(group_run.message));
+        assert_eq!(group_row["can_stop"], json!(true));
+        assert_eq!(group_row["can_view_process"], json!(true));
+    }
+
+    #[tokio::test]
+    async fn bot_active_runs_reads_local_offline_from_the_link_table() {
+        let details = Details::open().await;
+        let local = Id::new();
+        let queued_automation = {
+            let mut run = run_view(None);
+            run.id = Id::new();
+            run.bot = details.bot;
+            run.chat = details.chat;
+            run.acting = details.owner.id;
+            run.origin = RunOrigin::Automation;
+            run.status = RunStatus::Queued;
+            run.seq = Seq::from_i64(12).unwrap();
+            run
+        };
+        let parked_running = {
+            let mut run = run_view(None);
+            run.id = Id::new();
+            run.bot = details.bot;
+            run.chat = details.chat;
+            run.acting = details.owner.id;
+            run.status = RunStatus::Running;
+            run.seq = Seq::from_i64(11).unwrap();
+            run
+        };
+        {
+            let mut state = details.space.plane.state.write().unwrap();
+            state.runs.remove(&details.run.id);
+            state.bots.get_mut(&details.bot).unwrap().computer = local;
+            state.computers.insert(
+                local,
+                neha_record::entities::recorded_computer(
+                    local,
+                    details.owner.id,
+                    "local".to_owned(),
+                    "/work".to_owned(),
+                    "pluto".to_owned(),
+                    neha::record::ComputerSharing::Shared,
+                    false,
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap(),
+            );
+            assert!(
+                state.computers[&local].online,
+                "the recorded Computer view stays online; the link table decides"
+            );
+            state
+                .runs
+                .insert(queued_automation.id, queued_automation.clone());
+            state.runs.insert(parked_running.id, parked_running.clone());
+        }
+
+        let offline = details
+            .call(
+                &details.owner,
+                CommandCall::BotActiveRuns(BotActiveRuns { bot: details.bot }),
+            )
+            .await
+            .unwrap();
+        let offline_runs = offline["runs"].as_array().unwrap();
+        assert_eq!(offline_runs.len(), 2, "{offline}");
+        for row in offline_runs {
+            assert_eq!(row["queue_reason"], json!("computer_offline"), "{offline}");
+            assert_eq!(row["computer_name"], json!("pluto"), "{offline}");
+        }
+        assert_eq!(offline["executing_main"], json!(0), "{offline}");
+        assert_eq!(offline["queued_main"], json!(2), "{offline}");
+
+        let (frames, _incoming) = tokio::sync::mpsc::channel(1);
+        let _link = details.space.plane.links.connect(
+            local,
+            frames,
+            crate::computer_link::AccessCapabilities::UNSUPPORTED,
+        );
+        let online = details
+            .call(
+                &details.owner,
+                CommandCall::BotActiveRuns(BotActiveRuns { bot: details.bot }),
+            )
+            .await
+            .unwrap();
+        let online_runs = online["runs"].as_array().unwrap();
+        assert_eq!(online_runs.len(), 2, "{online}");
+        let reasons: Vec<&str> = online_runs
+            .iter()
+            .map(|row| row["queue_reason"].as_str().unwrap())
+            .collect();
+        assert!(reasons.contains(&"slot"), "{online}");
+        assert!(reasons.contains(&"prior_turn"), "{online}");
+        assert!(
+            online_runs
+                .iter()
+                .all(|row| row.get("computer_name").is_none()),
+            "{online}"
+        );
     }
 
     fn action(step: u32, tool: &str, arguments: Value, output: &str) -> ActionView {

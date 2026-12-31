@@ -630,6 +630,7 @@ export class FakeCommands {
       case "memory_save":
       case "memory_remove":
         return rulesCommand(ctx, name, args);
+      case "bot_active_runs":
       case "run_list":
       case "run_trace":
       case "run_item_detail":

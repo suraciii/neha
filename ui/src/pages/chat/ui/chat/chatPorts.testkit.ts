@@ -12,6 +12,7 @@ import type {
   AttentionEntry,
   BoardView,
   Bot,
+  BotActiveRunsResult,
   BotTemplateStatusResult,
   CatalogVendor,
   Chat,
@@ -210,6 +211,12 @@ export interface ChatFlatProps {
   inFlightMode: InFlightMode;
   // The followed Run waits; the Chat shows the place it holds.
   queue: RunProgress | null;
+  // The queued Run's Bot, when a Group Thread shows a queue for one Bot.
+  queueBot?: { id: string; name: string } | null;
+  // The Bot's live active work, read by the page.
+  activeWork?: BotActiveRunsResult | null;
+  runEvents?: number;
+  onOpenActiveWork?: (trigger: HTMLElement, botId?: string) => void;
   // The followed Run is queued with no running predecessor (busy elsewhere).
   queuedOnly?: boolean;
   // A Run of this Chat is active, whether or not this page follows it. The
@@ -256,8 +263,6 @@ export interface ChatFlatProps {
   onClearGroupMembersRequest?: () => void;
   // Stops the working target. It answers no approval and sends no Message.
   onStop: () => void;
-  // Cancels the followed queued Run without stopping a working predecessor.
-  onCancelQueued?: () => void;
   // Saves the Model and thinking level of this Chat's Bot in place, from the
   // composer's value. Only the Bot's owner writes it.
   onBotModel?: (model: string | null, thinking: ThinkingLevel | null) => Promise<boolean>;
@@ -565,6 +570,10 @@ export function chatPortsFromFlat(flat: Record<string, unknown>): ChatViewProps 
       status: read("status"),
       inFlightMode: read("inFlightMode"),
       queue: read("queue"),
+      queueBot: read("queueBot"),
+      activeWork: read("activeWork"),
+      runEvents: () => (flat.runEvents as number | undefined) ?? 0,
+      onOpenActiveWork: fn("onOpenActiveWork"),
       queuedOnly: read("queuedOnly"),
       busy: read("busy"),
       canStop: read("canStop"),
@@ -620,7 +629,6 @@ export function chatPortsFromFlat(flat: Record<string, unknown>): ChatViewProps 
       onDeclineCredential: fn("onDeclineCredential"),
       onAllowAll: fn("onAllowAll"),
       onStop: fn("onStop"),
-      onCancelQueued: fn("onCancelQueued"),
       onBotModel: fn("onBotModel"),
       onRetryConversation: fn("onRetryConversation"),
       onRefreshConversation: fn("onRefreshConversation"),

@@ -1023,8 +1023,8 @@ fn channel_outbound_localizes_truncated_and_empty_reply_in_zh_and_en() {
             );
             assert!(
                 text.starts_with(match locale {
-                    ChannelLocale::Zh => "任务失败：",
-                    ChannelLocale::En => "Task failed: ",
+                    ChannelLocale::Zh => "运行失败：",
+                    ChannelLocale::En => "Run failed: ",
                 }),
                 "failure prefix stays localized: {text}"
             );
@@ -1094,14 +1094,14 @@ fn channel_outbound_localizes_interrupted_runs_in_zh_and_en() {
     let zh = copy::localized_run_failure(ChannelLocale::Zh, Some("interrupted"), raw);
     assert_eq!(
         zh,
-        "任务失败：服务刚刚重启，上一步操作的结果无法确认，已暂停。回复「继续」让我检查状态后接着处理。"
+        "运行失败：服务刚刚重启，上一步操作的结果无法确认，已暂停。回复「继续」让我检查状态后接着处理。"
     );
     assert!(!zh.contains("the Space stopped before the run finished"));
 
     let en = copy::localized_run_failure(ChannelLocale::En, Some("interrupted"), raw);
     assert_eq!(
         en,
-        "Task failed: The service restarted before the last action could be confirmed, so I paused here. Reply \"continue\" for me to check the state and pick up."
+        "Run failed: The service restarted before the last action could be confirmed, so I paused here. Reply \"continue\" for me to check the state and pick up."
     );
     assert!(!en.contains("the Space stopped before the run finished"));
 
@@ -2733,7 +2733,7 @@ fn an_invitation_link_is_sent_once_and_formats_without_extra_fields() {
     );
     assert_eq!(
         invitation_delivery_text("https://neha.example/space-invite#secret"),
-        "空间邀请链接：https://neha.example/space-invite#secret"
+        "Space 邀请链接：https://neha.example/space-invite#secret"
     );
 }
 

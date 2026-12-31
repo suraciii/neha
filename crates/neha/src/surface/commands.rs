@@ -15,17 +15,18 @@ use crate::seq::Seq;
 
 use super::{
     AutomationCreate, AutomationFire, AutomationWebhookSecretGenerate, AutomationWebhookTest,
-    BackgroundProcessInspect, BackgroundProcessList, BackgroundProcessStop, BotCreate, BotSharing,
-    BotTempChatCreate, BotTempChatRevoke, BotTempChatStatus, BotTemplateExport, BotTemplateImport,
-    BotTemplatePreview, BotTemplatePublish, BotTemplateRevoke, BotTemplateStatus, BotUpdate,
-    CatalogSearch, ComputerCreate, ComputerSshCreate, ComputerSshProbe, ComputerSshUpdate,
-    ComputerUpdate, DeferredWakeCancel, DeferredWakeList, EntityResolve, GroupCreate, GroupUpdate,
-    LabsSet, LibraryPageCursor, LibraryPinKind, McpAdd, McpAppCall, McpAppResource, McpSignInStart,
-    MessageSend, ModelOverrideField, ModelSet, ModelSetEnabled, ProviderAdd, ProviderConnect,
-    ProviderEdit, ProviderPreview, ProviderProtocol, ProviderTest, RunItemDetail, RunList,
-    RunTrace, Search, SkillAdd, SkillDraftConfirm, SkillDraftDismiss, SkillDraftShow,
-    SkillSaveUndo, SkillUpdate, SpaceQuotaDefaultSet, SpaceQuotaMemberSet, StoredWebSearchConfig,
-    UsageSummaryRequest, VaultSecret, VaultSet, VaultSubmission, VaultUpdate,
+    BackgroundProcessInspect, BackgroundProcessList, BackgroundProcessStop, BotActiveRuns,
+    BotCreate, BotSharing, BotTempChatCreate, BotTempChatRevoke, BotTempChatStatus,
+    BotTemplateExport, BotTemplateImport, BotTemplatePreview, BotTemplatePublish,
+    BotTemplateRevoke, BotTemplateStatus, BotUpdate, CatalogSearch, ComputerCreate,
+    ComputerSshCreate, ComputerSshProbe, ComputerSshUpdate, ComputerUpdate, DeferredWakeCancel,
+    DeferredWakeList, EntityResolve, GroupCreate, GroupUpdate, LabsSet, LibraryPageCursor,
+    LibraryPinKind, McpAdd, McpAppCall, McpAppResource, McpSignInStart, MessageSend,
+    ModelOverrideField, ModelSet, ModelSetEnabled, ProviderAdd, ProviderConnect, ProviderEdit,
+    ProviderPreview, ProviderProtocol, ProviderTest, RunItemDetail, RunList, RunTrace, Search,
+    SkillAdd, SkillDraftConfirm, SkillDraftDismiss, SkillDraftShow, SkillSaveUndo, SkillUpdate,
+    SpaceQuotaDefaultSet, SpaceQuotaMemberSet, StoredWebSearchConfig, UsageSummaryRequest,
+    VaultSecret, VaultSet, VaultSubmission, VaultUpdate,
 };
 
 /// Which archived Tasks or Threads a list read returns.
@@ -1033,6 +1034,9 @@ pub enum CommandCall {
     },
     /// Lists the Runs the caller acts for.
     RunList(RunList),
+    /// Reads one Bot's live active main work and concurrency occupancy, scoped
+    /// to the Conversations the caller may read.
+    BotActiveRuns(BotActiveRuns),
     /// Reads one Run's steps and merged tool calls, one page at a time.
     RunTrace(RunTrace),
     /// Reads one step's reasoning or one action's full input and output.

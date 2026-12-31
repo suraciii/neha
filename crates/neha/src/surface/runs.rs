@@ -105,6 +105,81 @@ pub struct BotConcurrency {
     pub effective_limit: u32,
 }
 
+/// The kind of human input a waiting Run stands on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum RunWaitingKind {
+    /// Waiting on a tool or action Approval.
+    Approval,
+    /// Waiting on a Bot Question.
+    Question,
+    /// Waiting on a Vault Credential request.
+    Credential,
+    /// Waiting on screen control or a takeover request.
+    Control,
+}
+
+/// The short action category a running Run is doing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum RunStepKind {
+    /// Running a command or managing a process.
+    Command,
+    /// Reading a web page or searching the web.
+    Browsing,
+    /// Reading, writing, or editing a file.
+    Editing,
+    /// Thinking, waiting on the Model, or working without a named action.
+    Thinking,
+}
+
+/// Why a queued or recovering Run has not started yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum RunQueueReason {
+    /// Waiting for one of the Bot's main Run slots.
+    Slot,
+    /// Waiting behind an earlier active Run in the same Conversation lane.
+    PriorTurn,
+    /// Waiting to resume after the Space restarted.
+    Recovering,
+    /// Waiting for a Local Computer that is offline.
+    ComputerOffline,
+}
+
+/// The parameters of `bot_active_runs`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct BotActiveRuns {
+    /// The Bot whose active work is read.
+    pub bot: Id,
+}
+
+/// The answer to `bot_active_runs`: one Bot's live main work, scoped to what
+/// the caller may read.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct BotActiveRunsResult {
+    /// The Bot the answer describes.
+    pub bot: Id,
+    /// Main Runs executing now, including Runs in Conversations the caller
+    /// cannot read.
+    pub executing_main: u32,
+    /// The effective per-Bot main Run limit.
+    pub max_concurrent_runs_per_bot: u32,
+    /// Readable main Runs waiting in a queue.
+    pub queued_main: u32,
+    /// Readable main Runs waiting for the acting User.
+    pub waiting_main: u32,
+    /// Executing main Runs in Conversations the caller cannot read.
+    pub opaque_busy_count: u32,
+    /// The readable active main Runs, grouped by status order.
+    pub runs: Vec<RunListItem>,
+}
+
 /// One Run as a list or a details header reports it.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "surface.ts")]
@@ -121,10 +196,68 @@ pub struct RunListItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub reply: Option<Id>,
-    /// The Subagent's title, when this Run belongs to a Subagent.
+    /// The Run's human-readable title: the Subagent title for a Subagent Run,
+    /// or the Board Task, Thread root, Automation, or trigger-Message title
+    /// for a main Run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub title: Option<String>,
+    /// The Group or Board Thread the Run works in, when it belongs to one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub thread_id: Option<Id>,
+    /// The Group or Board name the Run works in; absent for a 1:1 Chat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub conversation_name: Option<String>,
+    /// When the Run was queued, for active rows' elapsed time.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub queued_at: Option<Timestamp>,
+    /// The current step in plain words: a doing plan entry or the latest
+    /// process action's short label.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub current_step_label: Option<String>,
+    /// The action category when no step label names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub current_step_kind: Option<RunStepKind>,
+    /// The kind of human input a waiting Run stands on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub waiting_kind: Option<RunWaitingKind>,
+    /// The identity of the waiting card: an Approval, Question, Credential
+    /// request, or control request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub waiting_target: Option<Id>,
+    /// Why a queued or recovering Run has not started.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub queue_reason: Option<RunQueueReason>,
+    /// The queued Run's place in its Bot's slot queue, when it waits for a
+    /// slot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub position: Option<u32>,
+    /// Whether a queued Run is parked because the Bot is at its concurrency
+    /// limit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub busy_elsewhere: Option<bool>,
+    /// Whether the caller may stop this Run.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub can_stop: Option<bool>,
+    /// Whether the caller may read this Run's process trace.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub can_view_process: Option<bool>,
+    /// The Computer a queued Run waits for, when it is offline.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub computer_name: Option<String>,
     /// Where it came from.
     pub origin: RunOrigin,
     /// Its status.
