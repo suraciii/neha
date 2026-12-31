@@ -12,8 +12,8 @@ use super::activity::{ensure_no_activity, refresh_activity};
 use super::agent::BotAppState;
 use super::connection::SharedConnection;
 use super::observe::{
-    MAX_DEPTH, MAX_OBSERVE_ELEMENTS, TargetRef, authorize_app, call, invalid, resolve_app_identity,
-    resolve_app_scope, resolve_point_scope, resolve_target_scope,
+    MAX_DEPTH, MAX_OBSERVE_ELEMENTS, TargetRef, authorize_app, call, invalid, is_expired_app_error,
+    resolve_app_identity, resolve_app_scope, resolve_point_scope, resolve_target_scope,
 };
 use super::preview::capture_preview;
 use super::protocol::{ClientConfig, NativeError, Platform};
@@ -155,7 +155,7 @@ where
     }
     let (app_ref, app_handle, window) =
         resolve_point_scope(connection, state, config, app_context, window_context).await?;
-    authorize_app(connection, state, config, &app_ref, authorized_app_id).await?;
+    authorize_app(state, &app_ref, Some(&app_handle), authorized_app_id)?;
     ensure_no_activity(state, &app_handle, Some(&window))?;
     let (px, py) = state
         .coordinates
@@ -173,7 +173,13 @@ where
     {
         object.insert("modifiers".to_owned(), modifiers_json(modifiers));
     }
-    let result = call(connection, config, "click", params).await?;
+    let result = call(connection, config, "click", params).await;
+    if let Err(error) = &result
+        && is_expired_app_error(error)
+    {
+        state.forget_app(&app_ref);
+    }
+    let result = result?;
     expect_dispatched(&result, "click")?;
     Ok((app_ref, app_handle, window))
 }
@@ -225,16 +231,20 @@ where
             }
             let target = resolve_target_scope(state, target, app_context, window_context)?;
             authorize_app(
-                connection,
                 state,
-                config,
                 &target.app_ref,
+                Some(&target.app_handle),
                 authorized_app_id,
-            )
-            .await?;
+            )?;
             ensure_no_activity(state, &target.app_handle, target.window_id.as_deref())?;
             let params = Value::Object(element_params(&target));
-            let result = call(connection, config, "mouseMove", params).await?;
+            let result = call(connection, config, "mouseMove", params).await;
+            if let Err(error) = &result
+                && is_expired_app_error(error)
+            {
+                state.forget_app(&target.app_ref);
+            }
+            let result = result?;
             expect_dispatched(&result, "mouseMove")?;
             Ok((target.app_ref, target.app_handle, target.window_id))
         }
@@ -245,7 +255,7 @@ where
             };
             let (app_ref, app_handle, window) =
                 resolve_point_scope(connection, state, config, app_context, window_context).await?;
-            authorize_app(connection, state, config, &app_ref, authorized_app_id).await?;
+            authorize_app(state, &app_ref, Some(&app_handle), authorized_app_id)?;
             ensure_no_activity(state, &app_handle, Some(&window))?;
             let (px, py) = state
                 .coordinates
@@ -256,7 +266,13 @@ where
                 "mouseMove",
                 json!({"appHandle": app_handle, "windowId": window, "x": px, "y": py}),
             )
-            .await?;
+            .await;
+            if let Err(error) = &result
+                && is_expired_app_error(error)
+            {
+                state.forget_app(&app_ref);
+            }
+            let result = result?;
             expect_dispatched(&result, "mouseMove")?;
             Ok((app_ref, app_handle, Some(window)))
         }
@@ -296,6 +312,47 @@ where
     // windows stay queued for their own checks and observations.
     state.last_scope = None;
     refresh_activity(connection, config, state).await?;
+    let mut expired_app_ref = None;
+    let result = perform_action_inner(
+        connection,
+        state,
+        config,
+        app_context,
+        window_context,
+        action,
+        authorized_app_id,
+        allow_foreground,
+        preview,
+        &mut expired_app_ref,
+    )
+    .await;
+    if let Err(error) = &result
+        && is_expired_app_error(error)
+        && let Some(app_ref) = expired_app_ref.as_deref()
+    {
+        state.forget_app(app_ref);
+    }
+    result
+}
+
+/// Executes one resolved action, recording its application reference so a
+/// stale-handle refusal can drop that application's cached state.
+#[allow(clippy::too_many_arguments)]
+async fn perform_action_inner<S>(
+    connection: &SharedConnection<S>,
+    state: &mut BotAppState,
+    config: &ClientConfig,
+    app_context: Option<&str>,
+    window_context: Option<&str>,
+    action: &AppAction,
+    authorized_app_id: Option<&str>,
+    allow_foreground: bool,
+    preview: bool,
+    expired_app_ref: &mut Option<String>,
+) -> Result<ActionOutput, NativeError>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
     let mut completion_note = None;
     let resolved_scope: (String, String, Option<String>) = match action {
         AppAction::Click {
@@ -312,14 +369,13 @@ where
                     return Err(invalid("click takes either target or x and y, not both"));
                 }
                 let target = resolve_target_scope(state, target, app_context, window_context)?;
+                *expired_app_ref = Some(target.app_ref.clone());
                 authorize_app(
-                    connection,
                     state,
-                    config,
                     &target.app_ref,
+                    Some(&target.app_handle),
                     authorized_app_id,
-                )
-                .await?;
+                )?;
                 ensure_no_activity(state, &target.app_handle, target.window_id.as_deref())?;
                 click_element(connection, config, &target, *button, *count, modifiers).await?;
                 (target.app_ref, target.app_handle, target.window_id)
@@ -378,7 +434,8 @@ where
         } => {
             let (app_ref, app_handle, window) =
                 resolve_point_scope(connection, state, config, app_context, window_context).await?;
-            authorize_app(connection, state, config, &app_ref, authorized_app_id).await?;
+            *expired_app_ref = Some(app_ref.clone());
+            authorize_app(state, &app_ref, Some(&app_handle), authorized_app_id)?;
             ensure_no_activity(state, &app_handle, Some(&window))?;
             let (fx, fy) =
                 state
@@ -428,14 +485,13 @@ where
                         return Err(invalid("scroll takes either target or x and y, not both"));
                     }
                     let target = resolve_target_scope(state, target, app_context, window_context)?;
+                    *expired_app_ref = Some(target.app_ref.clone());
                     authorize_app(
-                        connection,
                         state,
-                        config,
                         &target.app_ref,
+                        Some(&target.app_handle),
                         authorized_app_id,
-                    )
-                    .await?;
+                    )?;
                     ensure_no_activity(state, &target.app_handle, target.window_id.as_deref())?;
                     // The DSH helper's scroll is a window-point pointer action;
                     // it has no element-scoped scroll operation.
@@ -452,7 +508,8 @@ where
                     let (app_ref, app_handle, window) =
                         resolve_point_scope(connection, state, config, app_context, window_context)
                             .await?;
-                    authorize_app(connection, state, config, &app_ref, authorized_app_id).await?;
+                    *expired_app_ref = Some(app_ref.clone());
+                    authorize_app(state, &app_ref, Some(&app_handle), authorized_app_id)?;
                     ensure_no_activity(state, &app_handle, Some(&window))?;
                     (app_ref, app_handle, window, x, y)
                 }
@@ -482,14 +539,13 @@ where
             let (app_ref, app_handle, window) = match target {
                 Some(target) => {
                     let target = resolve_target_scope(state, target, app_context, window_context)?;
+                    *expired_app_ref = Some(target.app_ref.clone());
                     authorize_app(
-                        connection,
                         state,
-                        config,
                         &target.app_ref,
+                        Some(&target.app_handle),
                         authorized_app_id,
-                    )
-                    .await?;
+                    )?;
                     ensure_no_activity(state, &target.app_handle, target.window_id.as_deref())?;
                     // Typing into a specific element must focus it first;
                     // otherwise the text lands on whatever else has focus.
@@ -501,7 +557,8 @@ where
                     let (app_ref, handle, window) =
                         resolve_app_scope(connection, state, config, app_context, window_context)
                             .await?;
-                    authorize_app(connection, state, config, &app_ref, authorized_app_id).await?;
+                    *expired_app_ref = Some(app_ref.clone());
+                    authorize_app(state, &app_ref, Some(&handle), authorized_app_id)?;
                     ensure_no_activity(state, &handle, window.as_deref())?;
                     (app_ref, handle, window)
                 }
@@ -512,14 +569,13 @@ where
         AppAction::SetValue { target, value } => {
             validate_chars(value, MAX_TYPE_CHARS, "set_value value")?;
             let target = resolve_target_scope(state, target, app_context, window_context)?;
+            *expired_app_ref = Some(target.app_ref.clone());
             authorize_app(
-                connection,
                 state,
-                config,
                 &target.app_ref,
+                Some(&target.app_handle),
                 authorized_app_id,
-            )
-            .await?;
+            )?;
             ensure_no_activity(state, &target.app_handle, target.window_id.as_deref())?;
             if target.value_writable == Some(false) {
                 return Err(invalid(
@@ -550,14 +606,13 @@ where
                 validate_chars(suffix, MAX_TYPE_CHARS, "select_text suffix")?;
             }
             let target = resolve_target_scope(state, target, app_context, window_context)?;
+            *expired_app_ref = Some(target.app_ref.clone());
             authorize_app(
-                connection,
                 state,
-                config,
                 &target.app_ref,
+                Some(&target.app_handle),
                 authorized_app_id,
-            )
-            .await?;
+            )?;
             ensure_no_activity(state, &target.app_handle, target.window_id.as_deref())?;
             let mut params = element_params(&target);
             params.insert("text".to_owned(), json!(text));
@@ -583,7 +638,8 @@ where
             }
             let (app_ref, app_handle, window) =
                 resolve_app_scope(connection, state, config, app_context, window_context).await?;
-            authorize_app(connection, state, config, &app_ref, authorized_app_id).await?;
+            *expired_app_ref = Some(app_ref.clone());
+            authorize_app(state, &app_ref, Some(&app_handle), authorized_app_id)?;
             ensure_no_activity(state, &app_handle, window.as_deref())?;
             let mut params = json!({"appHandle": app_handle, "key": key});
             if !modifiers.is_empty()
@@ -606,14 +662,13 @@ where
             let (app_ref, app_handle, window) = match target {
                 Some(target) => {
                     let target = resolve_target_scope(state, target, app_context, window_context)?;
+                    *expired_app_ref = Some(target.app_ref.clone());
                     authorize_app(
-                        connection,
                         state,
-                        config,
                         &target.app_ref,
+                        Some(&target.app_handle),
                         authorized_app_id,
-                    )
-                    .await?;
+                    )?;
                     ensure_no_activity(state, &target.app_handle, target.window_id.as_deref())?;
                     // Pasting into a specific element focuses it first.
                     click_element(connection, config, &target, AppMouseButton::Left, 1, &[])
@@ -624,7 +679,8 @@ where
                     let (app_ref, handle, window) =
                         resolve_app_scope(connection, state, config, app_context, window_context)
                             .await?;
-                    authorize_app(connection, state, config, &app_ref, authorized_app_id).await?;
+                    *expired_app_ref = Some(app_ref.clone());
+                    authorize_app(state, &app_ref, Some(&handle), authorized_app_id)?;
                     ensure_no_activity(state, &handle, window.as_deref())?;
                     (app_ref, handle, window)
                 }
@@ -659,14 +715,13 @@ where
         }
         AppAction::Invoke { target } => {
             let target = resolve_target_scope(state, target, app_context, window_context)?;
+            *expired_app_ref = Some(target.app_ref.clone());
             authorize_app(
-                connection,
                 state,
-                config,
                 &target.app_ref,
+                Some(&target.app_handle),
                 authorized_app_id,
-            )
-            .await?;
+            )?;
             ensure_no_activity(state, &target.app_handle, target.window_id.as_deref())?;
             let result = call(
                 connection,
@@ -701,14 +756,13 @@ where
                 None => None,
             };
             let target = resolve_target_scope(state, target, app_context, window_context)?;
+            *expired_app_ref = Some(target.app_ref.clone());
             authorize_app(
-                connection,
                 state,
-                config,
                 &target.app_ref,
+                Some(&target.app_handle),
                 authorized_app_id,
-            )
-            .await?;
+            )?;
             ensure_no_activity(state, &target.app_handle, target.window_id.as_deref())?;
             let mut params = element_params(&target);
             params.insert("action".to_owned(), json!(action));
@@ -767,7 +821,8 @@ where
         AppAction::Show => {
             let (app_ref, app_handle, window) =
                 resolve_app_scope(connection, state, config, app_context, window_context).await?;
-            authorize_app(connection, state, config, &app_ref, authorized_app_id).await?;
+            *expired_app_ref = Some(app_ref.clone());
+            authorize_app(state, &app_ref, Some(&app_handle), authorized_app_id)?;
             ensure_no_activity(state, &app_handle, window.as_deref())?;
             let mut params = json!({"appHandle": app_handle});
             if let Some(window) = &window
@@ -785,7 +840,8 @@ where
             // Windows' activate chooses its own foreground target, so it needs
             // only the application identity and no window scope.
             let (app_ref, app_handle) = resolve_app_identity(state, app_context, window_context)?;
-            authorize_app(connection, state, config, &app_ref, authorized_app_id).await?;
+            *expired_app_ref = Some(app_ref.clone());
+            authorize_app(state, &app_ref, Some(&app_handle), authorized_app_id)?;
             if authorized_app_id.is_some() && !allow_foreground {
                 return Err(NativeError::refused(
                     FOREGROUND_NOT_ALLOWED_CODE,
@@ -855,24 +911,22 @@ where
 {
     let target_ref = resolve_target_scope(state, target, None, None)?;
     authorize_app(
-        connection,
         state,
-        config,
         &target_ref.app_ref,
+        Some(&target_ref.app_handle),
         authorized_app_id,
-    )
-    .await?;
+    )?;
     if text.chars().count() > MAX_TYPE_CHARS {
         return Err(invalid("the secret exceeds the blind-typing limit"));
     }
-    refresh_activity(connection, config, state).await?;
-    ensure_no_activity(
-        state,
-        &target_ref.app_handle,
-        target_ref.window_id.as_deref(),
-    )?;
     let mut secret = text.to_owned();
-    let result = async {
+    let result: Result<(), NativeError> = async {
+        refresh_activity(connection, config, state).await?;
+        ensure_no_activity(
+            state,
+            &target_ref.app_handle,
+            target_ref.window_id.as_deref(),
+        )?;
         if target_ref.value_writable == Some(true) {
             let mut params = element_params(&target_ref);
             params.insert("value".to_owned(), json!(secret.as_str()));
@@ -911,6 +965,11 @@ where
         .await
     }
     .await;
+    if let Err(error) = &result
+        && is_expired_app_error(error)
+    {
+        state.forget_app(&target_ref.app_ref);
+    }
     let result = result.map_err(|error| {
         let message = if secret.is_empty() {
             error.message.clone()

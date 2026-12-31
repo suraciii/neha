@@ -146,15 +146,18 @@ pub(crate) struct BotAppState {
 
 /// The identity metadata one tracked application was listed with.
 ///
-/// The daemon uses it as the baseline for a live `getApp` re-read before it
-/// reads or acts on the application: a selector that now resolves to another
-/// identity or handle is drift, and the protected-app rule is applied to both
-/// the recorded and the live identity.
+/// The daemon records it once when `app_windows` acquires the native handle
+/// and treats it as the local authority for authorization and protected-app
+/// checks on every later read or action: the helper itself validates handle
+/// liveness at each execution point, so the hot path never re-reads `getApp`.
 #[derive(Clone, Debug, Default)]
 pub(super) struct AppIdentity {
     pub(super) canonical_app_id: String,
+    pub(super) authorization_id: Option<String>,
     pub(super) bundle_id: Option<String>,
-    pub(super) executable: Option<String>,
+    pub(super) executables: Vec<String>,
+    pub(super) aumids: Vec<String>,
+    pub(super) selector: Option<String>,
 }
 
 pub(super) struct Observation {

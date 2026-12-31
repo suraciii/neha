@@ -10,7 +10,7 @@ use neha::computer::{
     APP_NOT_AUTHORIZED_CODE, PROTECTED_APP_REFUSAL, WindowPreview, canonical_app_id_for,
     protected_credential_app,
 };
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use tokio::io::{AsyncRead, AsyncWrite};
 
 pub(super) use super::actions::{perform_action, type_secret};
@@ -85,132 +85,107 @@ fn protected_app_refusal() -> NativeError {
     NativeError::refused("PROTECTED_APP", PROTECTED_APP_REFUSAL)
 }
 
-/// Returns whether one tracked application is a protected credential app.
-fn protected_app_reason(state: &BotAppState, app_ref: &str) -> Option<&'static str> {
-    let identity = state.app_identities.get(app_ref);
-    let bundle = identity.and_then(|identity| identity.bundle_id.as_deref());
-    let executable = identity.and_then(|identity| identity.executable.as_deref());
-    protected_credential_app(bundle, executable, &app_name(state, app_ref))
+/// Whether a helper refusal means the tracked application handle is gone, so
+/// the daemon should drop that application's cached state at once.
+pub(super) fn is_expired_app_error(error: &NativeError) -> bool {
+    !error.fatal && matches!(error.code.as_str(), "STALE_APP" | "APP_UNAVAILABLE")
 }
 
-/// Resolves one tracked application's native identity from the helper right
-/// now.
+/// Returns whether one extracted application identity names a protected
+/// credential app or one of Neha's own processes.
 ///
-/// The handle metadata recorded by `app_windows` is a convenience for names
-/// and refs, never proof of what a handle points at now. Every authorization
-/// and protection check re-reads the helper's identity so a replaced or reused
-/// handle cannot inherit the old application's consent.
-async fn live_app_identity<S>(
-    connection: &SharedConnection<S>,
-    state: &BotAppState,
-    config: &ClientConfig,
-    app_ref: &str,
-) -> Result<Option<(Option<String>, String)>, NativeError>
-where
-    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-{
-    let Some(selector) = state
-        .selector_refs
-        .iter()
-        .find(|(_, reference)| reference.as_str() == app_ref)
-        .map(|(selector, _)| selector.clone())
-    else {
-        return Ok(None);
-    };
-    let value = match call(connection, config, "getApp", json!({"selector": selector})).await {
-        Ok(value) => value,
-        Err(error) if error.fatal => return Err(error),
-        Err(_) => return Ok(None),
-    };
-    let Some(object) = value.as_object() else {
-        return Ok(None);
-    };
-    let name = string_field(object, "name")
-        .filter(|name| !name.is_empty())
-        .map(ToOwned::to_owned)
-        .unwrap_or_else(|| app_name(state, app_ref));
-    let bundle = string_field(object, "bundleId");
-    let executable = string_field(object, "executable").or_else(|| {
-        (config.platform == Platform::Windows)
-            .then(|| string_field(object, "identity"))
-            .flatten()
-    });
-    let fresh_handle = string_field(object, "appHandle");
-    let tracked_handle = state.app_refs.get(app_ref).map(String::as_str);
-    if let (Some(fresh), Some(tracked)) = (fresh_handle, tracked_handle)
-        && fresh != tracked
+/// Every executable path and AUMID is checked fail-closed, so a localized or
+/// ordinary display name cannot hide a password manager executable.
+fn protected_identity_reason(name: &str, identity: &AppIdentity) -> Option<&'static str> {
+    let bundle = identity.bundle_id.as_deref();
+    let selector = identity.selector.as_deref();
+    if protected_credential_app(bundle, None, name).is_some()
+        || protected_app_identity(name, bundle, None, selector)
     {
-        // The helper now names a different native handle for the same
-        // selector: the application restarted or was replaced.
-        return Err(stale_app(
-            "the application handle changed since the observation; observe it again",
-        ));
+        return Some(PROTECTED_APP_REFUSAL);
     }
-    let canonical = canonical_app_id_for(bundle, executable, &name);
-    if protected_credential_app(bundle, executable, &name).is_some() {
-        return Err(protected_app_refusal());
+    for value in identity.executables.iter().chain(identity.aumids.iter()) {
+        if protected_credential_app(bundle, Some(value), name).is_some()
+            || protected_app_identity(name, bundle, Some(value), selector)
+        {
+            return Some(PROTECTED_APP_REFUSAL);
+        }
     }
-    Ok(Some((bundle.map(ToOwned::to_owned), canonical)))
+    None
+}
+
+/// Returns whether one tracked application is a protected credential app.
+fn protected_app_reason(state: &BotAppState, app_ref: &str) -> Option<&'static str> {
+    let name = app_name(state, app_ref);
+    match state.app_identities.get(app_ref) {
+        Some(identity) => protected_identity_reason(&name, identity),
+        None if protected_credential_app(None, None, &name).is_some()
+            || protected_app_identity(&name, None, None, None) =>
+        {
+            Some(PROTECTED_APP_REFUSAL)
+        }
+        None => None,
+    }
 }
 
 /// Verifies one resolved target against the Space's authorization and the
 /// credential-app protection rule before any helper call.
-pub(super) async fn authorize_app<S>(
-    connection: &SharedConnection<S>,
+///
+/// The check is local and zero-RTT: `app_windows` recorded the trusted
+/// identity from the native helper, and the helper itself rejects a stale
+/// handle at each execution point, so no `getApp` re-read is needed.
+pub(super) fn authorize_app(
     state: &BotAppState,
-    config: &ClientConfig,
     app_ref: &str,
+    expected_handle: Option<&str>,
     authorized_app_id: Option<&str>,
-) -> Result<(), NativeError>
-where
-    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
-{
-    // The recorded metadata is only a fast first refusal; the native helper
-    // is asked again for the identity the handle resolves to right now.
+) -> Result<(), NativeError> {
+    // The application handle is still tracked and matches the target.
+    let Some(tracked_handle) = state.app_refs.get(app_ref) else {
+        return Err(stale_app(
+            "unknown application reference; call app_windows again",
+        ));
+    };
+    if let Some(expected) = expected_handle
+        && expected != tracked_handle
+    {
+        return Err(stale_app(
+            "the application handle expired; call app_windows again",
+        ));
+    }
+    // Credential apps and Neha's own processes stay refused even when an
+    // older Space sends no authorization.
     if protected_app_reason(state, app_ref).is_some() {
         return Err(protected_app_refusal());
     }
-    let live = live_app_identity(connection, state, config, app_ref).await?;
-    let Some((_bundle, actual)) = live else {
-        // An old Space sends no authorization and keeps its previous behavior;
-        // a current Space requires an identity that can be re-verified.
-        return match authorized_app_id {
-            None => Ok(()),
-            Some(_) => Err(NativeError::refused(
-                APP_NOT_AUTHORIZED_CODE,
-                "the application identity could not be re-verified at execution time",
-            )),
-        };
-    };
+    // An older Space sends no authorization and keeps its previous behavior;
+    // a current Space requires the recorded canonical identity to match.
     let Some(expected) = authorized_app_id else {
         return Ok(());
     };
-    if actual != expected {
+    let Some(identity) = state
+        .app_identities
+        .get(app_ref)
+        .filter(|identity| !identity.canonical_app_id.is_empty())
+    else {
+        return Err(NativeError::refused(
+            APP_NOT_AUTHORIZED_CODE,
+            "the application identity could not be verified at execution time; call app_windows again",
+        ));
+    };
+    if identity.canonical_app_id != expected {
         return Err(NativeError::refused(
             APP_NOT_AUTHORIZED_CODE,
             format!(
-                "this action targets application {actual:?}, but the user authorized {expected:?}"
+                "this action targets application {:?}, but the user authorized {expected:?}",
+                identity.canonical_app_id
             ),
-        ));
-    }
-    // The identity recorded with the window list is the baseline this live
-    // read must still match; a different application now behind the selector
-    // is drift, not a new grant.
-    if let Some(cached) = state
-        .app_identities
-        .get(app_ref)
-        .map(|identity| identity.canonical_app_id.as_str())
-        .filter(|cached| !cached.is_empty())
-        && cached != actual
-    {
-        return Err(stale_app(
-            "the application identity changed since the observation; observe it again",
         ));
     }
     Ok(())
 }
 
-fn require_object(value: &Value) -> Result<&serde_json::Map<String, Value>, NativeError> {
+fn require_object(value: &Value) -> Result<&Map<String, Value>, NativeError> {
     value.as_object().ok_or_else(|| {
         NativeError::refused(
             "NATIVE_PROTOCOL",
@@ -219,8 +194,227 @@ fn require_object(value: &Value) -> Result<&serde_json::Map<String, Value>, Nati
     })
 }
 
-fn string_field<'a>(object: &'a serde_json::Map<String, Value>, key: &str) -> Option<&'a str> {
+fn string_field<'a>(object: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
     object.get(key).and_then(Value::as_str)
+}
+
+fn non_empty_field<'a>(object: &'a Map<String, Value>, key: &str) -> Option<&'a str> {
+    string_field(object, key).filter(|value| !value.trim().is_empty())
+}
+
+fn nested<'a>(object: &'a Map<String, Value>, keys: &[&str]) -> Option<&'a Value> {
+    let mut value = object.get(*keys.first()?)?;
+    for key in &keys[1..] {
+        value = value.get(*key)?;
+    }
+    Some(value)
+}
+
+fn push_unique(values: &mut Vec<String>, value: &str) {
+    if value.trim().is_empty() || values.iter().any(|existing| existing == value) {
+        return;
+    }
+    values.push(value.to_owned());
+}
+
+fn push_string_array(values: &mut Vec<String>, value: Option<&Value>) {
+    let Some(rows) = value.and_then(Value::as_array) else {
+        return;
+    };
+    for row in rows {
+        if let Some(item) = row.as_str() {
+            push_unique(values, item);
+        }
+    }
+}
+
+/// Whether a selector is an absolute Windows path, independent of the host OS
+/// so Linux unit tests exercise the same classification.
+fn is_windows_absolute_path(value: &str) -> bool {
+    let bytes = value.as_bytes();
+    let drive_absolute = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/');
+    drive_absolute || value.starts_with("\\\\") || value.starts_with("//")
+}
+
+/// Extracts the authoritative application identity from one helper response.
+///
+/// The DSH helper reports stable authorization attributes differently per
+/// platform: macOS carries `authorization.executablePath`; Windows carries
+/// `authorization.attributes["windows.aumid"]` and
+/// `authorization.attributes["windows.executablePath"]` with no top-level
+/// `bundleId`, `executable`, or `identity`. Legacy mocks and older helpers
+/// reported top-level fields instead, so those stay supported as fallbacks.
+pub(super) fn extract_app_identity(
+    platform: Platform,
+    list_row: Option<&Map<String, Value>>,
+    get_app: &Map<String, Value>,
+    selector: &str,
+    fallback_name: &str,
+) -> AppIdentity {
+    let authorization_id = nested(get_app, &["authorization", "id"])
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        .map(ToOwned::to_owned);
+    let bundle_id = non_empty_field(get_app, "bundleId")
+        .or_else(|| list_row.and_then(|row| non_empty_field(row, "bundleId")))
+        .map(ToOwned::to_owned);
+    let selector_is_id = list_row
+        .and_then(|row| non_empty_field(row, "id"))
+        .or_else(|| non_empty_field(get_app, "id"))
+        .is_some_and(|id| id == selector);
+    let mut executables = Vec::new();
+    push_unique(
+        &mut executables,
+        nested(get_app, &["authorization", "executablePath"])
+            .and_then(Value::as_str)
+            .unwrap_or_default(),
+    );
+    push_string_array(
+        &mut executables,
+        nested(
+            get_app,
+            &["authorization", "attributes", "windows.executablePath"],
+        ),
+    );
+    if platform == Platform::Windows && selector_is_id && is_windows_absolute_path(selector) {
+        push_unique(&mut executables, selector);
+    }
+    push_unique(
+        &mut executables,
+        non_empty_field(get_app, "executable").unwrap_or_default(),
+    );
+    if let Some(row) = list_row {
+        push_unique(
+            &mut executables,
+            non_empty_field(row, "executable").unwrap_or_default(),
+        );
+    }
+    if platform == Platform::Windows {
+        push_unique(
+            &mut executables,
+            non_empty_field(get_app, "identity").unwrap_or_default(),
+        );
+        if let Some(row) = list_row {
+            push_unique(
+                &mut executables,
+                non_empty_field(row, "identity").unwrap_or_default(),
+            );
+        }
+    }
+    let mut aumids = Vec::new();
+    push_string_array(
+        &mut aumids,
+        nested(get_app, &["authorization", "attributes", "windows.aumid"]),
+    );
+    if platform == Platform::Windows
+        && selector_is_id
+        && !selector.is_empty()
+        && !is_windows_absolute_path(selector)
+    {
+        push_unique(&mut aumids, selector);
+    }
+    let canonical_app_id = if platform == Platform::Windows {
+        if let Some(bundle) = bundle_id.as_deref() {
+            canonical_app_id_for(Some(bundle), None, fallback_name)
+        } else if selector_is_id && is_windows_absolute_path(selector) {
+            canonical_app_id_for(None, Some(selector), fallback_name)
+        } else if selector_is_id && !selector.is_empty() {
+            canonical_app_id_for(Some(&format!("aumid:{selector}")), None, fallback_name)
+        } else if let Some(executable) = executables.first() {
+            canonical_app_id_for(None, Some(executable), fallback_name)
+        } else {
+            canonical_app_id_for(None, None, fallback_name)
+        }
+    } else {
+        canonical_app_id_for(
+            bundle_id.as_deref(),
+            executables.first().map(String::as_str),
+            fallback_name,
+        )
+    };
+    AppIdentity {
+        canonical_app_id,
+        authorization_id,
+        bundle_id,
+        executables,
+        aumids,
+        selector: (!selector.is_empty()).then(|| selector.to_owned()),
+    }
+}
+
+/// Returns the `listApps` selector for one running application row.
+fn app_selector(object: &Map<String, Value>) -> Option<String> {
+    let name = string_field(object, "name").unwrap_or_default();
+    let id = string_field(object, "id");
+    let pid = object.get("pid").and_then(Value::as_u64);
+    match (id, pid, name.is_empty()) {
+        (Some(id), _, _) if !id.is_empty() => Some(id.to_owned()),
+        (_, Some(pid), _) => Some(pid.to_string()),
+        (_, _, false) => Some(name.to_owned()),
+        _ => None,
+    }
+}
+
+/// Applies the protected-app rule to one `listApps` row before any `getApp`
+/// call, covering the legacy top-level fields and every extracted attribute.
+fn list_row_protected(
+    platform: Platform,
+    object: &Map<String, Value>,
+    selector: &str,
+    name: &str,
+) -> bool {
+    let bundle_id = non_empty_field(object, "bundleId");
+    let identity = non_empty_field(object, "identity");
+    let executable = non_empty_field(object, "executable");
+    let quick = extract_app_identity(platform, Some(object), object, selector, name);
+    protected_app_identity(name, bundle_id, identity, Some(selector))
+        || protected_credential_app(bundle_id, executable, name).is_some()
+        || protected_identity_reason(name, &quick).is_some()
+}
+
+/// Whether the live `listApps` row now names a different identity than the
+/// one recorded when the application handle was acquired.
+///
+/// Only positive evidence of drift triggers a re-acquire: a changed bundle id
+/// or authorization id, or a macOS canonical bundle path that no longer
+/// contains any recorded executable path.
+fn list_row_identity_drifted(
+    platform: Platform,
+    object: &Map<String, Value>,
+    identity: &AppIdentity,
+) -> bool {
+    if let Some(authorization_id) = nested(object, &["authorization", "id"])
+        .and_then(Value::as_str)
+        .filter(|value| !value.trim().is_empty())
+        && identity.authorization_id.as_deref() != Some(authorization_id)
+    {
+        return true;
+    }
+    if let Some(bundle_id) = non_empty_field(object, "bundleId")
+        && identity
+            .bundle_id
+            .as_deref()
+            .is_none_or(|stored| !stored.trim().eq_ignore_ascii_case(bundle_id.trim()))
+    {
+        return true;
+    }
+    if platform == Platform::MacOs
+        && let Some(list_identity) = non_empty_field(object, "identity")
+        && !identity.executables.is_empty()
+    {
+        let identity_path = list_identity.trim_end_matches('/').to_ascii_lowercase();
+        let matches_bundle = identity.executables.iter().any(|executable| {
+            let executable = executable.trim().to_ascii_lowercase();
+            executable == identity_path || executable.starts_with(&format!("{identity_path}/"))
+        });
+        if !matches_bundle {
+            return true;
+        }
+    }
+    false
 }
 
 pub(super) fn parse_bounds(value: &Value) -> Option<Bounds> {
@@ -355,15 +549,7 @@ where
         if app_object.get("isRunning").and_then(Value::as_bool) == Some(false) {
             continue;
         }
-        let name = string_field(app_object, "name").unwrap_or_default();
-        let id = string_field(app_object, "id");
-        let pid = app_object.get("pid").and_then(Value::as_u64);
-        if let Some(selector) = match (id, pid, name.is_empty()) {
-            (Some(id), _, _) if !id.is_empty() => Some(id.to_owned()),
-            (_, Some(pid), _) => Some(pid.to_string()),
-            (_, _, false) => Some(name.to_owned()),
-            _ => None,
-        } {
+        if let Some(selector) = app_selector(app_object) {
             live_selectors.insert(selector);
         }
     }
@@ -380,19 +566,15 @@ where
         if app_object.get("isRunning").and_then(Value::as_bool) == Some(false) {
             continue;
         }
-        let name = string_field(app_object, "name").unwrap_or_default();
-        let bundle_id = string_field(app_object, "bundleId");
-        let identity = string_field(app_object, "identity");
-        let executable = string_field(app_object, "executable").or_else(|| {
-            (config.platform == Platform::Windows)
-                .then(|| string_field(app_object, "identity"))
-                .flatten()
-        });
-        let id = string_field(app_object, "id");
+        let row_name = string_field(app_object, "name").unwrap_or_default();
         let pid = app_object.get("pid").and_then(Value::as_u64);
-        if protected_app_identity(name, bundle_id, identity, id)
-            || protected_credential_app(bundle_id, executable, name).is_some()
-        {
+        let Some(selector) = app_selector(app_object) else {
+            continue;
+        };
+        if list_row_protected(config.platform, app_object, &selector, row_name) {
+            if let Some(existing) = state.selector_refs.get(&selector).cloned() {
+                state.forget_app(&existing);
+            }
             continue;
         }
         // `listApps` names no window titles or ids, so a query that may name
@@ -408,12 +590,107 @@ where
         {
             continue;
         }
-        let selector = match (id, pid, name.is_empty()) {
-            (Some(id), _, _) if !id.is_empty() => id.to_owned(),
-            (_, Some(pid), _) => pid.to_string(),
-            (_, _, false) => name.to_owned(),
-            _ => continue,
-        };
+        // A tracked application keeps its existing helper handle: the helper
+        // validates handle liveness at every call, and re-acquiring would
+        // allocate a new handle on Windows, leaking helper state and clearing
+        // observations, coordinates, preview throttles, and pending activity.
+        let existing_ref = state
+            .selector_refs
+            .get(&selector)
+            .filter(|reference| state.app_refs.contains_key(*reference))
+            .cloned();
+        let mut reused = false;
+        if let Some(existing_ref) = existing_ref {
+            let existing_handle = state.app_refs.get(&existing_ref).cloned();
+            let existing_identity = state.app_identities.get(&existing_ref).cloned();
+            match (existing_handle, existing_identity) {
+                (Some(handle), Some(identity))
+                    if !identity.canonical_app_id.is_empty()
+                        && !list_row_identity_drifted(config.platform, app_object, &identity) =>
+                {
+                    match call(
+                        connection,
+                        config,
+                        "listWindows",
+                        json!({"appHandle": handle}),
+                    )
+                    .await
+                    {
+                        Ok(value) => {
+                            let resolved_name = if row_name.is_empty() {
+                                state
+                                    .app_names
+                                    .get(&existing_ref)
+                                    .cloned()
+                                    .unwrap_or_default()
+                            } else {
+                                row_name.to_owned()
+                            };
+                            state
+                                .app_names
+                                .insert(existing_ref.clone(), resolved_name.clone());
+                            let windows = value.as_array().cloned().unwrap_or_default();
+                            let parsed: Vec<WindowInfo> =
+                                windows.iter().filter_map(parse_window).collect();
+                            update_window_maps(state, &existing_ref, &parsed, None, true);
+                            for window in parsed.iter().filter(|window| !window.cache_only) {
+                                if !seen_windows.insert(window.id.clone()) {
+                                    continue;
+                                }
+                                let mut record = window.json(
+                                    &existing_ref,
+                                    &resolved_name,
+                                    &identity.canonical_app_id,
+                                );
+                                if let Some(object) = record.as_object_mut() {
+                                    object.insert(
+                                        "bundle_id".to_owned(),
+                                        identity
+                                            .bundle_id
+                                            .as_ref()
+                                            .map_or(Value::Null, |id| json!(id)),
+                                    );
+                                    object.insert(
+                                        "bundleId".to_owned(),
+                                        identity
+                                            .bundle_id
+                                            .as_ref()
+                                            .map_or(Value::Null, |id| json!(id)),
+                                    );
+                                    object.insert(
+                                        "pid".to_owned(),
+                                        pid.map_or(Value::Null, |pid| json!(pid)),
+                                    );
+                                    object.insert("accessible".to_owned(), json!(true));
+                                    object.insert("process_instance".to_owned(), Value::Null);
+                                }
+                                records.push(record);
+                            }
+                            reused = true;
+                        }
+                        Err(error) if error.fatal => return Err(error),
+                        Err(error) if is_expired_app_error(&error) => {
+                            state.forget_app(&existing_ref);
+                        }
+                        Err(error) => {
+                            tracing::debug!(
+                                target: "neha::computer::dsh_cua",
+                                code = %error.code,
+                                "skipping application whose windows could not be listed"
+                            );
+                            reused = true;
+                        }
+                    }
+                }
+                _ => state.forget_app(&existing_ref),
+            }
+        }
+        if reused {
+            continue;
+        }
+        // First acquisition, or re-acquisition after the previous handle
+        // expired: getApp, extract the full identity, apply the protected-app
+        // hard refusal before writing any state, then list its windows.
         let selected = match call(connection, config, "getApp", json!({"selector": selector})).await
         {
             Ok(value) => value,
@@ -438,23 +715,19 @@ where
         };
         let resolved_name = string_field(selected_object, "name")
             .filter(|value| !value.is_empty())
-            .unwrap_or(name)
+            .unwrap_or(row_name)
             .to_owned();
-        let resolved_bundle = string_field(selected_object, "bundleId").or(bundle_id);
-        let resolved_executable = string_field(selected_object, "executable")
-            .or_else(|| {
-                (config.platform == Platform::Windows)
-                    .then(|| string_field(selected_object, "identity"))
-                    .flatten()
-            })
-            .or(executable);
-        let selected_pid = selected_object.get("pid").and_then(Value::as_u64).or(pid);
-        if protected_app_identity(&resolved_name, resolved_bundle, identity, Some(&selector))
-            || protected_credential_app(resolved_bundle, resolved_executable, &resolved_name)
-                .is_some()
-        {
+        let identity = extract_app_identity(
+            config.platform,
+            Some(app_object),
+            selected_object,
+            &selector,
+            &resolved_name,
+        );
+        if protected_identity_reason(&resolved_name, &identity).is_some() {
             continue;
         }
+        let selected_pid = selected_object.get("pid").and_then(Value::as_u64).or(pid);
         if let Some(pid) = selected_pid
             && !crate::screen_backend::local::pid_is_targetable_in(
                 u32::try_from(pid).unwrap_or(u32::MAX),
@@ -463,40 +736,25 @@ where
         {
             continue;
         }
-        let app_ref = match state.selector_refs.get(&selector) {
-            Some(existing) if state.app_refs.contains_key(existing) => existing.clone(),
-            _ => {
-                if state.app_refs.len() >= MAX_APPS_PER_BOT {
-                    return Err(NativeError::refused(
-                        "TOO_MANY_APPS",
-                        format!(
-                            "more than {MAX_APPS_PER_BOT} targetable applications are running; close some and call app_windows again"
-                        ),
-                    ));
-                }
-                let number = state.next_app + 1;
-                state.next_app = number;
-                let reference = format!("app-{number}");
-                state
-                    .selector_refs
-                    .insert(selector.clone(), reference.clone());
-                reference
-            }
-        };
+        if state.app_refs.len() >= MAX_APPS_PER_BOT {
+            return Err(NativeError::refused(
+                "TOO_MANY_APPS",
+                format!(
+                    "more than {MAX_APPS_PER_BOT} targetable applications are running; close some and call app_windows again"
+                ),
+            ));
+        }
+        let number = state.next_app + 1;
+        state.next_app = number;
+        let app_ref = format!("app-{number}");
+        state
+            .selector_refs
+            .insert(selector.clone(), app_ref.clone());
         state.set_app_handle(&app_ref, app_handle.clone());
         state
             .app_names
             .insert(app_ref.clone(), resolved_name.clone());
-        let canonical_app_id =
-            canonical_app_id_for(resolved_bundle, resolved_executable, &resolved_name);
-        state.set_app_identity(
-            &app_ref,
-            AppIdentity {
-                canonical_app_id: canonical_app_id.clone(),
-                bundle_id: resolved_bundle.map(ToOwned::to_owned),
-                executable: resolved_executable.map(ToOwned::to_owned),
-            },
-        );
+        state.set_app_identity(&app_ref, identity.clone());
         let windows = match call(
             connection,
             config,
@@ -507,6 +765,10 @@ where
         {
             Ok(value) => value,
             Err(error) if error.fatal => return Err(error),
+            Err(error) if is_expired_app_error(&error) => {
+                state.forget_app(&app_ref);
+                continue;
+            }
             Err(error) => {
                 tracing::debug!(
                     target: "neha::computer::dsh_cua",
@@ -523,15 +785,21 @@ where
             if !seen_windows.insert(window.id.clone()) {
                 continue;
             }
-            let mut record = window.json(&app_ref, &resolved_name, &canonical_app_id);
+            let mut record = window.json(&app_ref, &resolved_name, &identity.canonical_app_id);
             if let Some(object) = record.as_object_mut() {
                 object.insert(
                     "bundle_id".to_owned(),
-                    resolved_bundle.map_or(Value::Null, |id| json!(id)),
+                    identity
+                        .bundle_id
+                        .as_ref()
+                        .map_or(Value::Null, |id| json!(id)),
                 );
                 object.insert(
                     "bundleId".to_owned(),
-                    resolved_bundle.map_or(Value::Null, |id| json!(id)),
+                    identity
+                        .bundle_id
+                        .as_ref()
+                        .map_or(Value::Null, |id| json!(id)),
                 );
                 object.insert(
                     "pid".to_owned(),
@@ -755,13 +1023,22 @@ async fn refresh_windows<S>(
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
-    let value = call(
+    let value = match call(
         connection,
         config,
         "listWindows",
         json!({"appHandle": app_handle}),
     )
-    .await?;
+    .await
+    {
+        Ok(value) => value,
+        Err(error) => {
+            if is_expired_app_error(&error) {
+                state.forget_app(app_ref);
+            }
+            return Err(error);
+        }
+    };
     let windows: Vec<WindowInfo> = value
         .as_array()
         .map(|rows| rows.iter().filter_map(parse_window).collect())
@@ -1056,13 +1333,49 @@ where
         }
     };
     authorize_app(
+        state,
+        &app_ref,
+        Some(&app_handle),
+        request.authorized_app_id,
+    )?;
+    let result = observe_resolved(
         connection,
         state,
         config,
-        &app_ref,
-        request.authorized_app_id,
+        &request,
+        app_ref.clone(),
+        app_handle,
+        derived_window,
+        has_derived_scope,
+        query,
+        max_elements,
     )
-    .await?;
+    .await;
+    if let Err(error) = &result
+        && is_expired_app_error(error)
+    {
+        state.forget_app(&app_ref);
+    }
+    result
+}
+
+/// Qualifies one already-resolved application observation.
+#[allow(clippy::too_many_arguments)]
+async fn observe_resolved<S>(
+    connection: &SharedConnection<S>,
+    state: &mut BotAppState,
+    config: &ClientConfig,
+    request: &ObserveRequest<'_>,
+    app_ref: String,
+    app_handle: String,
+    derived_window: Option<String>,
+    has_derived_scope: bool,
+    query: Option<String>,
+    max_elements: u32,
+) -> Result<ObserveOutput, NativeError>
+where
+    S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
+{
     let mut requested_window = request.window.map(ToOwned::to_owned).or_else(|| {
         if request.app.is_none() && request.window.is_none() {
             if has_derived_scope {
