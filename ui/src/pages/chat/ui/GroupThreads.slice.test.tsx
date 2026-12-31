@@ -940,7 +940,7 @@ describe("Group views, Threads directory, and ThreadView slices", () => {
     await waitFor(() => expect(threadPane(view.container).textContent).toContain("First reply"));
     const pane = threadPane(view.container);
     expect(pane.querySelector('input[type="file"]')).toBeTruthy();
-    expect(within(pane).queryByRole("button", { name: "Mention a User or Bot" })).toBeNull();
+    expect(within(pane).queryByRole("button", { name: "Mention a Member or Bot" })).toBeNull();
 
     const input = threadComposerInput(view.container);
     flush(() => fireEvent.input(input, { target: { value: "@" } }));
@@ -2088,7 +2088,7 @@ describe("Group views, Threads directory, and ThreadView slices", () => {
     expect(screen.getByRole<HTMLButtonElement>("button", { name: "Attach a file" }).disabled).toBe(
       true,
     );
-    expect(screen.queryByRole("button", { name: "Mention a User or Bot" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Mention a Member or Bot" })).toBeNull();
     expect(threadsInput.getAttribute("placeholder")).toBe("Start a new Thread…");
 
     readSlice.view.unmount();

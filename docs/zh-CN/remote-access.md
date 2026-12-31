@@ -166,7 +166,7 @@ Remote browser: https://phone.example.com
 NEHA_HOME=/srv/neha/home NEHA_PUBLIC_URL=https://phone.example.com neha serve --port 7337 --ui ui/dist
 ```
 
-启动时会拒绝任何非规范 HTTPS 源的值，包括非 `https` 协议、带有路径/查询参数/片段/凭据的地址，以及与回环源相同的地址。
+启动时会拒绝任何非规范 HTTPS 源的值，包括非 `https` 协议、带有路径/查询参数/片段/凭证的地址，以及与回环源相同的地址。
 
 回环地址始终保持启用。外部地址是额外叠加的，而不是替代本地地址，因此本机上的本地电脑配对与桌面应用始终不受影响。
 

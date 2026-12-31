@@ -992,7 +992,7 @@ describe("ChatView phone Group composer", () => {
     expect(form().classList.contains("composer--composed")).toBe(false);
 
     // Typing @ alone opens the mention list; there is no separate @ button.
-    expect(screen.queryByRole("button", { name: "Mention a User or Bot" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Mention a Member or Bot" })).toBeNull();
     flush(() => fireEvent.input(input, { target: { value: "@" } }));
     const mention = screen
       .getAllByRole("option")

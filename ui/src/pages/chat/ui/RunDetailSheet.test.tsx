@@ -1538,7 +1538,7 @@ describe("RunDetailSheet", () => {
     expect(within(dialog).getByText("53.8K of 128K used")).toBeTruthy();
     expect(within(dialog).getByText("Fixed instructions and tools")).toBeTruthy();
     expect(within(dialog).getByText("Memory")).toBeTruthy();
-    expect(within(dialog).getByText("Conversation and attachments")).toBeTruthy();
+    expect(within(dialog).getByText("Conversation and files")).toBeTruthy();
     expect(within(dialog).getByText("Action results")).toBeTruthy();
     expect(within(dialog).getByText(compactTokens(CONTEXT.fixed))).toBeTruthy();
     expect(within(dialog).getByText(compactTokens(CONTEXT.memory))).toBeTruthy();
@@ -1750,9 +1750,7 @@ describe("RunDetailSheet", () => {
     expect(copied).toContain("Current context: 42% (53.8K / 128K)");
     expect(copied).toContain(`Fixed instructions and tools: ${compactTokens(CONTEXT.fixed)}`);
     expect(copied).toContain(`Memory: ${compactTokens(CONTEXT.memory)}`);
-    expect(copied).toContain(
-      `Conversation and attachments: ${compactTokens(CONTEXT.conversation)}`,
-    );
+    expect(copied).toContain(`Conversation and files: ${compactTokens(CONTEXT.conversation)}`);
     expect(copied).toContain(`Action results: ${compactTokens(CONTEXT.actions)}`);
     expect(copied).not.toContain("10,752");
     expect(copied).not.toContain("53,760");
@@ -1815,7 +1813,7 @@ describe("RunDetailSheet", () => {
         expect(text).toContain("已用 53.8K / 128K");
         expect(text).toContain("固定设定与工具");
         expect(text).toContain("记忆");
-        expect(text).toContain("对话与附件");
+        expect(text).toContain("对话与文件");
         expect(text).toContain("操作结果");
       } else {
         expect(within(dialog).getByLabelText("Breakdown of current usage")).toBeTruthy();
@@ -1823,7 +1821,7 @@ describe("RunDetailSheet", () => {
         expect(text).toContain("53.8K of 128K used");
         expect(text).toContain("Fixed instructions and tools");
         expect(text).toContain("Memory");
-        expect(text).toContain("Conversation and attachments");
+        expect(text).toContain("Conversation and files");
         expect(text).toContain("Action results");
       }
       expect(text).not.toMatch(/[!！]/);

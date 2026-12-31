@@ -1392,7 +1392,7 @@ const core = {
   "companion.picker.selectedFull": "4/4 selected (next replaces oldest)",
   "chat.screenContext.count": "{count} screen contexts",
   "task.needs": "Needs",
-  "task.fromAttachment": "Follow up on attachment",
+  "task.fromAttachment": "Follow up on file",
   "task.history": "State history",
   "task.history.autoResumed": "Resumed automatically after your reply",
   "task.history.empty": "No state changes recorded yet.",
