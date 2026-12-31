@@ -2,7 +2,7 @@ import { fireEvent, render, waitFor, within } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 
-import type { Computer } from "@/shared/api";
+import type { Commands, Computer } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { closeShortcutLayer } from "@/shared/lib/interaction";
 import ScreenPanel from "./ScreenPanel";
