@@ -37,6 +37,11 @@ updates:
       cargo:
         patterns: ["*"]
         update-types: ["minor", "patch"]
+    ignore:
+      # quick-xml 0.43 is breaking and opendal/reqsign/plist still pin 0.42.x;
+      # drop this ignore once those crates support 0.43 (see #1766).
+      - dependency-name: "quick-xml"
+        versions: [">= 0.43.0"]
 
   - package-ecosystem: npm
     directory: /ui
@@ -49,6 +54,9 @@ updates:
     groups:
       ui:
         patterns: ["*"]
+        # katex is the only 0.x production runtime dependency in ui, so its
+        # minor bumps (0.16 -> 0.19) are breaking and need a dedicated PR.
+        exclude-patterns: ["katex"]
         update-types: ["minor", "patch"]
 
   - package-ecosystem: npm
