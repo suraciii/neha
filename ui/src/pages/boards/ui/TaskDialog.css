@@ -657,6 +657,12 @@
   }
 
   @media (max-width: 560px) {
+    /* Keep the measured and painted insets in sync. Even the short global
+       reduced-motion transition would defer one side of the layout read. */
+    .task-dialog__input {
+      transition-property: none;
+    }
+
     /* The phone reply bar follows the shared Chat composer: a multi-line
        draft takes its own row above the controls with a sheet radius. */
     .task-dialog__composer--multiline .task-dialog__type {

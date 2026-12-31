@@ -13,7 +13,7 @@ import type {
 } from "@/shared/api";
 import { ProtocolError } from "@/shared/api";
 import { createChatRuntime } from "./runtime";
-import { type ChatState, emptyChatState } from "./store";
+import { type ChatState, emptyChatState, reconcileChatRuns } from "./store";
 
 const account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" } as Account;
 const at = "2026-01-01T00:00:00.000Z";
@@ -702,5 +702,231 @@ describe("empty Work jobline verification", () => {
     await vi.advanceTimersByTimeAsync(30_000);
     flush();
     expect(botShows).toBe(1);
+  });
+
+  it("drops a late verifyShellWork run_show answer when the Run settled while in flight", async () => {
+    const live = chat("c1", { bot: "b1", status: "working", active_run: "r1" });
+    let resolveRunShow!: (view: RunView) => void;
+    const runShowPromise = new Promise<RunView>((resolve) => {
+      resolveRunShow = resolve;
+    });
+    const command = commandOf({
+      chat_list: [live],
+      group_list: [],
+      attention_list: { items: [] },
+      bot_show: { bot: null, computer: null, chat: live },
+      run_show: () => runShowPromise,
+      chat_read: { messages: [], has_more: false },
+      file_list: [],
+      approval_list: [],
+      question_list: [],
+      vault_list: { entries: [], requests: [] },
+    });
+    const {
+      value,
+      chatState,
+      handlers,
+      command: commandSpy,
+    } = runtimeWith(command, {
+      state: {
+        chats: [live],
+        activeChat: live,
+        conversationLoaded: true,
+      },
+    });
+
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await settle(() => expect(chatState.runs.c1?.active.r1).toBe("running"));
+
+    await vi.advanceTimersByTimeAsync(8_000);
+    await settle(() => expect(commandSpy).toHaveBeenCalledWith("run_show", { run: "r1" }, 10_000));
+
+    value.handleRecordEvent(
+      event(
+        "neha.run.finished",
+        { run: "r1", status: "failed", reply: null, usage: null, error: "boom" },
+        "5",
+      ),
+    );
+    flush();
+    expect(value.chatStatus()).toBe("failed");
+
+    resolveRunShow(
+      runView("r1", "c1", {
+        status: "running",
+        actions: [
+          {
+            id: "a1",
+            step: 1,
+            tool: "shell",
+            arguments: {},
+            status: "running",
+            output: "",
+            truncated: false,
+            omitted_bytes: 0,
+            error: null,
+          } as unknown as RunView["actions"][number],
+        ],
+      }),
+    );
+    await vi.advanceTimersByTimeAsync(0);
+    flush();
+
+    expect(Object.keys(chatState.runs.c1?.active ?? {})).toEqual([]);
+    expect(value.chatStatus()).toBe("failed");
+    expect(value.shownActivities()).toEqual([]);
+  });
+
+  it("drops a late verifyShellWork run_show answer when a newer Run is already followed", async () => {
+    const live = chat("c1", { bot: "b1", status: "working", active_run: "r1" });
+    let resolveRunShow!: (view: RunView) => void;
+    const runShowPromise = new Promise<RunView>((resolve) => {
+      resolveRunShow = resolve;
+    });
+    const command = commandOf({
+      bot_show: { bot: null, computer: null, chat: live },
+      run_show: () => runShowPromise,
+      chat_read: { messages: [], has_more: false },
+      file_list: [],
+      approval_list: [],
+      question_list: [],
+      vault_list: { entries: [], requests: [] },
+    });
+    const {
+      value,
+      chatState,
+      command: commandSpy,
+    } = runtimeWith(command, {
+      state: {
+        chats: [live],
+        activeChat: live,
+        conversationLoaded: true,
+        runs: { c1: { active: { r1: "running" }, last: null } },
+      },
+    });
+
+    await vi.advanceTimersByTimeAsync(8_000);
+    await settle(() => expect(commandSpy).toHaveBeenCalledWith("run_show", { run: "r1" }, 10_000));
+
+    value.handleRecordEvent(event("neha.run.started", { run: "r2", chat: "c1", bot: "b1" }, "6"));
+    value.handleRecordEvent(
+      event("neha.action.started", { run: "r2", step: 1, action: "a2", tool: "shell" }, "7"),
+    );
+    flush();
+    expect(value.shownActivity()?.run).toBe("r2");
+
+    resolveRunShow(runView("r1", "c1", { status: "succeeded" }));
+    await vi.advanceTimersByTimeAsync(0);
+    flush();
+
+    expect(value.shownActivity()?.run).toBe("r2");
+    expect(chatState.runs.c1?.active.r2).toBe("running");
+    expect(commandSpy).not.toHaveBeenCalledWith("chat_read", expect.anything());
+  });
+
+  it("refreshes the active Chat when verifyShellWork finds a terminal succeeded Run", async () => {
+    const live = chat("c1", { bot: "b1", status: "working", active_run: "r1" });
+    const reply = {
+      id: "m-reply",
+      chat: "c1",
+      author: { kind: "bot", id: "b1" },
+      acting: "u1",
+      text: "Done!",
+      file: null,
+      at,
+      seq: "9",
+      run: "r1",
+      runs: [],
+      mentions: [],
+      all_bots: false,
+    } as unknown as Message;
+    const command = commandOf({
+      bot_show: { bot: null, computer: null, chat: live },
+      run_show: runView("r1", "c1", { status: "succeeded" }),
+      chat_read: { messages: [reply], has_more: false },
+      file_list: [],
+      approval_list: [],
+      question_list: [],
+      vault_list: { entries: [], requests: [] },
+    });
+    const {
+      value,
+      chatState,
+      command: commandSpy,
+    } = runtimeWith(command, {
+      state: {
+        chats: [live],
+        activeChat: live,
+        conversationLoaded: true,
+        runs: { c1: { active: { r1: "running" }, last: null } },
+      },
+    });
+
+    await vi.advanceTimersByTimeAsync(8_000);
+    await settle(() => expect(chatState.messages.map((item) => item.id)).toEqual(["m-reply"]));
+    expect(commandSpy).toHaveBeenCalledWith("chat_read", { chat: "c1", limit: 50 });
+    expect(Object.keys(chatState.runs.c1?.active ?? {})).toEqual([]);
+    expect(value.chatStatus()).toBe("idle");
+  });
+
+  it("preserves a settled failed Run when an in-flight stopRun rejects as already finished", async () => {
+    const working = chat("c1", { bot: "b1", status: "working", active_run: "r1" });
+    let rejectStop!: (reason: unknown) => void;
+    const stopPromise = new Promise<unknown>((_, reject) => {
+      rejectStop = reject;
+    });
+    const command = commandOf({
+      chat_read: { messages: [], has_more: false },
+      bot_show: { bot: null, computer: null, chat: working },
+      run_show: runView("r1", "c1", { status: "running" }),
+      run_stop: () => stopPromise,
+      file_list: [],
+      approval_list: [],
+      question_list: [],
+      vault_list: { entries: [], requests: [] },
+    });
+    const { value, chatState } = runtimeWith(command, {
+      state: {
+        chats: [working],
+        activeChat: working,
+        runs: { c1: { active: { r1: "running" }, last: null } },
+      },
+    });
+
+    await value.selectChat(working);
+    await settle(() => expect(value.shownActivity()?.run).toBe("r1"));
+
+    const stopping = value.stopRun();
+    await settle(() => expect(command).toHaveBeenCalledWith("run_stop", { run: "r1" }));
+
+    value.handleRecordEvent(
+      event(
+        "neha.run.finished",
+        { run: "r1", chat: "c1", status: "failed", reply: null, usage: null, error: "boom" },
+        "5",
+      ),
+    );
+    flush();
+    expect(chatState.runs.c1?.last).toBe("failed");
+
+    rejectStop(new ProtocolError("invalid_argument", "the run already finished"));
+    expect(await stopping).toBe(true);
+    expect(chatState.runs.c1?.last).toBe("failed");
+    expect(value.chatStatus()).toBe("failed");
+  });
+
+  it("skips already-settled Runs when reporting retired Runs in reconcileChatRuns", () => {
+    const [state, setState] = createStore<ChatState>({
+      ...emptyChatState(),
+      runs: {
+        c1: { active: { r2: "running" }, last: "failed" },
+      },
+    });
+    const retired = reconcileChatRuns(setState, "c1", [], new Set(["r1", "r2"]), "failed");
+    flush();
+    expect(retired).toEqual(["r2"]);
+    expect(state.runs.c1?.active).toEqual({});
+    expect(state.runs.c1?.last).toBe("failed");
   });
 });

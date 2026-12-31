@@ -27,6 +27,13 @@ export function createBoardPageOverlay(boardId: () => string) {
   let lastBoard = "";
   let trigger: HTMLElement | null = null;
   let pushed = false;
+  let cancelPendingClose: (() => void) | null = null;
+
+  function settlePendingClose() {
+    const cancel = cancelPendingClose;
+    cancelPendingClose = null;
+    cancel?.();
+  }
 
   function restoreFocus() {
     const target = trigger;
@@ -35,6 +42,7 @@ export function createBoardPageOverlay(boardId: () => string) {
   }
 
   function open(page: string, source?: HTMLElement | null) {
+    settlePendingClose();
     const board = untrack(boardId);
     lastBoard = board;
     trigger =
@@ -48,6 +56,7 @@ export function createBoardPageOverlay(boardId: () => string) {
   }
 
   function close(): void | Promise<void> {
+    settlePendingClose();
     const board = lastBoard || untrack(boardId);
     if (untrack(openPage) === null) return;
     setOpenPage(null);
@@ -57,15 +66,20 @@ export function createBoardPageOverlay(boardId: () => string) {
       return new Promise<void>((resolve) => {
         let timer: number | undefined;
         const done = () => {
-          if (timer !== undefined) window.clearTimeout(timer);
+          if (timer !== undefined) {
+            window.clearTimeout(timer);
+            timer = undefined;
+          }
           window.removeEventListener("popstate", done);
+          if (cancelPendingClose === done) cancelPendingClose = null;
           resolve();
         };
+        cancelPendingClose = done;
         window.addEventListener("popstate", done);
         timer = window.setTimeout(() => {
           // A restored tab at the start of its history can step nowhere:
           // history.back() leaves the entry in place and fires no popstate.
-          if (recordedPage(board) !== null) {
+          if (untrack(openPage) === null && recordedPage(board) !== null) {
             history.replaceState({ ...(history.state ?? {}), nehaBoardPage: null }, "");
           }
           done();
@@ -83,10 +97,13 @@ export function createBoardPageOverlay(boardId: () => string) {
     () => boardId(),
     (board, previous) => {
       lastBoard = board;
-      if (previous !== undefined && previous !== board && untrack(openPage) !== null) {
-        setOpenPage(null);
-        trigger = null;
-        pushed = false;
+      if (previous !== undefined && previous !== board) {
+        settlePendingClose();
+        if (untrack(openPage) !== null) {
+          setOpenPage(null);
+          trigger = null;
+          pushed = false;
+        }
       }
       const restored = recordedPage(board);
       if (restored !== null) {
@@ -115,6 +132,7 @@ export function createBoardPageOverlay(boardId: () => string) {
   });
 
   onCleanup(() => {
+    settlePendingClose();
     if (recordedPage(lastBoard) !== null) {
       history.replaceState({ ...(history.state ?? {}), nehaBoardPage: null }, "");
     }

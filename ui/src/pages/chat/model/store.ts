@@ -602,6 +602,9 @@ export function reconcileChatRuns(
     const runs = draft.runs[chat];
     for (const run of known) {
       if (authoritative.has(run)) continue;
+      const inActive = runs !== undefined && run in runs.active;
+      const inWaits = run in draft.waits;
+      if (!inActive && !inWaits) continue;
       if (options.preserveSiblings === true && authoritative.size > 0) {
         // While the Chat waits, another waiting or running sibling is not
         // named by `active_run`. Once the Space says the Chat works, it has

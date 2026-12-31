@@ -715,24 +715,32 @@ export default function ChatView(props: ChatViewProps) {
       }, 40);
     },
   );
-  createEffect(
-    () => {
-      const group = ports.team.group();
-      if (!group) return null;
-      return [
-        group.id,
-        ports.session.messages().at(-1)?.id,
-        ports.session.status(),
-        // A Subagent changing its Thread's background is a change the Group's
-        // own state may not carry, so the Thread list reads again for it.
-        group.background,
-      ] as const;
-    },
-    (state) => {
-      if (state === null) return;
-      void loadThreads(state[0]);
-    },
-  );
+  const groupThreadsKey = createMemo(() => {
+    const group = ports.team.group();
+    if (!group) return null;
+    const backgroundKey = (group.background ?? [])
+      .map((item) => `${item.subagent}:${item.run}:${item.status}`)
+      .sort()
+      .join(",");
+    const runsKey = (group.active_runs ?? [])
+      .map((item) => `${item.run}:${item.status}:${item.thread_id ?? ""}`)
+      .sort()
+      .join(",");
+    return [
+      group.id,
+      ports.session.messages().at(-1)?.id ?? "",
+      ports.session.status(),
+      // A Subagent or Thread Run changing is a change the Group's own status
+      // may not carry, so the Thread list reads again for it.
+      backgroundKey,
+      runsKey,
+    ].join("\0");
+  });
+  createEffect(groupThreadsKey, (key) => {
+    if (key === null) return;
+    const groupId = key.slice(0, key.indexOf("\0"));
+    void loadThreads(groupId);
+  });
 
   // A search result or another surface asks for one Page of this conversation
   // to open in its viewer. The request lands here so an open Chat opens the

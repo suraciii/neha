@@ -12,6 +12,7 @@ import {
 import { FileLightbox, fileThumbUrl, isSafeRasterImage } from "@/entities/file";
 import type {
   AttentionEntry,
+  ChatStatus,
   Group,
   GroupApproval,
   GroupRunSummary,
@@ -58,6 +59,7 @@ import { attentionId } from "../model/attention";
 import { canManageGroup, canPostGroup } from "../model/groupAuthority";
 import { mergeRefreshedMessages, messageFiles, prependEarlierMessages } from "../model/messages";
 import { maxSeq } from "../model/readState";
+import { runAlreadySettled } from "../model/runRuntime";
 import { stopSubagent } from "../model/runtime";
 import type { ThreadCache } from "../model/threadCache";
 import { threadForEntry } from "../model/threadWaiting";
@@ -222,6 +224,11 @@ export default function ThreadView(props: ThreadViewProps) {
   const summary = createMemo(() =>
     props.summaries.find((known) => known.thread.id === props.thread),
   );
+  const connectionUncertain = () => view.session.connectionUncertain?.() === true;
+  const threadStatus = (): ChatStatus => {
+    const recorded = summary()?.status ?? "idle";
+    return connectionUncertain() && recorded === "working" ? "idle" : recorded;
+  };
   const background = () => summary()?.background ?? [];
   const ownedThreadRuns = createMemo(() => {
     const viewer = view.workspace.account().id;
@@ -253,7 +260,7 @@ export default function ThreadView(props: ThreadViewProps) {
   // reader Stop. A phone hides the header status, so the stream needs this
   // read-only cue; a queued Run is not "Working".
   const hasOtherMemberMainRunning = createMemo(() => {
-    if (view.chrome.mobile() !== true) return false;
+    if (view.chrome.mobile() !== true || connectionUncertain()) return false;
     const owned = ownedThreadRuns();
     return (props.group.active_runs ?? []).some(
       (run) =>
@@ -281,7 +288,13 @@ export default function ThreadView(props: ThreadViewProps) {
       try {
         await view.workspace.commands.command("run_stop", { run });
         return true;
-      } catch {
+      } catch (reason) {
+        if (runAlreadySettled(reason)) {
+          if (!canStopBackground(summary()?.background, true)) {
+            void props.onRefreshThreads?.();
+          }
+          return true;
+        }
         return false;
       }
     },
@@ -928,7 +941,7 @@ export default function ThreadView(props: ThreadViewProps) {
         return threadQuestions();
       },
       get status() {
-        return summary()?.status ?? "idle";
+        return threadStatus();
       },
       get queue() {
         return null;
@@ -1097,7 +1110,7 @@ export default function ThreadView(props: ThreadViewProps) {
         return visibleMessages();
       },
       get status() {
-        return summary()?.status ?? "idle";
+        return threadStatus();
       },
       get focus() {
         return null;
@@ -1301,8 +1314,13 @@ export default function ThreadView(props: ThreadViewProps) {
   // either the Thread's main Run is working or a live coding conversation is
   // running in this Thread. Idle Threads stay quiet instead of printing "Idle".
   const hasRunningCoding = () => coding.hostDirectory().active.length > 0;
-  const effectiveThreadStatus = () =>
-    summary()?.status === "working" || hasRunningCoding() ? "working" : (summary()?.status ?? null);
+  const effectiveThreadStatus = (): ChatStatus | null => {
+    const recorded = summary()?.status ?? null;
+    if (connectionUncertain()) {
+      return recorded === "working" ? "idle" : recorded;
+    }
+    return recorded === "working" || hasRunningCoding() ? "working" : recorded;
+  };
   const state = () =>
     botStateOf({
       status: effectiveThreadStatus(),
@@ -1499,14 +1517,15 @@ export default function ThreadView(props: ThreadViewProps) {
       questions: () => threadQuestions(),
       credentials: () => threadCredentials(),
       activities: () => threadActivities(),
-      status: () => summary()?.status ?? "idle",
+      status: () => threadStatus(),
       queue: () => null,
       submitting: () => busySubmitting() || !threadReady() || questionWait(),
-      busy: () => summary()?.status === "working" || summary()?.status === "waiting",
-      canStop: () => threadActiveMainRuns().length > 0,
+      busy: () => threadStatus() === "working" || threadStatus() === "waiting",
+      canStop: () => !connectionUncertain() && threadActiveMainRuns().length > 0,
       background: () => summary()?.background,
       canStopWork: () =>
-        threadActiveMainRuns().length > 0 || canStopBackground(summary()?.background, true),
+        !connectionUncertain() &&
+        (threadActiveMainRuns().length > 0 || canStopBackground(summary()?.background, true)),
       workStopping: workStop.stopping,
       workStopError: workStop.error,
       onStopWork: () => void workStop.stop(),

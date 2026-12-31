@@ -87,7 +87,7 @@ import { createRunRegistry } from "./runRegistry";
 import { createRunRuntime } from "./runRuntime";
 import { createRuntimeEpochs } from "./runtimeEpochs";
 import { createRunUsage } from "./runUsage";
-import { createChatSelectors } from "./selectors";
+import { createChatSelectors, isUnfinished } from "./selectors";
 import type { AttentionIdentities, ChatState, DigestTrigger, SpacePolicyState } from "./store";
 import {
   compareTimestamps,
@@ -2277,7 +2277,18 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
         const view = await read.promise;
         if (epochs.session() !== session || epochs.run() !== generation) return;
         if (chatState.activeChat?.id !== chat.id || chatState.activeGroup !== null) return;
+        if (runRuntime.isSettled(run)) return;
+        const currentFollowed = runRuntime.followed();
+        if (currentFollowed !== null && currentFollowed.run !== run) return;
         runRuntime.applyRunView(view, read.planRead, read.previewRevision);
+        if (
+          !view.quiet &&
+          !view.subagent &&
+          !isBackgroundRun(view.id) &&
+          !isUnfinished(view.status)
+        ) {
+          await refreshActive(nextChat, generation);
+        }
       } catch {
         // The Run may have ended; a later lifecycle read settles the Chat.
       }

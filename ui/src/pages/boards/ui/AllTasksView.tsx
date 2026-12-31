@@ -1,4 +1,12 @@
-import { createEffect, createMemo, createSignal, Loading, onCleanup, Show } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  Loading,
+  onCleanup,
+  Show,
+  untrack,
+} from "solid-js";
 import type { BoardView, Group, TaskView, ThreadSummary } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { createProcessList, runningProcessCountsByThread } from "@/shared/lib/computers";
@@ -330,6 +338,36 @@ export default function AllTasksView(props: AllTasksViewProps) {
       void load();
     },
   );
+
+  // Live Run or Subagent transitions on a Group already shown in the Task list
+  // refresh the list's Thread summaries so live-activity cues track SSE without
+  // reloading on mount or on unrelated Groups.
+  const groupLiveSignatures = createMemo(() => {
+    const signatures = new Map<string, string>();
+    for (const group of props.groups) {
+      const runs = (group.active_runs ?? [])
+        .map((run) => `${run.run}:${run.status}:${run.thread_id ?? ""}`)
+        .sort()
+        .join(",");
+      const background = (group.background ?? [])
+        .map((item) => `${item.subagent}:${item.run}:${item.status}`)
+        .sort()
+        .join(",");
+      signatures.set(group.id, `${runs}\0${background}`);
+    }
+    return signatures;
+  });
+
+  createEffect(groupLiveSignatures, (current, previous) => {
+    if (previous === undefined) return;
+    const relevantGroups = new Set(untrack(tasks).map((task) => task.group));
+    for (const groupId of relevantGroups) {
+      if (current.get(groupId) !== previous.get(groupId)) {
+        void load();
+        return;
+      }
+    }
+  });
 
   function openTask(task: TaskView): void {
     const resolved = taskDisplayTitle(task, titles(), "");

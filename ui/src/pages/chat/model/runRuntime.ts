@@ -60,7 +60,7 @@ import type { UsageAdoption } from "./usage";
 // Space answers a stop on a finished Run as an invalid argument; an older
 // Space or a missing Run answers not_found. Either way the Run is settled, so
 // the page converges silently instead of offering a retry that cannot work.
-function runAlreadySettled(reason: unknown): boolean {
+export function runAlreadySettled(reason: unknown): boolean {
   const code =
     typeof reason === "object" &&
     reason !== null &&
@@ -562,6 +562,8 @@ export function createRunRuntime(deps: RunDeps) {
       deps.forgetPlan(view.id);
       return;
     }
+    if (settledRuns.has(view.id)) return;
+    if (followed && followed.run !== view.id) return;
     const adopted = deps.runUsage.adopt(view.id, view.usage_seq, view.usage);
     if (view.status === "queued")
       advanceRun(view.id, "queued", view.position, undefined, view.busy_elsewhere === true);
@@ -877,6 +879,7 @@ export function createRunRuntime(deps: RunDeps) {
     } catch (reason) {
       if (generation === deps.epochs.run()) {
         if (runAlreadySettled(reason)) {
+          if (settledRuns.has(run)) return true;
           const chatId = deps.registry.chatOf(run) ?? deps.activeId() ?? undefined;
           forgetRunAttention(deps.setChatState, run, cascade);
           if (isFollowing(run)) {

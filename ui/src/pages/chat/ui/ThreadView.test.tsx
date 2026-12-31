@@ -141,6 +141,8 @@ function threadView(
     bots?: Bot[];
     onEditTask?: (task: TaskView, options?: { thenSetReady?: boolean }) => void;
     onTaskChanged?: () => void;
+    connectionUncertain?: boolean;
+    onRunStop?: (run: string) => Promise<unknown>;
   } = {},
 ) {
   const command = vi.fn(async (name: string, args?: Record<string, unknown>) => {
@@ -158,6 +160,7 @@ function threadView(
       return { subagent: args?.subagent, status: "cancelled", runs: ["sub1"] };
     }
     if (name === "run_stop") {
+      if (options.onRunStop) return await options.onRunStop(String(args?.run ?? ""));
       return { run: args?.run, status: "cancelled" };
     }
     if (name === "task_promote") {
@@ -256,6 +259,9 @@ function threadView(
     },
     get mobile() {
       return typeof options.mobile === "function" ? options.mobile() : options.mobile;
+    },
+    get connectionUncertain() {
+      return options.connectionUncertain;
     },
   };
   const Harness = () => (
@@ -3741,5 +3747,123 @@ describe("ThreadView detail task menu", () => {
     expect(
       within(readOnly.container).queryByRole("button", { name: "Stop your work in this thread" }),
     ).toBeNull();
+  });
+
+  it("suppresses working status, Stop, and mobile other-member cue while connectionUncertain, while keeping failed", async () => {
+    const workingGroup: Group = {
+      ...group,
+      active_runs: [
+        {
+          run: "own-run",
+          bot: "b1",
+          thread_id: "t1",
+          status: "running",
+          can_stop: true,
+        },
+        {
+          run: "other-run",
+          bot: "b1",
+          thread_id: "t1",
+          status: "running",
+          can_stop: false,
+        },
+      ],
+    };
+    const workingSummary: ThreadSummary = {
+      ...summary("t1", [
+        { subagent: "s1", title: "Research", status: "running", run: "sub1", can_stop: true },
+      ]),
+      status: "working",
+    };
+
+    const uncertainDesktop = threadView({
+      connectionUncertain: true,
+      group: workingGroup,
+      messages: [root],
+      summaries: [workingSummary],
+      processes: [
+        {
+          session: "ps-1",
+          chat: "g1",
+          thread: "t1",
+          run: "own-run",
+          bot: "b1",
+          command: "codex exec",
+          status: "running",
+          started_at: "2026-01-01T09:00:00.000Z",
+          ended_at: null,
+          exit_code: null,
+          kind: "coding",
+          coding: { tool: "codex", session: "c-1", title: "Fix" },
+        } as unknown as BackgroundProcessItem,
+      ],
+    });
+    await waitFor(() => expect(uncertainDesktop.container.textContent).toContain("Research this"));
+    expect(within(uncertainDesktop.container).queryByText("Working…")).toBeNull();
+    expect(
+      within(uncertainDesktop.container).queryByRole("button", {
+        name: "Stop your work in this thread",
+      }),
+    ).toBeNull();
+    cleanup();
+
+    const uncertainMobile = threadView({
+      mobile: true,
+      connectionUncertain: true,
+      group: workingGroup,
+      messages: [root],
+      background: [],
+      summaries: [{ ...summary("t1", []), status: "working" }],
+    });
+    await waitFor(() => expect(uncertainMobile.container.textContent).toContain("Team"));
+    expect(uncertainMobile.container.querySelector('[data-jobline="work"]')).toBeNull();
+    cleanup();
+
+    const failedSummary: ThreadSummary = {
+      ...summary("t1", []),
+      status: "failed",
+    };
+    const uncertainFailed = threadView({
+      connectionUncertain: true,
+      group,
+      messages: [root],
+      background: [],
+      summaries: [failedSummary],
+    });
+    await waitFor(() => expect(within(uncertainFailed.container).getByText("Failed")).toBeTruthy());
+  });
+
+  it("converges silently and refreshes threads when Thread Stop catches runAlreadySettled", async () => {
+    const onRefreshThreads = vi.fn(async () => [summary("t1", [])]);
+    const stoppableGroup: Group = {
+      ...group,
+      active_runs: [
+        {
+          run: "finished-1",
+          bot: "b1",
+          thread_id: "t1",
+          status: "running",
+          can_stop: true,
+        },
+      ],
+    };
+    const view = threadView({
+      group: stoppableGroup,
+      messages: [root],
+      background: [],
+      summaries: [{ ...summary("t1", []), status: "working" }],
+      onRefreshThreads,
+      onRunStop: async () => {
+        throw new ProtocolError("invalid_argument", "the run already finished; nothing to stop");
+      },
+    });
+    const stopButton = await waitFor(() =>
+      within(view.container).getByRole<HTMLButtonElement>("button", {
+        name: "Stop your work in this thread",
+      }),
+    );
+    flush(() => fireEvent.click(stopButton));
+    await waitFor(() => expect(onRefreshThreads).toHaveBeenCalledTimes(1));
+    expect(within(view.container).queryByRole("alert")).toBeNull();
   });
 });

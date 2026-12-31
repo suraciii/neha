@@ -466,6 +466,9 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
   ) {
     const run = typeof event.data.run === "string" ? event.data.run : null;
     const owner = chat ?? (run ? host.registry.chatOf(run) : null);
+    const quietRun =
+      ("quiet" in event.data && event.data.quiet === true) ||
+      (run !== null && host.run.isQuiet(run));
     // An end names no Subagent, and the caller is about to take its background
     // line away: a Run the page knows only from that line is recognized here,
     // before the line goes, so its end cannot settle the Chat's own state.
@@ -475,6 +478,9 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     host.background.applyBackground(event, event.data, owner ?? null, run);
     if (owner && host.isGroupConversation(owner)) {
       void host.groups.refreshGroups({ coalesce: true });
+    }
+    if (owner && !quietRun && host.isBoardConversation?.(owner)) {
+      host.setBoardContentEvents((count) => count + 1);
     }
   }
   if (
@@ -1799,10 +1805,6 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
   // not need the screen's own event to clear the Card.
   if (event.kind === "neha.run.resumed") {
     if (!run) return;
-    const owner = host.registry.chatOf(run) ?? null;
-    if (owner !== null && host.isBoardConversation(owner)) {
-      host.setBoardContentEvents((count) => count + 1);
-    }
     host.forgetAnswerable("takeovers", run);
     host.resumeScreenWait(run);
     return;
@@ -1821,9 +1823,6 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     const owner = host.registry.chatOf(run) ?? (host.run.isFollowing(run) ? host.activeId() : null);
     if (owner === null) return;
     host.registry.noteRun(run, owner, event.author.kind === "bot" ? event.author.id : null);
-    if (host.isBoardConversation(owner)) {
-      host.setBoardContentEvents((count) => count + 1);
-    }
     const reason =
       event.data.reason === "control"
         ? "control"
