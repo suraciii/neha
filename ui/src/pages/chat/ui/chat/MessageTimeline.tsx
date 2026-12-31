@@ -290,7 +290,6 @@ export interface MessageRowStream {
     point: { x: number; y: number } | null;
     sheet: boolean;
   } | null>;
-  ephemeralSubmitted: Accessor<Record<string, boolean>>;
   setOpenCredentialId: Setter<string | null>;
   setCredentialTrigger: (trigger: HTMLButtonElement | undefined) => void;
   retryingRun: Accessor<boolean>;
@@ -724,7 +723,6 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     });
 
   const [openCredentialId, setOpenCredentialId] = createSignal<string | null>(null);
-  const [ephemeralSubmitted, setEphemeralSubmitted] = createSignal<Record<string, boolean>>({});
   // One Message bubble's context menu at a time, owned here so opening another
   // bubble closes the first. The anchor is a focusable control inside the same
   // Message: the bubble itself is a plain div, and the menu returns the
@@ -1597,7 +1595,6 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     messageMenuAnchor,
     bubbleMenu,
     setBubbleMenu,
-    ephemeralSubmitted,
     setOpenCredentialId,
     setCredentialTrigger: (trigger) => {
       credentialTrigger = trigger;
@@ -1743,7 +1740,6 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                 item={item}
                 identity={props.identity}
                 status={props.status}
-                ephemeralSubmitted={ephemeralSubmitted()}
                 threadSourceFor={approvalThreadSource}
                 onOpenCredential={(request, trigger) => {
                   credentialTrigger = trigger;
@@ -1855,23 +1851,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                         );
                       }}
                       onClose={() => setOpenCredentialId(null)}
-                      onSave={(req, submission) => {
-                        if (submission.ephemeral) {
-                          setEphemeralSubmitted((current) => ({
-                            ...current,
-                            [req.request]: true,
-                          }));
-                        }
-                        chat.session.onSaveCredential(req, submission);
-                      }}
-                      onSubmitReset={(id) => {
-                        setEphemeralSubmitted((current) => {
-                          if (!current[id]) return current;
-                          const next = { ...current };
-                          delete next[id];
-                          return next;
-                        });
-                      }}
+                      onSave={chat.session.onSaveCredential}
                       onGrant={chat.session.onGrantCredential}
                       onDecline={chat.session.onDeclineCredential}
                     />

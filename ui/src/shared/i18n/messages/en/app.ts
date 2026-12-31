@@ -1514,17 +1514,21 @@ const app = {
   "chat.credential.open": "Open",
   "chat.credential.openFor": "Open {label}",
   "chat.credential.provideOnce": "Provide once",
+  "chat.credential.provided": "Provided",
   "chat.credential.replace":
     "This updates the existing credential {label} ({name}). Its current Bots keep access, and {bot} is added.",
   "chat.credential.replace.action": "Update and continue",
+  "chat.credential.replace.consumer":
+    "This updates the existing credential “{label}”. Its current Bots keep access, and {bot} is added.",
+  "chat.credential.requester.for": "for",
   "chat.credential.requester.signIn": "wants to sign in to",
   "chat.credential.save": "Securely save to your Vault",
   "chat.credential.saveReadable": "Save to your Vault",
   "chat.credential.saveAndProvide": "Save and provide",
-  "chat.credential.saved": "Saved",
   "chat.credential.submitted": "Submitted",
   "chat.credential.tab.existing": "Use an existing entry",
   "chat.credential.tab.new": "New credential",
+  "chat.credential.updated": "Updated",
   "chat.credential.value": "Value",
   "chat.credential.warning":
     "Encrypted in your Vault and hidden from Chat. Only {name} can use it, until you revoke that in the Vault.",

@@ -18,6 +18,7 @@ import type {
   TaskView,
   ThreadSummary,
   User,
+  VaultRequest,
 } from "@/shared/api";
 import { ProtocolError } from "@/shared/api";
 import { api } from "@/shared/http";
@@ -2519,6 +2520,53 @@ describe("TaskDialog", () => {
       expect(document.querySelector('button[aria-label="Open Subagent token"]')).toBeTruthy(),
     );
     expect(document.body.textContent).not.toContain("Other board token");
+  });
+
+  it("shows a non-owner member's own credential card with its Bot picture", async () => {
+    const request: VaultRequest = {
+      request: "v-board",
+      run: "r1",
+      chat: "board1",
+      thread: "m1",
+      bot: "b1",
+      kind: "secret",
+      name: "site-api-key",
+      label: "Site login",
+      purpose: "Sign in to the board site.",
+      saved: false,
+      declined: false,
+    };
+    renderDialog({
+      tasks: [taskOf({ owner: "u2", state: "blocked", active_run: "r1" })],
+      credentials: [request],
+      bots: [
+        botOf({
+          id: "b1",
+          name: "Scout",
+          picture: { engine: "vermilion" } as Bot["picture"],
+        }),
+      ],
+    });
+    const open = await waitFor(() => {
+      const found = document.querySelector<HTMLButtonElement>(
+        'button[aria-label="Open Site login"]',
+      );
+      if (!found) throw new Error("no credential card");
+      return found;
+    });
+    flush(() => fireEvent.click(open));
+    const dialog = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[class~="credential-dialog"]');
+      if (!found) throw new Error("no credential dialog");
+      return found;
+    });
+    expect(dialog.querySelector("[data-avatar-engine]")?.getAttribute("data-avatar-engine")).toBe(
+      "vermilion",
+    );
+    const input = dialog.querySelector<HTMLInputElement>('input[name="vault_value"]');
+    if (!input) throw new Error("no credential value field");
+    flush(() => fireEvent.input(input, { target: { value: "board-draft" } }));
+    expect(input.value).toBe("board-draft");
   });
 
   it("guides assignee selection when moving an unassigned plain-Group Draft Task to Ready", async () => {

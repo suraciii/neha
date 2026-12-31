@@ -83,7 +83,6 @@ export default function MessageRow(props: {
     compactActions,
     docContinuation,
     documentGroups,
-    ephemeralSubmitted,
     expandedActivityRun,
     firstUnreadMessageId,
     foldController,
@@ -554,7 +553,6 @@ export default function MessageRow(props: {
             item={item}
             identity={identity}
             status={status}
-            ephemeralSubmitted={ephemeralSubmitted()}
             threadSourceFor={props.stream.threadSourceFor}
             onOpenCredential={(request, trigger) => {
               props.stream.setCredentialTrigger(trigger);

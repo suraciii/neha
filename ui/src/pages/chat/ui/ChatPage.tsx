@@ -926,13 +926,16 @@ export default function ChatPage(props: ChatPageProps) {
                 if (!retiring()) void decideQuestion(question, decision);
               },
               onSaveCredential: (request, submission) => {
-                if (!retiring()) void saveCredential(request, submission);
+                if (retiring()) return Promise.resolve(null);
+                return saveCredential(request, submission);
               },
               onGrantCredential: (request, entry, persistent) => {
-                if (!retiring()) void grantCredential(request, entry, persistent);
+                if (retiring()) return Promise.resolve(null);
+                return grantCredential(request, entry, persistent);
               },
               onDeclineCredential: (request) => {
-                if (!retiring()) void declineCredential(request);
+                if (retiring()) return Promise.resolve(null);
+                return declineCredential(request);
               },
               onAllowAll: (cards) => {
                 if (!retiring()) void allowAllApprovals(cards);

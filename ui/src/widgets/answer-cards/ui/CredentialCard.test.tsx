@@ -1,10 +1,11 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
-import { flush } from "solid-js";
+import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { VaultEntry, VaultRequest, VaultSchema } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import {
   structuredRequest,
+  VAULT_CARD_SCHEMA,
   VAULT_DATABASE_SCHEMA,
   VAULT_LOGIN_SCHEMA,
   VAULT_SSH_SCHEMA,
@@ -130,8 +131,8 @@ describe("CredentialCard", () => {
       value: "s3cret",
       ephemeral: false,
     });
-    // The field is cleared as the value leaves the page.
-    expect(field.value).toBe("");
+    // A failed or pending command keeps the draft until the request settles.
+    expect(field.value).toBe("s3cret");
 
     // Turning the save switch off makes the entry belong to this Run alone:
     // the note under the switch and the primary action both say so.
@@ -214,7 +215,7 @@ describe("CredentialCard", () => {
     // The address names the site; the mismatched host field unfolds it right
     // away and says why both names are shown.
     expect(control<HTMLElement>(dialog, ".credential__requester").textContent).toBe(
-      "Scout wants to sign in to cloud.example.com",
+      "Scout for cloud.example.com",
     );
     const fold = control<HTMLDetailsElement>(dialog, "details.credential__address");
     expect(fold.open).toBe(true);
@@ -244,7 +245,12 @@ describe("CredentialCard", () => {
     });
     const screen = card(request, [
       entry({ entry: "e1", name: "prod-bastion", label: "Bastion key" }),
-      entry({ entry: "e2", name: "web-server", label: "Web server" }),
+      entry({
+        entry: "e2",
+        name: "web-server",
+        label: "Web server",
+        values: { host: "10.0.1.5" },
+      }),
       entry({ entry: "e3", name: "deploy", label: "Deploy login", template: "login" }),
     ]);
 
@@ -356,15 +362,33 @@ describe("CredentialCard", () => {
     });
   });
 
-  it("shows the required errors instead of sending an incomplete entry", () => {
+  it("disables the primary action while required fields are empty and enables it once filled", () => {
     const request = structuredRequest({ defaults: {} });
     const screen = card(request);
     const dialog = openDialog(screen);
-    flush(() => fireEvent.click(button(dialog, "Save and provide")));
-
-    expect(screen.onSave).not.toHaveBeenCalled();
-    expect(dialog.textContent).toContain("This field is required.");
-    expect(dialog.textContent).toContain("Fill in at least one secret field.");
+    const submit = button(dialog, "Save and provide");
+    expect(submit.disabled).toBe(true);
+    flush(() =>
+      fireEvent.input(control(dialog, '[name="credential-v1-host"]'), {
+        target: { value: "db.example" },
+      }),
+    );
+    flush(() =>
+      fireEvent.input(control(dialog, '[name="credential-v1-username"]'), {
+        target: { value: "ada" },
+      }),
+    );
+    // Required readable fields alone are not enough: a schema with secret
+    // fields needs at least one secret.
+    expect(submit.disabled).toBe(true);
+    flush(() =>
+      fireEvent.input(control(dialog, '[name="credential-v1-private_key"]'), {
+        target: { value: "-----BEGIN KEY-----" },
+      }),
+    );
+    expect(submit.disabled).toBe(false);
+    flush(() => fireEvent.click(submit));
+    expect(screen.onSave).toHaveBeenCalledTimes(1);
   });
 
   it("declines the request from the dialog and clears drafts on close without declining", () => {
@@ -466,7 +490,12 @@ describe("CredentialCard", () => {
       defaults: { host: "10.0.1.5", port: 22, username: "ubuntu" },
     });
     const screen = card(request, [
-      entry({ entry: "e1", label: "Bastion key", name: "prod-bastion" }),
+      entry({
+        entry: "e1",
+        label: "Bastion key",
+        name: "prod-bastion",
+        bots: { chosen: ["b2"] },
+      }),
     ]);
 
     const dialog = openDialog(screen);
@@ -500,7 +529,12 @@ describe("CredentialCard", () => {
       replace: "e1",
     });
     const screen = card(request, [
-      entry({ entry: "e1", label: "Bastion key", name: "prod-bastion" }),
+      entry({
+        entry: "e1",
+        label: "Bastion key",
+        name: "prod-bastion",
+        bots: { chosen: ["b2"] },
+      }),
     ]);
 
     const dialog = openDialog(screen);
@@ -657,7 +691,7 @@ describe("CredentialCard", () => {
     expect(control<HTMLInputElement>(dialog, '[name="credential-v-ssh-live-username"]').value).toBe(
       "ubuntu",
     );
-    expect(dialog.textContent).toContain("Scout wants to sign in to 10.0.1.5");
+    expect(dialog.textContent).toContain("Scout for 10.0.1.5");
     expect(dialog.textContent).toContain("Host");
     expect(dialog.textContent).toContain("Private key");
 
@@ -681,5 +715,342 @@ describe("CredentialCard", () => {
       values: { host: "10.0.1.5", port: 22, username: "ubuntu" },
       ephemeral: false,
     });
+  });
+
+  it("orders a login as username, password, then website, and disables an empty submit", async () => {
+    const request = structuredRequest({
+      request: "v-login-order",
+      name: "cloudflare-login",
+      label: "Sign in to Cloudflare",
+      template: "login",
+      schema: VAULT_LOGIN_SCHEMA,
+      defaults: { url: "https://dash.cloudflare.com/login", username: "" },
+    });
+    const screen = card(request);
+    const dialog = openDialog(screen);
+    const inputs = [
+      ...dialog.querySelectorAll<HTMLInputElement>('input[name^="credential-v-login-order-"]'),
+    ].map((input) => input.name);
+    expect(inputs).toEqual([
+      "credential-v-login-order-username",
+      "credential-v-login-order-password",
+      "credential-v-login-order-url",
+    ]);
+    expect(dialog.textContent).toContain("Username");
+    expect(dialog.textContent).toContain("Password");
+    expect(dialog.textContent).toContain("Site");
+    const username = control<HTMLInputElement>(
+      dialog,
+      '[name="credential-v-login-order-username"]',
+    );
+    const password = control<HTMLInputElement>(
+      dialog,
+      '[name="credential-v-login-order-password"]',
+    );
+    const website = control<HTMLInputElement>(dialog, '[name="credential-v-login-order-url"]');
+    expect(website.value).toBe("https://dash.cloudflare.com/login");
+    await waitFor(() => expect(document.activeElement).toBe(username));
+    const submit = button(dialog, "Save and provide");
+    expect(submit.disabled).toBe(true);
+    flush(() => fireEvent.input(username, { target: { value: "ada@example.com" } }));
+    expect(submit.disabled).toBe(true);
+    flush(() => fireEvent.input(password, { target: { value: "secret" } }));
+    expect(submit.disabled).toBe(false);
+    flush(() => setLocale("zh-CN"));
+    await waitFor(() => expect(dialog.textContent).toContain("站点"));
+  });
+
+  it("prefills a replacing login from the replaced entry, focuses password, and hides its slug", async () => {
+    const request = structuredRequest({
+      request: "v-relogin",
+      name: "cloudflare-login",
+      label: "Sign in to Cloudflare again",
+      template: "login",
+      schema: VAULT_LOGIN_SCHEMA,
+      defaults: {},
+      replace: "e1",
+    });
+    const replaced = entry({
+      entry: "e1",
+      name: "cloudflare-login",
+      label: "Sign in to Cloudflare",
+      template: "login",
+      schema: VAULT_LOGIN_SCHEMA,
+      values: {
+        url: "https://dash.cloudflare.com/login",
+        username: "suraciii@outlook.com",
+      },
+    });
+    const screen = card(request, [replaced]);
+    const dialog = openDialog(screen);
+    const username = control<HTMLInputElement>(dialog, '[name="credential-v-relogin-username"]');
+    const password = control<HTMLInputElement>(dialog, '[name="credential-v-relogin-password"]');
+    const website = control<HTMLInputElement>(dialog, '[name="credential-v-relogin-url"]');
+    expect(username.value).toBe("suraciii@outlook.com");
+    expect(website.value).toBe("https://dash.cloudflare.com/login");
+    expect(password.value).toBe("");
+    expect(dialog.textContent).toContain("Scout wants to sign in to dash.cloudflare.com");
+    await waitFor(() => expect(document.activeElement).toBe(password));
+    const hint = control<HTMLElement>(dialog, '[class~="credential__replace"]').textContent;
+    expect(hint).toBe(
+      "This updates the existing credential “Sign in to Cloudflare”. Its current Bots keep access, and Scout is added.",
+    );
+    expect(hint).not.toContain("cloudflare-login");
+    expect(dialog.querySelector('input[name="vault_save"]')).toBeNull();
+    const submit = button(dialog, "Update and continue");
+    expect(submit.disabled).toBe(true);
+    flush(() => fireEvent.input(password, { target: { value: "fresh-password" } }));
+    expect(submit.disabled).toBe(false);
+  });
+
+  it("sends null for an optional public field the User clears while replacing", () => {
+    const request = structuredRequest({
+      request: "v-replace-db",
+      name: "prod-db",
+      label: "Production database",
+      template: "database",
+      schema: VAULT_DATABASE_SCHEMA,
+      defaults: {},
+      replace: "e1",
+    });
+    const replaced = entry({
+      entry: "e1",
+      name: "prod-db",
+      label: "Production database",
+      template: "database",
+      schema: VAULT_DATABASE_SCHEMA,
+      bots: { chosen: ["b2"] },
+      values: { host: "db.old", username: "old-user", database: "old-db" },
+    });
+    const screen = card(request, [replaced]);
+    const dialog = openDialog(screen);
+    const database = control<HTMLInputElement>(dialog, '[name="credential-v-replace-db-database"]');
+    expect(database.value).toBe("old-db");
+    flush(() => fireEvent.input(database, { target: { value: "" } }));
+    flush(() =>
+      fireEvent.input(control(dialog, '[name="credential-v-replace-db-password"]'), {
+        target: { value: "new-pass" },
+      }),
+    );
+    flush(() => fireEvent.click(button(dialog, "Update and continue")));
+    expect(screen.onSave).toHaveBeenCalledWith(request, {
+      secrets: { password: "new-pass" },
+      values: { host: "db.old", username: "old-user", database: null },
+      ephemeral: false,
+    });
+  });
+
+  it("validates a filled card on submit, marks the field, and focuses the first invalid control", () => {
+    const request = structuredRequest({
+      request: "v-card",
+      name: "travel-card",
+      label: "Travel card",
+      template: "card",
+      schema: VAULT_CARD_SCHEMA,
+      defaults: {},
+    });
+    const screen = card(request);
+    const dialog = openDialog(screen);
+    const cardNumber = control<HTMLInputElement>(dialog, '[name="credential-v-card-card_number"]');
+    const expiry = control<HTMLInputElement>(dialog, '[name="credential-v-card-expiry"]');
+    flush(() => fireEvent.input(cardNumber, { target: { value: "4242 4242 4242 4243" } }));
+    flush(() => fireEvent.input(expiry, { target: { value: "12 / 30" } }));
+    const submit = button(dialog, "Save and provide");
+    expect(submit.disabled).toBe(false);
+    flush(() => fireEvent.click(submit));
+    expect(screen.onSave).not.toHaveBeenCalled();
+    expect(dialog.textContent).toContain("Check the card number and try again.");
+    expect(document.activeElement).toBe(cardNumber);
+  });
+
+  it("keeps the dialog and draft on submit failure, clears the error on input, and closes on settlement", async () => {
+    const request = structuredRequest({
+      request: "v-fail",
+      name: "cloudflare-login",
+      label: "Sign in to Cloudflare",
+      template: "login",
+      schema: VAULT_LOGIN_SCHEMA,
+      defaults: { url: "https://dash.cloudflare.com/login", username: "" },
+    });
+    const [current, setCurrent] = createSignal<VaultRequest>(request);
+    const onSave = vi
+      .fn()
+      .mockResolvedValueOnce("The client cannot reach this Space. Is it still running?")
+      .mockResolvedValueOnce(null);
+    const screen = render(() => (
+      <CredentialCard
+        request={current()}
+        botName="Scout"
+        pending={false}
+        onSave={onSave}
+        onGrant={vi.fn()}
+        onDecline={vi.fn()}
+      />
+    ));
+    const dialog = openDialog(screen);
+    const username = control<HTMLInputElement>(dialog, '[name="credential-v-fail-username"]');
+    const password = control<HTMLInputElement>(dialog, '[name="credential-v-fail-password"]');
+    flush(() => fireEvent.input(username, { target: { value: "ada@example.com" } }));
+    flush(() => fireEvent.input(password, { target: { value: "draft-password" } }));
+    flush(() => fireEvent.click(button(dialog, "Save and provide")));
+    await waitFor(() =>
+      expect(dialog.querySelector('[class~="credential__submit-error"]')).toBeTruthy(),
+    );
+    expect(dialog.isConnected).toBe(true);
+    expect(password.value).toBe("draft-password");
+    expect(username.value).toBe("ada@example.com");
+    expect(control<HTMLElement>(dialog, '[class~="credential__submit-error"]').textContent).toBe(
+      "The client cannot reach this Space. Is it still running?",
+    );
+    expect(
+      control<HTMLElement>(dialog, '[class~="credential__submit-error"]').getAttribute("role"),
+    ).toBe("alert");
+    flush(() => fireEvent.input(password, { target: { value: "draft-password-2" } }));
+    await waitFor(() =>
+      expect(dialog.querySelector('[class~="credential__submit-error"]')).toBeNull(),
+    );
+    flush(() => fireEvent.click(button(dialog, "Save and provide")));
+    await waitFor(() => expect(onSave).toHaveBeenCalledTimes(2));
+    expect(password.value).toBe("draft-password-2");
+    flush(() => setCurrent({ ...request, saved: true }));
+    await waitFor(() =>
+      expect(screen.baseElement.querySelector('[class~="credential-dialog"]')).toBeNull(),
+    );
+    expect(screen.container.textContent).toContain("Provided");
+  });
+
+  it("keeps the dialog on a failed decline and closes after a successful one", async () => {
+    const onDecline = vi
+      .fn()
+      .mockResolvedValueOnce("The request could not be declined.")
+      .mockResolvedValueOnce(null);
+    const screen = render(() => (
+      <CredentialCard
+        request={legacy}
+        botName="Scout"
+        pending={false}
+        onSave={vi.fn()}
+        onGrant={vi.fn()}
+        onDecline={onDecline}
+      />
+    ));
+    const dialog = openDialog(screen);
+    flush(() => fireEvent.click(button(dialog, "Decline")));
+    await waitFor(() =>
+      expect(dialog.querySelector('[class~="credential__submit-error"]')).toBeTruthy(),
+    );
+    expect(dialog.isConnected).toBe(true);
+    expect(control<HTMLElement>(dialog, '[class~="credential__submit-error"]').textContent).toBe(
+      "The request could not be declined.",
+    );
+    flush(() => fireEvent.click(button(dialog, "Decline")));
+    await waitFor(() =>
+      expect(screen.baseElement.querySelector('[class~="credential-dialog"]')).toBeNull(),
+    );
+    expect(onDecline).toHaveBeenCalledTimes(2);
+  });
+
+  it("shows the six honest completion states from the request alone", () => {
+    const base = structuredRequest({ request: "v-state", defaults: {} });
+    const statusOf = (request: VaultRequest, entries: VaultEntry[] = []) => {
+      const screen = card(request, entries);
+      const status = control<HTMLElement>(screen.container, '[role="status"]').textContent;
+      screen.unmount();
+      return status;
+    };
+    expect(statusOf({ ...base, expired: true })).toBe("Expired");
+    expect(statusOf({ ...base, declined: true })).toBe("Declined");
+    expect(statusOf({ ...base, granted_entry: "e1", replace: "e1" })).toBe("Updated");
+    expect(statusOf({ ...base, granted_entry: "e1" })).toBe("Granted");
+    expect(statusOf({ ...base, granted_entry: "e2", replace: "e1" })).toBe("Granted");
+    expect(statusOf({ ...base, saved: true, ephemeral_only: true })).toBe("Submitted");
+    expect(statusOf({ ...base, saved: true })).toBe("Provided");
+    // The saved state never guesses whether the User saved or used it once,
+    // even when a matching entry happens to exist in the Vault.
+    expect(
+      statusOf({ ...base, saved: true }, [
+        entry({ entry: "e1", name: base.name, template: "ssh" }),
+      ]),
+    ).toBe("Provided");
+  });
+
+  it("uses for on non-login templates and omits only a strictly duplicate purpose", () => {
+    const login = structuredRequest({
+      request: "v-purpose-login",
+      name: "cloud-login",
+      label: "Sign in to Cloudflare",
+      purpose: "  Sign in to Cloudflare  ",
+      template: "login",
+      schema: VAULT_LOGIN_SCHEMA,
+      defaults: { url: "https://dash.cloudflare.com/login" },
+    });
+    const loginScreen = card(login);
+    const loginDialog = openDialog(loginScreen);
+    expect(control<HTMLElement>(loginDialog, '[class~="credential__requester"]').textContent).toBe(
+      "Scout wants to sign in to dash.cloudflare.com",
+    );
+    expect(loginDialog.querySelector('[class~="credential__purpose"]')).toBeNull();
+    loginScreen.unmount();
+
+    const database = structuredRequest({
+      request: "v-purpose-db",
+      name: "prod-db",
+      label: "Production database",
+      purpose: "Production database.",
+      template: "database",
+      schema: VAULT_DATABASE_SCHEMA,
+      defaults: { host: "db.example" },
+    });
+    const dbScreen = card(database);
+    const dbDialog = openDialog(dbScreen);
+    expect(control<HTMLElement>(dbDialog, '[class~="credential__requester"]').textContent).toBe(
+      "Scout for db.example",
+    );
+    expect(control<HTMLElement>(dbDialog, '[class~="credential__purpose"]').textContent).toBe(
+      "Production database.",
+    );
+  });
+
+  it("hides reuse modes for an unrelated site and opens on reuse for a same-domain match", () => {
+    const request = structuredRequest({
+      request: "v-login-reuse",
+      name: "cloudflare-login",
+      label: "Sign in to Cloudflare",
+      template: "login",
+      schema: VAULT_LOGIN_SCHEMA,
+      defaults: { url: "https://dash.cloudflare.com/login" },
+    });
+    const taobao = entry({
+      entry: "e-taobao",
+      name: "taobao-login",
+      label: "Taobao",
+      template: "login",
+      schema: VAULT_LOGIN_SCHEMA,
+      values: { url: "https://www.taobao.com", username: "ada" },
+    });
+    const first = card(request, [taobao]);
+    const firstDialog = openDialog(first);
+    expect(
+      [...firstDialog.querySelectorAll("button")].some(
+        (candidate) => candidate.textContent?.trim() === "Use an existing entry",
+      ),
+    ).toBe(false);
+    first.unmount();
+
+    const sameDomain = entry({
+      entry: "e-domain",
+      name: "cloudflare-other",
+      label: "Cloudflare",
+      template: "login",
+      schema: VAULT_LOGIN_SCHEMA,
+      values: { url: "https://accounts.cloudflare.com/login", username: "ada@example.com" },
+    });
+    const second = card(request, [taobao, sameDomain]);
+    const secondDialog = openDialog(second);
+    expect(button(secondDialog, "Use an existing entry").getAttribute("aria-pressed")).toBe("true");
+    expect(
+      control<HTMLInputElement>(secondDialog, 'input[name="vault_entry"][value="e-domain"]')
+        .checked,
+    ).toBe(true);
   });
 });

@@ -1435,17 +1435,21 @@ const app: Record<AppKey, string> = {
   "chat.credential.open": "打开",
   "chat.credential.openFor": "打开 {label}",
   "chat.credential.provideOnce": "仅本次提供",
+  "chat.credential.provided": "已提供",
   "chat.credential.replace":
     "这会更新已有凭证 {label}（{name}）。它当前授权的 Bot 不变，并加入 {bot}。",
   "chat.credential.replace.action": "更新并继续",
+  "chat.credential.replace.consumer":
+    "这会更新已有凭证「{label}」。它当前授权的 Bot 不变，并加入 {bot}。",
+  "chat.credential.requester.for": "用于",
   "chat.credential.requester.signIn": "要登录",
   "chat.credential.save": "安全保存到凭证库",
   "chat.credential.saveReadable": "保存到凭证库",
   "chat.credential.saveAndProvide": "保存并提供",
-  "chat.credential.saved": "已保存",
   "chat.credential.submitted": "已提交",
   "chat.credential.tab.existing": "使用已有凭证",
   "chat.credential.tab.new": "填写新凭证",
+  "chat.credential.updated": "已更新",
   "chat.credential.value": "值",
   "chat.credential.warning":
     "加密保存在你的凭证库中，不会出现在聊天里。仅 {name} 可在操作中使用，直到你在凭证库撤销。",

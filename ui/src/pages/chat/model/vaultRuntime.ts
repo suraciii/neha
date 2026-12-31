@@ -10,6 +10,7 @@ import type {
   VaultSubmission,
   VaultSubmitResult,
 } from "@/shared/api";
+import { messageFor } from "@/shared/lib/errors";
 import { isOlderSeq } from "@/shared/lib/primitives";
 import type { CredentialSubmission } from "@/shared/lib/vault";
 import { isRequestAnswered } from "./credentials";
@@ -66,9 +67,13 @@ export interface VaultRuntime {
     seq?: string,
     grantedEntry?: string | null,
   ): void;
-  saveCredential(request: VaultRequest, submission: CredentialSubmission): Promise<void>;
-  grantCredential(request: VaultRequest, entry: string, persistent: boolean): Promise<void>;
-  declineCredential(request: VaultRequest): Promise<void>;
+  saveCredential(request: VaultRequest, submission: CredentialSubmission): Promise<string | null>;
+  grantCredential(
+    request: VaultRequest,
+    entry: string,
+    persistent: boolean,
+  ): Promise<string | null>;
+  declineCredential(request: VaultRequest): Promise<string | null>;
   reset(): void;
 }
 
@@ -245,8 +250,8 @@ export function createVaultRuntime(deps: VaultDeps): VaultRuntime {
   async function saveCredential(
     request: VaultRequest,
     submission: CredentialSubmission,
-  ): Promise<void> {
-    if (deps.chat.answering) return;
+  ): Promise<string | null> {
+    if (deps.chat.answering) return null;
     const generation = deps.epochs.run();
     deps.updateChat({ answering: request.request });
     deps.updateShell({ error: null });
@@ -275,17 +280,24 @@ export function createVaultRuntime(deps: VaultDeps): VaultRuntime {
         if (submission.values !== undefined) input.values = submission.values;
         answer = await deps.commands.command("vault_submit_scoped", input);
       }
-      if (generation !== deps.epochs.run()) return;
+      if (generation !== deps.epochs.run()) return null;
       if (answer.status === "expired") {
         deps.setChatState((draft) => {
           delete draft.requests[answer.request];
         });
       } else {
-        applyCredentialAnswer(answer.request, "saved", answer.run);
+        if (request.replace != null) {
+          applyCredentialAnswer(answer.request, "granted", answer.run, undefined, request.replace);
+        } else {
+          applyCredentialAnswer(answer.request, "saved", answer.run);
+        }
         void refreshVault();
       }
+      return null;
     } catch (reason) {
-      if (generation === deps.epochs.run()) deps.updateShell({ error: reason });
+      if (generation !== deps.epochs.run()) return null;
+      deps.updateShell({ error: reason });
+      return messageFor(reason);
     } finally {
       if (generation === deps.epochs.run()) deps.updateChat({ answering: null });
     }
@@ -297,8 +309,8 @@ export function createVaultRuntime(deps: VaultDeps): VaultRuntime {
     request: VaultRequest,
     entry: string,
     persistent: boolean,
-  ): Promise<void> {
-    if (deps.chat.answering) return;
+  ): Promise<string | null> {
+    if (deps.chat.answering) return null;
     const generation = deps.epochs.run();
     deps.updateChat({ answering: request.request });
     deps.updateShell({ error: null });
@@ -309,7 +321,7 @@ export function createVaultRuntime(deps: VaultDeps): VaultRuntime {
         ephemeral: false,
       };
       const answer = await deps.commands.command("vault_submit_scoped", input);
-      if (generation !== deps.epochs.run()) return;
+      if (generation !== deps.epochs.run()) return null;
       if (answer.status === "expired") {
         deps.setChatState((draft) => {
           delete draft.requests[answer.request];
@@ -318,16 +330,19 @@ export function createVaultRuntime(deps: VaultDeps): VaultRuntime {
         applyCredentialAnswer(answer.request, "granted", answer.run, undefined, entry);
         void refreshVault();
       }
+      return null;
     } catch (reason) {
-      if (generation === deps.epochs.run()) deps.updateShell({ error: reason });
+      if (generation !== deps.epochs.run()) return null;
+      deps.updateShell({ error: reason });
+      return messageFor(reason);
     } finally {
       if (generation === deps.epochs.run()) deps.updateChat({ answering: null });
     }
   }
 
   // Declines one credential request; the Run resumes with the refusal.
-  async function declineCredential(request: VaultRequest): Promise<void> {
-    if (deps.chat.answering) return;
+  async function declineCredential(request: VaultRequest): Promise<string | null> {
+    if (deps.chat.answering) return null;
     const generation = deps.epochs.run();
     deps.updateChat({ answering: request.request });
     deps.updateShell({ error: null });
@@ -335,14 +350,17 @@ export function createVaultRuntime(deps: VaultDeps): VaultRuntime {
       const answer = await deps.commands.command("vault_decline", {
         request: request.request,
       });
-      if (generation !== deps.epochs.run()) return;
+      if (generation !== deps.epochs.run()) return null;
       if (answer.status === "expired") {
         deps.setChatState((draft) => {
           delete draft.requests[answer.request];
         });
       } else applyCredentialAnswer(answer.request, "declined", answer.run);
+      return null;
     } catch (reason) {
-      if (generation === deps.epochs.run()) deps.updateShell({ error: reason });
+      if (generation !== deps.epochs.run()) return null;
+      deps.updateShell({ error: reason });
+      return messageFor(reason);
     } finally {
       if (generation === deps.epochs.run()) deps.updateChat({ answering: null });
     }

@@ -64,6 +64,10 @@ export interface CredentialSubmission {
   ephemeral: boolean;
 }
 
+// What a credential action answers the dialog: null/undefined when the command
+// settled or the request expired, or the reader-facing failure message.
+export type CredentialActionOutcome = Promise<string | null | void> | string | null | void;
+
 // Sends one credential answer through the authoritative command: a legacy
 // single value keeps `vault_submit`, and every other answer uses the scoped
 // submission. The sheet and a Board Task Thread share this one write path.
@@ -317,17 +321,29 @@ export function cardSummary(entry: VaultEntry): string {
 
 // The readable values one schema-shaped write records, by schema key. An
 // untouched optional field is absent; a false switch and a zero stay because
-// they are values.
+// they are values. A replacing write also names the optional public fields the
+// User cleared: the Space removes a key only when the patch carries null.
 export function vaultPublicValues(
   schema: VaultSchema,
   values: Record<string, unknown>,
+  options?: { clearFrom?: Record<string, unknown> },
 ): Record<string, unknown> {
   const out: Record<string, unknown> = {};
+  const clearFrom = options?.clearFrom;
+  const required = new Set(schema.required);
   for (const field of schema.fields) {
     if (isSecretField(field)) continue;
     const value = values[field.key];
-    if (value === undefined || value === null) continue;
-    if (typeof value === "string" && value === "") continue;
+    if (isPublicBlank(value)) {
+      if (
+        clearFrom !== undefined &&
+        !required.has(field.key) &&
+        hasStoredValue(clearFrom[field.key])
+      ) {
+        out[field.key] = null;
+      }
+      continue;
+    }
     out[field.key] = value;
   }
   return out;
@@ -354,6 +370,18 @@ function isBlank(value: unknown): boolean {
   return false;
 }
 
+function isPublicBlank(value: unknown): boolean {
+  if (value === undefined || value === null) return true;
+  if (typeof value === "string") return value.trim() === "";
+  return false;
+}
+
+function hasStoredValue(value: unknown): boolean {
+  if (value === undefined || value === null) return false;
+  if (typeof value === "string") return value.trim() !== "";
+  return true;
+}
+
 function matchesType(spec: VaultFieldSpec, value: unknown): boolean {
   switch (spec.type) {
     case "string":
@@ -367,25 +395,50 @@ function matchesType(spec: VaultFieldSpec, value: unknown): boolean {
   }
 }
 
-// The values a request's defaults prefills. A schema field's own default fills
-// in when the request names none for it, so a built-in template's port starts
+// The values a request's defaults prefills. A replacing request may hand the
+// replaced entry's readable values as a fallback, and a schema field's own
+// default fills in when neither names it, so a built-in template's port starts
 // at 22. Only readable fields take a default: a secret is never prefilled.
 export function vaultDefaults(
   schema: VaultSchema | null | undefined,
   defaults: Record<string, unknown> | null | undefined,
+  fallbackValues?: Record<string, unknown> | null,
 ): Record<string, unknown> {
   if (!schema) return {};
   const named = defaults ?? {};
+  const fallback = fallbackValues ?? {};
   const values: Record<string, unknown> = {};
   for (const spec of schema.fields) {
     if (isSecretField(spec)) continue;
     const key = spec.key;
-    const value = named[key] ?? spec.default;
+    const value = named[key] ?? fallback[key] ?? spec.default;
     if (value === undefined || value === null) continue;
     if (!matchesType(spec, value)) continue;
     values[key] = value;
   }
   return values;
+}
+
+// Whether a schema-shaped form still owes a required field, or declares secret
+// fields while none of them holds a value. The primary action stays disabled
+// until this is false; format checks run on submit.
+export function vaultHasMissingRequired(
+  schema: VaultSchema,
+  values: Record<string, unknown>,
+  secrets: Record<string, string>,
+): boolean {
+  const required = new Set(schema.required);
+  const secretKeys: string[] = [];
+  for (const spec of schema.fields) {
+    const key = spec.key;
+    if (isSecretField(spec)) {
+      secretKeys.push(key);
+      if (required.has(key) && isBlank(secrets[key] ?? "")) return true;
+      continue;
+    }
+    if (required.has(key) && isPublicBlank(values[key])) return true;
+  }
+  return secretKeys.length > 0 && secretKeys.every((key) => isBlank(secrets[key] ?? ""));
 }
 
 // What the User still owes: every required field, and at least one non-empty
@@ -419,7 +472,7 @@ export function vaultValidationErrors(
       }
       continue;
     }
-    if (required.has(key) && isBlank(values[key])) errors[key] = t("vault.field.required");
+    if (required.has(key) && isPublicBlank(values[key])) errors[key] = t("vault.field.required");
   }
   if (
     schema.fields.some((spec) => spec.key === "exp_month") &&
@@ -542,14 +595,37 @@ function reuseRank(entry: VaultEntry, request: VaultRequest, requestHost: string
   return 2;
 }
 
+function entryAllowsBot(entry: VaultEntry, bot: string): boolean {
+  if (entry.bots === "all") return true;
+  return entry.bots.chosen.includes(bot);
+}
+
 // The saved entries a request may reuse, compatible entries only, best match
 // first: exact name match, then matching site/host, then matching template.
 // One-off requests (`ephemeral_only`) and unreadable entries never reuse.
+// A request that names a site keeps only same-name or same-domain matches; a
+// replacing request drops the entry it replaces when the asking Bot already
+// has access to it.
 export function vaultReuseCandidates(entries: VaultEntry[], request: VaultRequest): VaultEntry[] {
   if (request.ephemeral_only === true) return [];
-  const requestHost = extractHost(request.defaults);
+  const replaced =
+    request.replace == null
+      ? null
+      : (entries.find((entry) => entry.entry === request.replace) ?? null);
+  const requestHost =
+    extractHost(request.defaults) ??
+    (request.replace != null ? extractHost(replaced?.values) : null);
   return entries
     .filter((entry) => isCompatibleEntry(entry, request))
+    .filter(
+      (entry) =>
+        !(
+          request.replace != null &&
+          entry.entry === request.replace &&
+          entryAllowsBot(entry, request.bot)
+        ),
+    )
+    .filter((entry) => requestHost === null || reuseRank(entry, request, requestHost) <= 1)
     .slice()
     .sort(
       (left, right) =>
@@ -819,6 +895,30 @@ export function vaultRequestSchema(
     if (builtIn) return builtIn;
   }
   return request.schema ?? null;
+}
+
+// The schema the secure-form dialog renders. A login opens with the account
+// fields first and the site address last, while every other template keeps
+// the request's own order and field titles.
+export function credentialDialogSchema(
+  request: Pick<VaultRequest, "schema" | "template">,
+): VaultSchema | null {
+  const schema = vaultRequestSchema(request);
+  if (!schema || request.template !== "login") return schema;
+  const order = new Map([
+    ["username", 0],
+    ["password", 1],
+    ["url", 2],
+  ]);
+  const fields = schema.fields
+    .map((field, index) => ({
+      field,
+      index,
+      rank: order.get(field.key) ?? Number.POSITIVE_INFINITY,
+    }))
+    .sort((left, right) => left.rank - right.rank || left.index - right.index)
+    .map(({ field }) => field);
+  return { ...schema, fields };
 }
 
 export function vaultEntrySchema(entry: VaultEntry): VaultSchema | null {
