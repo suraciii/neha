@@ -19,11 +19,12 @@ use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 use super::super::ws::Resampler16To24;
 use super::{
     CONTROL_CLOSE_RESERVE, CONTROL_QUEUE_CAPACITY, DialogControl, DialogDialect, DialogState,
-    INPUT_QUEUE_CAPACITY, MAX_SPEECHES, MAX_TOOL_OUTPUT_IMAGE_BYTES, RealtimeDialogConnection,
-    RealtimeDialogEvent, RealtimeDialogRequest, RealtimeDialogSession, RealtimeToolDefinition,
-    RealtimeToolOutputPart, RealtimeUsage, TranscriptSource, UNTRUSTED_TOOL_IMAGE_NOTICE,
-    openai_realtime_endpoint, prepare_tool_output, qwen_omni_endpoint, qwen_session_is_pcm_rates,
-    realtime_usage, session_update,
+    EVENT_QUEUE_CAPACITY, INPUT_QUEUE_CAPACITY, MAX_SPEECHES, MAX_TOOL_OUTPUT_IMAGE_BYTES,
+    PING_INTERVAL, PONG_TIMEOUT, RealtimeDialogConnection, RealtimeDialogEvent,
+    RealtimeDialogRequest, RealtimeDialogSession, RealtimeToolDefinition, RealtimeToolOutputPart,
+    RealtimeUsage, TranscriptSource, UNTRUSTED_TOOL_IMAGE_NOTICE, openai_realtime_endpoint,
+    prepare_tool_output, qwen_omni_endpoint, qwen_session_is_pcm_rates, realtime_usage,
+    session_update,
 };
 use crate::{ModelClient, ModelError, TransportKind};
 
@@ -3708,6 +3709,188 @@ async fn the_session_ends_when_the_provider_stops_answering_pings() {
     task.abort();
 }
 
+#[tokio::test(start_paused = true)]
+async fn control_and_keepalive_stay_responsive_under_event_backpressure() {
+    let audio_frames = EVENT_QUEUE_CAPACITY + 8;
+    let flooded = Arc::new(tokio::sync::Notify::new());
+    let cancel_received = Arc::new(tokio::sync::Notify::new());
+    let flooded_srv = Arc::clone(&flooded);
+    let cancel_srv = Arc::clone(&cancel_received);
+    let (base, task) = fake_socket(move |mut socket, seen| async move {
+        complete_handshake(&mut socket, &seen).await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.created",
+                "response": {"id": "resp_bp"},
+            }),
+        )
+        .await;
+        send_json(
+            &mut socket,
+            &json!({
+                "type": "response.output_item.added",
+                "response_id": "resp_bp",
+                "item": {"id": "item_bp", "type": "message"},
+            }),
+        )
+        .await;
+        let payload = STANDARD.encode([0_u8, 1]);
+        for _ in 0..audio_frames {
+            send_json(
+                &mut socket,
+                &json!({
+                    "type": "response.output_audio.delta",
+                    "response_id": "resp_bp",
+                    "item_id": "item_bp",
+                    "delta": payload,
+                }),
+            )
+            .await;
+        }
+        flooded_srv.notify_one();
+        while let Some(frame) = socket.next().await {
+            match frame {
+                Ok(Message::Text(text)) => {
+                    let value: Value = serde_json::from_str(text.as_str()).unwrap();
+                    let is_cancel =
+                        value.get("type").and_then(Value::as_str) == Some("response.cancel");
+                    seen.lock().unwrap().frames.push(value);
+                    if is_cancel {
+                        cancel_srv.notify_one();
+                    }
+                }
+                Ok(Message::Ping(payload)) => {
+                    seen.lock().unwrap().pings += 1;
+                    socket.send(Message::Pong(payload)).await.unwrap();
+                }
+                Ok(Message::Close(_)) | Err(_) => break,
+                Ok(Message::Binary(_) | Message::Pong(_) | Message::Frame(_)) => {}
+            }
+        }
+        let _ = socket.close(None).await;
+        seen.lock().unwrap().closed = true;
+    })
+    .await;
+
+    let mut session = client()
+        .connect_openai_realtime_dialog(request(&base))
+        .await
+        .unwrap();
+    assert!(matches!(
+        session.events().recv().await,
+        Some(RealtimeDialogEvent::Ready)
+    ));
+    flooded.notified().await;
+    // Let the session task saturate the bounded event queue and hold the next
+    // frame in `pending_events` before issuing an out-of-band cancel.
+    while session.events().len() < EVENT_QUEUE_CAPACITY {
+        tokio::task::yield_now().await;
+    }
+    for _ in 0..16 {
+        tokio::task::yield_now().await;
+    }
+
+    // Control frames must flush immediately even while `events` is full.
+    session.cancel();
+    cancel_received.notified().await;
+
+    // Keepalive must not falsely trip PONG_TIMEOUT while reader.next() is paused.
+    tokio::time::advance(PING_INTERVAL + PONG_TIMEOUT + Duration::from_secs(5)).await;
+    for _ in 0..8 {
+        tokio::task::yield_now().await;
+    }
+    assert!(
+        !session.is_closed(),
+        "event backpressure must not trip PONG_TIMEOUT"
+    );
+
+    // Draining events resumes the socket reader and delivers every buffered event.
+    assert!(matches!(
+        session.events().recv().await,
+        Some(RealtimeDialogEvent::ResponseStarted { .. })
+    ));
+    assert!(matches!(
+        session.events().recv().await,
+        Some(RealtimeDialogEvent::OutputStarted { .. })
+    ));
+    for _ in 0..audio_frames {
+        assert!(matches!(
+            session.events().recv().await,
+            Some(RealtimeDialogEvent::OutputAudio { .. })
+        ));
+    }
+
+    session.close();
+    assert!(matches!(
+        session.events().recv().await,
+        Some(RealtimeDialogEvent::Closed)
+    ));
+    drop(session);
+    assert!(task.await.unwrap().lock().unwrap().closed);
+}
+
+#[tokio::test(start_paused = true)]
+async fn pong_timeout_still_fires_when_non_pong_frames_flow_without_backpressure() {
+    let (base, task) = fake_socket(|mut socket, seen| async move {
+        complete_handshake(&mut socket, &seen).await;
+        let (mut writer, _held_reader) = socket.split();
+        // Keep streaming non-Pong frames while never reading/answering Pings.
+        loop {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let frame = json!({
+                "type": "response.output_audio_transcript.delta",
+                "item_id": "item_stream",
+                "delta": ".",
+            });
+            if writer.send(Message::text(frame.to_string())).await.is_err() {
+                break;
+            }
+        }
+    })
+    .await;
+
+    let mut session = client()
+        .connect_openai_realtime_dialog(request(&base))
+        .await
+        .unwrap();
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Ready
+    ));
+
+    let outcome = tokio::time::timeout(
+        PING_INTERVAL + PONG_TIMEOUT + Duration::from_secs(10),
+        async {
+            loop {
+                match session.events().recv().await {
+                    Some(RealtimeDialogEvent::OutputTranscriptDelta { .. }) => continue,
+                    other => break other,
+                }
+            }
+        },
+    )
+    .await
+    .expect("unanswered ping must still time out while non-Pong frames flow")
+    .expect("the session reports a timeout error");
+    match outcome {
+        RealtimeDialogEvent::Error(ModelError::Transport {
+            kind: TransportKind::Timeout,
+            detail,
+        }) => assert_eq!(
+            detail,
+            "the realtime dialog Provider stopped answering WebSocket pings"
+        ),
+        other => panic!("expected Ping timeout error, got {other:?}"),
+    }
+    assert!(matches!(
+        next_session_event(&mut session).await,
+        RealtimeDialogEvent::Closed
+    ));
+    drop(session);
+    task.abort();
+}
+
 #[tokio::test]
 async fn qwen_input_started_takes_item_id_from_conversation_item_created() {
     let (base, task) = fake_socket(|mut socket, seen| async move {
@@ -4107,7 +4290,7 @@ async fn response_started_reports_authoritative_tools_disabled_and_ignores_image
     });
     let (client, _) = connect_async(format!("ws://{addr}")).await.unwrap();
     let (mut writer, _reader) = client.split();
-    let (events_tx, mut events_rx) = mpsc::channel(16);
+    let mut pending_events = std::collections::VecDeque::new();
     let secrets = SecretSet::default();
     let mut state = DialogState::default();
 
@@ -4116,14 +4299,14 @@ async fn response_started_reports_authoritative_tools_disabled_and_ignores_image
     handle_event(
         &json!({ "type": "response.created", "response": { "id": "resp_user" } }),
         &mut writer,
-        &events_tx,
+        &mut pending_events,
         &mut state,
         &secrets,
     )
     .await
     .unwrap();
     assert!(matches!(
-        events_rx.try_recv().unwrap(),
+        pending_events.pop_front().unwrap(),
         RealtimeDialogEvent::ResponseStarted { ref response_id, tools_disabled: false }
             if response_id == "resp_user"
     ));
@@ -4149,14 +4332,14 @@ async fn response_started_reports_authoritative_tools_disabled_and_ignores_image
     handle_event(
         &json!({ "type": "response.done", "response": { "id": "resp_user", "status": "completed" } }),
         &mut writer,
-        &events_tx,
+        &mut pending_events,
         &mut state,
         &secrets,
     )
     .await
     .unwrap();
     assert!(state.tools_disabled_in_flight);
-    let _ = events_rx.try_recv(); // ResponseFinished for resp_user
+    let _ = pending_events.pop_front(); // ResponseFinished for resp_user
 
     handle_control(Some(DialogControl::Cancel), &mut writer, &mut state)
         .await
@@ -4169,14 +4352,14 @@ async fn response_started_reports_authoritative_tools_disabled_and_ignores_image
     handle_event(
         &json!({ "type": "response.created", "response": { "id": "resp_inj" } }),
         &mut writer,
-        &events_tx,
+        &mut pending_events,
         &mut state,
         &secrets,
     )
     .await
     .unwrap();
     assert!(matches!(
-        events_rx.try_recv().unwrap(),
+        pending_events.pop_front().unwrap(),
         RealtimeDialogEvent::ResponseStarted { ref response_id, tools_disabled: true }
             if response_id == "resp_inj"
     ));
@@ -4184,14 +4367,14 @@ async fn response_started_reports_authoritative_tools_disabled_and_ignores_image
     handle_event(
         &json!({ "type": "response.done", "response": { "id": "resp_inj", "status": "cancelled" } }),
         &mut writer,
-        &events_tx,
+        &mut pending_events,
         &mut state,
         &secrets,
     )
     .await
     .unwrap();
     assert!(!state.tools_disabled_in_flight);
-    let _ = events_rx.try_recv(); // ResponseFinished for resp_inj
+    let _ = pending_events.pop_front(); // ResponseFinished for resp_inj
 
     // 3. A conversation_already_has_active_response race clears tools_disabled_in_flight.
     handle_control(
@@ -4208,7 +4391,7 @@ async fn response_started_reports_authoritative_tools_disabled_and_ignores_image
     handle_event(
         &json!({ "type": "error", "error": { "code": "conversation_already_has_active_response" } }),
         &mut writer,
-        &events_tx,
+        &mut pending_events,
         &mut state,
         &secrets,
     )
@@ -4231,7 +4414,7 @@ async fn response_started_reports_authoritative_tools_disabled_and_ignores_image
             }
         }),
         &mut writer,
-        &events_tx,
+        &mut pending_events,
         &mut state,
         &secrets,
     )

@@ -15847,6 +15847,214 @@ async fn hydrate_matches_live_state_after_writes<F: ContractFixture>() {
     drop(projected);
 }
 
+/// `in_progress_tasks_for_groups` filters strictly to `claimed` and `in_progress`
+/// Tasks in SQL across every `TaskState` and respects the requested Group set.
+async fn in_progress_tasks_for_groups_filters_strictly_to_claimed_and_in_progress<
+    F: ContractFixture,
+>() {
+    let fixture = F::open().await;
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let group = Id::new();
+    let other_group = Id::new();
+
+    let draft_task = Id::new();
+    let waiting_task = Id::new();
+    let ready_task = Id::new();
+    let claimed_task = Id::new();
+    let in_progress_task = Id::new();
+    let blocked_task = Id::new();
+    let completed_task = Id::new();
+    let failed_task = Id::new();
+    let canceled_task = Id::new();
+    let other_in_progress_task = Id::new();
+
+    let mut drafts = vec![
+        EventDraft::new(
+            EventKind::UserJoined,
+            Author::User(owner),
+            json!({"display_name": "Ada", "is_admin": true}),
+        ),
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            json!({"computer": computer, "owner": owner, "kind": "local", "workspace": "/tmp/ws"}),
+        ),
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(owner),
+            json!({"bot": bot, "owner": owner, "name": "Dev", "computer": computer, "chat": Id::new()}),
+        ),
+        EventDraft::new(
+            EventKind::GroupCreated,
+            Author::User(owner),
+            json!({"group": group, "owner": owner, "name": "Group A"}),
+        ),
+        EventDraft::new(
+            EventKind::GroupMemberAdded,
+            Author::User(owner),
+            json!({
+                "group": group,
+                "member": {"kind": "bot", "id": bot},
+                "added_by": owner,
+            }),
+        ),
+        EventDraft::new(
+            EventKind::GroupCreated,
+            Author::User(owner),
+            json!({"group": other_group, "owner": owner, "name": "Group B"}),
+        ),
+    ];
+
+    let claimed_run = Id::new();
+    let mut add_task =
+        |grp: Id, task_id: Id, initial: &str, transition: Option<serde_json::Value>| {
+            let root = Id::new();
+            drafts.push(EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                json!({"message": root, "chat": grp, "text": format!("task {initial}")}),
+            ));
+            drafts.push(
+                EventDraft::new(
+                    EventKind::TaskCreated,
+                    Author::User(owner),
+                    json!({
+                        "task": task_id,
+                        "group": grp,
+                        "root_message": root,
+                        "owner": owner,
+                        "assignee": bot,
+                        "tags": [],
+                        "needs": [],
+                        "state": initial,
+                    }),
+                )
+                .at_version(2),
+            );
+            if let Some(transition_data) = transition {
+                if transition_data
+                    .get("run")
+                    .and_then(|v| v.as_str())
+                    .is_some()
+                {
+                    drafts.push(
+                        EventDraft::new(
+                            EventKind::RunQueued,
+                            Author::Bot(bot),
+                            json!({
+                                "run": claimed_run,
+                                "chat": grp,
+                                "bot": bot,
+                                "command": Id::new(),
+                                "message": root,
+                            }),
+                        )
+                        .acting(owner),
+                    );
+                }
+                drafts.push(EventDraft::new(
+                    EventKind::TaskStateChanged,
+                    Author::User(owner),
+                    transition_data,
+                ));
+            }
+        };
+
+    add_task(group, draft_task, "draft", None);
+    add_task(group, waiting_task, "waiting", None);
+    add_task(group, ready_task, "ready", None);
+    add_task(
+        group,
+        claimed_task,
+        "ready",
+        Some(json!({
+            "task": claimed_task,
+            "state": "claimed",
+            "run": claimed_run,
+            "bot": bot,
+            "by": owner,
+        })),
+    );
+    add_task(group, in_progress_task, "in_progress", None);
+    add_task(
+        group,
+        blocked_task,
+        "in_progress",
+        Some(json!({
+            "task": blocked_task,
+            "state": "blocked",
+            "reason": "waiting on approval",
+            "by": owner,
+        })),
+    );
+    add_task(
+        group,
+        completed_task,
+        "in_progress",
+        Some(json!({"task": completed_task, "state": "completed", "by": owner})),
+    );
+    add_task(
+        group,
+        failed_task,
+        "in_progress",
+        Some(json!({"task": failed_task, "state": "failed", "by": owner})),
+    );
+    add_task(
+        group,
+        canceled_task,
+        "in_progress",
+        Some(json!({"task": canceled_task, "state": "canceled", "by": owner})),
+    );
+    add_task(other_group, other_in_progress_task, "in_progress", None);
+
+    fixture
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "in-progress-tasks-filter",
+            drafts,
+        ))
+        .await
+        .unwrap();
+    fixture.rebuild_projections().await;
+
+    let reader = fixture.store.reader();
+    assert!(
+        reader
+            .in_progress_tasks_for_groups(&[])
+            .await
+            .unwrap()
+            .is_empty()
+    );
+
+    let active_in_group: BTreeSet<Id> = reader
+        .in_progress_tasks_for_groups(&[group])
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|task| task.task)
+        .collect();
+    assert_eq!(
+        active_in_group,
+        BTreeSet::from([claimed_task, in_progress_task]),
+        "only claimed and in_progress tasks in the requested group should match"
+    );
+
+    let active_both: BTreeSet<Id> = reader
+        .in_progress_tasks_for_groups(&[group, other_group])
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|task| task.task)
+        .collect();
+    assert_eq!(
+        active_both,
+        BTreeSet::from([claimed_task, in_progress_task, other_in_progress_task])
+    );
+}
+
 macro_rules! contract_tests {
     ($module:ident, $fixture:ty) => {
         mod $module {
@@ -16016,6 +16224,10 @@ macro_rules! contract_tests {
             contract_case!(outcome_pages_chunk_groups_past_the_sqlite_in_chunk_bound);
 
             contract_case!(conversation_user_runs_and_run_input_messages);
+
+            contract_case!(
+                in_progress_tasks_for_groups_filters_strictly_to_claimed_and_in_progress
+            );
         }
     };
 }

@@ -1460,8 +1460,7 @@ pub(crate) async fn list_from_bot(
             .filter(|title| !title.is_empty());
         let mut row = json!(task);
         if let Some(live) = live_map.get(&task.thread) {
-            let effective_title = title.as_deref().or(live.fallback_title.as_deref());
-            apply_thread_live_fields(&mut row, effective_title, live);
+            apply_thread_live_fields(&mut row, title.as_deref(), live);
         }
         rows.push(row);
     }

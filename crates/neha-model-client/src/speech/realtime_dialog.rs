@@ -997,6 +997,7 @@ async fn dialog_task(
         tokio::time::interval_at(tokio::time::Instant::now() + PING_INTERVAL, PING_INTERVAL);
     ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut pong_deadline: Option<tokio::time::Instant> = None;
+    let mut pending_events: VecDeque<RealtimeDialogEvent> = VecDeque::new();
     let outcome = if events.send(RealtimeDialogEvent::Ready).await.is_err() {
         Ok(())
     } else {
@@ -1009,11 +1010,25 @@ async fn dialog_task(
                 audio = audio.recv() => {
                     handle_audio(audio, &mut writer, &mut resampler, &mut state).await
                 }
-                frame = reader.next() => {
+                permit = events.reserve(), if !pending_events.is_empty() => {
+                    match permit {
+                        Ok(permit) => {
+                            if let Some(event) = pending_events.pop_front() {
+                                permit.send(event);
+                            }
+                            Ok(flush_pending_nonblocking(&events, &mut pending_events))
+                        }
+                        Err(_) => {
+                            pending_events.clear();
+                            Ok(Step::Stop)
+                        }
+                    }
+                }
+                frame = reader.next(), if pending_events.is_empty() => {
                     let result = handle_frame(
                         frame,
                         &mut writer,
-                        &events,
+                        &mut pending_events,
                         &mut state,
                         &secrets,
                         &mut pong_received,
@@ -1022,9 +1037,20 @@ async fn dialog_task(
                     if pong_received {
                         pong_deadline = None;
                     }
-                    result
+                    let step = flush_pending_nonblocking(&events, &mut pending_events);
+                    match result {
+                        Ok(Step::Continue) => {
+                            if !pending_events.is_empty() {
+                                // Backpressure pauses `reader.next()`, so a Pong
+                                // cannot be observed until the caller drains events.
+                                pong_deadline = None;
+                            }
+                            Ok(step)
+                        }
+                        other => other,
+                    }
                 }
-                _ = ping.tick() => {
+                _ = ping.tick(), if pending_events.is_empty() => {
                     match send_ping(&mut writer).await {
                         Ok(step) => {
                             if pong_deadline.is_none() {
@@ -1036,7 +1062,7 @@ async fn dialog_task(
                         Err(error) => Err(error),
                     }
                 }
-                _ = tokio::time::sleep_until(pong_deadline.unwrap_or_else(tokio::time::Instant::now)), if pong_deadline.is_some() => {
+                _ = tokio::time::sleep_until(pong_deadline.unwrap_or_else(tokio::time::Instant::now)), if pong_deadline.is_some() && pending_events.is_empty() => {
                     Err(timeout_error(
                         "the realtime dialog Provider stopped answering WebSocket pings",
                     ))
@@ -1510,11 +1536,32 @@ async fn send_ping(writer: &mut Writer) -> Result<Step, ModelError> {
     Ok(Step::Continue)
 }
 
-/// Maps one Provider socket frame onto the session's event channel.
+/// Drains queued events into `events` without blocking the session task.
+fn flush_pending_nonblocking(
+    events: &mpsc::Sender<RealtimeDialogEvent>,
+    pending: &mut VecDeque<RealtimeDialogEvent>,
+) -> Step {
+    while let Some(event) = pending.pop_front() {
+        match events.try_send(event) {
+            Ok(()) => {}
+            Err(mpsc::error::TrySendError::Full(event)) => {
+                pending.push_front(event);
+                break;
+            }
+            Err(mpsc::error::TrySendError::Closed(_)) => {
+                pending.clear();
+                return Step::Stop;
+            }
+        }
+    }
+    Step::Continue
+}
+
+/// Maps one Provider socket frame onto `pending_events`.
 async fn handle_frame(
     frame: Option<Result<Message, tokio_tungstenite::tungstenite::error::Error>>,
     writer: &mut Writer,
-    events: &mpsc::Sender<RealtimeDialogEvent>,
+    pending_events: &mut VecDeque<RealtimeDialogEvent>,
     state: &mut DialogState,
     secrets: &SecretSet,
     pong_received: &mut bool,
@@ -1525,7 +1572,7 @@ async fn handle_frame(
             let Ok(value) = serde_json::from_str::<Value>(text.as_str()) else {
                 return Ok(Step::Continue);
             };
-            handle_event(&value, writer, events, state, secrets).await
+            handle_event(&value, writer, pending_events, state, secrets).await
         }
         Some(Ok(Message::Pong(_))) => {
             *pong_received = true;
@@ -1536,11 +1583,11 @@ async fn handle_frame(
     }
 }
 
-/// Maps one Provider event object onto the session's event channel.
+/// Maps one Provider event object onto `pending_events`.
 async fn handle_event(
     value: &Value,
     writer: &mut Writer,
-    events: &mpsc::Sender<RealtimeDialogEvent>,
+    pending_events: &mut VecDeque<RealtimeDialogEvent>,
     state: &mut DialogState,
     secrets: &SecretSet,
 ) -> Result<Step, ModelError> {
@@ -1646,34 +1693,21 @@ async fn handle_event(
                         text("stash").unwrap_or_default()
                     );
                     let delta = qwen_input_delta(state, &item_id, partial);
-                    if !delta.is_empty()
-                        && events
-                            .send(RealtimeDialogEvent::InputDelta { item_id, delta })
-                            .await
-                            .is_err()
-                    {
-                        return Ok(Step::Stop);
+                    if !delta.is_empty() {
+                        pending_events
+                            .push_back(RealtimeDialogEvent::InputDelta { item_id, delta });
                     }
-                } else if let Some(delta) = text("delta")
-                    && events
-                        .send(RealtimeDialogEvent::InputDelta {
-                            item_id,
-                            delta: delta.to_owned(),
-                        })
-                        .await
-                        .is_err()
-                {
-                    return Ok(Step::Stop);
+                } else if let Some(delta) = text("delta") {
+                    pending_events.push_back(RealtimeDialogEvent::InputDelta {
+                        item_id,
+                        delta: delta.to_owned(),
+                    });
                 }
-            } else if events
-                .send(RealtimeDialogEvent::InputDelta {
+            } else {
+                pending_events.push_back(RealtimeDialogEvent::InputDelta {
                     item_id,
                     delta: text("delta").unwrap_or_default().to_owned(),
-                })
-                .await
-                .is_err()
-            {
-                return Ok(Step::Stop);
+                });
             }
         }
         "conversation.item.input_audio_transcription.completed" => {
@@ -1683,17 +1717,11 @@ async fn handle_event(
             if state.dialect == DialogDialect::QwenOmni {
                 state.input_partial.clear();
             }
-            if events
-                .send(RealtimeDialogEvent::InputFinished {
-                    item_id,
-                    text: text_value,
-                    duration_ms,
-                })
-                .await
-                .is_err()
-            {
-                return Ok(Step::Stop);
-            }
+            pending_events.push_back(RealtimeDialogEvent::InputFinished {
+                item_id,
+                text: text_value,
+                duration_ms,
+            });
         }
         "conversation.item.input_audio_transcription.failed" => {
             // Without the user's transcript the turn cannot be recorded, so
@@ -1713,13 +1741,7 @@ async fn handle_event(
             // The user has the floor; a context response waiting for the
             // interrupted response is superseded by the user's turn.
             state.pending_response = None;
-            if events
-                .send(RealtimeDialogEvent::InputStarted { item_id })
-                .await
-                .is_err()
-            {
-                return Ok(Step::Stop);
-            }
+            pending_events.push_back(RealtimeDialogEvent::InputStarted { item_id });
         }
         "input_audio_buffer.speech_stopped" => {
             state.stop_speech(text("item_id"));
@@ -1740,16 +1762,10 @@ async fn handle_event(
             let tools_disabled =
                 std::mem::take(&mut state.tools_disabled_in_flight) || explicit_none;
             state.active_response_id = (!response_id.is_empty()).then(|| response_id.clone());
-            if events
-                .send(RealtimeDialogEvent::ResponseStarted {
-                    response_id,
-                    tools_disabled,
-                })
-                .await
-                .is_err()
-            {
-                return Ok(Step::Stop);
-            }
+            pending_events.push_back(RealtimeDialogEvent::ResponseStarted {
+                response_id,
+                tools_disabled,
+            });
         }
         "response.output_item.added" => {
             let Some(item) = value.get("item") else {
@@ -1764,16 +1780,11 @@ async fn handle_event(
             match item.get("type").and_then(Value::as_str) {
                 Some("message") => {
                     state.active_item = Some(item_id.clone());
-                    if state.started_items.insert(item_id.clone())
-                        && events
-                            .send(RealtimeDialogEvent::OutputStarted {
-                                item_id,
-                                response_id,
-                            })
-                            .await
-                            .is_err()
-                    {
-                        return Ok(Step::Stop);
+                    if state.started_items.insert(item_id.clone()) {
+                        pending_events.push_back(RealtimeDialogEvent::OutputStarted {
+                            item_id,
+                            response_id,
+                        });
                     }
                 }
                 Some("function_call") => state.record_tool_call(item, Some(response_id.as_str())),
@@ -1802,10 +1813,8 @@ async fn handle_event(
                 tool.arguments = arguments.to_owned();
             }
             tool.finalized = true;
-            if let Some(event) = state.take_tool_call(item_id)
-                && events.send(event).await.is_err()
-            {
-                return Ok(Step::Stop);
+            if let Some(event) = state.take_tool_call(item_id) {
+                pending_events.push_back(event);
             }
         }
         "response.output_item.done" => {
@@ -1820,33 +1829,22 @@ async fn handle_event(
             let response_id = text("response_id").unwrap_or_default().to_owned();
             match item.get("type").and_then(Value::as_str) {
                 Some("message") => {
-                    if state.started_items.insert(item_id.clone())
-                        && events
-                            .send(RealtimeDialogEvent::OutputStarted {
-                                item_id: item_id.clone(),
-                                response_id: response_id.clone(),
-                            })
-                            .await
-                            .is_err()
-                    {
-                        return Ok(Step::Stop);
+                    if state.started_items.insert(item_id.clone()) {
+                        pending_events.push_back(RealtimeDialogEvent::OutputStarted {
+                            item_id: item_id.clone(),
+                            response_id: response_id.clone(),
+                        });
                     }
                     let status = item
                         .get("status")
                         .and_then(Value::as_str)
                         .unwrap_or("completed")
                         .to_owned();
-                    if events
-                        .send(RealtimeDialogEvent::OutputFinished {
-                            item_id: item_id.clone(),
-                            response_id,
-                            status,
-                        })
-                        .await
-                        .is_err()
-                    {
-                        return Ok(Step::Stop);
-                    }
+                    pending_events.push_back(RealtimeDialogEvent::OutputFinished {
+                        item_id: item_id.clone(),
+                        response_id,
+                        status,
+                    });
                     if state.active_item.as_deref() == Some(item_id.as_str()) {
                         state.active_item = None;
                     }
@@ -1862,10 +1860,8 @@ async fn handle_event(
                     {
                         tool.arguments = arguments.to_owned();
                     }
-                    if let Some(event) = state.take_tool_call(&item_id)
-                        && events.send(event).await.is_err()
-                    {
-                        return Ok(Step::Stop);
+                    if let Some(event) = state.take_tool_call(&item_id) {
+                        pending_events.push_back(event);
                     }
                 }
                 _ => {}
@@ -1884,24 +1880,14 @@ async fn handle_event(
             let Ok(bytes) = STANDARD.decode(delta) else {
                 return Err(protocol_error());
             };
-            if state.started_items.insert(item_id.clone())
-                && events
-                    .send(RealtimeDialogEvent::OutputStarted {
-                        item_id: item_id.clone(),
-                        response_id: text("response_id").unwrap_or_default().to_owned(),
-                    })
-                    .await
-                    .is_err()
-            {
-                return Ok(Step::Stop);
+            if state.started_items.insert(item_id.clone()) {
+                pending_events.push_back(RealtimeDialogEvent::OutputStarted {
+                    item_id: item_id.clone(),
+                    response_id: text("response_id").unwrap_or_default().to_owned(),
+                });
             }
-            if !bytes.is_empty()
-                && events
-                    .send(RealtimeDialogEvent::OutputAudio { item_id, bytes })
-                    .await
-                    .is_err()
-            {
-                return Ok(Step::Stop);
+            if !bytes.is_empty() {
+                pending_events.push_back(RealtimeDialogEvent::OutputAudio { item_id, bytes });
             }
         }
         "response.output_audio_transcript.delta"
@@ -1920,16 +1906,10 @@ async fn handle_event(
             if !state.accept_transcript(&item_id, source) {
                 return Ok(Step::Continue);
             }
-            if events
-                .send(RealtimeDialogEvent::OutputTranscriptDelta {
-                    item_id,
-                    delta: text("delta").unwrap_or_default().to_owned(),
-                })
-                .await
-                .is_err()
-            {
-                return Ok(Step::Stop);
-            }
+            pending_events.push_back(RealtimeDialogEvent::OutputTranscriptDelta {
+                item_id,
+                delta: text("delta").unwrap_or_default().to_owned(),
+            });
         }
         "response.output_audio_transcript.done"
         | "response.audio_transcript.done"
@@ -1947,19 +1927,13 @@ async fn handle_event(
             if !state.accept_transcript(&item_id, source) {
                 return Ok(Step::Continue);
             }
-            if events
-                .send(RealtimeDialogEvent::OutputTranscriptDone {
-                    item_id,
-                    transcript: text("transcript")
-                        .or_else(|| text("text"))
-                        .unwrap_or_default()
-                        .to_owned(),
-                })
-                .await
-                .is_err()
-            {
-                return Ok(Step::Stop);
-            }
+            pending_events.push_back(RealtimeDialogEvent::OutputTranscriptDone {
+                item_id,
+                transcript: text("transcript")
+                    .or_else(|| text("text"))
+                    .unwrap_or_default()
+                    .to_owned(),
+            });
         }
         "response.done" => {
             state.active_response = false;
@@ -1971,28 +1945,17 @@ async fn handle_event(
                 .and_then(Value::as_str)
                 .unwrap_or_default()
                 .to_owned();
-            if let Some(usage) = response.get("usage").filter(|usage| usage.is_object())
-                && events
-                    .send(RealtimeDialogEvent::Usage(realtime_usage(usage)))
-                    .await
-                    .is_err()
-            {
-                return Ok(Step::Stop);
+            if let Some(usage) = response.get("usage").filter(|usage| usage.is_object()) {
+                pending_events.push_back(RealtimeDialogEvent::Usage(realtime_usage(usage)));
             }
-            if events
-                .send(RealtimeDialogEvent::ResponseFinished {
-                    response_id,
-                    status: response
-                        .get("status")
-                        .and_then(Value::as_str)
-                        .unwrap_or_default()
-                        .to_owned(),
-                })
-                .await
-                .is_err()
-            {
-                return Ok(Step::Stop);
-            }
+            pending_events.push_back(RealtimeDialogEvent::ResponseFinished {
+                response_id,
+                status: response
+                    .get("status")
+                    .and_then(Value::as_str)
+                    .unwrap_or_default()
+                    .to_owned(),
+            });
             state.started_items.clear();
             state.tool_calls.clear();
             state.active_item = None;

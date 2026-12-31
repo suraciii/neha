@@ -1534,6 +1534,58 @@ async fn replay_refuses_a_1to1_group_read_revoked_mid_query() {
 }
 
 #[tokio::test]
+async fn group_read_thread_list_fails_closed_when_grant_revoked_after_sql_reads() {
+    let fx = seed().await;
+    let scope = {
+        let state = fx.space.plane.state.read().unwrap();
+        neha_bot::run::HistoryScope::for_run(&state, fx.specialist_run).unwrap()
+    };
+    let mcp = neha_bot::run::McpCatalog::build(Vec::new());
+    let request = MemoryCall::GroupRead(GroupReadCall {
+        group: Some(fx.dev_group),
+        thread: None,
+        limit: 20,
+        before: None,
+    });
+    let pause = neha_bot::run::pause_thread_list_after_sql_for_test(fx.specialist_run);
+    let call = neha_bot::run::answer(
+        fx.space.plane.store.backend(),
+        &fx.space.plane.state,
+        &scope,
+        &mcp,
+        &request,
+    );
+    tokio::pin!(call);
+    tokio::select! {
+        _ = &mut call => panic!("group_read thread_list must reach the post-SQL ACL pause"),
+        () = pause.reached() => {}
+    }
+    // Revoke the target Grant after SQL reads finished and before thread_list
+    // reads live Run signals or formats the answer.
+    fx.space
+        .record(
+            Id::new(),
+            "revoke-after-sql-thread-list",
+            vec![draft(
+                EventKind::GroupGrantRevoked,
+                Author::User(fx.owner),
+                json!({
+                    "group": fx.dev_group,
+                    "principal": {"kind": "bot", "id": fx.specialist},
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+    pause.release();
+    let answer = call.await.unwrap();
+    assert_eq!(
+        answer, NO_SUCH_READABLE_CONTAINER,
+        "thread_list must fail closed with the opaque target refusal after post-SQL revocation"
+    );
+}
+
+#[tokio::test]
 async fn an_active_schedule_loses_cross_container_reads_and_group_listing_after_web_fetch() {
     let fx = seed().await;
     let work = Id::new();

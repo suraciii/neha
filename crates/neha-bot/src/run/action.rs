@@ -347,7 +347,7 @@ async fn search(
                 before_seq: call.before_seq,
                 limit: call.limit,
             },
-            false,
+            None,
         )
         .await;
     }
@@ -459,14 +459,27 @@ struct ThreadListQuery {
     limit: usize,
 }
 
+/// Pauses `group_read`'s `thread_list` after its async SQL reads complete and
+/// before its post-SQL ACL recheck, so tests can revoke Grants deterministically.
+#[cfg(feature = "test-support")]
+static THREAD_LIST_AFTER_SQL_PAUSES: neha_record::pause::PauseMap<Id> =
+    neha_record::pause::PauseMap::new();
+
+/// Installs a one-shot pause after `thread_list`'s async SQL reads for `run`.
+#[cfg(feature = "test-support")]
+pub fn pause_thread_list_after_sql_for_test(run: Id) -> neha_record::pause::PauseGuard<Id> {
+    THREAD_LIST_AFTER_SQL_PAUSES.arm(run)
+}
+
 /// Lists a Group's Threads, most recently active first.
 async fn thread_list(
     store: &dyn neha_record::store::RecordBackend,
     state: neha_record::state::StateRef<'_>,
     scope: &HistoryScope,
     query: &ThreadListQuery,
-    enriched: bool,
+    group_acl: Option<(&HistoryScope, Option<Id>)>,
 ) -> Result<String, LoopError> {
+    let enriched = group_acl.is_some();
     // The Thread rows hold the latest activity; the activity read answers
     // what each Thread held at or before the bound, so a reply that landed
     // after a Run's start does not erase a Thread from its snapshot.
@@ -509,10 +522,22 @@ async fn thread_list(
     } else {
         (Vec::new(), HashMap::new())
     };
-    let (state, run_signals) = if enriched {
+    #[cfg(feature = "test-support")]
+    if let Some((caller_scope, _)) = group_acl {
+        THREAD_LIST_AFTER_SQL_PAUSES.hit(&caller_scope.run).await;
+    }
+    let (state, run_signals) = if let Some((caller_scope, requested_group)) = group_acl {
         let guard = state
             .read()
             .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+        // Re-check container read ACLs after the async SQL reads so a Grant
+        // revoked mid-query fails closed before reading live Run signals or
+        // returning Thread data.
+        match resolve_for_call(&guard, caller_scope, requested_group, false) {
+            Ok(target) if target == scope.chat => {}
+            Ok(_) => return Ok(NO_SUCH_READABLE_CONTAINER.to_owned()),
+            Err(refusal) => return Ok(refusal),
+        }
         let signals = guard.chat_thread_run_signals(scope.chat);
         (Some(guard), signals)
     } else {
@@ -671,7 +696,7 @@ async fn group_read(
                     before_seq: call.before,
                     limit: call.limit,
                 },
-                true,
+                Some((scope, call.group)),
             )
             .await
         }

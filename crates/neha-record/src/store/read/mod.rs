@@ -55,6 +55,17 @@ pub use queries::{
 /// snapshots stay bounded.
 pub const ORDINARY_THREAD_WATERMARK_LIMIT: usize = 2_000;
 
+/// Filter applied by [`ReadRequest::Tasks`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TaskListFilter {
+    /// Return every Task in the requested Groups.
+    All,
+    /// Return only `ready` Tasks with no active Run bound.
+    ReadyUnbound,
+    /// Return only `claimed` or `in_progress` Tasks.
+    InProgress,
+}
+
 #[derive(Clone, Debug)]
 pub enum ReadRequest {
     Messages {
@@ -86,7 +97,7 @@ pub enum ReadRequest {
     },
     Tasks {
         groups: Vec<Id>,
-        ready_only: bool,
+        filter: TaskListFilter,
         after_task: Option<Id>,
         limit: Option<usize>,
     },
