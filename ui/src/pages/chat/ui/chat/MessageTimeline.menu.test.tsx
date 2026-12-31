@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
-import { flush } from "solid-js";
+import { createRoot, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   Account,
@@ -23,6 +23,7 @@ import { closeShortcutLayer } from "@/shared/lib/interaction";
 import { speakText, stopSpeak, stopVoiceSession } from "@/shared/voice";
 import { stubClipboard, stubMatchMedia } from "@/test/browserEnv";
 import { accountOf, botOf, chatOf, commandsOf, fileOf, messageOf, pageOf } from "@/test/builders";
+import { domRect } from "@/test/readingLayout";
 import {
   type ChatFlatProps,
   chatPortsFromFlat,
@@ -30,6 +31,7 @@ import {
   messageTimelineViewFromFlat,
 } from "./chatPorts.testkit";
 import { ChatViewProvider } from "./context";
+import { createDmInteraction, type DmInteractionController } from "./dmInteraction";
 import { createChatIdentity } from "./identity";
 import MessageTimeline, {
   type MessageTimelineActions,
@@ -135,6 +137,8 @@ interface TimelineOptions {
   questions?: Record<string, QuestionView>;
   groupApprovals?: ChatFlatProps["groupApprovals"];
   attentionEntries?: ChatFlatProps["attentionEntries"];
+  canTrackFromChat?: boolean;
+  messageInteraction?: DmInteractionController;
 }
 
 function renderTimeline(options: TimelineOptions) {
@@ -285,6 +289,8 @@ function renderTimeline(options: TimelineOptions) {
       tasks: options.tasks ?? [],
       titles: {},
       thread: options.thread,
+      canTrackFromChat: options.canTrackFromChat,
+      messageInteraction: options.messageInteraction,
       identity,
       status,
       timeline,
@@ -327,6 +333,54 @@ function rightClick(target: Element): MouseEvent {
   return event;
 }
 
+function pointEvent(
+  type: string,
+  init: {
+    pointerType?: string;
+    pointerId?: number;
+    isPrimary?: boolean;
+    clientX?: number;
+    clientY?: number;
+    button?: number;
+  } = {},
+): MouseEvent {
+  const event = new MouseEvent(type, {
+    bubbles: true,
+    cancelable: true,
+    button: init.button ?? 0,
+    clientX: init.clientX ?? 20,
+    clientY: init.clientY ?? 20,
+  });
+  Object.defineProperties(event, {
+    pointerType: { value: init.pointerType ?? "touch" },
+    pointerId: { value: init.pointerId ?? 1 },
+    isPrimary: { value: init.isPrimary ?? true },
+  });
+  return event;
+}
+
+function pointTouch(
+  target: EventTarget,
+  type: string,
+  init: Parameters<typeof pointEvent>[1] = {},
+) {
+  const event = pointEvent(type, init);
+  flush(() => target.dispatchEvent(event));
+  return event;
+}
+
+function clickAt(target: EventTarget, clientX = 20, clientY = 20): MouseEvent {
+  const event = new MouseEvent("click", {
+    bubbles: true,
+    cancelable: true,
+    detail: 1,
+    clientX,
+    clientY,
+  });
+  flush(() => target.dispatchEvent(event));
+  return event;
+}
+
 function menuItems(): HTMLButtonElement[] {
   return [...document.querySelectorAll<HTMLButtonElement>("[data-message-menu-action]")];
 }
@@ -351,6 +405,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   cleanup();
   document.body.replaceChildren();
   window.getSelection()?.removeAllRanges();
@@ -475,11 +530,13 @@ describe("Message bubble context menu", () => {
       botId: "b1",
       messageId: "m1",
     });
-    // The hover read-aloud control reads the same loading state.
+    // The pinned toolbar reflects the same loading state and stays visible.
     await waitFor(() =>
       expect(
-        view.container.querySelector<HTMLButtonElement>(".chat__speak")?.getAttribute("aria-label"),
-      ).toBe("Loading audio…"),
+        view.container
+          .querySelector<HTMLElement>(".chat__bot-actions")
+          ?.getAttribute("data-speech-state"),
+      ).toBe("loading"),
     );
 
     rightClick(bubble(view.container, "m1"));
@@ -617,6 +674,271 @@ describe("Message bubble context menu", () => {
     const event = rightClick(article);
     expect(event.defaultPrevented).toBe(false);
     expect(document.querySelector("[data-message-menu]")).toBeNull();
+  });
+
+  it("keeps a readable 1:1 own copy key's in-place check and leaves failure to its alert", async () => {
+    const writeText = clipboard();
+    let dm!: DmInteractionController;
+    const dispose = createRoot((done) => {
+      dm = createDmInteraction();
+      return done;
+    });
+    try {
+      const view = renderTimeline({
+        messages: [userMessage("u1", "Signed, Ada", { chat: "h1" })],
+        canTrackFromChat: true,
+        messageInteraction: dm,
+      });
+      await waitFor(() =>
+        expect(view.container.querySelector('article[data-message="u1"]')).toBeTruthy(),
+      );
+      const stream = element<HTMLElement>(view.container, "[data-chat-stream]");
+      stream.getBoundingClientRect = () => domRect(0, 700, 600);
+      const copy = view.getByRole("button", { name: "Copy message" });
+      copy.getBoundingClientRect = () => domRect(200, 28, 28);
+
+      const target = bubble(view.container, "u1");
+      const event = rightClick(target);
+      expect(event.defaultPrevented).toBe(true);
+      await waitFor(() => expect(menuFor("u1")).toBeTruthy());
+      expect(menuLabels()).toEqual(["Track as Task", "Copy message"]);
+      flush(() => fireEvent.click(document.querySelector('[data-message-menu-action="copy"]')!));
+      await waitFor(() => expect(copy.parentElement?.getAttribute("data-state")).toBe("copied"));
+      expect(copy.querySelector('use[href*="#i-check"]')).toBeTruthy();
+      expect(copy.getAttribute("aria-label")).toBe("Message copied");
+      expect(dm.receipt()).toBe("");
+      expect(
+        view
+          .getAllByRole("status")
+          .map((node) => node.textContent?.trim())
+          .filter(Boolean),
+      ).toEqual(["Message copied"]);
+      expect(writeText).toHaveBeenCalledWith("Signed, Ada");
+      view.unmount();
+    } finally {
+      dispose();
+    }
+  });
+
+  it("announces a 1:1 own copy failure only through its alert", async () => {
+    const writeText = clipboard(async () => {
+      throw new Error("denied");
+    });
+    let dm!: DmInteractionController;
+    const dispose = createRoot((done) => {
+      dm = createDmInteraction();
+      return done;
+    });
+    try {
+      const view = renderTimeline({
+        messages: [userMessage("u1", "Signed, Ada", { chat: "h1" })],
+        canTrackFromChat: true,
+        messageInteraction: dm,
+      });
+      await waitFor(() =>
+        expect(view.container.querySelector('article[data-message="u1"]')).toBeTruthy(),
+      );
+      const stream = element<HTMLElement>(view.container, "[data-chat-stream]");
+      stream.getBoundingClientRect = () => domRect(0, 700, 600);
+      const copy = view.getByRole("button", { name: "Copy message" });
+      copy.getBoundingClientRect = () => domRect(200, 28, 28);
+
+      rightClick(bubble(view.container, "u1"));
+      await waitFor(() => expect(menuFor("u1")).toBeTruthy());
+      flush(() => fireEvent.click(document.querySelector('[data-message-menu-action="copy"]')!));
+      await waitFor(() =>
+        expect(view.container.querySelector('[data-copy-failure-inline="u1"]')).toBeTruthy(),
+      );
+      expect(writeText).toHaveBeenCalledTimes(1);
+      expect(copy.parentElement?.querySelector("[role='status']")?.textContent).toBe("");
+      expect(
+        view.getAllByRole("status").filter((node) => node.textContent?.trim() === "Copy failed"),
+      ).toHaveLength(0);
+      expect(dm.receipt()).toBe("");
+      view.unmount();
+    } finally {
+      dispose();
+    }
+  });
+
+  it("keeps Group real-user and Thread copy feedback on their own keys without a private receipt", async () => {
+    const writeText = clipboard();
+    let dm!: DmInteractionController;
+    const dispose = createRoot((done) => {
+      dm = createDmInteraction();
+      return done;
+    });
+    try {
+      const groupView = renderTimeline({
+        group,
+        messages: [userMessage("g-u1", "Group note", { chat: "g1", seq: "1" })],
+        messageInteraction: dm,
+      });
+      await waitFor(() =>
+        expect(groupView.container.querySelector('article[data-message="g-u1"]')).toBeTruthy(),
+      );
+      const groupArticle = element<HTMLElement>(
+        groupView.container,
+        'article[data-message="g-u1"]',
+      );
+      const turnCopy = within(groupArticle).getByRole("button", { name: "Copy message" });
+      rightClick(bubble(groupView.container, "g-u1"));
+      await waitFor(() => expect(menuFor("g-u1")).toBeTruthy());
+      expect(menuLabels()).toEqual(["Reply to Ada", "Track as Task", "Copy message"]);
+      flush(() => fireEvent.click(document.querySelector('[data-message-menu-action="copy"]')!));
+      await waitFor(() => expect(turnCopy.getAttribute("data-state")).toBe("copied"));
+      expect(turnCopy.querySelector('use[href*="#i-check"]')).toBeTruthy();
+      expect(turnCopy.getAttribute("aria-label")).toBe("Message copied");
+      expect(dm.receipt()).toBe("");
+      expect(
+        groupView
+          .getAllByRole("status")
+          .map((node) => node.textContent?.trim())
+          .filter(Boolean),
+      ).toEqual(["Message copied"]);
+      expect(writeText).toHaveBeenLastCalledWith("Group note");
+      groupView.unmount();
+
+      const threadView = renderTimeline({
+        group,
+        thread: "t1",
+        commands: commandsWith(true),
+        messages: [
+          botMessage("t1", "Thread answer", {
+            chat: "g1",
+            thread_id: "t1",
+            seq: "t1",
+          }),
+        ],
+        messageInteraction: dm,
+      });
+      await waitFor(() =>
+        expect(threadView.container.querySelector('article[data-message="t1"]')).toBeTruthy(),
+      );
+      const threadArticle = element<HTMLElement>(
+        threadView.container,
+        'article[data-message="t1"]',
+      );
+      const threadCopy = within(threadArticle).getByRole("button", { name: "Copy message" });
+      rightClick(bubble(threadView.container, "t1"));
+      await waitFor(() => expect(menuFor("t1")).toBeTruthy());
+      flush(() => fireEvent.click(document.querySelector('[data-message-menu-action="copy"]')!));
+      await waitFor(() => expect(threadCopy.getAttribute("aria-label")).toBe("Message copied"));
+      expect(threadCopy.querySelector('use[href*="#i-check"]')).toBeTruthy();
+      expect(dm.receipt()).toBe("");
+      expect(
+        threadView
+          .getAllByRole("status")
+          .map((node) => node.textContent?.trim())
+          .filter(Boolean),
+      ).toEqual(["Message copied"]);
+      expect(writeText).toHaveBeenLastCalledWith("Thread answer");
+      threadView.unmount();
+    } finally {
+      dispose();
+    }
+  });
+
+  it("restores Group and Thread Bot Markdown copy icons without a private receipt", async () => {
+    const writeText = clipboard();
+    let dm!: DmInteractionController;
+    const dispose = createRoot((done) => {
+      dm = createDmInteraction();
+      return done;
+    });
+    try {
+      // A Group Bot's right-click Copy Markdown flips the toolbar copy key to
+      // its check and resets, without the one-to-one receipt or failure row.
+      const groupView = renderTimeline({
+        group,
+        messages: [botMessage("g-bot", "**Bold** group answer", { chat: "g1", seq: "1" })],
+        messageInteraction: dm,
+      });
+      await waitFor(() =>
+        expect(groupView.container.querySelector('article[data-message="g-bot"]')).toBeTruthy(),
+      );
+      const groupArticle = element<HTMLElement>(
+        groupView.container,
+        'article[data-message="g-bot"]',
+      );
+      const groupCopy = within(groupArticle).getByRole("button", { name: "Copy message" });
+      rightClick(bubble(groupView.container, "g-bot"));
+      await waitFor(() => expect(menuFor("g-bot")).toBeTruthy());
+      expect(menuLabels()).toContain("Copy Markdown");
+      flush(() =>
+        fireEvent.click(document.querySelector('[data-message-menu-action="copyMarkdown"]')!),
+      );
+      await waitFor(() => expect(groupCopy.querySelector('use[href*="#i-check"]')).toBeTruthy());
+      expect(groupCopy.getAttribute("aria-label")).toBe("Markdown copied");
+      expect(writeText).toHaveBeenLastCalledWith("**Bold** group answer");
+      expect(dm.receipt()).toBe("");
+      expect(groupArticle.querySelector("[data-copy-failure-inline]")).toBeNull();
+      expect(
+        groupView
+          .getAllByRole("status")
+          .map((node) => node.textContent?.trim())
+          .filter(Boolean),
+      ).toEqual(["Markdown copied"]);
+      await waitFor(() => expect(groupCopy.querySelector('use[href*="#i-copy"]')).toBeTruthy(), {
+        timeout: 2500,
+      });
+      expect(groupCopy.getAttribute("aria-label")).toBe("Copy message");
+      groupView.unmount();
+
+      // A Thread Bot's ellipsis-menu Copy Markdown shows the alert on its own
+      // copy key, then resets to copy without any private failure surface.
+      const failing = clipboard(async () => {
+        throw new Error("denied");
+      });
+      const threadView = renderTimeline({
+        group,
+        thread: "t1",
+        commands: commandsWith(true),
+        messages: [
+          botMessage("t1", "**Bold** thread answer", {
+            chat: "g1",
+            thread_id: "t1",
+            seq: "t1",
+          }),
+        ],
+        messageInteraction: dm,
+      });
+      await waitFor(() =>
+        expect(threadView.container.querySelector('article[data-message="t1"]')).toBeTruthy(),
+      );
+      const threadArticle = element<HTMLElement>(
+        threadView.container,
+        'article[data-message="t1"]',
+      );
+      const threadCopy = within(threadArticle).getByRole("button", { name: "Copy message" });
+      const menuTrigger = within(threadArticle).getByRole("button", { name: "Message actions" });
+      flush(() => fireEvent.click(menuTrigger));
+      await waitFor(() =>
+        expect(allMenuItems().map((item) => item.textContent?.trim())).toContain("Copy Markdown"),
+      );
+      const threadMarkdown = allMenuItems().find(
+        (item) => item.textContent?.trim() === "Copy Markdown",
+      )!;
+      flush(() => fireEvent.click(threadMarkdown));
+      await waitFor(() => expect(threadCopy.querySelector('use[href*="#i-alert"]')).toBeTruthy());
+      expect(threadCopy.getAttribute("aria-label")).toBe("Copy failed");
+      expect(failing).toHaveBeenCalledWith("**Bold** thread answer");
+      expect(dm.receipt()).toBe("");
+      expect(threadArticle.querySelector("[data-copy-failure-inline]")).toBeNull();
+      expect(
+        threadView
+          .getAllByRole("status")
+          .map((node) => node.textContent?.trim())
+          .filter(Boolean),
+      ).toEqual(["Copy failed"]);
+      await waitFor(() => expect(threadCopy.querySelector('use[href*="#i-copy"]')).toBeTruthy(), {
+        timeout: 2500,
+      });
+      expect(threadCopy.getAttribute("aria-label")).toBe("Copy message");
+      threadView.unmount();
+    } finally {
+      dispose();
+    }
   });
 
   it("leaves fewer than two actions to the native menu", async () => {
@@ -1379,7 +1701,7 @@ describe("transient failure recovery action", () => {
     expect(onOpenThread).toHaveBeenCalledWith("u1", false);
   });
 
-  it("keeps a single localized voice when a 1:1 failed ActivityCard expands", () => {
+  it("keeps a single localized voice for a 1:1 failed ActivityCard", () => {
     setLocale("zh-CN");
     const onSend = vi.fn(async () => "sent" as const);
     const raw =
@@ -1395,9 +1717,10 @@ describe("transient failure recovery action", () => {
         botMessage("b1", raw, { seq: "20", run: "r1" }),
       ],
     });
-    const head = view.getAllByRole("button").find((button) => button.hasAttribute("aria-controls"));
-    expect(head?.getAttribute("aria-expanded")).toBe("true");
+    // The failed card keeps its Step log collapsed and surfaces the reason
+    // directly; the bubble does not repeat the same failure sentence.
     expect(view.queryByText(t("chat.failure.interrupted"))).toBeNull();
+    expect(view.getAllByRole("alert")).toHaveLength(1);
     expect(view.getByRole("alert").textContent).toContain(t("chat.failure.interrupted"));
     const continueButton = view.getByRole("button", { name: t("chat.activity.continue") });
     flush(() => fireEvent.click(continueButton));
@@ -2387,3 +2710,889 @@ describe("Group main-stream approval Thread attribution", () => {
     expect(cross.queryByRole("button", { name: "Allow all" })).toBeNull();
   });
 });
+
+describe("One-to-one reading actions, long press, and the Sheet", () => {
+  const summary = {
+    run: "r1",
+    action_count: 2,
+    has_details: true,
+  } as unknown as RunSummary;
+
+  function voiceTimeline(
+    overrides: Omit<Partial<TimelineOptions>, "messages"> & {
+      messages: Message[];
+      phone?: boolean;
+    },
+  ) {
+    stubMatchMedia({ width: overrides.phone ? 390 : 1200 });
+    const { phone: _phone, ...rest } = overrides;
+    return renderTimeline({
+      commands: commandsWith(true),
+      ...rest,
+    });
+  }
+
+  it("desktop keeps the action anchor beside the last block and out of the bubble row", async () => {
+    const view = voiceTimeline({
+      messages: [
+        botMessage("m1", "The tower and its reflection stay on the right.", {
+          chat: "h1",
+          run: "r1",
+          run_summary: summary,
+        }),
+      ],
+      onQuoteSelection: vi.fn(),
+      onOpenRun: vi.fn(),
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector('article[data-message="m1"]')).toBeTruthy(),
+    );
+    const bubbleEl = bubble(view.container, "m1");
+    const article = bubbleEl.closest("article")!;
+    const copy = within(article).getByRole("button", { name: "Copy message" });
+    const footer = copy.parentElement!.parentElement!;
+    const last = footer.parentElement!;
+    expect(last.contains(footer)).toBe(true);
+    expect(hasAncestorClass(footer, "chat__bubble-row")).toBe(false);
+    expect(last.contains(bubbleEl)).toBe(true);
+    expect(within(article).queryByRole("button", { name: "Read aloud" })).toBeNull();
+    expect(within(article).queryByRole("button", { name: /View process/ })).toBeNull();
+
+    const menu = within(article).getByRole("button", { name: "Message actions" });
+    flush(() => fireEvent.click(menu));
+    await waitFor(() => expect(allMenuItems().length).toBeGreaterThan(0));
+    expect(allMenuLabels()).toEqual([
+      "Read aloud",
+      "Quote message",
+      "Copy Markdown",
+      "View process · 2 actions",
+    ]);
+    expect(screenRole("menuitem", "View process · 2 actions").getAttribute("aria-haspopup")).toBe(
+      "dialog",
+    );
+    flush(() => fireEvent.click(screenRole("menuitem", "Read aloud")));
+    await waitFor(() =>
+      expect(
+        view.container.querySelector("[data-speech-state]")?.getAttribute("data-speech-state"),
+      ).toBe("loading"),
+    );
+  });
+
+  it("narrow columns keep only the menu trigger and put Copy at the front of the menu", async () => {
+    let resizeCallback: ResizeObserverCallback | undefined;
+    const original = globalThis.ResizeObserver;
+    class TestResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        resizeCallback = callback;
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    vi.stubGlobal("ResizeObserver", TestResizeObserver);
+    try {
+      const view = voiceTimeline({
+        messages: [
+          botMessage("m1", "A narrow split column keeps the reading measure.", {
+            chat: "h1",
+          }),
+        ],
+      });
+      await waitFor(() =>
+        expect(view.container.querySelector('article[data-message="m1"]')).toBeTruthy(),
+      );
+      await waitFor(() => expect(resizeCallback).toBeTruthy());
+      const article = element<HTMLElement>(view.container, 'article[data-message="m1"]');
+      flush(() =>
+        resizeCallback?.(
+          [
+            {
+              contentRect: { width: 520 } as DOMRectReadOnly,
+              target: article.parentElement!.parentElement!,
+            } as unknown as ResizeObserverEntry,
+          ],
+          {} as ResizeObserver,
+        ),
+      );
+      await waitFor(() =>
+        expect(view.container.querySelector("[data-narrow]")?.getAttribute("data-narrow")).toBe(
+          "true",
+        ),
+      );
+      expect(within(article).queryByRole("button", { name: "Copy message" })).toBeNull();
+      const menu = within(article).getByRole("button", { name: "Message actions" });
+      flush(() => fireEvent.click(menu));
+      await waitFor(() => expect(allMenuItems().length).toBeGreaterThan(0));
+      expect(allMenuLabels()[0]).toBe("Copy message");
+    } finally {
+      vi.unstubAllGlobals();
+      if (original) vi.stubGlobal("ResizeObserver", original);
+      else vi.unstubAllGlobals();
+    }
+  });
+
+  it("phone resting state hides tools, ignores body taps, and exposes one native trigger per message", async () => {
+    const onQuote = vi.fn();
+    const onOpenRun = vi.fn();
+    const view = voiceTimeline({
+      phone: true,
+      messages: [
+        botMessage("m1", "The tower and its reflection stay on the right.", {
+          chat: "h1",
+          run: "r1",
+          run_summary: summary,
+        }),
+        userMessage("u1", "Mine to keep", { chat: "h1" }),
+      ],
+      onQuoteSelection: onQuote,
+      onOpenRun,
+    });
+    await waitFor(() =>
+      expect(view.container.querySelectorAll("article[data-message]")).toHaveLength(2),
+    );
+    expect(view.container.querySelector("[data-speech-state]")).toBeNull();
+    expect(view.container.querySelector("[data-state]")).toBeNull();
+    expect(view.container.querySelector("[data-selection-bar]")).toBeNull();
+    flush(() => fireEvent.click(bubble(view.container, "m1")));
+    expect(view.container.querySelector("[data-quote-take]")).toBeNull();
+    expect(document.getSelection()?.isCollapsed ?? true).toBe(true);
+
+    const triggers = [
+      ...view.container.querySelectorAll<HTMLElement>("button[aria-haspopup='menu']"),
+    ].filter((button) => /message actions:/i.test(button.getAttribute("aria-label") ?? ""));
+    expect(triggers).toHaveLength(2);
+    for (const button of triggers) {
+      expect(button.tagName).toBe("BUTTON");
+      expect(button.getAttribute("aria-haspopup")).toBe("menu");
+      expect(button.getAttribute("aria-expanded")).toBe("false");
+      expect(button.getAttribute("aria-label")).toBeTruthy();
+    }
+    expect(triggers[0]?.getAttribute("aria-label")).toContain("Scout");
+    expect(triggers[0]?.getAttribute("aria-label")).toContain("The tower and its reflection");
+    expect(triggers[1]?.getAttribute("aria-label")).toContain("You");
+    expect(triggers[1]?.getAttribute("aria-label")).toContain("Mine to keep");
+    const article = element<HTMLElement>(view.container, 'article[data-message="m1"]');
+    const paragraphEl = element<HTMLElement>(article, "p");
+    expect(
+      triggers[0]!.compareDocumentPosition(paragraphEl) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+
+    flush(() => fireEvent.click(paragraphEl));
+    expect(menuFor("m1")).toBeNull();
+
+    // The accessible trigger opens the rich touch Sheet for the same message.
+    flush(() => fireEvent.click(triggers[0]!));
+    const sheet = await waitFor(() => {
+      const found = menuFor("m1");
+      if (!found) throw new Error("no Sheet from the trigger");
+      return found;
+    });
+    expect(sheet.classList.contains("message-sheet--dm")).toBe(true);
+    expect(triggers[0]?.getAttribute("aria-expanded")).toBe("true");
+    const meta = sheet.querySelector("b");
+    expect(meta?.textContent).toBe("Scout");
+    expect(meta?.parentElement?.nextElementSibling?.textContent).toContain(
+      "The tower and its reflection",
+    );
+    expect(allMenuLabels()).toEqual([
+      "Copy",
+      "Quote",
+      "Read aloud",
+      "Select text",
+      "More actions",
+      "Cancel",
+    ]);
+    await waitFor(() => expect(document.activeElement?.getAttribute("role")).toBe("menuitem"));
+    expect(closeShortcutLayer()).toBe(true);
+    await waitFor(() => expect(menuFor("m1")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(triggers[0]));
+
+    // An own message's Sheet has Copy and Quote only, with no More page.
+    flush(() => fireEvent.click(triggers[1]!));
+    const ownSheet = await waitFor(() => {
+      const found = menuFor("u1");
+      if (!found) throw new Error("no own Sheet");
+      return found;
+    });
+    expect(ownSheet.querySelector("b")?.textContent).toBe("You");
+    expect(allMenuLabels()).toEqual(["Copy", "Quote", "Select text", "Cancel"]);
+    expect(ownSheet.querySelector('[data-message-menu-submenu="more"]')).toBeNull();
+    expect(closeShortcutLayer()).toBe(true);
+    await waitFor(() => expect(menuFor("u1")).toBeNull());
+  });
+
+  it("opens the Sheet's secondary page, keeps Tab inside it, and steps Esc back before closing", async () => {
+    const writeText = stubClipboard().writeText;
+    const onOpenRun = vi.fn();
+    const view = voiceTimeline({
+      phone: true,
+      messages: [
+        botMessage("m1", "Intro paragraph.\n\n```ts\nconst x = 1;\n```\n\nTail paragraph.", {
+          chat: "h1",
+          run: "r1",
+          run_summary: summary,
+        }),
+      ],
+      onQuoteSelection: vi.fn(),
+      onOpenRun,
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector('article[data-message="m1"]')).toBeTruthy(),
+    );
+    const article = element<HTMLElement>(view.container, 'article[data-message="m1"]');
+    const trigger = within(article).getByRole("button", { name: /message actions:/i });
+    flush(() => fireEvent.click(trigger));
+    const panel = await waitFor(() => {
+      const found = menuFor("m1");
+      if (!found) throw new Error("no Sheet");
+      return found;
+    });
+    await waitFor(() => expect(document.activeElement?.getAttribute("role")).toBe("menuitem"));
+
+    // Tab moves inside the Sheet instead of closing it.
+    const first = document.activeElement as HTMLElement;
+    flush(() => fireEvent.keyDown(first, { key: "Tab" }));
+    expect(menuFor("m1")).toBeTruthy();
+    expect(document.activeElement).not.toBe(first);
+    flush(() =>
+      fireEvent.keyDown(document.activeElement as HTMLElement, { key: "Tab", shiftKey: true }),
+    );
+    expect(document.activeElement).toBe(first);
+    expect(menuFor("m1")).toBeTruthy();
+
+    const more = panel.querySelector<HTMLButtonElement>('[data-message-menu-submenu="more"]')!;
+    flush(() => fireEvent.click(more));
+    await waitFor(() =>
+      expect(menuFor("m1")?.getAttribute("aria-label")).toBe("More message actions"),
+    );
+    expect(panel.querySelectorAll("[data-message-menu-action]")).toHaveLength(3);
+    await waitFor(() =>
+      expect(document.activeElement?.getAttribute("data-message-menu-action")).toBe("copyCode"),
+    );
+
+    // Escape on the secondary page returns to the main page and focuses More.
+    flush(() => fireEvent.keyDown(panel, { key: "Escape" }));
+    await waitFor(() => expect(menuFor("m1")?.getAttribute("aria-label")).toBe("Message actions"));
+    await waitFor(() =>
+      expect(document.activeElement?.getAttribute("data-message-menu-submenu")).toBe("more"),
+    );
+    expect(menuFor("m1")).toBeTruthy();
+
+    // The back row also returns to the main page.
+    const refreshedMore = panel.querySelector<HTMLButtonElement>(
+      '[data-message-menu-submenu="more"]',
+    )!;
+    flush(() => fireEvent.click(refreshedMore));
+    await waitFor(() =>
+      expect(menuFor("m1")?.getAttribute("aria-label")).toBe("More message actions"),
+    );
+    const back = panel.querySelector<HTMLButtonElement>('[data-message-menu-back="true"]')!;
+    flush(() => fireEvent.click(back));
+    await waitFor(() =>
+      expect(document.activeElement?.getAttribute("data-message-menu-submenu")).toBe("more"),
+    );
+    expect(menuFor("m1")).toBeTruthy();
+
+    // Process opens the Run details and receives the original message trigger.
+    flush(() =>
+      fireEvent.click(
+        panel.querySelector<HTMLButtonElement>('[data-message-menu-submenu="more"]')!,
+      ),
+    );
+    await waitFor(() =>
+      expect(document.activeElement?.getAttribute("data-message-menu-action")).toBe("copyCode"),
+    );
+    const process = panel.querySelector<HTMLButtonElement>('[data-message-menu-action="process"]')!;
+    flush(() => fireEvent.click(process));
+    await waitFor(() => expect(menuFor("m1")).toBeNull());
+    expect(onOpenRun).toHaveBeenCalledWith("r1", trigger);
+
+    // Copy code from the secondary page writes the block's raw code.
+    flush(() => fireEvent.click(trigger));
+    const reopened = await waitFor(() => {
+      const found = menuFor("m1");
+      if (!found) throw new Error("no reopened Sheet");
+      return found;
+    });
+    flush(() =>
+      fireEvent.click(
+        reopened.querySelector<HTMLButtonElement>('[data-message-menu-submenu="more"]')!,
+      ),
+    );
+    await waitFor(() =>
+      expect(document.activeElement?.getAttribute("data-message-menu-action")).toBe("copyCode"),
+    );
+    flush(() =>
+      fireEvent.click(
+        reopened.querySelector<HTMLButtonElement>('[data-message-menu-action="copyCode"]')!,
+      ),
+    );
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("const x = 1;"));
+  });
+
+  it("long press opens the Sheet at 450ms without drift, and blocks the near release click", async () => {
+    const writeText = stubClipboard().writeText;
+    const view = voiceTimeline({
+      phone: true,
+      messages: [
+        botMessage("m1", "Press and hold this paragraph.", {
+          chat: "h1",
+          run: "r1",
+          run_summary: summary,
+        }),
+      ],
+      onQuoteSelection: vi.fn(),
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector('article[data-message="m1"] p')).toBeTruthy(),
+    );
+    vi.useFakeTimers();
+    const target = element<HTMLElement>(view.container, 'article[data-message="m1"] p');
+    const bubbleEl = bubble(view.container, "m1");
+
+    pointTouch(target, "pointerdown", { clientX: 30, clientY: 30 });
+    expect(bubbleEl.hasAttribute("data-hold-lock")).toBe(true);
+    expect(bubbleEl.hasAttribute("data-holding")).toBe(false);
+
+    vi.advanceTimersByTime(179);
+    flush();
+    expect(bubbleEl.hasAttribute("data-holding")).toBe(false);
+    vi.advanceTimersByTime(1);
+    flush();
+    expect(bubbleEl.hasAttribute("data-holding")).toBe(true);
+
+    vi.advanceTimersByTime(269);
+    flush();
+    expect(menuFor("m1")).toBeNull();
+    vi.advanceTimersByTime(1);
+    flush();
+    expect(menuFor("m1")).toBeTruthy();
+    expect(menuFor("m1")?.classList.contains("message-sheet--dm")).toBe(true);
+    expect(bubbleEl.hasAttribute("data-hold-lock")).toBe(false);
+    expect(bubbleEl.hasAttribute("data-holding")).toBe(false);
+
+    // Releasing on the quick Copy button is blocked for this touch.
+    pointTouch(target, "pointerup", { clientX: 30, clientY: 30 });
+    const quickCopy = menuFor("m1")!.querySelector<HTMLButtonElement>(
+      '[data-message-menu-action="copy"]',
+    )!;
+    const blocked = clickAt(quickCopy, 30, 30);
+    expect(blocked.defaultPrevented).toBe(true);
+    expect(writeText).not.toHaveBeenCalled();
+    expect(menuFor("m1")).toBeTruthy();
+
+    // A fresh pointerdown releases the guard and the next click acts normally.
+    pointTouch(quickCopy, "pointerdown", { pointerType: "mouse", clientX: 100, clientY: 200 });
+    pointTouch(quickCopy, "pointerup", { pointerType: "mouse", clientX: 100, clientY: 200 });
+    clickAt(quickCopy, 100, 200);
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("Press and hold this paragraph."));
+  });
+
+  it("cancels on a fast tap, drift over 8px, a second touch, scroll, and blocks mouse holds", async () => {
+    const view = voiceTimeline({
+      phone: true,
+      messages: [botMessage("m1", "Press carefully here.", { chat: "h1" })],
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector('article[data-message="m1"] p')).toBeTruthy(),
+    );
+    vi.useFakeTimers();
+    const target = element<HTMLElement>(view.container, 'article[data-message="m1"] p');
+    const bubbleEl = bubble(view.container, "m1");
+
+    // Fast tap.
+    pointTouch(target, "pointerdown");
+    vi.advanceTimersByTime(100);
+    pointTouch(target, "pointerup");
+    flush();
+    expect(menuFor("m1")).toBeNull();
+
+    // Drift exactly 8px still opens; >8px cancels even if it moves back.
+    pointTouch(target, "pointerdown", { clientX: 20, clientY: 20 });
+    pointTouch(target, "pointermove", { clientX: 28, clientY: 20 });
+    vi.advanceTimersByTime(450);
+    flush();
+    expect(menuFor("m1")).toBeTruthy();
+    vi.useRealTimers();
+    expect(closeShortcutLayer()).toBe(true);
+    flush();
+    expect(menuFor("m1")).toBeNull();
+    vi.useFakeTimers();
+
+    pointTouch(target, "pointerdown", { clientX: 20, clientY: 20 });
+    pointTouch(target, "pointermove", { clientX: 29, clientY: 20 });
+    expect(bubbleEl.hasAttribute("data-hold-lock")).toBe(false);
+    pointTouch(target, "pointermove", { clientX: 20, clientY: 20 });
+    vi.advanceTimersByTime(500);
+    flush();
+    expect(menuFor("m1")).toBeNull();
+
+    // Second touch, scroll, and mouse holds never open.
+    pointTouch(target, "pointerdown", { pointerId: 1 });
+    pointTouch(target, "pointerdown", { pointerId: 2, isPrimary: false });
+    vi.advanceTimersByTime(500);
+    flush();
+    expect(menuFor("m1")).toBeNull();
+
+    pointTouch(target, "pointerdown", { pointerId: 1 });
+    flush(() => document.dispatchEvent(new Event("scroll")));
+    vi.advanceTimersByTime(500);
+    flush();
+    expect(menuFor("m1")).toBeNull();
+
+    pointTouch(target, "pointerdown", { pointerType: "mouse" });
+    vi.advanceTimersByTime(500);
+    flush();
+    expect(menuFor("m1")).toBeNull();
+  });
+
+  it("yields body touches on content, a selection, or a focused input", async () => {
+    const view = voiceTimeline({
+      phone: true,
+      messages: [
+        botMessage(
+          "m1",
+          "Read [docs](https://example.com) and `code`.\n\n| A | B |\n| - | - |\n| 1 | 2 |\n\n```ts\nconst x = 1;\n```",
+          { chat: "h1" },
+        ),
+      ],
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector('article[data-message="m1"]')).toBeTruthy(),
+    );
+    vi.useFakeTimers();
+    const bubbleEl = bubble(view.container, "m1");
+    const targets = [
+      bubbleEl.querySelector("a")!,
+      bubbleEl.querySelector("code")!,
+      bubbleEl.querySelector("pre")!,
+      bubbleEl.querySelector("td")!,
+    ];
+    for (const target of targets) {
+      pointTouch(target, "pointerdown");
+      expect(bubbleEl.hasAttribute("data-hold-lock")).toBe(false);
+      vi.advanceTimersByTime(500);
+      flush();
+      expect(menuFor("m1")).toBeNull();
+      pointTouch(target, "pointerup");
+    }
+
+    const paragraph = bubbleEl.querySelector("p")!;
+    const range = document.createRange();
+    range.setStart(paragraph.firstChild!, 0);
+    range.setEnd(paragraph.firstChild!, 4);
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+    pointTouch(paragraph, "pointerdown");
+    expect(bubbleEl.hasAttribute("data-hold-lock")).toBe(false);
+    vi.advanceTimersByTime(500);
+    flush();
+    expect(menuFor("m1")).toBeNull();
+    selection?.removeAllRanges();
+
+    const input = document.createElement("input");
+    document.body.append(input);
+    input.focus();
+    pointTouch(paragraph, "pointerdown");
+    expect(bubbleEl.hasAttribute("data-hold-lock")).toBe(false);
+    vi.advanceTimersByTime(500);
+    flush();
+    expect(menuFor("m1")).toBeNull();
+    input.blur();
+    input.remove();
+  });
+
+  it("anchors a pure-File Bot's process entry on the last File block and leaves no-action rows empty", async () => {
+    const files = {
+      f1: fileOf({
+        id: "f1",
+        chat: "h1",
+        name: "proposal.pdf",
+        media_type: "application/pdf",
+        author: { kind: "bot", id: "b1" },
+      }),
+    };
+    const onOpenRun = vi.fn();
+    const view = voiceTimeline({
+      phone: false,
+      messages: [
+        botMessage("m1", "", {
+          chat: "h1",
+          file: "f1",
+          files: ["f1"],
+          run: "r1",
+          run_summary: summary,
+        }),
+        botMessage("m2", "", { chat: "h1", file: "f1", files: ["f1"] }),
+      ],
+      files,
+      onOpenRun,
+    });
+    await waitFor(() =>
+      expect(view.container.querySelectorAll("article[data-message]")).toHaveLength(2),
+    );
+    const withSummary = element<HTMLElement>(view.container, 'article[data-message="m1"]');
+    const last = element<HTMLElement>(withSummary, "[data-dm-last-block='files']");
+    expect(last.querySelector("[data-file]")).toBeTruthy();
+    const menu = within(last).getByRole("button", { name: "Message actions" });
+    expect(withSummary.querySelector("[data-quote-source]")).toBeNull();
+    expect(within(withSummary).queryByRole("button", { name: "Copy message" })).toBeNull();
+    flush(() => fireEvent.click(menu));
+    await waitFor(() => expect(allMenuLabels()).toContain("View process · 2 actions"));
+    expect(allMenuLabels()).toEqual(["View process · 2 actions"]);
+    flush(() => fireEvent.click(screenRole("menuitem", "View process · 2 actions")));
+    expect(onOpenRun).toHaveBeenCalledWith("r1", menu);
+
+    const withoutDetails = element<HTMLElement>(view.container, 'article[data-message="m2"]');
+    expect(withoutDetails.querySelector("[data-dm-last-block]")).toBeNull();
+    expect(within(withoutDetails).queryByRole("button", { name: "Message actions" })).toBeNull();
+    expect(withoutDetails.querySelector("[data-file]")).toBeTruthy();
+  });
+
+  it("gives a touch pure-File Bot one real trigger labeled with its file and omits triggers on own files", async () => {
+    const files = {
+      f1: fileOf({
+        id: "f1",
+        chat: "h1",
+        name: "proposal.pdf",
+        media_type: "application/pdf",
+        author: { kind: "bot", id: "b1" },
+      }),
+    };
+    const onOpenRun = vi.fn();
+    const view = voiceTimeline({
+      phone: true,
+      messages: [
+        botMessage("m1", "", {
+          chat: "h1",
+          file: "f1",
+          files: ["f1"],
+          run: "r1",
+          run_summary: summary,
+        }),
+        botMessage("m2", "", { chat: "h1", file: "f1", files: ["f1"] }),
+        userMessage("u1", "", { chat: "h1", file: "f1", files: ["f1"] }),
+      ],
+      files,
+      onOpenRun,
+    });
+    await waitFor(() =>
+      expect(view.container.querySelectorAll("article[data-message]")).toHaveLength(3),
+    );
+    const triggers = [
+      ...view.container.querySelectorAll<HTMLButtonElement>(
+        'button[aria-label*="message actions:"]',
+      ),
+    ];
+    expect(triggers).toHaveLength(1);
+    expect(triggers[0]?.getAttribute("aria-label")).toContain("Scout");
+    expect(triggers[0]?.getAttribute("aria-label")).toContain("proposal.pdf");
+    flush(() => fireEvent.click(triggers[0]!));
+    const sheet = await waitFor(() => {
+      const found = menuFor("m1");
+      if (!found) throw new Error("no Sheet from pure-file trigger");
+      return found;
+    });
+    expect(sheet.querySelector("[data-message-menu-cancel]")).toBeTruthy();
+    expect(sheet.textContent).toContain("proposal.pdf");
+    expect(sheet.querySelectorAll("[data-message-menu-action]")).toHaveLength(0);
+    expect(within(sheet).getByRole("menuitem", { name: "More actions" })).toBeTruthy();
+    expect(closeShortcutLayer()).toBe(true);
+  });
+
+  it("folds a pure-document continuation into the first sheet without a fake trigger or gap class", async () => {
+    const files = {
+      d1: fileOf({
+        id: "d1",
+        chat: "h1",
+        name: "report-one.pdf",
+        media_type: "application/pdf",
+        author: { kind: "bot", id: "b1" },
+      }),
+      d2: fileOf({
+        id: "d2",
+        chat: "h1",
+        name: "report-two.pdf",
+        media_type: "application/pdf",
+        author: { kind: "bot", id: "b1" },
+      }),
+    };
+    const at = "2026-01-02T09:42:00.000Z";
+    const view = voiceTimeline({
+      phone: true,
+      messages: [
+        botMessage("m1", "", {
+          chat: "h1",
+          at,
+          seq: "10",
+          run: "r1",
+          acting: "u1",
+          file: "d1",
+          files: ["d1"],
+        }),
+        botMessage("m2", "", {
+          chat: "h1",
+          at,
+          seq: "11",
+          run: "r1",
+          acting: "u1",
+          file: "d2",
+          files: ["d2"],
+        }),
+      ],
+      files,
+    });
+    await waitFor(() => expect(view.container.querySelector("[data-doc-group]")).toBeTruthy());
+    expect(view.container.querySelectorAll("[data-doc-group] [data-file]")).toHaveLength(2);
+    const secondArticle = element<HTMLElement>(view.container, 'article[data-message="m2"]');
+    const secondRow = secondArticle.parentElement!;
+    expect(secondRow.classList.contains("chat-row--doc-continuation")).toBe(true);
+    expect(view.container.querySelectorAll('button[aria-label*="message actions:"]')).toHaveLength(
+      0,
+    );
+    expect(view.container.querySelector("[data-dm-last-block]")).toBeNull();
+    expect(within(secondArticle).queryByRole("button", { name: "Message actions" })).toBeNull();
+  });
+
+  it("places the single desktop action entry on the last Card when text precedes a delivered Card", async () => {
+    const card = {
+      kind: "page",
+      file: null,
+      result: null,
+      csp: null,
+      input: { page: "pg1", version: 1 },
+    } as unknown as Card;
+    const onOpenRun = vi.fn();
+    const view = voiceTimeline({
+      phone: false,
+      messages: [
+        botMessage("m1", "Text before the Card.", {
+          chat: "h1",
+          card,
+          run: "r1",
+          run_summary: summary,
+        }),
+      ],
+      onOpenRun,
+    });
+    await waitFor(() => expect(view.container.querySelector("[data-page]")).toBeTruthy());
+    const article = element<HTMLElement>(view.container, 'article[data-message="m1"]');
+    expect(within(article).getAllByRole("button", { name: "Message actions" })).toHaveLength(1);
+    const cardBlock = element<HTMLElement>(article, "[data-dm-last-block='card']");
+    const menu = within(cardBlock).getByRole("button", { name: "Message actions" });
+    expect(article.querySelectorAll("[data-dm-last-block]")).toHaveLength(1);
+    flush(() => fireEvent.click(menu));
+    await waitFor(() => expect(allMenuLabels()).toContain("View process · 2 actions"));
+    flush(() => fireEvent.click(screenRole("menuitem", "View process · 2 actions")));
+    expect(onOpenRun).toHaveBeenCalledWith("r1", menu);
+  });
+
+  it("tabs to the pure-File anchor, opens it by keyboard/Enter activation, and returns focus on Escape", async () => {
+    const files = {
+      f1: fileOf({
+        id: "f1",
+        chat: "h1",
+        name: "proposal.pdf",
+        media_type: "application/pdf",
+        author: { kind: "bot", id: "b1" },
+      }),
+    };
+    const onOpenRun = vi.fn();
+    const view = voiceTimeline({
+      phone: false,
+      messages: [
+        botMessage("m1", "", {
+          chat: "h1",
+          file: "f1",
+          files: ["f1"],
+          run: "r1",
+          run_summary: summary,
+        }),
+      ],
+      files,
+      onOpenRun,
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-dm-last-block='files']")).toBeTruthy(),
+    );
+    const article = element<HTMLElement>(view.container, 'article[data-message="m1"]');
+    const menu = within(article).getByRole("button", { name: "Message actions" });
+    // Tab lands on the only focusable message action; the bubble row is gone.
+    menu.focus();
+    expect(document.activeElement).toBe(menu);
+    // Enter/Space activation on a native button fires click.
+    flush(() => fireEvent.click(menu));
+    await waitFor(() =>
+      expect(menuFor("m1") ?? document.querySelector("[role='menu']")).toBeTruthy(),
+    );
+    const item = allMenuItems()[0]!;
+    await waitFor(() => expect(document.activeElement).toBe(item));
+    expect(closeShortcutLayer()).toBe(true);
+    flush();
+    expect(document.querySelector("[role='menu']")).toBeNull();
+    expect(document.activeElement).toBe(menu);
+  });
+
+  it("keeps a single action entry on the last Card and returns focus to its menu trigger", async () => {
+    const card = {
+      kind: "page",
+      file: null,
+      result: null,
+      csp: null,
+      input: { page: "pg1", version: 1 },
+    } as unknown as Card;
+    const view = voiceTimeline({
+      phone: false,
+      messages: [
+        botMessage("m1", "Text before the Card.", {
+          chat: "h1",
+          card,
+          run: "r1",
+          run_summary: summary,
+        }),
+      ],
+      onOpenRun: vi.fn(),
+    });
+    await waitFor(() => expect(view.container.querySelector("[data-page]")).toBeTruthy());
+    const article = element<HTMLElement>(view.container, 'article[data-message="m1"]');
+    const menu = within(article).getByRole("button", { name: "Message actions" });
+    menu.focus();
+    flush(() => fireEvent.click(menu));
+    await waitFor(() => expect(document.querySelector("[role='menu']")).toBeTruthy());
+    const item = allMenuItems()[0]!;
+    await waitFor(() => expect(document.activeElement).toBe(item));
+    expect(closeShortcutLayer()).toBe(true);
+    flush();
+    expect(document.querySelector("[role='menu']")).toBeNull();
+    expect(document.activeElement).toBe(menu);
+  });
+
+  it("keeps a claimed touch contextmenu from opening a desktop menu, then lets mouse and keys work", async () => {
+    const view = voiceTimeline({
+      phone: false,
+      messages: [botMessage("m1", "Press this on a wide touch screen.", { chat: "h1" })],
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector('article[data-message="m1"] p')).toBeTruthy(),
+    );
+    const target = element<HTMLElement>(view.container, 'article[data-message="m1"] p');
+    const bubbleEl = bubble(view.container, "m1");
+    vi.useFakeTimers();
+    try {
+      pointTouch(target, "pointerdown", { clientX: 30, clientY: 30 });
+      vi.advanceTimersByTime(450);
+      flush();
+      const sheet = menuFor("m1");
+      expect(sheet?.querySelector("[data-message-menu-cancel]")).toBeTruthy();
+      // Browser contextmenu while the finger is still down is claimed and
+      // cannot open a second desktop menu.
+      const during = new MouseEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+        clientX: 30,
+        clientY: 30,
+      });
+      flush(() => target.dispatchEvent(during));
+      expect(during.defaultPrevented).toBe(true);
+      expect(document.querySelectorAll("[data-message-menu]")).toHaveLength(1);
+
+      pointTouch(target, "pointerup", { clientX: 30, clientY: 30 });
+      const after = new MouseEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+        clientX: 30,
+        clientY: 30,
+      });
+      flush(() => target.dispatchEvent(after));
+      expect(after.defaultPrevented).toBe(true);
+      expect(document.querySelectorAll("[data-message-menu]")).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(closeShortcutLayer()).toBe(true);
+    await waitFor(() => expect(menuFor("m1")).toBeNull());
+
+    // An independent mouse right-click away from the press point and keyboard
+    // menu still work after the trailing touch guard expires elsewhere.
+    const mouse = new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      button: 2,
+      clientX: 200,
+      clientY: 200,
+    });
+    flush(() => bubbleEl.dispatchEvent(mouse));
+    expect(mouse.defaultPrevented).toBe(true);
+    await waitFor(() => expect(menuFor("m1")).toBeTruthy());
+    expect(menuFor("m1")?.classList.contains("message-sheet--dm")).toBe(false);
+    expect(closeShortcutLayer()).toBe(true);
+    await waitFor(() => expect(menuFor("m1")).toBeNull());
+
+    bubbleEl.focus();
+    flush(() => fireEvent.keyDown(bubbleEl, { key: "F10", shiftKey: true }));
+    await waitFor(() => expect(menuFor("m1")).toBeTruthy());
+    expect(document.querySelectorAll("[data-message-menu]")).toHaveLength(1);
+    expect(closeShortcutLayer()).toBe(true);
+    await waitFor(() => expect(menuFor("m1")).toBeNull());
+  });
+
+  it("enters text selection from the Sheet with the pressed paragraph preselected", async () => {
+    const view = voiceTimeline({
+      phone: true,
+      messages: [
+        botMessage("m1", "First paragraph to copy.\n\nSecond paragraph stays.", { chat: "h1" }),
+      ],
+      onQuoteSelection: vi.fn(),
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector('article[data-message="m1"]')).toBeTruthy(),
+    );
+    const article = element<HTMLElement>(view.container, 'article[data-message="m1"]');
+    const trigger = within(article).getByRole("button", { name: /message actions:/i });
+    flush(() => fireEvent.click(trigger));
+    await waitFor(() => expect(menuFor("m1")).toBeTruthy());
+    const select = menuFor("m1")!.querySelector<HTMLButtonElement>(
+      '[data-message-menu-action="selectText"]',
+    );
+    expect(select).toBeTruthy();
+    flush(() => fireEvent.click(select!));
+    await waitFor(() => expect(menuFor("m1")).toBeNull());
+    expect(article.getAttribute("data-selecting-text")).toBe("true");
+    expect(window.getSelection()?.toString()).toContain("First paragraph to copy.");
+    expect(window.getSelection()?.toString()).not.toContain("Second paragraph stays.");
+    flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+    expect(article.hasAttribute("data-selecting-text")).toBe(false);
+    expect(window.getSelection()?.toString()).toBe("");
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+  });
+});
+
+function hasAncestorClass(element: Element, className: string): boolean {
+  let current: Element | null = element;
+  while (current !== null) {
+    if (current.classList.contains(className)) return true;
+    current = current.parentElement;
+  }
+  return false;
+}
+
+function allMenuItems(): HTMLButtonElement[] {
+  return [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+}
+
+function allMenuLabels(): string[] {
+  return allMenuItems().map(
+    (item) => item.getAttribute("aria-label") ?? item.textContent?.trim() ?? "",
+  );
+}
+
+function screenRole(role: string, name: string): HTMLElement {
+  const found = document.querySelector<HTMLElement>(`[role="${role}"][aria-label="${name}"]`);
+  if (found) return found;
+  const all = [...document.querySelectorAll<HTMLElement>(`[role="${role}"]`)];
+  const match = all.find((node) => (node.textContent?.trim() ?? "") === name);
+  if (!match) throw new Error(`no ${role} named ${name}`);
+  return match;
+}

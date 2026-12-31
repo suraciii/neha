@@ -1947,6 +1947,9 @@ describe("ChatView", () => {
       activity: failedActivity,
       onSend,
     });
+    // A failed Run keeps its error and Continue visible while its Step log
+    // stays collapsed until the reader opens it.
+    expect(ready.getByRole("alert").textContent).toContain("Why it failed:");
     const continueBtn = ready.getByRole("button", { name: "Continue" });
     flush(() => fireEvent.click(continueBtn));
     expect(onSend).toHaveBeenCalledWith("Continue", []);
@@ -1980,30 +1983,40 @@ describe("ChatView", () => {
     const t0 = new Date(2026, 0, 1, 9, 0, 0).toISOString();
     const t1 = new Date(2026, 0, 1, 9, 0, 1).toISOString();
     const t2 = new Date(2026, 0, 1, 9, 0, 2).toISOString();
-    const screen = view({
-      messages: [
-        message("one", "bot", t0, "m1"),
-        message("two", "bot", t1, "m2"),
-        message("three", "user", t2, "m3"),
-      ],
-    });
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(t0) });
+    try {
+      const screen = view({
+        messages: [
+          message("one", "bot", t0, "m1"),
+          message("two", "bot", t1, "m2"),
+          message("three", "user", t2, "m3"),
+        ],
+      });
 
-    // No author row repeats the header's identity; each turn keeps a hidden
-    // label so assistive tech still hears who wrote it.
-    expect(screen.container.querySelectorAll(".chat__author")).toHaveLength(0);
-    expect(texts(screen.container, ".chat__turn > .sr-only")).toEqual(["Scout", "Scout", "Mira"]);
-    // The burst sits under the day's one centred label, which states its
-    // time; an author change does not open a second group.
-    expect(texts(screen.container, ".chat__day")).toEqual([`Thu, Jan 1 · ${timeOfDay(t0)}`]);
-    expect(screen.container.querySelectorAll(".chat__time")).toHaveLength(0);
+      // No author row repeats the header's identity; each turn keeps a hidden
+      // label so assistive tech still hears who wrote it.
+      expect(texts(screen.container, ".chat__turn > .sr-only")).toEqual(["Scout", "Scout", "Mira"]);
+      // The burst sits under the day's one centred label with its date and
+      // time; an author change does not open a second group.
+      const times = [...screen.container.querySelectorAll("time[datetime]")];
+      expect(times.map((node) => node.textContent)).toEqual([`Today ${timeOfDay(t0)}`]);
+      expect(times[0]?.querySelectorAll("span")).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
-  it("uses only the time for a conversation starting today", () => {
+  it("labels a conversation starting today with Today and its time", () => {
     const at = new Date(2026, 5, 18, 12, 0, 0).toISOString();
     vi.useFakeTimers({ toFake: ["Date"], now: new Date(at) });
     try {
       const screen = view({ messages: [message("today", "bot", at, "m1")] });
-      expect(texts(screen.container, ".chat__day")).toEqual([timeOfDay(at)]);
+      const times = [...screen.container.querySelectorAll("time[datetime]")];
+      expect(times.map((node) => node.textContent)).toEqual([`Today ${timeOfDay(at)}`]);
+      const time = times[0]!;
+      expect(time.getAttribute("datetime")).toBe(at);
+      expect(time.getAttribute("aria-label")).toContain("2026");
+      expect(time.querySelectorAll("span")).toHaveLength(2);
     } finally {
       vi.useRealTimers();
     }
@@ -2013,39 +2026,55 @@ describe("ChatView", () => {
     const t0 = new Date(2026, 0, 1, 9, 0, 0).toISOString();
     const t1 = new Date(2026, 0, 1, 9, 0, 1).toISOString();
     const t2 = new Date(2026, 0, 1, 9, 6, 0).toISOString();
-    const screen = view({
-      messages: [
-        message("one", "bot", t0, "m1"),
-        message("two", "bot", t1, "m2"),
-        // Six minutes later the next span starts.
-        message("later", "user", t2, "m3"),
-      ],
-    });
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(t0) });
+    try {
+      const screen = view({
+        messages: [
+          message("one", "bot", t0, "m1"),
+          message("two", "bot", t1, "m2"),
+          // Six minutes later the next span starts.
+          message("later", "user", t2, "m3"),
+        ],
+      });
 
-    // The first span opens under the day label; the later one opens under its
-    // own centred time.
-    expect(texts(screen.container, ".chat__day")).toHaveLength(1);
-    expect(texts(screen.container, ".chat__time")).toEqual([timeOfDay(t2)]);
+      // The first span opens under the day label; the later one opens under its
+      // own centred time.
+      const times = [...screen.container.querySelectorAll("time[datetime]")];
+      expect(times.map((node) => node.textContent)).toEqual([
+        `Today ${timeOfDay(t0)}`,
+        timeOfDay(t2),
+      ]);
+      expect(times[1]?.querySelectorAll("span")).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("separates the days with a centred label that states the time too", () => {
     const day1 = new Date(2026, 0, 1, 9, 0, 0).toISOString();
     const day1Next = new Date(2026, 0, 1, 9, 0, 1).toISOString();
     const day2 = new Date(2026, 0, 2, 9, 0, 0).toISOString();
-    const screen = view({
-      messages: [
-        message("one", "user", day1, "m1"),
-        message("two", "bot", day1Next, "m2"),
-        message("three", "user", day2, "m3"),
-      ],
-    });
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(day2) });
+    try {
+      const screen = view({
+        messages: [
+          message("one", "user", day1, "m1"),
+          message("two", "bot", day1Next, "m2"),
+          message("three", "user", day2, "m3"),
+        ],
+      });
 
-    // One label per day, and the second day's first span has no second time
-    // line: the day label is that span's group header.
-    expect(screen.container.querySelectorAll(".chat__day")).toHaveLength(2);
-    expect(texts(screen.container, ".chat__day")[1]).toContain("Jan 2");
-    expect(texts(screen.container, ".chat__day")[1]).toContain(timeOfDay(day2));
-    expect(screen.container.querySelectorAll(".chat__time")).toHaveLength(0);
+      // One label per day, and the second day's first span has no second time
+      // line: the day label is that span's group header.
+      const times = [...screen.container.querySelectorAll("time[datetime]")];
+      expect(times.map((node) => node.textContent)).toEqual([
+        `Yesterday ${timeOfDay(day1)}`,
+        `Today ${timeOfDay(day2)}`,
+      ]);
+      expect(times.every((node) => node.querySelectorAll("span").length === 2)).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("lays out the Group Stream with outside authors, author times, and a dated divider", () => {

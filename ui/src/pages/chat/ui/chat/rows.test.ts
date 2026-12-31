@@ -2,7 +2,15 @@ import { flush } from "solid-js";
 import { describe, expect, it } from "vitest";
 import type { Message } from "@/shared/api";
 import { setTimeZonePreference } from "@/shared/lib/format";
-import { type ChatRow, orderRows, startsAuthorRun, startsDay, startsTimeGroup } from "./rows";
+import {
+  type ChatRow,
+  dmDayLabel,
+  dmTimeDivider,
+  orderRows,
+  startsAuthorRun,
+  startsDay,
+  startsTimeGroup,
+} from "./rows";
 
 function message(id: string, at: string, author: "bot" | "user" = "bot"): Message {
   return {
@@ -96,5 +104,58 @@ describe("Chat timeline rows", () => {
     const fallStart = message("m3", "2026-11-01T04:30:00.000Z"); // 00:30 EDT
     const fallEnd = message("m4", "2026-11-02T04:30:00.000Z"); // 23:30 EST
     expect(startsDay(fallStart, fallEnd, "America/New_York")).toBe(false);
+  });
+});
+
+describe("one-to-one time dividers", () => {
+  const now = new Date("2026-01-02T12:00:00.000Z");
+
+  it("opens the first Message with today's label and its time", () => {
+    const first = message("m1", "2026-01-02T09:42:00.000Z");
+    expect(dmTimeDivider(undefined, first, "zh-CN", "UTC", now)).toEqual({
+      kind: "day",
+      date: "今天",
+      time: "09:42",
+    });
+    expect(dmTimeDivider(undefined, first, "en-US", "UTC", now)).toEqual({
+      kind: "day",
+      date: "Today",
+      time: "09:42",
+    });
+  });
+
+  it("names yesterday, the same-year date, and a cross-year date", () => {
+    expect(dmDayLabel("2026-01-01T18:06:00.000Z", "zh-CN", "UTC", now)).toBe("昨天");
+    expect(dmDayLabel("2026-01-01T18:06:00.000Z", "en-US", "UTC", now)).toBe("Yesterday");
+    expect(dmDayLabel("2025-12-27T09:10:00.000Z", "zh-CN", "UTC", now)).toBe("2025 年 12 月 27 日");
+    expect(dmDayLabel("2025-12-27T09:10:00.000Z", "en-US", "UTC", now)).toBe("Dec 27, 2025");
+    expect(
+      dmDayLabel("2026-12-27T09:10:00.000Z", "zh-CN", "UTC", new Date("2026-12-29T12:00:00.000Z")),
+    ).toBe("12 月 27 日");
+    expect(
+      dmDayLabel("2026-12-27T09:10:00.000Z", "en-US", "UTC", new Date("2026-12-29T12:00:00.000Z")),
+    ).toBe("Dec 27");
+  });
+
+  it("opens a same-day time divider at five minutes, not at 4:59", () => {
+    const first = message("m1", "2026-01-02T09:00:00.000Z");
+    const burst = message("m2", "2026-01-02T09:04:59.000Z");
+    const lull = message("m3", "2026-01-02T09:05:00.000Z");
+    expect(dmTimeDivider(first, burst, "en-US", "UTC", now)).toBeNull();
+    expect(dmTimeDivider(first, lull, "en-US", "UTC", now)).toEqual({
+      kind: "time",
+      date: null,
+      time: "09:05",
+    });
+  });
+
+  it("opens a new day divider even after a short gap", () => {
+    const before = message("m1", "2026-01-01T23:59:30.000Z");
+    const after = message("m2", "2026-01-02T00:00:10.000Z");
+    expect(dmTimeDivider(before, after, "en-US", "UTC", now)).toEqual({
+      kind: "day",
+      date: "Today",
+      time: "00:00",
+    });
   });
 });

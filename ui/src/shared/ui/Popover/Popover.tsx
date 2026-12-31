@@ -38,6 +38,8 @@ export interface PopoverProps {
   gap?: number;
   minWidth?: number;
   maxWidth?: number;
+  /** Keeps the panel inside this owning surface with the same 12px gutter. */
+  boundary?: () => Element | null;
   role?: "dialog" | "menu" | "listbox";
   label?: string;
   id?: string;
@@ -120,6 +122,22 @@ export default function Popover(props: PopoverProps) {
     }
     if (!point && !anchor) return;
     const vp = viewportBounds();
+    const boundaryElement = untrack(() => props.boundary?.() ?? null);
+    const boundaryRect = boundaryElement?.getBoundingClientRect();
+    const bounded =
+      boundaryRect !== undefined && boundaryRect.width > 0 && boundaryRect.height > 0
+        ? {
+            left: Math.max(vp.left, boundaryRect.left),
+            top: Math.max(vp.top, boundaryRect.top),
+            right: Math.min(vp.left + vp.width, boundaryRect.right),
+            bottom: Math.min(vp.top + vp.height, boundaryRect.bottom),
+          }
+        : {
+            left: vp.left,
+            top: vp.top,
+            right: vp.left + vp.width,
+            bottom: vp.top + vp.height,
+          };
     const box = point
       ? {
           left: point.x,
@@ -138,16 +156,16 @@ export default function Popover(props: PopoverProps) {
     // would otherwise flash at the wrong place and re-wrap one frame later.
     // A caller's min-width yields to the viewport, or the panel would spill
     // past the gutter on a phone.
-    const available = Math.max(0, vp.width - gutter * 2);
+    const available = Math.max(0, bounded.right - bounded.left - gutter * 2);
     const minWidth = untrack(() => props.minWidth);
     const maxWidth = untrack(() => props.maxWidth ?? Number.POSITIVE_INFINITY);
     if (minWidth) element.style.minWidth = `${Math.min(minWidth, available)}px`;
     else element.style.removeProperty("min-width");
     element.style.maxWidth = `${Math.min(maxWidth, available)}px`;
-    const vpBottom = vp.top + vp.height;
-    const vpRight = vp.left + vp.width;
+    const vpBottom = bounded.bottom;
+    const vpRight = bounded.right;
     const belowSpace = Math.max(0, vpBottom - box.bottom - gap - gutter);
-    const aboveSpace = Math.max(0, box.top - vp.top - gap - gutter);
+    const aboveSpace = Math.max(0, box.top - bounded.top - gap - gutter);
     // An above-anchored panel stays on the side with the room: over the
     // composer there is normally only room above, while an anchor near the top
     // of the viewport falls back below. Its content can size its own scroll
@@ -166,7 +184,7 @@ export default function Popover(props: PopoverProps) {
     // clamped (and in jsdom, where no layout exists, it is zero).
     const height = Math.max(element.scrollHeight || 0, rect.height || element.offsetHeight || 0);
     const lift = props.align === "end" ? box.right - width : box.left;
-    const minLeft = vp.left + gutter;
+    const minLeft = bounded.left + gutter;
     const maxLeft = Math.max(minLeft, vpRight - width - gutter);
     const left = Math.min(Math.max(minLeft, lift), maxLeft);
     const below = box.bottom + gap;
@@ -210,7 +228,7 @@ export default function Popover(props: PopoverProps) {
       element.style.removeProperty("overflow-y");
     }
     const clampedHeight = maxHeight !== null ? Math.min(height, maxHeight) : height;
-    const minTop = vp.top + gutter;
+    const minTop = bounded.top + gutter;
     const maxTop = Math.max(minTop, vpBottom - clampedHeight - gutter);
     element.style.left = `${left}px`;
     element.style.top = `${Math.max(minTop, Math.min(top, maxTop))}px`;
@@ -228,6 +246,7 @@ export default function Popover(props: PopoverProps) {
         open ? props.sheet === true : undefined,
         panel(),
         props.escapeLayer,
+        props.boundary,
       ] as const;
     },
     ([point, , , anchor, sheet, currentPanel, escapeLayer]) => {

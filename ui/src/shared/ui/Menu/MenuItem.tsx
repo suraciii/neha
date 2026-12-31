@@ -17,6 +17,12 @@ export interface MenuItemProps {
   ariaKeyshortcuts?: string;
   /** Whether an inline disclosure owned by this menu item is expanded. */
   ariaExpanded?: boolean;
+  /** An action that opens another surface (a dialog or a submenu page). */
+  ariaHasPopup?: "dialog" | "menu";
+  /** Keep the menu open while choosing, for an inline switch or a submenu page. */
+  submenu?: boolean;
+  /** Keep the menu open for an in-panel page change that is not a submenu. */
+  keepOpen?: boolean;
   /** Optional leading element (such as an avatar) in place of `icon`. */
   start?: JSX.Element;
   icon?: IconName;
@@ -89,6 +95,7 @@ export default function MenuItem(props: MenuItemProps) {
     props.toggle || props.checked !== undefined ? (props.checked ? "true" : "false") : undefined;
   const ariaExpanded = () =>
     props.ariaExpanded === undefined ? undefined : props.ariaExpanded ? "true" : "false";
+  const ariaHasPopup = () => props.ariaHasPopup ?? (props.submenu ? "menu" : undefined);
 
   return (
     <Show
@@ -105,12 +112,13 @@ export default function MenuItem(props: MenuItemProps) {
             aria-label={props.ariaLabel}
             aria-current={props.ariaCurrent}
             aria-expanded={ariaExpanded()}
+            aria-haspopup={ariaHasPopup()}
             aria-keyshortcuts={props.ariaKeyshortcuts}
             aria-disabled={props.ariaDisabled ? "true" : undefined}
             disabled={props.disabled}
             onClick={() => {
               if (props.disabled || props.ariaDisabled) return;
-              if (props.toggle) {
+              if (props.toggle || props.submenu || props.keepOpen) {
                 props.onSelect?.();
                 return;
               }
@@ -131,40 +139,39 @@ export default function MenuItem(props: MenuItemProps) {
         </>
       }
     >
-      <>
-        {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: menuitemradio and menuitemcheckbox carry aria-checked; a plain menuitem does not. */}
-        <a
-          {...dataAttrs(props)}
-          class={className()}
-          role={role()}
-          aria-checked={ariaChecked()}
-          href={props.href}
-          target={props.target}
-          rel={props.rel}
-          aria-label={props.ariaLabel}
-          aria-current={props.ariaCurrent}
-          aria-keyshortcuts={props.ariaKeyshortcuts}
-          aria-disabled={props.disabled || props.ariaDisabled ? "true" : undefined}
-          onClick={(event) => {
-            if (props.disabled || props.ariaDisabled) {
-              event.preventDefault();
-              return;
-            }
-            menu.choose(() => props.onSelect?.());
-          }}
-        >
-          <MenuItemContent
-            start={props.start}
-            label={props.label}
-            hint={props.hint}
-            icon={props.icon}
-            count={props.count}
-            iconEnd={props.iconEnd}
-            toggle={props.toggle}
-            checked={props.checked}
-          />
-        </a>
-      </>
+      {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: menuitemradio and menuitemcheckbox carry aria-checked; a plain menuitem does not. */}
+      <a
+        {...dataAttrs(props)}
+        class={className()}
+        role={role()}
+        aria-checked={ariaChecked()}
+        href={props.href}
+        target={props.target}
+        rel={props.rel}
+        aria-label={props.ariaLabel}
+        aria-current={props.ariaCurrent}
+        aria-haspopup={ariaHasPopup()}
+        aria-keyshortcuts={props.ariaKeyshortcuts}
+        aria-disabled={props.disabled || props.ariaDisabled ? "true" : undefined}
+        onClick={(event) => {
+          if (props.disabled || props.ariaDisabled) {
+            event.preventDefault();
+            return;
+          }
+          menu.choose(() => props.onSelect?.());
+        }}
+      >
+        <MenuItemContent
+          start={props.start}
+          label={props.label}
+          hint={props.hint}
+          icon={props.icon}
+          count={props.count}
+          iconEnd={props.iconEnd}
+          toggle={props.toggle}
+          checked={props.checked}
+        />
+      </a>
     </Show>
   );
 }

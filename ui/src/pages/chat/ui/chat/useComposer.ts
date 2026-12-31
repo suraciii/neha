@@ -1,4 +1,11 @@
-import { createEffect, createSignal, createUniqueId, onCleanup, untrack } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  onCleanup,
+  untrack,
+} from "solid-js";
 import {
   type Bot,
   formatBytes,
@@ -456,6 +463,9 @@ export function createComposer(
   // Whether the editor's textarea is mounted, so a one-time focus request can
   // wait for it instead of firing into an unmounted field.
   const [mounted, setMounted] = createSignal(false);
+  // Read the quote callback and Group state during setup so the ref callback
+  // below never creates a lazy prop computation inside the effect phase.
+  const quoteCursor = createMemo(() => Boolean(props.onQuote) && !props.group);
   let sendingInFlightCount = 0;
   let draftCursor: DraftCursor = { start: 0, end: 0, direction: "none" };
   const rememberDraftCursor = () => {
@@ -490,7 +500,7 @@ export function createComposer(
     if (composer) detachComposer(composer);
     composer = element;
     setMounted(composer !== undefined);
-    if (composer && props.onQuote && !props.group && typeof document !== "undefined") {
+    if (composer && quoteCursor() && typeof document !== "undefined") {
       for (const event of ["input", "keyup", "pointerup", "click", "select"] as const) {
         composer.addEventListener(event, rememberDraftCursor);
       }

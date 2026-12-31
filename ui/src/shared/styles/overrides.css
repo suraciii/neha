@@ -17,4 +17,10 @@
   html[lang="zh-CN"] .chat-onboarding__greeting {
     line-height: 1.52;
   }
+
+  /* One-to-one reading keeps its 16/26 desktop and 16/25 phone rhythm in
+     Chinese too; the bubble owns the line-height the text inherits. */
+  html[lang="zh-CN"] .chat--single .chat__bubble .chat__text {
+    line-height: inherit;
+  }
 }
