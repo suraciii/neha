@@ -48,6 +48,7 @@ import { useChatView } from "./context";
 import { groupViewItems } from "./groupViewTabs";
 import type { ChatStatusView } from "./status";
 import { WaitJumpButton, type WaitJumpSummary } from "./WaitJump";
+import "./ChatHeader.css";
 
 function HeaderScreenButton(props: {
   open: boolean;

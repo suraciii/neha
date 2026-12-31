@@ -1,0 +1,2447 @@
+@layer pages {
+  @media (forced-colors: active) {
+    .group-thread-root__dot,
+    .chat__offscreen-threads-dot {
+      background: CanvasText;
+      forced-color-adjust: none;
+    }
+
+    .group-thread-root__dot--waiting,
+    .group-thread-root__dot--failed,
+    .chat__offscreen-threads-dot--waiting {
+      background: Highlight;
+    }
+  }
+
+  /* A root keeps the ordinary Message row and adds the Space's Thread projection
+   beneath it. The latest reply never enters the Stream as a flattened turn. */
+
+  .group-thread-root {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    width: fit-content;
+    max-width: 100%;
+    min-height: var(--h-ctl-md);
+    padding: var(--sp-1) var(--sp-2);
+    border-radius: var(--r-sm);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 20px;
+    white-space: nowrap;
+    text-align: start;
+    transition: background-color var(--dur-fast) var(--ease-soft);
+  }
+
+  @media (hover: hover) {
+    .group-thread-root:hover {
+      background: var(--ink-hover-soft);
+    }
+  }
+
+  .group-thread-root__reply {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 6px;
+  }
+
+  .group-thread-root__avatar {
+    display: inline-grid;
+    flex: none;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+  }
+
+  .group-thread-root__avatar .avatar {
+    width: 100%;
+    height: 100%;
+    border-radius: 50%;
+  }
+
+  .group-thread-root__avatar .bav {
+    --bav-size: 20px;
+  }
+
+  .group-thread-root.is-unread {
+    color: var(--ink);
+  }
+
+  .group-thread-root__dot {
+    flex: none;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--ink);
+  }
+
+  .group-thread-root__dot--waiting {
+    background: var(--warning-bar);
+  }
+
+  .group-thread-root__dot--failed {
+    background: var(--danger);
+  }
+
+  .group-thread-root__failed {
+    flex: none;
+    color: var(--danger);
+    font-weight: 600;
+  }
+
+  .group-thread-root__count {
+    color: var(--ink-4);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .group-thread-root__time {
+    flex: none;
+    color: var(--ink-time);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .group-thread-root__live {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: 5px;
+    color: var(--ink-2);
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .group-thread-root__live .icon {
+    width: 14px;
+    height: 14px;
+  }
+
+  .group-thread-root__chev {
+    flex: none;
+    width: 14px;
+    height: 14px;
+    color: var(--ink-4);
+  }
+
+  .group-thread-root__live + .group-thread-root__chev {
+    margin-left: 0;
+  }
+
+  /* -------------------------------------------------------------- stream --- */
+
+  /* The stream is one reading column: the groups, the bubbles, the Cards, the
+   activity row and the composer all share its width and its centre. */
+
+  .chat__stream {
+    --chat-stream-pad-bottom: var(--sp-5);
+    container-type: inline-size;
+    position: relative;
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: 0;
+    min-height: 0;
+    overflow-y: auto;
+    overflow-x: clip;
+    overscroll-behavior: contain;
+    padding: var(--sp-3) var(--chat-gutter) var(--chat-stream-pad-bottom);
+  }
+
+  .chat__loading {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  .chat__stream--loading > :not(.chat__loading) {
+    visibility: hidden;
+  }
+
+  /* A Group's one-pixel end mark: the single IntersectionObserver target that
+     notices a row growing past the stream's foot. It sits at the stream's true
+     bottom edge, translated down through the bottom padding; while the reader
+     is inside the timeline's 24px follow band, MessageTimeline pins it to the
+     viewport's bottom pixel (`--chat-stream-end-pin`), so any content growth
+     leaves the view. It is not a scroll anchor and leaves the direct-child
+     layout untouched. */
+  .chat__stream-end {
+    flex: 0 0 auto;
+    height: 1px;
+    transform: translateY(
+      calc(var(--chat-stream-pad-bottom, var(--sp-5)) - var(--chat-stream-end-pin, 0px))
+    );
+    overflow-anchor: none;
+    pointer-events: none;
+  }
+
+  .chat-row,
+  .chat__load-earlier,
+  .chat__stream > .approval,
+  .chat__stream > .activity,
+  .chat__empty {
+    width: min(100%, var(--chat-read));
+    margin-inline: auto;
+  }
+
+  .chat__load-earlier {
+    display: flex;
+    justify-content: center;
+    padding-block: var(--sp-2) var(--sp-3);
+  }
+
+  .chat__load-earlier-btn {
+    min-height: var(--h-ctl-sm);
+    padding-inline: var(--sp-4);
+    font-size: var(--text-sm);
+    color: var(--ink-3);
+  }
+
+  /* The root whose Thread is open keeps a quiet rail beside it while the two
+     panes sit side by side. */
+  .chat-row--thread-active {
+    position: relative;
+  }
+
+  .chat-row--thread-active::before {
+    position: absolute;
+    inset-block: 6px;
+    inset-inline-start: -14px;
+    width: 3px;
+    border-radius: var(--r-pill);
+    background: var(--ink-3);
+    content: "";
+  }
+
+  /* Consecutive bubbles sit close. Same-author plain rows stay on the detail
+   step (4); a Card lifts its neighbours to the item step (12), and a new
+   author or an approval opens a group (16). The activity row after a Bot turn
+   stays attached at detail (4), while a stand-alone activity starts at item
+   (12). */
+
+  .chat-row,
+  .chat__stream > .approval {
+    margin-top: var(--gap-group);
+  }
+
+  .chat__stream > .activity {
+    margin-top: var(--gap-item);
+  }
+
+  .chat-row--bot + .activity {
+    margin-top: var(--gap-detail);
+  }
+
+  /* A completed activity anchored above its own reply stays attached to that
+   turn, the mirror of an activity that follows a Bot row. */
+  .chat__stream > .activity + .chat-row--bot {
+    margin-top: var(--gap-detail);
+  }
+
+  .chat-row--bot + .chat-row--bot,
+  .chat-row--user + .chat-row--user {
+    margin-top: var(--gap-detail);
+  }
+
+  .chat-row--bot.chat-row--card + .chat-row--bot,
+  .chat-row--bot + .chat-row--bot.chat-row--card,
+  .chat-row--user.chat-row--card + .chat-row--user,
+  .chat-row--user + .chat-row--user.chat-row--card {
+    margin-top: var(--gap-item);
+  }
+
+  .chat-row--bot + .chat-row--bot.chat-row--author-change,
+  .chat-row--user + .chat-row--user.chat-row--author-change {
+    margin-top: var(--gap-group);
+  }
+
+  .chat__stream > :first-child {
+    margin-top: 0;
+  }
+
+  /* The day a span of turns belongs to, and the time a group starts at. Both are
+   one centred quiet line: the reference states the time above a span of
+   Messages instead of repeating it on every row. The label owns only the
+   detail gap to the turn it opens; the break before the group comes from the
+   row's own margin-top. */
+
+  .chat__day,
+  .chat__time {
+    display: flex;
+    justify-content: center;
+    margin: 0 0 var(--gap-detail);
+    color: var(--ink-time);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* Calm paper-and-ink continuity divider marking where unread messages begin. */
+  .chat__unread-divider {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    margin: var(--gap-group) 0 var(--gap-item);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    line-height: 1.4;
+  }
+
+  .chat__unread-divider::before,
+  .chat__unread-divider::after {
+    flex: 1 1 auto;
+    height: 1px;
+    background: var(--line-strong);
+    content: "";
+  }
+
+  /* Floating strip above a Group stream when one or more unread Threads sit
+     outside the visible viewport. */
+  .chat__offscreen-threads {
+    display: flex;
+    flex: none;
+    justify-content: center;
+    padding: var(--sp-1) var(--chat-gutter) 0;
+  }
+
+  .chat__offscreen-threads-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    max-width: min(100%, var(--chat-read));
+    min-height: var(--h-ctl-md);
+    padding: 0 14px;
+    border: 1px solid var(--control-line);
+    border-radius: var(--r-pill);
+    background: var(--raised);
+    color: var(--ink-2);
+    font: inherit;
+    font-size: var(--text-sm);
+    line-height: 1.4;
+    transition: background-color var(--dur-fast) var(--ease-soft);
+  }
+
+  @media (hover: hover) {
+    .chat__offscreen-threads-btn:hover {
+      background: var(--ink-hover-soft);
+    }
+  }
+
+  .chat__offscreen-threads-btn:focus-visible {
+    box-shadow: var(--focus-ring);
+  }
+
+  .chat__offscreen-threads-dot {
+    flex: none;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--ink);
+  }
+
+  .chat__offscreen-threads-dot--waiting {
+    background: var(--warning-bar);
+  }
+
+  .chat__offscreen-threads-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .chat__offscreen-threads-action {
+    flex: none;
+    color: var(--ink-2);
+    font-weight: 600;
+  }
+
+  @media (width <= 900px) {
+    .chat__offscreen-threads {
+      box-sizing: border-box;
+      height: 56px;
+      align-items: center;
+      padding: var(--sp-2) var(--chat-gutter);
+    }
+
+    .chat__offscreen-threads-btn {
+      min-height: var(--h-ctl-sm);
+    }
+  }
+
+  /* A row the Chat retired keeps its Card's frame alive until the app answers the
+   host's teardown request. Re-parenting an iframe resets its document, so the
+   row keeps its place in the stream and is only hidden: `visibility` hides it
+   without discarding the frame's browsing context, and the absolute position
+   takes it out of the reader's layout. */
+
+  .chat-row--closing {
+    position: absolute;
+    visibility: hidden;
+    pointer-events: none;
+  }
+
+  /* A Message whose Files were folded into an earlier Message's single
+     document sheet keeps its article but contributes no row box of its own:
+     the continuation adds no gap between the sheet and the following rows. */
+  .chat-row--doc-continuation {
+    display: contents;
+  }
+
+  /* A Chat with no Messages starts the conversation at the composer: the Bot's
+   picture, welcome line, and starting prompts stack on the reading column's
+   centre and sit just above the field that carries the first Message. The
+   block grows from its content and scrolls with the stream on a short
+   viewport, so its first line never sits out of reach above the fold. */
+
+  .chat__empty {
+    display: flex;
+    flex: 1 0 auto;
+    flex-direction: column;
+    justify-content: flex-end;
+    align-items: center;
+    padding: var(--sp-6) 0 14px;
+    text-align: center;
+  }
+
+  .chat__empty-avatar {
+    margin-bottom: var(--sp-3);
+  }
+
+  .chat__empty-avatar .bav {
+    --bav-size: 40px;
+  }
+
+  .chat__empty h2 {
+    max-width: 100%;
+    font-size: var(--text-title);
+    line-height: 1.25;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+  }
+
+  /* A one-to-one Chat opens on its Bot, not on a pile of chips: a large
+     picture and name sit in the reading column's centre, with three starting
+     prompts as one quiet list. Thin rules separate the rows instead of a card
+     around each, so the block stays lighter than the conversation it starts. */
+
+  .chat__empty--bot {
+    justify-content: center;
+    padding: var(--sp-7) 0 var(--sp-6);
+  }
+
+  .chat__empty--bot .chat__empty-avatar {
+    margin-bottom: var(--sp-4);
+  }
+
+  .chat__empty--bot .chat__empty-avatar .bav {
+    --bav-size: 76px;
+  }
+
+  .chat__empty--bot h2 {
+    font-size: var(--text-display);
+    line-height: 1.2;
+    font-weight: 600;
+    text-wrap: balance;
+  }
+
+  /* The short question under the identity invites the first Message; the
+     ready confirmation, when a Model just connected, stays a quiet status
+     line instead of replacing the name the reader is talking to. */
+
+  .chat__empty-greeting {
+    max-width: 40ch;
+    margin: var(--sp-2) 0 0;
+    color: var(--ink-3);
+    font-size: var(--text-lg);
+    line-height: 1.5;
+    text-wrap: pretty;
+  }
+
+  .chat__empty-ready {
+    max-width: 40ch;
+    margin: var(--sp-3) 0 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+
+  .chat__empty-note {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--gap-detail);
+    max-width: 44ch;
+    margin: var(--sp-2) 0 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+    text-wrap: pretty;
+  }
+
+  .chat__empty-note .icon {
+    flex: none;
+  }
+
+  .chat__suggestions {
+    display: flex;
+    flex-direction: column;
+    width: min(100%, 500px);
+    margin-top: var(--sp-6);
+    text-align: start;
+  }
+
+  .chat__suggestion {
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: var(--gap-item);
+    width: 100%;
+    min-height: 56px;
+    padding: var(--sp-2) 0;
+    color: var(--ink);
+    font-size: var(--text-lg);
+    line-height: 1.45;
+    text-align: start;
+    overflow-wrap: anywhere;
+    transition:
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft);
+  }
+
+  .chat__suggestion + .chat__suggestion {
+    border-top: 1px solid var(--line);
+  }
+
+  .chat__suggestion .icon {
+    flex: none;
+    transition: color var(--dur-fast) var(--ease-soft);
+  }
+
+  .chat__suggestion-icon {
+    color: var(--ink-2);
+  }
+
+  .chat__suggestion-text {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  .chat__suggestion-arrow {
+    color: var(--ink-4);
+  }
+
+  .chat__suggestion:hover {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .chat__suggestion:where(:hover) .icon {
+    color: var(--ink);
+  }
+
+  /* Three Model suggestions replace the static starting copy in place with a
+     quiet fade, so the empty Chat never waits on the network to open. */
+  .chat__suggestions--live {
+    animation: chat-suggestions-in var(--dur-base) var(--ease-soft);
+  }
+
+  /* The Primary Bot's channel shortcut is a quiet link below the starting
+     prompts, never another suggestion card. */
+
+  .chat__channels-link {
+    align-self: center;
+    max-width: 100%;
+    margin-top: var(--sp-3);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+    text-align: center;
+    text-decoration: underline;
+    text-underline-offset: 3px;
+    white-space: normal;
+  }
+
+  @keyframes chat-suggestions-in {
+    from {
+      opacity: 0;
+    }
+
+    to {
+      opacity: 1;
+    }
+  }
+
+  /* A short window cannot afford to centre the welcome block: top-align it so
+     every starting prompt stays in the stream's scroll instead of above it. */
+
+  @media (max-height: 640px) {
+    .chat__empty--bot {
+      justify-content: flex-start;
+      padding-block: var(--sp-5) var(--sp-4);
+    }
+  }
+
+  /* -------------------------------------------------------------- turns --- */
+
+  /* One turn: a bubble, and any Card the Message carries beside it. No author
+   row repeats what the header already says; the hidden label keeps the
+   author available to assistive tech, and the centred time group above the
+   span states when the turns arrived. */
+
+  .chat__turn {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--gap-detail);
+    min-width: 0;
+  }
+
+  .chat__turn--user {
+    align-items: flex-end;
+  }
+
+  .chat__turn--user .message-files {
+    align-items: flex-end;
+  }
+
+  /* A Group names each Message's real author. One line opens a run of turns by
+   that author; the hidden label remains for assistive technology in Chats. */
+
+  .chat__author-line {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 2px var(--sp-2);
+    width: 100%;
+    min-height: 26px;
+  }
+
+  /* A User turn names its author at the line's end. */
+
+  .chat__turn--user .chat__author-line {
+    justify-content: flex-end;
+  }
+
+  .chat__author {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    font-weight: 600;
+    line-height: 1.4;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* A handoff stays part of its ordinary Group Message. The marker names the
+   source, target, hop, and full Bot chain without becoming another Card. */
+
+  .chat__handoff {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    max-width: 100%;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+  }
+
+  .chat__handoff-main {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+  }
+
+  .chat__handoff-main .icon {
+    flex: none;
+  }
+
+  .chat__handoff-path {
+    padding-inline-start: 20px;
+    color: var(--ink-4);
+    overflow-wrap: anywhere;
+  }
+
+  /* A turn's actions are one quiet bar at the end of its author line, so they
+   never open a second line under the bubble. The bar keeps its slot: it only
+   turns its opacity, so sweeping the pointer down the stream cannot move a
+   Message. The controls stay in the tab order, and a focused action makes the
+   bar visible through :focus-within. A narrow author line wraps its bar
+   instead of letting it cover the name. */
+
+  .chat__turn-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 2px;
+    min-width: 0;
+    max-width: 100%;
+    margin-inline-start: auto;
+    padding: 0 2px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-pill);
+    background: var(--raised);
+    opacity: 0;
+    pointer-events: none;
+    isolation: isolate;
+    transition: opacity var(--dur-fast) var(--ease-soft);
+  }
+
+  /* A User turn names its author at the end; the bar follows that name. */
+
+  .chat__turn--user .chat__turn-actions {
+    margin-inline-start: 0;
+  }
+
+  .chat__turn:hover .chat__turn-actions,
+  .chat__turn:focus-within .chat__turn-actions {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .chat__body {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: var(--gap-cluster);
+    width: 100%;
+    min-width: 0;
+  }
+
+  .chat__turn--user .chat__body {
+    align-items: flex-end;
+  }
+
+  .chat__bubble-row {
+    position: relative;
+    display: flex;
+    flex-direction: row;
+    align-items: flex-end;
+    justify-content: flex-start;
+    gap: var(--gap-detail);
+    width: 100%;
+    min-width: 0;
+  }
+
+  .chat__turn--user .chat__bubble-row {
+    justify-content: flex-end;
+  }
+
+  /* Reserve the same space while pointing, reading and tabbing. On touch
+     only the menu trigger is visible; the bubble keeps its native gestures. */
+
+  /* Keep the opacity-toggled bar in one stacking context so showing or
+     hiding it does not record a layout during pointer or keyboard moves. */
+  .chat__bot-actions,
+  .chat__user-actions {
+    flex: none;
+    align-self: center;
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    opacity: 0;
+    pointer-events: none;
+    isolation: isolate;
+    transition: opacity var(--dur-fast) var(--ease-soft);
+  }
+
+  /* A Card-only Bot turn (for example a Question Card or a textless Page/App
+   Card) draws no bubble. Its opt-in Run entry follows the Card in flow, so the
+   control never covers the Card's content. */
+
+  .chat__body > .chat__bubble-row:not(:has(.chat__bubble)) {
+    order: 1;
+    justify-content: flex-end;
+  }
+
+  .chat__body > .chat__bubble-row--card-only {
+    max-width: 560px;
+  }
+
+  .chat__retry-row {
+    display: flex;
+    align-items: center;
+  }
+
+  .chat__bot-actions[data-compact],
+  .chat__bubble-row:hover .chat__bot-actions,
+  .chat__bubble-row:hover .chat__user-actions,
+  .chat__bubble-row:focus-within .chat__user-actions,
+  .chat__bot-actions:has(:focus-visible),
+  .chat__user-actions:has(:focus-visible),
+  .chat__body:hover .chat__bubble-row--card-only .chat__bot-actions,
+  .chat__bot-actions:has(.chat__speak-status),
+  .chat__bot-actions:has(.chat__speak[data-state="loading"]),
+  .chat__bot-actions:has(.chat__speak[data-state="playing"]) {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  /* A read-aloud failure needs room to explain itself: its action bar moves to
+     its own line under the bubble so the sentence never squeezes the Message. */
+
+  .chat__bubble-row:has(.chat__speak-status) {
+    flex-wrap: wrap;
+  }
+
+  .chat__bubble-row:has(.chat__speak-status) .chat__bot-actions {
+    flex: 1 1 100%;
+    justify-content: flex-end;
+  }
+
+  .chat__message-menu,
+  .chat__copy,
+  .chat__speak,
+  .chat__run-action {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: var(--h-pill-bar);
+    height: var(--h-pill-bar);
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink-3);
+    transition:
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft),
+      transform var(--dur-fast) var(--ease-soft);
+  }
+
+  .chat__message-menu {
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    color: var(--ink-4);
+  }
+
+  .chat__message-menu .icon {
+    width: 18px;
+    height: 18px;
+  }
+
+  .chat__run-action {
+    width: auto;
+    padding-inline: var(--sp-1);
+    font-size: var(--text-sm);
+    white-space: nowrap;
+  }
+
+  @media (max-width: 900px) {
+    /* The compact phone action menu replaces the copy and Run buttons; if a
+       phone ever draws them directly, they keep the 40px touch floor too. */
+    .chat__copy,
+    .chat__speak {
+      width: var(--h-ctl-md);
+      height: var(--h-ctl-md);
+    }
+
+    .chat__run-action {
+      height: var(--h-ctl-md);
+      min-height: var(--h-ctl-md);
+    }
+  }
+
+  .chat__message-menu[aria-expanded="true"],
+  .chat__message-menu:hover,
+  .chat__copy:hover:not(:disabled),
+  .chat__speak:hover:not(:disabled),
+  .chat__run-action:hover {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .chat__copy:active:not(:disabled),
+  .chat__speak:active:not(:disabled),
+  .chat__run-action:active {
+    transform: translateY(1px);
+  }
+
+  .chat__speak:disabled {
+    color: var(--ink-4);
+  }
+
+  .chat__bot-actions[data-state="copied"] :is(.chat__copy, .chat__message-menu) .icon {
+    color: var(--success);
+  }
+
+  .chat__bot-actions[data-state="failed"] :is(.chat__copy, .chat__message-menu) .icon {
+    color: var(--danger);
+  }
+
+  .chat__user-actions[data-state="copied"] .chat__copy .icon {
+    color: var(--success);
+  }
+
+  .chat__user-actions[data-state="failed"] .chat__copy .icon {
+    color: var(--danger);
+  }
+
+  /* The Group author line's copy control joins reply and promote and reads
+     the same feedback colour as the Message copy button. */
+
+  .chat__turn-copy[data-state="copied"] {
+    color: var(--success);
+  }
+
+  .chat__turn-copy[data-state="failed"] {
+    color: var(--danger);
+  }
+
+  /* A read-aloud failure explains itself in one calm line beside the controls,
+     with the way to Models when no speech Model is connected. */
+
+  .chat__speak-status {
+    display: inline-flex;
+    align-items: center;
+    flex: 0 1 auto;
+    gap: var(--sp-1);
+    max-width: 260px;
+    min-width: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+  }
+
+  .chat__speak-status > span {
+    min-width: 0;
+  }
+
+  /* The Automation a Bot Message came from: one quiet attribution above the
+     bubble, never a second title. */
+
+  .chat__automation {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0 0 4px;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+  }
+
+  @media (hover: none) {
+    .chat__turn-actions,
+    .chat__user-actions {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    .chat__turn-actions .icon-btn,
+    .chat__user-actions .chat__copy {
+      min-width: var(--h-ctl-md);
+      min-height: var(--h-ctl-md);
+    }
+  }
+
+  /* Hold long replies to a reading measure even in a wide two-column Chat. */
+
+  .chat__bubble {
+    min-width: 0;
+    max-width: min(86%, 520px);
+    padding: var(--sp-2) var(--sp-4);
+    border-radius: var(--r-bubble);
+    background: var(--accent-wash);
+    color: var(--ink);
+  }
+
+  .chat__bubble--user {
+    background: var(--ink);
+    color: var(--bg);
+  }
+
+  /* The external channel that delivered a User Message: one quiet ink-3 glyph
+     beside the bubble or the attachments, never a brand color or a badge. */
+
+  .chat__source-channel-anchor {
+    flex: none;
+    align-self: flex-end;
+  }
+
+  .chat__source-channel {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    align-self: flex-end;
+    justify-content: center;
+    color: var(--ink-3);
+    line-height: 1;
+  }
+
+  .chat__source-channel .icon {
+    width: 14px;
+    height: 14px;
+  }
+
+  /* An attachment-only Message from a channel places its origin glyph on the
+     inner side (bottom-left) of the attachments so their trailing edge stays
+     flush with User text bubbles. Width caps mirror MessageFiles.css
+     (420px / 360px non-enhanced; 440px single & docs / 540px multi-image
+     enhanced) so wide photos never detach the glyph via cyclic % sizing and
+     inline-size container queries still measure a definite width. */
+
+  .chat__files-row {
+    display: flex;
+    align-items: flex-end;
+    justify-content: flex-end;
+    gap: var(--gap-detail);
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  .chat__files-row .message-files {
+    min-width: 0;
+  }
+
+  .chat__files-row
+    .message-files:has(> .message-images:not([data-enhanced="true"])[data-layout="single"]) {
+    max-width: 420px;
+    width: auto;
+  }
+
+  .chat__files-row
+    .message-files:has(> .message-images:not([data-enhanced="true"]):not([data-layout="single"])) {
+    flex: 0 1 360px;
+    width: auto;
+  }
+
+  .chat__files-row
+    .message-files:has(> .message-images[data-enhanced="true"][data-layout="single"]) {
+    max-width: 440px;
+    width: auto;
+  }
+
+  .chat__files-row .message-files:has(> .message-docs) {
+    flex: 0 1 440px;
+    width: auto;
+  }
+
+  .chat__files-row
+    .message-files:has(> .message-images[data-enhanced="true"]:not([data-layout="single"])) {
+    flex: 0 1 540px;
+    max-width: 540px;
+    width: auto;
+  }
+
+  .chat__sent-quote {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    text-align: start;
+    width: 100%;
+    min-width: 0;
+    min-height: var(--h-ctl-md);
+    margin-block: calc(-1 * var(--sp-2));
+    padding: 0;
+    color: color-mix(in srgb, var(--bg) 80%, var(--ink));
+    font-size: var(--text-md);
+    line-height: 1.5;
+  }
+
+  .chat__sent-quote .icon {
+    flex: none;
+    fill: currentColor;
+  }
+
+  .chat__sent-quote:has(+ .chat__text:not(:empty)) {
+    margin-bottom: var(--sp-2);
+    border-bottom: 1px solid color-mix(in srgb, currentColor 30%, transparent);
+  }
+
+  .chat__sent-quote > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .chat__sent-quote:is(:hover, :focus-visible) {
+    color: var(--bg);
+  }
+
+  .chat__screen-context {
+    display: grid;
+    gap: var(--sp-1);
+    min-width: 0;
+  }
+
+  .chat__screen-context:has(+ .chat__text:not(:empty)) {
+    margin-bottom: var(--sp-2);
+    padding-bottom: var(--sp-2);
+    border-bottom: 1px solid color-mix(in srgb, currentColor 25%, transparent);
+  }
+
+  .chat__screen-context-toggle {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-detail);
+    width: 100%;
+    min-width: 0;
+    min-height: var(--h-ctl-sm);
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+    text-align: start;
+    cursor: pointer;
+  }
+
+  .chat__screen-context-toggle .icon {
+    flex: none;
+  }
+
+  .chat__screen-context-toggle > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .chat__screen-context-toggle:hover {
+    color: var(--ink);
+  }
+
+  @media (forced-colors: none) {
+    .chat__screen-context-toggle:focus-visible {
+      outline: none;
+      box-shadow: var(--focus-ring);
+    }
+  }
+
+  .chat__screen-context-list {
+    display: grid;
+    gap: var(--sp-2);
+    padding-top: var(--sp-1);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+    color: var(--ink-3);
+  }
+
+  .chat__screen-context-item {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+  }
+
+  .chat__screen-context-header {
+    font-weight: 500;
+    overflow-wrap: anywhere;
+  }
+
+  .chat__screen-context-url {
+    font-family: var(--font-mono);
+    font-size: var(--text-sm);
+    overflow-wrap: anywhere;
+    opacity: 0.85;
+  }
+
+  .chat__screen-context-text {
+    margin: 0;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  .chat__bubble--user .chat__screen-context-toggle {
+    color: color-mix(in srgb, var(--bg) 82%, var(--ink));
+  }
+
+  .chat__bubble--user .chat__screen-context-toggle:hover {
+    color: var(--bg);
+  }
+
+  .chat__bubble--user .chat__screen-context-list {
+    color: color-mix(in srgb, var(--bg) 86%, var(--ink));
+  }
+
+  .chat__text {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font-size: var(--text-lg);
+    line-height: 1.625;
+    text-wrap: pretty;
+  }
+
+  .chat__bubble .chat__text {
+    overflow-wrap: anywhere;
+  }
+
+  /* Text and Files sent together share one bubble; the Files sit 10px under
+     the prose and may take the bubble's full width. */
+
+  .chat__bubble > .message-files {
+    margin-top: 10px;
+    max-width: 100%;
+  }
+
+  /* A Bot Message that uses Markdown keeps the same text and bubble contract,
+   but lets block content own its spacing instead of pre-wrap. */
+
+  .chat__text--markdown {
+    white-space: normal;
+  }
+
+  .chat__text--markdown > :first-child {
+    margin-top: 0;
+  }
+
+  .chat__text--markdown > :last-child {
+    margin-bottom: 0;
+  }
+
+  .chat-row--card .chat__body {
+    gap: var(--gap-cluster);
+  }
+
+  .chat__body > .file-card {
+    margin-top: 0;
+  }
+
+  /* -------------------------------------------------------- group stream --- */
+
+  /* The Group's main Stream reads a little wider than a one-to-one Chat, and
+     each Message names its real author beside a 32px portrait. A Thread keeps
+     its own 100% measure and the one-to-one Chat keeps its 768px column. */
+
+  .chat--group {
+    --chat-read: 832px;
+  }
+
+  .chat__stream--group {
+    --group-avatar: 32px;
+    --group-gap: 8px;
+    --group-edge: calc(var(--group-avatar) + var(--group-gap));
+  }
+
+  @media (max-width: 560px) {
+    .chat--group {
+      --chat-gutter: 14px;
+    }
+
+    .chat__stream--group {
+      --group-avatar: 28px;
+      --group-gap: 7px;
+    }
+
+    .chat__stream--group .chat__text {
+      font-size: var(--text-lg);
+    }
+  }
+
+  .chat__stream--group .chat__body {
+    position: relative;
+    padding-inline-start: var(--group-edge);
+  }
+
+  .chat__stream--group .chat__turn--user .chat__body {
+    padding-inline-start: 0;
+    padding-inline-end: var(--group-edge);
+  }
+
+  .chat__stream--group .chat__author-avatar {
+    position: absolute;
+    top: 0;
+    left: 0;
+    display: inline-grid;
+    place-items: center;
+    width: var(--group-avatar);
+    height: var(--group-avatar);
+  }
+
+  .chat__stream--group .chat__turn--user .chat__author-avatar {
+    right: 0;
+    left: auto;
+  }
+
+  .chat__stream--group .chat__author-avatar .avatar {
+    width: 100%;
+    height: 100%;
+    border-radius: 50%;
+  }
+
+  .chat__stream--group .chat__author-avatar .bav {
+    --bav-size: var(--group-avatar);
+  }
+
+  .chat__stream--group .chat__author-line {
+    flex-wrap: nowrap;
+    padding-inline: var(--group-edge);
+  }
+
+  .chat__stream--group .chat__author-time {
+    flex: none;
+    color: var(--ink-time);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .chat__stream--group .chat__turn--user .chat__turn-actions {
+    order: -1;
+    margin-inline-end: auto;
+  }
+
+  .chat__stream--group .chat__turn-actions {
+    flex: none;
+    border: 0;
+    background: transparent;
+  }
+
+  .chat__stream--group .chat__day {
+    align-items: center;
+    gap: var(--sp-3);
+    width: 100%;
+    margin-block-end: var(--gap-item);
+  }
+
+  .chat__stream--group .chat__day::before,
+  .chat__stream--group .chat__day::after {
+    flex: 1 1 auto;
+    height: 1px;
+    background: var(--line);
+    content: "";
+  }
+
+  .chat__stream--group .chat__day-label {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-2);
+    white-space: nowrap;
+  }
+
+  .chat__stream--group .chat__day-calendar {
+    flex: none;
+    color: var(--ink-3);
+  }
+
+  .chat__stream--group .chat-row--thread-active {
+    isolation: isolate;
+  }
+
+  .chat__stream--group .chat-row--thread-active::after {
+    position: absolute;
+    inset: -10px -12px -8px;
+    z-index: -1;
+    border-radius: var(--r-lg);
+    background: var(--ink-hover-soft);
+    content: "";
+    pointer-events: none;
+  }
+
+  @media (max-width: 560px) {
+    .chat__stream--group .chat-row--thread-active::after {
+      inset: -8px -6px -6px;
+    }
+  }
+
+  .chat__stream--group .chat-row:not(:first-child):has(.chat__day) {
+    margin-top: var(--gap-section);
+  }
+
+  .chat__stream--group .chat__bubble {
+    max-width: min(100%, var(--measure-read));
+    padding-block: var(--sp-3);
+    border-radius: var(--r-card-phone);
+    background: var(--sidebar);
+    color: var(--ink);
+  }
+
+  .chat__stream--group .chat__bubble--user {
+    background: var(--sunken);
+    color: var(--ink);
+  }
+
+  .chat__stream--group .chat__bubble--user .chat__screen-context-toggle,
+  .chat__stream--group .chat__bubble--user .chat__screen-context-list {
+    color: var(--ink-3);
+  }
+
+  .chat__stream--group .chat__bubble--user .chat__screen-context-toggle:hover {
+    color: var(--ink);
+  }
+
+  .chat__stream--group .chat__handoff {
+    padding-inline: var(--group-edge);
+  }
+
+  /* The Thread summary sits directly under its bubble, inset from the
+     bubble's own edge and mirrored for the reader's own Messages. On desktop
+     the entry is one fixed-height row that only changes paint on hover or
+     focus; the phone layout keeps its own block below. */
+
+  @media (width > 900px) {
+    .chat__stream--group .msg-links--root {
+      display: flex;
+      flex-flow: row nowrap;
+      align-items: center;
+      gap: var(--gap-cluster);
+      min-inline-size: 0;
+      inline-size: calc(100% - var(--group-edge));
+      margin-inline: var(--group-edge) 0;
+      margin-block-start: 0;
+      container: group-foot / inline-size;
+    }
+
+    .chat__stream--group .chat__turn--user .msg-links--root {
+      margin-inline: 0 var(--group-edge);
+      justify-content: flex-end;
+    }
+
+    .chat__stream--group .msg-links--root > .group-thread-root {
+      box-sizing: border-box;
+      flex: 0 1 auto;
+      block-size: var(--h-ctl-md);
+      min-block-size: var(--h-ctl-md);
+      min-inline-size: 0;
+      padding: 0 var(--sp-2);
+      border: 0;
+      border-radius: var(--r-sm);
+      white-space: nowrap;
+      font-family: var(--font-sans);
+      font-weight: 500;
+      transition:
+        background-color var(--dur-fast) var(--ease-soft),
+        color var(--dur-fast) var(--ease-soft);
+    }
+
+    .chat__stream--group .msg-links--root .group-thread-root__reply {
+      flex: 0 1 auto;
+      min-inline-size: 0;
+    }
+
+    .chat__stream--group .msg-links--root .group-thread-root__reply:empty {
+      display: none;
+    }
+
+    .chat__stream--group .msg-links--root .group-thread-root__count,
+    .chat__stream--group .msg-links--root .group-thread-root__prompt {
+      min-inline-size: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .chat__stream--group .msg-links--root .group-thread-root__prompt {
+      max-inline-size: 26em;
+      color: var(--ink);
+      font-weight: 600;
+      white-space: nowrap;
+    }
+
+    .chat__stream--group .msg-links--root .group-thread-root__count {
+      color: inherit;
+    }
+
+    .chat__stream--group .msg-links--root .group-thread-root__time {
+      color: var(--ink-4);
+      font-weight: 400;
+    }
+
+    .chat__stream--group .msg-links--root .group-thread-root.is-unread .group-thread-root__count {
+      color: var(--ink);
+      font-weight: 600;
+    }
+
+    .chat__stream--group .msg-links--root .group-thread-root__failed {
+      color: var(--danger);
+      font-weight: 600;
+    }
+
+    .chat__stream--group .msg-links--root .group-thread-root__live {
+      font-family: var(--font-sans);
+    }
+
+    .chat__stream--group .msg-links--root .group-thread-root__qty {
+      display: inline-flex;
+      align-items: center;
+      gap: 2px;
+    }
+
+    .chat__stream--group .msg-links--root .group-thread-root__arrow {
+      flex: none;
+      width: 16px;
+      height: 16px;
+      color: var(--ink);
+      stroke-width: 2;
+    }
+
+    .chat__stream--group .msg-links--root .group-thread-root.is-unread .group-thread-root__reply {
+      position: relative;
+    }
+
+    .chat__stream--group
+      .msg-links--root
+      .group-thread-root.is-unread
+      .group-thread-root__reply:has(.group-thread-root__avatar)
+      .group-thread-root__dot--unread {
+      position: absolute;
+      inset: 0 auto auto 14px;
+      box-shadow: 0 0 0 1.5px var(--bg);
+    }
+
+    @media (hover: hover) {
+      .chat__stream--group .msg-links--root > .group-thread-root:hover {
+        background-color: var(--ink-hover-soft);
+        color: var(--ink);
+      }
+
+      .chat__stream--group .msg-links--root > .group-thread-root:hover .group-thread-root__chev {
+        color: inherit;
+      }
+    }
+
+    .chat__stream--group .msg-links--root > .group-thread-root:active {
+      background-color: var(--ink-hover);
+    }
+
+    .chat__stream--group .msg-links--root > .group-thread-root:focus-visible {
+      box-shadow: var(--focus-ring);
+      color: var(--ink);
+    }
+
+    .chat__stream--group
+      .msg-links--root
+      > .group-thread-root:focus-visible
+      .group-thread-root__chev {
+      color: inherit;
+    }
+
+    @container group-foot (width < 430px) {
+      .chat__stream--group .msg-links--root .group-thread-root__time {
+        display: none;
+      }
+
+      .chat__stream--group
+        .msg-links--root
+        .group-thread-root:has(.group-thread-root__count, .group-thread-root__qty)
+        .group-thread-root__work {
+        display: none;
+      }
+    }
+
+    @container group-foot (width < 350px) {
+      .chat__stream--group .msg-links--root .group-thread-root__avatar {
+        display: none;
+      }
+
+      .chat__stream--group
+        .msg-links--root
+        .group-thread-root.is-unread
+        .group-thread-root__reply:has(.group-thread-root__avatar)
+        .group-thread-root__dot--unread {
+        position: static;
+        box-shadow: none;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      .chat__stream--group .msg-links--root > .group-thread-root {
+        transition: none;
+      }
+    }
+
+    @media (forced-colors: active) {
+      .chat__stream--group .msg-links--root > .group-thread-root:focus-visible {
+        outline: 2px solid Highlight;
+        outline-offset: 2px;
+        box-shadow: none;
+      }
+
+      .chat__stream--group .msg-links--root .group-thread-root__dot,
+      .chat__stream--group .msg-links--root .thread-pulse {
+        background: CanvasText;
+        forced-color-adjust: none;
+      }
+
+      .chat__stream--group .msg-links--root .group-thread-root__dot--waiting,
+      .chat__stream--group .msg-links--root .group-thread-root__dot--failed {
+        background: Highlight;
+      }
+
+      .chat__stream--group
+        .msg-links--root
+        .group-thread-root.is-unread
+        .group-thread-root__reply:has(.group-thread-root__avatar)
+        .group-thread-root__dot--unread {
+        box-shadow: none;
+      }
+    }
+  }
+
+  /* ------------------------------------------------------------ compact --- */
+
+  /* The boundary a Chat's compaction left: every Message above it still shows,
+   and choosing the mark opens the summary the Model reads in their place. */
+
+  .chat__compaction {
+    margin-top: var(--sp-2);
+  }
+
+  .chat__compacted {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    width: 100%;
+    min-height: var(--h-ctl-sm);
+    margin: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    color: var(--ink-4);
+    font: inherit;
+    font-size: var(--text-sm);
+    cursor: pointer;
+    transition:
+      color var(--dur-fast) var(--ease-soft),
+      transform var(--dur-fast) var(--ease-soft);
+  }
+
+  .chat__compacted:hover {
+    color: var(--ink-2);
+  }
+
+  .chat__compacted:not(.chat__compacted--static):active {
+    transform: translateY(1px);
+  }
+
+  .chat__compacted--static {
+    cursor: default;
+  }
+
+  .chat__compacted--static:hover {
+    color: var(--ink-4);
+  }
+
+  .chat__compacted::before,
+  .chat__compacted::after {
+    content: "";
+    height: 1px;
+    flex: 1;
+    background: var(--line-soft);
+  }
+
+  .chat__compacted-chev {
+    flex: none;
+    width: 15px;
+    height: 15px;
+    transition: transform var(--dur-fast) var(--ease-soft);
+  }
+
+  .chat__compacted[aria-expanded="false"] .chat__compacted-chev {
+    transform: rotate(-90deg);
+  }
+
+  .chat__compacted-summary {
+    margin: 10px auto 0;
+    max-width: 720px;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    line-height: 1.7;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+
+  /* The single Chat's one reading entry above the composer: either the way
+     back to the earlier place, or the way to the latest Messages. The two
+     share this one row and never stack as competing actions. */
+
+  .chat__returns {
+    display: flex;
+    flex: none;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-2);
+    width: min(calc(100% - 2 * var(--chat-gutter)), var(--chat-read));
+    margin-inline: auto;
+    padding-top: var(--sp-1);
+  }
+
+  .chat__return {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: var(--h-ctl-md);
+    padding: 0 14px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-pill);
+    background: var(--raised);
+    color: var(--ink-2);
+    font: inherit;
+    font-size: var(--text-sm);
+    line-height: 1.4;
+    white-space: nowrap;
+    cursor: pointer;
+    transition:
+      background-color var(--dur-fast) var(--ease-soft),
+      border-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft);
+  }
+
+  .chat__return:hover {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .chat__returns-note {
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  /* Locating a Library item marks its row briefly: a quiet wash that leaves
+     the layout and text selection untouched. The class leaves after a short
+     moment and the wash fades through the shared motion token. */
+  .chat-located {
+    border-radius: var(--r-sm);
+    background-color: var(--accent-soft);
+    transition: background-color var(--dur-base) var(--ease-soft);
+  }
+
+  /* The top bar's one pause control for audio playing out of the stream's
+     view. It sits in the header's existing tool row and never adds a second
+     floating player. */
+  .chat__audio-pause {
+    flex: none;
+  }
+
+  @media (max-width: 560px) {
+    .chat__audio-pause {
+      width: var(--h-ctl-md);
+      height: var(--h-ctl-md);
+    }
+  }
+
+  @media (max-width: 900px) {
+    .chat__stream {
+      --chat-stream-pad-bottom: 6px;
+      padding: 28px var(--chat-gutter) var(--chat-stream-pad-bottom);
+    }
+
+    /* Leave room for the last Card's shadow at the scroll boundary. */
+    .chat__stream:has(> :is(.chat-row--card, .approval):last-child),
+    .chat__stream:has(> .chat__stream-end:last-child):has(
+      > :is(.chat-row--card, .approval):nth-last-child(2)
+    ) {
+      --chat-stream-pad-bottom: var(--sp-4);
+      padding-bottom: var(--sp-4);
+    }
+
+    .chat__bubble {
+      /* The iOS reference draws the Bot bubble at about 85% of the phone's
+       content width; the same 86% ceiling holds across the phone and tablet
+       bands, with the wide Chat's 520px cap. */
+      max-width: min(86%, 520px);
+      padding: var(--sp-2) var(--sp-3);
+    }
+
+    .chat__empty {
+      padding: var(--sp-5) 0 10px;
+    }
+
+    .chat__empty-avatar .bav {
+      --bav-size: 48px;
+    }
+
+    .chat__empty--bot {
+      padding: var(--sp-5) var(--sp-3) var(--sp-4);
+    }
+
+    .chat__empty--bot .chat__empty-avatar .bav {
+      --bav-size: 64px;
+    }
+
+    .chat__suggestions {
+      width: min(100%, 390px);
+      margin-top: var(--sp-5);
+    }
+
+    .chat__suggestion {
+      padding-block: var(--sp-2);
+    }
+
+    /* A touch screen has no hover: the author-line bar stays visible and keeps
+     a finger's target, so no Group action opens a line of its own. */
+    .chat__turn-actions,
+    .chat__user-actions {
+      padding: 0;
+      border: 0;
+      background: transparent;
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    /* The compaction mark is a control: a phone gives it a finger's height. */
+    .chat__compacted {
+      min-height: var(--h-ctl-md);
+    }
+  }
+
+  @media (max-width: 560px) {
+    .chat--single .chat__stream {
+      padding-block: var(--sp-4);
+    }
+
+    .chat--single .chat__body:has(> .created-bot) {
+      gap: var(--gap-cluster);
+    }
+  }
+
+  /* The icon-only reply stays on the author line, matching sibling xs icon targets. */
+  .chat__reply {
+    width: var(--h-pill-bar);
+    min-width: var(--h-pill-bar);
+    height: var(--h-pill-bar);
+    min-height: var(--h-pill-bar);
+    padding: 0;
+  }
+
+  @media (max-width: 900px) {
+    .chat__reply {
+      width: var(--h-ctl-md);
+      min-width: var(--h-ctl-md);
+      height: var(--h-ctl-md);
+      min-height: var(--h-ctl-md);
+    }
+  }
+}
+
+@layer primitives {
+  /* The empty Chat shows the Bot's d20 at 40px (48px on a phone), so a Group's
+     empty state matches it instead of stacking thumbnails. */
+  .chat__empty-avatar .member-pictures {
+    --mp-size: 40px;
+  }
+
+  @media (max-width: 900px) {
+    .chat__empty-avatar .member-pictures {
+      --mp-size: 48px;
+    }
+  }
+}
+
+@layer pages {
+  /* The coding-conversation entry beside a Message and the quiet note after
+     returning to the source Message. The entry wraps beside the Group root's
+     reply button on narrow screens instead of pushing either button off. */
+  .msg-links {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-1) var(--sp-2);
+    margin-top: var(--sp-1);
+  }
+
+  .coding-entry {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    min-height: var(--h-ctl-lg);
+    max-width: 100%;
+    padding: 0 var(--sp-2);
+    border-radius: var(--r-sm);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    line-height: 1.4;
+    transition: background-color var(--dur-fast) var(--ease-soft);
+  }
+
+  @media (hover: hover) {
+    .coding-entry:hover {
+      background: var(--ink-hover-soft);
+      color: var(--ink);
+    }
+  }
+
+  .coding-entry:focus-visible {
+    box-shadow: var(--focus-ring);
+    color: var(--ink);
+  }
+
+  .coding-entry .icon:last-child {
+    color: var(--ink-4);
+  }
+
+  /* ======================================================================
+     Mobile Group chat v7 (<=900px)
+
+     The phone Group stream reads as four complete topics on one screen: a
+     16px page gutter, 24px between topics, 4px inside one, uniform starter
+     bubbles, and one transparent thread row whose content changes with the
+     topic's state. Desktop rules above stay untouched.
+     ====================================================================== */
+
+  @keyframes thread-pulse {
+    0%,
+    100% {
+      opacity: 0.35;
+      transform: scale(0.85);
+    }
+
+    50% {
+      opacity: 1;
+      transform: scale(1);
+    }
+  }
+
+  @keyframes thread-stem-pulse {
+    0%,
+    100% {
+      opacity: 0.45;
+    }
+
+    50% {
+      opacity: 1;
+    }
+  }
+
+  .thread-pulse {
+    display: inline-block;
+    flex: none;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--success);
+    animation: thread-pulse var(--dur-pulse) var(--ease-soft) infinite;
+  }
+
+  @media (max-width: 900px) {
+    /* ---- Stream: 16px gutters, 12/16/8 padding, 24px topic gap ---- */
+    .chat--group .chat__stream--group {
+      padding: var(--sp-3) var(--gutter-page) var(--sp-2);
+    }
+
+    .chat__stream--group .chat-row {
+      margin-top: var(--gap-section);
+    }
+
+    .chat__stream--group .chat-row:first-child {
+      margin-top: 0;
+    }
+
+    /* A date divider appears only when the day changes, with no calendar. */
+    .chat__stream--group .chat__day {
+      gap: var(--sp-3);
+      margin-block-end: var(--gap-item);
+    }
+
+    .chat__stream--group .chat__day-calendar {
+      display: none;
+    }
+
+    /* Starter bubbles are left-aligned for everyone: --sunken without a frame
+       for the reader, --sidebar with a hairline for others and Bots. In a phone
+       Group the author line carries the 20px avatar and name instead of the
+       old 32px outside portrait gutter. */
+    .chat__stream--group .chat__body,
+    .chat__stream--group .chat__turn--user .chat__body {
+      padding-inline: 0;
+      align-items: flex-start;
+    }
+
+    .chat__stream--group .chat__turn--user {
+      align-items: flex-start;
+    }
+
+    .chat__stream--group .chat__author-line {
+      flex-wrap: nowrap;
+      padding-inline: 0;
+      gap: var(--gap-detail) var(--gap-cluster);
+      min-height: 0;
+    }
+
+    .chat__stream--group .chat__turn--user .chat__author-line {
+      justify-content: flex-start;
+    }
+
+    .chat__stream--group .chat__author-line-avatar {
+      display: inline-grid;
+      flex: none;
+      place-items: center;
+      width: 20px;
+      height: 20px;
+    }
+
+    .chat__stream--group .chat__author-line-avatar .avatar {
+      width: 100%;
+      height: 100%;
+      border-radius: 50%;
+    }
+
+    .chat__stream--group .chat__author-line-avatar .bav {
+      --bav-size: 20px;
+    }
+
+    .chat__stream--group .chat__turn-actions {
+      display: none;
+    }
+
+    .chat__stream--group .chat__body {
+      gap: var(--gap-detail);
+    }
+
+    .chat__stream--group .chat__day + .chat__turn {
+      margin-top: 0;
+    }
+
+    .chat__stream--group .chat__handoff {
+      padding-inline: 0;
+    }
+
+    .chat__stream--group .msg-links {
+      margin-top: 0;
+    }
+
+    .chat__stream--group .msg-links--root {
+      width: 100%;
+    }
+
+    /* A phone Group reads topics and Thread replies by tapping the bubble or
+       row; the hover/disclosure action bar never sits in the reading column,
+       while the sibling keyboard/AT sheet trigger stays focus-reachable. */
+    .chat--group .chat__turn {
+      position: relative;
+    }
+
+    .chat__bubble-sheet-trigger {
+      position: absolute;
+      top: 0;
+      inset-inline-end: 0;
+      width: var(--h-ctl-lg);
+      height: var(--h-ctl-lg);
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .chat__bubble-sheet-trigger:focus-visible,
+    .chat__bubble-sheet-trigger[aria-expanded="true"] {
+      opacity: 1;
+      pointer-events: auto;
+    }
+
+    .chat--group .chat__bot-actions,
+    .chat--group .chat__user-actions {
+      display: none;
+    }
+
+    .chat__stream--group .chat__bubble {
+      max-width: min(100%, var(--measure-read));
+      padding: var(--sp-2) var(--sp-4);
+      border-radius: var(--r-card-phone);
+      background: var(--sunken);
+      border: 0;
+      color: var(--ink);
+      font-size: var(--text-lg);
+      line-height: 1.55;
+    }
+
+    .chat__stream--group .chat__turn--bot .chat__bubble {
+      background: var(--sidebar);
+      border: 1px solid var(--line-soft);
+    }
+
+    .chat__stream--group .chat__text {
+      font-size: var(--text-lg);
+      line-height: 1.55;
+    }
+
+    .chat__stream--group .chat__bubble-row,
+    .chat__stream--group .chat__turn--user .chat__bubble-row {
+      min-width: 0;
+      max-width: 100%;
+      justify-content: flex-start;
+    }
+
+    .chat__stream--group .chat__bubble-row--card-only {
+      max-width: 100%;
+    }
+
+    .chat__stream--group .chat__author-line--own {
+      display: none;
+    }
+
+    /* ---- Thread row: one transparent row, four states, same geometry ---- */
+    .chat__stream--group .group-thread-root {
+      position: relative;
+      display: flex;
+      align-items: center;
+      gap: var(--gap-cluster);
+      width: calc(100% - var(--sp-4));
+      max-width: calc(100% - var(--sp-4));
+      min-height: var(--h-ctl-lg);
+      margin-top: 0;
+      margin-left: var(--sp-4);
+      padding: 0 0 0 var(--sp-4);
+      border: 0;
+      border-radius: 0;
+      background: transparent;
+      color: var(--ink-3);
+      font-size: var(--text-md);
+      line-height: 1.45;
+      text-align: start;
+      white-space: normal;
+    }
+
+    .chat__stream--group .chat__turn--bot .group-thread-root,
+    .chat__stream--group .chat__turn--user .group-thread-root {
+      flex-direction: row;
+      margin-inline-start: var(--sp-4);
+      margin-inline-end: 0;
+      padding-inline-start: var(--sp-4);
+      padding-inline-end: 0;
+      max-width: calc(100% - var(--sp-4));
+    }
+
+    .chat__stream--group .group-thread-root::before,
+    .chat__stream--group .chat__turn--bot .group-thread-root::before,
+    .chat__stream--group .chat__turn--user .group-thread-root::before {
+      position: absolute;
+      top: -4px;
+      right: auto;
+      left: 0;
+      width: 11px;
+      height: 26px;
+      border: 0;
+      border-bottom: 2px solid var(--line-strong);
+      border-left: 2px solid var(--line-strong);
+      border-bottom-left-radius: var(--r-md);
+      border-bottom-right-radius: 0;
+      content: "";
+      pointer-events: none;
+    }
+
+    .chat__stream--group .group-thread-root:hover {
+      background: transparent;
+    }
+
+    .chat__stream--group .group-thread-root[data-thread-state="running"]::before {
+      border-bottom-color: var(--success);
+      border-left-color: var(--success);
+      animation: thread-stem-pulse var(--dur-pulse) var(--ease-soft) infinite;
+    }
+
+    .chat__stream--group .group-thread-root[data-thread-state="waiting"]::before {
+      border-bottom-color: var(--ink);
+      border-left-color: var(--ink);
+    }
+
+    .chat__stream--group .group-thread-root[data-thread-state="failed"]::before {
+      border-bottom-color: var(--danger);
+      border-left-color: var(--danger);
+    }
+
+    .chat__stream--group .group-thread-root__reply {
+      display: inline-flex;
+      flex: 1 1 auto;
+      min-width: 0;
+      align-items: center;
+      gap: var(--gap-cluster);
+    }
+
+    .chat__stream--group .group-thread-root__avatar {
+      display: inline-grid;
+      flex: none;
+      place-items: center;
+      width: 20px;
+      height: 20px;
+    }
+
+    .chat__stream--group .group-thread-root__count {
+      color: var(--ink-2);
+      font-size: var(--text-md);
+      font-weight: 500;
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .chat__stream--group .group-thread-root.is-unread .group-thread-root__count,
+    .chat__stream--group .group-thread-root[data-thread-state="running"] .group-thread-root__count {
+      color: var(--ink);
+      font-weight: 600;
+    }
+
+    .chat__stream--group .group-thread-root__time {
+      color: var(--ink-time);
+      font-size: var(--text-sm);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .chat__stream--group .group-thread-root__live {
+      display: inline-flex;
+      flex: none;
+      align-items: center;
+      gap: 5px;
+      margin-left: auto;
+      color: var(--ink-2);
+      font-family: var(--font-mono);
+      font-size: var(--text-sm);
+      font-weight: 500;
+      font-variant-numeric: tabular-nums;
+    }
+
+    .chat__stream--group .group-thread-root__live .icon {
+      width: 14px;
+      height: 14px;
+    }
+
+    .chat__stream--group .group-thread-root__chev {
+      flex: none;
+      width: 14px;
+      height: 14px;
+      margin-left: auto;
+      color: var(--ink-4);
+    }
+
+    .chat__stream--group .group-thread-root__live + .group-thread-root__chev {
+      margin-left: 0;
+    }
+
+    .chat__stream--group .group-thread-root__prompt {
+      flex: 1 1 auto;
+      min-width: 0;
+      display: -webkit-box;
+      overflow: hidden;
+      color: var(--ink);
+      font-size: var(--text-md);
+      font-weight: 600;
+      line-height: 1.45;
+      text-overflow: ellipsis;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+    }
+
+    .chat__stream--group .group-thread-root[data-thread-state="waiting"] {
+      align-items: flex-start;
+      padding-block: var(--sp-2);
+    }
+
+    .chat__stream--group .group-thread-root__arrow {
+      flex: none;
+      width: 16px;
+      height: 16px;
+      align-self: center;
+      color: var(--ink);
+      stroke-width: 2;
+    }
+
+    .group-fresh-time {
+      margin-top: 0;
+      padding-left: var(--sp-4);
+      color: var(--ink-time);
+      font-size: var(--text-sm);
+      font-variant-numeric: tabular-nums;
+    }
+
+    /* ---- Image sizes inside a phone Group bubble ---- */
+    .chat__stream--group .chat__bubble .message-files,
+    .chat__stream--group .chat__files-row .message-files {
+      max-width: 100%;
+    }
+
+    /* The generated phone image message sits on the bubble's leading edge:
+       the group file row stretches and its items align to the start, while a
+       standalone attachment keeps its own alignment. */
+    .chat__stream--group .chat__bubble > .message-files {
+      align-items: flex-start;
+      margin-top: var(--sp-3);
+    }
+
+    .chat__stream--group .chat__bubble > .message-files .message-images {
+      margin-inline: 0;
+    }
+
+    .chat__stream--group .chat__files-row {
+      justify-content: flex-start;
+    }
+
+    /* One portrait image is 148 × 152 cover/top; one landscape image keeps
+       its aspect ratio inside 220 × 152. The orientation marker comes from
+       the thumbnail's intrinsic dimensions (never a guessed one). */
+    .chat__stream--group .chat__bubble .message-files .message-images[data-layout="single"],
+    .chat__stream--group .chat__files-row .message-files .message-images[data-layout="single"] {
+      width: 148px;
+      height: 152px;
+      max-width: 100%;
+    }
+
+    .chat__stream--group
+      .chat__bubble
+      .message-files
+      .message-images[data-layout="single"][data-image-orientation="landscape"],
+    .chat__stream--group
+      .chat__files-row
+      .message-files
+      .message-images[data-layout="single"][data-image-orientation="landscape"] {
+      width: auto;
+      height: auto;
+      max-width: min(220px, 100%);
+      max-height: 152px;
+    }
+
+    .chat__stream--group
+      .chat__bubble
+      .message-files
+      .message-images[data-layout="single"]
+      .message-image,
+    .chat__stream--group
+      .chat__files-row
+      .message-files
+      .message-images[data-layout="single"]
+      .message-image {
+      width: 100%;
+      height: 100%;
+      max-width: 100%;
+      border: 1px solid var(--line);
+      border-radius: var(--r-lg);
+    }
+
+    .chat__stream--group
+      .chat__bubble
+      .message-files
+      .message-images[data-layout="single"]
+      .message-image__img,
+    .chat__stream--group
+      .chat__files-row
+      .message-files
+      .message-images[data-layout="single"]
+      .message-image__img {
+      width: 100%;
+      height: 100%;
+      max-height: none;
+      aspect-ratio: auto;
+      object-fit: cover;
+      object-position: top;
+    }
+
+    .chat__stream--group
+      .chat__bubble
+      .message-files
+      .message-images[data-layout="single"][data-image-orientation="landscape"]
+      .message-image,
+    .chat__stream--group
+      .chat__files-row
+      .message-files
+      .message-images[data-layout="single"][data-image-orientation="landscape"]
+      .message-image {
+      width: auto;
+      height: auto;
+      max-width: 100%;
+    }
+
+    .chat__stream--group
+      .chat__bubble
+      .message-files
+      .message-images[data-layout="single"][data-image-orientation="landscape"]
+      .message-image__img,
+    .chat__stream--group
+      .chat__files-row
+      .message-files
+      .message-images[data-layout="single"][data-image-orientation="landscape"]
+      .message-image__img {
+      width: auto;
+      height: auto;
+      max-width: min(220px, 100%);
+      max-height: 152px;
+      object-fit: contain;
+      object-position: center;
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) and (max-width: 900px) {
+    .thread-pulse {
+      animation: none;
+    }
+
+    .chat__stream--group .group-thread-root[data-thread-state="running"]::before {
+      animation: none;
+      border-bottom-style: dashed;
+      border-left-style: dashed;
+    }
+  }
+
+  @media (max-width: 900px) {
+    .coding-trace {
+      display: flex;
+      align-items: center;
+      gap: var(--gap-cluster);
+      width: 100%;
+      min-height: var(--h-ctl-lg);
+      margin-top: var(--sp-1);
+      padding: var(--sp-2) var(--sp-3);
+      border: 0;
+      border-radius: var(--r-md);
+      background: transparent;
+      color: var(--ink-2);
+      font-size: var(--text-sm);
+      text-align: start;
+      cursor: pointer;
+    }
+
+    .coding-trace--running {
+      border: 1px solid var(--line-strong);
+    }
+
+    .coding-trace--ended {
+      min-height: var(--h-ctl-md);
+      align-items: center;
+      margin-top: 0;
+      padding: 0 var(--sp-1);
+      color: var(--ink-4);
+      font-family: var(--font-mono);
+      line-height: 1.4;
+    }
+
+    .coding-trace .icon {
+      flex: none;
+      width: 16px;
+      height: 16px;
+    }
+
+    .coding-trace__title {
+      flex: 1 1 auto;
+      min-width: 0;
+      overflow: hidden;
+      font-weight: 500;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .coding-trace--ended .coding-trace__title {
+      display: none;
+    }
+
+    .coding-trace__meta {
+      display: inline-flex;
+      flex: none;
+      align-items: center;
+      gap: var(--sp-1);
+      margin-left: auto;
+      color: var(--ink-4);
+      font-family: var(--font-mono);
+      font-size: var(--text-sm);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .coding-trace--ended .coding-trace__meta .icon {
+      width: 14px;
+      height: 14px;
+    }
+
+    .coding-trace__meta .icon {
+      width: 14px;
+      height: 14px;
+    }
+  }
+}

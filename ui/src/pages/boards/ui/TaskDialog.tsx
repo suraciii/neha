@@ -21,6 +21,7 @@ import type {
   ThreadSummary,
 } from "@/shared/api";
 import {
+  applyDictationRestore,
   DICTATION_WAVE_BAR_FACTORS,
   dictationBarHeight,
   dictationPolishEnabled,
@@ -1038,23 +1039,15 @@ export default function TaskDialog(props: TaskDialogProps) {
   function restoreDictation(): boolean {
     const info = restore();
     if (info === null) return false;
-    if (info.key !== draftKey()) {
-      setRestore(null);
-      return false;
-    }
-    const current = drafts.get(info.key) ?? "";
-    if (current.slice(info.start, info.end) !== info.inserted) {
-      setRestore(null);
-      return false;
-    }
-    const value = `${current.slice(0, info.start)}${info.rawText}${current.slice(info.end)}`;
     setRestore(null);
-    writeDraft(value);
-    const caret = info.start + info.rawText.length;
+    if (info.key !== draftKey()) return false;
+    const restored = applyDictationRestore(drafts.get(info.key) ?? "", info);
+    if (restored === null) return false;
+    writeDraft(restored.value);
     queueMicrotask(() => {
       if (!replyInput) return;
       replyInput.focus();
-      replyInput.setSelectionRange(caret, caret);
+      replyInput.setSelectionRange(restored.caret, restored.caret);
     });
     return true;
   }

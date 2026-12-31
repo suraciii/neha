@@ -21,18 +21,14 @@ import type {
   User,
 } from "@/shared/api";
 import type { DevicePushSettingController, PushSyncCoordinator } from "@/shared/lib/browser";
-import { watchProcessChanges } from "@/shared/lib/computers";
-import { messageFor } from "@/shared/lib/errors";
 import { channelsEnabled } from "@/shared/lib/flags";
 import type { SettingsSection } from "../model/route";
 import { createSettings } from "../model/settings";
 import type { SettingsState, SharedSettingsReads } from "../model/store";
-import SettingsDialog, {
-  type SettingsDialogActions,
-  type SettingsSectionHead,
-} from "./SettingsDialog";
+import { SettingsDialogContent, type SettingsSectionHead } from "./SettingsDialog";
 import { createDevicePushSetting } from "./settings/DevicePushSetting";
 import type { LabsFlagsStatus } from "./settings/LabsGroup";
+import { createSettingsPagePorts, SettingsPortsProvider } from "./settingsContext";
 
 export interface SettingsPageProps {
   commands: Commands;
@@ -159,326 +155,32 @@ export default function SettingsPage(props: SettingsPageProps) {
     soloLocal: () => props.soloLocal,
   });
 
-  // The parent callbacks stay live getters; everything the model owns is
-  // captured once, so reading one action does not rebuild the whole set.
-  const actions: SettingsDialogActions = {
-    get onSpaceMuted() {
-      return props.onSpaceMuted;
-    },
-    onInFlightMode: settings.setInFlightMode,
-    onApprovalMode: settings.setApprovalMode,
-    onReviewModel: settings.setReviewModel,
-    onAddException: settings.addException,
-    onRemoveException: settings.removeException,
-    onToggleException: settings.toggleException,
-    onRefreshRules: settings.refreshRules,
-    onRemoveRules: settings.removeRules,
-    onAddRule: settings.addRule,
-    get onClose() {
-      return props.onClose;
-    },
-    get requestAccountFocus() {
-      return props.requestAccountFocus;
-    },
-    onCreate: settings.createComputer,
-    onRefreshComputers: settings.refreshComputers,
-    onRefreshAdminComputers: settings.refreshAdminComputers,
-    onRefreshCatalog: async () => {
-      await settings.refreshCatalogRead();
-    },
-    onRefreshPeople: settings.refreshUsers,
-    onRefreshProviders: settings.refreshProviders,
-    onRefreshPolicies: async () => {
-      await settings.refreshPolicies();
-    },
-    onRefreshInvitations: settings.refreshInvitations,
-    onRename: settings.renameComputer,
-    onSetDesktopQuotas: settings.setDesktopQuotas,
-    onSetSpaceLimits: settings.setSpaceLimits,
-    onStopAdminComputer: settings.stopAdminComputer,
-    get onOpenDesktop() {
-      return props.onOpenDesktop;
-    },
-    onWake: settings.wakeComputer,
-    onStop: settings.stopComputer,
-    onDelete: settings.deleteComputer,
-    onShare: settings.shareComputer,
-    onReset: settings.resetComputer,
-    onSetExecutionPolicy: settings.setComputerExecutionPolicy,
-    onSetAppForegroundPolicy: settings.setComputerAppForegroundPolicy,
-    onRevokeAppGrant: settings.revokeComputerAppGrant,
-    onSetComputerUpdatePolicy: settings.setComputerUpdatePolicy,
-    onApplyComputerUpdate: settings.applyComputerUpdate,
-    onReadComputer: settings.readComputer,
-    onSetWorkspace: settings.setComputerWorkspace,
-    onGetMcpConfig: settings.getComputerMcpConfig,
-    onSetMcpConfig: settings.setComputerMcpConfig,
-    onTestMcp: settings.testComputerMcp,
-    onRequestPermission: settings.requestComputerPermission,
-    onSetScreenGeometry: settings.setComputerScreenGeometry,
-    // The stop and reset confirmations name the background processes that end
-    // with the machine. A failed read answers null, so the confirmation never
-    // promises a count it could not see.
-    onRunningProcesses: async (computer: string) => {
-      try {
-        const answer = await commands.command("background_process_list", { computer });
-        const sessions = Array.isArray(answer.sessions) ? answer.sessions : [];
-        return sessions.filter((session) => session.status === "running").length;
-      } catch {
-        return null;
-      }
-    },
-    onWatchProcessChanges: (listener) => watchProcessChanges(commands, listener),
-    onAdd: settings.addComputer,
-    onRevoke: settings.revokeComputer,
-    onGrantBot: settings.grantBot,
-    onRevokeBotGrant: settings.revokeBotGrant,
-    onProbeSsh: settings.probeSshComputer,
-    onCreateSsh: settings.createSshComputer,
-    onUpdateSsh: settings.updateSshComputer,
-    onCreatePairToken: settings.createComputerPairToken,
-    onStartSshUpgrade: settings.startSshUpgrade,
-    onSshUpgradeStatus: settings.readSshUpgrade,
-    onConnect: settings.connectVendor,
-    onProvider: settings.connectProvider,
-    onProviderTest: settings.testProvider,
-    onProviderTestDraft: settings.testProviderDraft,
-    onProviderEdit: settings.editProvider,
-    onRemove: settings.removeProvider,
-    onRefresh: settings.refreshProviderModels,
-    onDefault: settings.makeDefaultModel,
-    onSet: settings.setModelOverrides,
-    onResetModel: settings.resetModelFields,
-    onSearchCatalog: settings.searchCatalog,
-    onPreviewProvider: settings.previewProvider,
-    onCatalog: settings.refreshCatalog,
-    onInvite: settings.createInvitation,
-    onRevokeInvitation: settings.revokeInvitation,
-    onSetRole: settings.setUserRole,
-    onTransfer: settings.transferSpace,
-    onRenameSpace: settings.renameSpace,
-    onAllowPersonalProviders: settings.setAllowPersonalProviders,
-    onRefreshMyUsage: settings.refreshMyUsage,
-    onRefreshSpaceUsage: settings.refreshSpaceUsage,
-    onRefreshSpaceQuota: settings.refreshSpaceQuota,
-    onSetSpaceQuotaDefault: settings.setSpaceQuotaDefault,
-    onSetSpaceQuotaMember: settings.setSpaceQuotaMember,
-    onAuthenticatorStart: settings.startAuthenticator,
-    onAuthenticatorConfirm: settings.confirmAuthenticator,
-    onAuthenticatorRemove: settings.removeAuthenticator,
-    onRemoveImpact: settings.memberRemoveImpact,
-    onRemoveMember: settings.removeMember,
-    onLeaveImpact: settings.leaveImpact,
-    onLeave: settings.leaveSpace,
-    onLeaveSpace: props.onLeaveSpace,
-    onRevokeSession: settings.revokeSession,
-    onRevokeOtherSessions: settings.revokeOtherSessions,
-    onRefreshSessions: settings.refreshSessions,
-    get onSignOut() {
-      return props.signOut;
-    },
-    get onSessionExpired() {
-      return props.onSessionExpired;
-    },
-    get onEnterDeviceCode() {
-      return props.onEnterDeviceCode;
-    },
-    get onSignOutEverywhere() {
-      return props.signOutEverywhere;
-    },
-    onChangePassword: settings.changePassword,
-    get onSetLab() {
-      return props.onSetLab;
-    },
-    get onRetryFlags() {
-      return props.onRetryFlags;
-    },
-  };
+  const ports = createSettingsPagePorts(props, account, settings);
 
   return (
     <Show when={open()}>
-      <SettingsDialog
-        state={{
-          get deployment() {
-            return props.state.deployment;
-          },
-          get account() {
-            return account();
-          },
-          get autoOpenPhoneConnect() {
-            return props.autoOpenPhoneConnect?.() ?? false;
-          },
-          get providers() {
-            return props.shell.providers;
-          },
-          get models() {
-            return props.shell.models;
-          },
-          get computers() {
-            return props.chat.computers;
-          },
-          get bots() {
-            return props.chat.bots;
-          },
-          get vendors() {
-            return props.state.vendors;
-          },
-          get lastProviderDefault() {
-            return props.state.lastProviderDefault;
-          },
-          get lastProviderId() {
-            return props.state.lastProviderId;
-          },
-          get catalog() {
-            return props.state.catalog;
-          },
-          get users() {
-            return props.state.users;
-          },
-          get members() {
-            return props.state.members;
-          },
-          get knownMemberCount() {
-            return props.chat.users?.length;
-          },
-          get invitations() {
-            return props.state.invitations;
-          },
-          get allowPersonalProviders() {
-            return props.state.allowPersonalProviders;
-          },
-          get defaultThinking() {
-            return props.state.defaultThinking;
-          },
-          get spaceLimits() {
-            return props.state.spaceLimits;
-          },
-          get usagePeriod() {
-            return props.state.usagePeriod;
-          },
-          get myUsageKind() {
-            return props.state.myUsageKind;
-          },
-          get myUsage() {
-            return props.state.myUsage;
-          },
-          get myUsageStatus() {
-            return props.state.myUsageStatus;
-          },
-          get spaceUsagePeriod() {
-            return props.state.spaceUsagePeriod;
-          },
-          get spaceUsage() {
-            return props.state.spaceUsage;
-          },
-          get spaceUsageStatus() {
-            return props.state.spaceUsageStatus;
-          },
-          get spaceQuota() {
-            return props.state.spaceQuota;
-          },
-          get spaceQuotaStatus() {
-            return props.state.spaceQuotaStatus;
-          },
-          get quotaStatus() {
-            return props.state.quotaStatus;
-          },
-          get spaceSettingsLoaded() {
-            return props.state.spaceSettingsLoaded;
-          },
-          get computersCapability() {
-            return props.state.computersCapability;
-          },
-          get adminComputers() {
-            return props.state.adminComputers;
-          },
-          get computersStatus() {
-            return props.state.computersStatus;
-          },
-          get adminComputersStatus() {
-            return props.state.adminComputersStatus;
-          },
-          get catalogLoadStatus() {
-            return props.state.catalogLoadStatus;
-          },
-          get usersStatus() {
-            return props.state.usersStatus;
-          },
-          get providersStatus() {
-            return props.state.providersStatus;
-          },
-          get policiesStatus() {
-            return props.state.policiesStatus;
-          },
-          get invitationsStatus() {
-            return props.state.invitationsStatus;
-          },
-          get sessions() {
-            return props.state.sessions;
-          },
-          get sessionsStatus() {
-            return props.state.sessionsStatus;
-          },
-          get spaceMuted() {
-            return props.spaceMuted;
-          },
-          get inFlightMode() {
-            return props.state.inFlightMode;
-          },
-          get approvalMode() {
-            return props.state.approvalMode;
-          },
-          get autoReviewAvailable() {
-            return props.state.autoReviewAvailable;
-          },
-          get reviewModelConfigured() {
-            return props.state.reviewModelConfigured;
-          },
-          get reviewModelEffective() {
-            return props.state.reviewModelEffective;
-          },
-          get approvalExceptions() {
-            return props.state.approvalExceptions;
-          },
-          get rules() {
-            return props.state.rules;
-          },
-          get rulesStatus() {
-            return props.state.rulesStatus;
-          },
-          get labs() {
-            return props.labs ?? [];
-          },
-          get flagsStatus() {
-            return props.flagsStatus ?? "ready";
-          },
-          get busy() {
-            return props.state.managing;
-          },
-          get error() {
-            return props.state.manageError ? messageFor(props.state.manageError) : null;
-          },
-        }}
-        actions={actions}
-        commands={commands}
-        vaultPanel={props.vaultPanel}
-        sectionHead={props.sectionHead}
-        section={section()}
-        onSection={props.onSection}
-        mobile={mobile()}
-        devicePush={devicePush}
-        soloLocal={props.soloLocal}
-        memberCount={props.memberCount}
-        hostIdentity={props.hostIdentity}
-        onHostIdentityChange={props.onHostIdentityChange}
-        lockedOutIfSignedOut={props.lockedOutIfSignedOut}
-        notificationMuted={props.notificationMuted}
-        notificationBusy={props.notificationBusy}
-        onNotificationMute={props.onNotificationMute}
-        channelsEnabled={channelsEnabled(props.featureFlags?.() ?? {})}
-        boards={props.boards}
-        groups={props.groups}
-      />
+      <SettingsPortsProvider value={ports}>
+        <SettingsDialogContent
+          commands={commands}
+          vaultPanel={props.vaultPanel}
+          sectionHead={props.sectionHead}
+          section={section()}
+          onSection={props.onSection}
+          mobile={mobile()}
+          devicePush={devicePush}
+          soloLocal={props.soloLocal}
+          memberCount={props.memberCount}
+          hostIdentity={props.hostIdentity}
+          onHostIdentityChange={props.onHostIdentityChange}
+          lockedOutIfSignedOut={props.lockedOutIfSignedOut}
+          notificationMuted={props.notificationMuted}
+          notificationBusy={props.notificationBusy}
+          onNotificationMute={props.onNotificationMute}
+          channelsEnabled={channelsEnabled(props.featureFlags?.() ?? {})}
+          boards={props.boards}
+          groups={props.groups}
+        />
+      </SettingsPortsProvider>
     </Show>
   );
 }

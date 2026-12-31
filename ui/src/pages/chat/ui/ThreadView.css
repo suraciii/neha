@@ -1,4 +1,118 @@
 @layer pages {
+  /* The wide Thread panel keeps the Chat's reading geometry and owns its scroll
+   and composer. Below the product's phone boundary it replaces the conversation
+   instead of opening a second overlay over it. */
+
+  .thread-view {
+    container-type: inline-size;
+    --chat-read: 100%;
+    --chat-gutter: 16px;
+    display: flex;
+    flex: none;
+    flex-direction: column;
+    min-width: 320px;
+    min-height: 0;
+    border-left: 1px solid var(--line);
+    background: var(--bg);
+  }
+
+  .thread-view__head {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    flex: none;
+    min-height: var(--h-head-page);
+    padding: var(--sp-2) var(--sp-3);
+  }
+
+  .thread-view__head h2 {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    font-size: var(--text-md);
+    font-weight: 600;
+    line-height: 1.35;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .thread-view__status {
+    flex: none;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+  }
+
+  @media (max-width: 900px) {
+    .thread-view {
+      flex: 1;
+      height: 100%;
+      max-height: 100%;
+      width: 100%;
+      min-width: 0;
+      min-height: 0;
+      overflow: hidden;
+      border-left: 0;
+    }
+
+    .thread-view__head {
+      min-height: 44px;
+      padding: 8px var(--chat-gutter) 6px;
+    }
+  }
+
+  .thread-view__composer {
+    flex: none;
+    min-height: 0;
+  }
+
+  .thread-view__composer--hidden {
+    display: none;
+  }
+
+  /* A waiting Question this reader cannot settle (or whose answerability the
+     Space has not confirmed) takes the composer's place so no ordinary reply
+     looks like it can answer it. */
+  .thread-view__question-wait {
+    display: flex;
+    flex: none;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    width: min(calc(100% - 2 * var(--sp-4)), var(--measure-read));
+    margin: 0 auto var(--sp-4);
+    padding: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+  }
+
+  .thread-view__question-wait p {
+    margin: 0;
+  }
+
+  .thread-view__layout,
+  .thread-view__close {
+    flex: none;
+  }
+
+  @media (max-width: 900px) {
+    .thread-view__question-wait {
+      width: calc(100% - 24px);
+      margin-bottom: var(--sp-3);
+    }
+  }
+
+  @media (forced-colors: active) {
+    .thread-view__question-wait {
+      outline: 1px solid CanvasText;
+    }
+  }
+}
+
+@layer pages {
   /* The Thread header's state name carries the same tone the roster's state
    * line does: a wait for the User is the attention ink, work in progress is
    * quiet ink, an idle Thread stays silent, and a failed Run spends the danger ink. */
@@ -101,6 +215,306 @@
   @media (forced-colors: active) {
     .thread-view__task-history > .disclosure__trigger {
       color: CanvasText;
+    }
+  }
+}
+
+@layer pages {
+  /* ---- v7 phone Thread: 52px head, 92px origin bar, reply stream, trace ---- */
+  @media (max-width: 900px) {
+    .thread-view__head {
+      min-height: var(--h-head-page);
+      padding: var(--sp-1) var(--gutter-page);
+      gap: var(--gap-detail);
+      border-bottom: 1px solid var(--line-soft);
+      background: var(--bg);
+    }
+
+    .thread-view__head .thread-view__back,
+    .thread-view__head .thread-view__more {
+      width: var(--h-ctl-lg);
+      height: var(--h-ctl-lg);
+      border-color: transparent;
+      background: transparent;
+      color: var(--ink);
+    }
+
+    .thread-view__head .thread-view__back {
+      margin-inline: -6px;
+    }
+
+    .thread-view__head :is(.thread-view__back, .thread-view__more):hover:not(:disabled),
+    .thread-view__head :is(.thread-view__back, .thread-view__more):active:not(:disabled) {
+      border-color: transparent;
+      background: var(--ink-hover-soft);
+      color: var(--ink);
+    }
+
+    .thread-view__group-name {
+      flex: 0 1 auto;
+      min-width: 0;
+      overflow: hidden;
+      color: var(--ink);
+      font-size: var(--text-lg);
+      font-weight: 600;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .thread-view__reply-count {
+      flex: 1 1 auto;
+      min-width: 0;
+      overflow: hidden;
+      color: var(--ink-4);
+      font-size: var(--text-sm);
+      font-variant-numeric: tabular-nums;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .thread-view .thread-root {
+      flex: none;
+      min-height: 92px;
+      padding: var(--sp-3) var(--gutter-page);
+      background: var(--sidebar);
+      border-bottom: 1px solid var(--line-soft);
+    }
+
+    .thread-view .thread-root__toggle {
+      display: flex;
+      align-items: center;
+      gap: var(--gap-item);
+      width: 100%;
+      min-height: var(--h-ctl-lg);
+      margin: 0;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      color: inherit;
+      text-align: start;
+    }
+
+    .thread-view .thread-root__copy {
+      flex: 1 1 auto;
+      min-width: 0;
+      display: flex;
+      flex-direction: column;
+      gap: var(--sp-1);
+    }
+
+    .thread-view .thread-root__text {
+      display: -webkit-box;
+      overflow: hidden;
+      color: var(--ink);
+      font-size: var(--text-lg);
+      font-weight: 500;
+      line-height: 1.45;
+      text-overflow: ellipsis;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 2;
+    }
+
+    .thread-view .thread-root[data-expanded="true"] .thread-root__toggle {
+      align-items: flex-start;
+    }
+
+    .thread-view .thread-root[data-expanded="true"] .thread-root__text {
+      display: block;
+      overflow: visible;
+      -webkit-line-clamp: unset;
+    }
+
+    .thread-view .thread-root__meta {
+      color: var(--ink-time);
+      font-size: var(--text-sm);
+      font-variant-numeric: tabular-nums;
+    }
+
+    .thread-view .thread-root__thumb {
+      flex: none;
+      width: 52px;
+      height: 52px;
+      overflow: hidden;
+      border: 1px solid var(--line);
+      border-radius: var(--r-sm);
+      background: var(--bg);
+    }
+
+    .thread-view .thread-root__thumb img {
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      object-position: top;
+    }
+
+    .thread-view .thread-root__chev {
+      flex: none;
+      width: 16px;
+      height: 16px;
+      color: var(--ink-4);
+    }
+
+    .thread-view .thread-root__images {
+      display: flex;
+      flex-wrap: wrap;
+      gap: var(--gap-cluster);
+      margin-top: var(--sp-3);
+    }
+
+    .thread-view .thread-root__image {
+      display: block;
+      width: 148px;
+      height: auto;
+      aspect-ratio: 148 / 152;
+      overflow: hidden;
+      padding: 0;
+      border: 1px solid var(--line);
+      border-radius: var(--r-lg);
+      background: var(--bg);
+    }
+
+    .thread-view .thread-root__image img {
+      display: block;
+      width: 100%;
+      height: 100%;
+      object-fit: cover;
+      object-position: top;
+    }
+
+    .thread-view .chat__stream {
+      padding: var(--sp-4) var(--gutter-page) var(--sp-2);
+    }
+
+    /* Each reply names its own time in the author line, so the stream does not
+       repeat a centered time divider above the first reply. */
+    .thread-view .chat__day,
+    .thread-view .chat__time {
+      display: none;
+    }
+
+    .thread-view .chat__body {
+      gap: var(--gap-detail);
+    }
+
+    .thread-view__composer {
+      padding-top: var(--sp-1);
+      padding-bottom: var(--sp-3);
+    }
+
+    .thread-view__composer .composer {
+      margin-bottom: 0;
+    }
+
+    .thread-view .chat-row {
+      margin-top: var(--gap-group);
+    }
+
+    .thread-view .chat-row--bot + .chat-row--bot,
+    .thread-view .chat-row--user + .chat-row--user {
+      margin-top: var(--gap-cluster);
+    }
+
+    .thread-view .chat-row--bot + .chat-row--bot.chat-row--author-change,
+    .thread-view .chat-row--user + .chat-row--user.chat-row--author-change {
+      margin-top: var(--gap-group);
+      padding-top: var(--gap-detail);
+    }
+
+    .thread-view .chat__turn--user {
+      align-items: flex-end;
+    }
+
+    .thread-view .chat__turn--user .chat__body {
+      align-items: flex-end;
+    }
+
+    .thread-view .chat__turn--user .chat__author-line {
+      justify-content: flex-end;
+    }
+
+    .thread-view .chat__turn--user .chat__author-line {
+      display: none;
+    }
+
+    .thread-view .chat__turn--bot .chat__body {
+      align-items: flex-start;
+    }
+
+    .thread-view .chat__bubble {
+      max-width: min(88%, var(--measure-read));
+      padding: var(--sp-3) var(--sp-4);
+      border-radius: var(--r-card-phone);
+      background: var(--sunken);
+      border: 0;
+      color: var(--ink);
+      font-size: var(--text-lg);
+      line-height: 1.55;
+    }
+
+    .thread-view .chat__bubble .chat__screen-context-toggle,
+    .thread-view .chat__bubble .chat__screen-context-list {
+      color: var(--ink-3);
+    }
+
+    .thread-view .chat__bubble .chat__screen-context-toggle:hover {
+      color: var(--ink);
+    }
+
+    .thread-view .chat__bubble .chat__text,
+    .thread-view .chat__bubble .markdown {
+      font-size: var(--text-lg);
+      line-height: 1.55;
+    }
+
+    .thread-view .chat__turn--bot .chat__bubble {
+      background: var(--sidebar);
+      border: 1px solid var(--line-soft);
+    }
+
+    .thread-view .chat__turn-actions {
+      display: none;
+    }
+
+    .thread-view .chat__author-line {
+      min-height: 0;
+      gap: var(--sp-2);
+    }
+
+    .thread-view .chat__author-line-avatar {
+      display: inline-grid;
+      flex: none;
+      place-items: center;
+      width: 20px;
+      height: 20px;
+    }
+
+    .thread-view .chat__author-line-avatar .avatar {
+      width: 100%;
+      height: 100%;
+      border-radius: 50%;
+    }
+
+    .thread-view .chat__author-line-avatar .bav {
+      --bav-size: 20px;
+    }
+
+    .thread-view .chat__author {
+      color: var(--ink-2);
+      font-size: var(--text-sm);
+      font-weight: 600;
+    }
+
+    .thread-view .chat__author-time {
+      color: var(--ink-time);
+      font-size: var(--text-sm);
+    }
+
+    .thread-self-time {
+      margin-top: 0;
+      color: var(--ink-time);
+      font-size: var(--text-sm);
+      font-variant-numeric: tabular-nums;
     }
   }
 }

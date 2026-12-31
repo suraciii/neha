@@ -30,6 +30,12 @@ import CopyButton from "@/shared/ui/CopyButton";
 import type { IconName } from "@/shared/ui/Icon";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
+import {
+  AppApprovalActions,
+  AppApprovalBody,
+  appApprovalBody,
+  appApprovalKind,
+} from "./AppApproval";
 import ApprovalAttribution, { hasReviewAttribution } from "./ApprovalAttribution";
 import OutgoingDraftCard from "./OutgoingDraftCard";
 import "./ApprovalCard.css";
@@ -142,9 +148,10 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
   const external = () => props.approval.server !== undefined && props.approval.server !== null;
   const tool = () => toolDisplayName(props.approval.tool, external());
   const computerPermission = () => props.approval.reason === "computer_permission";
-  const appAccess = () => props.approval.reason === "app_access";
-  const appForeground = () => props.approval.reason === "app_foreground";
-  const appApproval = () => appAccess() || appForeground();
+  const appKind = () => appApprovalKind(props.approval.reason);
+  const appAccess = () => appKind() === "access";
+  const appForeground = () => appKind() === "foreground";
+  const appApproval = () => appKind() !== null;
   const targetComputer = () => {
     const id = props.approval.computer;
     const listed = props.computers?.find((computer) => computer.id === id);
@@ -248,13 +255,7 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
     }
   };
   const appName = () => escapeControls(props.approval.app?.app_name ?? "");
-  const appBody = () => {
-    if (appForeground()) return t("approval.appForeground.body");
-    const windowTitle = props.approval.app?.window_title;
-    return windowTitle
-      ? t("approval.appAccess.body", { window_title: escapeControls(windowTitle) })
-      : "";
-  };
+  const appBody = () => appApprovalBody(appKind(), props.approval.app);
   // The Space offers a lasting AppGrant only when this card may set one (the
   // machine owner's watched or attended answer); an unattended or shared Run
   // offers none. The audience projection names whether this reader may give it.
@@ -630,7 +631,7 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
               </Show>
             </Show>
 
-            <Show when={appBody()}>{(body) => <p class="approval__app-body">{body()}</p>}</Show>
+            <AppApprovalBody body={appBody()} />
 
             <Show when={!appApproval() && !computerPermission() && detailsOpen() && hasDetails()}>
               <div class="approval__action">
@@ -717,7 +718,7 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
                   when={computerPermission()}
                   fallback={
                     <Show
-                      when={appLasting()}
+                      when={appKind()}
                       fallback={
                         <>
                           <Button
@@ -725,11 +726,7 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
                             disabled={props.pending}
                             onClick={() => props.onDecide?.(props.approval, true)}
                           >
-                            {appAccess()
-                              ? t("chat.approval.allowAppOnce")
-                              : appForeground()
-                                ? t("chat.approval.bringToFront")
-                                : t("chat.approval.allowOnce")}
+                            {t("chat.approval.allowOnce")}
                           </Button>
                           <Button
                             variant="quiet"
@@ -737,67 +734,24 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
                             disabled={props.pending}
                             onClick={() => props.onDecide?.(props.approval, false)}
                           >
-                            {appForeground()
-                              ? t("chat.approval.doItMyself")
-                              : t("chat.approval.deny")}
+                            {t("chat.approval.deny")}
                           </Button>
                         </>
                       }
                     >
-                      <Show
-                        when={appAccess()}
-                        fallback={
-                          <>
-                            <Button
-                              variant="primary"
-                              disabled={props.pending}
-                              onClick={() =>
-                                props.onDecide?.(props.approval, true, undefined, false)
-                              }
-                            >
-                              {t("chat.approval.bringToFront")}
-                            </Button>
-                            <Button
-                              disabled={props.pending}
-                              onClick={() =>
-                                props.onDecide?.(props.approval, true, undefined, true)
-                              }
-                            >
-                              {t("chat.approval.allowAppForeground")}
-                            </Button>
-                            <Button
-                              variant="quiet"
-                              class="approval__deny"
-                              disabled={props.pending}
-                              onClick={() => props.onDecide?.(props.approval, false)}
-                            >
-                              {t("chat.approval.doItMyself")}
-                            </Button>
-                          </>
-                        }
-                      >
-                        <Button
-                          variant="primary"
+                      {(kind) => (
+                        <AppApprovalActions
+                          kind={kind()}
+                          lasting={appLasting()}
                           disabled={props.pending}
-                          onClick={() => props.onDecide?.(props.approval, true, undefined, true)}
-                        >
-                          {t("chat.approval.allowApp")}
-                        </Button>
-                        <Button
-                          disabled={props.pending}
-                          onClick={() => props.onDecide?.(props.approval, true, undefined, false)}
-                        >
-                          {t("chat.approval.allowAppOnce")}
-                        </Button>
-                        <Button
-                          variant="quiet"
-                          class="approval__deny"
-                          disabled={props.pending}
-                          onClick={() => props.onDecide?.(props.approval, false)}
-                        >
-                          {t("chat.approval.deny")}
-                        </Button>
-                      </Show>
+                          onAllow={(lasting) =>
+                            appLasting()
+                              ? props.onDecide?.(props.approval, true, undefined, lasting)
+                              : props.onDecide?.(props.approval, true)
+                          }
+                          onDeny={() => props.onDecide?.(props.approval, false)}
+                        />
+                      )}
                     </Show>
                   }
                 >

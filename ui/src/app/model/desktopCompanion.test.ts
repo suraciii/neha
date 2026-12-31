@@ -4,10 +4,9 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { type ChatState, emptyChatState } from "@/pages/chat";
 import type { Commands } from "@/shared/api";
 import {
-  COMPANION_START_DICTATION_EVENT,
-  COMPANION_START_VOICE_EVENT,
   type CompanionSnapshotPayload,
   preflightDesktopVoiceStart,
+  registerCompanionStartController,
   releaseDesktopVoiceStart,
 } from "@/shared/desktop";
 import { dictationVoiceChoice, setDictationVoiceChoice } from "@/shared/dictation";
@@ -1875,27 +1874,27 @@ describe("desktop companion voice state and stopVoice", () => {
       });
       return disposeRoot;
     });
-    const events: Array<{ botId?: string }> = [];
-    const listener = (event: Event) => {
-      const detail = (event as CustomEvent<{ botId?: string; onHandled?: () => void }>).detail;
-      events.push(detail);
-      detail?.onHandled?.();
-    };
+    const events: string[] = [];
+    let unregister: (() => void) | null = null;
     try {
       flush();
       relay.send?.({ type: "startVoice", botId: "b1" });
-      // The first dispatch happens before the newly opened Composer's listener
-      // exists; the bounded retry delivers it once the listener mounts.
+      // The request arrives before the newly opened Composer mounts; once the
+      // Composer registers its controller within the bounded window, the start
+      // fires synchronously with zero polling timers.
       await vi.advanceTimersByTimeAsync(10);
-      window.addEventListener(COMPANION_START_VOICE_EVENT, listener);
-      await vi.advanceTimersByTimeAsync(80);
+      expect(events).toEqual([]);
+      unregister = registerCompanionStartController({
+        botId: () => "b1",
+        startVoice: () => events.push("b1"),
+        startDictation: () => {},
+      });
       expect(openChat).toHaveBeenCalledTimes(1);
-      expect(events).toHaveLength(1);
-      expect(events[0]?.botId).toBe("b1");
+      expect(events).toEqual(["b1"]);
       await vi.advanceTimersByTimeAsync(80);
-      expect(events).toHaveLength(1);
+      expect(events).toEqual(["b1"]);
     } finally {
-      window.removeEventListener(COMPANION_START_VOICE_EVENT, listener);
+      unregister?.();
       dispose();
       vi.useRealTimers();
     }
@@ -1953,21 +1952,20 @@ describe("desktop companion voice state and stopVoice", () => {
         });
         return disposeRoot;
       });
-      const dispatch = vi.spyOn(window, "dispatchEvent");
+      const startVoice = vi.fn();
+      let unregister: (() => void) | null = null;
       try {
         flush();
         relay.send?.({ type: "startVoice", botId: "b1" });
         await vi.advanceTimersByTimeAsync(700);
-        const attempts = () =>
-          dispatch.mock.calls.filter(
-            ([event]) => (event as Event).type === COMPANION_START_VOICE_EVENT,
-          ).length;
-        const seen = attempts();
-        expect(seen).toBeGreaterThan(1);
-        await vi.advanceTimersByTimeAsync(500);
-        expect(attempts()).toBe(seen);
+        unregister = registerCompanionStartController({
+          botId: () => "b1",
+          startVoice,
+          startDictation: () => {},
+        });
+        expect(startVoice).not.toHaveBeenCalled();
       } finally {
-        dispatch.mockRestore();
+        unregister?.();
         dispose();
       }
     } finally {
@@ -2364,7 +2362,12 @@ describe("desktop companion voice state and stopVoice", () => {
         });
         return disposeRoot;
       });
-      const dispatch = vi.spyOn(window, "dispatchEvent");
+      const startVoice = vi.fn();
+      const unregister = registerCompanionStartController({
+        botId: () => "b1",
+        startVoice,
+        startDictation: () => {},
+      });
       try {
         flush();
         relay.send?.({ type: "startVoice", botId: "b1" });
@@ -2372,12 +2375,9 @@ describe("desktop companion voice state and stopVoice", () => {
         relay.send?.({ type: "stopVoice" });
         resolveOpenChat();
         await vi.advanceTimersByTimeAsync(700);
-        const startDispatches = dispatch.mock.calls.filter(
-          ([event]) => (event as Event).type === COMPANION_START_VOICE_EVENT,
-        );
-        expect(startDispatches).toHaveLength(0);
+        expect(startVoice).not.toHaveBeenCalled();
       } finally {
-        dispatch.mockRestore();
+        unregister();
         dispose();
       }
     } finally {
@@ -2455,29 +2455,26 @@ describe("desktop companion voice state and stopVoice", () => {
       });
       const voiceEvents: string[] = [];
       const dictationEvents: string[] = [];
-      const onVoice = (event: Event) => {
-        const detail = (event as CustomEvent<{ botId?: string }>).detail;
-        voiceEvents.push(detail?.botId ?? "");
-      };
-      const onDictation = (event: Event) => {
-        const detail = (event as CustomEvent<{ botId?: string }>).detail;
-        dictationEvents.push(detail?.botId ?? "");
-      };
-      window.addEventListener(COMPANION_START_VOICE_EVENT, onVoice);
-      window.addEventListener(COMPANION_START_DICTATION_EVENT, onDictation);
+      let unregisterB1: (() => void) | null = null;
+      const mountB1Controller = () =>
+        registerCompanionStartController({
+          botId: () => "b1",
+          startVoice: () => voiceEvents.push("b1"),
+          startDictation: () => dictationEvents.push("b1"),
+        });
       try {
         flush();
 
-        // 1. stopVoice cancels an active retry loop once dispatching has begun.
+        // 1. stopVoice cancels a pending start slot before any Composer mounts.
         relay.send?.({ type: "startVoice", botId: "b1" });
         await Promise.resolve();
         openChatResolvers.shift()?.();
         await Promise.resolve();
         await Promise.resolve();
-        expect(voiceEvents).toEqual(["b1"]);
         relay.send?.({ type: "stopVoice" });
+        unregisterB1 = mountB1Controller();
         await vi.advanceTimersByTimeAsync(200);
-        expect(voiceEvents).toEqual(["b1"]);
+        expect(voiceEvents).toEqual([]);
 
         // 2. A newer startVoice supersedes an older in-flight startVoice.
         voiceEvents.length = 0;
@@ -2511,7 +2508,7 @@ describe("desktop companion voice state and stopVoice", () => {
         await Promise.resolve();
         expect(dictationEvents).toEqual(["b1"]);
 
-        // 4. Cleanup cancels both pending async starts and retry loops without leaks.
+        // 4. Cleanup cancels both pending async starts and pending slots without leaks.
         voiceEvents.length = 0;
         dictationEvents.length = 0;
         relay.send?.({ type: "startVoice", botId: "b2" }); // awaits chat_open
@@ -2526,8 +2523,7 @@ describe("desktop companion voice state and stopVoice", () => {
         expect(voiceEvents).toEqual([]);
         expect(dictationEvents).toEqual([]);
       } finally {
-        window.removeEventListener(COMPANION_START_VOICE_EVENT, onVoice);
-        window.removeEventListener(COMPANION_START_DICTATION_EVENT, onDictation);
+        unregisterB1?.();
         dispose();
       }
     } finally {

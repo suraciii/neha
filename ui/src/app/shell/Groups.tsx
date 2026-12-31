@@ -25,6 +25,7 @@ import DialogShell from "@/shared/ui/DialogShell";
 import { Field, Input } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
+import "./Groups.css";
 
 interface GroupRowProps {
   group: Group;

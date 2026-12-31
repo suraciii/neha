@@ -89,6 +89,7 @@ import {
 } from "./suggestions";
 import { JobStop, WaitJobline, WorkJobline, waitingOnUser } from "./TimelineJoblines";
 import type { MessageTimelineController } from "./useMessageTimeline";
+import "./MessageTimeline.css";
 
 export { MessageActions } from "./messageActions";
 

@@ -1,0 +1,155 @@
+@layer shell {
+  /* The desktop shell supplies the current Space and the count of other waits. */
+
+  .spacechip {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-2);
+    flex: 0 1 auto;
+    min-width: 0;
+    height: var(--h-ctl-sm);
+    padding: 0 var(--sp-2) 0 var(--sp-1);
+    border-radius: var(--r-md);
+    color: var(--ink);
+    text-align: left;
+  }
+
+  /* The desktop shell's own Space is one compact icon: the name stays in the
+     button's label and tooltip, and the wait count still stands beside it. */
+
+  @media (width > 900px) {
+    .roster__head .spacechip--compact {
+      position: relative;
+      gap: 4px;
+      padding: 0 6px 0 4px;
+    }
+
+    .roster__head .spacechip--compact .spacechip__label {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+    }
+  }
+
+  .spacechip__label {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: var(--text-md);
+    font-weight: 500;
+    letter-spacing: var(--tracking-tight);
+  }
+
+  .spacechip__caret {
+    flex: none;
+    color: var(--ink-4);
+  }
+
+  /* The count of the waits in the other Spaces: an ink badge, because the
+   attention state is the ink itself. */
+
+  .spacechip__count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    min-width: 20px;
+    height: 20px;
+    padding: 0 6px;
+    border-radius: var(--r-pill);
+    background: var(--attention);
+    color: var(--attention-ink);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* A browser reaches one Hosted Space, so its chip needs no shell: it anchors
+   its own quiet menu. The wrap holds the chip's room and the menu's place. */
+
+  .spacechip-wrap {
+    position: relative;
+    display: flex;
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+
+  .spacechip-wrap .spacechip {
+    max-width: 100%;
+  }
+
+  .spacechip__menu {
+    width: min(288px, calc(100vw - 96px));
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  /* The menu's head repeats the chip's own mark and name, so the Space it
+   belongs to reads before its actions. */
+
+  .spacechip__heading {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+  }
+
+  .spacechip__name {
+    min-width: 0;
+  }
+
+  /* The inline invitation field keeps the menu's rhythm: a 40px field, an
+   actionable error under it, and the two actions below. */
+
+  .spacejoin {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+    padding: 2px 6px 6px;
+  }
+
+  .spacejoin__input {
+    min-height: var(--h-ctl-md);
+  }
+
+  .spacejoin__error {
+    margin: 0 2px;
+    color: var(--danger);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+  }
+
+  .spacejoin__actions {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--sp-2);
+  }
+
+  @media (max-width: 900px) {
+    .spacechip {
+      height: var(--h-ctl-lg);
+    }
+
+    .roster__head .spacechip {
+      padding-inline-start: 0;
+    }
+
+    .roster__head .spacechip__label {
+      font-size: var(--text-title);
+      font-weight: 600;
+    }
+
+    .spacejoin__input {
+      min-height: var(--h-ctl-lg);
+    }
+
+    .spacejoin__actions .btn {
+      min-height: var(--h-ctl-lg);
+    }
+  }
+}

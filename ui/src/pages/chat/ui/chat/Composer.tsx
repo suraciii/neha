@@ -16,12 +16,13 @@ import { BotAvatar } from "@/entities/bot";
 import type { AccountCreditSummary, Bot, ThinkingLevel } from "@/shared/api";
 import { formatBytes } from "@/shared/api";
 import {
-  COMPANION_START_DICTATION_EVENT,
-  COMPANION_START_VOICE_EVENT,
+  notifyCompanionStartControllerReady,
   preflightDesktopVoiceStart,
+  registerCompanionStartController,
   releaseDesktopVoiceStart,
 } from "@/shared/desktop";
 import {
+  applyDictationRestore,
   botVoiceChoice,
   DICTATION_WAVE_BAR_FACTORS,
   dictationBarHeight,
@@ -81,6 +82,7 @@ import type { ChatStatusView } from "./status";
 import { type ComposerController, type ComposerModelChoice, isImageFile } from "./useComposer";
 import { useComposerFit } from "./useComposerFit";
 import "./Composer.group.css";
+import "./Composer.css";
 
 const VoiceDock = lazy(() => import("./VoiceDock"));
 
@@ -626,18 +628,14 @@ export default function Composer(props: ComposerProps) {
   function restoreDictation(): boolean {
     const info = restore();
     if (info === null) return false;
-    if (view.session.draft().slice(info.start, info.end) !== info.inserted) {
-      setRestore(null);
-      return false;
-    }
-    const value = `${view.session.draft().slice(0, info.start)}${info.rawText}${view.session.draft().slice(info.end)}`;
     setRestore(null);
-    composer.edit(value);
-    const caret = info.start + info.rawText.length;
+    const restored = applyDictationRestore(view.session.draft(), info);
+    if (restored === null) return false;
+    composer.edit(restored.value);
     queueMicrotask(() => {
       if (!inputEl) return;
       inputEl.focus();
-      inputEl.setSelectionRange(caret, caret);
+      inputEl.setSelectionRange(restored.caret, restored.caret);
     });
     return true;
   }
@@ -894,20 +892,6 @@ export default function Composer(props: ComposerProps) {
     clearPress();
     void dictation.cancel();
   };
-  const onCompanionStartVoice = (event: Event) => {
-    const detail = (event as CustomEvent<{ botId?: string; onHandled?: () => void }>).detail;
-    if (detail?.botId && view.team.bot()?.id !== detail.botId) return;
-    openVoiceDock();
-    detail?.onHandled?.();
-  };
-  const onCompanionStartDictation = (event: Event) => {
-    const detail = (event as CustomEvent<{ botId?: string; onHandled?: () => void }>).detail;
-    if (detail?.botId && view.team.bot()?.id !== detail.botId) return;
-    if (!micDisabled() && voiceSupported() && !dictating()) {
-      void dictation.start();
-    }
-    detail?.onHandled?.();
-  };
   const onVisibilityChange = () => {
     if (document.hidden) onWindowHidden();
   };
@@ -916,8 +900,6 @@ export default function Composer(props: ComposerProps) {
   window.addEventListener("keydown", onShortcutKeyDown);
   window.addEventListener("keyup", onShortcutKeyUp);
   window.addEventListener("blur", onShortcutBlur);
-  window.addEventListener(COMPANION_START_VOICE_EVENT, onCompanionStartVoice);
-  window.addEventListener(COMPANION_START_DICTATION_EVENT, onCompanionStartDictation);
 
   // Any other draft change (a send, a suggestion, a restored failure) retires
   // the one-shot Restore offer; a matching insertion keeps it.
@@ -990,6 +972,36 @@ export default function Composer(props: ComposerProps) {
       });
     },
   );
+  // Register after conversationKey/retiring reset effects so switching from
+  // Bot A to Bot B cleans up Bot A's voice/dictation before delivering a
+  // queued Companion start for Bot B, and so mount-time registration runs in
+  // the effect flush rather than mid-render before cleanup is installed.
+  const companionController = {
+    botId: () => untrack(() => view.team.bot()?.id),
+    startVoice: () => untrack(() => openVoiceDock()),
+    startDictation: () =>
+      untrack(() => {
+        if (!micDisabled() && voiceSupported() && !dictating()) {
+          void dictation.start();
+        }
+      }),
+  };
+  let unregisterCompanionController: (() => void) | null = null;
+  createEffect(
+    () => view.team.bot()?.id,
+    () => {
+      if (unregisterCompanionController === null) {
+        unregisterCompanionController = registerCompanionStartController(companionController);
+        return;
+      }
+      // Wait one microtask so signal writes queued by conversationKey's
+      // stopVoiceDock() / dictation.cancel() commit before delivering a
+      // pending start for the newly selected Bot.
+      queueMicrotask(() => {
+        if (!gone()) notifyCompanionStartControllerReady(companionController);
+      });
+    },
+  );
   onCleanup(() => {
     releaseDesktopVoiceStart();
     document.removeEventListener("visibilitychange", onVisibilityChange);
@@ -997,8 +1009,8 @@ export default function Composer(props: ComposerProps) {
     window.removeEventListener("keydown", onShortcutKeyDown);
     window.removeEventListener("keyup", onShortcutKeyUp);
     window.removeEventListener("blur", onShortcutBlur);
-    window.removeEventListener(COMPANION_START_VOICE_EVENT, onCompanionStartVoice);
-    window.removeEventListener(COMPANION_START_DICTATION_EVENT, onCompanionStartDictation);
+    unregisterCompanionController?.();
+    unregisterCompanionController = null;
     dictationHold = false;
     detachPressListeners();
     if (press?.timer !== undefined) clearTimeout(press.timer);
