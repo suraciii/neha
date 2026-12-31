@@ -3282,23 +3282,39 @@ describe("the runtime's one-time Composer focus request", () => {
     await fixture.value.selectChat(chat);
     fixture.value.backToList();
     flush();
-    let release!: () => void;
-    const held = new Promise<void>((resolve) => {
-      release = resolve;
+    let releaseRead!: () => void;
+    let releaseAux!: () => void;
+    const heldRead = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
+    const heldAux = new Promise<void>((resolve) => {
+      releaseAux = resolve;
     });
     const original = fixture.command.getMockImplementation()!;
     fixture.command.mockImplementation(async (name: string) => {
-      if (name === "file_list") await held;
+      if (name === "chat_read") await heldRead;
+      if (name === "file_list") await heldAux;
       return original(name);
     });
 
     const opening = fixture.value.openBotChat(bot, { focusComposer: true });
     await vi.waitFor(() =>
+      expect(fixture.command).toHaveBeenCalledWith("chat_read", expect.anything()),
+    );
+    await vi.waitFor(() =>
       expect(fixture.command).toHaveBeenCalledWith("file_list", expect.anything()),
     );
     await vi.waitFor(() => expect(fixture.value.composerFocus()).not.toBeNull());
-    release();
+    const first = fixture.value.composerFocus()!;
+    flush(() => fixture.value.consumeComposerFocus(first.request));
+    expect(fixture.value.composerFocus()).toBeNull();
+    releaseRead();
+    await settleMicrotasks();
+    expect(fixture.value.composerFocus()).toBeNull();
+    releaseAux();
     await opening;
+    flush();
+    expect(fixture.value.composerFocus()).toBeNull();
   });
 
   it("drops a late request when the Board inbox opened and closed while reading", async () => {

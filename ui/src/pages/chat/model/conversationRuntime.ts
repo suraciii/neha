@@ -1156,11 +1156,13 @@ export function createConversationRuntime(deps: ConversationDeps) {
       deps.handOffChat(id);
       deps.epochs.bumpNavigation();
       const navigation = deps.epochs.navigation();
+      let focusRequested = false;
       const requestFocusIfCurrent = () => {
-        if (options.focusComposer !== true) return;
+        if (focusRequested || options.focusComposer !== true) return;
         if (deps.epochs.session() !== session) return;
         if (generation !== deps.epochs.run()) return;
         if (navigation !== deps.epochs.navigation()) return;
+        focusRequested = true;
         deps.requestComposerFocus(id);
       };
       const computerGeneration = deps.computerChangeGeneration();
