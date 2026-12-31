@@ -1,4 +1,13 @@
-import { createEffect, createMemo, createSignal, For, Loading, onCleanup, Show } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  Loading,
+  onCleanup,
+  Show,
+  untrack,
+} from "solid-js";
 import type {
   Account,
   AttentionEntry,
@@ -35,6 +44,7 @@ import {
   taskPermissions,
   taskRequestEntries,
 } from "@/shared/lib/domain";
+import { ProtocolError } from "@/shared/lib/errors";
 import { dateTimeLabel, plainPreview } from "@/shared/lib/format";
 import { createNarrowViewport } from "@/shared/lib/interaction";
 import { createHistoryDialog } from "@/shared/lib/navigation";
@@ -52,6 +62,7 @@ import TabBar, { Tab, TabPanel } from "@/shared/ui/TabBar";
 import { BackgroundProcessesPill } from "@/widgets/background-processes";
 import TaskFormSheet from "@/widgets/task-form-sheet";
 import { BoardTaskFilter, BoardTaskLanes, focusTaskFilterAfterClear } from "@/widgets/task-lanes";
+import type { BoardDetailCache, BoardDetailCacheToken } from "../model/boardDetailCache";
 import { boardCommandError } from "../model/errors";
 import BoardCanvas from "./BoardCanvas";
 import BoardLibrary from "./BoardLibrary";
@@ -95,6 +106,11 @@ interface BoardViewProps {
   // Unread Task Threads inside this Board, keyed by Thread root id.
   unreadThreads?: Record<string, UnreadThreadSummary>;
   commands: Commands;
+  // The Boards store's Board detail snapshots; absent in isolated view tests.
+  detailCache?: BoardDetailCache;
+  // The Boards store's Tasks and whether they answered, used to seed a cold open.
+  storeTasks?: () => TaskView[];
+  storeTasksLoaded?: () => boolean;
   // Moves when a Board, Task, Canvas, or Message event arrives.
   events: () => number;
   openings: number;
@@ -112,6 +128,18 @@ interface BoardViewProps {
   onOpenTask: (task: TaskView, options?: TaskOpenOptions, board?: Board) => void;
   // Consumes a Board focus request once this open Board applied it.
   onClearBoardFocus?: () => void;
+}
+
+function isAccessLost(reason: unknown): boolean {
+  if (reason instanceof ProtocolError) {
+    return reason.code === "forbidden" || reason.code === "not_found";
+  }
+  if (typeof reason === "object" && reason !== null) {
+    const value = reason as { code?: unknown; status?: unknown };
+    if (value.code === "forbidden" || value.code === "not_found") return true;
+    if (value.status === 403 || value.status === 404) return true;
+  }
+  return false;
 }
 
 // One standalone Board: its Tasks, Canvas, and Library. The Board is a
@@ -163,6 +191,16 @@ export default function BoardView(props: BoardViewProps) {
   const requestQueue = createHistoryDialog({ isMobile: narrow, key: "BoardRequests" });
   let boardGeneration = 0;
   let taskGeneration = 0;
+  let boardToken: BoardDetailCacheToken | undefined;
+  let boardFresh = false;
+  let tasksFresh = false;
+  let currentBoardId = untrack(() => props.boardId);
+  let snapshotBoard: Board | null = null;
+  let snapshotTasks: TaskView[] = [];
+  let snapshotTitles: Record<string, string> = {};
+  let snapshotFiles: Record<string, FileSummary> = {};
+  let snapshotThreadHints: Record<string, { file?: string; page?: boolean }> = {};
+  let snapshotReplyCounts: Record<string, number> = {};
   let moreTrigger: HTMLButtonElement | undefined;
   let mainPane: HTMLDivElement | undefined;
   const [headerElement, setHeaderElement] = createSignal<HTMLElement>();
@@ -246,6 +284,22 @@ export default function BoardView(props: BoardViewProps) {
     return preview !== undefined && preview.trim() !== "" ? preview : t("boards.task.untitled");
   }
 
+  function commitBoardSnapshot(): void {
+    const cache = props.detailCache;
+    const token = boardToken;
+    const shown = snapshotBoard;
+    if (!cache || !token || !boardFresh || !tasksFresh || shown === null) return;
+    if (token.boardId !== currentBoardId || currentBoardId !== props.boardId) return;
+    cache.commit(currentBoardId, token, {
+      board: shown,
+      tasks: snapshotTasks,
+      titles: snapshotTitles,
+      files: snapshotFiles,
+      threadHints: snapshotThreadHints,
+      replyCounts: snapshotReplyCounts,
+    });
+  }
+
   async function loadBoard(boardId = props.boardId, commands = props.commands): Promise<void> {
     const current = ++boardGeneration;
     try {
@@ -254,16 +308,25 @@ export default function BoardView(props: BoardViewProps) {
       if (!answer.standalone) {
         // A legacy Board attached to a Group has no standalone container; it
         // must never be drawn as a Chat or Group surface.
+        props.detailCache?.evict(boardId);
+        snapshotBoard = null;
         setBoard(null);
         setError(t("boards.legacy"));
         setStatus("error");
         return;
       }
+      snapshotBoard = answer;
       setBoard(answer);
       setError(null);
       setStatus("ready");
+      if (boardId === currentBoardId && boardId === props.boardId) {
+        boardFresh = true;
+        commitBoardSnapshot();
+      }
     } catch (reason) {
       if (current !== boardGeneration) return;
+      if (isAccessLost(reason)) props.detailCache?.evict(boardId);
+      else props.detailCache?.markDirty(boardId);
       setError(boardCommandError(reason));
       setStatus("error");
     }
@@ -274,6 +337,10 @@ export default function BoardView(props: BoardViewProps) {
   async function retry(): Promise<void> {
     setStatus("loading");
     setError(null);
+    boardToken = props.detailCache?.beginFetch(props.boardId);
+    boardFresh = false;
+    tasksFresh = false;
+    currentBoardId = props.boardId;
     await Promise.all([loadBoard(), loadTasks()]);
   }
 
@@ -283,13 +350,20 @@ export default function BoardView(props: BoardViewProps) {
       const answer = await commands.command("task_list", { board: boardId });
       if (current !== taskGeneration) return;
       const rows = Array.isArray(answer) ? answer : [];
+      snapshotTasks = rows;
       setTasks(rows);
       setTasksError(null);
       applyFocus(rows);
+      if (boardId === currentBoardId && boardId === props.boardId) {
+        tasksFresh = true;
+        commitBoardSnapshot();
+      }
       void loadThreads();
       void loadFiles();
     } catch (reason) {
       if (current !== taskGeneration) return;
+      if (isAccessLost(reason)) props.detailCache?.evict(boardId);
+      else props.detailCache?.markDirty(boardId);
       setTasksError(boardCommandError(reason));
     } finally {
       if (current === taskGeneration) setTasksLoading(false);
@@ -305,39 +379,41 @@ export default function BoardView(props: BoardViewProps) {
       const summaries = (Array.isArray(rows) ? rows : []).filter(
         (summary: ThreadSummary) => summary.thread.chat === boardId,
       );
-      setTitles(
-        Object.fromEntries(
-          summaries.map(
-            (summary: ThreadSummary) =>
-              [summary.thread.id, plainPreview(summary.thread.preview)] as const,
-          ),
+      const nextTitles = Object.fromEntries(
+        summaries.map(
+          (summary: ThreadSummary) =>
+            [summary.thread.id, plainPreview(summary.thread.preview)] as const,
         ),
       );
-      setReplyCounts(
-        Object.fromEntries(
-          summaries.map(
-            (summary: ThreadSummary) => [summary.thread.id, summary.thread.reply_count] as const,
-          ),
+      const nextReplyCounts = Object.fromEntries(
+        summaries.map(
+          (summary: ThreadSummary) => [summary.thread.id, summary.thread.reply_count] as const,
         ),
       );
-      setThreadHints(
-        Object.fromEntries(
-          summaries.map((summary: ThreadSummary) => {
-            const latest = summary.thread.latest;
-            return [
-              summary.thread.id,
-              {
-                file: latest?.file ?? summary.thread.file ?? undefined,
-                page: summary.thread.card === "page" || latest?.card === "page",
-              },
-            ] as const;
-          }),
-        ),
+      const nextHints = Object.fromEntries(
+        summaries.map((summary: ThreadSummary) => {
+          const latest = summary.thread.latest;
+          return [
+            summary.thread.id,
+            {
+              file: latest?.file ?? summary.thread.file ?? undefined,
+              page: summary.thread.card === "page" || latest?.card === "page",
+            },
+          ] as const;
+        }),
       );
+      snapshotTitles = nextTitles;
+      snapshotReplyCounts = nextReplyCounts;
+      snapshotThreadHints = nextHints;
+      setTitles(nextTitles);
+      setReplyCounts(nextReplyCounts);
+      setThreadHints(nextHints);
+      commitBoardSnapshot();
     } catch {
       // A Thread preview is decoration: the Task keeps its own id when the
       // summaries cannot be read.
       if (current !== taskGeneration || boardId !== props.boardId) return;
+      snapshotThreadHints = {};
       setThreadHints({});
     }
   }
@@ -348,10 +424,14 @@ export default function BoardView(props: BoardViewProps) {
     try {
       const rows = await props.commands.command("file_list", { chat: props.boardId });
       if (current !== taskGeneration || boardId !== props.boardId) return;
-      setFiles(Object.fromEntries(rows.map((file) => [file.id, file])));
+      snapshotFiles = Object.fromEntries(rows.map((file) => [file.id, file]));
+      setFiles(snapshotFiles);
+      commitBoardSnapshot();
     } catch {
       // A Thread still shows its File rows by id when the names are unavailable.
       if (current !== taskGeneration || boardId !== props.boardId) return;
+      snapshotFiles = {};
+      snapshotThreadHints = {};
       setFiles({});
       setThreadHints({});
     }
@@ -583,16 +663,27 @@ export default function BoardView(props: BoardViewProps) {
     () => [props.boardId, props.events(), props.openings, props.commands] as const,
     ([id, , , commands], previous) => {
       const changed = previous === undefined || previous[0] !== id;
+      boardToken = untrack(() => props.detailCache?.beginFetch(id));
+      boardFresh = false;
+      tasksFresh = false;
+      currentBoardId = id;
       if (changed) {
         setStatus("loading");
         setBoard(null);
         setTab("tasks");
         setTasks([]);
         setTasksLoading(true);
+        setTasksError(null);
         setTitles({});
         setFiles({});
         setThreadHints({});
         setReplyCounts({});
+        snapshotBoard = null;
+        snapshotTasks = [];
+        snapshotTitles = {};
+        snapshotFiles = {};
+        snapshotThreadHints = {};
+        snapshotReplyCounts = {};
         requestQueue.leave();
         setRequestNotice(null);
         setInfoOpen(false);
@@ -612,6 +703,45 @@ export default function BoardView(props: BoardViewProps) {
         returnBoard = null;
         appliedFocus = 0;
         appliedReveal = 0;
+        const cached = untrack(() => props.detailCache?.get(id));
+        if (cached) {
+          snapshotBoard = cached.board;
+          snapshotTasks = cached.tasks;
+          snapshotTitles = cached.titles;
+          snapshotFiles = cached.files;
+          snapshotThreadHints = cached.threadHints;
+          snapshotReplyCounts = cached.replyCounts;
+          setBoard(cached.board);
+          setStatus("ready");
+          setError(null);
+          setTasks(cached.tasks);
+          setTasksLoading(false);
+          setTasksError(null);
+          setTitles(cached.titles);
+          setFiles(cached.files);
+          setThreadHints(cached.threadHints);
+          setReplyCounts(cached.replyCounts);
+        } else {
+          const seedBoard =
+            untrack(() =>
+              props.boards.find((known) => known.board === id && known.standalone !== false),
+            ) ?? null;
+          if (seedBoard !== null) {
+            snapshotBoard = seedBoard;
+            setBoard(seedBoard);
+            setStatus("ready");
+            setError(null);
+            const seedTasks = untrack(() => props.storeTasks?.() ?? []).filter(
+              (task) => task.group === id,
+            );
+            if (untrack(() => props.storeTasksLoaded?.()) === true || seedTasks.length > 0) {
+              snapshotTasks = seedTasks;
+              setTasks(seedTasks);
+              setTasksLoading(false);
+              setTasksError(null);
+            }
+          }
+        }
       }
       void loadBoard(id, commands);
       void loadTasks(id, commands);
@@ -731,6 +861,7 @@ export default function BoardView(props: BoardViewProps) {
     setActionError(null);
     try {
       await props.commands.command("board_delete", { board: props.boardId });
+      props.detailCache?.evict(props.boardId);
       await props.refreshBoards();
       props.onBack();
     } catch (reason) {
@@ -1195,6 +1326,14 @@ export default function BoardView(props: BoardViewProps) {
                   bots={props.bots}
                   commands={props.commands}
                   onCanvasSaved={(saved) => {
+                    snapshotBoard =
+                      snapshotBoard !== null && snapshotBoard.board === current().board
+                        ? {
+                            ...snapshotBoard,
+                            canvas: saved,
+                            canvas_present: saved.content.trim() !== "",
+                          }
+                        : snapshotBoard;
                     setBoard((shown) =>
                       shown && shown.board === current().board
                         ? {
@@ -1204,6 +1343,7 @@ export default function BoardView(props: BoardViewProps) {
                           }
                         : shown,
                     );
+                    commitBoardSnapshot();
                   }}
                 />
               </Show>

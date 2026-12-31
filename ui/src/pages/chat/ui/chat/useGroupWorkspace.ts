@@ -17,6 +17,7 @@ import {
   readGroupViewPreference,
   writeGroupViewPreference,
 } from "../../model/groupView";
+import type { ThreadCache } from "../../model/threadCache";
 import { type ThreadWaiting, waitingByThread } from "../../model/threadWaiting";
 import type { ChatViewProps } from "./props";
 
@@ -42,6 +43,7 @@ export interface ChatGroupWorkspaceOptions {
   closeThread: (restoreFocus?: boolean) => void;
   hasRecordedOverlay: (conversationId: string) => boolean;
   restoreRecordedOverlay: (conversationId: string, retiring: boolean) => void;
+  threadCache?: ThreadCache;
 }
 
 // Stable empty values a one-to-one Chat reads instead of rebuilding Group
@@ -70,6 +72,7 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
     closeThread,
     hasRecordedOverlay,
     restoreRecordedOverlay,
+    threadCache,
   } = options;
 
   const [summaries, setSummaries] = createSignal<ThreadSummary[]>([]);
@@ -193,6 +196,7 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
   const [restoringGroup, setRestoringGroup] = createSignal(false);
   const [restoreGroupError, setRestoreGroupError] = createSignal<string | null>(null);
   let appliedSavedGroupViewFor: string | null = null;
+  let hydratedGroup: string | null = null;
   let summaryGeneration = 0;
   // The Group the held Threads belong to, so another Group never inherits them.
   const [summariesGroup, setSummariesGroup] = createSignal<string | null>(null);
@@ -208,11 +212,19 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
       setSummaries([]);
       setSummariesLoaded(false);
       setSummariesError(null);
+      const cached = threadCache?.getGroup(group);
+      if (cached?.summariesLoaded) {
+        setSummaries(cached.summaries);
+        setSummariesLoaded(true);
+        setSummariesLoading(false);
+        untrack(() => ports.session.onGroupThreadsLoaded()?.(group, cached.summaries));
+      }
     }
     // Only a first read has nothing to draw while it waits; a refresh keeps
     // the Threads the reader already sees.
     if (!untrack(summariesLoaded)) setSummariesLoading(true);
     setSummariesError(null);
+    const token = threadCache?.beginGroupFetch(group, "summaries");
     try {
       const answer = await ports.workspace.commands.command("group_threads_list", {
         group,
@@ -223,11 +235,13 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
       ports.session.onGroupThreadsLoaded()?.(group, list);
       setSummariesLoaded(true);
       setSummariesLoading(false);
+      if (token) threadCache?.commitGroup(group, token, { summaries: list });
       return list;
     } catch (reason) {
       if (current !== summaryGeneration) return null;
       setSummariesError(messageFor(reason));
       setSummariesLoading(false);
+      if (token) threadCache?.markGroupDirty(group);
       return null;
     }
   }
@@ -252,37 +266,64 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
     };
   }
 
+  function applyTaskViewPreference(group: string, loaded: TaskView[]) {
+    const hasActiveTasks = loaded.some((task) => task.state !== "canceled");
+    if (!hasActiveTasks && untrack(groupView) === "board") {
+      setGroupView("stream");
+      writeGroupViewPreference(ports.workspace.account().id, group, "stream");
+    }
+    const savedView = readGroupViewPreference(ports.workspace.account().id, group);
+    if (
+      hasActiveTasks &&
+      appliedSavedGroupViewFor !== group &&
+      untrack(groupView) === "stream" &&
+      savedView === "board"
+    ) {
+      appliedSavedGroupViewFor = group;
+      setGroupView("board");
+    } else if (!hasActiveTasks && appliedSavedGroupViewFor !== group && savedView === "board") {
+      appliedSavedGroupViewFor = group;
+      writeGroupViewPreference(ports.workspace.account().id, group, "stream");
+    } else if (appliedSavedGroupViewFor !== group) {
+      appliedSavedGroupViewFor = group;
+    }
+  }
+
+  function hydrateCachedGroup(group: string) {
+    if (hydratedGroup === group) return;
+    hydratedGroup = group;
+    const cached = threadCache?.getGroup(group);
+    if (!cached) return;
+    if (cached.summariesLoaded) {
+      setSummariesGroup(group);
+      setSummaries(cached.summaries);
+      setSummariesLoaded(true);
+      setSummariesLoading(false);
+      setSummariesError(null);
+      ports.session.onGroupThreadsLoaded()?.(group, cached.summaries);
+    }
+    if (cached.tasksLoaded) {
+      setTasks(cached.tasks);
+      setTasksError(null);
+      applyTaskViewPreference(group, cached.tasks);
+    }
+  }
+
   async function loadTasks(group: string) {
     const current = ++taskGeneration;
     setTasksError(null);
+    const token = threadCache?.beginGroupFetch(group, "tasks");
     try {
       const answer = await ports.workspace.commands.command("task_list", { group });
       if (current !== taskGeneration) return;
       const loaded = Array.isArray(answer) ? answer : [];
       setTasks(loaded);
-      const hasActiveTasks = loaded.some((task) => task.state !== "canceled");
-      if (!hasActiveTasks && untrack(groupView) === "board") {
-        setGroupView("stream");
-        writeGroupViewPreference(ports.workspace.account().id, group, "stream");
-      }
-      const savedView = readGroupViewPreference(ports.workspace.account().id, group);
-      if (
-        hasActiveTasks &&
-        appliedSavedGroupViewFor !== group &&
-        untrack(groupView) === "stream" &&
-        savedView === "board"
-      ) {
-        appliedSavedGroupViewFor = group;
-        setGroupView("board");
-      } else if (!hasActiveTasks && appliedSavedGroupViewFor !== group && savedView === "board") {
-        appliedSavedGroupViewFor = group;
-        writeGroupViewPreference(ports.workspace.account().id, group, "stream");
-      } else if (appliedSavedGroupViewFor !== group) {
-        appliedSavedGroupViewFor = group;
-      }
+      applyTaskViewPreference(group, loaded);
+      if (token) threadCache?.commitGroup(group, token, { tasks: loaded });
     } catch (reason) {
       if (current !== taskGeneration) return;
       setTasksError(messageFor(reason));
+      if (token) threadCache?.markGroupDirty(group);
     }
   }
 
@@ -355,6 +396,8 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
         setSummariesError(null);
         setTasks([]);
         setTaskForm(null);
+        hydratedGroup = null;
+        if (group !== null) untrack(() => hydrateCachedGroup(group));
       }
       // A deep link records the Thread it opens in history after the Group
       // arrives, so every answer about the Group offers to restore it. A Group

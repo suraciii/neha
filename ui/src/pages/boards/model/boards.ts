@@ -4,6 +4,7 @@
 import { createEffect, createSignal, untrack } from "solid-js";
 import type { BoardView, Commands, TaskView } from "@/shared/api";
 import { messageFor } from "@/shared/lib/errors";
+import { type BoardDetailCache, createBoardDetailCache } from "./boardDetailCache";
 
 export type BoardsStatus = "loading" | "ready" | "error";
 
@@ -23,6 +24,10 @@ export interface BoardsStore {
   tasks: () => TaskView[];
   status: () => BoardsStatus;
   error: () => string | null;
+  // Whether the current Task list has answered since the last reset.
+  tasksLoaded: () => boolean;
+  // The Board detail snapshots the store owns for its signed-in session.
+  detailCache: BoardDetailCache;
   refresh: () => Promise<boolean>;
   // Forgets every row when the signed-in workspace ends. The next account
   // must never see the previous account's Boards while its own read is in
@@ -38,6 +43,8 @@ export function createBoardsStore(deps: BoardsStoreDeps): BoardsStore {
   const [tasks, setTasks] = createSignal<TaskView[]>([]);
   const [status, setStatus] = createSignal<BoardsStatus>("loading");
   const [error, setError] = createSignal<string | null>(null);
+  const [tasksLoaded, setTasksLoaded] = createSignal(false);
+  const detailCache = createBoardDetailCache();
   let generation = 0;
   let tasksGeneration = 0;
   let loaded = false;
@@ -48,6 +55,7 @@ export function createBoardsStore(deps: BoardsStoreDeps): BoardsStore {
       const answer = await deps.commands.command("task_list", {});
       if (current !== tasksGeneration) return;
       setTasks(Array.isArray(answer) ? answer : []);
+      setTasksLoaded(true);
     } catch {
       // Roster Task counts are secondary; keep the last known snapshot if a read fails.
     }
@@ -74,6 +82,7 @@ export function createBoardsStore(deps: BoardsStoreDeps): BoardsStore {
       );
       setActive(nextActive);
       setArchived(nextArchived);
+      detailCache.evictMissing([...nextActive, ...nextArchived].map((board) => board.board));
       setError(null);
       setStatus("ready");
       loaded = true;
@@ -82,6 +91,7 @@ export function createBoardsStore(deps: BoardsStoreDeps): BoardsStore {
       } else {
         tasksGeneration += 1;
         setTasks([]);
+        setTasksLoaded(true);
       }
       return true;
     } catch (reason) {
@@ -99,8 +109,10 @@ export function createBoardsStore(deps: BoardsStoreDeps): BoardsStore {
     setActive([]);
     setArchived([]);
     setTasks([]);
+    setTasksLoaded(false);
     setStatus("loading");
     setError(null);
+    detailCache.reset();
   }
 
   createEffect(
@@ -120,5 +132,15 @@ export function createBoardsStore(deps: BoardsStoreDeps): BoardsStore {
     },
   );
 
-  return { active, archived, tasks, status, error, refresh, reset };
+  return {
+    active,
+    archived,
+    tasks,
+    status,
+    error,
+    tasksLoaded,
+    detailCache,
+    refresh,
+    reset,
+  };
 }

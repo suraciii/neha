@@ -61,6 +61,7 @@ import {
   failureLooksLikeQueueExhausted,
   failureLooksLikeWakeTimeout,
   messageFor,
+  ProtocolError,
 } from "@/shared/lib/errors";
 import { dateTimeLabel } from "@/shared/lib/format";
 import { createCopyFeedback, createNarrowViewport } from "@/shared/lib/interaction";
@@ -89,6 +90,7 @@ import MessageFiles from "@/widgets/message-files";
 import { PageCard, pageCardReference } from "@/widgets/page-viewer";
 import { boardCommandError } from "../model/errors";
 import { mergeTaskApprovals, withApprovalDecision } from "../model/taskDialogData";
+import type { TaskThreadCache } from "../model/taskThreadCache";
 import "./TaskThread.css";
 
 // The Task discussion's only added affordance: a light copy control for one
@@ -162,6 +164,8 @@ export interface TaskThreadProps {
   kind: TaskSourceKind;
   containerId: string;
   task: TaskView;
+  // The Chat runtime's Thread snapshots; absent in isolated view tests.
+  threadCache?: TaskThreadCache;
   account: Account;
   users: User[];
   bots: Bot[];
@@ -221,21 +225,41 @@ export interface TaskThreadProps {
   onMarkThreadRead?: (conversationId: string, threadId: string, upToSeq?: string | null) => void;
 }
 
+function isAccessLost(reason: unknown): boolean {
+  if (reason instanceof ProtocolError) {
+    return reason.code === "forbidden" || reason.code === "not_found";
+  }
+  if (typeof reason === "object" && reason !== null) {
+    const value = reason as { code?: unknown; status?: unknown };
+    if (value.code === "forbidden" || value.code === "not_found") return true;
+    if (value.status === 403 || value.status === 404) return true;
+  }
+  return false;
+}
+
 // One Task's reading body: first the reader's Requests and the current block,
 // then its prerequisites and dependents, its accessible deliverables, and the
 // full work log or discussion. It reads the container's own record, never
 // another Task's discussion.
 export default function TaskThread(props: TaskThreadProps) {
-  const [messages, setMessages] = createSignal<Message[]>([]);
-  const [hasEarlier, setHasEarlier] = createSignal(false);
-  const [olderCursor, setOlderCursor] = createSignal<string | null>(null);
+  const initialCached = untrack(() =>
+    props.threadCache?.getThread(props.containerId, props.task.thread),
+  );
+  const [messages, setMessages] = createSignal<Message[]>(initialCached?.messages ?? []);
+  const [hasEarlier, setHasEarlier] = createSignal(initialCached?.hasEarlierMessages ?? false);
+  const [olderCursor, setOlderCursor] = createSignal<string | null>(
+    initialCached?.olderCursor ?? null,
+  );
   const [loadingEarlier, setLoadingEarlier] = createSignal(false);
-  const [loading, setLoading] = createSignal(true);
+  const [loading, setLoading] = createSignal(initialCached === undefined);
+  const [loaded, setLoaded] = createSignal(initialCached !== undefined);
   const [error, setError] = createSignal<string | null>(null);
-  const [approvals, setApprovals] = createSignal<Array<Approval | ApprovalAudienceView>>([]);
-  const [questions, setQuestions] = createSignal<QuestionView[]>([]);
-  const [wait, setWait] = createSignal<RunWait | null>(null);
-  const [runBot, setRunBot] = createSignal<string | null>(null);
+  const [approvals, setApprovals] = createSignal<Array<Approval | ApprovalAudienceView>>(
+    initialCached?.approvals ?? [],
+  );
+  const [questions, setQuestions] = createSignal<QuestionView[]>(initialCached?.questions ?? []);
+  const [wait, setWait] = createSignal<RunWait | null>(initialCached?.wait ?? null);
+  const [runBot, setRunBot] = createSignal<string | null>(initialCached?.runBot ?? null);
   const [answeredCredentials, setAnsweredCredentials] = createSignal<string[]>([]);
   const [busyApproval, setBusyApproval] = createSignal<string | null>(null);
   const [bulkApproving, setBulkApproving] = createSignal(false);
@@ -254,7 +278,8 @@ export default function TaskThread(props: TaskThreadProps) {
   let visitGeneration = 0;
   let cardsGeneration = 0;
   let pageTitleGeneration = 0;
-  let settled = false;
+  let settled = initialCached !== undefined;
+  let cardsReady = initialCached !== undefined;
   let lastEvent = -1;
   let lastRefresh = -1;
   let lastActiveRun: string | null | undefined;
@@ -345,9 +370,13 @@ export default function TaskThread(props: TaskThreadProps) {
     container = props.containerId,
     thread = props.task.thread,
     commands = props.commands,
+    options: { hot?: boolean } = {},
   ): Promise<void> {
     const current = ++generation;
-    if (!settled) setLoading(true);
+    const hot = options.hot === true;
+    const cache = untrack(() => props.threadCache);
+    const token = cache?.beginThreadFetch(container, thread);
+    if (!hot && !settled) setLoading(true);
     setError(null);
     try {
       const answer = await commands.command("conversation_read", {
@@ -367,6 +396,9 @@ export default function TaskThread(props: TaskThreadProps) {
       const firstLatest = nextPage[0];
       const latestIds = new Set(nextPage.map((message) => message.id));
       const overlaps = previous.some((message) => latestIds.has(message.id));
+      let merged: Message[];
+      let nextHasEarlier = page.has_more;
+      let nextOlderCursor = page.older_cursor ?? null;
       if (page.has_more && overlaps && firstLatest !== undefined) {
         const earlier = previous.filter(
           (message) =>
@@ -374,19 +406,55 @@ export default function TaskThread(props: TaskThreadProps) {
             !latestIds.has(message.id) &&
             compareSeq(message.seq, firstLatest.seq) < 0,
         );
-        const merged = [...earlier, ...nextPage];
-        setMessages(merged);
+        merged = [...earlier, ...nextPage];
         if (earlier.length === 0) {
-          setHasEarlier(page.has_more);
-          setOlderCursor(page.older_cursor ?? null);
+          nextHasEarlier = page.has_more;
+          nextOlderCursor = page.older_cursor ?? null;
+        } else {
+          nextHasEarlier = untrack(hasEarlier);
+          nextOlderCursor = untrack(olderCursor);
         }
       } else {
-        setMessages(nextPage);
-        setHasEarlier(page.has_more);
-        setOlderCursor(page.older_cursor ?? null);
+        merged = nextPage;
+      }
+      setMessages(merged);
+      setHasEarlier(nextHasEarlier);
+      setOlderCursor(nextOlderCursor);
+      setLoaded(true);
+      if (cache && token) {
+        const cards = cardsReady
+          ? {
+              approvals: untrack(approvals),
+              questions: untrack(questions),
+              wait: untrack(wait),
+              runBot: untrack(runBot),
+            }
+          : {};
+        cache.commitThread(container, thread, token, {
+          messages: merged,
+          hasEarlierMessages: nextHasEarlier,
+          olderCursor: nextOlderCursor,
+          ...cards,
+        });
       }
     } catch (reason) {
       if (current !== generation) return;
+      if (isAccessLost(reason)) {
+        cache?.evictThread(container, thread);
+        settled = false;
+        cardsReady = false;
+        setMessages([]);
+        setHasEarlier(false);
+        setOlderCursor(null);
+        setApprovals([]);
+        setQuestions([]);
+        setWait(null);
+        setRunBot(null);
+        setLoaded(false);
+        setError(messageFor(reason));
+        return;
+      }
+      if (hot) cache?.markThreadDirty(container, thread);
       setError(messageFor(reason));
     } finally {
       if (current === generation) setLoading(false);
@@ -482,6 +550,26 @@ export default function TaskThread(props: TaskThreadProps) {
     setWait(run?.waiting ?? null);
     setRunBot(run?.bot ?? null);
     setCardsError(failed);
+    const approvalLost = !approvalRows.ok && isAccessLost(approvalRows.reason);
+    const questionLost = !questionRows.ok && isAccessLost(questionRows.reason);
+    if (approvalLost || questionLost) {
+      props.threadCache?.evictThread(container, props.task.thread);
+      cardsReady = false;
+      setApprovals([]);
+      setQuestions([]);
+      setWait(null);
+      setRunBot(null);
+      return;
+    }
+    if (failed === null) {
+      cardsReady = true;
+      props.threadCache?.saveThreadCards(container, props.task.thread, {
+        approvals: untrack(approvals),
+        questions: untrack(questions),
+        wait: untrack(wait),
+        runBot: untrack(runBot),
+      });
+    }
   }
 
   function retryCards(): void {
@@ -511,6 +599,7 @@ export default function TaskThread(props: TaskThreadProps) {
         shownThread = key;
         visitGeneration += 1;
         settled = false;
+        cardsReady = false;
         lastMarkedKey = "";
         setInitialReadSeq(
           untrack(() => {
@@ -527,18 +616,35 @@ export default function TaskThread(props: TaskThreadProps) {
             return seq !== "0" ? seq : null;
           }),
         );
-        setMessages([]);
-        setHasEarlier(false);
-        setOlderCursor(null);
+        const cached = untrack(() => props.threadCache?.getThread(container, thread));
+        if (cached) {
+          setMessages(cached.messages);
+          setHasEarlier(cached.hasEarlierMessages);
+          setOlderCursor(cached.olderCursor);
+          setApprovals(cached.approvals);
+          setQuestions(cached.questions);
+          setWait(cached.wait);
+          setRunBot(cached.runBot);
+          setLoaded(true);
+          setLoading(false);
+          setError(null);
+          settled = true;
+          cardsReady = true;
+        } else {
+          setMessages([]);
+          setHasEarlier(false);
+          setOlderCursor(null);
+          setApprovals([]);
+          setQuestions([]);
+          setLoaded(false);
+          setLoading(true);
+          setError(null);
+          setWait(null);
+          setRunBot(null);
+        }
         setLoadingEarlier(false);
-        setApprovals([]);
-        setQuestions([]);
-        setLoading(true);
-        setError(null);
         setCardError(null);
         setCardsError(null);
-        setWait(null);
-        setRunBot(null);
         setAnsweredCredentials([]);
         setBusyApproval(null);
         setBusyQuestion(null);
@@ -547,7 +653,7 @@ export default function TaskThread(props: TaskThreadProps) {
         lastEvent = events;
         lastRefresh = refresh;
         lastActiveRun = activeRun;
-        void load(container, thread);
+        void load(container, thread, props.commands, { hot: cached !== undefined });
         void loadCards(container, activeRun);
         return;
       }
@@ -1327,7 +1433,7 @@ export default function TaskThread(props: TaskThreadProps) {
           <LoadingState label={t("common.loading")} />
         </div>
       </Show>
-      <Show when={!error() && !loading()}>
+      <Show when={!loading() && (error() === null || loaded())}>
         <div class="task-dialog__sections">
           <Show when={cardsError()}>
             {(said) => (

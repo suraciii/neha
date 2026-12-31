@@ -359,6 +359,7 @@ export default function ChatView(props: ChatViewProps) {
     hasRecordedOverlay: (conversationId) => recordedOverlay(conversationId) !== null,
     restoreRecordedOverlay: (conversationId, retiring) =>
       restoreRecordedOverlay(conversationId, retiring),
+    threadCache: ports.session.threadCache,
   });
 
   const groupNotifications = createNotificationMuteToggle({
@@ -2575,6 +2576,7 @@ export default function ChatView(props: ChatViewProps) {
                   <ThreadView
                     group={group()}
                     thread={thread}
+                    threadCache={ports.session.threadCache}
                     summaries={summaries()}
                     tasks={tasks()}
                     titles={taskTitles()}

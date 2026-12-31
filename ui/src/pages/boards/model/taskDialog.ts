@@ -15,6 +15,7 @@ import type {
 import type { TaskTarget } from "@/shared/lib/domain";
 import type { ActionTarget } from "@/shared/lib/navigation";
 import type { TaskRefCardReference } from "@/widgets/answer-cards";
+import type { TaskThreadCache } from "./taskThreadCache";
 
 // The Task card's public boundary. It opens above whichever list the reader
 // was on and owns its own related-Task trail, page layer, and reply drafts.
@@ -75,6 +76,8 @@ export interface TaskDialogProps {
   unreadThreads?: Record<string, Record<string, UnreadThreadSummary>>;
   onMarkThreadRead?: (conversationId: string, threadId: string, upToSeq?: string | null) => void;
   onActiveThreadChange?: (threadId: string | null) => void;
+  // The Chat runtime's Thread snapshots, reused for a Task's discussion.
+  threadCache?: TaskThreadCache;
 }
 
 export interface BoardScopeMenuProps {

@@ -61,3 +61,48 @@ it("forgets the previous account's Boards when the session resets", async () => 
   expect(store.active()).toEqual([]);
   dispose();
 });
+
+it("clears cached Board details on reset and drops Boards missing from a readable list", async () => {
+  board("board1");
+  let dispose!: () => void;
+  const store = createRoot((stop) => {
+    dispose = stop;
+    return createBoardsStore({
+      commands: new FakeCommands() as unknown as Commands,
+      ready: () => true,
+      events: () => 0,
+    });
+  });
+  await settle();
+  const draft = (id: string) => ({
+    board: {
+      board: id,
+      owner: "u1",
+      name: id,
+      claimants: [],
+      tags: [],
+      created: "2026-01-01T00:00:00.000Z",
+      standalone: true,
+      members: [],
+      archived: false,
+    },
+    tasks: [],
+    titles: {},
+    files: {},
+    threadHints: {},
+    replyCounts: {},
+  });
+  store.detailCache.save("board1", draft("board1"));
+  store.detailCache.save("gone", draft("gone"));
+  expect(store.detailCache.size()).toBe(2);
+
+  await store.refresh();
+  expect(store.detailCache.get("gone")).toBeUndefined();
+  expect(store.detailCache.get("board1")).toBeDefined();
+
+  store.reset();
+  flush();
+  expect(store.detailCache.size()).toBe(0);
+  expect(store.detailCache.get("board1")).toBeUndefined();
+  dispose();
+});

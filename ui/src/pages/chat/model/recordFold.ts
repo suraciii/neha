@@ -91,6 +91,73 @@ function staysReadableAfterEveryoneRevoked(host: RecordHost, groupId: string): b
   return group.members.some((known) => selfMember(host, known.member));
 }
 
+// The Thread a live Message belongs to: its explicit Thread, its replied-to
+// Message's Thread, or the Message itself as a Thread root.
+function eventThreadId(host: RecordHost, event: RecordEvent): string | null {
+  const data = event.data as Record<string, unknown>;
+  const direct =
+    (typeof data.thread_id === "string" ? data.thread_id : null) ??
+    (typeof data.thread === "string" ? data.thread : null);
+  if (direct !== null) return direct;
+  const replyTo = typeof data.reply_to === "string" ? data.reply_to : null;
+  if (replyTo !== null) return host.registry.threadOfMessage?.(replyTo) ?? replyTo;
+  const run = typeof data.run === "string" ? data.run : null;
+  const fromRun = run ? host.registry.threadOf(run) : undefined;
+  if (fromRun) return fromRun;
+  return typeof data.message === "string" ? data.message : null;
+}
+
+function liveMessageOfEvent(host: RecordHost, event: RecordEvent, chat: string): Message | null {
+  const data = event.data as Record<string, unknown>;
+  const text = typeof data.text === "string" ? data.text : "";
+  const carried = typeof data.file === "string" ? data.file : null;
+  const listedFiles = Array.isArray(data.files)
+    ? data.files.filter((value): value is string => typeof value === "string")
+    : [];
+  const carriedFiles =
+    carried === null ? listedFiles : [carried, ...listedFiles.filter((file) => file !== carried)];
+  const card = readCard(data.card);
+  const id = typeof data.message === "string" ? data.message : null;
+  if (id === null || (text === "" && carriedFiles.length === 0 && card === null)) return null;
+  const run = typeof data.run === "string" ? data.run : null;
+  const runs = Array.isArray(data.runs)
+    ? data.runs.filter((value): value is string => typeof value === "string")
+    : run
+      ? [run]
+      : [];
+  const replyTo = typeof data.reply_to === "string" ? data.reply_to : null;
+  const thread = eventThreadId(host, event) ?? id;
+  const handoff = readHandoff(data.handoff);
+  const automation = readAutomation(data.automation);
+  const sourceChannel =
+    data.source_channel === "weixin" || data.source_channel === "telegram"
+      ? data.source_channel
+      : undefined;
+  return {
+    id,
+    chat,
+    author: event.author,
+    acting: event.acting ?? null,
+    text,
+    at: event.at,
+    seq: event.seq,
+    run,
+    runs,
+    mentions: Array.isArray(data.mentions)
+      ? data.mentions.filter((value): value is string => typeof value === "string")
+      : [],
+    all_bots: data.all_bots === true,
+    reply_to: replyTo,
+    thread_id: thread,
+    ...(handoff ? { handoff } : {}),
+    ...(automation ? { automation } : {}),
+    ...(sourceChannel ? { source_channel: sourceChannel } : {}),
+    file: carried,
+    ...(carriedFiles.length > 0 ? { files: carriedFiles } : {}),
+    ...(card ? { card } : {}),
+  };
+}
+
 // Applies a cache invalidation or terminal patch to an inactive Conversation.
 function patchInactiveCache(
   host: RecordHost,
@@ -291,6 +358,15 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
       host.setFileEvents((count) => count + 1);
     } else if (event.kind === "neha.message.added") {
       foldBoardMessageUnread(host, event, chat);
+      const data = event.data as Record<string, unknown>;
+      const run = typeof data.run === "string" ? data.run : null;
+      if (!(data.quiet === true || (run !== null && host.run.isQuiet(run)))) {
+        const live = liveMessageOfEvent(host, event, chat);
+        if (live) {
+          const thread = eventThreadId(host, event) ?? live.id;
+          host.threadCache?.appendLiveMessage(chat, thread, live);
+        }
+      }
     }
     return;
   }
@@ -315,6 +391,8 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
         (event.kind === "neha.group.member_removed" && selfMember(host, event.data.member))
       ) {
         host.cache?.evict(groupId);
+        host.threadCache?.evictGroup(groupId);
+        host.threadCache?.evictThreadsByConversation(groupId);
       } else if (
         !active &&
         (event.kind === "neha.group.grant_revoked" ||
@@ -327,7 +405,14 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
           event.kind === "neha.group.canvas_saved")
       ) {
         host.cache?.markDirty(groupId);
+        host.threadCache?.markGroupDirty(groupId);
       }
+    }
+    if (
+      (event.kind === "neha.board.deleted" || event.kind === "neha.board.grant_revoked") &&
+      typeof event.data.board === "string"
+    ) {
+      host.threadCache?.evictThreadsByConversation(event.data.board);
     }
     if (
       event.kind === "neha.task.created" &&
@@ -361,7 +446,10 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
   }
   if (event.kind === "neha.group.state_changed") {
     if (groupId !== null) {
-      if (groupId !== (host.activeId?.() ?? null)) host.cache?.markDirty(groupId);
+      if (groupId !== (host.activeId?.() ?? null)) {
+        host.cache?.markDirty(groupId);
+        host.threadCache?.markGroupDirty(groupId);
+      }
       void host.groups.refreshGroups({ coalesce: true });
       void host.groups.refreshGroupApprovals(groupId);
       void host.groups.refreshGroupQuestions(groupId);
@@ -537,6 +625,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
         !botReadableBy(host, bot, event.data.access)
       ) {
         host.cache?.evictByBot(bot, chatIds);
+        for (const chatId of chatIds) host.threadCache?.evictThreadsByConversation(chatId);
       } else {
         host.cache?.markDirtyByBot(bot, { clearComputer: event.kind === "neha.bot.moved" });
       }
@@ -568,7 +657,16 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     host.scheduler.queueAttentionRefresh();
     const bot = typeof event.data.bot === "string" ? event.data.bot : null;
     if (bot) {
-      host.cache?.evictByBot(bot, chatIdsOfBot(host, bot));
+      const chatIds = chatIdsOfBot(host, bot);
+      host.cache?.evictByBot(bot, chatIds);
+      for (const chatId of chatIds) host.threadCache?.evictThreadsByConversation(chatId);
+      const groups = Array.isArray(event.data.groups)
+        ? event.data.groups.filter((value): value is string => typeof value === "string")
+        : [];
+      for (const groupId of groups) {
+        host.threadCache?.evictGroup(groupId);
+        host.threadCache?.evictThreadsByConversation(groupId);
+      }
       void host.bots.applyBotDeleted(bot);
     }
     return;
@@ -814,6 +912,11 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
       host.cache?.markDirty(chat);
       const mainStreamAllowed = !isGroup || (!isThreadReply && !unattributedGroupBotMessage);
       if (mainStreamAllowed) host.cache?.appendLiveMessage(chat, liveMessage);
+    }
+    if (isGroup && liveMessage) {
+      const thread =
+        isThreadReply && (threadId ?? replyTo ?? id) !== null ? (threadId ?? replyTo ?? id) : id;
+      if (thread) host.threadCache?.appendLiveMessage(chat, thread, liveMessage);
     }
     // A `skill_save` Card records a Skill's save state, so the record never
     // names it in a Chat's preview; the live stream leaves the existing

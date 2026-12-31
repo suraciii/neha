@@ -18,6 +18,7 @@ import { ProtocolError } from "@/shared/api";
 import type { TaskOpenOptions } from "@/shared/lib/domain";
 import { createFakeSpace, fileOf } from "@/test/fakeSpace";
 import { desktop, drain, mobile, stubApi, useView } from "@/test/view";
+import { type BoardDetailCache, createBoardDetailCache } from "../model/boardDetailCache";
 import BoardView from "./BoardView";
 import TaskDialog from "./TaskDialog";
 
@@ -148,7 +149,13 @@ interface MountedBoard {
 }
 
 function mountBoardView(
-  options: { boardId?: string; attention?: AttentionEntry[] } = {},
+  options: {
+    boardId?: string;
+    attention?: AttentionEntry[];
+    detailCache?: BoardDetailCache;
+    storeTasks?: () => TaskView[];
+    storeTasksLoaded?: () => boolean;
+  } = {},
 ): MountedBoard {
   stubApi({ space: fake.space });
   fake.serveFiles();
@@ -179,6 +186,9 @@ function mountBoardView(
         computers={fake.space.computers}
         attention={attention()}
         commands={commands}
+        detailCache={options.detailCache}
+        storeTasks={options.storeTasks}
+        storeTasksLoaded={options.storeTasksLoaded}
         events={events}
         openings={0}
         pageEvents={0}
@@ -1324,5 +1334,218 @@ describe("BoardView slice", () => {
     await waitFor(() =>
       expect(document.activeElement).toBe(view.container.querySelector('[data-task="t1"]')),
     );
+  });
+
+  it("rehydrates a cached Board at once and merges its silent refresh", async () => {
+    const cache = createBoardDetailCache();
+    const withImage = messageFixture("m1", "Prep launch");
+    const imageThread = threadFixture(withImage);
+    imageThread.thread.preview = "Prep launch";
+    imageThread.thread.reply_count = 3;
+    imageThread.thread.latest = {
+      author: withImage.author,
+      preview: "Attached the timer artwork",
+      card: null,
+      file: "f1",
+      at: withImage.at,
+      seq: withImage.seq,
+    };
+    const secondMessage = messageFixture("m2", "Second task", "board2");
+    fake.space.boards = [boardFixture(), boardFixture({ board: "board2", name: "Second Board" })];
+    fake.space.groupMessages = [withImage, secondMessage];
+    fake.space.groupThreads = [imageThread, threadFixture(secondMessage)];
+    fake.space.files = [
+      fileOf({
+        id: "f1",
+        chat: "board1",
+        name: "timer-artwork.png",
+        media_type: "image/png",
+      }),
+    ];
+    fake.space.tasks = [
+      taskFixture("t1", "m1", "draft"),
+      taskFixture("t2", "m2", "ready", { group: "board2" }),
+    ];
+    const { view, setBoardId } = mountBoardView({ boardId: "board1", detailCache: cache });
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-task="t1"]')?.textContent).toContain(
+        "Draft · 3 replies",
+      ),
+    );
+    await waitFor(() => {
+      const cached = cache.get("board1");
+      expect(cached?.titles.m1).toBe("Prep launch");
+      expect(cached?.replyCounts.m1).toBe(3);
+      expect(cached?.files.f1?.name).toBe("timer-artwork.png");
+    });
+
+    flush(() => setBoardId("board2"));
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-task="t2"]')?.textContent).toContain(
+        "Second task",
+      ),
+    );
+    await waitFor(() => expect(cache.get("board2")).toBeDefined());
+
+    const releaseBoard = fake.space.holdCommand("board_show");
+    const releaseTasks = fake.space.holdCommand("task_list");
+    try {
+      flush(() => setBoardId("board1"));
+      expect(view.container.querySelector("[data-board-scope-trigger]")?.textContent).toContain(
+        "Launch Board",
+      );
+      const card = view.container.querySelector<HTMLElement>('[data-task="t1"]');
+      expect(card?.textContent).toContain("Prep launch");
+      expect(card?.textContent).toContain("timer-artwork.png");
+      expect(card?.textContent).toContain("Draft · 3 replies");
+      expect(view.queryByText("Loading…")).toBeNull();
+
+      const updatedThread = threadFixture(withImage);
+      updatedThread.thread.preview = "Updated launch";
+      updatedThread.thread.reply_count = 5;
+      updatedThread.thread.latest = imageThread.thread.latest;
+      fake.space.groupThreads = [updatedThread, threadFixture(secondMessage)];
+      releaseBoard();
+      releaseTasks();
+      await waitFor(() =>
+        expect(view.container.querySelector('[data-task="t1"]')?.textContent).toContain(
+          "Updated launch",
+        ),
+      );
+      await waitFor(() =>
+        expect(view.container.querySelector('[data-task="t1"]')?.textContent).toContain(
+          "Draft · 5 replies",
+        ),
+      );
+      expect(cache.get("board1")?.titles.m1).toBe("Updated launch");
+    } finally {
+      releaseBoard();
+      releaseTasks();
+    }
+  });
+
+  it("seeds a cold Board from the store and keeps loading when no seed exists", async () => {
+    const cache = createBoardDetailCache();
+    fake.space.boards = [boardFixture()];
+    fake.space.groupMessages = [messageFixture("m1", "Prep launch")];
+    fake.space.groupThreads = fake.space.groupMessages.map(threadFixture);
+    fake.space.tasks = [taskFixture("t1", "m1", "ready")];
+    const releaseBoard = fake.space.holdCommand("board_show");
+    const releaseTasks = fake.space.holdCommand("task_list");
+    try {
+      const { view } = mountBoardView({
+        detailCache: cache,
+        storeTasks: () => fake.space.tasks,
+        storeTasksLoaded: () => true,
+      });
+      expect(view.container.querySelector("[data-board-scope-trigger]")?.textContent).toContain(
+        "Launch Board",
+      );
+      expect(view.container.querySelector('[data-task="t1"]')).toBeTruthy();
+      expect(view.queryByText("Loading…")).toBeNull();
+
+      releaseBoard();
+      releaseTasks();
+      await waitFor(() =>
+        expect(view.container.querySelector('[data-task="t1"]')?.textContent).toContain(
+          "Prep launch",
+        ),
+      );
+      await waitFor(() => expect(cache.get("board1")).toBeDefined());
+    } finally {
+      releaseBoard();
+      releaseTasks();
+    }
+  });
+
+  it("keeps the loading state for a cold Board without seed metadata", async () => {
+    fake.space.boards = [];
+    const releaseBoard = fake.space.holdCommand("board_show");
+    try {
+      const { view } = mountBoardView({
+        detailCache: createBoardDetailCache(),
+        storeTasks: () => [],
+        storeTasksLoaded: () => true,
+      });
+      expect(view.getByText("Loading…")).toBeTruthy();
+      releaseBoard();
+      await waitFor(() =>
+        expect(view.container.textContent).toContain("This Board is not available to you."),
+      );
+    } finally {
+      releaseBoard();
+    }
+  });
+
+  it("evicts a Board on access loss and blocks a late read from writing back", async () => {
+    const cache = createBoardDetailCache();
+    fake.space.boards = [boardFixture()];
+    fake.space.groupMessages = [messageFixture("m1", "Prep launch")];
+    fake.space.groupThreads = fake.space.groupMessages.map(threadFixture);
+    fake.space.tasks = [taskFixture("t1", "m1", "ready")];
+    const first = mountBoardView({ detailCache: cache });
+    await waitFor(() => expect(cache.get("board1")).toBeDefined());
+
+    fake.space.refuse.board_show = new ProtocolError("not_found", "no such Board");
+    first.bumpEvents();
+    await waitFor(() =>
+      expect(first.view.container.textContent).toContain("This Board is not available to you."),
+    );
+    expect(cache.get("board1")).toBeUndefined();
+    first.view.unmount();
+
+    delete fake.space.refuse.board_show;
+    const second = mountBoardView({ detailCache: cache });
+    await waitFor(() => expect(cache.get("board1")).toBeDefined());
+    const releaseBoard = fake.space.holdCommand("board_show");
+    try {
+      second.bumpEvents();
+      flush();
+      cache.evict("board1");
+      releaseBoard();
+      await drain();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(cache.get("board1")).toBeUndefined();
+    } finally {
+      releaseBoard();
+    }
+  });
+
+  it("keeps the newest Board when its reads answer out of order", async () => {
+    const cache = createBoardDetailCache();
+    fake.space.boards = [boardFixture(), boardFixture({ board: "board2", name: "Second Board" })];
+    fake.space.groupMessages = [
+      messageFixture("m1", "Prep launch"),
+      messageFixture("m2", "Second task", "board2"),
+    ];
+    fake.space.groupThreads = fake.space.groupMessages.map(threadFixture);
+    fake.space.tasks = [
+      taskFixture("t1", "m1", "ready"),
+      taskFixture("t2", "m2", "ready", { group: "board2" }),
+    ];
+    const { view, setBoardId } = mountBoardView({ detailCache: cache });
+    await waitFor(() => expect(cache.get("board1")).toBeDefined());
+    const releaseBoard = fake.space.holdCommand("board_show");
+    const releaseSecondBoard = fake.space.holdCommand("board_show");
+    try {
+      flush(() => setBoardId("board2"));
+      flush(() => setBoardId("board1"));
+      expect(view.container.querySelector("[data-board-scope-trigger]")?.textContent).toContain(
+        "Launch Board",
+      );
+      releaseSecondBoard();
+      await drain();
+      releaseBoard();
+      await drain();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(view.container.querySelector("[data-board-scope-trigger]")?.textContent).toContain(
+        "Launch Board",
+      );
+      expect(view.container.querySelector('[data-task="t1"]')).toBeTruthy();
+      expect(view.container.querySelector('[data-task="t2"]')).toBeNull();
+    } finally {
+      releaseBoard();
+      releaseSecondBoard();
+    }
   });
 });

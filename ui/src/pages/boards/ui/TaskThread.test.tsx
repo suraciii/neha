@@ -1,7 +1,9 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
-import { flush } from "solid-js";
+import { createSignal, flush, Show } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { createThreadCache } from "@/pages/chat/model/threadCache";
 import type { Account, Approval, Bot, Commands, Computer, Message, TaskView } from "@/shared/api";
+import { ProtocolError } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
 import TaskThread from "./TaskThread";
 
@@ -665,5 +667,162 @@ describe("TaskThread queued Hosted Computer", () => {
     const displayed = view.container.querySelector('[data-message="m-bot"] .task-dialog__markdown');
     expect(displayed?.textContent).toBe("托管电脑正忙，暂时无法启动。");
     expect(view.container.textContent).not.toContain(QUEUE_BUSY);
+  });
+
+  it("reopens a cached Task Thread at once and merges its silent refresh", async () => {
+    const cache = createThreadCache();
+    const taskA: TaskView = { ...task, task: "ta", root_message: "m1", thread: "m1" };
+    const taskB: TaskView = { ...task, task: "tb", root_message: "m9", thread: "m9" };
+    let threadMessages = [message("m1", "The task"), message("m2", "Follow up", "u2")];
+    let holdNextA = false;
+    const hold = { release: null as (() => void) | null };
+    const command = vi.fn(async (name: string, args?: Record<string, unknown>) => {
+      if (name === "conversation_read") {
+        if (args?.thread === "m1") {
+          if (holdNextA) {
+            holdNextA = false;
+            await new Promise<void>((resolve) => {
+              hold.release = resolve;
+            });
+          }
+          return { messages: threadMessages, has_more: false };
+        }
+        if (args?.thread === "m9") {
+          return { messages: [message("m9", "Other task")], has_more: false };
+        }
+      }
+      if (name === "approval_list" || name === "question_list") return [];
+      return {};
+    });
+    const commands = { command } as unknown as Commands;
+    const [current, setCurrent] = createSignal(taskA);
+    const view = render(() => (
+      <Show when={current()} keyed>
+        {(shown) => (
+          <TaskThread
+            kind="group"
+            containerId="g1"
+            task={shown}
+            threadCache={cache}
+            account={account}
+            users={[]}
+            bots={[]}
+            computers={[]}
+            deletedBots={[]}
+            files={{}}
+            credentials={[]}
+            vaultEntries={[]}
+            commands={commands}
+            events={() => 0}
+            pageEvents={0}
+            soloLocal
+            soloOwner
+            archived={false}
+            canPost
+            tasks={[]}
+            titles={{}}
+            tasksError={null}
+            onRetryTasks={() => {}}
+            refreshKey={0}
+            onVaultChanged={() => {}}
+            onOpenBotChat={() => {}}
+            onOpenPage={() => {}}
+            onOpenTask={() => {}}
+            onChanged={() => {}}
+          />
+        )}
+      </Show>
+    ));
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-message="m2"]')?.textContent).toContain(
+        "Follow up",
+      ),
+    );
+    await waitFor(() =>
+      expect(cache.getThread("g1", "m1")?.messages.map((entry) => entry.id)).toEqual(["m1", "m2"]),
+    );
+
+    flush(() => setCurrent(taskB));
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-message="m9"]')?.textContent).toContain(
+        "Other task",
+      ),
+    );
+    await waitFor(() =>
+      expect(cache.getThread("g1", "m9")?.messages.map((entry) => entry.id)).toEqual(["m9"]),
+    );
+
+    holdNextA = true;
+    flush(() => setCurrent(taskA));
+    expect(view.container.textContent).toContain("Follow up");
+    expect(view.queryByText("Loading…")).toBeNull();
+    const row = view.container.querySelector<HTMLElement>('[data-message="m2"]');
+    if (!row) throw new Error("no cached Task Thread row");
+
+    threadMessages = [...threadMessages, message("m3", "Fresh reply", "u2")];
+    await waitFor(() => expect(hold.release).not.toBeNull());
+    hold.release?.();
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-message="m3"]')?.textContent).toContain(
+        "Fresh reply",
+      ),
+    );
+    expect(view.container.querySelector('[data-message="m2"]')).toBe(row);
+    expect(view.queryByText("Loading…")).toBeNull();
+  });
+
+  it("evicts a cached Task Thread when access is lost", async () => {
+    const cache = createThreadCache();
+    cache.saveThread("g1", "m1", {
+      messages: [message("m1", "Cached task")],
+      hasEarlierMessages: false,
+      olderCursor: null,
+    });
+    const commands = {
+      command: vi.fn(async (name: string) => {
+        if (name === "conversation_read") {
+          throw new ProtocolError("forbidden", "no access");
+        }
+        if (name === "approval_list" || name === "question_list") return [];
+        return {};
+      }),
+    } as unknown as Commands;
+    const view = render(() => (
+      <TaskThread
+        kind="group"
+        containerId="g1"
+        task={task}
+        threadCache={cache}
+        account={account}
+        users={[]}
+        bots={[]}
+        computers={[]}
+        deletedBots={[]}
+        files={{}}
+        credentials={[]}
+        vaultEntries={[]}
+        commands={commands}
+        events={() => 0}
+        pageEvents={0}
+        soloLocal
+        soloOwner
+        archived={false}
+        canPost
+        tasks={[]}
+        titles={{}}
+        tasksError={null}
+        onRetryTasks={() => {}}
+        refreshKey={0}
+        onVaultChanged={() => {}}
+        onOpenBotChat={() => {}}
+        onOpenPage={() => {}}
+        onOpenTask={() => {}}
+        onChanged={() => {}}
+      />
+    ));
+    expect(view.container.textContent).toContain("Cached task");
+    await waitFor(() => expect(cache.getThread("g1", "m1")).toBeUndefined());
+    await waitFor(() => expect(view.container.querySelector('[data-message="m1"]')).toBeNull());
+    expect(view.getByRole("button", { name: "Try again" })).toBeTruthy();
   });
 });

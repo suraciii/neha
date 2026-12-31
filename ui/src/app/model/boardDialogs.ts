@@ -118,6 +118,7 @@ export function createBoardDialogs(deps: BoardDialogsDeps) {
   async function deleteBoard(target: BoardView): Promise<string | null> {
     try {
       await deps.commands.command("board_delete", { board: target.board });
+      deps.boards.detailCache.evict(target.board);
       await boards.refresh();
       deps.setBoardEvents((count) => count + 1);
       deps.refreshAttention();
