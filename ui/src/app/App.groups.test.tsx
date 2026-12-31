@@ -1184,10 +1184,11 @@ describe("App Groups", () => {
 
     await waitFor(() => expect(sheet.textContent).toContain("Kickoff notes"));
     expect(space.frames).toContainEqual({ name: "group_threads_list", args: { group: "g1" } });
-    expect(sheet.textContent).toContain("3 replies");
     expect(sheet.textContent).toContain("The latest reply preview");
-    expect(sheet.textContent).toContain("Working");
-    expect(sheet.textContent).toContain("2 members");
+    expect(sheet.textContent).toContain("In progress");
+    expect(
+      sheet.querySelector<HTMLButtonElement>(".group-threads__row")?.getAttribute("aria-label"),
+    ).toContain("3 replies");
   });
 
   it("opens a Thread and reads its replies without flattening the Group stream", async () => {
@@ -1393,7 +1394,7 @@ describe("App Groups", () => {
       ).toBeGreaterThan(threadReadsBefore),
     );
 
-    const row = element<HTMLButtonElement>(view, '[aria-label="Open Thread: Existing topic"]');
+    const row = element<HTMLButtonElement>(view, '[data-thread-id="t1"]');
     flush(() => fireEvent.click(row));
     await waitFor(() => expect(view.baseElement.querySelector("#thread-pane")).toBeTruthy());
     const stub = element<HTMLElement>(view, "#group-composer-stub");
@@ -1411,11 +1412,7 @@ describe("App Groups", () => {
       name: "Start a new Thread…",
     });
     flush(() => fireEvent.input(composerInput, { target: { value: "Half-written topic" } }));
-    flush(() =>
-      fireEvent.click(
-        element<HTMLButtonElement>(view, '[aria-label="Open Thread: Existing topic"]'),
-      ),
-    );
+    flush(() => fireEvent.click(element<HTMLButtonElement>(view, '[data-thread-id="t1"]')));
     await waitFor(() => expect(view.baseElement.querySelector("#thread-pane")).toBeTruthy());
     const draftStub = element<HTMLElement>(view, "#group-composer-stub");
     expect(draftStub.textContent).toContain("Thread draft");

@@ -43,7 +43,7 @@ import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
 import { BackgroundProcessPill, CodingSummaryBar } from "@/widgets/background-processes";
-import { TaskStateHistory } from "@/widgets/task-lanes";
+import { TaskCardMenu, TaskStateHistory, taskMenuActionCount } from "@/widgets/task-lanes";
 import { appContextKey } from "../model/appContext";
 import { attentionId } from "../model/attention";
 import { canManageGroup, canPostGroup } from "../model/groupAuthority";
@@ -1287,8 +1287,19 @@ export default function ThreadView(props: ThreadViewProps) {
   );
   const [threadMenuOpen, setThreadMenuOpen] = createSignal(false);
   const [threadMenuTrigger, setThreadMenuTrigger] = createSignal<HTMLButtonElement>();
+  const taskMenuAvailable = () =>
+    boundTask() !== null &&
+    boundTaskPermissions() !== null &&
+    taskMenuActionCount({
+      permissions: boundTaskPermissions(),
+      canOpen: true,
+      canEdit: props.onEditTask !== undefined,
+      hasSource: false,
+    }) >= 2;
   const threadMenuActions = () =>
-    (compact() && canQuickTrackThread()) || coding.hostDirectory().entries.length > 0;
+    taskMenuAvailable() ||
+    (compact() && canQuickTrackThread()) ||
+    coding.hostDirectory().entries.length > 0;
   createEffect(
     () => threadMenuActions(),
     (available) => {
@@ -1521,39 +1532,81 @@ export default function ThreadView(props: ThreadViewProps) {
                 ref={(element) => setThreadMenuTrigger(element)}
                 onClick={() => setThreadMenuOpen((open) => !open)}
               />
-              <MenuPanel
-                anchor={threadMenuTrigger()}
-                open={threadMenuOpen()}
-                onClose={() => setThreadMenuOpen(false)}
-                align="end"
-                minWidth={160}
-                maxWidth={240}
-                label={t("chat.more")}
+              <Show
+                when={taskMenuAvailable() ? boundTask() : null}
+                fallback={
+                  <MenuPanel
+                    anchor={threadMenuTrigger()}
+                    open={threadMenuOpen()}
+                    sheet={compact()}
+                    onClose={() => setThreadMenuOpen(false)}
+                    align="end"
+                    minWidth={160}
+                    maxWidth={240}
+                    label={t("chat.more")}
+                  >
+                    <Show when={compact() && canQuickTrackThread()}>
+                      <MenuItem
+                        icon="kanban"
+                        label={t("task.trackOnBoard")}
+                        disabled={taskBusy()}
+                        data-thread-action="track-on-board"
+                        onSelect={() => {
+                          setThreadMenuOpen(false);
+                          void quickTrackThread();
+                        }}
+                      />
+                    </Show>
+                    <Show when={coding.hostDirectory().entries.length > 0}>
+                      <MenuItem
+                        icon="coding"
+                        label={t("chat.coding.entry")}
+                        data-thread-action="coding"
+                        onSelect={() => {
+                          setThreadMenuOpen(false);
+                          coding.openHostDirectory();
+                        }}
+                      />
+                    </Show>
+                  </MenuPanel>
+                }
               >
-                <Show when={compact() && canQuickTrackThread()}>
-                  <MenuItem
-                    icon="kanban"
-                    label={t("task.trackOnBoard")}
-                    disabled={taskBusy()}
-                    data-thread-action="track-on-board"
-                    onSelect={() => {
-                      setThreadMenuOpen(false);
-                      void quickTrackThread();
+                {(task) => (
+                  <TaskCardMenu
+                    open={threadMenuOpen()}
+                    anchor={threadMenuTrigger()}
+                    sheet={compact()}
+                    align="end"
+                    task={task()}
+                    title={title()}
+                    permissions={boundTaskPermissions()}
+                    commands={view.workspace.commands}
+                    onClose={() => setThreadMenuOpen(false)}
+                    onEdit={(next) => props.onEditTask(next)}
+                    onSetReady={(next) => {
+                      if (boundTask()?.task === next.task) void changeBoundTaskState("ready");
                     }}
-                  />
-                </Show>
-                <Show when={coding.hostDirectory().entries.length > 0}>
-                  <MenuItem
-                    icon="coding"
-                    label={t("chat.coding.entry")}
-                    data-thread-action="coding"
-                    onSelect={() => {
-                      setThreadMenuOpen(false);
-                      coding.openHostDirectory();
+                    onChanged={() => {
+                      setTaskActionError(null);
+                      props.onTaskChanged();
                     }}
+                    onError={(message) => setTaskActionError(message)}
+                    extraItems={
+                      <Show when={coding.hostDirectory().entries.length > 0}>
+                        <MenuItem
+                          icon="coding"
+                          label={t("chat.coding.entry")}
+                          data-thread-action="coding"
+                          onSelect={() => {
+                            setThreadMenuOpen(false);
+                            coding.openHostDirectory();
+                          }}
+                        />
+                      </Show>
+                    }
                   />
-                </Show>
-              </MenuPanel>
+                )}
+              </Show>
             </div>
           </Show>
           <Show when={!compact()}>
@@ -1648,12 +1701,25 @@ export default function ThreadView(props: ThreadViewProps) {
           {(task) => (
             <div class="thread-view__task-bar" data-thread-task={task().task}>
               <div class="thread-view__task-status">
-                <Badge
-                  tone={taskStateTone(task().state)}
-                  class={`thread-view__task-state thread-view__task-state--${task().state}`}
+                <Show
+                  when={task().state === "completed"}
+                  fallback={
+                    <Badge
+                      tone={taskStateTone(task().state)}
+                      class={`thread-view__task-state thread-view__task-state--${task().state}`}
+                    >
+                      {t(taskStateLabelKey(task().state))}
+                    </Badge>
+                  }
                 >
-                  {t(taskStateLabelKey(task().state))}
-                </Badge>
+                  <span
+                    class="thread-view__task-state thread-view__task-state--completed"
+                    data-task-state="completed"
+                  >
+                    <Icon name="check" size="sm" />
+                    <span>{t(taskStateLabelKey(task().state))}</span>
+                  </span>
+                </Show>
                 <Show when={task().state === "failed" || task().state === "blocked"}>
                   <span class="thread-view__task-note">
                     {task().state_reason?.trim() ||

@@ -1,3 +1,4 @@
+import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 import { BotAvatar } from "@/entities/bot";
 import type { Account, Bot, BotPicture, Commands, TaskView } from "@/shared/api";
@@ -20,6 +21,7 @@ import {
   taskMatchesFilter,
   tasksById,
   unknownNeeds,
+  WAITING_KIND_KEYS,
 } from "@/shared/lib/domain";
 import {
   createNarrowViewport,
@@ -104,6 +106,13 @@ interface BoardTaskLanesProps {
   // list itself when the Task left the lanes.
   restoreFocus?: string | null;
   onFocusRestored?: () => void;
+  // The Group reading variant: narrow screens read one continuous directory
+  // (with direct requests promoted first), while wide screens keep four
+  // columns whose working items are light cards and whose history stays flat.
+  groupReading?: boolean;
+  // Filter and create actions rendered in the current-group bar (narrow) or
+  // the tasks bar (wide) for the Group Board.
+  barActions?: JSX.Element;
 }
 
 export interface BoardTaskAttachment {
@@ -153,6 +162,13 @@ const LANE_LABELS: Record<BoardTaskLane, MessageKey> = {
 // finished: the same projection as the wide columns, only reordered for
 // reading. Canceled work stays folded below in both.
 const STACKED_ORDER: BoardTaskLane[] = ["attention", "doing", "todo", "done"];
+
+type ReadingLane = BoardTaskLane | "direct";
+
+interface ReadingGroup {
+  key: ReadingLane;
+  items: TaskView[];
+}
 
 function firstFilterControl(panel: HTMLElement | undefined): HTMLElement | undefined {
   return (
@@ -396,7 +412,7 @@ function cancelFrame(id: number): void {
 }
 
 interface LaneGeometry {
-  lane: BoardTaskLane;
+  lane: ReadingLane;
   top: number;
   bottom: number;
 }
@@ -406,8 +422,9 @@ interface LaneGeometry {
 // the cards always describe the same visible set.
 export default function BoardTaskLanes(props: BoardTaskLanesProps) {
   const [canceledOpen, setCanceledOpen] = createSignal(false);
+  const [folded, setFolded] = createSignal<Record<string, boolean>>({});
   const [width, setWidth] = createSignal(0);
-  const [current, setCurrent] = createSignal<BoardTaskLane | null>(null);
+  const [current, setCurrent] = createSignal<ReadingLane | null>(null);
   const [jumpOpen, setJumpOpen] = createSignal(false);
   const [jumpAnchor, setJumpAnchor] = createSignal<HTMLButtonElement>();
   const [menuTarget, setMenuTarget] = createSignal<{
@@ -428,7 +445,8 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
   let pendingFocus: string | null = null;
   let jumpMenu: HTMLDivElement | undefined;
   let focusInLanes = false;
-  const laneElements = new Map<BoardTaskLane, HTMLElement>();
+  let lastOpenOrder: string[] = [];
+  const laneElements = new Map<ReadingLane, HTMLElement>();
 
   onCleanup(() => {
     stopListening?.();
@@ -505,6 +523,15 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
     // phone query stands in for the content area.
     return narrowViewport();
   };
+  const groupReading = () => props.groupReading === true;
+  const groupNarrow = () => groupReading() && stacked();
+
+  createEffect(
+    () => `${props.filter.tags.join("\u0000")}\u0001${props.filter.assignee ?? ""}`,
+    () => {
+      setFolded({});
+    },
+  );
 
   const byTask = createMemo(() => tasksById(props.tasks));
   const visible = createMemo(() =>
@@ -530,6 +557,14 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
     return boardTaskLane(task.state);
   }
 
+  // In the Group reading variant a direct request moves the Task to the front
+  // of the narrow directory, and to the top of the Needs attention column on a
+  // wide screen, without changing its stored state.
+  function readingLane(task: TaskView): BoardTaskLane {
+    if (requestCount(task) > 0) return "attention";
+    return boardTaskLane(task.state);
+  }
+
   const ordered = createMemo(() =>
     sortBoardTasks(
       visible(),
@@ -542,22 +577,57 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
   const laneTasks = createMemo(() => {
     const groups = new Map<BoardTaskLane, TaskView[]>();
     for (const lane of [...BOARD_TASK_LANES, "canceled" as const]) groups.set(lane, []);
-    for (const task of ordered()) groups.get(effectiveLane(task))?.push(task);
+    for (const task of ordered()) {
+      groups.get(groupReading() ? readingLane(task) : effectiveLane(task))?.push(task);
+    }
     return groups;
   });
-  const lanes = createMemo<BoardTaskLane[]>(() => {
-    if (!stacked()) return [...BOARD_TASK_LANES];
-    return STACKED_ORDER.filter((lane) => (laneTasks().get(lane)?.length ?? 0) > 0);
+  const directTasks = createMemo(() =>
+    groupReading()
+      ? ordered().filter((task) => task.state !== "canceled" && requestCount(task) > 0)
+      : [],
+  );
+  const attentionRestTasks = createMemo(() =>
+    groupReading()
+      ? (laneTasks().get("attention") ?? []).filter((task) => requestCount(task) === 0)
+      : [],
+  );
+  const narrowGroups = createMemo<ReadingGroup[]>(() => {
+    if (!groupReading() || !stacked()) return [];
+    const directIds = new Set(directTasks().map((task) => task.task));
+    const groups: ReadingGroup[] = [];
+    if (directTasks().length > 0) groups.push({ key: "direct", items: directTasks() });
+    for (const lane of STACKED_ORDER) {
+      const items = (laneTasks().get(lane) ?? []).filter((task) => !directIds.has(task.task));
+      if (items.length > 0) groups.push({ key: lane, items });
+    }
+    return groups;
+  });
+  const laneGroups = createMemo<ReadingGroup[]>(() => {
+    if (!stacked()) {
+      return BOARD_TASK_LANES.map((lane) => ({
+        key: lane,
+        items: laneTasks().get(lane) ?? [],
+      }));
+    }
+    if (groupReading()) return narrowGroups();
+    return STACKED_ORDER.filter((lane) => (laneTasks().get(lane)?.length ?? 0) > 0).map((lane) => ({
+      key: lane,
+      items: laneTasks().get(lane) ?? [],
+    }));
   });
   const canceled = createMemo(() => laneTasks().get("canceled") ?? []);
   const onlyCanceled = () =>
-    visible().length > 0 && visible().every((task) => effectiveLane(task) === "canceled");
+    visible().length > 0 &&
+    visible().every(
+      (task) => (groupReading() ? readingLane(task) : effectiveLane(task)) === "canceled",
+    );
   const filtered = () => taskFilterActive(props.filter);
 
   // Open Canceled work is a reading group too. A closed fold has no geometry
   // and no jump row; only-canceled lists keep their summary as the sole title.
-  const readingGroups = createMemo<BoardTaskLane[]>(() => [
-    ...lanes(),
+  const readingGroups = createMemo<ReadingLane[]>(() => [
+    ...laneGroups().map((group) => group.key),
     ...(canceledOpen() && canceled().length > 0 ? (["canceled"] as const) : []),
   ]);
   const currentBarVisible = () => stacked() && visible().length > 0 && !onlyCanceled();
@@ -569,7 +639,16 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
   };
   const jumpable = () => currentBarVisible() && readingGroups().length > 1;
 
-  function groupElement(lane: BoardTaskLane): HTMLElement | undefined {
+  function groupItems(lane: ReadingLane): TaskView[] {
+    if (lane === "canceled") return canceled();
+    if (lane === "direct") return directTasks();
+    if (groupReading() && stacked()) {
+      return narrowGroups().find((group) => group.key === lane)?.items ?? [];
+    }
+    return laneTasks().get(lane) ?? [];
+  }
+
+  function groupElement(lane: ReadingLane): HTMLElement | undefined {
     return lane === "canceled"
       ? (root?.querySelector<HTMLElement>(".board-lanes__canceled") ?? undefined)
       : laneElements.get(lane);
@@ -746,7 +825,12 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
         }
         const count = open.length + unknown;
         return {
-          text: count > 1 ? t("boards.task.waitingMany", { count }) : t("boards.task.waiting"),
+          text:
+            count > 1
+              ? t("boards.task.waitingMany", { count })
+              : groupReading()
+                ? t("group.reading.prerequisite")
+                : t("boards.task.waiting"),
           tone: "waiting",
           icon: "clock",
         };
@@ -882,13 +966,40 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
       queueMicrotask(() => {
         if (!root?.isConnected) return;
         const cards = [...root.querySelectorAll<HTMLButtonElement>("[data-task]")];
-        const card = cards.find((known) => known.dataset.task === wanted);
+        let card = cards.find(
+          (known) => known.dataset.task === wanted || known.dataset.threadId === wanted,
+        );
+        if (card === undefined && groupReading()) {
+          const order =
+            lastOpenOrder.length > 0
+              ? lastOpenOrder
+              : cards.map((known) => known.dataset.task ?? "");
+          const index = order.indexOf(wanted);
+          if (index >= 0) {
+            for (let offset = 1; offset < order.length; offset += 1) {
+              const before = order[index - offset];
+              const after = order[index + offset];
+              const found =
+                (before !== undefined
+                  ? cards.find((known) => known.dataset.task === before)
+                  : undefined) ??
+                (after !== undefined
+                  ? cards.find((known) => known.dataset.task === after)
+                  : undefined);
+              if (found) {
+                card = found;
+                break;
+              }
+            }
+          }
+        }
         // A Task that left the lanes, or moved into the folded Canceled
         // section, cannot take focus back: the list itself is the available
         // entry then, not an unrelated neighbour.
         const collapsed = card?.closest("details")?.open === false;
         const target = card !== undefined && !collapsed ? card : root;
-        target.focus();
+        if (groupReading()) target.focus({ preventScroll: true });
+        else target.focus();
         props.onFocusRestored?.();
       });
     },
@@ -940,7 +1051,15 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
     },
   );
 
-  function count(lane: BoardTaskLane): number {
+  function count(lane: ReadingLane): number {
+    if (lane === "direct") return directTasks().length;
+    if (lane === "canceled") return canceled().length;
+    if (groupReading() && stacked()) {
+      return narrowGroups().find((group) => group.key === lane)?.items.length ?? 0;
+    }
+    if (groupReading() && lane === "attention") {
+      return (laneTasks().get("attention") ?? []).filter((task) => requestCount(task) === 0).length;
+    }
     return laneTasks().get(lane)?.length ?? 0;
   }
 
@@ -951,15 +1070,21 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
 
   // Native scrolling owns the motion and any reader interruption. MenuPanel
   // has already returned focus to the one persistent trigger before this runs.
-  function jumpTo(lane: BoardTaskLane): void {
+  function jumpTo(lane: ReadingLane): void {
     if (!jumpable() || !readingGroups().includes(lane)) return;
-    const element = groupElement(lane);
-    if (!element?.isConnected || count(lane) === 0) return;
+    const wasFolded = groupReading() && stacked() && folded()[lane] === true;
+    if (wasFolded) setFolded((current) => ({ ...current, [lane]: false }));
+    const scroll = () => {
+      const element = groupElement(lane);
+      if (!element?.isConnected || count(lane) === 0) return;
+      element.scrollIntoView?.({
+        block: "start",
+        behavior: reducedMotion() ? "auto" : "smooth",
+      });
+    };
     setJumpOpen(false);
-    element.scrollIntoView?.({
-      block: "start",
-      behavior: reducedMotion() ? "auto" : "smooth",
-    });
+    if (wasFolded) queueMicrotask(scroll);
+    else scroll();
   }
 
   // One Task's Bot: the one working it, then the assignment; an ID this page
@@ -983,35 +1108,76 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
     );
   }
 
-  function LaneHeading(props: { lane: BoardTaskLane }) {
+  function LaneHeading(props: { lane: ReadingLane }) {
     return (
       <>
-        <Show when={LANE_ICONS[props.lane]}>{(icon) => <Icon name={icon()} size="sm" />}</Show>
-        <span>{t(LANE_LABELS[props.lane])}</span>
-        <span class="board-lanes__count">{count(props.lane)}</span>
+        <Show
+          when={props.lane === "direct"}
+          fallback={
+            <Show when={LANE_ICONS[props.lane as BoardTaskLane]}>
+              {(icon) => <Icon name={icon()} size="sm" />}
+            </Show>
+          }
+        >
+          <span class="board-lanes__dot board-lanes__dot--waiting" aria-hidden="true" />
+        </Show>
+        <Show
+          when={props.lane === "direct"}
+          fallback={<span>{t(LANE_LABELS[props.lane as BoardTaskLane])}</span>}
+        >
+          <span class="board-lanes__lane-word" aria-hidden="true">
+            <span class="board-lanes__direct-long">{t("group.directory.waiting")}</span>
+            <span class="board-lanes__direct-short">{t("group.reading.directShort")}</span>
+          </span>
+        </Show>
+        <span class="board-lanes__count" aria-hidden={props.lane === "direct" ? "true" : undefined}>
+          {count(props.lane)}
+        </span>
       </>
     );
   }
 
-  function Card(card: { task: TaskView }) {
+  function Card(card: { task: TaskView; lane: ReadingLane }) {
     const dependents = () => props.dependentsByTask?.[card.task.task] ?? 0;
     const requests = () => itemsFor(card.task);
+    const direct = () => requests().length > 0;
+    const compact = () => groupReading() && card.lane === "done";
+    const reason = () => {
+      const value = reasonFor(card.task);
+      if (value === null) return null;
+      if (groupReading() && (value.tone === "in_progress" || value.tone === "ready")) {
+        return null;
+      }
+      return value;
+    };
+    const menuShown = () => !groupNarrow() && menuAvailable(card.task);
     const singleQuestion = () =>
       requests().length === 1 &&
       requests()[0]?.kind === "question" &&
       requestSummary(card.task) !== null;
+    const requestVerb = () => {
+      const item = requests()[0];
+      return item === undefined ? "" : t(WAITING_KIND_KEYS[item.kind]);
+    };
     return (
       <div class="board-lanes__card-row">
         <button
-          class="board-lanes__card"
+          class={`board-lanes__card${groupNarrow() ? " board-lanes__card--index" : ""}`}
           type="button"
           data-task={card.task.task}
-          aria-keyshortcuts={menuAvailable(card.task) ? "ContextMenu Shift+F10" : undefined}
+          data-thread-id={card.task.thread}
+          aria-keyshortcuts={menuShown() ? "ContextMenu Shift+F10" : undefined}
           onClick={() => {
+            if (groupReading()) {
+              lastOpenOrder = [...(root?.querySelectorAll<HTMLButtonElement>("[data-task]") ?? [])]
+                .map((known) => known.dataset.task ?? "")
+                .filter((id) => id !== "");
+            }
             if (menuOpen()) setMenuOpen(false);
             props.onOpen(card.task);
           }}
           onContextMenu={(event) => {
+            if (groupNarrow()) return;
             if (shouldYieldToNativeContextMenu(event)) return;
             if (
               !openCardMenu(card.task, event.currentTarget, {
@@ -1024,6 +1190,7 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
             event.preventDefault();
           }}
           onKeyDown={(event) => {
+            if (groupNarrow()) return;
             if (!isContextMenuKey(event)) return;
             if (!openCardMenu(card.task, event.currentTarget, null)) return;
             event.preventDefault();
@@ -1042,7 +1209,7 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
                 </Show>
                 {titleOf(card.task)}
               </span>
-              <Show when={requests().length > 0 && !singleQuestion()}>
+              <Show when={!groupReading() && requests().length > 0 && !singleQuestion()}>
                 <Badge
                   tone="accent"
                   class="board-lanes__request"
@@ -1052,70 +1219,82 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
                 </Badge>
               </Show>
             </span>
-            <Show when={requestSummary(card.task)}>
-              {(summary) => (
-                <span class={singleQuestion() ? "board-lanes__question" : undefined}>
-                  <Show when={singleQuestion()}>
-                    <Icon name="message" size="sm" />
-                    <span class="sr-only">{t("boards.task.waitingResponse")}</span>
+            <Show when={!compact()}>
+              <Show when={groupReading() && direct()}>
+                <span class="board-lanes__askcopy">
+                  <span class="board-lanes__verb">{requestVerb()}</span>
+                  <Show when={requestSummary(card.task)}>
+                    {(summary) => <span class="board-lanes__preview">{summary()}</span>}
                   </Show>
-                  <span class="board-lanes__preview">{summary()}</span>
                 </span>
-              )}
-            </Show>
-            <Show when={reasonFor(card.task) !== null || dependents() > 0}>
-              <span class="board-lanes__reasons">
-                <Show when={reasonFor(card.task)}>
-                  {(reason) => (
-                    <Show when={!(requestCount(card.task) > 0 && reason().tone === "blocked")}>
-                      <span class={`board-lanes__why board-lanes__why--${reason().tone}`}>
-                        <Show when={reason().icon}>
-                          {(icon) => <Icon name={icon()} size="sm" />}
-                        </Show>
-                        <span>{reason().text}</span>
-                      </span>
+              </Show>
+              <Show when={!groupReading() && requestSummary(card.task)}>
+                {(summary) => (
+                  <span class={singleQuestion() ? "board-lanes__question" : undefined}>
+                    <Show when={singleQuestion()}>
+                      <Icon name="message" size="sm" />
+                      <span class="sr-only">{t("boards.task.waitingResponse")}</span>
                     </Show>
-                  )}
-                </Show>
-                <Show when={dependents() > 0}>
-                  <span class="board-lanes__ahead">
-                    <Icon name="branch" size="sm" />
-                    {t("boards.task.dependents", { count: dependents() })}
+                    <span class="board-lanes__preview">{summary()}</span>
                   </span>
-                </Show>
-              </span>
-            </Show>
-            <Show when={props.attachmentOf?.(card.task)}>
-              {(attachment) => (
-                <span class="board-lanes__attachment">
-                  <Icon name={attachment().icon} size="sm" />
-                  <span>{attachment().label}</span>
+                )}
+              </Show>
+              <Show when={!(groupReading() && direct()) && (reason() !== null || dependents() > 0)}>
+                <span class="board-lanes__reasons">
+                  <Show when={reason()}>
+                    {(reason) => (
+                      <Show when={!(requestCount(card.task) > 0 && reason().tone === "blocked")}>
+                        <span class={`board-lanes__why board-lanes__why--${reason().tone}`}>
+                          <Show when={reason().icon}>
+                            {(icon) => <Icon name={icon()} size="sm" />}
+                          </Show>
+                          <span>{reason().text}</span>
+                        </span>
+                      </Show>
+                    )}
+                  </Show>
+                  <Show when={dependents() > 0}>
+                    <span class="board-lanes__ahead">
+                      <Icon name="branch" size="sm" />
+                      {t("boards.task.dependents", { count: dependents() })}
+                    </span>
+                  </Show>
                 </span>
-              )}
-            </Show>
-          </span>
-          <span class="board-lanes__card-meta">
-            <TaskPerson task={card.task} />
-            <Show
-              when={props.sourceOf !== undefined}
-              fallback={
-                <Show when={card.task.tags.length > 0}>
-                  <span class="board-lanes__labels">{card.task.tags.join(" · ")}</span>
-                </Show>
-              }
-            >
-              <Show when={sourceFor(card.task)}>
-                {(source) => (
-                  <span class="board-lanes__source">
-                    <Icon name={source().icon} size="sm" />
-                    <span class="board-lanes__source-name">{source().label}</span>
+              </Show>
+              <Show when={props.attachmentOf?.(card.task)}>
+                {(attachment) => (
+                  <span class="board-lanes__attachment">
+                    <Icon name={attachment().icon} size="sm" />
+                    <span>{attachment().label}</span>
                   </span>
                 )}
               </Show>
             </Show>
           </span>
+          <Show when={!compact()}>
+            <span class="board-lanes__card-meta" data-task-meta>
+              <TaskPerson task={card.task} />
+              <Show
+                when={props.sourceOf !== undefined}
+                fallback={
+                  <Show when={card.task.tags.length > 0}>
+                    <span class="board-lanes__labels">{card.task.tags.join(" · ")}</span>
+                  </Show>
+                }
+              >
+                <Show when={sourceFor(card.task)}>
+                  {(source) => (
+                    <span class="board-lanes__source">
+                      <Icon name={source().icon} size="sm" />
+                      <span class="board-lanes__source-name">{source().label}</span>
+                    </span>
+                  )}
+                </Show>
+              </Show>
+            </span>
+          </Show>
         </button>
-        <Show when={menuAvailable(card.task)}>
+        <Show when={menuShown()}>
           <IconButton
             icon="more"
             size="sm"
@@ -1139,7 +1318,7 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
 
   return (
     <section
-      class={`board-lanes${sparse() ? " board-lanes--sparse" : ""}`}
+      class={`board-lanes${sparse() ? " board-lanes--sparse" : ""}${groupReading() ? " board-lanes--group-reading" : ""}`}
       ref={root}
       tabindex="-1"
       aria-label={t("boards.tab.tasks")}
@@ -1157,7 +1336,12 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
           <EmptyState
             class="board-lanes__empty"
             live
-            title={filtered() ? t("task.filter.empty") : (props.emptyTitle ?? t("task.list.empty"))}
+            title={
+              filtered()
+                ? t("task.filter.empty")
+                : (props.emptyTitle ??
+                  (groupReading() ? t("group.reading.noTasks") : t("task.list.empty")))
+            }
             description={filtered() ? undefined : props.emptyDescription}
             action={
               <Show when={filtered()}>
@@ -1170,13 +1354,39 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
         }
       >
         <div class="board-lanes__reading">
+          <Show when={groupReading() && !stacked()}>
+            <div class="board-lanes__bar" data-group-bar>
+              <span class="board-lanes__bar-title">
+                <span class="board-lanes__bar-label">{t("group.reading.tasks")}</span>
+                <span class="board-lanes__count">
+                  {visible().filter((task) => readingLane(task) !== "canceled").length}
+                </span>
+              </span>
+              <Show when={props.barActions}>
+                <div class="board-lanes__actions">{props.barActions}</div>
+              </Show>
+            </div>
+          </Show>
           <Show when={currentBarVisible()}>
             <div class="board-lanes__current" data-current={currentLane() ?? undefined}>
               <Show
                 when={jumpable()}
                 fallback={
                   <span class="board-lanes__lane-heading board-lanes__current-label">
-                    <LaneHeading lane={currentLane() ?? "todo"} />
+                    <Show when={groupReading()}>
+                      <span class="sr-only">
+                        {t("group.reading.heading", {
+                          label:
+                            currentLane() === "direct"
+                              ? t("group.directory.waiting")
+                              : t(LANE_LABELS[(currentLane() ?? "todo") as BoardTaskLane]),
+                          count: count(currentLane() ?? "todo"),
+                        })}
+                      </span>
+                    </Show>
+                    <span class="board-lanes__current-visual" aria-hidden="true">
+                      <LaneHeading lane={currentLane() ?? "todo"} />
+                    </span>
                   </span>
                 }
               >
@@ -1185,10 +1395,20 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
                   class="board-lanes__jump-control"
                   aria-haspopup="menu"
                   aria-expanded={jumpOpen() ? "true" : "false"}
-                  aria-label={t("boards.lanes.jumpTo", {
-                    lane: t(LANE_LABELS[currentLane() ?? "todo"]),
-                    count: count(currentLane() ?? "todo"),
-                  })}
+                  aria-label={
+                    groupReading()
+                      ? t("group.reading.jumpLabel", {
+                          label:
+                            currentLane() === "direct"
+                              ? t("group.directory.waiting")
+                              : t(LANE_LABELS[(currentLane() ?? "todo") as BoardTaskLane]),
+                          count: count(currentLane() ?? "todo"),
+                        })
+                      : t("boards.lanes.jumpTo", {
+                          lane: t(LANE_LABELS[(currentLane() ?? "todo") as BoardTaskLane]),
+                          count: count(currentLane() ?? "todo"),
+                        })
+                  }
                   onClick={(event) => {
                     setJumpAnchor(event.currentTarget);
                     setJumpOpen((open) => !open);
@@ -1198,39 +1418,142 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
                   <Icon name="chevron-down" size="sm" />
                 </button>
               </Show>
+              <Show when={groupReading() && props.barActions}>
+                <div class="board-lanes__actions">{props.barActions}</div>
+              </Show>
             </div>
           </Show>
           <Show when={!onlyCanceled()}>
             <div class="board-lanes__lanes">
-              <For each={lanes()}>
+              <For each={laneGroups().map((group) => group.key)}>
                 {(lane, index) => {
+                  const attentionSplit = () => groupReading() && !stacked() && lane === "attention";
+                  const foldable = () =>
+                    groupReading() && stacked() && lane !== "direct" && index() > 0;
+                  const isFolded = () => foldable() && folded()[lane] === true;
+                  const headingId = () =>
+                    attentionSplit() && directTasks().length > 0
+                      ? "board-lane-direct"
+                      : `board-lane-${lane}`;
+                  const listId = () => `board-lane-${lane}-list`;
                   onCleanup(() => laneElements.delete(lane));
+                  const heading = (targetLane: ReadingLane, id: string, srOnly = false) => (
+                    <h2
+                      class={`board-lanes__lane-title${targetLane === "direct" ? " board-lanes__lane-title--direct" : ""}${srOnly ? " sr-only" : ""}`}
+                      id={id}
+                      aria-label={t("group.reading.heading", {
+                        label:
+                          targetLane === "direct"
+                            ? t("group.directory.waiting")
+                            : t(LANE_LABELS[targetLane as BoardTaskLane]),
+                        count: count(targetLane),
+                      })}
+                    >
+                      <span class="board-lanes__lane-heading">
+                        <LaneHeading lane={targetLane} />
+                      </span>
+                    </h2>
+                  );
                   return (
                     <section
                       class="board-lanes__lane"
-                      aria-labelledby={`board-lane-${lane}`}
+                      aria-labelledby={headingId()}
                       data-lane={lane}
                       ref={(element) => {
                         laneElements.set(lane, element);
                       }}
                     >
-                      <h2
-                        class={`board-lanes__lane-title${currentBarVisible() && index() === 0 ? " sr-only" : ""}`}
-                        id={`board-lane-${lane}`}
+                      <Show
+                        when={attentionSplit()}
+                        fallback={
+                          <>
+                            <Show
+                              when={foldable()}
+                              fallback={heading(
+                                lane,
+                                `board-lane-${lane}`,
+                                currentBarVisible() && index() === 0,
+                              )}
+                            >
+                              <h2
+                                class={`board-lanes__lane-title${lane === "direct" ? " board-lanes__lane-title--direct" : ""}`}
+                                id={`board-lane-${lane}`}
+                                aria-label={t("group.reading.heading", {
+                                  label:
+                                    lane === "direct"
+                                      ? t("group.directory.waiting")
+                                      : t(LANE_LABELS[lane as BoardTaskLane]),
+                                  count: count(lane),
+                                })}
+                              >
+                                <button
+                                  type="button"
+                                  class="board-lanes__lane-fold"
+                                  aria-expanded={!isFolded() ? "true" : "false"}
+                                  aria-controls={isFolded() ? undefined : listId()}
+                                  onClick={() =>
+                                    setFolded((current) => ({
+                                      ...current,
+                                      [lane]: !current[lane],
+                                    }))
+                                  }
+                                >
+                                  <span class="board-lanes__lane-heading">
+                                    <LaneHeading lane={lane} />
+                                  </span>
+                                  <span class="board-lanes__fold-label">
+                                    {t(
+                                      isFolded()
+                                        ? "group.reading.expand"
+                                        : "group.reading.collapse",
+                                    )}
+                                  </span>
+                                  <Icon
+                                    name={isFolded() ? "chevron-down" : "chevron-up"}
+                                    size="sm"
+                                  />
+                                </button>
+                              </h2>
+                            </Show>
+                            <Show when={!isFolded()}>
+                              <ul class="board-lanes__stack" id={listId()}>
+                                <For each={groupItems(lane)}>
+                                  {(task) => (
+                                    <li>
+                                      <Card task={task} lane={lane} />
+                                    </li>
+                                  )}
+                                </For>
+                              </ul>
+                            </Show>
+                          </>
+                        }
                       >
-                        <span class="board-lanes__lane-heading">
-                          <LaneHeading lane={lane} />
-                        </span>
-                      </h2>
-                      <ul class="board-lanes__stack">
-                        <For each={laneTasks().get(lane) ?? []}>
-                          {(task) => (
-                            <li>
-                              <Card task={task} />
-                            </li>
-                          )}
-                        </For>
-                      </ul>
+                        <Show when={directTasks().length > 0}>
+                          {heading("direct", "board-lane-direct")}
+                          <ul class="board-lanes__stack">
+                            <For each={directTasks()}>
+                              {(task) => (
+                                <li>
+                                  <Card task={task} lane="attention" />
+                                </li>
+                              )}
+                            </For>
+                          </ul>
+                        </Show>
+                        <Show when={attentionRestTasks().length > 0 || directTasks().length === 0}>
+                          {heading("attention", "board-lane-attention")}
+                          <ul class="board-lanes__stack">
+                            <For each={attentionRestTasks()}>
+                              {(task) => (
+                                <li>
+                                  <Card task={task} lane="attention" />
+                                </li>
+                              )}
+                            </For>
+                          </ul>
+                        </Show>
+                      </Show>
                     </section>
                   );
                 }}
@@ -1254,7 +1577,7 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
                 <For each={canceled()}>
                   {(task) => (
                     <li>
-                      <Card task={task} />
+                      <Card task={task} lane="canceled" />
                     </li>
                   )}
                 </For>
@@ -1268,7 +1591,7 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
         <MenuPanel
           anchor={jumpAnchor()}
           open={jumpOpen()}
-          label={t("boards.lanes.jump")}
+          label={groupReading() ? t("group.reading.jump") : t("boards.lanes.jump")}
           onClose={() => setJumpOpen(false)}
           align="start"
           minWidth={200}
@@ -1281,8 +1604,17 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
           <For each={readingGroups()}>
             {(lane) => (
               <MenuItem
-                icon={LANE_ICONS[lane] ?? undefined}
-                label={t(LANE_LABELS[lane])}
+                icon={lane === "direct" ? undefined : (LANE_ICONS[lane] ?? undefined)}
+                start={
+                  lane === "direct" ? (
+                    <span class="board-lanes__dot board-lanes__dot--waiting" aria-hidden="true" />
+                  ) : undefined
+                }
+                label={
+                  lane === "direct"
+                    ? t("group.directory.waiting")
+                    : t(LANE_LABELS[lane as BoardTaskLane])
+                }
                 count={count(lane)}
                 ariaCurrent={currentLane() === lane ? "page" : undefined}
                 iconEnd={currentLane() === lane ? "check" : undefined}

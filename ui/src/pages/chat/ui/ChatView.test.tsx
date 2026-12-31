@@ -20,6 +20,7 @@ import type {
   Provider,
   QuestionView,
   RunActivity,
+  TaskView,
   ThinkingLevel,
   ThreadSummary,
   UnreadThreadSummary,
@@ -8855,5 +8856,116 @@ describe("ChatView waiting jump capsule", () => {
     expect(
       screen.container.querySelectorAll("[data-offscreen-wait], [data-offscreen-unread-threads]"),
     ).toHaveLength(1);
+  });
+});
+
+describe("Group Board reading surface", () => {
+  it("puts filter and create in the current-group bar, filters through a sheet, and restores the task row on return", async () => {
+    stubMatchMedia({ width: 390 });
+    const group = testGroup();
+    const root: Message = {
+      ...message("Ship the launch", "user", "2026-01-01T09:00:00.000Z", "m1"),
+      chat: "g1",
+    };
+    const task: TaskView = {
+      task: "tk1",
+      group: "g1",
+      root_message: "m1",
+      thread: "m1",
+      title: "Ship the launch",
+      owner: "u1",
+      assignee: "b1",
+      tags: ["design", "release"],
+      needs: [],
+      state: "in_progress",
+      active_run: null,
+      claimed_by: "b1",
+      created: "2026-01-01T09:00:00.000Z",
+      changed_seq: "1",
+    };
+    const thread: ThreadSummary = {
+      thread: {
+        id: "m1",
+        chat: "g1",
+        author: root.author,
+        preview: root.text,
+        created: root.at,
+        created_seq: root.seq,
+        reply_count: 1,
+        latest: {
+          author: { kind: "bot", id: "b1" },
+          preview: "Latest reply",
+          at: root.at,
+          seq: "r1",
+        },
+        participants: [root.author, { kind: "bot", id: "b1" }],
+        last_activity: root.at,
+        last_activity_seq: "r1",
+      },
+      status: "idle",
+    };
+    const commands = {
+      command: vi.fn(async (name: string) => {
+        if (name === "task_list") return [task];
+        if (name === "group_threads_list") return [thread];
+        if (name === "conversation_read") return { messages: [root], has_more: false };
+        if (name === "background_process_list") return { sessions: [] };
+        if (name === "quota_status") return null;
+        if (name === "group_show") return group;
+        return {};
+      }),
+    } as unknown as Commands;
+    requestGroupView("g1", "board");
+    const screen = view({
+      conversationId: "g1",
+      group,
+      messages: [root],
+      commands,
+      mobile: true,
+    });
+    await waitFor(() => expect(screen.container.querySelector("#group-board-panel")).toBeTruthy());
+    expect(screen.container.querySelector('[class~="chat__group-board-bar"]')).toBeNull();
+    await waitFor(() => expect(screen.container.querySelector("[data-current]")).toBeTruthy());
+    const current = screen.container.querySelector<HTMLElement>("[data-current]");
+    const filterButton = screen.getByRole("button", { name: "Filter" });
+    const createButton = screen.getByRole("button", { name: /Create Task/ });
+    expect(filterButton).toBeTruthy();
+    expect(createButton?.textContent).toContain("Create Task");
+    expect(current?.querySelector("button[aria-haspopup='menu']")).toBeNull();
+
+    flush(() => fireEvent.click(filterButton!));
+    const sheet = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[role="dialog"]');
+      if (!found) throw new Error("no board filter sheet");
+      return found;
+    });
+    expect(sheet.textContent).toContain("Filter");
+    expect(sheet.textContent).toContain("Assigned to");
+    const design = [...sheet.querySelectorAll<HTMLButtonElement>("button")].find(
+      (button) => button.textContent?.trim() === "design",
+    );
+    if (!design) throw new Error("no design tag chip");
+    flush(() => fireEvent.click(design));
+    const apply = [...sheet.querySelectorAll<HTMLButtonElement>("button")].find(
+      (button) => button.textContent?.trim() === "Apply filters",
+    );
+    if (!apply) throw new Error("no apply filters button");
+    flush(() => fireEvent.click(apply));
+    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
+    expect(filterButton?.getAttribute("aria-label")).toBe("Filtered");
+    const card = await waitFor(() => {
+      const found = screen.container.querySelector<HTMLButtonElement>('[data-task="tk1"]');
+      if (!found) throw new Error("no task card");
+      return found;
+    });
+    expect(card.textContent).toContain("Ship the launch");
+    expect(card.querySelector("[data-task-menu]")).toBeNull();
+
+    flush(() => fireEvent.click(card));
+    await waitFor(() => expect(screen.container.querySelector("#thread-pane")).toBeTruthy());
+    const back = screen.getByRole("button", { name: "Back to Board" });
+    flush(() => fireEvent.click(back));
+    await waitFor(() => expect(screen.container.querySelector("#thread-pane")).toBeNull());
+    await waitFor(() => expect(document.activeElement?.getAttribute("data-task")).toBe("tk1"));
   });
 });

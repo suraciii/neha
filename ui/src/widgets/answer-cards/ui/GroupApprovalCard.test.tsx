@@ -602,4 +602,27 @@ describe("GroupApprovalCard", () => {
     expect(waiting.container.textContent).not.toContain("you can also respond");
     expect(labels(waiting.container)).toEqual(["Copy"]);
   });
+
+  it("renders a read-only waiting approval flat and keeps an answerable one raised", () => {
+    const readOnly = render(() => (
+      <GroupApprovalCard approval={routine} botName="Scout" waitingName="Ada" canAnswer={false} />
+    ));
+    expect(
+      readOnly.container
+        .querySelector("[data-approval]")
+        ?.classList.contains("approval--group-readonly"),
+    ).toBe(true);
+    expect(readOnly.container.querySelector('[class~="approval__actions"]')).toBeNull();
+    readOnly.unmount();
+
+    const answerable = render(() => (
+      <GroupApprovalCard approval={routine} botName="Scout" waitingName="Ada" canAnswer />
+    ));
+    expect(
+      answerable.container
+        .querySelector("[data-approval]")
+        ?.classList.contains("approval--group-readonly"),
+    ).toBe(false);
+    expect(answerable.container.querySelector('[class~="approval__actions"]')).toBeTruthy();
+  });
 });

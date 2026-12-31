@@ -96,6 +96,7 @@ export interface ChatOverlayOptions {
   compactThread: () => boolean;
   loadThreads: (group: string) => Promise<void> | void;
   onCloseThread?: () => void;
+  onThreadClosed?: (thread: string) => void;
   onRetiring: () => void;
 }
 
@@ -120,6 +121,7 @@ export function useChatOverlay(ports: ChatViewProps, options: ChatOverlayOptions
     compactThread,
     loadThreads,
     onCloseThread,
+    onThreadClosed,
     onRetiring,
   } = options;
   let threadFocusSerial = 0;
@@ -209,10 +211,12 @@ export function useChatOverlay(ports: ChatViewProps, options: ChatOverlayOptions
   };
   const closeMembersLayer = () => setMembersOpen(false);
   const closeThreadLayer = () => {
+    const closing = threadId();
     setThreadId(null);
     setOpenedThreadFromBoard(false);
     setThreadWide(false);
     setThreadFocusRequest(0);
+    if (closing !== null && ports.chrome.retiring() !== true) onThreadClosed?.(closing);
     queueMicrotask(() => {
       if (threadTrigger?.isConnected) threadTrigger.focus();
     });

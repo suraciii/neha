@@ -40,6 +40,7 @@ import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import CreditSupportLink from "@/shared/ui/CreditSupportLink";
 import Icon from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import SplitResizer from "@/shared/ui/SplitResizer";
 import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
@@ -48,7 +49,7 @@ import { taskRefCardReference } from "@/widgets/answer-cards";
 import { CodingSummaryBar } from "@/widgets/background-processes";
 import PageViewer from "@/widgets/page-viewer";
 import TaskFormSheet, { type TaskFormResult } from "@/widgets/task-form-sheet";
-import { BoardTaskFilter, BoardTaskLanes, focusTaskFilterAfterClear } from "@/widgets/task-lanes";
+import { BoardTaskLanes } from "@/widgets/task-lanes";
 import { attentionId } from "../model/attention";
 import { isRequestClosed } from "../model/credentials";
 import {
@@ -97,6 +98,7 @@ import { WaitJumpButton, type WaitJumpSummary } from "./chat/WaitJump";
 import { createWaitCardVisibility } from "./chat/waitVisibility";
 import { exportConversation } from "./exportConversation";
 import type { GroupAction } from "./GroupActionDialog";
+import GroupBoardFilter from "./GroupBoardFilter";
 import "./ChatView.css";
 
 const GroupCanvas = lazy(() => import("./GroupCanvas"));
@@ -305,11 +307,17 @@ export default function ChatView(props: ChatViewProps) {
   // Each explicit "reply here" raises a request; reading never focuses the
   // composer and opening a Thread on a phone never summons the keyboard.
   const [threadFocusRequest, setThreadFocusRequest] = createSignal(0);
+  const [restoreThreadId, setRestoreThreadId] = createSignal<string | null>(null);
+  const restoreTaskFocus = () => {
+    const thread = restoreThreadId();
+    if (thread === null) return null;
+    const task = tasks().find((known) => known.thread === thread || known.root_message === thread);
+    return task?.task ?? thread;
+  };
+  let boardFilterTrigger: HTMLButtonElement | undefined;
   const {
     boardFilter,
     boardFilterOpen,
-    boardFilterPanel,
-    boardFilterTrigger,
     loadTasks,
     loadThreads,
     offscreenHasWaiting,
@@ -318,8 +326,6 @@ export default function ChatView(props: ChatViewProps) {
     restoringGroup,
     setBoardFilter,
     setBoardFilterOpen,
-    setBoardFilterPanel,
-    setBoardFilterTrigger,
     setRestoreGroupError,
     setRestoringGroup,
     setTaskForm,
@@ -409,6 +415,7 @@ export default function ChatView(props: ChatViewProps) {
     compactThread,
     loadThreads,
     onCloseThread: () => setThreadLocateRequest(null),
+    onThreadClosed: (thread) => setRestoreThreadId(thread),
     onRetiring: () => {
       threadUploadAbort.abort();
       threadUploadAbort = new AbortController();
@@ -953,6 +960,7 @@ export default function ChatView(props: ChatViewProps) {
       openCanvas();
       return;
     }
+    setRestoreThreadId(null);
     const next: GroupMainView =
       view === "threads" ? "threads" : view === "board" ? "board" : "stream";
     const group = ports.team.group();
@@ -1924,7 +1932,7 @@ export default function ChatView(props: ChatViewProps) {
           <Show when={ports.team.group() && groupPhone() && groupSwitchShown()}>
             <div class="chat__group-views">
               <SegmentedControl<GroupMainView>
-                class="chat__group-views-switch"
+                class="chat__group-views-switch segmented--group"
                 label={t("group.view.switch")}
                 value={groupView()}
                 items={mobileGroupViewItems()}
@@ -2131,51 +2139,9 @@ export default function ChatView(props: ChatViewProps) {
                     id={ports.chrome.retiring() ? undefined : "group-board-panel"}
                     aria-label={t("group.view.boardRegion")}
                   >
-                    <div class="chat__group-board-bar">
-                      <Button
-                        ref={(element) => {
-                          setBoardFilterTrigger(element);
-                        }}
-                        variant={
-                          boardFilterOpen() || taskFilterActive(boardFilter()) ? "primary" : "quiet"
-                        }
-                        size="sm"
-                        icon="filter"
-                        ariaExpanded={boardFilterOpen()}
-                        onClick={() => setBoardFilterOpen((open) => !open)}
-                      >
-                        {taskFilterActive(boardFilter())
-                          ? t("task.filter.active")
-                          : t("task.filter.entry")}
-                      </Button>
-                      <Show when={canPostGroup(group(), ports.workspace.account())}>
-                        <Button
-                          variant="primary"
-                          size="sm"
-                          icon="plus"
-                          onClick={() => setTaskForm({ mode: "create" })}
-                        >
-                          {t("task.create")}
-                        </Button>
-                      </Show>
-                    </div>
-                    <BoardTaskFilter
-                      tasks={tasks()}
-                      bots={ports.team.bots() ?? []}
-                      deletedBots={group().deleted_bots}
-                      filter={boardFilter()}
-                      open={boardFilterOpen()}
-                      onOpenChange={setBoardFilterOpen}
-                      onFilterChange={setBoardFilter}
-                      onFilterCleared={() =>
-                        focusTaskFilterAfterClear(boardFilterPanel(), boardFilterTrigger())
-                      }
-                      panelRef={(element) => {
-                        setBoardFilterPanel(element);
-                      }}
-                    />
                     <div class="chat__group-board-lanes">
                       <BoardTaskLanes
+                        groupReading
                         tasks={tasks()}
                         titles={taskTitles()}
                         bots={ports.team.bots() ?? []}
@@ -2198,9 +2164,50 @@ export default function ChatView(props: ChatViewProps) {
                         }
                         onFilterChange={setBoardFilter}
                         onFilterCleared={() =>
-                          focusTaskFilterAfterClear(boardFilterPanel(), boardFilterTrigger())
+                          queueMicrotask(() => {
+                            if (boardFilterTrigger?.isConnected) boardFilterTrigger.focus();
+                          })
                         }
-                        onOpen={(task) => openThread(task.thread, false, true)}
+                        onOpen={(task) => {
+                          setRestoreThreadId(null);
+                          openThread(task.thread, false, true);
+                        }}
+                        restoreFocus={restoreTaskFocus()}
+                        onFocusRestored={() => setRestoreThreadId(null)}
+                        emptyTitle={t("group.reading.noTasks")}
+                        barActions={
+                          <>
+                            <IconButton
+                              ref={(element) => {
+                                boardFilterTrigger = element;
+                              }}
+                              class="board-lanes__filter-button"
+                              variant="ghost"
+                              size="sm"
+                              icon="filter"
+                              label={
+                                taskFilterActive(boardFilter())
+                                  ? t("task.filter.active")
+                                  : t("task.filter.entry")
+                              }
+                              ariaHasPopup="dialog"
+                              ariaExpanded={boardFilterOpen()}
+                              onClick={() => setBoardFilterOpen(true)}
+                            />
+                            <Show when={canPostGroup(group(), ports.workspace.account())}>
+                              <button
+                                type="button"
+                                class="board-lanes__create"
+                                onClick={() => setTaskForm({ mode: "create" })}
+                              >
+                                <span class="board-lanes__create-face">
+                                  <Icon name="plus" size="sm" />
+                                  {t("task.create")}
+                                </span>
+                              </button>
+                            </Show>
+                          </>
+                        }
                         account={ports.workspace.account()}
                         commands={ports.workspace.commands}
                         permissionsOf={(task) =>
@@ -2220,6 +2227,21 @@ export default function ChatView(props: ChatViewProps) {
                         }}
                       />
                     </div>
+                    <Show when={boardFilterOpen()}>
+                      {(_open) => (
+                        <div class="group-board-filter-host">
+                          <GroupBoardFilter
+                            filter={boardFilter()}
+                            tasks={tasks()}
+                            bots={ports.team.bots() ?? []}
+                            deletedBots={group().deleted_bots}
+                            restoreFocus={boardFilterTrigger}
+                            onApply={setBoardFilter}
+                            onClose={() => setBoardFilterOpen(false)}
+                          />
+                        </div>
+                      )}
+                    </Show>
                   </section>
                 )}
               </Show>
@@ -2242,10 +2264,15 @@ export default function ChatView(props: ChatViewProps) {
                     loading={threadView().loading}
                     error={threadView().error}
                     onRetry={() => void loadThreads(group().id)}
-                    onOpen={openThread}
+                    onOpen={(thread) => {
+                      setRestoreThreadId(null);
+                      openThread(thread);
+                    }}
                     waitingByThread={threadWaitingByThread()}
                     codingThread={codingThread}
                     activeThreadId={threadId()}
+                    restoreFocus={restoreThreadId()}
+                    onFocusRestored={() => setRestoreThreadId(null)}
                     accountId={ports.workspace.account().id}
                     drafts={ports.session.threadDrafts()}
                     unreadThreads={ports.session.unreadThreads()}

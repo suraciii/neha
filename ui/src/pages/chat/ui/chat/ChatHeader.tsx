@@ -750,6 +750,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
       <MenuPanel
         anchor={moreMenuTrigger()}
         open={moreMenu()}
+        sheet={compactActions() && view.team.group() != null}
         onClose={() => setMoreMenu(false)}
         align="end"
         minWidth={180}
@@ -1028,7 +1029,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
       >
         <Show when={groupSwitchVisible() && !groupPhone()}>
           <SegmentedControl<GroupMainView>
-            class="chat__group-switch"
+            class="chat__group-switch segmented--group"
             label={t("group.view.switch")}
             value={mainGroupView()}
             items={groupSwitchItems()}
