@@ -1069,6 +1069,7 @@ async fn a_claim_the_record_refuses_leaves_the_screen_free_for_a_retry() {
             run,
             request,
             take_control: true,
+            handled: None,
         },
     )
     .await;

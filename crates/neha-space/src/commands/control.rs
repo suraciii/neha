@@ -48,6 +48,7 @@ pub(crate) async fn control_decide(
     run: Id,
     request: Id,
     take_control: bool,
+    handled: bool,
     source_channel: Option<neha::record::MessageSourceChannel>,
 ) -> Result<Outcome, ApiError> {
     if let Some(outcome) =
@@ -139,7 +140,7 @@ pub(crate) async fn control_decide(
                 {
                     return Err(ApiError::invalid_argument("this Local screen is read-only"));
                 }
-                !context.computers.links.supports_local_control(computer)
+                handled || !context.computers.links.supports_local_control(computer)
             }
             _ => false,
         }
@@ -1936,6 +1937,7 @@ mod tests {
             run,
             request,
             true,
+            false,
             None,
         )
         .await
@@ -1977,6 +1979,7 @@ mod tests {
             run,
             request,
             true,
+            false,
             None,
         )
         .await
@@ -2107,6 +2110,7 @@ mod tests {
             run,
             request,
             false,
+            false,
             None,
         )
         .await
@@ -2140,6 +2144,7 @@ mod tests {
             "not-now-cold-board".to_owned(),
             run,
             request,
+            false,
             false,
             None,
         )
@@ -2288,12 +2293,59 @@ mod tests {
             run,
             request,
             true,
+            false,
             None,
         )
         .await
         .expect("a solo Standalone Board accepts Local screen takeover");
         assert_eq!(accepted.result["status"], json!("taking_control"));
         assert_eq!(accepted.result["waiting"]["answer"], json!("take_control"));
+
+        // A same-machine caller on a controllable Local Computer passes
+        // `handled = true` and resolves directly instead of entering an
+        // unclaimable `taking_control` wait.
+        let handled = control_decide(
+            &space.context().approvals_env(),
+            &owner_account,
+            Id::new(),
+            "solo-board-same-machine-handled".to_owned(),
+            run,
+            request,
+            true,
+            true,
+            None,
+        )
+        .await
+        .expect("same-machine handled resolves a controllable Local Computer");
+        assert_eq!(handled.result["status"], json!("declined"));
+        assert_eq!(handled.result["run_status"], json!("running"));
+        assert_eq!(
+            handled.result["text"],
+            json!(super::LOCAL_ASSISTANCE_HANDLED_MESSAGE)
+        );
+        // Put the Run back into ControlRequest so the shared-board assertion
+        // below exercises the live wait.
+        let second_request = Id::new();
+        space
+            .record(
+                Id::new(),
+                "solo-board-re-wait",
+                vec![
+                    EventDraft::new(
+                        EventKind::RunWaiting,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "reason": RunWaitReason::ControlRequest,
+                            "text": "Please sign in again.",
+                            "request": second_request,
+                        }),
+                    )
+                    .acting(owner),
+                ],
+                json!({}),
+            )
+            .await;
 
         // Adding a second human makes the Board shared; even an already
         // answerable request can no longer take Local control.
@@ -2319,8 +2371,9 @@ mod tests {
             Id::new(),
             "shared-board-take-control".to_owned(),
             run,
-            request,
+            second_request,
             true,
+            false,
             None,
         )
         .await

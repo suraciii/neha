@@ -1257,16 +1257,10 @@ impl LocalApps {
         };
         if open_settings {
             dsh.open_permission_settings(native).await?;
-            Ok(
-                "Opened the permission settings. Grant the permission to DSH Computer Use, then reconnect this Local Computer."
-                    .to_owned(),
-            )
+            Ok(String::new())
         } else {
             dsh.request_permission(native).await?;
-            Ok(
-                "Opened the permission guide. Follow it for DSH Computer Use, then reconnect this Local Computer."
-                    .to_owned(),
-            )
+            Ok(String::new())
         }
     }
 

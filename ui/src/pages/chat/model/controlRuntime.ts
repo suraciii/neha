@@ -194,11 +194,13 @@ export function createControlRuntime(deps: TakeoverDeps): ControlRuntime {
     takeControl: boolean,
     generation: number,
     unavailable = false,
+    handled = false,
   ): Promise<ControlDecision | null> {
     const decision = await deps.commands.command("control_decide", {
       run,
       request,
       take_control: takeControl,
+      ...(handled ? { handled: true } : {}),
     });
     if (generation !== deps.epochs.run()) return null;
     applyControlRequestState(run, decision);
@@ -238,7 +240,14 @@ export function createControlRuntime(deps: TakeoverDeps): ControlRuntime {
     deps.updateChat({ takeover: { run, request, takeControl } });
     deps.updateShell({ error: null });
     try {
-      const decision = await sendControlAnswer(run, request, takeControl, generation, unavailable);
+      const decision = await sendControlAnswer(
+        run,
+        request,
+        takeControl,
+        generation,
+        unavailable,
+        localAssistance && takeControl,
+      );
       if (!decision) return;
       if (localAssistance) {
         // The Space resolves a Local request without screen control as

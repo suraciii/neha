@@ -555,7 +555,7 @@ where
                 let owner = state.computer(&computer).map(|view| view.owner);
                 if data.lasting && solo && owner == Some(acting) {
                     state.insert_first_use_allowed((bot, acting, computer));
-                } else if !data.lasting {
+                } else {
                     state.insert_local_run(data.run);
                 }
             }
@@ -604,11 +604,16 @@ where
     {
         // The action never runs. Its resumed step reads this exact tool result
         // and records the call as skipped, so the Model continues without it.
+        let skip_text = if reason == ApprovalReason::AppForeground {
+            FOREGROUND_DENIED_TOOL_RESULT
+        } else {
+            DENIED_TOOL_RESULT
+        };
         state
             .wait_skip_entry(data.run)
             .push(neha::record::SkippedCall {
                 call,
-                text: DENIED_TOOL_RESULT.to_owned(),
+                text: skip_text.to_owned(),
                 index: Some(index),
             });
         let denied_arguments =
@@ -633,6 +638,11 @@ where
 /// The result a denied action's call carries into the resumed step.
 pub const DENIED_TOOL_RESULT: &str = "The user denied this action. Do not retry the exact same action; continue without it or \
      explain to the user.";
+
+/// The result a denied foreground-switch (`AppForeground`) card carries into
+/// the resumed step when the user chooses to handle it themselves.
+pub const FOREGROUND_DENIED_TOOL_RESULT: &str = "The user chose to handle this themselves rather than bringing the application to the \
+     foreground. Do not retry activate; wait for the user or continue in the background.";
 
 /// The result an expired unattended Approval's call carries into the resumed step.
 pub const EXPIRED_TOOL_RESULT: &str = "The approval request expired before the user answered \

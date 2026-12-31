@@ -1,6 +1,6 @@
 import { createEffect, createSignal, createUniqueId, For, Show, untrack } from "solid-js";
 import { BotAvatar } from "@/entities/bot";
-import type { ApprovalAudienceView, BotPicture, OutgoingDraftValues } from "@/shared/api";
+import type { ApprovalAudienceView, BotPicture, Computer, OutgoingDraftValues } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import {
   type ApprovalNoticeKind,
@@ -20,6 +20,8 @@ import {
   visibleApprovalCautions,
   visibleExternalHosts,
 } from "@/shared/lib/chat";
+import { computerDisplayName, isWindowsComputer } from "@/shared/lib/computers";
+import { invalidArgumentReason } from "@/shared/lib/errors";
 import { escapeControls } from "@/shared/lib/format";
 import { selectElementText } from "@/shared/lib/interaction";
 import { toolDisplayName } from "@/shared/lib/tools";
@@ -80,6 +82,12 @@ interface GroupApprovalCardProps {
   canAnswer?: boolean;
   pending?: boolean;
   draftEditable?: boolean;
+  computers?: Computer[];
+  computer?: Computer | null;
+  onPermissionGuide?: (
+    approval: ApprovalAudienceView,
+    permission: string,
+  ) => Promise<string | null> | undefined;
   onDecide?: (
     approval: ApprovalAudienceView,
     allow: boolean,
@@ -92,6 +100,7 @@ interface GroupApprovalCardProps {
 // detail, destructive-only caution pills, and compact single-row settled state.
 export default function GroupApprovalCard(props: GroupApprovalCardProps) {
   const summaryId = createUniqueId();
+  const permissionGuideNoteId = createUniqueId();
   const intent = () => approvalIntent(props.approval);
   // Shared cards keep the real command open by default so no untrusted
   // details hide behind a fold.
@@ -100,6 +109,8 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
   const [detailsOpen, setDetailsOpen] = createSignal(untrack(() => defaultOpen()));
   const [settledOpen, setSettledOpen] = createSignal(false);
   const [copyFailed, setCopyFailed] = createSignal(false);
+  const [guideBusy, setGuideBusy] = createSignal(false);
+  const [guideFeedback, setGuideFeedback] = createSignal<string | null>(null);
   let commandElement: HTMLElement | undefined;
 
   createEffect(
@@ -109,6 +120,8 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
         setDetailsOpen(next.openByDefault);
         setSettledOpen(false);
         setCopyFailed(false);
+        setGuideBusy(false);
+        setGuideFeedback(null);
       }
     },
   );
@@ -128,9 +141,112 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
 
   const external = () => props.approval.server !== undefined && props.approval.server !== null;
   const tool = () => toolDisplayName(props.approval.tool, external());
+  const computerPermission = () => props.approval.reason === "computer_permission";
   const appAccess = () => props.approval.reason === "app_access";
   const appForeground = () => props.approval.reason === "app_foreground";
   const appApproval = () => appAccess() || appForeground();
+  const targetComputer = () => {
+    const id = props.approval.computer;
+    const listed = props.computers?.find((computer) => computer.id === id);
+    if (listed) return listed;
+    return props.computer && props.computer.id === id ? props.computer : null;
+  };
+  const targetComputerName = () => {
+    const known = targetComputer();
+    if (!known || known.name.trim() === "") return null;
+    const name = computerDisplayName(
+      known,
+      props.computers?.length ? props.computers : [known],
+    ).trim();
+    return name || null;
+  };
+  const permissionGranted = (kinds: readonly string[]): boolean =>
+    (targetComputer()?.permissions ?? []).some(
+      (permission) => kinds.includes(permission.kind) && permission.state === "granted",
+    );
+  const accessibilityGranted = () => permissionGranted(["accessibility", "atspi"]);
+  const needsScreenRecording = () =>
+    props.approval.tool === "app_observe" &&
+    props.approval.arguments?.screenshot === true &&
+    (targetComputer()?.permissions ?? []).some(
+      (permission) => permission.kind === "screen_recording",
+    );
+  const permissionRows = () => {
+    const rows = [
+      {
+        key: "accessibility",
+        label: t("approval.permission.accessibility"),
+        granted: accessibilityGranted(),
+      },
+    ];
+    if (needsScreenRecording()) {
+      rows.push({
+        key: "screen_recording",
+        label: t("approval.permission.screenRecording"),
+        granted: permissionGranted(["screen_recording"]),
+      });
+    }
+    return rows;
+  };
+  const requiredPermission = (): string | null => {
+    if (!accessibilityGranted()) return "accessibility";
+    if (needsScreenRecording() && !permissionGranted(["screen_recording"])) {
+      return "screen_recording";
+    }
+    return null;
+  };
+  const targetIsWindows = () => {
+    const known = targetComputer();
+    return known !== null && isWindowsComputer(known);
+  };
+  const showPermissionGuideButton = () =>
+    props.canAnswer === true && !targetIsWindows() && requiredPermission() !== null;
+  const permissionGuideNote = (): string | null => {
+    if (!showPermissionGuideButton()) return null;
+    if (!props.onPermissionGuide) return t("approval.permission.guideUnavailable");
+    return null;
+  };
+  const permissionBody = () => {
+    const computer = targetComputerName();
+    const missing = requiredPermission();
+    if (missing === null) return t("approval.permission.body.ready");
+    if (targetIsWindows()) {
+      return computer
+        ? t("approval.permission.body.windowsNamed", { computer })
+        : t("approval.permission.body.windows");
+    }
+    if (missing === "screen_recording") {
+      return computer
+        ? t("approval.permission.body.screenRecordingNamed", { computer })
+        : t("approval.permission.body.screenRecording");
+    }
+    return computer
+      ? t("approval.permission.body.accessibilityNamed", { computer })
+      : t("approval.permission.body.accessibility");
+  };
+  const requestPermissionGuide = async () => {
+    const permission = requiredPermission();
+    if (
+      permission === null ||
+      guideBusy() ||
+      props.pending ||
+      !props.canAnswer ||
+      !props.onPermissionGuide
+    ) {
+      return;
+    }
+    setGuideBusy(true);
+    setGuideFeedback(null);
+    try {
+      const message = await props.onPermissionGuide(props.approval, permission);
+      const trimmed = typeof message === "string" ? message.trim() : "";
+      setGuideFeedback(trimmed !== "" ? trimmed : t("computer.permissions.guideOpened"));
+    } catch (reason) {
+      setGuideFeedback(invalidArgumentReason(reason) ?? t("computer.permissions.failed"));
+    } finally {
+      setGuideBusy(false);
+    }
+  };
   const appName = () => escapeControls(props.approval.app?.app_name ?? "");
   const appBody = () => {
     if (appForeground()) return t("approval.appForeground.body");
@@ -150,11 +266,13 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
   // Group approval cards always keep the system-authored headline and show any
   // model-authored intent underneath as a quiet attributed quote.
   const headline = () =>
-    appAccess() && props.approval.app
-      ? t("approval.headline.appAccess", { app_name: appName() })
-      : appForeground() && props.approval.app
-        ? t("approval.headline.appForeground", { app_name: appName() })
-        : t("group.approval.headline", { name: props.botName, tool: tool() });
+    computerPermission()
+      ? t("approval.permission.title")
+      : appAccess() && props.approval.app
+        ? t("approval.headline.appAccess", { app_name: appName() })
+        : appForeground() && props.approval.app
+          ? t("approval.headline.appForeground", { app_name: appName() })
+          : t("group.approval.headline", { name: props.botName, tool: tool() });
   const noticeKind = () => approvalNoticeKind(props.approval, props.viewer);
   const noticeText = (kind: ApprovalNoticeKind, name: string) => {
     if (kind === "cover") return t("group.approval.canCover", { name });
@@ -168,7 +286,8 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
   const cwd = () => props.approval.cwd || null;
   const shortCwd = () => formatApprovalCwd(cwd());
   const detailText = () => rawApprovalDetail(props.approval, tool());
-  const hasDetails = () => !appApproval() && (detailText() !== "" || cwd() !== null);
+  const hasDetails = () =>
+    !appApproval() && !computerPermission() && (detailText() !== "" || cwd() !== null);
   const shellCommand = () => !external() && SHELL_COMMAND_TOOLS.has(props.approval.tool);
   const commandSteps = () => {
     const text = detailText();
@@ -200,6 +319,7 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
     return "clock";
   };
   const settledTitle = () =>
+    (computerPermission() ? t("approval.permission.title") : null) ??
     (appApproval() && props.approval.app ? headline() : null) ??
     intent() ??
     (hasReadableApprovalFact(props.approval) ? factLine() : null) ??
@@ -449,7 +569,7 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
               />
               <div class="approval__head-text">
                 <h2>{headline()}</h2>
-                <Show when={!appApproval() && intent()}>
+                <Show when={!appApproval() && !computerPermission() && intent()}>
                   {(said) => (
                     <p class="approval__quote">
                       <Icon name="quote" size="sm" />
@@ -467,9 +587,52 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
               </div>
             </header>
 
+            <Show when={computerPermission()}>
+              <p class="approval__permission-body">{permissionBody()}</p>
+              <Show when={targetComputer() !== null}>
+                <ul class="approval__permissions" aria-label={t("approval.permission.status")}>
+                  <For each={permissionRows()}>
+                    {(row) => (
+                      <li class="approval__permission" data-permission={row.key}>
+                        <span class="approval__permission-label">{row.label}</span>
+                        <span class="approval__permission-sep">
+                          {t("approval.permission.separator")}
+                        </span>
+                        <span
+                          class={`approval__permission-state${
+                            row.granted ? " approval__permission-state--granted" : ""
+                          }`}
+                        >
+                          {t(
+                            row.granted
+                              ? "approval.permission.granted"
+                              : "approval.permission.notGranted",
+                          )}
+                        </span>
+                      </li>
+                    )}
+                  </For>
+                </ul>
+              </Show>
+              <Show when={guideFeedback()}>
+                {(feedback) => (
+                  <p class="approval__permission-note" role="status">
+                    {feedback()}
+                  </p>
+                )}
+              </Show>
+              <Show when={permissionGuideNote()}>
+                {(note) => (
+                  <p class="approval__permission-note" id={permissionGuideNoteId}>
+                    {note()}
+                  </p>
+                )}
+              </Show>
+            </Show>
+
             <Show when={appBody()}>{(body) => <p class="approval__app-body">{body()}</p>}</Show>
 
-            <Show when={!appApproval() && detailsOpen() && hasDetails()}>
+            <Show when={!appApproval() && !computerPermission() && detailsOpen() && hasDetails()}>
               <div class="approval__action">
                 <div class="approval__fact-row">
                   <span class={`approval__fact${external() ? " mono" : ""}`}>
@@ -532,7 +695,7 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
               )}
             </Show>
 
-            <Show when={!appApproval() && !detailsOpen() && hasDetails()}>
+            <Show when={!appApproval() && !computerPermission() && !detailsOpen() && hasDetails()}>
               <div class="approval__disclosure">
                 <Button
                   variant="link"
@@ -551,47 +714,80 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
             <Show when={props.canAnswer}>
               <div class="approval__actions">
                 <Show
-                  when={appLasting()}
+                  when={computerPermission()}
                   fallback={
-                    <>
-                      <Button
-                        variant="primary"
-                        disabled={props.pending}
-                        onClick={() => props.onDecide?.(props.approval, true)}
+                    <Show
+                      when={appLasting()}
+                      fallback={
+                        <>
+                          <Button
+                            variant="primary"
+                            disabled={props.pending}
+                            onClick={() => props.onDecide?.(props.approval, true)}
+                          >
+                            {appAccess()
+                              ? t("chat.approval.allowAppOnce")
+                              : appForeground()
+                                ? t("chat.approval.bringToFront")
+                                : t("chat.approval.allowOnce")}
+                          </Button>
+                          <Button
+                            variant="quiet"
+                            class="approval__deny"
+                            disabled={props.pending}
+                            onClick={() => props.onDecide?.(props.approval, false)}
+                          >
+                            {appForeground()
+                              ? t("chat.approval.doItMyself")
+                              : t("chat.approval.deny")}
+                          </Button>
+                        </>
+                      }
+                    >
+                      <Show
+                        when={appAccess()}
+                        fallback={
+                          <>
+                            <Button
+                              variant="primary"
+                              disabled={props.pending}
+                              onClick={() =>
+                                props.onDecide?.(props.approval, true, undefined, false)
+                              }
+                            >
+                              {t("chat.approval.bringToFront")}
+                            </Button>
+                            <Button
+                              disabled={props.pending}
+                              onClick={() =>
+                                props.onDecide?.(props.approval, true, undefined, true)
+                              }
+                            >
+                              {t("chat.approval.allowAppForeground")}
+                            </Button>
+                            <Button
+                              variant="quiet"
+                              class="approval__deny"
+                              disabled={props.pending}
+                              onClick={() => props.onDecide?.(props.approval, false)}
+                            >
+                              {t("chat.approval.doItMyself")}
+                            </Button>
+                          </>
+                        }
                       >
-                        {appAccess()
-                          ? t("chat.approval.allowAppOnce")
-                          : appForeground()
-                            ? t("chat.approval.bringToFront")
-                            : t("chat.approval.allowOnce")}
-                      </Button>
-                      <Button
-                        variant="quiet"
-                        class="approval__deny"
-                        disabled={props.pending}
-                        onClick={() => props.onDecide?.(props.approval, false)}
-                      >
-                        {appForeground() ? t("chat.approval.doItMyself") : t("chat.approval.deny")}
-                      </Button>
-                    </>
-                  }
-                >
-                  <Show
-                    when={appAccess()}
-                    fallback={
-                      <>
                         <Button
                           variant="primary"
                           disabled={props.pending}
-                          onClick={() => props.onDecide?.(props.approval, true, undefined, false)}
+                          onClick={() => props.onDecide?.(props.approval, true, undefined, true)}
                         >
-                          {t("chat.approval.bringToFront")}
+                          {t("chat.approval.allowApp")}
                         </Button>
                         <Button
                           disabled={props.pending}
-                          onClick={() => props.onDecide?.(props.approval, true, undefined, true)}
+                          onClick={() => props.onDecide?.(props.approval, true, undefined, false)}
                         >
-                          {t("chat.approval.allowAppForeground")}
+                          {t("chat.approval.allowAppOnce")}
                         </Button>
                         <Button
                           variant="quiet"
@@ -599,33 +795,60 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
                           disabled={props.pending}
                           onClick={() => props.onDecide?.(props.approval, false)}
                         >
-                          {t("chat.approval.doItMyself")}
+                          {t("chat.approval.deny")}
                         </Button>
+                      </Show>
+                    </Show>
+                  }
+                >
+                  <Show
+                    when={showPermissionGuideButton() && props.onPermissionGuide}
+                    fallback={
+                      <>
+                        <Button
+                          variant="primary"
+                          disabled={props.pending}
+                          onClick={() => props.onDecide?.(props.approval, true)}
+                        >
+                          {t("approval.permission.continue")}
+                        </Button>
+                        <Show when={showPermissionGuideButton()}>
+                          <Button
+                            disabled
+                            ariaDescribedBy={
+                              permissionGuideNote() !== null ? permissionGuideNoteId : undefined
+                            }
+                          >
+                            {t("approval.permission.guide")}
+                          </Button>
+                        </Show>
                       </>
                     }
                   >
                     <Button
                       variant="primary"
-                      disabled={props.pending}
-                      onClick={() => props.onDecide?.(props.approval, true, undefined, true)}
+                      disabled={props.pending || guideBusy()}
+                      onClick={() => void requestPermissionGuide()}
                     >
-                      {t("chat.approval.allowApp")}
+                      {guideBusy()
+                        ? t("approval.permission.guideOpening")
+                        : t("approval.permission.guide")}
                     </Button>
                     <Button
                       disabled={props.pending}
-                      onClick={() => props.onDecide?.(props.approval, true, undefined, false)}
+                      onClick={() => props.onDecide?.(props.approval, true)}
                     >
-                      {t("chat.approval.allowAppOnce")}
-                    </Button>
-                    <Button
-                      variant="quiet"
-                      class="approval__deny"
-                      disabled={props.pending}
-                      onClick={() => props.onDecide?.(props.approval, false)}
-                    >
-                      {t("chat.approval.deny")}
+                      {t("approval.permission.continue")}
                     </Button>
                   </Show>
+                  <Button
+                    variant="quiet"
+                    class="approval__deny"
+                    disabled={props.pending}
+                    onClick={() => props.onDecide?.(props.approval, false)}
+                  >
+                    {t("approval.permission.notNow")}
+                  </Button>
                 </Show>
               </div>
             </Show>

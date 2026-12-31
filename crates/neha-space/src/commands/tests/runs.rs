@@ -11191,6 +11191,7 @@ async fn non_owner_acting_user_cannot_accept_take_control_but_can_decline_not_no
             run: run_id,
             request: control_request,
             take_control: true,
+            handled: None,
         },
     )
     .await
@@ -11220,6 +11221,7 @@ async fn non_owner_acting_user_cannot_accept_take_control_but_can_decline_not_no
             run: run_id,
             request: control_request,
             take_control: false,
+            handled: None,
         },
     )
     .await

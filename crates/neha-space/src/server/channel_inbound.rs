@@ -749,6 +749,7 @@ async fn handle_callback(
                         run,
                         request,
                         take_control: false,
+                        handled: None,
                     },
                 )
                 .await
@@ -1189,6 +1190,7 @@ async fn decline_tagged_takeover(
             run,
             request,
             take_control: false,
+            handled: None,
         },
         copy::control_request_declined(locale),
         locale,
@@ -1399,6 +1401,7 @@ async fn settle_pending(
                 run,
                 request,
                 take_control: false,
+                handled: None,
             };
             finish(
                 server,

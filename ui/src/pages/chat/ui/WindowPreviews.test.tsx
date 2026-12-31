@@ -38,16 +38,22 @@ describe("window previews in the Chat surface", () => {
     emitWindowPreviewsChanged("r1", [preview()]);
     await waitFor(() =>
       expect(document.querySelector("[data-window-preview] img")?.getAttribute("src")).toBe(
-        "/api/runs/r1/window-previews/w1",
+        "/api/runs/r1/window-previews/w1?v=2026-01-01T00%3A00%3A00.000Z",
       ),
     );
 
     emitWindowPreviewsChanged("r1", [
-      preview({ id: "w2", appName: "Safari", windowTitle: "Docs", state: "acted" }),
+      preview({
+        id: "w2",
+        appName: "Safari",
+        windowTitle: "Docs",
+        state: "acted",
+        updatedAt: "2026-01-01T00:00:05.000Z",
+      }),
     ]);
     await waitFor(() =>
       expect(document.querySelector("[data-window-preview] img")?.getAttribute("src")).toBe(
-        "/api/runs/r1/window-previews/w2",
+        "/api/runs/r1/window-previews/w2?v=2026-01-01T00%3A00%3A05.000Z",
       ),
     );
     expect(document.querySelector("[data-window-preview] span")?.textContent).toBe("Safari · Docs");
@@ -55,7 +61,23 @@ describe("window previews in the Chat surface", () => {
     fireEvent.click(element(view, "[data-window-preview]"));
     await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeTruthy());
     expect(document.querySelector('[role="dialog"] img')?.getAttribute("src")).toBe(
-      "/api/runs/r1/window-previews/w2",
+      "/api/runs/r1/window-previews/w2?v=2026-01-01T00%3A00%3A05.000Z",
+    );
+
+    // An updated frame for the same open preview refreshes the lightbox image URL.
+    emitWindowPreviewsChanged("r1", [
+      preview({
+        id: "w2",
+        appName: "Safari",
+        windowTitle: "Docs (updated)",
+        state: "acted",
+        updatedAt: "2026-01-01T00:00:09.000Z",
+      }),
+    ]);
+    await waitFor(() =>
+      expect(document.querySelector('[role="dialog"] img')?.getAttribute("src")).toBe(
+        "/api/runs/r1/window-previews/w2?v=2026-01-01T00%3A00%3A09.000Z",
+      ),
     );
 
     emitWindowPreviewsChanged("r1", []);

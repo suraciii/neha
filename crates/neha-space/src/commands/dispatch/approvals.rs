@@ -68,6 +68,7 @@ pub(super) async fn dispatch(
             run,
             request,
             take_control,
+            handled,
         } => {
             control_decide(
                 context,
@@ -77,6 +78,7 @@ pub(super) async fn dispatch(
                 run,
                 request,
                 take_control,
+                handled.unwrap_or(false),
                 source_channel,
             )
             .await

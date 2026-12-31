@@ -186,6 +186,31 @@ impl BotAppState {
         true
     }
 
+    /// Stamps one forced post-action preview attempt without consulting the
+    /// throttle window.
+    pub(super) fn record_preview_attempt(&mut self, window_id: &str, now: Instant) {
+        self.preview_attempts.insert(window_id.to_owned(), now);
+    }
+
+    /// Clears the preview throttle for one window (or every tracked window of
+    /// an application) after an action mutates it, so a trailing observation
+    /// captures the post-action state immediately.
+    pub(super) fn invalidate_preview_throttle(&mut self, app_ref: &str, window_id: Option<&str>) {
+        if let Some(window) = window_id {
+            self.preview_attempts.remove(window);
+            return;
+        }
+        let windows: Vec<String> = self
+            .windows
+            .iter()
+            .filter(|(_, owner)| owner.as_str() == app_ref)
+            .map(|(window, _)| window.clone())
+            .collect();
+        for window in windows {
+            self.preview_attempts.remove(&window);
+        }
+    }
+
     fn forget_app_previews(&mut self, app_ref: &str) {
         let windows: Vec<String> = self
             .windows

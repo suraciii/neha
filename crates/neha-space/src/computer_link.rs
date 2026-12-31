@@ -834,6 +834,14 @@ impl<V> BoundedMap<V> {
     fn get_mut(&mut self, key: &str) -> Option<&mut V> {
         self.entries.get_mut(key)
     }
+
+    fn retain<F>(&mut self, mut keep: F)
+    where
+        F: FnMut(&String, &mut V) -> bool,
+    {
+        self.entries.retain(|k, v| keep(k, v));
+        self.order.retain(|k| self.entries.contains_key(k));
+    }
 }
 
 /// One Bot's live application handle metadata on one Computer connection.
@@ -1079,6 +1087,9 @@ fn resolve_app_arguments(
             let Some(target) = action.get("target") else {
                 continue;
             };
+            if target.is_null() {
+                continue;
+            }
             let observation = observation_ref(target.as_str()?)?;
             let resolved = meta.resolve_observation_ref(observation)?;
             references.push(resolved.identity, resolved.window)?;
@@ -1915,11 +1926,31 @@ impl ComputerLink {
                 .filter(|canonical| !canonical.is_empty());
             if let Some(app_name) = app_name {
                 let existing = meta.apps.get(&app_ref).cloned();
-                let bundle_id =
-                    bundle_id.or_else(|| existing.as_ref().and_then(|meta| meta.bundle_id.clone()));
+                let identity_changed = |candidate: &str| {
+                    existing
+                        .as_ref()
+                        .is_some_and(|previous| previous.canonical_app_id != candidate)
+                };
+                // Only inherit a previously recorded bundle_id when `app_ref`
+                // still names the same application.
+                let bundle_id = bundle_id.or_else(|| {
+                    let prev = existing.as_ref()?;
+                    if explicit_canonical
+                        .as_deref()
+                        .is_some_and(|canonical| canonical != prev.canonical_app_id)
+                    {
+                        return None;
+                    }
+                    prev.bundle_id.clone()
+                });
                 let canonical_app_id = explicit_canonical.unwrap_or_else(|| {
                     neha::computer::canonical_app_id(bundle_id.as_deref(), &app_name)
                 });
+                if identity_changed(&canonical_app_id) {
+                    meta.windows.retain(|_, window| window.app_ref != app_ref);
+                    meta.observations
+                        .retain(|_, observation| observation.app_ref != app_ref);
+                }
                 meta.apps.insert(
                     app_ref.clone(),
                     AppIdentityMeta {
@@ -1929,12 +1960,23 @@ impl ComputerLink {
                     },
                 );
             } else if let Some(existing) = meta.apps.get_mut(&app_ref) {
+                let previous_canonical = existing.canonical_app_id.clone();
                 if let Some(canonical) = explicit_canonical {
+                    if canonical != previous_canonical {
+                        existing.bundle_id = bundle_id;
+                    } else if let Some(bundle_id) = bundle_id {
+                        existing.bundle_id = Some(bundle_id);
+                    }
                     existing.canonical_app_id = canonical;
                 } else if let Some(bundle_id) = bundle_id {
                     existing.canonical_app_id =
                         neha::computer::canonical_app_id(Some(&bundle_id), &existing.app_name);
                     existing.bundle_id = Some(bundle_id);
+                }
+                if existing.canonical_app_id != previous_canonical {
+                    meta.windows.retain(|_, window| window.app_ref != app_ref);
+                    meta.observations
+                        .retain(|_, observation| observation.app_ref != app_ref);
                 }
             }
             if let Some(window_id) =
@@ -1968,12 +2010,17 @@ impl ComputerLink {
         if let Some(app_name) = header.app_name
             && header.app_ref != "legacy"
         {
-            let bundle_id = meta
-                .apps
-                .get(&header.app_ref)
-                .and_then(|meta| meta.bundle_id.clone());
+            let existing = meta.apps.get(&header.app_ref).cloned();
+            let bundle_id = existing.as_ref().and_then(|meta| meta.bundle_id.clone());
+            // Keep the daemon-reported canonical identity (such as a Windows
+            // executable name when `bundle_id` is absent) instead of
+            // overwriting it with a display-name fallback.
             let canonical_app_id =
-                neha::computer::canonical_app_id(bundle_id.as_deref(), &app_name);
+                existing
+                    .map(|meta| meta.canonical_app_id)
+                    .unwrap_or_else(|| {
+                        neha::computer::canonical_app_id(bundle_id.as_deref(), &app_name)
+                    });
             meta.apps.insert(
                 header.app_ref.clone(),
                 AppIdentityMeta {
@@ -2064,6 +2111,21 @@ impl ComputerLink {
             _ => return None,
         };
         self.resolve_app_target(bot, &arguments)
+    }
+
+    /// Resolves an `@obs-N:e<id>` element target back to its live `(app_ref, window)`
+    /// handle pair so an `app_act` batch without top-level `app`/`window` can
+    /// carry its scope across untargeted steps (`wait`, `key`, `observe: true`).
+    pub fn resolve_observation_scope(
+        &self,
+        bot: Id,
+        target: &str,
+    ) -> Option<(String, Option<String>)> {
+        let observation = observation_ref(target)?;
+        let cache = self.app_metadata.lock().ok()?;
+        let meta = cache.bot(bot)?;
+        let obs = meta.observations.get(observation)?;
+        Some((obs.app_ref.clone(), obs.window.clone()))
     }
 
     fn update_permissions(
@@ -7989,5 +8051,80 @@ mod tests {
             },
         );
         assert!(matches!(request.await, Some(Answer::ActionResult { .. })));
+    }
+
+    /// Windows `app_windows` records carry `canonical_app_id` (e.g. `chrome.exe`)
+    /// without a macOS `bundle_id`. A following `app_observe` must preserve that
+    /// `canonical_app_id`, and reassigning `app-1` to another app must evict its
+    /// stale windows and observations. Also `"target": null` in `actions[]` is
+    /// skipped rather than blocking resolution from a later step.
+    #[test]
+    fn windows_canonical_id_preserved_and_reused_app_ref_evicts_stale_refs() {
+        let links = ComputerLinks::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let (_link, _outgoing) =
+            connect_full(&links, computer, CHANNEL_VERSION, HelloMetadata::default());
+
+        let windows_json = serde_json::json!([
+            {
+                "app": "app-1",
+                "window_id": "w1",
+                "app_name": "Google Chrome",
+                "title": "Dashboard",
+                "canonical_app_id": "chrome.exe",
+            }
+        ])
+        .to_string();
+        links.record_app_windows(computer, bot, &windows_json);
+        links.record_app_observe(
+            computer,
+            bot,
+            "app: app-1 (Google Chrome)  window: w1  snapshot: obs-1\n[e1] button \"Save\"",
+        );
+
+        let resolved = links
+            .resolve_app_target(
+                computer,
+                bot,
+                &serde_json::json!({
+                    "actions": [
+                        {"kind": "wait", "ms": 10, "target": null},
+                        {"kind": "click", "target": "@obs-1:e1"}
+                    ]
+                }),
+            )
+            .expect("must resolve past null target to obs-1");
+        assert_eq!(resolved.canonical_app_id, "chrome.exe");
+        assert_eq!(resolved.app_name, "Google Chrome");
+        assert_eq!(resolved.window_title.as_deref(), Some("Dashboard"));
+
+        // Reassign `app-1` to a different canonical app: stale `w1` and `obs-1`
+        // must be evicted so they can no longer resolve to the new app.
+        let reassigned_json = serde_json::json!([
+            {
+                "app": "app-1",
+                "window_id": "w2",
+                "app_name": "Notepad",
+                "title": "notes.txt",
+                "canonical_app_id": "notepad.exe",
+            }
+        ])
+        .to_string();
+        links.record_app_windows(computer, bot, &reassigned_json);
+        assert!(
+            links
+                .resolve_app_target(
+                    computer,
+                    bot,
+                    &serde_json::json!({"actions": [{"kind": "click", "target": "@obs-1:e1"}]}),
+                )
+                .is_none(),
+            "stale obs-1 must be evicted when app-1 changes canonical_app_id"
+        );
+        let new_resolved = links
+            .resolve_app_target(computer, bot, &serde_json::json!({"window": "w2"}))
+            .expect("new window w2 resolves to Notepad");
+        assert_eq!(new_resolved.canonical_app_id, "notepad.exe");
     }
 }

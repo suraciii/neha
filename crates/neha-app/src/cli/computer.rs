@@ -1137,9 +1137,9 @@ async fn load_computer_view(credential: &Credential, computer: Id) -> Result<Com
 /// The status word one application grant shows in a terminal.
 fn app_grant_status(allow_foreground: bool) -> &'static str {
     if allow_foreground {
-        "允许切前台"
+        "foreground"
     } else {
-        "后台运行"
+        "background"
     }
 }
 
@@ -1148,6 +1148,7 @@ fn apps_list_json(view: &ComputerView) -> Value {
     json!({
         "computer": view.id,
         "computer_name": view.name,
+        "require_foreground_consent": view.require_foreground_consent.unwrap_or(true),
         "apps": view.app_grants.iter().map(|grant| json!({
             "app_id": grant.app_id,
             "app_name": grant.app_name,
@@ -1160,21 +1161,26 @@ fn apps_list_json(view: &ComputerView) -> Value {
 
 /// The human-readable `apps list` answer.
 fn apps_list_text(view: &ComputerView) -> String {
+    let policy_line = if view.require_foreground_consent.unwrap_or(true) {
+        "Foreground policy: ask before switching\n"
+    } else {
+        "Foreground policy: allow without asking\n"
+    };
     if view.app_grants.is_empty() {
         return format!(
-            "No applications are allowed on Computer {} ({}).\n",
+            "No applications are allowed on Computer {} ({}).\n{policy_line}",
             view.id,
             escape_text(&view.name)
         );
     }
     let mut text = format!(
-        "Allowed applications on Computer {} ({}):\n",
+        "Allowed applications on Computer {} ({}):\n{policy_line}",
         view.id,
         escape_text(&view.name)
     );
     for grant in &view.app_grants {
         text.push_str(&format!(
-            "  {} [{}] · {} · 授权时间 {}\n",
+            "  {} [{}] · {} · granted {}\n",
             escape_text(&grant.app_name),
             escape_text(&grant.app_id),
             app_grant_status(grant.allow_foreground),
@@ -2468,31 +2474,32 @@ mod tests {
         ];
         let text = super::apps_list_text(&view);
         assert!(
-            text.contains("Notes [com.example.notes] · 后台运行"),
+            text.contains("Notes [com.example.notes] · background"),
             "{text}"
         );
         assert!(
-            text.contains("Chrome [com.example.chrome] · 允许切前台"),
+            text.contains("Chrome [com.example.chrome] · foreground"),
             "{text}"
         );
-        assert!(text.contains("授权时间"), "{text}");
+        assert!(text.contains("granted "), "{text}");
         assert_eq!(
             super::apps_list_json(&view),
             json!({
                 "computer": view.id,
                 "computer_name": "Laptop",
+                "require_foreground_consent": true,
                 "apps": [
                     {
                         "app_id": "com.example.notes",
                         "app_name": "Notes",
-                        "status": "后台运行",
+                        "status": "background",
                         "allow_foreground": false,
                         "granted_at": Timestamp::UNIX_EPOCH.to_string(),
                     },
                     {
                         "app_id": "com.example.chrome",
                         "app_name": "Chrome",
-                        "status": "允许切前台",
+                        "status": "foreground",
                         "allow_foreground": true,
                         "granted_at": Timestamp::UNIX_EPOCH.to_string(),
                     },

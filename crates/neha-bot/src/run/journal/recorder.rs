@@ -794,7 +794,7 @@ fn application_summary(
     let app = app?;
     match reason {
         ApprovalReason::AppAccess => {
-            let mut text = format!("允许操作 {}", sanitize_text(app.app_name.trim()));
+            let mut text = format!("Allow {}", sanitize_text(app.app_name.trim()));
             if let Some(title) = app
                 .window_title
                 .as_deref()
@@ -807,7 +807,7 @@ fn application_summary(
             Some(clip_summary(&text))
         }
         ApprovalReason::AppForeground => Some(clip_summary(&format!(
-            "需要将 {} 切到前台",
+            "Bring {} to the front",
             sanitize_text(app.app_name.trim())
         ))),
         _ => None,
@@ -3507,11 +3507,11 @@ mod tests {
         };
         assert_eq!(
             application_summary(ApprovalReason::AppAccess, Some(&app)).as_deref(),
-            Some("允许操作 Notes\\nInjected · Inbox")
+            Some("Allow Notes\\nInjected · Inbox")
         );
         assert_eq!(
             application_summary(ApprovalReason::AppForeground, Some(&app)).as_deref(),
-            Some("需要将 Notes\\nInjected 切到前台")
+            Some("Bring Notes\\nInjected to the front")
         );
         assert!(application_summary(ApprovalReason::Rule, Some(&app)).is_none());
     }

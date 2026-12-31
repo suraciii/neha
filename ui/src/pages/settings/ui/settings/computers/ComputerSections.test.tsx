@@ -175,7 +175,7 @@ describe("Computer detail sections", () => {
     expect(within(view.container).getByRole("button", { name: "Open settings" })).toBeTruthy();
   });
 
-  it("shows app foreground policy without OS permission rows and writes the new value", async () => {
+  it("shows app foreground policy without OS permission rows when local app control is enabled", async () => {
     const [computer, setComputer] = createSignal(makeComputer({ permissions: [] }));
     const onSetAppForegroundPolicy = vi.fn(async () => true);
     const view = render(() => (
@@ -185,6 +185,7 @@ describe("Computer detail sections", () => {
         onToggleDevice={() => {}}
         selectedId={() => "c1"}
         permission={createPermissionState()}
+        localAppControlEnabled
         onSetAppForegroundPolicy={onSetAppForegroundPolicy}
       />
     ));
@@ -200,6 +201,24 @@ describe("Computer detail sections", () => {
     flush();
     expect(policy.checked).toBe(false);
     expect(view.getByText("May take focus without asking")).toBeTruthy();
+  });
+
+  it("hides app foreground policy when local app control is disabled and no app grants exist", () => {
+    const view = render(() => (
+      <ComputerPermissionSection
+        computer={makeComputer({ permissions: [], app_grants: [] })}
+        openDevice={() => "c1"}
+        onToggleDevice={() => {}}
+        selectedId={() => "c1"}
+        permission={createPermissionState()}
+        localAppControlEnabled={false}
+      />
+    ));
+    expect(
+      view.queryByRole("switch", {
+        name: "Prefer the background and ask before bringing an app to the front",
+      }),
+    ).toBeNull();
   });
 
   it("lists app grant states and confirms revocation inline", async () => {
@@ -258,6 +277,7 @@ describe("Computer detail sections", () => {
         onToggleDevice={() => {}}
         selectedId={() => "c1"}
         permission={createPermissionState()}
+        localAppControlEnabled
         onSetAppForegroundPolicy={async () => false}
       />
     ));

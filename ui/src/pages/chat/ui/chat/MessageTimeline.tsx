@@ -60,7 +60,7 @@ import {
   latestDraftTemplateMessageId,
 } from "../../model/botTemplate";
 import type { ChatQuote } from "../../model/chatQuote";
-import { computerCanControl } from "../../model/computer";
+import { computerCanControl, localComputerNeedsDirectAssistance } from "../../model/computer";
 import { canPostGroup } from "../../model/groupAuthority";
 import { messageFiles } from "../../model/messages";
 import { deriveSkillSaveCards, type SkillSaveCardView } from "../../model/skillSave";
@@ -541,10 +541,15 @@ export default function MessageTimeline(props: MessageTimelineProps) {
       chat.workspace.account().id,
       chat.session.localComputerId(),
     );
-  const localAssistance = () => {
-    const computer = chat.session.computer();
-    return computer?.kind === "local" && !canControl() && computer.supports_local_control !== true;
-  };
+  const localAssistance = () =>
+    localComputerNeedsDirectAssistance(
+      chat.session.computer(),
+      chat.team.bot(),
+      chat.workspace.account().id,
+      chat.session.localComputerId(),
+      localSpacePage(),
+      props.status.controlRequest()?.accepted === true,
+    );
   // The Chat's Home Computer is this machine. The unpaired Local Space record
   // has no shell id yet, so its `space` flag identifies it.
   const thisComputerId = () => {
@@ -939,6 +944,11 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             }
             pending={chat.session.deciding() === card().approval}
             draftEditable={draftEditable()}
+            computer={chat.session.computer()}
+            computers={chat.session.computers()}
+            onPermissionGuide={(approval, permission) =>
+              requestComputerPermissionGuide(chat.workspace.commands, approval, permission)
+            }
             onDecide={(approval, allow, outgoingDraft, lasting) =>
               chat.session.onDecide(approval, allow, lasting === true, outgoingDraft)
             }

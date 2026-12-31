@@ -139,7 +139,7 @@ const APP_HANDLE_TOOLS = new Set([
 // summary (`window notes`) is matched only when it is a whole ` · ` segment,
 // so an ordinary sentence that mentions a window never matches.
 const APP_HANDLE_TOKEN =
-  /(?:^|[\s·:：])(?:app-\d+|obs-\d+|@obs-\d+(?::\S*)?|@snap(?:[-:]\S*)?|snap-\d+(?::\S*)?|window-\d+|window\s+\d+|w-\d+)(?:$|[\s·:：])/i;
+  /(?:^|[^A-Za-z0-9_-])(?:app-\d+|obs-\d+|@obs-\d+(?::\S*)?|@snap(?:[-:]\S*)?|snap-\d+(?::\S*)?|window-\d+|window\s+\d+|w-\d+)(?:$|[^A-Za-z0-9_-])/i;
 const APP_WINDOW_HANDLE = /^window\s+\S+$/i;
 // A blind-fill marker ends with its target (`... into window notes`), so a
 // named window after `into` is a handle even inside that longer sentence.
@@ -278,6 +278,7 @@ function isAppFreeIntent(tool: string, summary: string): boolean {
   const body = stripAppToolPrefix(tool, summary);
   if (body === `${tool} on this Computer`) return false;
   if (tool === "app_windows" && body.startsWith("List app windows · ")) return false;
+  if (tool === "app_observe" && body.includes(" · ")) return false;
   if (body.split(" · ").some((part) => appKindChain(tool, part) !== null)) return false;
   return true;
 }

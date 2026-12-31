@@ -117,6 +117,7 @@ pub(super) async fn control(command: ControlCommand) -> Result<()> {
                     run,
                     request,
                     take_control: false,
+                    handled: None,
                 },
             )
             .await?;

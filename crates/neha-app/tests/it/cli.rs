@@ -5031,6 +5031,7 @@ async fn a_control_request_is_answered_not_now_on_a_terminal() {
                 run: asked,
                 request: answered_request,
                 take_control,
+                ..
             } => {
                 assert_eq!(asked, run);
                 assert_eq!(answered_request, request);

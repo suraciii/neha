@@ -589,7 +589,7 @@ pub(super) async fn run_window_preview(
     if selected.acting != account.id {
         return Err(ApiError::not_found("no such picture"));
     }
-    if !selected.status.is_active() {
+    {
         let state = server
             .state
             .read()
@@ -598,6 +598,14 @@ pub(super) async fn run_window_preview(
             return Err(ApiError::not_found("no such picture"));
         }
     }
+    let now = neha::time::Timestamp::now();
+    let lifetime = if selected.status.is_active() {
+        crate::state::window_preview::PreviewRunLifetime::Active
+    } else {
+        crate::state::window_preview::PreviewRunLifetime::Finished(
+            selected.finished_at.unwrap_or(now),
+        )
+    };
     // Clone the Arc while holding the cache lock, then release it before Hyper
     // writes the body. A concurrent eviction cannot invalidate this response.
     let picture = server
@@ -606,7 +614,7 @@ pub(super) async fn run_window_preview(
         .lock()
         .map_err(|_| ApiError::not_found("no such picture"))?
         .window_previews
-        .picture(run, preview)
+        .picture_if_fresh(run, preview, now, lifetime)
         .ok_or_else(|| ApiError::not_found("no such picture"))?;
     let length = picture.len();
     let bytes = Bytes::from_owner(SharedWindowJpeg(picture));

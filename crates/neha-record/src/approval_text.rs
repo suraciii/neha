@@ -456,9 +456,9 @@ fn app_act_approval_summary(
         && let Some(label) = app_target_label(target)
     {
         let tag = if target.has_activate {
-            "（将切换窗口到前台）"
+            " (foreground)"
         } else {
-            "（后台操作）"
+            " (background)"
         };
         let mut text = format!("{label}{tag}");
         let secrets = app_secret_markers(arguments);
@@ -467,7 +467,7 @@ fn app_act_approval_summary(
         }
         return text;
     }
-    app_act_chain(arguments).unwrap_or_else(|| format!("{} on this Computer", neha::tool::APP_ACT))
+    app_act_chain(arguments).unwrap_or_else(|| "Act in app".to_owned())
 }
 
 /// The card text for one `app_observe` call.
@@ -479,9 +479,9 @@ fn app_observe_approval_summary(
         return "Observe app".to_owned();
     };
     let tag = if arguments.get("screenshot").and_then(Value::as_bool) == Some(true) {
-        "（附带截图）"
+        " (with screenshot)"
     } else {
-        "（后台查看）"
+        " (background view)"
     };
     format!("{label}{tag}")
 }
@@ -919,7 +919,7 @@ mod tests {
                 Some("/home/ada/private"),
                 PathStyle::Posix
             ),
-            "app_act on this Computer"
+            "Act in app"
         );
         assert_eq!(
             hidden_approval_summary(
@@ -958,7 +958,7 @@ mod tests {
             PathStyle::Posix,
             Some(&target),
         );
-        assert_eq!(summary, "Google Chrome · 天眼日志（后台操作）");
+        assert_eq!(summary, "Google Chrome · 天眼日志 (background)");
         for leaked in ["app-1", "@obs-1", "/home/ada", "app_act"] {
             assert!(!summary.contains(leaked), "{leaked} leaked into {summary}");
         }
@@ -972,7 +972,7 @@ mod tests {
                 PathStyle::Posix,
                 Some(&foreground)
             ),
-            "Google Chrome · 天眼日志（将切换窗口到前台）"
+            "Google Chrome · 天眼日志 (foreground)"
         );
 
         let no_window = app_target("Google Chrome", None, false);
@@ -984,7 +984,7 @@ mod tests {
                 PathStyle::Posix,
                 Some(&no_window)
             ),
-            "Google Chrome（后台操作）"
+            "Google Chrome (background)"
         );
     }
 
@@ -1002,7 +1002,7 @@ mod tests {
             approval_summary_with("app_act", &arguments, None, PathStyle::Posix, Some(&target));
         assert_eq!(
             summary,
-            r#"Google Chrome · 天眼日志（后台操作） · type secret "bank" (password)"#
+            r#"Google Chrome · 天眼日志 (background) · type secret "bank" (password)"#
         );
         assert_eq!(summary.matches("bank").count(), 1, "{summary}");
         assert!(!summary.contains("hunter2"), "{summary}");
@@ -1019,7 +1019,7 @@ mod tests {
                 PathStyle::Posix,
                 Some(&target),
             ),
-            "Google Chrome · 天眼日志（后台查看）"
+            "Google Chrome · 天眼日志 (background view)"
         );
         assert_eq!(
             approval_summary_with(
@@ -1029,7 +1029,7 @@ mod tests {
                 PathStyle::Posix,
                 Some(&target),
             ),
-            "Google Chrome · 天眼日志（附带截图）"
+            "Google Chrome · 天眼日志 (with screenshot)"
         );
         // No resolved target names no handle and no window.
         let arguments = json!({"app": "app-1", "window": "w1"});

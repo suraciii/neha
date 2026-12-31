@@ -325,18 +325,18 @@ pub(super) fn app_permission_sentence(
             return None;
         }
         return Some(format!(
-            "要在「{computer_name}」上查看和操作桌面应用，请先解锁并登录这台电脑，然后重新连接。"
+            "Unlock and sign in to \"{computer_name}\", then reconnect it to view and control desktop apps."
         ));
     }
     let sentence = match (accessibility, screen_recording) {
         (false, false) => format!(
-            "要在「{computer_name}」上查看和操作桌面应用，请先在系统设置中开启可访问性权限和屏幕录制权限。"
+            "Enable Accessibility and Screen Recording permissions in System Settings on \"{computer_name}\" to view and control desktop apps."
         ),
         (false, true) => format!(
-            "要在「{computer_name}」上查看和操作桌面应用，请先在系统设置中开启可访问性权限。"
+            "Enable Accessibility permission in System Settings on \"{computer_name}\" to view and control desktop apps."
         ),
         (true, false) => format!(
-            "要在「{computer_name}」上查看和操作桌面应用，请先在系统设置中开启屏幕录制权限。"
+            "Enable Screen Recording permission in System Settings on \"{computer_name}\" to capture desktop app screenshots."
         ),
         (true, true) => return None,
     };
@@ -1441,21 +1441,27 @@ mod tests {
             .with_platform_os("macos");
         assert_eq!(
             app_permission_sentence(&macos, computer, name, &app_windows).as_deref(),
-            Some("要在「Desk Mac」上查看和操作桌面应用，请先在系统设置中开启可访问性权限。")
+            Some(
+                "Enable Accessibility permission in System Settings on \"Desk Mac\" to view and control desktop apps."
+            )
         );
         assert_eq!(
             app_permission_sentence(&macos, computer, name, &text_observe).as_deref(),
-            Some("要在「Desk Mac」上查看和操作桌面应用，请先在系统设置中开启可访问性权限。")
+            Some(
+                "Enable Accessibility permission in System Settings on \"Desk Mac\" to view and control desktop apps."
+            )
         );
         assert_eq!(
             app_permission_sentence(&macos, computer, name, &screenshot_observe).as_deref(),
             Some(
-                "要在「Desk Mac」上查看和操作桌面应用，请先在系统设置中开启可访问性权限和屏幕录制权限。"
+                "Enable Accessibility and Screen Recording permissions in System Settings on \"Desk Mac\" to view and control desktop apps."
             )
         );
         assert_eq!(
             app_permission_sentence(&macos, computer, name, &app_act).as_deref(),
-            Some("要在「Desk Mac」上查看和操作桌面应用，请先在系统设置中开启可访问性权限。")
+            Some(
+                "Enable Accessibility permission in System Settings on \"Desk Mac\" to view and control desktop apps."
+            )
         );
 
         // macOS with accessibility granted: only a screenshot observation
@@ -1466,7 +1472,9 @@ mod tests {
         assert_eq!(
             app_permission_sentence(&macos_accessibility, computer, name, &screenshot_observe)
                 .as_deref(),
-            Some("要在「Desk Mac」上查看和操作桌面应用，请先在系统设置中开启屏幕录制权限。")
+            Some(
+                "Enable Screen Recording permission in System Settings on \"Desk Mac\" to capture desktop app screenshots."
+            )
         );
         assert_eq!(
             app_permission_sentence(&macos_accessibility, computer, name, &text_observe),
@@ -1487,7 +1495,9 @@ mod tests {
             .with_platform_os("windows");
         assert_eq!(
             app_permission_sentence(&windows, computer, name, &screenshot_observe).as_deref(),
-            Some("要在「Desk Mac」上查看和操作桌面应用，请先解锁并登录这台电脑，然后重新连接。")
+            Some(
+                "Unlock and sign in to \"Desk Mac\", then reconnect it to view and control desktop apps."
+            )
         );
         let windows_ready = StubLinks::new(true, Some(neha::computer::CHANNEL_VERSION), true)
             .with_platform_os("windows")
@@ -1509,7 +1519,9 @@ mod tests {
         let unknown = StubLinks::new(true, Some(neha::computer::CHANNEL_VERSION), true);
         assert_eq!(
             app_permission_sentence(&unknown, computer, name, &screenshot_observe).as_deref(),
-            Some("要在「Desk Mac」上查看和操作桌面应用，请先在系统设置中开启可访问性权限。")
+            Some(
+                "Enable Accessibility permission in System Settings on \"Desk Mac\" to view and control desktop apps."
+            )
         );
     }
 }

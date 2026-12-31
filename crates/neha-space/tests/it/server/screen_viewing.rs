@@ -2216,6 +2216,7 @@ async fn a_control_request_accepted_while_the_user_holds_the_screen_binds_the_cl
             run,
             request,
             take_control: true,
+            handled: None,
         },
     )
     .await;

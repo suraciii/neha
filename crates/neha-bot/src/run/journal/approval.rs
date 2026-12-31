@@ -1427,10 +1427,22 @@ fn plan_approval_bound_with_taint(
             && solo
             && run.origin == neha::record::RunOrigin::ProcessEvent;
         if !changes_machine {
+            // Listing open windows is read-only discovery with protected
+            // credential apps already filtered out. Skipping `FirstUseLocal`
+            // in the owner's solo conversation lets the very first
+            // `app_observe` merge machine first-use and application access into
+            // a single card instead of double-popping; shared Groups keep their
+            // `FirstUseLocal` trust boundary.
+            let app_window_discovery = app_policy_writable
+                && call.tool == neha::tool::APP_WINDOWS
+                && attended
+                && solo
+                && run.acting == computer_view.owner;
             let first_use_read = first_use
                 && policy == LocalExecutionPolicy::AskFirst
                 && !never_ask
-                && !minimal_solo_process_wake;
+                && !minimal_solo_process_wake
+                && !app_window_discovery;
             if first_use_read {
                 if scheduled {
                     // Auto review leaves the owner's own scheduled reads and

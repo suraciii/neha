@@ -12,10 +12,18 @@
 //
 // Usage: node scripts/e2e/computer-use-preview.mjs --evidence-dir /tmp/neha-cu-evidence
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  statSync,
+  writeFileSync,
+} from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
-import { extname, join, resolve } from "node:path";
+import { extname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repository = resolve(fileURLToPath(new URL(".", import.meta.url)), "../..");
@@ -26,10 +34,10 @@ const evidence = resolve(
     ? args[evidenceArg + 1]
     : "/tmp/neha-computer-use-evidence",
 );
-if (evidence.startsWith(repository)) {
+const rel = relative(repository, evidence);
+if (rel === "" || (!rel.startsWith("..") && !isAbsolute(rel))) {
   throw new Error("--evidence-dir must be outside the repository");
 }
-const { mkdirSync } = await import("node:fs");
 mkdirSync(evidence, { recursive: true });
 
 // A valid 1x1 JPEG is enough for the layout gate; pass real captures through
@@ -94,14 +102,14 @@ try {
     const page = await context.newPage();
     const errors = [];
     page.on("pageerror", (error) => errors.push(String(error)));
-    await page.route("**/api/runs/r1/window-previews/w1", (route) =>
+    await page.route("**/api/runs/r1/window-previews/w1*", (route) =>
       route.fulfill({
         status: 200,
         contentType: "image/jpeg",
         body: previewBody("NEHA_PREVIEW_IMAGE_W1"),
       }),
     );
-    await page.route("**/api/runs/r1/window-previews/w2", (route) =>
+    await page.route("**/api/runs/r1/window-previews/w2*", (route) =>
       route.fulfill({
         status: 200,
         contentType: "image/jpeg",
@@ -116,6 +124,9 @@ try {
       () => document.documentElement.scrollWidth > document.documentElement.clientWidth + 1,
     );
     const previews = await page.locator('[data-case="previews"] img').count();
+    const singlePreviewWidth = await page
+      .locator('[data-case="single-preview"] .activity__preview')
+      .evaluate((el) => Math.round(el.getBoundingClientRect().width));
     const chips = await page.locator('[data-case="chip"] .activity__preview-chip').count();
     const userActive = (await page.locator('[data-case="user-active"]').innerText())
       .replace(/\s+/g, " ")
@@ -128,7 +139,17 @@ try {
       .trim();
     const shot = join(evidence, `computer-use-${label}.png`);
     await page.screenshot({ path: shot, fullPage: true });
-    results[label] = { overflow, previews, chips, errors, userActive, local, hosted, shot };
+    results[label] = {
+      overflow,
+      previews,
+      singlePreviewWidth,
+      chips,
+      errors,
+      userActive,
+      local,
+      hosted,
+      shot,
+    };
     await context.close();
   }
   // The lightbox opens from the first preview and Escape closes it.
@@ -139,14 +160,14 @@ try {
       locale: "en-US",
     });
     const page = await context.newPage();
-    await page.route("**/api/runs/r1/window-previews/w1", (route) =>
+    await page.route("**/api/runs/r1/window-previews/w1*", (route) =>
       route.fulfill({
         status: 200,
         contentType: "image/jpeg",
         body: previewBody("NEHA_PREVIEW_IMAGE_W1"),
       }),
     );
-    await page.route("**/api/runs/r1/window-previews/w2", (route) =>
+    await page.route("**/api/runs/r1/window-previews/w2*", (route) =>
       route.fulfill({
         status: 200,
         contentType: "image/jpeg",

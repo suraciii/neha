@@ -416,7 +416,7 @@ function isUserActiveAction(action: ToolAction | undefined): boolean {
     action?.tool === "app_act" &&
     action.server == null &&
     action.status === "failed" &&
-    /\bUSER_ACTIVE:/.test(action.error ?? "")
+    /\bUSER_ACTIVE(?::|$|\s)/.test(action.error ?? "")
   );
 }
 
@@ -484,6 +484,29 @@ function windowPreviewName(preview: WindowPreviewView): string {
 
 function WindowPreviewCard(props: { run: string; preview: WindowPreviewView }) {
   const [failed, setFailed] = createSignal(false);
+  createEffect(
+    () => ({
+      run: props.run,
+      preview: props.preview,
+      key: `${props.preview.id ?? ""}:${props.preview.updatedAt}`,
+    }),
+    ({ run, preview }) => {
+      setFailed(false);
+      if (
+        currentWindowPreview &&
+        currentWindowPreview.run === run &&
+        preview.id &&
+        currentWindowPreview.preview.id === preview.id &&
+        (currentWindowPreview.preview.updatedAt !== preview.updatedAt ||
+          currentWindowPreview.preview.windowTitle !== preview.windowTitle)
+      ) {
+        publishWindowPreview({
+          ...currentWindowPreview,
+          preview,
+        });
+      }
+    },
+  );
   const pictured = () => !failed() && Boolean(props.preview.id);
   const name = () => windowPreviewName(props.preview);
   return (
@@ -510,7 +533,7 @@ function WindowPreviewCard(props: { run: string; preview: WindowPreviewView }) {
       >
         <img
           class="activity__preview-image"
-          src={windowPreviewUrl(props.run, props.preview.id ?? "")}
+          src={windowPreviewUrl(props.run, props.preview.id ?? "", props.preview.updatedAt)}
           alt=""
           decoding="async"
           draggable={false}
@@ -543,16 +566,19 @@ export function WindowPreviewLightbox() {
     });
   });
   return (
-    <Show when={dialog.open() ? opening() : null} keyed>
-      {(item) => (
-        <FileLightbox
-          id={null}
-          src={windowPreviewUrl(item.run, item.preview.id ?? "")}
-          name={windowPreviewName(item.preview)}
-          restoreFocus={() => (item.trigger?.isConnected ? item.trigger : undefined)}
-          onClose={dialog.close}
-        />
-      )}
+    <Show when={dialog.open() ? opening() : null}>
+      {(item) => {
+        const trigger = untrack(() => item().trigger);
+        return (
+          <FileLightbox
+            id={null}
+            src={windowPreviewUrl(item().run, item().preview.id ?? "", item().preview.updatedAt)}
+            name={windowPreviewName(item().preview)}
+            restoreFocus={() => (trigger?.isConnected ? trigger : undefined)}
+            onClose={dialog.close}
+          />
+        );
+      }}
     </Show>
   );
 }
@@ -1137,6 +1163,26 @@ export default function ActivityCard(props: ActivityCardProps) {
                 intent,
               })
             : t("chat.activity.computerActions.intent", { label: name, intent });
+        }
+        const rawFallback = displaySummary(action);
+        const defaultName = actionToolName(action);
+        const fallback =
+          rawFallback !== null &&
+          rawFallback !== action.tool &&
+          rawFallback !== defaultName &&
+          rawFallback !== name
+            ? count > 1 && action.tool === "app_act" && rawFallback.includes(" · ")
+              ? rawFallback.slice(0, rawFallback.indexOf(" · ")).trim() || null
+              : rawFallback
+            : null;
+        if (fallback !== null) {
+          return count > 1
+            ? t("chat.activity.computerActions.intentCount", {
+                label: name,
+                count,
+                intent: fallback,
+              })
+            : t("chat.activity.computerActions.intent", { label: name, intent: fallback });
         }
         return count > 1 ? t("chat.activity.computerActions.count", { label: name, count }) : name;
       }

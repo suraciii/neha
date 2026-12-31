@@ -1837,7 +1837,14 @@ request: string,
  * continues the run without them; after an acceptance it withdraws
  * the request and continues the run the same way.
  */
-take_control: boolean, } } | { "name": "control_release", "args": {
+take_control: boolean,
+/**
+ * Explicit same-machine Local assistance completion: when true on a
+ * Local Computer the owner is sitting in front of, records that the
+ * User handled the request directly and resumes without waiting for a
+ * remote screen claim.
+ */
+handled?: boolean, } } | { "name": "control_release", "args": {
 /**
  * The Bot whose screen the caller controls.
  */

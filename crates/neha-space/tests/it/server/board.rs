@@ -789,6 +789,7 @@ async fn board_task_control_request_take_control_and_done_transitions_and_comple
             run,
             request,
             take_control: true,
+            handled: None,
         },
     )
     .await;
@@ -881,6 +882,7 @@ async fn board_task_control_request_not_now_withdrawal_and_restart_recovery_unbl
             run,
             request: first_request,
             take_control: false,
+            handled: None,
         },
     )
     .await;
@@ -904,6 +906,7 @@ async fn board_task_control_request_not_now_withdrawal_and_restart_recovery_unbl
             run,
             request: second_request,
             take_control: true,
+            handled: None,
         },
     )
     .await;
@@ -931,6 +934,7 @@ async fn board_task_control_request_not_now_withdrawal_and_restart_recovery_unbl
             run,
             request: third_request,
             take_control: true,
+            handled: None,
         },
     )
     .await;

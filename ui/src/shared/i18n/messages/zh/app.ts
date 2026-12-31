@@ -61,6 +61,19 @@ const app: Record<AppKey, string> = {
   "approval.outcome.firstUseThisBot": "已允许 · {name} 可使用该电脑",
   "approval.outcome.firstUseThisBotNamed": "已允许 · {name} 可使用 {computer}",
   "approval.permission.accessibility": "可访问性权限",
+  "approval.permission.body.accessibility":
+    "请先在这台电脑开启「可访问性权限」，开启后再继续操作桌面应用。",
+  "approval.permission.body.accessibilityNamed":
+    "请先在「{computer}」开启「可访问性权限」，开启后再继续操作桌面应用。",
+  "approval.permission.body.ready": "所需系统权限已开启，点击「我已开启，继续」即可继续。",
+  "approval.permission.body.screenRecording":
+    "请先在这台电脑开启「屏幕录制权限」，开启后再继续查看桌面画面。",
+  "approval.permission.body.screenRecordingNamed":
+    "请先在「{computer}」开启「屏幕录制权限」，开启后再继续查看桌面画面。",
+  "approval.permission.body.windows":
+    "这台 Windows 电脑上的桌面应用控制需要系统权限，请确认运行权限后再继续。",
+  "approval.permission.body.windowsNamed":
+    "「{computer}」上的桌面应用控制需要系统权限，请确认运行权限后再继续。",
   "approval.permission.continue": "我已开启，继续",
   "approval.permission.granted": "已开启",
   "approval.permission.guide": "打开系统授权引导",
@@ -4396,6 +4409,10 @@ const app: Record<AppKey, string> = {
   "tool.summary.bytesOmitted": "…（已省略 {count} 字节）…",
   "tool.summary.computer": "这台电脑上的{tool}",
   "tool.summary.inDir": "（目录：{dir}）",
+  "tool.summary.mode.background": "（后台操作）",
+  "tool.summary.mode.backgroundView": "（后台查看）",
+  "tool.summary.mode.foreground": "（需切到前台）",
+  "tool.summary.mode.withScreenshot": "（含截图）",
   "tool.summary.typeSecret": "输入密钥「{entry}」",
   "tool.summary.typeSecretField": "输入密钥「{entry}」（{field}）",
   "tool.summary.typeSecretFieldInto": "向 {target} 输入密钥「{entry}」（{field}）",

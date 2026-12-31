@@ -220,86 +220,94 @@ export default function ComputerPermissionSection(props: ComputerPermissionSecti
                   )}
                 </Show>
               </Show>
-              {/* App policy belongs to the permission detail even on a machine
-                  that has not reported any OS permission rows yet. */}
-              <SwitchRow
-                class="computer-device__app-policy"
-                name={`computer_app_foreground_policy_${computer().id}`}
-                label={t("settings.computers.apps.foregroundPolicy")}
-                checked={foregroundConsent()}
-                status={t(
-                  foregroundConsent()
-                    ? "settings.computers.apps.foregroundOn"
-                    : "settings.computers.apps.foregroundOff",
-                )}
-                showStatus
-                disabled={permissionBusy() !== null}
-                onChange={
-                  props.onSetAppForegroundPolicy === undefined
-                    ? undefined
-                    : (checked) => void setForegroundPolicy(computer(), checked)
+              {/* App policy belongs to the permission detail once local app
+                  control is enabled or standing app grants already exist. */}
+              <Show
+                when={
+                  props.localAppControlEnabled === true || (computer().app_grants?.length ?? 0) > 0
                 }
-              />
-              <Show when={(computer().app_grants?.length ?? 0) > 0}>
-                <section class="computer-device__apps" aria-labelledby="computer-apps-title">
-                  <h4 class="computer-device__apps-title" id="computer-apps-title">
-                    {t("settings.computers.apps.title")}
-                  </h4>
-                  <ul class="computer-device__app-list">
-                    <For each={computer().app_grants ?? []}>
-                      {(grant) => (
-                        <li class="computer-device__app-row">
-                          <span class="computer-device__app-text">
-                            <span class="computer-device__app-name">{grant.app_name}</span>
-                            <span class="computer-device__app-state">
-                              {t(
-                                grant.allow_foreground
-                                  ? "settings.computers.apps.foreground"
-                                  : "settings.computers.apps.background",
-                              )}
+              >
+                <SwitchRow
+                  class="computer-device__app-policy"
+                  name={`computer_app_foreground_policy_${computer().id}`}
+                  label={t("settings.computers.apps.foregroundPolicy")}
+                  checked={foregroundConsent()}
+                  status={t(
+                    foregroundConsent()
+                      ? "settings.computers.apps.foregroundOn"
+                      : "settings.computers.apps.foregroundOff",
+                  )}
+                  showStatus
+                  disabled={permissionBusy() !== null}
+                  onChange={
+                    props.onSetAppForegroundPolicy === undefined
+                      ? undefined
+                      : (checked) => void setForegroundPolicy(computer(), checked)
+                  }
+                />
+                <Show when={(computer().app_grants?.length ?? 0) > 0}>
+                  <section class="computer-device__apps" aria-labelledby="computer-apps-title">
+                    <h4 class="computer-device__apps-title" id="computer-apps-title">
+                      {t("settings.computers.apps.title")}
+                    </h4>
+                    <ul class="computer-device__app-list">
+                      <For each={computer().app_grants ?? []}>
+                        {(grant) => (
+                          <li class="computer-device__app-row">
+                            <span class="computer-device__app-text">
+                              <span class="computer-device__app-name">{grant.app_name}</span>
+                              <span class="computer-device__app-state">
+                                {t(
+                                  grant.allow_foreground
+                                    ? "settings.computers.apps.foreground"
+                                    : "settings.computers.apps.background",
+                                )}
+                              </span>
                             </span>
-                          </span>
-                          <Show when={props.onRevokeAppGrant !== undefined}>
-                            <InlineConfirm
-                              armed={armedAppRevoke() === grant.app_id}
-                              label={t("settings.computers.apps.revoke")}
-                              ariaLabel={t("settings.computers.apps.revokeLabel", {
-                                name: grant.app_name,
-                              })}
-                              confirmLabel={t("settings.computers.apps.revoke")}
-                              hint={t("settings.computers.apps.revokeHint", {
-                                name: grant.app_name,
-                              })}
-                              actionVariant="quiet"
-                              actionSize="sm"
-                              disabled={permissionBusy() !== null}
-                              working={permissionBusy() === appRevokeKey(computer(), grant.app_id)}
-                              onArm={() => {
-                                setAppAccessError(null);
-                                setAppAccessSaved(false);
-                                setArmedAppRevoke(grant.app_id);
-                              }}
-                              onCancel={() => setArmedAppRevoke(null)}
-                              onConfirm={() => revokeAppGrant(computer(), grant.app_id)}
-                            />
-                          </Show>
-                        </li>
-                      )}
-                    </For>
-                  </ul>
-                </section>
-              </Show>
-              <Show when={appAccessError()}>
-                {(message) => (
-                  <p class="computer-device__app-error" role="alert">
-                    {message()}
+                            <Show when={props.onRevokeAppGrant !== undefined}>
+                              <InlineConfirm
+                                armed={armedAppRevoke() === grant.app_id}
+                                label={t("settings.computers.apps.revoke")}
+                                ariaLabel={t("settings.computers.apps.revokeLabel", {
+                                  name: grant.app_name,
+                                })}
+                                confirmLabel={t("settings.computers.apps.revoke")}
+                                hint={t("settings.computers.apps.revokeHint", {
+                                  name: grant.app_name,
+                                })}
+                                actionVariant="quiet"
+                                actionSize="sm"
+                                disabled={permissionBusy() !== null}
+                                working={
+                                  permissionBusy() === appRevokeKey(computer(), grant.app_id)
+                                }
+                                onArm={() => {
+                                  setAppAccessError(null);
+                                  setAppAccessSaved(false);
+                                  setArmedAppRevoke(grant.app_id);
+                                }}
+                                onCancel={() => setArmedAppRevoke(null)}
+                                onConfirm={() => revokeAppGrant(computer(), grant.app_id)}
+                              />
+                            </Show>
+                          </li>
+                        )}
+                      </For>
+                    </ul>
+                  </section>
+                </Show>
+                <Show when={appAccessError()}>
+                  {(message) => (
+                    <p class="computer-device__app-error" role="alert">
+                      {message()}
+                    </p>
+                  )}
+                </Show>
+                <Show when={appAccessSaved()}>
+                  <p class="computer-device__app-saved" role="status">
+                    {t("settings.computers.apps.saved")}
                   </p>
-                )}
-              </Show>
-              <Show when={appAccessSaved()}>
-                <p class="computer-device__app-saved" role="status">
-                  {t("settings.computers.apps.saved")}
-                </p>
+                </Show>
               </Show>
               <Show when={props.localAppControlEnabled === true}>
                 <p>

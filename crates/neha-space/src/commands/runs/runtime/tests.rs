@@ -5123,8 +5123,9 @@ async fn app_previews_are_side_channel_metadata_and_user_active_still_names_the_
     );
     assert!(!result.output.text.contains("native-window-1"));
 
-    // A successful observation without a picture degrades to an app chip and
-    // replaces the same window rather than creating a duplicate.
+    // A subsequent observation without a picture (e.g. throttled capture) keeps
+    // the cached preview image and updates the same window rather than flashing
+    // it back to a text chip or creating a duplicate.
     let (result, _) =
         dispatch_app_command(&fixture, app_observe_command("app-1"), "observed").await;
     assert_eq!(result.status, neha_computer::ActionStatus::Succeeded);
@@ -5137,10 +5138,10 @@ async fn app_previews_are_side_channel_metadata_and_user_active_still_names_the_
         .window_previews
         .list(fixture.run);
     assert_eq!(previews.len(), 1);
-    assert_eq!(previews[0].id, None);
+    assert_eq!(previews[0].id, Some(id));
 
-    // USER_ACTIVE is an ordinary failed action, but its app identity still
-    // reaches the neutral UX state without a picture.
+    // USER_ACTIVE is an ordinary failed action; it keeps the previously
+    // captured preview image for the same window while moving state to Acted.
     let (result, _) = dispatch_app_answer(
         &fixture,
         app_act_command(neha::computer::AppAction::Show),
@@ -5157,48 +5158,92 @@ async fn app_previews_are_side_channel_metadata_and_user_active_still_names_the_
         .window_previews
         .list(fixture.run);
     assert_eq!(previews.len(), 1);
-    assert_eq!(previews[0].id, None);
+    assert_eq!(previews[0].id, Some(id));
     assert_eq!(previews[0].state, neha::surface::WindowPreviewState::Acted);
 }
 
 #[tokio::test]
-async fn failed_or_truncated_app_results_do_not_create_previews() {
-    let mut truncated_output = neha_computer::ToolOutput::full("partial");
-    truncated_output.truncated = true;
-    for response in [
+async fn failed_app_results_do_not_create_previews_but_truncated_observe_does() {
+    let fixture = app_policy_fixture(
+        neha_computer::channel::CHANNEL_VERSION,
+        "Notes",
+        "com.apple.notes",
+        Some(true),
+        Some(true),
+    )
+    .await;
+    let _ = dispatch_app_answer(
+        &fixture,
+        app_observe_command("app-1"),
         failed_answer("the application is closed"),
+    )
+    .await;
+    assert!(
+        fixture
+            .space
+            .plane
+            .runtime
+            .lock()
+            .unwrap()
+            .window_previews
+            .list(fixture.run)
+            .is_empty()
+    );
+
+    // A truncated but succeeded app_observe still parses line 1 (observation
+    // header) and records the preview so large accessibility trees remain usable.
+    let mut truncated_output = neha_computer::ToolOutput::full(
+        "app: app-1 (Notes)  window: w1  snapshot: obs-9\n[e1] button \"Save\"",
+    );
+    truncated_output.truncated = true;
+    let truncated_fixture = app_policy_fixture(
+        neha_computer::channel::CHANNEL_VERSION,
+        "Notes",
+        "com.apple.notes",
+        Some(true),
+        Some(true),
+    )
+    .await;
+    let _ = dispatch_app_answer(
+        &truncated_fixture,
+        app_observe_command("app-1"),
         Answer::ActionResult {
             result: neha_computer::ActionResult {
                 status: neha_computer::ActionStatus::Succeeded,
-                output: truncated_output.clone(),
+                output: truncated_output,
                 error: None,
                 usage: Box::new(neha::usage::Usage::default()),
             },
             picture: None,
             ui_preview: None,
         },
-    ] {
-        let fixture = app_policy_fixture(
-            neha_computer::channel::CHANNEL_VERSION,
-            "Notes",
-            "com.apple.notes",
-            Some(true),
-            Some(true),
-        )
-        .await;
-        let _ = dispatch_app_answer(&fixture, app_observe_command("app-1"), response).await;
-        assert!(
-            fixture
-                .space
-                .plane
-                .runtime
-                .lock()
-                .unwrap()
-                .window_previews
-                .list(fixture.run)
-                .is_empty()
-        );
-    }
+    )
+    .await;
+    assert_eq!(
+        truncated_fixture
+            .space
+            .plane
+            .runtime
+            .lock()
+            .unwrap()
+            .window_previews
+            .list(truncated_fixture.run)
+            .len(),
+        1
+    );
+    assert!(
+        truncated_fixture
+            .space
+            .plane
+            .links
+            .resolve_app_target(
+                truncated_fixture.computer,
+                truncated_fixture.bot,
+                &serde_json::json!({"actions": [{"kind": "click", "target": "@obs-9:e1"}]}),
+            )
+            .is_some(),
+        "truncated app_observe must still register its obs-9 header"
+    );
 }
 
 #[tokio::test]
@@ -5564,4 +5609,302 @@ async fn request_control_accepts_a_control_capable_local_computer() {
             reason: "Sign in to the bank.".to_owned(),
         })
     );
+}
+
+#[tokio::test]
+async fn app_act_batch_inherits_obs_scope_for_untargeted_steps_and_trailing_observe() {
+    use base64::Engine as _;
+
+    let fixture = app_policy_fixture(
+        neha_computer::channel::CHANNEL_VERSION,
+        "Notes",
+        "com.apple.notes",
+        Some(true),
+        Some(true),
+    )
+    .await;
+    fixture.space.plane.links.record_app_observe(
+        fixture.computer,
+        fixture.bot,
+        "app: app-1 (Notes)  window: w1  snapshot: obs-1\n[e1] button \"Save\"",
+    );
+
+    let groups = GroupLocks::default();
+    let mut rt = runtime(
+        &fixture.space,
+        (
+            fixture.owner,
+            fixture.computer,
+            fixture.bot,
+            fixture.chat,
+            fixture.run,
+        ),
+        Arc::clone(&fixture.inner),
+        &groups,
+    );
+    rt.plane = Some(fixture.space.plane.as_ref());
+
+    let outgoing = fixture.outgoing;
+    let link = fixture.link;
+    let driver = tokio::spawn(async move {
+        let mut received = Vec::new();
+        for step in 0..4 {
+            let frame = outgoing.lock().await.recv().await.expect("frame");
+            let neha_computer::channel::HostFrame::Action {
+                id,
+                action: neha_computer::channel::WireAction::Screen { command },
+                ..
+            } = frame
+            else {
+                panic!("expected screen action frame");
+            };
+            received.push(command);
+            let output = if step == 3 {
+                "app: app-1 (Notes)  window: w1  snapshot: obs-2\n[e1] button \"Saved\""
+            } else {
+                "ok"
+            };
+            let ui_preview = (step == 3).then(|| neha::computer::WindowPreview {
+                window_id: "w1".to_owned(),
+                app_name: "Notes".to_owned(),
+                window_title: Some("Inbox".to_owned()),
+                picture: neha::computer::WirePicture {
+                    media_type: "image/jpeg".to_owned(),
+                    bytes: base64::engine::general_purpose::URL_SAFE_NO_PAD
+                        .encode([0xff, 0xd8, 0xff, 0xd9]),
+                    width: 640,
+                    height: 400,
+                    display_width: 1280,
+                    display_height: 800,
+                },
+            });
+            link.deliver(
+                id,
+                Answer::ActionResult {
+                    result: neha_computer::ActionResult {
+                        status: neha_computer::ActionStatus::Succeeded,
+                        output: neha_computer::ToolOutput::full(output),
+                        error: None,
+                        usage: Box::new(neha::usage::Usage::default()),
+                    },
+                    picture: None,
+                    ui_preview,
+                },
+            );
+        }
+        received
+    });
+
+    let batch = neha_loop::tools::AppBatch {
+        app: None,
+        window: None,
+        observe: true,
+        steps: vec![
+            neha_loop::tools::AppStep::Command(neha::computer::AppAction::Click {
+                target: Some("@obs-1:e1".to_owned()),
+                x: None,
+                y: None,
+                relative: false,
+                button: neha::computer::AppMouseButton::Left,
+                count: 1,
+                modifiers: Vec::new(),
+            }),
+            neha_loop::tools::AppStep::Command(neha::computer::AppAction::Wait { ms: 10 }),
+            neha_loop::tools::AppStep::Command(neha::computer::AppAction::Key {
+                key: "Return".to_owned(),
+                modifiers: Vec::new(),
+            }),
+        ],
+    };
+    let result = rt
+        .app_act(None, batch)
+        .await
+        .expect("untargeted batch steps inherit @obs-1 scope and trailing observe succeeds");
+    assert_eq!(result.status, neha_computer::ActionStatus::Succeeded);
+    let sent = driver.await.unwrap();
+    assert_eq!(sent.len(), 4);
+    assert!(matches!(
+        &sent[0],
+        neha::computer::ScreenCommand::AppAct {
+            app: None,
+            window: None,
+            action: neha::computer::AppAction::Click {
+                target: Some(target),
+                ..
+            },
+            ..
+        } if target == "@obs-1:e1"
+    ));
+    assert!(matches!(
+        &sent[1],
+        neha::computer::ScreenCommand::AppAct {
+            app: Some(app),
+            window: Some(window),
+            action: neha::computer::AppAction::Wait { ms: 10 },
+            ..
+        } if app == "app-1" && window == "w1"
+    ));
+    assert!(matches!(
+        &sent[2],
+        neha::computer::ScreenCommand::AppAct {
+            app: Some(app),
+            window: Some(window),
+            action: neha::computer::AppAction::Key { key, .. },
+            ..
+        } if app == "app-1" && window == "w1" && key == "Return"
+    ));
+    assert!(matches!(
+        &sent[3],
+        neha::computer::ScreenCommand::AppObserve {
+            app: Some(app),
+            window: Some(window),
+            preview: true,
+            ..
+        } if app == "app-1" && window == "w1"
+    ));
+    let previews = fixture
+        .space
+        .plane
+        .runtime
+        .lock()
+        .unwrap()
+        .window_previews
+        .list(fixture.run);
+    assert_eq!(previews.len(), 1);
+    assert!(previews[0].id.is_some());
+    assert_eq!(previews[0].state, neha::surface::WindowPreviewState::Acted);
+}
+
+#[tokio::test]
+async fn multi_window_app_act_batch_preserves_targeted_steps_and_observes_latest_window() {
+    let fixture = app_policy_fixture(
+        neha_computer::channel::CHANNEL_VERSION,
+        "Notes",
+        "com.apple.notes",
+        Some(true),
+        Some(true),
+    )
+    .await;
+    fixture.space.plane.links.record_app_observe(
+        fixture.computer,
+        fixture.bot,
+        "app: app-1 (Notes)  window: w1  snapshot: obs-1\n[e1] button \"Next\"",
+    );
+    fixture.space.plane.links.record_app_observe(
+        fixture.computer,
+        fixture.bot,
+        "app: app-1 (Notes)  window: w2  snapshot: obs-2\n[e2] button \"Done\"",
+    );
+
+    let groups = GroupLocks::default();
+    let mut rt = runtime(
+        &fixture.space,
+        (
+            fixture.owner,
+            fixture.computer,
+            fixture.bot,
+            fixture.chat,
+            fixture.run,
+        ),
+        Arc::clone(&fixture.inner),
+        &groups,
+    );
+    rt.plane = Some(fixture.space.plane.as_ref());
+
+    let outgoing = fixture.outgoing;
+    let link = fixture.link;
+    let driver = tokio::spawn(async move {
+        let mut received = Vec::new();
+        for step in 0..3 {
+            let frame = outgoing.lock().await.recv().await.expect("frame");
+            let neha_computer::channel::HostFrame::Action {
+                id,
+                action: neha_computer::channel::WireAction::Screen { command },
+                ..
+            } = frame
+            else {
+                panic!("expected screen action frame");
+            };
+            received.push(command);
+            let output = if step == 2 {
+                "app: app-1 (Notes)  window: w2  snapshot: obs-3\n[e2] button \"Done\""
+            } else {
+                "ok"
+            };
+            link.deliver(
+                id,
+                Answer::ActionResult {
+                    result: neha_computer::ActionResult {
+                        status: neha_computer::ActionStatus::Succeeded,
+                        output: neha_computer::ToolOutput::full(output),
+                        error: None,
+                        usage: Box::new(neha::usage::Usage::default()),
+                    },
+                    picture: None,
+                    ui_preview: None,
+                },
+            );
+        }
+        received
+    });
+
+    let batch = neha_loop::tools::AppBatch {
+        app: None,
+        window: None,
+        observe: true,
+        steps: vec![
+            neha_loop::tools::AppStep::Command(neha::computer::AppAction::Click {
+                target: Some("@obs-1:e1".to_owned()),
+                x: None,
+                y: None,
+                relative: false,
+                button: neha::computer::AppMouseButton::Left,
+                count: 1,
+                modifiers: Vec::new(),
+            }),
+            neha_loop::tools::AppStep::Command(neha::computer::AppAction::Click {
+                target: Some("@obs-2:e2".to_owned()),
+                x: None,
+                y: None,
+                relative: false,
+                button: neha::computer::AppMouseButton::Left,
+                count: 1,
+                modifiers: Vec::new(),
+            }),
+        ],
+    };
+    let result = rt
+        .app_act(None, batch)
+        .await
+        .expect("multi-window same-app batch must succeed");
+    assert_eq!(result.status, neha_computer::ActionStatus::Succeeded);
+    let sent = driver.await.unwrap();
+    assert_eq!(sent.len(), 3);
+    // Neither targeted step has step 1's window forced onto it.
+    assert!(matches!(
+        &sent[0],
+        neha::computer::ScreenCommand::AppAct {
+            app: None,
+            window: None,
+            ..
+        }
+    ));
+    assert!(matches!(
+        &sent[1],
+        neha::computer::ScreenCommand::AppAct {
+            app: None,
+            window: None,
+            ..
+        }
+    ));
+    // Trailing observe targets the most recently targeted window (w2).
+    assert!(matches!(
+        &sent[2],
+        neha::computer::ScreenCommand::AppObserve {
+            app: Some(app),
+            window: Some(window),
+            preview: true,
+            ..
+        } if app == "app-1" && window == "w2"
+    ));
 }

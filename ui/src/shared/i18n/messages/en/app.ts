@@ -63,6 +63,20 @@ const app = {
   "approval.outcome.firstUseThisBot": "Allowed · {name} can use this computer",
   "approval.outcome.firstUseThisBotNamed": "Allowed · {name} can use {computer}",
   "approval.permission.accessibility": "Accessibility permission",
+  "approval.permission.body.accessibility":
+    "Enable Accessibility permission on this computer to continue controlling desktop apps.",
+  "approval.permission.body.accessibilityNamed":
+    "Enable Accessibility permission on {computer} to continue controlling desktop apps.",
+  "approval.permission.body.ready":
+    "System permissions are enabled. Press Continue to run this action.",
+  "approval.permission.body.screenRecording":
+    "Enable Screen recording permission on this computer to capture desktop screenshots.",
+  "approval.permission.body.screenRecordingNamed":
+    "Enable Screen recording permission on {computer} to capture desktop screenshots.",
+  "approval.permission.body.windows":
+    "Desktop app control needs system permission on this Windows computer. Re-run Neha with sufficient permission, then continue.",
+  "approval.permission.body.windowsNamed":
+    "Desktop app control needs system permission on {computer}. Re-run Neha with sufficient permission, then continue.",
   "approval.permission.continue": "I've enabled it, continue",
   "approval.permission.granted": "Enabled",
   "approval.permission.guide": "Open system permission guide",
@@ -4643,6 +4657,10 @@ const app = {
   "tool.summary.bytesOmitted": "… ({count} bytes omitted) …",
   "tool.summary.computer": "{tool} on this Computer",
   "tool.summary.inDir": " (in {dir})",
+  "tool.summary.mode.background": "(background)",
+  "tool.summary.mode.backgroundView": "(background view)",
+  "tool.summary.mode.foreground": "(foreground)",
+  "tool.summary.mode.withScreenshot": "(with screenshot)",
   "tool.summary.typeSecret": 'type secret "{entry}"',
   "tool.summary.typeSecretField": 'type secret "{entry}" ({field})',
   "tool.summary.typeSecretFieldInto": 'type secret "{entry}" ({field}) into {target}',

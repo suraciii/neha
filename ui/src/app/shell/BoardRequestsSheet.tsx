@@ -21,6 +21,7 @@ import type {
   VaultEntry,
 } from "@/shared/api";
 import {
+  localSpacePage,
   openSpaceFileInDesktop,
   localComputerId as readLocalComputerId,
   saveSpaceFileAsInDesktop,
@@ -37,6 +38,7 @@ import {
   computerUpdateAvailableHint,
   computerUpdateReason,
   computerUpdateStatusLabel,
+  localComputerNeedsDirectAssistance,
 } from "@/shared/lib/computers";
 import {
   type AttentionGroups,
@@ -502,6 +504,7 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
         run: entry.run,
         request,
         take_control: takeControl,
+        ...(localAssistance && takeControl ? { handled: true } : {}),
       });
       if (localAssistance && takeControl && decision.status !== "declined") {
         const stale = decision.status === "stale_request" || decision.status === "already_resolved";
@@ -594,10 +597,14 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
   function localAssistanceTakeover(entry: AttentionEntry): boolean {
     const bot = props.bots?.find((known) => known.id === entry.bot) ?? null;
     const computer = computers()?.find((known) => known.id === bot?.computer) ?? null;
-    return (
-      computer?.kind === "local" &&
-      !canControlTakeover(entry) &&
-      computer.supports_local_control !== true
+    const accepted = entry.kind === "control_request" && entry.wait.answer === "take_control";
+    return localComputerNeedsDirectAssistance(
+      computer,
+      bot,
+      props.account.id,
+      localComputer(),
+      localSpacePage(),
+      accepted,
     );
   }
 
@@ -924,6 +931,14 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
                                       (approval() as ApprovalAudienceView).can_answer !== false
                                     }
                                     pending={pending()}
+                                    computers={computers()}
+                                    onPermissionGuide={(card, permission) =>
+                                      requestComputerPermissionGuide(
+                                        props.commands,
+                                        card,
+                                        permission,
+                                      )
+                                    }
                                     onDecide={(card, allow, _outgoingDraft, lasting) =>
                                       void decideAudience(entry, card, allow, lasting === true)
                                     }

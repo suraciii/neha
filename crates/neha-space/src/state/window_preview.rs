@@ -150,45 +150,73 @@ impl WindowPreviewCache {
             window_id.as_deref(),
             exact.clone(),
         );
-        let key = if window_id.is_some() {
-            exact
-        } else {
-            selected_key.clone()
-        };
+        let previous = self.entries.remove(&selected_key);
+        if let Some(previous) = &previous {
+            self.bytes = self.bytes.saturating_sub(previous.bytes);
+        }
+        self.order.retain(|old| old != &selected_key);
         let finished_at = match lifetime {
             PreviewRunLifetime::Finished(at) => Some(
-                self.entries
-                    .get(&selected_key)
+                previous
+                    .as_ref()
                     .and_then(|entry| entry.finished_at)
                     .unwrap_or(at),
             ),
-            PreviewRunLifetime::Active | PreviewRunLifetime::Unknown => self
-                .entries
-                .get(&selected_key)
-                .and_then(|entry| entry.finished_at),
+            PreviewRunLifetime::Active | PreviewRunLifetime::Unknown => {
+                previous.as_ref().and_then(|entry| entry.finished_at)
+            }
         };
-        let id = self
-            .entries
-            .get(&selected_key)
-            .map_or_else(Id::new, |entry| entry.id);
+        let id = previous.as_ref().map_or_else(Id::new, |entry| entry.id);
         let app_name = sanitize_preview_text(&update.app_name, MAX_PREVIEW_APP_NAME_CHARS)
             .unwrap_or_else(|| "Application".to_owned());
         let window_title = update
             .window_title
             .as_deref()
-            .and_then(|title| sanitize_preview_text(title, MAX_PREVIEW_TITLE_CHARS));
+            .and_then(|title| sanitize_preview_text(title, MAX_PREVIEW_TITLE_CHARS))
+            .or_else(|| {
+                previous
+                    .as_ref()
+                    .and_then(|entry| entry.window_title.clone())
+            });
+        // A metadata-only update (throttled capture, non-final batch step, or
+        // USER_ACTIVE) keeps the window's previously cached JPEG and raw window
+        // id instead of flashing the thumbnail back into a text chip.
+        let picture = update
+            .picture
+            .or_else(|| previous.as_ref().and_then(|entry| entry.picture.clone()));
+        let window_id =
+            window_id.or_else(|| previous.as_ref().and_then(|entry| entry.window_id.clone()));
+        let fallback_key = if let Some(prev) = &previous
+            && prev.fallback_key.contains("\nwindow:")
+            && !fallback_key.contains("\nwindow:")
+        {
+            prev.fallback_key.clone()
+        } else {
+            fallback_key
+        };
+        let key = if let Some(id) = &window_id {
+            Key {
+                run,
+                computer,
+                window: format!("window:{id}"),
+            }
+        } else if fallback_key.contains("\nwindow:") {
+            Key {
+                run,
+                computer,
+                window: format!("target:{fallback_key}"),
+            }
+        } else {
+            selected_key
+        };
         let bytes = std::mem::size_of::<Entry>()
             + app_id.len()
             + app_name.len()
             + window_title.as_ref().map_or(0, String::len)
             + window_id.as_ref().map_or(0, String::len)
             + fallback_key.len()
-            + update.picture.as_ref().map_or(0, |picture| picture.len());
+            + picture.as_ref().map_or(0, |picture| picture.len());
         self.bytes += bytes;
-        if let Some(previous) = self.entries.remove(&selected_key) {
-            self.bytes = self.bytes.saturating_sub(previous.bytes);
-        }
-        self.order.retain(|old| old != &selected_key);
         self.entries.insert(
             key.clone(),
             Entry {
@@ -201,13 +229,13 @@ impl WindowPreviewCache {
                 finished_at,
                 window_id,
                 fallback_key,
-                picture: update.picture,
+                picture,
                 bytes,
             },
         );
         self.order.push_back(key);
         self.enforce_run_limit(run);
-        self.enforce_byte_budget();
+        self.enforce_byte_budget(run);
         let _ = self.changes.send(run);
     }
 
@@ -237,6 +265,39 @@ impl WindowPreviewCache {
         if let (Some(key), None) = (matches.next(), matches.next()) {
             return key;
         }
+        // When an action omits top-level `window` (fallback_key == app_id) and
+        // this Run currently tracks exactly one window of that application,
+        // reuse that slot instead of spawning a duplicate card for the same
+        // window. Conversely, when a window-qualified update arrives and this
+        // Run holds a single app-only placeholder for that app, upgrade it in
+        // place so targeted -> untargeted -> observe batches never duplicate.
+        if window_id.is_none() && !fallback_key.contains("\nwindow:") {
+            let mut app_matches = self
+                .entries
+                .iter()
+                .filter(|(key, entry)| {
+                    key.run == run && key.computer == computer && entry.app_id == app_id
+                })
+                .map(|(key, _)| key.clone());
+            if let (Some(key), None) = (app_matches.next(), app_matches.next()) {
+                return key;
+            }
+        } else {
+            let mut placeholder_matches = self
+                .entries
+                .iter()
+                .filter(|(key, entry)| {
+                    key.run == run
+                        && key.computer == computer
+                        && entry.app_id == app_id
+                        && entry.window_id.is_none()
+                        && !entry.fallback_key.contains("\nwindow:")
+                })
+                .map(|(key, _)| key.clone());
+            if let (Some(key), None) = (placeholder_matches.next(), placeholder_matches.next()) {
+                return key;
+            }
+        }
         exact
     }
 
@@ -258,7 +319,48 @@ impl WindowPreviewCache {
         views
     }
 
+    /// Returns one picture if its terminal Run has not exceeded the TTL, and
+    /// touches its LRU position.
+    pub fn picture_if_fresh(
+        &mut self,
+        run: Id,
+        preview: Id,
+        now: Timestamp,
+        lifetime: PreviewRunLifetime,
+    ) -> Option<Arc<[u8]>> {
+        let key = self.entries.iter().find_map(|(key, entry)| {
+            (key.run == run && entry.id == preview && entry.picture.is_some()).then(|| key.clone())
+        })?;
+        let expired = match lifetime {
+            PreviewRunLifetime::Active => false,
+            PreviewRunLifetime::Finished(finished_at) => {
+                let entry = self.entries.get(&key)?;
+                let first = entry.finished_at.unwrap_or(finished_at);
+                now.as_microseconds()
+                    .saturating_sub(first.as_microseconds())
+                    >= i64::try_from(WINDOW_PREVIEW_TTL.as_micros()).unwrap_or(i64::MAX)
+            }
+            PreviewRunLifetime::Unknown => {
+                let entry = self.entries.get(&key)?;
+                let start = entry.finished_at.unwrap_or(entry.updated_at);
+                now.as_microseconds()
+                    .saturating_sub(start.as_microseconds())
+                    >= i64::try_from(WINDOW_PREVIEW_TTL.as_micros()).unwrap_or(i64::MAX)
+            }
+        };
+        if expired {
+            self.remove(&key);
+            let _ = self.changes.send(run);
+            return None;
+        }
+        self.touch(&key);
+        self.entries
+            .get(&key)
+            .and_then(|entry| entry.picture.clone())
+    }
+
     /// Returns one picture and touches its LRU position.
+    #[cfg(test)]
     pub fn picture(&mut self, run: Id, preview: Id) -> Option<Arc<[u8]>> {
         let key = self.entries.iter().find_map(|(key, entry)| {
             (key.run == run && entry.id == preview && entry.picture.is_some()).then(|| key.clone())
@@ -341,12 +443,21 @@ impl WindowPreviewCache {
         }
     }
 
-    fn enforce_byte_budget(&mut self) {
+    fn enforce_byte_budget(&mut self, current_run: Id) {
+        let mut evicted_runs = Vec::new();
         while self.bytes > MAX_WINDOW_PREVIEW_BYTES {
             let Some(key) = self.order.pop_front() else {
                 break;
             };
+            if key.run != current_run {
+                evicted_runs.push(key.run);
+            }
             self.remove(&key);
+        }
+        evicted_runs.sort_unstable();
+        evicted_runs.dedup();
+        for run in evicted_runs {
+            let _ = self.changes.send(run);
         }
     }
 
@@ -628,6 +739,9 @@ mod tests {
         );
         assert_eq!(cache.list(run).len(), 1);
         let id = cache.list(run)[0].id.expect("the picture has an id");
+        // A metadata-only refresh (throttled capture, non-final batch step, or
+        // USER_ACTIVE) preserves the previously cached JPEG instead of flashing
+        // back to a text chip.
         cache.upsert(
             run,
             computer,
@@ -636,7 +750,8 @@ mod tests {
             PreviewRunLifetime::Active,
         );
         assert_eq!(cache.list(run).len(), 1);
-        assert_eq!(cache.list(run)[0].id, None);
+        assert_eq!(cache.list(run)[0].id, Some(id));
+        assert!(cache.picture(run, id).is_some());
         cache.upsert(
             run,
             computer,
@@ -645,6 +760,120 @@ mod tests {
             PreviewRunLifetime::Active,
         );
         assert_eq!(cache.list(run)[0].id, Some(id));
+    }
+
+    #[test]
+    fn app_only_update_reuses_unique_window_slot_and_preserves_picture() {
+        let clock = ManualClock::default();
+        let mut cache = WindowPreviewCache::new();
+        let run = Id::new();
+        let computer = Id::new();
+        cache.upsert(
+            run,
+            computer,
+            update("w1", Some(picture(64))),
+            clock.now(),
+            PreviewRunLifetime::Active,
+        );
+        let id = cache.list(run)[0]
+            .id
+            .expect("the initial picture has an id");
+
+        // An app-only action (window_id: None, app-only fallback_key) matches
+        // the unique existing window slot for that app instead of creating a
+        // duplicate card or wiping the thumbnail.
+        cache.upsert(
+            run,
+            computer,
+            WindowPreviewUpdate {
+                app_id: "com.example.app".to_owned(),
+                app_name: "Example".to_owned(),
+                window_title: None,
+                window_id: None,
+                fallback_key: "com.example.app".to_owned(),
+                state: WindowPreviewState::Acted,
+                picture: None,
+            },
+            clock.now(),
+            PreviewRunLifetime::Active,
+        );
+        let previews = cache.list(run);
+        assert_eq!(previews.len(), 1);
+        assert_eq!(previews[0].id, Some(id));
+        assert_eq!(previews[0].window_title.as_deref(), Some("Inbox Secret"));
+        assert_eq!(previews[0].state, WindowPreviewState::Acted);
+    }
+
+    #[test]
+    fn budget_eviction_broadcasts_evicted_other_runs_and_picture_enforces_ttl() {
+        let clock = ManualClock::default();
+        let mut cache = WindowPreviewCache::new();
+        let mut changes = cache.changes();
+        let computer = Id::new();
+        let first_run = Id::new();
+        let large = picture(1024 * 1024);
+        cache.upsert(
+            first_run,
+            computer,
+            update("w1", Some(large.clone())),
+            clock.now(),
+            PreviewRunLifetime::Active,
+        );
+        assert_eq!(changes.try_recv(), Ok(first_run));
+
+        let mut saw_first_eviction = false;
+        for _ in 0..40 {
+            let other = Id::new();
+            cache.upsert(
+                other,
+                computer,
+                update("w1", Some(large.clone())),
+                clock.now(),
+                PreviewRunLifetime::Active,
+            );
+            while let Ok(changed) = changes.try_recv() {
+                if changed == first_run {
+                    saw_first_eviction = true;
+                }
+            }
+        }
+        assert!(
+            saw_first_eviction,
+            "evicting another run under byte pressure must broadcast its run id"
+        );
+
+        let finished_run = Id::new();
+        let finished_at = clock.now();
+        cache.upsert(
+            finished_run,
+            computer,
+            update("w2", Some(picture(32))),
+            finished_at,
+            PreviewRunLifetime::Finished(finished_at),
+        );
+        let id = cache.list(finished_run)[0].id.expect("id");
+        assert!(
+            cache
+                .picture_if_fresh(
+                    finished_run,
+                    id,
+                    clock.now(),
+                    PreviewRunLifetime::Finished(finished_at),
+                )
+                .is_some()
+        );
+        clock.advance(WINDOW_PREVIEW_TTL + Duration::from_secs(1));
+        assert!(
+            cache
+                .picture_if_fresh(
+                    finished_run,
+                    id,
+                    clock.now(),
+                    PreviewRunLifetime::Finished(finished_at),
+                )
+                .is_none(),
+            "expired terminal preview bytes must not be served before periodic prune"
+        );
     }
 
     #[test]

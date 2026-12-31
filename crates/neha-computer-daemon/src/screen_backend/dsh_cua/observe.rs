@@ -2044,10 +2044,30 @@ where
             AppAction::Wait { .. } => unreachable!("wait handled before activity check"),
         };
         if let Ok((app_ref, app_handle, window)) = scope {
-            let (captured, failed) =
-                capture_preview(connection, state, &app_ref, &app_handle, window.as_deref()).await;
+            let (captured, failed) = capture_preview(
+                connection,
+                state,
+                &app_ref,
+                &app_handle,
+                window.as_deref(),
+                true,
+            )
+            .await;
             ui_preview = captured;
             connection_failed = failed;
+        }
+    } else if !matches!(action, AppAction::Wait { .. }) {
+        // An action without an inline preview (such as a step before a trailing
+        // `observe: true`) changed the window; clear its throttle so the next
+        // observation immediately captures the post-action state.
+        if let Some((app_ref, window)) = state.last_scope.clone() {
+            state.invalidate_preview_throttle(&app_ref, window.as_deref());
+        } else if let Some(app_ref) = app_context {
+            state.invalidate_preview_throttle(app_ref, window_context);
+        } else if let Some(window) = window_context
+            && let Some(app_ref) = state.windows.get(window).cloned()
+        {
+            state.invalidate_preview_throttle(&app_ref, Some(window));
         }
     }
     Ok(ActionOutput {
@@ -2624,8 +2644,15 @@ where
             })
             .or_else(|| preferred_window(&state_windows));
         if let Some(window) = window {
-            let (captured, failed) =
-                capture_preview(connection, state, &app_ref, &app_handle, Some(&window)).await;
+            let (captured, failed) = capture_preview(
+                connection,
+                state,
+                &app_ref,
+                &app_handle,
+                Some(&window),
+                false,
+            )
+            .await;
             preview = captured;
             connection_failed = failed;
         }
@@ -2736,6 +2763,7 @@ async fn capture_preview<S>(
     app_ref: &str,
     app_handle: &str,
     window: Option<&str>,
+    force: bool,
 ) -> (Option<WindowPreview>, bool)
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
@@ -2765,20 +2793,23 @@ where
     let Some(window) = owned_window else {
         return (None, false);
     };
-    if !state.begin_preview(&window, std::time::Instant::now()) {
+    let now = std::time::Instant::now();
+    if force {
+        state.record_preview_attempt(&window, now);
+    } else if !state.begin_preview(&window, now) {
         return (None, false);
     }
     let result = connection
-        .request(
+        .request_best_effort(
             "screenshot",
             json!({"appHandle": app_handle, "windowId": window}),
             PREVIEW_TIMEOUT_MS,
         )
         .await;
     match result {
-        Ok(value) => match decode_screenshot(&value, &window, true).await {
-            Ok(decoded) => (
-                decoded.preview.map(|picture| WindowPreview {
+        Ok(value) => match decode_preview_only(&value, &window).await {
+            Ok(picture) => (
+                Some(WindowPreview {
                     window_title: state.window_titles.get(&window).cloned().flatten(),
                     app_name: app_name(state, app_ref),
                     window_id: window,
@@ -2792,22 +2823,12 @@ where
     }
 }
 
-/// Decodes the native screenshot's PNG bytes and encodes the bounded picture.
-///
-/// Runs on the blocking pool: decoding a screenshot and encoding a JPEG are
-/// CPU-bound and must not hold a Tokio worker.
-fn decode_screenshot_png(
+/// Decodes a validated PNG screenshot into raw RGB bytes after checking bounds.
+fn decode_png_rgb(
     data: &str,
     pixel_width: u32,
     pixel_height: u32,
-    include_preview: bool,
-) -> Result<
-    (
-        neha_computer::picture::Picture,
-        Option<neha_computer::picture::Picture>,
-    ),
-    NativeError,
-> {
+) -> Result<image::RgbImage, NativeError> {
     let max_base64 = MAX_SCREENSHOT_PNG_BYTES.div_ceil(3) * 4;
     if data.len() > max_base64 {
         return Err(NativeError::refused(
@@ -2848,7 +2869,63 @@ fn decode_screenshot_png(
             "the native screenshot dimensions disagree with its pixels",
         ));
     }
-    let rgb = decoded.to_rgb8();
+    Ok(decoded.to_rgb8())
+}
+
+/// Decodes a native screenshot directly into a bounded UI preview JPEG without
+/// cloning pixels or encoding a throwaway Model image.
+fn decode_preview_png(
+    data: &str,
+    pixel_width: u32,
+    pixel_height: u32,
+) -> Result<neha_computer::picture::Picture, NativeError> {
+    let rgb = decode_png_rgb(data, pixel_width, pixel_height)?;
+    neha_computer::picture::encode_preview_picture_owned(rgb.into_raw(), pixel_width, pixel_height)
+        .map_err(|error| {
+            NativeError::refused(
+                "SCREENSHOT_IMAGE_FAILED",
+                format!("the native preview could not be encoded: {error}"),
+            )
+        })
+}
+
+async fn decode_preview_only(
+    value: &Value,
+    expected_window: &str,
+) -> Result<neha_computer::picture::Picture, NativeError> {
+    let ScreenshotAnswer {
+        data,
+        pixel_width,
+        pixel_height,
+        ..
+    } = validate_screenshot(value, expected_window)?;
+    tokio::task::spawn_blocking(move || decode_preview_png(&data, pixel_width, pixel_height))
+        .await
+        .map_err(|error| {
+            NativeError::refused(
+                "SCREENSHOT_IMAGE_FAILED",
+                format!("the native preview decoder did not finish: {error}"),
+            )
+        })?
+}
+
+/// Decodes the native screenshot's PNG bytes and encodes the bounded picture.
+///
+/// Runs on the blocking pool: decoding a screenshot and encoding a JPEG are
+/// CPU-bound and must not hold a Tokio worker.
+fn decode_screenshot_png(
+    data: &str,
+    pixel_width: u32,
+    pixel_height: u32,
+    include_preview: bool,
+) -> Result<
+    (
+        neha_computer::picture::Picture,
+        Option<neha_computer::picture::Picture>,
+    ),
+    NativeError,
+> {
+    let rgb = decode_png_rgb(data, pixel_width, pixel_height)?;
     let encode_model = |rgb: image::RgbImage| {
         neha_computer::picture::encode_picture_owned(rgb.into_raw(), pixel_width, pixel_height)
             .map_err(|error| {
