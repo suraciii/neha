@@ -1278,6 +1278,15 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     closeChat,
   } = conversation;
 
+  // Retries the open Conversation's first read: a backoff is flushed first so
+  // the re-read rides a live connection instead of waiting out its timer.
+  function retryConversation(): Promise<void> {
+    const current = activeConversation();
+    if (!current) return Promise.resolve();
+    commands.reconnectNow?.();
+    return selectConversation(current);
+  }
+
   // Withdraws a takeover acceptance when the page cannot reach the Bot's
   // Chat, so the Run resumes instead of waiting for a claim this page cannot
   // make. A failed withdrawal is reported by the caller's own error.
@@ -2365,6 +2374,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     seedGroups,
     activeConversation,
     activeId,
+    conversationLoadState: () => chatState.conversationLoadState,
+    conversationGeneration: () => epochs.run(),
     isMobile,
     remember,
     selectConversation,
@@ -2473,6 +2484,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     refreshGroups,
     refreshComputers,
     refreshConversation,
+    retryConversation,
     refreshVault,
     saveMemory: botPage.saveMemory,
     removeMemory: botPage.removeMemory,

@@ -831,6 +831,7 @@ export default function ChatView(props: ChatViewProps) {
     activeDeploymentModelBlocked,
     allowPersonalProviders,
     canSwitchModel,
+    connectionAvailable,
     emptyOnboarding,
     firstRunWelcome,
     hasDeploymentModels,
@@ -1777,6 +1778,33 @@ export default function ChatView(props: ChatViewProps) {
     showReconnectBanner,
   } = useLocalComputerBanner(ports, composerOwnsError);
 
+  // One top slot owns the Chat's status banners. Local Computer offline wins,
+  // then a connection problem (whose notice lives in the shell), then a
+  // refresh/read error, then cold-load failure in the stream (top cleared),
+  // and only then the Deployment credit banner.
+  const localComputerNotice = () => showReconnectBanner() && !localLinkConnected();
+  const connectionProblem = () => !connectionAvailable();
+  const coldLoadFailed = () =>
+    (ports.session.conversationLoadState?.() ??
+      (ports.session.conversationLoaded() ? "ready" : "loading")) === "failed";
+  const errorBannerVisible = () =>
+    !localComputerNotice() &&
+    !connectionProblem() &&
+    !coldLoadFailed() &&
+    Boolean(
+      bannerError() ||
+        ports.workspace.readFailed() ||
+        groupNotifications.errorText() ||
+        exportError() ||
+        tasksError(),
+    );
+  const quotaBannerVisible = () =>
+    !localComputerNotice() &&
+    !connectionProblem() &&
+    !coldLoadFailed() &&
+    !errorBannerVisible() &&
+    visibleQuotaBanner() !== null;
+
   // Report docking intent without gating on chatNarrow() so a competing shell
   // sidebar (Group Subagents) yields first and lets ResizeObserver measure the
   // full Chat width on 1280px–1475px viewports.
@@ -1806,6 +1834,9 @@ export default function ChatView(props: ChatViewProps) {
     },
     get deploymentCredit() {
       return quotaStatus()?.deployment_credit ?? null;
+    },
+    get connectionAvailable() {
+      return connectionAvailable();
     },
     get hasDeploymentModels() {
       return hasDeploymentModels();
@@ -2067,16 +2098,7 @@ export default function ChatView(props: ChatViewProps) {
               {restoreGroupError() ?? t("group.archived.banner")}
             </Banner>
           </Show>
-          <Show
-            when={
-              !showReconnectBanner() &&
-              ((modelReadiness() !== "needs_setup" &&
-                (bannerError() || ports.workspace.readFailed())) ||
-                groupNotifications.errorText() ||
-                exportError() ||
-                tasksError())
-            }
-          >
+          <Show when={errorBannerVisible()}>
             <Banner
               tone="error"
               class="banner--inchat"
@@ -2108,7 +2130,7 @@ export default function ChatView(props: ChatViewProps) {
             </Banner>
           </Show>
 
-          <Show when={showReconnectBanner() && !localLinkConnected()}>
+          <Show when={localComputerNotice()}>
             <Show
               when={localLinkConnecting()}
               fallback={
@@ -2130,7 +2152,7 @@ export default function ChatView(props: ChatViewProps) {
             </Show>
           </Show>
 
-          <Show when={visibleQuotaBanner()}>
+          <Show when={quotaBannerVisible() ? visibleQuotaBanner() : null}>
             {(banner) => (
               <Banner
                 tone={banner().tone ?? "info"}

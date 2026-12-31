@@ -14,22 +14,48 @@ afterEach(() => {
 });
 
 it("uploads every File through the Space's streamed route", async () => {
-  const fetchMock = vi
-    .spyOn(globalThis, "fetch")
-    .mockResolvedValueOnce(json({ id: "f1", name: "a.txt" }));
-  const file = new File(["hello"], "a.txt", { type: "text/plain" });
-
-  await expect(api.uploadFile("c1", file, "a.txt", "text/plain")).resolves.toMatchObject({
-    id: "f1",
-  });
-
-  expect(fetchMock).toHaveBeenCalledTimes(1);
-  const [url, init] = fetchMock.mock.calls[0] ?? [];
-  expect(url).toBe("/api/chats/c1/files?name=a.txt&media_type=text%2Fplain");
-  expect(init?.method).toBe("POST");
-  expect(init?.body).toBe(file);
-  expect(init?.credentials).toBe("include");
-  expect(new Headers(init?.headers).get("content-type")).toBe("text/plain");
+  const originalXhr = globalThis.XMLHttpRequest;
+  let opened: { method: string; url: string } | null = null;
+  const header: Record<string, string> = {};
+  let sent: Blob | null = null;
+  const listeners: Record<string, Array<(event?: unknown) => void>> = {};
+  class UploadXhr {
+    status = 200;
+    responseText = JSON.stringify({ id: "f1", name: "a.txt" });
+    withCredentials = false;
+    upload = { addEventListener: () => {} };
+    addEventListener(type: string, fn: (event?: unknown) => void) {
+      const existing = listeners[type];
+      if (existing) existing.push(fn);
+      else listeners[type] = [fn];
+    }
+    open(method: string, url: string) {
+      opened = { method, url };
+    }
+    setRequestHeader(name: string, value: string) {
+      header[name.toLowerCase()] = value;
+    }
+    send(body: Blob) {
+      sent = body;
+      for (const fn of listeners.load ?? []) fn();
+    }
+    abort() {}
+  }
+  globalThis.XMLHttpRequest = UploadXhr as unknown as typeof XMLHttpRequest;
+  try {
+    const file = new File(["hello"], "a.txt", { type: "text/plain" });
+    await expect(api.uploadFile("c1", file, "a.txt", "text/plain")).resolves.toMatchObject({
+      id: "f1",
+    });
+    expect(opened).toEqual({
+      method: "POST",
+      url: "/api/chats/c1/files?name=a.txt&media_type=text%2Fplain",
+    });
+    expect(sent).toBe(file);
+    expect(header["content-type"]).toBe("text/plain");
+  } finally {
+    globalThis.XMLHttpRequest = originalXhr;
+  }
 });
 
 it("reports progress, retries 503, handles proxy 413, and aborts via XMLHttpRequest", async () => {
@@ -127,5 +153,78 @@ it("reports progress, retries 503, handles proxy 413, and aborts via XMLHttpRequ
     await expect(pending).rejects.toMatchObject({ name: "AbortError" });
   } finally {
     globalThis.XMLHttpRequest = originalXhr;
+  }
+});
+
+it("fails a stalled upload after the idle timeout and resets it on progress", async () => {
+  vi.useFakeTimers();
+  const instances: FakeIdleXhr[] = [];
+  class FakeIdleXhr {
+    status = 200;
+    responseText = JSON.stringify({ id: "f3", name: "big.bin" });
+    withCredentials = false;
+    aborted = false;
+    private listeners: Record<string, Array<(event?: unknown) => void>> = {};
+    upload = {
+      addEventListener: (type: string, fn: (event?: unknown) => void) => {
+        this.on("upload:" + type, fn);
+      },
+    };
+    constructor() {
+      instances.push(this);
+    }
+    private on(type: string, fn: (event?: unknown) => void) {
+      const existing = this.listeners[type];
+      if (existing) existing.push(fn);
+      else this.listeners[type] = [fn];
+    }
+    addEventListener(type: string, fn: (event?: unknown) => void) {
+      this.on(type, fn);
+    }
+    emit(type: string, event?: unknown) {
+      for (const fn of this.listeners[type] ?? []) fn(event);
+    }
+    open() {}
+    setRequestHeader() {}
+    abort() {
+      this.aborted = true;
+      this.emit("abort");
+    }
+    send() {}
+  }
+  const originalXhr = globalThis.XMLHttpRequest;
+  globalThis.XMLHttpRequest = FakeIdleXhr as unknown as typeof XMLHttpRequest;
+  try {
+    const file = new File(["0123456789"], "big.bin", { type: "application/octet-stream" });
+    const stalled = api.uploadFile("c1", file, "big.bin", "application/octet-stream", {
+      onProgress: () => {},
+    });
+    const stalledOutcome = stalled.then(
+      () => null,
+      (reason: unknown) => reason,
+    );
+    await vi.advanceTimersByTimeAsync(29_999);
+    expect(instances[0]?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(instances[0]?.aborted).toBe(true);
+    expect(await stalledOutcome).toMatchObject({ name: "TimeoutError" });
+    expect(instances).toHaveLength(1);
+
+    const slow = api.uploadFile("c1", file, "big.bin", "application/octet-stream", {
+      onProgress: () => {},
+    });
+    const xhr = instances.at(-1);
+    if (!xhr) throw new Error("no upload request");
+    await vi.advanceTimersByTimeAsync(20_000);
+    xhr.emit("upload:progress", { lengthComputable: true, loaded: 4, total: 10 });
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(xhr.aborted).toBe(false);
+    xhr.emit("upload:progress", { lengthComputable: true, loaded: 8, total: 10 });
+    await vi.advanceTimersByTimeAsync(20_000);
+    xhr.emit("load");
+    await expect(slow).resolves.toMatchObject({ id: "f3" });
+  } finally {
+    globalThis.XMLHttpRequest = originalXhr;
+    vi.useRealTimers();
   }
 });

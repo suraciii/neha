@@ -25,6 +25,7 @@ import type {
 import type { VoiceSessionCallbacks } from "@/shared/voice";
 import { botUsageOf, fileOf } from "@/test/builders";
 import type { ChatLocateRequest } from "../model/libraryOrigin";
+import type { ConversationLoadState } from "../model/store";
 import type { BackgroundWorkItem } from "../model/workStop";
 import ChatView from "./ChatView";
 import { type ChatFlatProps, chatPortsFromFlat } from "./chat/chatPorts.testkit";
@@ -261,6 +262,7 @@ export const modelChoices: Model[] = [chatModel("m1", "GPT-5", true), chatModel(
 
 export interface Overrides {
   conversationId?: string;
+  conversationLoadState?: ConversationLoadState | Accessor<ConversationLoadState>;
   conversationLoaded?: boolean | Accessor<boolean>;
   mobile?: boolean;
   focus?: string | null | Accessor<string | null>;
@@ -274,7 +276,9 @@ export interface Overrides {
     | Accessor<ChatViewProps["allowPersonalProviders"]>;
   vendors?: CatalogVendor[];
   onBotModel?: ChatViewProps["onBotModel"];
+  onRetryConversation?: () => void;
   onOpenModelsSettings?: ChatViewProps["onOpenModelsSettings"];
+  onOpenPersonalModelsSettings?: ChatViewProps["onOpenPersonalModelsSettings"];
   computers?: ChatViewProps["computers"];
   onOpenBotComputerSettings?: ChatViewProps["onOpenBotComputerSettings"];
   onOpenComputers?: ChatViewProps["onOpenComputers"];
@@ -374,7 +378,9 @@ export function view(overrides: Overrides = {}) {
     users: overrides.users ?? [],
     vendors: overrides.vendors,
     onBotModel: overrides.onBotModel,
+    onRetryConversation: overrides.onRetryConversation,
     onOpenModelsSettings: overrides.onOpenModelsSettings,
+    onOpenPersonalModelsSettings: overrides.onOpenPersonalModelsSettings,
     computers: overrides.computers,
     onOpenBotComputerSettings: overrides.onOpenBotComputerSettings,
     onOpenComputers: overrides.onOpenComputers,
@@ -487,6 +493,11 @@ export function view(overrides: Overrides = {}) {
       return typeof overrides.taskEvents === "function"
         ? overrides.taskEvents()
         : overrides.taskEvents;
+    },
+    get conversationLoadState() {
+      return typeof overrides.conversationLoadState === "function"
+        ? overrides.conversationLoadState()
+        : overrides.conversationLoadState;
     },
     get conversationLoaded() {
       return typeof overrides.conversationLoaded === "function"

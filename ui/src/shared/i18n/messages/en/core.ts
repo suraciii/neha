@@ -834,7 +834,7 @@ const core = {
   "error.unavailable": "The Space is temporarily unavailable. Please try again.",
   "error.unsupportedVersion": "This Space needs an update before completing that request.",
   "error.username": "Use a username of 1 to 64 printable characters, with no spaces at the ends.",
-  "error.unreachable": "The client cannot reach this Space. Is it still running?",
+  "error.unreachable": "Can’t connect right now. Check your connection and try again.",
   "fault.close": "Close",
   "fault.retry": "Retry",
   "fault.text": "This part could not be shown. The rest of the page still works.",

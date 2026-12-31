@@ -55,6 +55,7 @@ import type { ChatQuote } from "../../model/chatQuote";
 import type { GroupMembersRequest } from "../../model/groupView";
 import type { ChatLocateRequest } from "../../model/libraryOrigin";
 import type { ScreenState } from "../../model/screen";
+import type { ConversationLoadState } from "../../model/store";
 import type { DigestCardView } from "../../model/surface";
 import type { BackgroundWorkItem } from "../../model/workStop";
 import type { GroupAction } from "../GroupActionDialog";
@@ -72,7 +73,11 @@ export interface ChatSessionPort {
   // The Conversation this mounted view belongs to. The timeline resets its
   // landing and follow state when this identity changes.
   conversationId: Accessor<string>;
-  // The first authoritative Message and Card read has landed.
+  // The visual load state of the open Conversation: loading, failed (with its
+  // retry), or ready. Only `ready` may render the empty Chat welcome.
+  conversationLoadState: Accessor<ConversationLoadState>;
+  // The first authoritative Message and Card read has landed (compatibility
+  // boolean for `conversationLoadState === "ready"`).
   conversationLoaded: Accessor<boolean>;
   // Whether older Messages exist before the oldest loaded Message in this view.
   hasEarlierMessages: Accessor<boolean | undefined>;
@@ -276,6 +281,8 @@ export interface ChatSessionPort {
   // Reads the open Conversation's record again. A Message whose send receipt
   // was lost asks the record through this, so "Check status" is a real read.
   onRefreshConversation?: () => Promise<void>;
+  // Retries the failed cold read of this Conversation, waking the socket first.
+  onRetryConversation?: () => void;
 }
 
 // The Space around the Conversation: the signed-in Account, catalogs,

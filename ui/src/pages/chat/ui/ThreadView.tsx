@@ -1409,7 +1409,12 @@ export default function ThreadView(props: ThreadViewProps) {
     session: {
       ...view.session,
       conversationId: () => appContextKey(props.group.id, props.thread),
+      conversationLoadState: () => (loaded() ? "ready" : error() !== null ? "failed" : "loading"),
       conversationLoaded: () => !loading() && error() === null,
+      onRetryConversation: () => {
+        view.workspace.commands.reconnectNow?.();
+        void load(props.thread, props.group.id);
+      },
       hasEarlierMessages: () => hasEarlier(),
       loadingEarlierMessages: () => loadingEarlier(),
       onLoadEarlierMessages: () => loadEarlier,
@@ -1953,7 +1958,7 @@ export default function ThreadView(props: ThreadViewProps) {
             />
           </div>
         </Show>
-        <Show when={error()}>
+        <Show when={loaded() && error()}>
           {(said) => (
             <div class="group-threads__empty">
               <p role="alert">{said()}</p>

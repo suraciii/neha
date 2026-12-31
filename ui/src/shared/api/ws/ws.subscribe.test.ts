@@ -2,7 +2,14 @@ import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { detectBrowserTimeZone, setTimeZonePreference } from "@/shared/lib/format";
 import { PROTOCOL_VERSION } from "../wire";
-import { Commands, type SubscriptionHandlers } from "./ws";
+import {
+  Commands,
+  FOREGROUND_FRAME_GRACE_MS,
+  HEARTBEAT_STALE_MS,
+  PROBE_TIMEOUT_MS,
+  type SubscriptionHandlers,
+  VISIBILITY_AWAY_MS,
+} from "./ws";
 
 type Listener = (event: { data?: string }) => void;
 
@@ -2295,6 +2302,216 @@ describe("connections lost in flight", () => {
       await vi.advanceTimersByTimeAsync(500);
       await settle();
       expect(FakeSocket.instances).toHaveLength(1);
+      await commands.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+function setVisibility(state: "visible" | "hidden"): () => void {
+  const previous = Object.getOwnPropertyDescriptor(document, "visibilityState");
+  Object.defineProperty(document, "visibilityState", {
+    configurable: true,
+    get: () => state,
+  });
+  return () => {
+    if (previous) Object.defineProperty(document, "visibilityState", previous);
+    else Reflect.deleteProperty(document, "visibilityState");
+  };
+}
+
+describe("weak-network connection recovery", () => {
+  it("bounds the refused-session probe at six seconds and keeps reconnecting", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(Math, "random").mockReturnValue(0);
+      FakeSocket.refuseUpgrade = true;
+      vi.stubGlobal("WebSocket", FakeSocket);
+      let probeSignal: AbortSignal | null | undefined;
+      const fetchMock = vi.fn((_path: string, init?: RequestInit) => {
+        probeSignal = init?.signal;
+        return new Promise<Response>(() => {});
+      });
+      vi.stubGlobal("fetch", fetchMock);
+      const commands = new Commands();
+      await expect(commands.subscribe({ onSnapshot: vi.fn() })).rejects.toBeInstanceOf(Error);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(commands.isConnected()).toBe(false);
+      expect(FakeSocket.instances).toHaveLength(1);
+
+      // The Space recovers while the probe is still hanging: after six seconds
+      // the probe aborts and the scheduled reconnect builds a new socket.
+      FakeSocket.refuseUpgrade = false;
+      await vi.advanceTimersByTimeAsync(PROBE_TIMEOUT_MS - 1);
+      expect(probeSignal?.aborted).toBe(false);
+      expect(FakeSocket.instances).toHaveLength(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await settle();
+      expect(probeSignal?.aborted).toBe(true);
+      expect(FakeSocket.instances).toHaveLength(2);
+      expect(commands.isConnected()).toBe(true);
+      await commands.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("wakes a backoff on the offline-to-online edge only, and once per edge", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(Math, "random").mockReturnValue(1);
+      vi.stubGlobal("WebSocket", FakeSocket);
+      const commands = new Commands();
+      await commands.subscribe({ onSnapshot: vi.fn() });
+      const first = FakeSocket.instances[0]!;
+      first.close();
+      expect(commands.isConnected()).toBe(false);
+      expect(FakeSocket.instances).toHaveLength(1);
+
+      // An online event with no preceding offline edge is not a wake.
+      window.dispatchEvent(new Event("online"));
+      expect(FakeSocket.instances).toHaveLength(1);
+
+      window.dispatchEvent(new Event("offline"));
+      window.dispatchEvent(new Event("online"));
+      // The 500ms backoff was cancelled and the replacement socket opened at once.
+      expect(FakeSocket.instances).toHaveLength(2);
+      await settle();
+      expect(commands.isConnected()).toBe(true);
+
+      // A repeated online edge while connected does not build another socket.
+      window.dispatchEvent(new Event("online"));
+      expect(FakeSocket.instances).toHaveLength(2);
+      await commands.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("wakes a backoff when the page returns after at least five seconds hidden", async () => {
+    vi.useFakeTimers();
+    let restore = () => {};
+    try {
+      vi.spyOn(Math, "random").mockReturnValue(1);
+      vi.stubGlobal("WebSocket", FakeSocket);
+      const commands = new Commands();
+      await commands.subscribe({ onSnapshot: vi.fn() });
+      const first = FakeSocket.instances[0]!;
+
+      restore = setVisibility("hidden");
+      document.dispatchEvent(new Event("visibilitychange"));
+      first.close();
+      // The backoff timer is still waiting: the visibility return before five
+      // seconds is ignored, then the six-second return cancels it.
+      vi.setSystemTime(Date.now() + VISIBILITY_AWAY_MS - 1);
+      restore();
+      restore = setVisibility("visible");
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(FakeSocket.instances).toHaveLength(1);
+
+      restore();
+      restore = setVisibility("hidden");
+      document.dispatchEvent(new Event("visibilitychange"));
+      vi.setSystemTime(Date.now() + VISIBILITY_AWAY_MS + 1);
+      restore();
+      restore = setVisibility("visible");
+      document.dispatchEvent(new Event("visibilitychange"));
+      expect(FakeSocket.instances).toHaveLength(2);
+      await settle();
+      expect(commands.isConnected()).toBe(true);
+      await commands.close();
+    } finally {
+      restore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("rebuilds a socket that receives no frame within fifteen seconds of returning to the foreground", async () => {
+    vi.useFakeTimers();
+    let restore = () => {};
+    try {
+      vi.spyOn(Math, "random").mockReturnValue(0);
+      vi.stubGlobal("WebSocket", FakeSocket);
+      const commands = new Commands();
+      await commands.subscribe({ onSnapshot: vi.fn() });
+      const first = FakeSocket.instances[0]!;
+
+      restore = setVisibility("hidden");
+      document.dispatchEvent(new Event("visibilitychange"));
+      vi.setSystemTime(Date.now() + VISIBILITY_AWAY_MS + 1);
+      restore();
+      restore = setVisibility("visible");
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(FOREGROUND_FRAME_GRACE_MS - 1);
+      expect(FakeSocket.instances).toHaveLength(1);
+      // A heartbeat within the grace window keeps this socket.
+      first.message({ type: "heartbeat" });
+      await vi.advanceTimersByTimeAsync(FOREGROUND_FRAME_GRACE_MS);
+      expect(FakeSocket.instances).toHaveLength(1);
+
+      // The next foreground return gets no frame: the half-open socket closes
+      // and is replaced at once.
+      restore();
+      restore = setVisibility("hidden");
+      document.dispatchEvent(new Event("visibilitychange"));
+      vi.setSystemTime(Date.now() + VISIBILITY_AWAY_MS + 1);
+      restore();
+      restore = setVisibility("visible");
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(FOREGROUND_FRAME_GRACE_MS);
+      await vi.advanceTimersByTimeAsync(1);
+      await settle();
+      expect(first.readyState).toBe(FakeSocket.CLOSED);
+      expect(FakeSocket.instances).toHaveLength(2);
+      expect(commands.isConnected()).toBe(true);
+      await commands.close();
+    } finally {
+      restore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("treats seventy-five silent seconds as a zombie socket and rebuilds it", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(Math, "random").mockReturnValue(0);
+      vi.stubGlobal("WebSocket", FakeSocket);
+      const commands = new Commands();
+      await commands.subscribe({ onSnapshot: vi.fn() });
+      const first = FakeSocket.instances[0]!;
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      first.message({ type: "heartbeat" });
+      await vi.advanceTimersByTimeAsync(HEARTBEAT_STALE_MS - 1);
+      expect(FakeSocket.instances).toHaveLength(1);
+      expect(first.readyState).toBe(FakeSocket.OPEN);
+      await vi.advanceTimersByTimeAsync(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await settle();
+      expect(first.readyState).toBe(FakeSocket.CLOSED);
+      expect(FakeSocket.instances).toHaveLength(2);
+      expect(commands.isConnected()).toBe(true);
+      await commands.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("cancels a reconnect backoff immediately when the reader presses Retry", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(Math, "random").mockReturnValue(1);
+      vi.stubGlobal("WebSocket", FakeSocket);
+      const commands = new Commands();
+      await commands.subscribe({ onSnapshot: vi.fn() });
+      FakeSocket.instances[0]!.close();
+      expect(FakeSocket.instances).toHaveLength(1);
+      commands.reconnectNow();
+      expect(FakeSocket.instances).toHaveLength(2);
+      await settle();
+      expect(commands.isConnected()).toBe(true);
       await commands.close();
     } finally {
       vi.useRealTimers();

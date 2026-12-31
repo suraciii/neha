@@ -4,6 +4,7 @@ import { createRecordFeed } from "@/app/model/record";
 import type {
   Account,
   Approval,
+  Bot,
   Chat,
   Commands,
   FileSummary,
@@ -35,6 +36,7 @@ function runtime(
     runShow?: RunView;
     messages?: Message[];
     files?: FileSummary[];
+    boardCheckThrows?: boolean;
   } = {},
 ) {
   const command = vi.fn(async (name: string) => {
@@ -104,7 +106,10 @@ function runtime(
       setTaskEvents: vi.fn(),
       setBoardEvents,
       setBoardContentEvents,
-      isBoardConversation: (conversation) => options.boards?.includes(conversation) ?? false,
+      isBoardConversation: (conversation) => {
+        if (options.boardCheckThrows === true) throw new Error("board check failed");
+        return options.boards?.includes(conversation) ?? false;
+      },
       setView: vi.fn(),
       settingsOpen: () => false,
       searchOpen: () => false,
@@ -2349,5 +2354,103 @@ describe("the runtime's approval wait boundary", () => {
       status: "succeeded",
       waited: true,
     });
+  });
+});
+
+describe("the runtime's Conversation load state", () => {
+  const bot = { id: "b1", owner: "u1", name: "Beta", computer: "c1", chat: "ch1" } as Bot;
+  const chat: Chat = {
+    id: "h1",
+    bot: "b1",
+    owner: "u1",
+    status: "idle",
+    active_run: null,
+    bot_usable: true,
+  } as Chat;
+  const other: Chat = { ...chat, id: "h2" } as Chat;
+
+  it("prefills activeBot and marks a failed cold read failed without an empty chat", async () => {
+    const fixture = runtime({ state: { chats: [chat], bots: [bot] } });
+    const original = fixture.command.getMockImplementation();
+    fixture.command.mockImplementation(async (name: string, args?: unknown) => {
+      if (name === "chat_read") throw new Error("offline");
+      return original ? original(name) : [];
+    });
+    await fixture.value.selectChat(chat);
+    expect(fixture.chatState.conversationLoadState).toBe("failed");
+    expect(fixture.chatState.conversationLoaded).toBe(false);
+    expect(fixture.chatState.activeBot?.id).toBe("b1");
+
+    // Retrying from failed is not blocked by the ready no-op, and lands ready.
+    fixture.command.mockImplementation(original!);
+    await fixture.value.selectChat(chat);
+    expect(fixture.chatState.conversationLoadState).toBe("ready");
+    expect(fixture.chatState.conversationLoaded).toBe(true);
+    expect(fixture.chatState.activeBot?.id).toBe("b1");
+  });
+
+  it("treats re-selecting the ready Conversation as a no-op", async () => {
+    const fixture = runtime({ state: { chats: [chat], bots: [bot] } });
+    await fixture.value.selectChat(chat);
+    const reads = fixture.command.mock.calls.filter(([name]) => name === "chat_read").length;
+    await fixture.value.selectChat(chat);
+    expect(fixture.command.mock.calls.filter(([name]) => name === "chat_read")).toHaveLength(reads);
+    expect(fixture.chatState.conversationLoadState).toBe("ready");
+  });
+
+  it("settles failed when the synchronous reset section throws", async () => {
+    const fixture = runtime({
+      state: { chats: [chat], bots: [bot] },
+      boardCheckThrows: true,
+    });
+    await fixture.value.selectChat(chat);
+    expect(fixture.chatState.conversationLoadState).toBe("failed");
+    expect(fixture.chatState.conversationLoaded).toBe(false);
+    expect(fixture.chatState.activeBot?.id).toBe("b1");
+  });
+
+  it("wakes a backing-off socket and re-reads the failed Conversation on retry", async () => {
+    const fixture = runtime({ state: { chats: [chat], bots: [bot] } });
+    const original = fixture.command.getMockImplementation()!;
+    fixture.command.mockImplementation(async (name: string, args?: unknown) => {
+      if (name === "chat_read") throw new Error("offline");
+      return original(name);
+    });
+    await fixture.value.selectChat(chat);
+    expect(fixture.chatState.conversationLoadState).toBe("failed");
+    const reconnectNow = vi.fn();
+    Object.assign(fixture.commands as unknown as Record<string, unknown>, { reconnectNow });
+    fixture.command.mockImplementation(original);
+    await fixture.value.retryConversation();
+    expect(reconnectNow).toHaveBeenCalledTimes(1);
+    expect(fixture.chatState.conversationLoadState).toBe("ready");
+  });
+
+  it("ignores a stale selection's late failure and keeps the newer Conversation ready", async () => {
+    let rejectFirst!: (reason: Error) => void;
+    const fixture = runtime({ state: { chats: [chat, other], bots: [bot] } });
+    const original = fixture.command.getMockImplementation();
+    let firstReadStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      firstReadStarted = resolve;
+    });
+    fixture.command.mockImplementation((name: string, args?: unknown) => {
+      if (name === "chat_read" && (args as { chat?: string } | undefined)?.chat === "h1") {
+        firstReadStarted();
+        return new Promise((_resolve, reject) => {
+          rejectFirst = reject;
+        });
+      }
+      return original ? original(name) : Promise.resolve([]);
+    });
+    const first = fixture.value.selectChat(chat);
+    await started;
+    await fixture.value.selectChat(other);
+    expect(fixture.chatState.conversationLoadState).toBe("ready");
+    expect(fixture.chatState.activeChat?.id).toBe("h2");
+    rejectFirst(new Error("late failure"));
+    await first;
+    expect(fixture.chatState.conversationLoadState).toBe("ready");
+    expect(fixture.chatState.activeChat?.id).toBe("h2");
   });
 });

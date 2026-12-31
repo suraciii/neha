@@ -756,7 +756,7 @@ const core: Record<CoreKey, string> = {
   "error.unavailable": "服务暂时不可用，请稍后重试。",
   "error.unsupportedVersion": "当前 Space 需要更新后才能完成此操作。",
   "error.username": "用户名需要 1 至 64 个可打印字符，且前后不能有空格。",
-  "error.unreachable": "客户端无法连接这个 Space。它还在运行吗？",
+  "error.unreachable": "暂时连不上服务，请检查网络后重试。",
   "fault.close": "关闭",
   "fault.retry": "重试",
   "fault.text": "这部分内容无法显示。页面其余部分仍然可用。",

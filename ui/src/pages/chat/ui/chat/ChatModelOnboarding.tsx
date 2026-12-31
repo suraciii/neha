@@ -2,7 +2,7 @@ import { createEffect, createSignal, onCleanup, Show } from "solid-js";
 import { BotAvatar } from "@/entities/bot";
 import type { Account, AccountCreditSummary, Bot, CatalogVendor } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import type { BotModelReadiness } from "@/shared/lib/models";
+import { type BotModelReadiness, classifyDeploymentCreditState } from "@/shared/lib/models";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import CreditSupportLink from "@/shared/ui/CreditSupportLink";
@@ -31,6 +31,8 @@ export interface ChatModelOnboardingProps {
   vendors: CatalogVendor[];
   vendorsLoading?: boolean;
   deploymentCredit?: AccountCreditSummary | null;
+  /** Whether the command connection is up; offline keeps credit silent. */
+  connectionAvailable?: boolean;
   hasDeploymentModels?: boolean;
   /** Whether the Bot's unavailable Model is a credit/pause-blocked Deployment Model. */
   deploymentModelBlocked?: boolean;
@@ -92,14 +94,26 @@ export default function ChatModelOnboarding(props: ChatModelOnboardingProps) {
   const formMounted = () => canConnectSpace() || (canConnectPersonal() && personalOpen());
 
   const creditNotice = (): CreditNoticeKind => {
-    const credit = props.deploymentCredit;
-    if (!credit || props.hasDeploymentModels !== true) return "none";
-    if (credit.suspended) return "suspended";
-    if (credit.global_paused) return "paused";
-    if (credit.exhausted) {
-      return credit.granted_micro_usd === 0 ? "unfunded" : "exhausted";
+    const state = classifyDeploymentCreditState({
+      conversationReady: props.readFailed !== true,
+      connectionAvailable: props.connectionAvailable !== false,
+      quotaKnown: true,
+      credit: props.deploymentCredit ?? null,
+      scope:
+        props.deploymentModelBlocked === true ||
+        (props.readiness === "needs_setup" && props.hasDeploymentModels === true)
+          ? { kind: "paid_deployment" }
+          : { kind: "exempt" },
+    }).state;
+    switch (state) {
+      case "suspended":
+      case "paused":
+      case "exhausted":
+      case "unfunded":
+        return state;
+      default:
+        return "none";
     }
-    return "none";
   };
 
   const creditSupportLabel = (): string | undefined => {

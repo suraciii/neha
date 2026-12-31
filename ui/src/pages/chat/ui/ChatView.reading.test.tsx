@@ -1320,7 +1320,8 @@ describe("ChatView reading, welcome, and quotas", () => {
     Object.defineProperty(stream, "scrollHeight", { configurable: true, value: 1000 });
     expect(element(screen.container, ".chat__loading")).toBeTruthy();
     expect(stream.classList.contains("chat__stream--loading")).toBe(true);
-    expect(screen.container.querySelector(".chat-row")).toBeTruthy();
+    // Loading is its own exclusive branch: no rows render before the stream is ready.
+    expect(screen.container.querySelector(".chat-row")).toBeNull();
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(stream.scrollTop).toBe(0);
 
@@ -1426,6 +1427,7 @@ describe("ChatView reading, welcome, and quotas", () => {
     } as unknown as Commands;
     const screen = view({
       commands,
+      bot: { ...bot, model: "m1" },
       models: [{ ...chatModel("m1", "GPT-5", true), scope: "personal" }],
       computer: { ...computer, kind: "hosted", space: true },
     });
@@ -1979,6 +1981,7 @@ describe("ChatView reading, welcome, and quotas", () => {
     } as unknown as Commands;
     const screen = view({
       commands,
+      bot: { ...bot, model: "m-paid" },
       models: [paidModel],
       providers: [{ ...modelProviders[0]!, scope: "deployment" }],
       messages: [message("hello", "user", "2026-01-01T00:00:00Z", "msg1")],
@@ -2514,6 +2517,7 @@ describe("ChatView reading, welcome, and quotas", () => {
 
     const screen = view({
       commands,
+      bot: { ...bot, model: "m1" },
       models: [{ ...chatModel("m1", "GPT-5", true), scope: "personal" }],
       computer: { ...computer, kind: "hosted", owner: "u1" },
     });

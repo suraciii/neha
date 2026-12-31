@@ -393,7 +393,7 @@ describe("an unavailable Chat with no Messages", () => {
     const view = renderApp();
     await waitFor(() => expect(element(view, ".chat__unavailable")).toBeTruthy());
     expect(view.container.querySelector("form.composer")).toBeNull();
-    const empty = element(view, ".chat__empty");
+    const empty = await waitFor(() => element(view, ".chat__empty"));
     expect(empty.querySelector(".chat__empty-avatar .bav")).toBeTruthy();
     expect(empty.querySelector("button")).toBeNull();
     expect(empty.querySelector("h2")).toBeNull();

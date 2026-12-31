@@ -97,6 +97,11 @@ export interface DigestCardState {
   computerUpdates: ComputerUpdateNotice[];
 }
 
+// The single visual loading state of the open Conversation. `failed` is a
+// cold read that did not land: the stream must show its retry, never an empty
+// Chat or the new-conversation welcome.
+export type ConversationLoadState = "idle" | "loading" | "ready" | "failed";
+
 export interface ChatState {
   bots: Bot[];
   chats: Chat[];
@@ -125,6 +130,10 @@ export interface ChatState {
   // allowing an open Group Thread to refresh without retaining non-root replies
   // in the Group stream.
   groupMessageVersion: number;
+  // The visual load state of the open Conversation, aligned with the shared
+  // bot-switch-cache contract. `conversationLoaded` is its compatibility
+  // boolean, always written through `conversationLoadPatch`.
+  conversationLoadState: ConversationLoadState;
   // The first authoritative Message and Card read for the open Conversation has
   // landed. A deep link may release a missing target only after this point.
   conversationLoaded: boolean;
@@ -291,6 +300,7 @@ export function emptyChatState(): ChatState {
     detachedMessageIds: [],
     loadingEarlierMessages: false,
     groupMessageVersion: 0,
+    conversationLoadState: "idle",
     conversationLoaded: false,
     files: {},
     approvals: [],
@@ -348,6 +358,14 @@ export function emptyChatState(): ChatState {
     standing: emptyAutomations(),
     spacePolicy: emptySpacePolicy(),
   };
+}
+
+// Writes the one load state and its compatibility boolean together, so no
+// caller can leave `conversationLoaded` disagreeing with the load state.
+export function conversationLoadPatch(
+  state: ConversationLoadState,
+): Pick<ChatState, "conversationLoadState" | "conversationLoaded"> {
+  return { conversationLoadState: state, conversationLoaded: state === "ready" };
 }
 
 // Writes the composer's draft for one Chat. The page keeps one per Chat, so a

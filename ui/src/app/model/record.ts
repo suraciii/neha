@@ -109,6 +109,10 @@ export interface RecordFeedDeps {
   seedGroups(groups: Group[]): void;
   activeConversation(): Conversation | null;
   activeId(): string | null;
+  /** The open Conversation's visual load state, so only a failed one auto-retries. */
+  conversationLoadState?: () => ChatState["conversationLoadState"];
+  /** Monotonic generation of the open Conversation selection. */
+  conversationGeneration?: () => number;
   isMobile(): boolean;
   remember(screen: ChatRouteScreen, force?: boolean): void;
   selectConversation(
@@ -199,18 +203,87 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
   // Callers that ask for a read while another read is running wait for the
   // coalesced read to finish, not for their queue slot to be accepted.
   let workspaceWaiters: (() => void)[] = [];
+  // The callers that joined during the previous read wait for this coalesced
+  // read to finish; resolving them on every read end prevents starvation when
+  // reads keep coalescing into another reread.
+  let currentReadWaiters: (() => void)[] = [];
   // The session's first-success work (restore the phone's screen, read the
   // vendors) runs once, even when the first read failed and a queued reread
   // succeeded later.
   let workspaceReadyHandler: (() => Promise<void>) | null = null;
+  // Recovery signals (online edge, WS reconnect) retry a failed Conversation
+  // once, debounced and guarded by the Conversation generation.
+  let failedConversationTimer: number | null = null;
+  let recoveryOnline = typeof navigator === "undefined" ? true : navigator.onLine !== false;
+  let recoveryCleanup: (() => void) | null = null;
+  const FAILED_CONVERSATION_RETRY_DELAY_MS = 300;
   // A link that named a Chat or Message is the screen the new page opens; the
   // phone's saved screen must not replace it after the first successful read.
   let skipRestore = false;
 
+  function resolveWaiters(waiters: (() => void)[]): void {
+    for (const resolve of waiters) resolve();
+  }
+
   function resolveWorkspaceWaiters(): void {
     const waiters = workspaceWaiters;
     workspaceWaiters = [];
-    for (const resolve of waiters) resolve();
+    resolveWaiters(waiters);
+  }
+
+  function clearFailedConversationTimer(): void {
+    if (failedConversationTimer !== null) {
+      window.clearTimeout(failedConversationTimer);
+      failedConversationTimer = null;
+    }
+  }
+
+  function scheduleFailedConversationReload(): void {
+    if (failedConversationTimer !== null) return;
+    const conversation = activeConversation();
+    if (conversation === null) return;
+    if (deps.conversationLoadState?.() !== "failed") return;
+    const generation = deps.conversationGeneration?.() ?? 0;
+    failedConversationTimer = window.setTimeout(() => {
+      failedConversationTimer = null;
+      if (deps.conversationLoadState?.() !== "failed") return;
+      const current = activeConversation();
+      if (current === null || current.id !== conversation.id) return;
+      if ((deps.conversationGeneration?.() ?? 0) !== generation) return;
+      void selectConversation(current);
+    }, FAILED_CONVERSATION_RETRY_DELAY_MS);
+  }
+
+  function installRecoverySignals(): void {
+    if (recoveryCleanup !== null) return;
+    recoveryOnline = typeof navigator === "undefined" ? true : navigator.onLine !== false;
+    const onOffline = () => {
+      recoveryOnline = false;
+    };
+    const onOnline = () => {
+      const wasOffline = !recoveryOnline;
+      recoveryOnline = true;
+      if (!wasOffline) return;
+      scheduleFailedConversationReload();
+    };
+    window.addEventListener("offline", onOffline);
+    window.addEventListener("online", onOnline);
+    const previousConnectionChange = commands.onConnectionChange;
+    const onConnectionChange = (connected: boolean) => {
+      previousConnectionChange?.(connected);
+      if (connected && (commands.connectionRevision?.() ?? 0) > 1) {
+        scheduleFailedConversationReload();
+      }
+    };
+    commands.onConnectionChange = onConnectionChange;
+    recoveryCleanup = () => {
+      window.removeEventListener("offline", onOffline);
+      window.removeEventListener("online", onOnline);
+      if (commands.onConnectionChange === onConnectionChange) {
+        commands.onConnectionChange = previousConnectionChange;
+      }
+      recoveryCleanup = null;
+    };
   }
 
   function handleRecordEvent(event: RecordEvent): void {
@@ -291,6 +364,7 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
   async function startFollowing(): Promise<void> {
     if (following) return;
     following = true;
+    installRecoverySignals();
     try {
       await commands.subscribe(
         {
@@ -438,8 +512,8 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
           updateShell({ quotaStatus, models });
           return;
         } catch {
-          if (gen !== quotaGeneration || loadGen !== workspaceLoad) return;
-          updateShell({ quotaStatus });
+          // Never publish a new quota beside the old Model list: keep the last
+          // consistent pair and let the next refresh retry the gate change.
           return;
         }
       }
@@ -457,6 +531,8 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
       return new Promise<void>((resolve) => workspaceWaiters.push(resolve));
     }
     workspaceLoading = true;
+    currentReadWaiters = workspaceWaiters;
+    workspaceWaiters = [];
     const generation = ++workspaceLoad;
     const quotaGen = ++quotaGeneration;
     updateShell({ busy: true, error: null, readFailed: false });
@@ -646,6 +722,9 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
           presenceStartedThisSession = true;
           startPresence();
         }
+        const waiters = currentReadWaiters;
+        currentReadWaiters = [];
+        resolveWaiters(waiters);
         if (workspaceAgain) {
           const select = workspaceAgainSelect;
           workspaceAgain = false;
@@ -653,6 +732,7 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
           void loadWorkspace(select);
         } else {
           updateShell({ busy: false });
+          // Callers that joined while this read ran have their answer now.
           resolveWorkspaceWaiters();
         }
       }
@@ -695,7 +775,13 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
     workspaceLoading = false;
     workspaceAgain = false;
     workspaceAgainSelect = false;
+    clearFailedConversationTimer();
+    recoveryCleanup?.();
+    recoveryCleanup = null;
+    recoveryOnline = typeof navigator === "undefined" ? true : navigator.onLine !== false;
     resolveWorkspaceWaiters();
+    resolveWaiters(currentReadWaiters);
+    currentReadWaiters = [];
     calibrating = false;
     calibrateAgain = false;
     calibrateAgainFull = false;

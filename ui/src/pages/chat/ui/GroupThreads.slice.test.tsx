@@ -1594,7 +1594,9 @@ describe("Group views, Threads directory, and ThreadView slices", () => {
     space.refuse.conversation_read = new Error("Thread read refused");
     openThreadFromStream(view.container, "t1");
     await waitFor(() =>
-      expect(threadPane(view.container).querySelector('[role="alert"]')).toBeTruthy(),
+      expect(
+        within(threadPane(view.container)).getByRole("button", { name: "Try again" }),
+      ).toBeTruthy(),
     );
     delete space.refuse.conversation_read;
     flush(() =>

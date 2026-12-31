@@ -25,7 +25,9 @@ import type {
 import { t } from "@/shared/i18n";
 import { deprecated, metadataUnavailable } from "@/shared/lib/domain";
 import {
+  classifyDeploymentCreditState,
   deploymentCreditGateOf,
+  deploymentCreditScopeForModel,
   isDeploymentModelBlocked,
   isFreeDeploymentModel,
   modelEnabled,
@@ -248,6 +250,14 @@ export default function BotModelPicker(props: BotModelPickerProps) {
 
   const creditGate = createMemo(() => deploymentCreditGateOf(props.deploymentCredit));
   const creditBlocked = (model: Model) => isDeploymentModelBlocked(model, creditGate());
+  const creditStateOf = (model: Model) =>
+    classifyDeploymentCreditState({
+      conversationReady: true,
+      connectionAvailable: true,
+      quotaKnown: true,
+      credit: props.deploymentCredit,
+      scope: deploymentCreditScopeForModel(model),
+    }).state;
   const isFreeModel = (model: Model) => isFreeDeploymentModel(model);
 
   // Displayed Models: tool-capable, enabled, and permitted for this Bot. Paid
@@ -383,11 +393,11 @@ export default function BotModelPicker(props: BotModelPickerProps) {
     if (!modelEnabled(model)) marks.push("disabled");
     if (personalPolicyBlocked(model)) marks.push("personalDisabled");
     if (creditBlocked(model)) {
-      const gate = creditGate();
+      const state = creditStateOf(model);
       marks.push(
-        gate.suspended
+        state === "suspended"
           ? "deploymentSuspended"
-          : gate.globalPaused
+          : state === "paused"
             ? "deploymentPaused"
             : "needsCredits",
       );
@@ -425,9 +435,15 @@ export default function BotModelPicker(props: BotModelPickerProps) {
       );
     }
     if (mark === "needsCredits") {
-      const unfunded = props.deploymentCredit?.granted_micro_usd === 0;
+      const state = classifyDeploymentCreditState({
+        conversationReady: true,
+        connectionAvailable: true,
+        quotaKnown: true,
+        credit: props.deploymentCredit,
+        scope: { kind: "paid_deployment" },
+      }).state;
       return t(
-        unfunded
+        state === "unfunded"
           ? props.isAdmin === true
             ? "chat.quotaBanner.creditUnfundedAdmin"
             : "chat.quotaBanner.creditUnfundedMember"
@@ -983,6 +999,8 @@ export default function BotModelPicker(props: BotModelPickerProps) {
                             <For each={group.models}>
                               {(model) => {
                                 const blocked = () => creditBlocked(model);
+                                const blockedState = () =>
+                                  blocked() ? creditStateOf(model) : "none";
                                 return (
                                   <Radio
                                     class={`bot-model__row${blocked() ? " bot-model__row--blocked" : ""}`}
@@ -1032,9 +1050,9 @@ export default function BotModelPicker(props: BotModelPickerProps) {
                                       }
                                     >
                                       <Badge>
-                                        {creditGate().suspended
+                                        {blockedState() === "suspended"
                                           ? t("bot.model.suspended")
-                                          : creditGate().globalPaused
+                                          : blockedState() === "paused"
                                             ? t("bot.model.paused")
                                             : t("bot.model.needsCredits")}
                                       </Badge>

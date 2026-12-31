@@ -195,11 +195,13 @@ describe("a shared Bot", () => {
     expect(element(view, '[data-chat-row="h-b4-u1"] .bav').classList.contains("bav-c--red")).toBe(
       true,
     );
-    expect(
-      element(view, '[data-chat-row="h-b4-u1"] svg[data-grokbot-shape]').getAttribute(
-        "data-grokbot-shape",
-      ),
-    ).toBe("hex");
+    await waitFor(() =>
+      expect(
+        element(view, '[data-chat-row="h-b4-u1"] svg[data-grokbot-shape]').getAttribute(
+          "data-grokbot-shape",
+        ),
+      ).toBe("hex"),
+    );
     expect(element(view, ".chat__titles h1").textContent).toBe("Nova");
     expect(element(view, ".chat__identity .bav").classList.contains("bav-c--red")).toBe(true);
 

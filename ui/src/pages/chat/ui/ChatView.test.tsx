@@ -12,6 +12,7 @@ import type {
   Message,
   MessageRoute,
   Model,
+  Provider,
   QuestionView,
   RunActivity,
   ThinkingLevel,
@@ -2694,5 +2695,260 @@ describe("ChatView", () => {
     expect(element(screen.container, ".activity__mark").getAttribute("aria-label")).toBe(
       "Succeeded",
     );
+  });
+});
+
+describe("ChatView Deployment credit classification and single top slot", () => {
+  const depProvider: Provider = {
+    id: "dep",
+    protocol: "openai_responses",
+    base_url: "https://dep.example/v1",
+    vendor: null,
+    scope: "deployment",
+  };
+  const paidDep: Model = {
+    ...chatModel("dm-paid", "GPT-4o", true),
+    provider: "dep",
+    scope: "deployment",
+    pricing: { input: 2_500_000, output: 10_000_000 },
+  };
+  const unfundedCredit = {
+    granted_micro_usd: 0,
+    spent_micro_usd: 0,
+    compute_spent_micro_usd: 0,
+    model_spent_micro_usd: 0,
+    remaining_micro_usd: 0,
+    low_credit: false,
+    exhausted: true,
+    suspended: false,
+    global_paused: false,
+  };
+  function quotaCommands(credit: typeof unfundedCredit): Commands {
+    return {
+      command: vi.fn(async (name: string) => {
+        if (name === "quota_status") {
+          return {
+            member: {
+              month_key: "2026-12",
+              spent_micro_usd: 0,
+              limit_micro_usd: null,
+              mode: "default",
+              resets_at: "2027-01-01T00:00:00Z",
+              low_quota: false,
+              exhausted: false,
+            },
+            allow_personal_providers: true,
+            deployment_credit: credit,
+          };
+        }
+        return {};
+      }),
+      isConnected: () => true,
+    } as unknown as Commands;
+  }
+  const dismiss = (screen: ReturnType<typeof view>) =>
+    screen.queryByRole("button", { name: t("chat.quotaBanner.dismiss") });
+
+  it("stays silent while loading, offline, or before the Model resolves", async () => {
+    const loading = view({
+      conversationLoaded: false,
+      bot: { ...bot, model: "dm-paid" },
+      providers: [depProvider],
+      models: [paidDep],
+      commands: quotaCommands(unfundedCredit),
+    });
+    await Promise.resolve();
+    flush();
+    expect(dismiss(loading)).toBeNull();
+    cleanup();
+
+    const offline = view({
+      bot: { ...bot, model: "dm-paid" },
+      providers: [depProvider],
+      models: [paidDep],
+      commands: {
+        ...quotaCommands(unfundedCredit),
+        isConnected: () => false,
+      } as unknown as Commands,
+    });
+    await Promise.resolve();
+    flush();
+    expect(dismiss(offline)).toBeNull();
+    cleanup();
+
+    const unresolved = view({
+      bot: { ...bot, model: null },
+      providers: [depProvider],
+      models: [{ ...paidDep, is_default: false }],
+      commands: quotaCommands(unfundedCredit),
+    });
+    await Promise.resolve();
+    flush();
+    expect(dismiss(unresolved)).toBeNull();
+  });
+
+  it("classifies the zero paused fallback as paused before unfunded", async () => {
+    const screen = view({
+      bot: { ...bot, model: "dm-paid" },
+      providers: [depProvider],
+      models: [paidDep],
+      commands: quotaCommands({ ...unfundedCredit, global_paused: true }),
+    });
+    await waitFor(() =>
+      expect(screen.container.textContent).toContain(t("chat.quotaBanner.creditPausedAdmin")),
+    );
+    expect(screen.container.textContent).not.toContain(t("chat.quotaBanner.creditUnfundedAdmin"));
+  });
+
+  it("offers an executable next action for unfunded and exhausted credit", async () => {
+    const onOpenModelsSettings = vi.fn();
+    const admin = view({
+      bot: { ...bot, model: "dm-paid" },
+      providers: [depProvider],
+      models: [paidDep],
+      commands: quotaCommands(unfundedCredit),
+      onOpenModelsSettings,
+    });
+    const connect = await waitFor(() =>
+      admin.getByRole<HTMLButtonElement>("button", {
+        name: t("chat.quotaBanner.connectProvider"),
+      }),
+    );
+    fireEvent.click(connect);
+    expect(onOpenModelsSettings).toHaveBeenCalledTimes(1);
+    cleanup();
+
+    const onOpenPersonalModelsSettings = vi.fn();
+    const member = view({
+      account: { ...account, is_admin: false, role: "member" },
+      bot: { ...bot, model: "dm-paid" },
+      providers: [depProvider],
+      models: [paidDep],
+      allowPersonalProviders: true,
+      commands: quotaCommands({
+        ...unfundedCredit,
+        granted_micro_usd: 10_000_000,
+        spent_micro_usd: 10_000_000,
+        remaining_micro_usd: 0,
+      }),
+      onOpenPersonalModelsSettings,
+    });
+    const personal = await waitFor(() =>
+      member.getByRole<HTMLButtonElement>("button", {
+        name: t("chat.quotaBanner.connectPersonal"),
+      }),
+    );
+    fireEvent.click(personal);
+    expect(onOpenPersonalModelsSettings).toHaveBeenCalledTimes(1);
+  });
+
+  it("suppresses the quota banner when a connection problem owns the top slot", async () => {
+    const screen = view({
+      bot: { ...bot, model: "dm-paid" },
+      providers: [depProvider],
+      models: [paidDep],
+      commands: quotaCommands(unfundedCredit),
+      error: "The Space connection dropped.",
+    });
+    await waitFor(() => expect(screen.getByText("The Space connection dropped.")).toBeTruthy());
+    expect(dismiss(screen)).toBeNull();
+  });
+});
+
+describe("ChatView cold failure and single top slot", () => {
+  const paidDep: Model = {
+    ...chatModel("dm-paid", "GPT-4o", true),
+    scope: "deployment",
+    pricing: { input: 2_500_000, output: 10_000_000 },
+  };
+  const unfunded = {
+    granted_micro_usd: 0,
+    spent_micro_usd: 0,
+    compute_spent_micro_usd: 0,
+    model_spent_micro_usd: 0,
+    remaining_micro_usd: 0,
+    low_credit: false,
+    exhausted: true,
+    suspended: false,
+    global_paused: false,
+  };
+  function quotaCommands(): Commands {
+    return {
+      command: vi.fn(async (name: string) =>
+        name === "quota_status"
+          ? {
+              member: {
+                month_key: "2026-12",
+                spent_micro_usd: 0,
+                limit_micro_usd: null,
+                mode: "default",
+                resets_at: "2027-01-01T00:00:00Z",
+                low_quota: false,
+                exhausted: false,
+              },
+              allow_personal_providers: true,
+              deployment_credit: unfunded,
+            }
+          : {},
+      ),
+      isConnected: () => true,
+    } as unknown as Commands;
+  }
+
+  it("shows the centred failure title and one retry instead of an empty Chat", async () => {
+    const retry = vi.fn();
+    const screen = view({
+      conversationLoadState: "failed",
+      conversationLoaded: false,
+      onRetryConversation: retry,
+      error: "The read failed.",
+      readFailed: true,
+      commands: quotaCommands(),
+    });
+    await Promise.resolve();
+    flush();
+    const button = screen.getByRole<HTMLButtonElement>("button", { name: t("boot.retry") });
+    const failure = button.closest<HTMLElement>('[role="status"]');
+    if (!failure) throw new Error("no failure status block");
+    expect(failure.getAttribute("aria-live")).toBe("polite");
+    expect(screen.getByText(t("chat.loadFailed.title"))).toBeTruthy();
+    expect(screen.queryByText(t("chat.empty.greeting"))).toBeNull();
+    expect(screen.queryByText(t("chat.loading"))).toBeNull();
+    // Top is cleared for a cold failure: no error or quota banner stacks on it.
+    expect(screen.queryByText("The read failed.")).toBeNull();
+    expect(screen.queryByRole("button", { name: t("chat.quotaBanner.dismiss") })).toBeNull();
+    // The composer stays usable and the retry never steals its focus.
+    const input = screen.getByRole<HTMLTextAreaElement>("textbox");
+    expect(input.disabled).toBe(false);
+    input.focus();
+    expect(document.activeElement).toBe(input);
+    flush(() => fireEvent.click(button));
+    expect(retry).toHaveBeenCalledTimes(1);
+  });
+
+  it("no longer hides a load failure behind needs_setup", () => {
+    const screen = view({
+      models: [],
+      providers: [],
+      error: "This refresh did not finish.",
+      readFailed: true,
+    });
+    expect(screen.container.textContent).toContain("This refresh did not finish.");
+  });
+
+  it("keeps a connection problem as the only top slot", async () => {
+    const screen = view({
+      bot: { ...bot, model: "dm-paid" },
+      models: [paidDep],
+      error: "The connection dropped.",
+      commands: {
+        ...quotaCommands(),
+        isConnected: () => false,
+      } as unknown as Commands,
+    });
+    await Promise.resolve();
+    flush();
+    expect(screen.queryByText("The connection dropped.")).toBeNull();
+    expect(screen.queryByRole("button", { name: t("chat.quotaBanner.dismiss") })).toBeNull();
   });
 });

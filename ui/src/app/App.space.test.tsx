@@ -382,7 +382,7 @@ describe("SingleOrigin Space sign-out", () => {
 
     await waitFor(() =>
       expect(element(view, ".roster > .banner").textContent).toBe(
-        "Could not sign out. The client cannot reach this Space. Is it still running?",
+        "Could not sign out. Can’t connect right now. Check your connection and try again.",
       ),
     );
     expect(view.baseElement.querySelector(".roster")).toBeTruthy();

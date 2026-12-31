@@ -973,9 +973,13 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   // drops an answer that arrives after this Bot or its state changed.
   const [recentRun, setRecentRun] = createSignal<RunListItem | null>(null);
   let recentGeneration = 0;
+  let recentKey = "";
   createEffect(
     () => ({ bot: props.bot?.id ?? null, idle: !activeWork() }),
     ({ bot, idle }) => {
+      const key = `${bot ?? ""}:${idle ? 1 : 0}`;
+      if (key === recentKey) return;
+      recentKey = key;
       const generation = ++recentGeneration;
       setRecentRun(null);
       if (!idle || bot === null) return;

@@ -88,15 +88,23 @@ function workspaceFeed(options: {
     message?: string | null,
     thread?: string | null,
   ) => Promise<void>;
+  conversationLoadState?: () => "idle" | "loading" | "ready" | "failed";
+  conversationGeneration?: () => number;
+  connectionRevision?: () => number;
+  onCommands?: (commands: Commands) => void;
 }) {
+  const commands = {
+    command: options.command,
+    subscribe: options.subscribe ?? vi.fn(),
+    supportsAutomations: () => false,
+    supportsFeatureFlags: options.supportsFeatureFlags ?? (() => false),
+    supportsLabs: options.supportsLabs ?? (() => false),
+    connectionRevision: options.connectionRevision ?? (() => 1),
+    onConnectionChange: null as ((connected: boolean) => void) | null,
+  } as unknown as Commands;
+  options.onCommands?.(commands);
   return createRecordFeed({
-    commands: {
-      command: options.command,
-      subscribe: options.subscribe ?? vi.fn(),
-      supportsAutomations: () => false,
-      supportsFeatureFlags: options.supportsFeatureFlags ?? (() => false),
-      supportsLabs: options.supportsLabs ?? (() => false),
-    } as unknown as Commands,
+    commands,
     updateShell: options.updateShell ?? vi.fn(),
     updateFlags: options.updateFlags,
     applyLabFlag: options.applyLabFlag as never,
@@ -113,6 +121,8 @@ function workspaceFeed(options: {
     seedChats: vi.fn(),
     seedGroups: vi.fn(),
     activeConversation: options.activeConversation ?? (() => null),
+    conversationLoadState: options.conversationLoadState,
+    conversationGeneration: options.conversationGeneration,
     activeId: () => null,
     isMobile: () => false,
     remember: vi.fn(),
@@ -493,7 +503,8 @@ describe("the workspace read", () => {
       models: currentModels,
     });
 
-    // If model_list fails during a gate flip, quotaStatus still publishes and the next refresh retries model_list.
+    // If model_list fails during a gate flip, the old consistent pair stays
+    // published (no new quota beside stale Models) and the next refresh retries.
     currentQuota = quotaOf({ global_paused: true, exhausted: true });
     currentModels = [{ id: "m-paid", is_default: false }];
     command.mockImplementationOnce(async () => currentQuota);
@@ -501,7 +512,7 @@ describe("the workspace read", () => {
     updateShell.mockClear();
     await feed.refreshQuotaStatus();
     expect(command.mock.calls.filter(([name]) => name === "model_list")).toHaveLength(3);
-    expect(updateShell).toHaveBeenCalledWith({ quotaStatus: currentQuota });
+    expect(updateShell).not.toHaveBeenCalled();
 
     updateShell.mockClear();
     await feed.refreshQuotaStatus();
@@ -596,5 +607,149 @@ describe("the workspace read", () => {
         models: [{ id: "dm", is_default: false }],
       }),
     );
+  });
+});
+
+describe("failed Conversation recovery and workspace waiters", () => {
+  const chat = { id: "h1", bot: "b1", owner: "u1" } as unknown as Conversation;
+
+  it("auto-reloads a failed current Conversation once after the online edge", async () => {
+    vi.useFakeTimers();
+    try {
+      let state: "failed" | "loading" = "failed";
+      const selectConversation = vi.fn(async () => {
+        state = "loading";
+      });
+      const feed = workspaceFeed({
+        command: async () => [],
+        activeConversation: () => chat,
+        conversationLoadState: () => state,
+        conversationGeneration: () => 1,
+        selectConversation,
+      });
+      await feed.startFollowing();
+      window.dispatchEvent(new Event("offline"));
+      window.dispatchEvent(new Event("online"));
+      await vi.advanceTimersByTimeAsync(299);
+      expect(selectConversation).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(selectConversation).toHaveBeenCalledTimes(1);
+      expect(selectConversation).toHaveBeenCalledWith(chat);
+      // A duplicate edge or still-loading state cannot start a loop.
+      window.dispatchEvent(new Event("offline"));
+      window.dispatchEvent(new Event("online"));
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(selectConversation).toHaveBeenCalledTimes(1);
+      feed.resetSession();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("auto-reloads a failed Conversation after a WS reconnect, not the initial connect", async () => {
+    vi.useFakeTimers();
+    try {
+      let state: "failed" | "ready" = "failed";
+      let revision = 1;
+      let commands: Commands | undefined;
+      const selectConversation = vi.fn(async () => {});
+      const feed = workspaceFeed({
+        command: async () => [],
+        activeConversation: () => chat,
+        conversationLoadState: () => state,
+        conversationGeneration: () => 1,
+        connectionRevision: () => revision,
+        selectConversation,
+        onCommands: (value) => {
+          commands = value;
+        },
+      });
+      await feed.startFollowing();
+      commands?.onConnectionChange?.(true);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(selectConversation).not.toHaveBeenCalled();
+
+      revision = 2;
+      commands?.onConnectionChange?.(true);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(selectConversation).toHaveBeenCalledTimes(1);
+
+      state = "ready";
+      commands?.onConnectionChange?.(false);
+      commands?.onConnectionChange?.(true);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(selectConversation).toHaveBeenCalledTimes(1);
+      feed.resetSession();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("drops the debounced auto-reload when the generation or Conversation changed", async () => {
+    vi.useFakeTimers();
+    try {
+      let generation = 1;
+      let active: Conversation = chat;
+      const selectConversation = vi.fn(async () => {});
+      const feed = workspaceFeed({
+        command: async () => [],
+        activeConversation: () => active,
+        conversationLoadState: () => "failed",
+        conversationGeneration: () => generation,
+        selectConversation,
+      });
+      await feed.startFollowing();
+      window.dispatchEvent(new Event("offline"));
+      window.dispatchEvent(new Event("online"));
+      await vi.advanceTimersByTimeAsync(100);
+      generation = 2;
+      await vi.advanceTimersByTimeAsync(300);
+      expect(selectConversation).not.toHaveBeenCalled();
+
+      window.dispatchEvent(new Event("offline"));
+      window.dispatchEvent(new Event("online"));
+      await vi.advanceTimersByTimeAsync(100);
+      active = { ...chat, id: "h2" } as Conversation;
+      await vi.advanceTimersByTimeAsync(300);
+      expect(selectConversation).not.toHaveBeenCalled();
+      feed.resetSession();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("resolves callers waiting on coalesced reads even when another reread keeps queuing", async () => {
+    const releases: Array<() => void> = [];
+    let providerReads = 0;
+    const command = vi.fn((name: string) => {
+      if (name === "provider_list") {
+        providerReads += 1;
+        return new Promise<unknown>((resolve) => {
+          releases.push(() => resolve([]));
+        });
+      }
+      if (name === "bot_list" || name === "chat_list") return Promise.resolve([]);
+      return Promise.resolve([]);
+    });
+    const feed = workspaceFeed({ command });
+    const first = feed.loadWorkspace(false);
+    const second = feed.loadWorkspace(false);
+    let secondResolved = false;
+    void second.then(() => {
+      secondResolved = true;
+    });
+    expect(providerReads).toBe(1);
+    releases.shift()?.();
+    await first;
+    // The queued reread is now in flight; a third caller queues another one.
+    await vi.waitFor(() => expect(providerReads).toBe(2));
+    const third = feed.loadWorkspace(false);
+    releases.shift()?.();
+    await second;
+    expect(secondResolved).toBe(true);
+    // The third read is still pending, yet the second caller already resolved.
+    expect(providerReads).toBe(3);
+    releases.shift()?.();
+    await third;
   });
 });

@@ -117,10 +117,12 @@ describe("App management", () => {
     flush(() => fireEvent.click(within(dialog).getByRole("button", { name: "Delete Bot" })));
     await waitFor(() => expect(space.botDeletes).toEqual(["b1"]));
     await waitFor(() => expect(view.baseElement.querySelector("[data-bot-section]")).toBeNull());
+    // The Bot sidebar the test opened stays over the Chat at this width, so
+    // the heading is present but hidden from the accessibility tree.
     await waitFor(() =>
-      expect(within(view.baseElement).getByRole("heading", { level: 1 }).textContent).toContain(
-        "Quill",
-      ),
+      expect(
+        within(view.baseElement).getByRole("heading", { level: 1, hidden: true }).textContent,
+      ).toContain("Quill"),
     );
     expect(view.baseElement.querySelector('[data-bot-row="b1"]')).toBeNull();
     await waitFor(() =>

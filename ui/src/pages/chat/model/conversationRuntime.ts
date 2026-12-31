@@ -25,7 +25,13 @@ import type { RunStep } from "./runs";
 import type { ChatRouteScreen, ChatView, WrittenScreen } from "./runtime";
 import type { RuntimeEpochs } from "./runtimeEpochs";
 import type { ChatState } from "./store";
-import { adoptChatCredentials, mergeFiles, rememberApprovalSeqs, setWait } from "./store";
+import {
+  adoptChatCredentials,
+  conversationLoadPatch,
+  mergeFiles,
+  rememberApprovalSeqs,
+  setWait,
+} from "./store";
 
 export interface ConversationDeps {
   commands: Commands;
@@ -149,73 +155,112 @@ export function createConversationRuntime(deps: ConversationDeps) {
     message?: string | null,
     thread?: string | null,
   ) {
-    // The Chat on screen keeps its view (and its apps' frames) until they close.
-    deps.resetGroupStreamVisible?.();
-    deps.handOffChat(conversation.id);
-    deps.epochs.bumpRun();
-    const generation = deps.epochs.run();
-    deps.epochs.bumpNavigation();
-    const computerGeneration = deps.computerChangeGeneration();
-    deps.dropFollowed();
-    deps.clearActivities();
-    deps.clearUsage();
-    // The reader left the Chat that was open: no read of it is on its way, so
-    // what the page kept live for it retires before the new Chat's read lands.
-    if (deps.chat.activeChat) deps.forgetChat(deps.chat.activeChat.id);
-    const group = isGroup(conversation) ? conversation : null;
-    const chat = isGroup(conversation) ? null : conversation;
-    deps.updateChat({
-      activeChat: chat,
-      activeGroup: group,
-      messages: [],
-      hasEarlierMessages: false,
-      olderCursor: null,
-      detachedMessageIds: [],
-      loadingEarlierMessages: false,
-      conversationLoaded: false,
-      files: {},
-      approvals: [],
-      groupApprovals: deps.chat.groupApprovals,
-      credentials: [],
-      activeBot: null,
-      activeComputer: null,
-      submitting: false,
-      queue: null,
-      deciding: null,
-      answering: null,
-    });
-    deps.updateShell({ error: null });
-    // A Group or Board Card names the machine it runs on and may ask that
-    // machine's owner to allow every Bot there, so opening one loads the
-    // owner's Computer list. A Chat's Bot page already loads it, and a shared
-    // Bot's page never sends the Bot owner's commands.
-    if (isGroup(conversation) || deps.isBoardConversation(conversation.id)) {
-      void deps.refreshComputers();
-    }
-    deps.setFocus(focus ?? null);
-    deps.setFocusMessage(message ?? null);
-    // Capture the read watermark BEFORE clearing local main-stream unread so
-    // the stream can draw the "New since last visit" divider above the first
-    // unread Message. For 1:1 Chats (which have no non-stream tabs), clear
-    // optimistically right away while the tab is visible; for Groups, defer
-    // until after `conversation_read` so ChatView's effect has reported
-    // whether the Group opened on its stream or on Threads/Board/Canvas.
-    const wasManualUnread = deps.chat.manualUnread[conversation.id] === true;
-    let optimisticallyRead = false;
-    if (!isGroup(conversation) && isTabVisible()) {
-      optimisticallyRead = true;
-      deps.captureOpenReadSeq?.(conversation.id);
-      deps.noteConversationRead(conversation.id);
-      if (deps.markConversationRead) {
-        deps.markConversationRead(conversation.id);
-      } else {
-        deps.setChatState((draft) => {
-          draft.unread[conversation.id] = false;
-        });
+    // Re-selecting the Conversation already ready on screen is a no-op: it
+    // must not clear the stream, flash loading, or repeat its reads.
+    const current = deps.activeConversation();
+    if (
+      current?.id === conversation.id &&
+      deps.chat.conversationLoadState === "ready" &&
+      !focus &&
+      !message &&
+      !thread
+    ) {
+      // Still acknowledge a reply that arrived while the Chat was behind
+      // another surface: no re-read, but the row is read again.
+      if (!isGroup(conversation) && isTabVisible()) {
+        deps.captureOpenReadSeq?.(conversation.id);
+        deps.noteConversationRead(conversation.id);
+        if (deps.markConversationRead) {
+          deps.markConversationRead(conversation.id);
+        } else {
+          deps.setChatState((draft) => {
+            draft.unread[conversation.id] = false;
+          });
+        }
       }
+      return;
     }
-    deps.finishInitialOpen();
+    let generation = -1;
+    let outcome: "ready" | "failed" | null = null;
+    let committed = false;
     try {
+      // The generation changes first, so even a throw in the synchronous reset
+      // below belongs to this selection and still settles its load state.
+      deps.epochs.bumpRun();
+      generation = deps.epochs.run();
+      // The Chat on screen keeps its view (and its apps' frames) until they close.
+      deps.resetGroupStreamVisible?.();
+      deps.handOffChat(conversation.id);
+      deps.epochs.bumpNavigation();
+      const computerGeneration = deps.computerChangeGeneration();
+      deps.dropFollowed();
+      deps.clearActivities();
+      deps.clearUsage();
+      // The reader left the Chat that was open: no read of it is on its way, so
+      // what the page kept live for it retires before the new Chat's read lands.
+      if (deps.chat.activeChat) deps.forgetChat(deps.chat.activeChat.id);
+      const group = isGroup(conversation) ? conversation : null;
+      const chat = isGroup(conversation) ? null : conversation;
+      // Prefill the Bot and its known Computer from the workspace lists so the
+      // header and composer are usable while the first read is still in flight.
+      const knownBot = chat
+        ? (deps.chat.bots.find((known) => known.id === chat.bot) ?? null)
+        : null;
+      const knownComputer =
+        knownBot !== null
+          ? (deps.chat.computers.find((known) => known.id === knownBot.computer) ?? null)
+          : null;
+      deps.updateChat({
+        activeChat: chat,
+        activeGroup: group,
+        messages: [],
+        hasEarlierMessages: false,
+        olderCursor: null,
+        detachedMessageIds: [],
+        loadingEarlierMessages: false,
+        ...conversationLoadPatch("loading"),
+        files: {},
+        approvals: [],
+        groupApprovals: deps.chat.groupApprovals,
+        credentials: [],
+        activeBot: knownBot,
+        activeComputer: knownComputer,
+        submitting: false,
+        queue: null,
+        deciding: null,
+        answering: null,
+      });
+      deps.updateShell({ error: null });
+      // A Group or Board Card names the machine it runs on and may ask that
+      // machine's owner to allow every Bot there, so opening one loads the
+      // owner's Computer list. A Chat's Bot page already loads it, and a shared
+      // Bot's page never sends the Bot owner's commands.
+      if (isGroup(conversation) || deps.isBoardConversation(conversation.id)) {
+        void deps.refreshComputers();
+      }
+      deps.setFocus(focus ?? null);
+      deps.setFocusMessage(message ?? null);
+      // Capture the read watermark BEFORE clearing local main-stream unread so
+      // the stream can draw the "New since last visit" divider above the first
+      // unread Message. For 1:1 Chats (which have no non-stream tabs), clear
+      // optimistically right away while the tab is visible; for Groups, defer
+      // until after `conversation_read` so ChatView's effect has reported
+      // whether the Group opened on its stream or on Threads/Board/Canvas.
+      const wasManualUnread = deps.chat.manualUnread[conversation.id] === true;
+      let optimisticallyRead = false;
+      if (!isGroup(conversation) && isTabVisible()) {
+        optimisticallyRead = true;
+        deps.captureOpenReadSeq?.(conversation.id);
+        deps.noteConversationRead(conversation.id);
+        if (deps.markConversationRead) {
+          deps.markConversationRead(conversation.id);
+        } else {
+          deps.setChatState((draft) => {
+            draft.unread[conversation.id] = false;
+          });
+        }
+      }
+      deps.finishInitialOpen();
       let messages: Message[];
       let hasMore = false;
       let olderCursor: string | null = null;
@@ -381,12 +426,13 @@ export function createConversationRuntime(deps: ConversationDeps) {
               deps.chat.approvals,
             )
           : [],
-        activeBot: bot?.bot ?? null,
+        activeBot: isGroup(answered) ? null : (bot?.bot ?? knownBot),
         // A BotShow answer that started before an ephemeral Computer notice is
         // older than that notice. Leave the snapshot empty until calibration
         // rereads it rather than committing the stale answer.
-        activeComputer: computerChanged ? null : (bot?.computer ?? null),
+        activeComputer: computerChanged ? null : (bot?.computer ?? knownComputer),
       });
+      committed = true;
       rememberApprovalSeqs(
         deps.setChatState,
         approvals.filter((card): card is Approval => !isAudienceApproval(card)),
@@ -448,31 +494,31 @@ export function createConversationRuntime(deps: ConversationDeps) {
         }
       }
       mergeFiles(deps.setChatState, files);
-      try {
-        const restored =
-          !isGroup(answered) && answered.bot_usable === false
-            ? true
-            : await deps.restoreRun(answered, shown, generation);
-        if (!restored && deps.isCurrentChat(conversation, generation)) {
-          // The Space named another Run while the first answer was in flight.
-          // Read the current projection instead of revealing a stream whose
-          // Activity was cleared or still belongs to the superseded Run.
-          const current = deps.activeConversation();
-          if (current) await deps.refreshActive(current, generation);
-          await deps.settleCurrentRun(generation);
-        }
-      } finally {
-        if (deps.isCurrentChat(conversation, generation)) {
-          // The Run card can arrive after the Message read. Publish the stream
-          // only when that first layout is complete, so its one landing does
-          // not need a second correction when the card appears.
-          deps.updateChat({ conversationLoaded: true });
-        }
+      const restored =
+        !isGroup(answered) && answered.bot_usable === false
+          ? true
+          : await deps.restoreRun(answered, shown, generation);
+      if (!restored && deps.isCurrentChat(conversation, generation)) {
+        // The Space named another Run while the first answer was in flight.
+        // Read the current projection instead of revealing a stream whose
+        // Activity was cleared or still belongs to the superseded Run.
+        const currentConversation = deps.activeConversation();
+        if (currentConversation) await deps.refreshActive(currentConversation, generation);
+        await deps.settleCurrentRun(generation);
       }
+      if (generation !== deps.epochs.run()) return;
+      outcome = "ready";
     } catch (reason) {
-      if (deps.isCurrentChat(conversation, generation)) {
-        deps.updateChat({ conversationLoaded: true });
+      if (generation !== -1 && generation === deps.epochs.run()) {
+        outcome = committed ? "ready" : "failed";
         deps.updateShell({ error: reason });
+      }
+    } finally {
+      // The latest selection always settles its own load state, even when its
+      // active Conversation was changed underneath it; an older generation
+      // leaves the newer selection's state alone.
+      if (generation !== -1 && generation === deps.epochs.run() && outcome !== null) {
+        deps.updateChat(conversationLoadPatch(outcome));
       }
     }
   }
@@ -586,6 +632,7 @@ export function createConversationRuntime(deps: ConversationDeps) {
       hasEarlierMessages: false,
       olderCursor: null,
       loadingEarlierMessages: false,
+      ...conversationLoadPatch("idle"),
       files: {},
       approvals: [],
       credentials: [],

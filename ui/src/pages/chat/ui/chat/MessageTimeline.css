@@ -163,6 +163,51 @@
     visibility: hidden;
   }
 
+  /* A cold read that failed says so in the stream, centred, with one plain
+     text retry. No card, icon, danger colour, or second line: the reader can
+     go back or keep writing in the composer. */
+  .chat__load-failed {
+    position: absolute;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-2);
+    padding-inline: var(--chat-gutter);
+    text-align: center;
+  }
+
+  .chat__load-failed-title {
+    margin: 0;
+    color: var(--ink-2);
+    font-size: var(--text-lg);
+    font-weight: 500;
+    line-height: 1.6;
+    overflow-wrap: anywhere;
+  }
+
+  .chat__load-failed-retry {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: calc(var(--h-ctl-lg) + var(--sp-1));
+    min-height: calc(var(--h-ctl-lg) + var(--sp-1));
+    padding: 0 var(--sp-4);
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    font-size: var(--text-md);
+    font-weight: 600;
+    line-height: 1.5;
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 3px;
+    cursor: pointer;
+  }
+
   /* A Group's one-pixel end mark: the single IntersectionObserver target that
      notices a row growing past the stream's foot. It sits at the stream's true
      bottom edge, translated down through the bottom padding; while the reader
