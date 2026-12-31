@@ -963,6 +963,10 @@ export function createConversationRuntime(deps: ConversationDeps) {
       const aux = await auxRead;
       if (deps.epochs.session() !== session) return;
       if (generation !== deps.epochs.run()) {
+        if (aux.accessLost !== undefined) {
+          deps.cache.evict(conversation.id);
+          return;
+        }
         deps.cache.markDirty(conversation.id);
         return;
       }
@@ -1242,6 +1246,10 @@ export function createConversationRuntime(deps: ConversationDeps) {
       const aux = await auxRead;
       if (deps.epochs.session() !== session) return;
       if (generation !== deps.epochs.run()) {
+        if (aux.accessLost !== undefined) {
+          deps.cache.evict(id);
+          return;
+        }
         if (deps.cache.isCurrent(token)) {
           silentlyCacheRead(
             requestConversation,

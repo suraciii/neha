@@ -131,6 +131,7 @@ export default function ReconnectNotice(props: { commands: Commands; onRetry?: (
         hide();
       };
       const onOnline = () => {
+        if (!untrack(offline)) return;
         setOffline(false);
         startReconnectFlow();
       };

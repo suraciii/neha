@@ -559,6 +559,99 @@ describe("ChatPage conversation cache slice", () => {
     }
   });
 
+  it("evicts a cached Conversation when a background refresh learns access was lost after the reader switched away", async () => {
+    const { view, space, runtime, chatState } = await mountCacheChat({
+      setup: (space) => {
+        twoChats(space);
+        space.messages = [message("m1", "h1", "1", "Hello Scout")];
+        space.otherMessages = [message("m3", "h2", "1", "Other chat")];
+      },
+    });
+    await waitFor(() => expect(messageRow(view, "m1")).toBeTruthy());
+
+    space.messages.push(message("m2", "h1", "2", "Fresh in Scout", "bot"));
+    const releaseAux = space.holdCommand("bot_show");
+    try {
+      const refresh = runtime.retryConversationRefresh(false);
+      // The core read lands first; the held bot_show keeps the auxiliary read pending.
+      await waitFor(() => expect(messageRow(view, "m2")).toBeTruthy());
+
+      await runtime.selectChat(space.otherChat);
+      await waitFor(() => expect(chatState.activeChat?.id).toBe("h2"));
+
+      space.refuse.bot_show = new ProtocolError("forbidden", "no access");
+      releaseAux();
+      await refresh;
+      delete space.refuse.bot_show;
+
+      // The switch target stays live, while the switched-away Chat lost its cache.
+      expect(chatState.activeChat?.id).toBe("h2");
+      expect(messageRow(view, "m3")).toBeTruthy();
+
+      const releaseCore = space.holdCommand("chat_read");
+      try {
+        const reselect = runtime.selectChat(space.chat);
+        flush();
+        expect(chatState.conversationLoadState).toBe("loading");
+        expect(messageRow(view, "m1")).toBeNull();
+        releaseCore();
+        await reselect;
+        await waitFor(() => expect(messageRow(view, "m2")).toBeTruthy());
+      } finally {
+        releaseCore();
+      }
+    } finally {
+      delete space.refuse.bot_show;
+      releaseAux();
+    }
+  });
+
+  it("evicts a Conversation whose late auxiliary read loses access after the reader switched away", async () => {
+    const { view, space, runtime, chatState } = await mountCacheChat({
+      setup: (space) => {
+        twoChats(space);
+        space.messages = [message("m1", "h1", "1", "Hello Scout")];
+        space.otherMessages = [message("m3", "h2", "1", "Other chat")];
+      },
+    });
+    await waitFor(() => expect(messageRow(view, "m1")).toBeTruthy());
+
+    const releaseAux = space.holdCommand("bot_show");
+    try {
+      const opening = runtime.selectChat(space.otherChat);
+      // The core read lands first; the held bot_show keeps the auxiliary read pending.
+      await waitFor(() => expect(messageRow(view, "m3")).toBeTruthy());
+
+      await runtime.selectChat(space.chat);
+      await waitFor(() => expect(chatState.activeChat?.id).toBe("h1"));
+
+      space.refuse.bot_show = new ProtocolError("not_found", "no such Bot");
+      releaseAux();
+      await opening;
+      delete space.refuse.bot_show;
+
+      // The switch target stays live, while the switched-away Chat lost its cache.
+      expect(chatState.activeChat?.id).toBe("h1");
+      expect(messageRow(view, "m1")).toBeTruthy();
+
+      const releaseCore = space.holdCommand("chat_read");
+      try {
+        const reselect = runtime.selectChat(space.otherChat);
+        flush();
+        expect(chatState.conversationLoadState).toBe("loading");
+        expect(messageRow(view, "m3")).toBeNull();
+        releaseCore();
+        await reselect;
+        await waitFor(() => expect(messageRow(view, "m3")).toBeTruthy());
+      } finally {
+        releaseCore();
+      }
+    } finally {
+      delete space.refuse.bot_show;
+      releaseAux();
+    }
+  });
+
   it("marks a cold open failed without a loading flash or empty state, and does not cache an empty Conversation", async () => {
     const { view, space, runtime, chatState } = await mountCacheChat({
       autoSelect: false,
