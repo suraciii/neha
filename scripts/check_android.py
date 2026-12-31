@@ -31,6 +31,7 @@ P2P_FFI_BINDINGS_SOURCE = (
 )
 P2P_FFI_BINDINGS_APP = JAVA_DIR / "p2p" / "neha_p2p_ffi.kt"
 JAVA_SOURCES = (
+    "AppUpdaterState.java",
     "BridgeGate.java",
     "BridgeHttp.java",
     "BridgeInfo.java",
@@ -61,6 +62,7 @@ JAVA_SOURCES = (
     "SpaceBootstrap.java",
     "SpaceCatalog.java",
     "SpaceList.java",
+    "SpaceNavigationPolicy.java",
     "SpaceStoreRead.java",
     "UpdateCheckCallbacks.java",
     "UpdateDialogLifecycle.java",
@@ -76,6 +78,7 @@ JAVA_SOURCES = (
     "WebPushCrypto.java",
 )
 JAVA_TESTS = (
+    "AppUpdaterStateTest.java",
     "BridgeGateTest.java",
     "BridgeHttpTest.java",
     "ConnectCodeTest.java",
@@ -90,6 +93,7 @@ JAVA_TESTS = (
     "ExportDownloadTest.java",
     "InstallSessionRecordTest.java",
     "JsonPayloadContractTest.java",
+    "JsonValuesTest.java",
     "MediaPermissionPolicyTest.java",
     "NativeDirectBridgeFacadeTest.java",
     "OidcHandoffTest.java",
@@ -102,6 +106,7 @@ JAVA_TESTS = (
     "SpaceBootstrapTest.java",
     "SpaceCatalogTest.java",
     "SpaceListTest.java",
+    "SpaceNavigationPolicyTest.java",
     "SpaceStoreReadTest.java",
     "UpdateCheckCallbacksTest.java",
     "UpdateDialogLifecycleTest.java",

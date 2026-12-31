@@ -33,3 +33,27 @@ fun applyGrant(targetJson: String, relayToken: String): String =
 fun status(): String = bridgeStatus()
 
 fun forget(identityPath: String): String = forgetPeer(identityPath)
+
+/**
+ * Classifies a native FFI failure into a stable refusal category token using
+ * compiled type checks over the sealed [FfiException] hierarchy rather than
+ * exception class names, so R8/ProGuard obfuscation cannot break mapping.
+ */
+fun classifyError(error: Throwable): String =
+    if (error is FfiException) {
+        when (error) {
+            is FfiException.PairingRefused,
+            is FfiException.InvalidConnectCode,
+            is FfiException.InvalidArgument,
+            -> "refused"
+            is FfiException.Connect,
+            is FfiException.Bridge,
+            is FfiException.Identity,
+            -> "unreachable"
+            is FfiException.InvalidTarget,
+            is FfiException.Protocol,
+            -> "invalid"
+        }
+    } else {
+        "invalid"
+    }

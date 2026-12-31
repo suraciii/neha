@@ -39,29 +39,33 @@ final class SpaceList {
 
     static SpaceList fromJson(String value) {
         if (value == null || value.trim().isEmpty()) return new SpaceList();
-        Json json = new Json(value);
-        json.expect('{');
         List<String> saved = new ArrayList<>();
         String savedActive = null;
         Map<String, MetadataEntry> savedMetadata = new LinkedHashMap<>();
-        json.whitespace();
-        if (!json.consume('}')) {
-            do {
-                String key = json.string();
-                json.expect(':');
-                if ("origins".equals(key)) {
-                    saved.addAll(json.stringArray());
-                } else if ("active".equals(key)) {
-                    savedActive = json.nullableString();
-                } else if ("metadata".equals(key)) {
-                    json.metadataMap(savedMetadata);
-                } else {
-                    throw json.invalid();
-                }
-            } while (json.consume(','));
-            json.expect('}');
+        try {
+            JsonValues json = JsonValues.reader(value);
+            json.expect('{');
+            json.whitespace();
+            if (!json.consume('}')) {
+                do {
+                    String key = json.string();
+                    json.expect(':');
+                    if ("origins".equals(key)) {
+                        saved.addAll(json.stringArray());
+                    } else if ("active".equals(key)) {
+                        savedActive = json.nullableString();
+                    } else if ("metadata".equals(key)) {
+                        readMetadataMap(json, savedMetadata);
+                    } else {
+                        throw invalidSavedList(null);
+                    }
+                } while (json.consume(','));
+                json.expect('}');
+            }
+            json.finish();
+        } catch (IllegalArgumentException invalid) {
+            throw invalidSavedList(invalid);
         }
-        json.finish();
 
         SpaceList list = new SpaceList();
         for (String origin : saved) {
@@ -485,13 +489,13 @@ final class SpaceList {
         json.append("{\"origins\":[");
         for (int index = 0; index < origins.size(); index++) {
             if (index > 0) json.append(',');
-            quote(json, origins.get(index));
+            JsonValues.quote(json, origins.get(index));
         }
         json.append("],\"active\":");
         if (active == null) {
             json.append("null");
         } else {
-            quote(json, active);
+            JsonValues.quote(json, active);
         }
         if (!metadata.isEmpty() || !directNames.isEmpty() || !catalog.isEmpty() || !dismissed.isEmpty()) {
             json.append(",\"metadata\":{");
@@ -503,18 +507,18 @@ final class SpaceList {
                 if (info == null && !isCatalog && !isDirect) continue;
                 if (!first) json.append(',');
                 first = false;
-                quote(json, origin);
+                JsonValues.quote(json, origin);
                 json.append(":{\"address_mode\":");
                 if (info == null || isDirect) {
                     json.append("null");
                 } else {
-                    quote(json, info.addressMode());
+                    JsonValues.quote(json, info.addressMode());
                 }
                 json.append(",\"root_origin\":");
                 if (info == null || isDirect || info.rootOrigin() == null) {
                     json.append("null");
                 } else {
-                    quote(json, info.rootOrigin());
+                    JsonValues.quote(json, info.rootOrigin());
                 }
                 if (isDirect) {
                     json.append(",\"direct\":true,\"name\":");
@@ -522,7 +526,7 @@ final class SpaceList {
                     if (name == null) {
                         json.append("null");
                     } else {
-                        quote(json, name);
+                        JsonValues.quote(json, name);
                     }
                 }
                 if (info != null && !isDirect && info.isCustomDomain()) {
@@ -535,7 +539,7 @@ final class SpaceList {
                 if (origins.contains(origin)) continue;
                 if (!first) json.append(',');
                 first = false;
-                quote(json, origin);
+                JsonValues.quote(json, origin);
                 json.append(":{\"dismissed\":true}");
             }
             json.append('}');
@@ -556,48 +560,72 @@ final class SpaceList {
         return -1;
     }
 
-    private static void quote(StringBuilder output, String value) {
-        output.append('"');
-        for (int index = 0; index < value.length(); index++) {
-            char character = value.charAt(index);
-            switch (character) {
-                case '"':
-                    output.append("\\\"");
-                    break;
-                case '\\':
-                    output.append("\\\\");
-                    break;
-                case '\b':
-                    output.append("\\b");
-                    break;
-                case '\f':
-                    output.append("\\f");
-                    break;
-                case '\n':
-                    output.append("\\n");
-                    break;
-                case '\r':
-                    output.append("\\r");
-                    break;
-                case '\t':
-                    output.append("\\t");
-                    break;
-                default:
-                    if (character < 0x20) {
-                        output.append("\\u");
-                        String hex = Integer.toHexString(character);
-                        for (int padding = hex.length(); padding < 4; padding++) output.append('0');
-                        output.append(hex);
-                    } else {
-                        output.append(character);
-                    }
-                    break;
-            }
-        }
-        output.append('"');
+    private static void readMetadataMap(JsonValues json, Map<String, MetadataEntry> target) {
+        if (json.consumeNull()) return;
+        json.expect('{');
+        json.whitespace();
+        if (json.consume('}')) return;
+        do {
+            String origin = json.string();
+            json.expect(':');
+            MetadataEntry fields = readMetadataEntry(json);
+            if (fields != null) target.put(origin, fields);
+        } while (json.consume(','));
+        json.expect('}');
     }
 
-    /** A small parser for the JSON shape this class writes; no org.json needed. */
+    private static MetadataEntry readMetadataEntry(JsonValues json) {
+        if (json.consumeNull()) return null;
+        json.expect('{');
+        String addressMode = null;
+        String rootOrigin = null;
+        boolean customDomain = false;
+        boolean catalog = false;
+        boolean dismissed = false;
+        boolean direct = false;
+        String directName = null;
+        json.whitespace();
+        if (!json.consume('}')) {
+            do {
+                String key = json.string();
+                json.expect(':');
+                if ("address_mode".equals(key)) {
+                    addressMode = json.nullableString();
+                } else if ("root_origin".equals(key)) {
+                    rootOrigin = json.nullableString();
+                } else if ("custom_domain".equals(key)) {
+                    customDomain = json.booleanValue();
+                } else if ("catalog".equals(key)) {
+                    catalog = json.booleanValue();
+                } else if ("dismissed".equals(key)) {
+                    dismissed = json.booleanValue();
+                } else if ("direct".equals(key)) {
+                    direct = json.booleanValue();
+                } else if ("name".equals(key)) {
+                    directName = json.nullableString();
+                } else {
+                    json.skipValue(0);
+                }
+            } while (json.consume(','));
+            json.expect('}');
+        }
+        return new MetadataEntry(
+            addressMode,
+            rootOrigin,
+            customDomain,
+            catalog,
+            dismissed,
+            direct,
+            directName
+        );
+    }
+
+    private static IllegalArgumentException invalidSavedList(Throwable cause) {
+        return cause == null
+            ? new IllegalArgumentException("The saved Space list is invalid.")
+            : new IllegalArgumentException("The saved Space list is invalid.", cause);
+    }
+
     private static final class MetadataEntry {
         final String addressMode;
         final String rootOrigin;
@@ -623,273 +651,6 @@ final class SpaceList {
             this.dismissed = dismissed;
             this.direct = direct;
             this.directName = directName;
-        }
-    }
-
-    /** A small parser for the JSON shape this class writes; no org.json needed. */
-    private static final class Json {
-        private final String source;
-        private int offset;
-
-        Json(String source) {
-            this.source = source;
-        }
-
-        void expect(char expected) {
-            whitespace();
-            if (offset >= source.length() || source.charAt(offset) != expected) throw invalid();
-            offset++;
-        }
-
-        boolean consume(char expected) {
-            whitespace();
-            if (offset < source.length() && source.charAt(offset) == expected) {
-                offset++;
-                return true;
-            }
-            return false;
-        }
-
-        void whitespace() {
-            while (offset < source.length()) {
-                char character = source.charAt(offset);
-                if (character != ' ' && character != '\n' && character != '\r' && character != '\t') break;
-                offset++;
-            }
-        }
-
-        String string() {
-            expect('"');
-            StringBuilder value = new StringBuilder();
-            while (offset < source.length()) {
-                char character = source.charAt(offset++);
-                if (character == '"') return value.toString();
-                if (character < 0x20) throw invalid();
-                if (character != '\\') {
-                    value.append(character);
-                    continue;
-                }
-                if (offset >= source.length()) throw invalid();
-                char escaped = source.charAt(offset++);
-                switch (escaped) {
-                    case '"':
-                        value.append('"');
-                        break;
-                    case '\\':
-                        value.append('\\');
-                        break;
-                    case '/':
-                        value.append('/');
-                        break;
-                    case 'b':
-                        value.append('\b');
-                        break;
-                    case 'f':
-                        value.append('\f');
-                        break;
-                    case 'n':
-                        value.append('\n');
-                        break;
-                    case 'r':
-                        value.append('\r');
-                        break;
-                    case 't':
-                        value.append('\t');
-                        break;
-                    case 'u':
-                        if (offset + 4 > source.length()) throw invalid();
-                        String hex = source.substring(offset, offset + 4);
-                        try {
-                            value.append((char) Integer.parseInt(hex, 16));
-                        } catch (NumberFormatException ex) {
-                            throw invalid();
-                        }
-                        offset += 4;
-                        break;
-                    default:
-                        throw invalid();
-                }
-            }
-            throw invalid();
-        }
-
-        List<String> stringArray() {
-            expect('[');
-            List<String> values = new ArrayList<>();
-            whitespace();
-            if (consume(']')) return values;
-            do {
-                values.add(string());
-            } while (consume(','));
-            expect(']');
-            return values;
-        }
-
-        String nullableString() {
-            whitespace();
-            if (offset + 4 <= source.length() && source.startsWith("null", offset)) {
-                offset += 4;
-                return null;
-            }
-            return string();
-        }
-
-        void metadataMap(Map<String, MetadataEntry> target) {
-            whitespace();
-            if (offset + 4 <= source.length() && source.startsWith("null", offset)) {
-                offset += 4;
-                return;
-            }
-            expect('{');
-            whitespace();
-            if (consume('}')) return;
-            do {
-                String origin = string();
-                expect(':');
-                MetadataEntry fields = metadataEntry();
-                if (fields != null) target.put(origin, fields);
-            } while (consume(','));
-            expect('}');
-        }
-
-        private MetadataEntry metadataEntry() {
-            whitespace();
-            if (offset + 4 <= source.length() && source.startsWith("null", offset)) {
-                offset += 4;
-                return null;
-            }
-            expect('{');
-            String addressMode = null;
-            String rootOrigin = null;
-            boolean customDomain = false;
-            boolean catalog = false;
-            boolean dismissed = false;
-            boolean direct = false;
-            String directName = null;
-            whitespace();
-            if (!consume('}')) {
-                do {
-                    String key = string();
-                    expect(':');
-                    if ("address_mode".equals(key)) {
-                        addressMode = nullableString();
-                    } else if ("root_origin".equals(key)) {
-                        rootOrigin = nullableString();
-                    } else if ("custom_domain".equals(key)) {
-                        customDomain = booleanValue();
-                    } else if ("catalog".equals(key)) {
-                        catalog = booleanValue();
-                    } else if ("dismissed".equals(key)) {
-                        dismissed = booleanValue();
-                    } else if ("direct".equals(key)) {
-                        direct = booleanValue();
-                    } else if ("name".equals(key)) {
-                        directName = nullableString();
-                    } else {
-                        skipValue(0);
-                    }
-                } while (consume(','));
-                expect('}');
-            }
-            return new MetadataEntry(
-                addressMode,
-                rootOrigin,
-                customDomain,
-                catalog,
-                dismissed,
-                direct,
-                directName
-            );
-        }
-
-        private boolean booleanValue() {
-            whitespace();
-            if (source.startsWith("true", offset)) {
-                offset += 4;
-                return true;
-            }
-            if (source.startsWith("false", offset)) {
-                offset += 5;
-                return false;
-            }
-            throw invalid();
-        }
-
-        private void skipValue(int depth) {
-            if (depth > 16) throw invalid();
-            whitespace();
-            if (offset >= source.length()) throw invalid();
-            char current = source.charAt(offset);
-            if (current == '"') {
-                string();
-            } else if (current == '{') {
-                offset++;
-                whitespace();
-                if (!consume('}')) {
-                    do {
-                        string();
-                        expect(':');
-                        skipValue(depth + 1);
-                    } while (consume(','));
-                    expect('}');
-                }
-            } else if (current == '[') {
-                offset++;
-                whitespace();
-                if (!consume(']')) {
-                    do {
-                        skipValue(depth + 1);
-                    } while (consume(','));
-                    expect(']');
-                }
-            } else if (source.startsWith("true", offset)) {
-                offset += 4;
-            } else if (source.startsWith("false", offset)) {
-                offset += 5;
-            } else if (source.startsWith("null", offset)) {
-                offset += 4;
-            } else if (current == '-' || (current >= '0' && current <= '9')) {
-                if (current == '-') offset++;
-                if (offset >= source.length()) throw invalid();
-                char first = source.charAt(offset);
-                if (first == '0') {
-                    offset++;
-                } else if (first >= '1' && first <= '9') {
-                    do {
-                        offset++;
-                    } while (offset < source.length() && isDigit(source.charAt(offset)));
-                } else {
-                    throw invalid();
-                }
-                if (offset < source.length() && source.charAt(offset) == '.') {
-                    offset++;
-                    if (offset >= source.length() || !isDigit(source.charAt(offset))) throw invalid();
-                    while (offset < source.length() && isDigit(source.charAt(offset))) offset++;
-                }
-                if (offset < source.length() && (source.charAt(offset) == 'e' || source.charAt(offset) == 'E')) {
-                    offset++;
-                    if (offset < source.length() && (source.charAt(offset) == '+' || source.charAt(offset) == '-')) {
-                        offset++;
-                    }
-                    if (offset >= source.length() || !isDigit(source.charAt(offset))) throw invalid();
-                    while (offset < source.length() && isDigit(source.charAt(offset))) offset++;
-                }
-            } else {
-                throw invalid();
-            }
-        }
-
-        private static boolean isDigit(char character) {
-            return character >= '0' && character <= '9';
-        }
-
-        void finish() {
-            whitespace();
-            if (offset != source.length()) throw invalid();
-        }
-
-        IllegalArgumentException invalid() {
-            return new IllegalArgumentException("The saved Space list is invalid.");
         }
     }
 }

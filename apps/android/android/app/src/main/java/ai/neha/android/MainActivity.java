@@ -12,7 +12,6 @@ import android.graphics.Color;
 import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
-import android.os.Build;
 import android.os.Bundle;
 import android.os.Message;
 import android.util.TypedValue;
@@ -23,7 +22,6 @@ import android.webkit.CookieManager;
 import android.webkit.PermissionRequest;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
-import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.widget.Button;
 import android.widget.FrameLayout;
@@ -36,10 +34,8 @@ import androidx.activity.result.contract.ActivityResultContracts;
 import androidx.annotation.NonNull;
 import androidx.appcompat.app.AlertDialog;
 import androidx.core.content.ContextCompat;
-import androidx.core.graphics.Insets;
 import androidx.core.view.ViewCompat;
 import androidx.core.view.WindowCompat;
-import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import androidx.webkit.JavaScriptReplyProxy;
 import androidx.webkit.WebMessageCompat;
@@ -371,27 +367,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
 
     private void createSpaceWebView() {
         space = new WebView(this);
-        WebSettings settings = space.getSettings();
-        settings.setJavaScriptEnabled(true);
-        settings.setDomStorageEnabled(true);
-        settings.setDatabaseEnabled(true);
-        settings.setAllowFileAccess(false);
-        settings.setAllowContentAccess(false);
-        settings.setAllowFileAccessFromFileURLs(false);
-        settings.setAllowUniversalAccessFromFileURLs(false);
-        settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-        settings.setSupportMultipleWindows(true);
-        settings.setJavaScriptCanOpenWindowsAutomatically(false);
-        settings.setMediaPlaybackRequiresUserGesture(true);
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) settings.setSafeBrowsingEnabled(true);
-        // The Space page reads this tag to know it runs inside the shell. The
-        // WebView's own agent stays the base; the auth window and the root
-        // view keep the plain agent.
-        String agent = settings.getUserAgentString();
-        if (agent == null || agent.trim().isEmpty()) agent = WebSettings.getDefaultUserAgent(this);
-        settings.setUserAgentString(UserAgentTag.appendTag(agent, BuildConfig.VERSION_NAME));
-        space.setBackgroundColor(surfaceGroundColor());
-        CookieManager.getInstance().setAcceptThirdPartyCookies(space, false);
+        MainActivityWebViews.configure(this, space, MainActivityWebViews.Role.SPACE, surfaceGroundColor());
         space.setWebViewClient(new SpaceWebViewClient(this));
         space.setWebChromeClient(new SpaceWebChromeClient(this));
         space.setDownloadListener(downloads::download);
@@ -457,23 +433,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         // inset itself, leaving Capacitor's SystemBars handling on the local
         // WebView untouched.
         shell.setVisibility(View.INVISIBLE);
-        ViewCompat.setOnApplyWindowInsetsListener(
-            shell,
-            (view, insets) -> {
-                Insets bars = insets.getInsets(
-                    WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
-                );
-                view.setPadding(bars.left, bars.top, bars.right, 0);
-                // This column consumes the top and horizontal bars; the Space's
-                // WebView keeps the bottom bar and the IME for its own layout.
-                return new WindowInsetsCompat.Builder(insets)
-                    .setInsets(
-                        WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout(),
-                        Insets.of(0, 0, 0, bars.bottom)
-                    )
-                    .build();
-            }
-        );
+        MainActivityWebViews.applySystemBarInsets(shell, false);
         ViewCompat.requestApplyInsets(shell);
         space.setVisibility(View.INVISIBLE);
         updater = new AppUpdater(this, shell, banner, divider, bannerText, update, later);
@@ -1247,38 +1207,12 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
 
     /** Returns the active Space's validated deployment root origin, or null. */
     String activeRootOrigin() {
-        SpaceList list = new SpaceStore(this).spaces();
-        String active = list.activeOrigin();
-        if (active == null) return null;
-        SpaceBootstrap bootstrap = list.bootstrapOf(active);
-        if (bootstrap == null || !bootstrap.isSubdomain()) return null;
-        String rootOrigin = bootstrap.rootOrigin();
-        if (SpaceBootstrap.isDirectSubdomainOf(active, rootOrigin)) return rootOrigin;
-        if (bootstrap.isCustomDomain() && SpaceBootstrap.isCustomSpaceOrigin(active, rootOrigin)) {
-            return rootOrigin;
-        }
-        return null;
+        return SpaceNavigationPolicy.activeRootOrigin(new SpaceStore(this).spaces());
     }
 
     /** Returns verified custom Space origins currently saved under {@code rootOrigin}. */
     java.util.Set<String> knownCustomOrigins(String rootOrigin) {
-        java.util.Set<String> origins = new java.util.HashSet<>();
-        String normalizedRoot = SpaceBootstrap.normalizeRootOrigin(rootOrigin);
-        if (normalizedRoot == null) return origins;
-        SpaceList list = new SpaceStore(this).spaces();
-        for (String origin : list.origins()) {
-            SpaceBootstrap info = list.bootstrapOf(origin);
-            if (
-                info != null
-                    && info.isSubdomain()
-                    && info.isCustomDomain()
-                    && normalizedRoot.equals(SpaceBootstrap.normalizeRootOrigin(info.rootOrigin()))
-                    && SpaceBootstrap.isCustomSpaceOrigin(origin, normalizedRoot)
-            ) {
-                origins.add(origin);
-            }
-        }
-        return origins;
+        return new SpaceStore(this).spaces().customDomainOriginsForRoot(rootOrigin);
     }
 
     /** Mutually attests a newly discovered custom-domain handoff with both origins before opening it. */
@@ -1299,13 +1233,10 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         new Thread(
             () -> {
                 SpaceBootstrap attested = NehaSpacePlugin.fetchBootstrap(candidate.origin());
-                boolean verified =
-                    attested != null
-                        && attested.isSubdomain()
-                        && attested.isCustomDomain()
-                        && normalizedRoot.equals(
-                            SpaceBootstrap.normalizeRootOrigin(attested.rootOrigin())
-                        );
+                boolean verified = SpaceNavigationPolicy.isAttestedCustomDomain(
+                    attested,
+                    normalizedRoot
+                );
                 runOnUiThread(() -> {
                     if (generation != rootHandoffGeneration || isFinishing() || isDestroyed()) {
                         return;
@@ -1341,21 +1272,12 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
             FrameLayout layer = new FrameLayout(this);
             layer.setBackgroundColor(surfaceGroundColor());
             WebView view = new WebView(this);
-            WebSettings settings = view.getSettings();
-            settings.setJavaScriptEnabled(true);
-            settings.setDomStorageEnabled(true);
-            settings.setDatabaseEnabled(true);
-            settings.setAllowFileAccess(false);
-            settings.setAllowContentAccess(false);
-            settings.setAllowFileAccessFromFileURLs(false);
-            settings.setAllowUniversalAccessFromFileURLs(false);
-            settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-            settings.setSupportMultipleWindows(false);
-            settings.setJavaScriptCanOpenWindowsAutomatically(false);
-            settings.setMediaPlaybackRequiresUserGesture(true);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) settings.setSafeBrowsingEnabled(true);
-            CookieManager.getInstance().setAcceptThirdPartyCookies(view, false);
-            view.setBackgroundColor(surfaceGroundColor());
+            MainActivityWebViews.configure(
+                this,
+                view,
+                MainActivityWebViews.Role.ROOT_OVERLAY,
+                surfaceGroundColor()
+            );
             view.setWebViewClient(new RootWebViewClient(this, normalizedRoot));
             view.setWebChromeClient(
                 new WebChromeClient() {
@@ -1370,21 +1292,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             ));
-            ViewCompat.setOnApplyWindowInsetsListener(
-                layer,
-                (container, insets) -> {
-                    Insets bars = insets.getInsets(
-                        WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
-                    );
-                    container.setPadding(bars.left, bars.top, bars.right, 0);
-                    return new WindowInsetsCompat.Builder(insets)
-                        .setInsets(
-                            WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout(),
-                            Insets.of(0, 0, 0, bars.bottom)
-                        )
-                        .build();
-                }
-            );
+            MainActivityWebViews.applySystemBarInsets(layer, false);
 
             ViewGroup content = findViewById(android.R.id.content);
             if (content == null) {
@@ -1429,19 +1337,9 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
             SpaceList savedSpaces = store.spaces();
             String activeOrigin = savedSpaces.activeOrigin();
             String handoffOrigin = handoff.origin();
-            if (handoff.isCustomDomain() && savedSpaces.contains(handoffOrigin)) {
-                SpaceBootstrap existing = savedSpaces.bootstrapOf(handoffOrigin);
-                boolean ownedHere =
-                    !savedSpaces.isDirect(handoffOrigin)
-                        && existing != null
-                        && existing.isSubdomain()
-                        && normalizedRoot.equals(
-                            SpaceBootstrap.normalizeRootOrigin(existing.rootOrigin())
-                        );
-                if (!ownedHere) {
-                    showError();
-                    return;
-                }
+            if (!SpaceNavigationPolicy.canAcceptCustomRootHandoff(savedSpaces, normalizedRoot, handoff)) {
+                showError();
+                return;
             }
             if (!handoffOrigin.equals(activeOrigin)) {
                 try {
@@ -1495,7 +1393,9 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
 
     private void closeRootAndReturn() {
         closeRoot();
-        if (spaceCommitted && space != null && spaceRequested) {
+        SpaceNavigationPolicy.RootCloseTarget target =
+            SpaceNavigationPolicy.resolveRootCloseTarget(spaceCommitted && space != null, spaceRequested);
+        if (target == SpaceNavigationPolicy.RootCloseTarget.RESTORE_SPACE) {
             if (local != null) local.setVisibility(View.GONE);
             space.setVisibility(View.VISIBLE);
             space.onResume();
@@ -1508,25 +1408,13 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
     boolean isSpaceAddress(String url) {
         SpaceList list = new SpaceStore(this).spaces();
         String origin = list.activeOrigin();
-        if (origin == null) return false;
-        if (SpaceAddress.sameOrigin(url, origin)) return true;
-        // A direct Space answers under its running bridge's origin.
-        if (directSession.isBridgePage(url, origin)) return true;
-        String target = SpaceAddress.originOf(url);
-        return target != null
-            && SpaceAddress.canonicalLocalRedirect(origin, url)
-            && !list.hasHostnameConflict(target);
+        boolean isBridge = origin != null && directSession.isBridgePage(url, origin);
+        return SpaceNavigationPolicy.isAllowedSpaceAddress(list, url, isBridge);
     }
 
     /** A canonical loopback redirect blocked by another saved port. */
     boolean isBlockedCanonical(String url) {
-        SpaceList list = new SpaceStore(this).spaces();
-        String origin = list.activeOrigin();
-        String target = SpaceAddress.originOf(url);
-        return origin != null
-            && target != null
-            && SpaceAddress.canonicalLocalRedirect(origin, url)
-            && list.hasHostnameConflict(target);
+        return SpaceNavigationPolicy.isBlockedCanonicalRedirect(new SpaceStore(this).spaces(), url);
     }
 
     boolean isSpaceRequested() {
@@ -1612,7 +1500,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         }
         if (SpaceAddress.sameOrigin(url, origin)) {
             lastRequested = origin;
-            lastSpaceUrl = SpaceBootstrap.isHandoffPath(url) ? origin + "/" : url;
+            lastSpaceUrl = SpaceNavigationPolicy.sanitizeRetainedSpaceUrl(url, origin);
             UnifiedPushManager.syncSessionIfNeeded(this, origin);
             BuiltInPushManager.syncSessionIfNeeded(this, origin);
             SpaceList list = store.spaces();
@@ -1644,10 +1532,10 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
             if (space == null || local == null) return;
             boolean changedSpace = !SpaceAddress.sameOrigin(committedSpaceUrl, url);
             spaceCommitted = true;
-            String origin = SpaceAddress.originOf(url);
-            committedSpaceUrl = SpaceBootstrap.isHandoffPath(url) && origin != null
-                ? origin + "/"
-                : url;
+            committedSpaceUrl = SpaceNavigationPolicy.sanitizeRetainedSpaceUrl(
+                url,
+                SpaceAddress.originOf(url)
+            );
             if (changedSpace) {
                 // The new document is now the current history entry, so this
                 // removes the previous Space without clearing the one we show.
@@ -1694,19 +1582,12 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
             FrameLayout layer = new FrameLayout(this);
             layer.setBackgroundColor(surfaceGroundColor());
             WebView view = new WebView(this);
-            WebSettings settings = view.getSettings();
-            settings.setJavaScriptEnabled(true);
-            settings.setDomStorageEnabled(true);
-            settings.setAllowFileAccess(false);
-            settings.setAllowContentAccess(false);
-            settings.setAllowFileAccessFromFileURLs(false);
-            settings.setAllowUniversalAccessFromFileURLs(false);
-            settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-            settings.setSupportMultipleWindows(false);
-            settings.setJavaScriptCanOpenWindowsAutomatically(false);
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) settings.setSafeBrowsingEnabled(true);
-            CookieManager.getInstance().setAcceptThirdPartyCookies(view, false);
-            view.setBackgroundColor(surfaceGroundColor());
+            MainActivityWebViews.configure(
+                this,
+                view,
+                MainActivityWebViews.Role.AUTH_OVERLAY,
+                surfaceGroundColor()
+            );
             view.setWebViewClient(new AuthWebViewClient(this));
             view.setWebChromeClient(
                 new WebChromeClient() {
@@ -1734,25 +1615,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
             close.setOnClickListener(ignored -> closeAuth());
             layer.addView(close, closeParams);
 
-            ViewCompat.setOnApplyWindowInsetsListener(
-                layer,
-                (container, insets) -> {
-                    Insets bars = insets.getInsets(
-                        WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout()
-                    );
-                    container.setPadding(bars.left, bars.top, bars.right, bars.bottom);
-                    // Capacitor's SystemBars listener on the DecorView already
-                    // insets the keyboard and leaves IME insets flowing; this
-                    // layer only takes the system bars and cutout, so the IME
-                    // stays untouched instead of being padded twice.
-                    return new WindowInsetsCompat.Builder(insets)
-                        .setInsets(
-                            WindowInsetsCompat.Type.systemBars() | WindowInsetsCompat.Type.displayCutout(),
-                            Insets.of(0, 0, 0, 0)
-                        )
-                        .build();
-                }
-            );
+            MainActivityWebViews.applySystemBarInsets(layer, true);
 
             ViewGroup content = findViewById(android.R.id.content);
             if (content == null) {
@@ -1817,92 +1680,115 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
             new OnBackPressedCallback(true) {
                 @Override
                 public void handleOnBackPressed() {
-                    if (auth != null) {
-                        closeAuth();
-                        return;
-                    }
-                    if (rootView != null) {
-                        if (rootView.canGoBack()) {
+                    boolean localVisible = local != null && local.getVisibility() == View.VISIBLE;
+                    boolean spaceVisible = space != null && space.getVisibility() == View.VISIBLE;
+                    boolean needsSpaceLookup =
+                        auth == null && rootView == null && !localVisible && spaceVisible;
+                    String localShown = localVisible ? local.getUrl() : null;
+                    String spaceShown = needsSpaceLookup ? space.getUrl() : null;
+                    SpaceList spaces = needsSpaceLookup ? new SpaceStore(MainActivity.this).spaces() : null;
+                    SpaceNavigationPolicy.BackAction action = SpaceNavigationPolicy.resolveBackAction(
+                        auth != null,
+                        rootView != null,
+                        rootView != null && rootView.canGoBack(),
+                        localVisible,
+                        localShown,
+                        localUrl(),
+                        spaceVisible,
+                        spaceShown,
+                        spaces
+                    );
+                    switch (action) {
+                        case CLOSE_AUTH:
+                            closeAuth();
+                            return;
+                        case ROOT_GO_BACK:
                             rootHandoffGeneration++;
                             rootView.goBack();
-                        } else {
+                            return;
+                        case CLOSE_ROOT_AND_RETURN:
                             closeRootAndReturn();
-                        }
-                        return;
-                    }
-                    if (local != null && local.getVisibility() == View.VISIBLE) {
-                        String shown = local.getUrl();
-                        if (isLocalPage(shown, localUrl(), "/error.html")) {
+                            return;
+                        case SHOW_CHOOSER:
                             showChooser();
-                        } else {
+                            return;
+                        case EVALUATE_CHOOSER_BACK:
                             local.evaluateJavascript(
                                 CHOOSER_BACK_JS,
                                 value -> {
                                     if (!"true".equals(value)) finish();
                                 }
                             );
-                        }
-                        return;
-                    }
-                    if (space != null && space.getVisibility() == View.VISIBLE) {
-                        String shown = space.getUrl();
-                        if (shown == null) {
-                            finish();
                             return;
-                        }
-                        SpaceList list = new SpaceStore(MainActivity.this).spaces();
-                        String activeOrigin = list.activeOrigin();
-                        SpaceBootstrap bootstrap = list.bootstrapOf(activeOrigin);
-                        if (SpaceBootstrap.isConsolePage(activeOrigin, bootstrap, shown)) {
+                        case EVALUATE_CONSOLE_BACK: {
+                            String consoleUrl = spaceShown;
+                            String activeOrigin = spaces == null ? null : spaces.activeOrigin();
                             // The Hosted Console keeps its route in history state
                             // (often null) and its sections as same-document
-                            // entries, so the Space's root-state contract does not
-                            // describe it. Step the Console's own history first;
-                            // with no Console entry behind it, step the WebView's
-                            // own stack for a cross-document page (Space root ->
-                            // Console), and only then return to the Space root
-                            // rather than leaving for the chooser.
-                            String consoleUrl = shown;
+                            // entries, so step Console history, then WebView
+                            // history, then Space root.
                             space.evaluateJavascript(
                                 CONSOLE_BACK_JS,
                                 value -> {
-                                    if (space == null || !consoleUrl.equals(space.getUrl())) return;
-                                    if ("true".equals(value)) {
-                                        space.evaluateJavascript("history.back()", null);
-                                    } else if (space.canGoBack()) {
-                                        space.goBack();
-                                    } else if (activeOrigin != null) {
-                                        space.loadUrl(activeOrigin + "/");
-                                    } else {
-                                        showChooser();
+                                    if (space == null) return;
+                                    SpaceNavigationPolicy.ConsoleBackAction next =
+                                        SpaceNavigationPolicy.resolveConsoleBackResult(
+                                            consoleUrl,
+                                            space.getUrl(),
+                                            value,
+                                            space.canGoBack(),
+                                            activeOrigin
+                                        );
+                                    switch (next) {
+                                        case HISTORY_BACK:
+                                            space.evaluateJavascript("history.back()", null);
+                                            break;
+                                        case WEBVIEW_GO_BACK:
+                                            space.goBack();
+                                            break;
+                                        case LOAD_SPACE_ROOT:
+                                            space.loadUrl(activeOrigin + "/");
+                                            break;
+                                        case SHOW_CHOOSER:
+                                            showChooser();
+                                            break;
+                                        case IGNORE:
+                                        default:
+                                            break;
                                     }
                                 }
                             );
                             return;
                         }
-                        // The client keeps its phone routes as history state, not
-                        // as URL changes, so ask it whether a Chat, library, or
-                        // other surface is open before deciding what Back means.
-                        space.evaluateJavascript(
-                            ROOT_STATE_JS,
-                            value -> {
-                                if (!"true".equals(value)) {
-                                    // Android's canGoBack() does not count the
-                                    // client's same-document pushState entries,
-                                    // so step its own history instead.
-                                    space.evaluateJavascript("history.back()", null);
-                                    return;
+                        case EVALUATE_SPACE_ROOT_STATE:
+                            // The client keeps its phone routes as history state, not
+                            // as URL changes, so ask it whether a Chat, library, or
+                            // other surface is open before deciding what Back means.
+                            space.evaluateJavascript(
+                                ROOT_STATE_JS,
+                                value -> {
+                                    String activeOrigin = new SpaceStore(MainActivity.this)
+                                        .spaces()
+                                        .activeOrigin();
+                                    SpaceNavigationPolicy.SpaceRootBackAction next =
+                                        SpaceNavigationPolicy.resolveSpaceRootBackResult(
+                                            value,
+                                            activeOrigin
+                                        );
+                                    if (next == SpaceNavigationPolicy.SpaceRootBackAction.HISTORY_BACK) {
+                                        space.evaluateJavascript("history.back()", null);
+                                    } else if (next == SpaceNavigationPolicy.SpaceRootBackAction.SHOW_CHOOSER) {
+                                        showChooser();
+                                    } else {
+                                        finish();
+                                    }
                                 }
-                                if (new SpaceStore(MainActivity.this).spaces().activeOrigin() != null) {
-                                    showChooser();
-                                } else {
-                                    finish();
-                                }
-                            }
-                        );
-                        return;
+                            );
+                            return;
+                        case FINISH:
+                        default:
+                            finish();
                     }
-                    finish();
                 }
             }
         );
@@ -1914,11 +1800,6 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
 
     private String localUrl() {
         return getBridge() == null ? null : getBridge().getLocalUrl();
-    }
-
-    private boolean isLocalPage(String shown, String local, String path) {
-        if (shown == null || local == null) return false;
-        return path.equals(Uri.parse(shown).getPath()) && SpaceAddress.sameOrigin(shown, local);
     }
 
     void openExternal(Uri url) {
