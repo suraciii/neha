@@ -2,6 +2,7 @@ export * from "./androidVoiceCall";
 export * from "./browserHandoff";
 export * from "./clientEnv";
 export * from "./connect";
+export * from "./connectionUncertainty";
 export * from "./deploymentMode";
 export * from "./push";
 export * from "./pwa";

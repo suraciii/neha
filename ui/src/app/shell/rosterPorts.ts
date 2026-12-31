@@ -40,6 +40,8 @@ export interface RosterDataPort {
   previews: Accessor<Record<string, Preview>>;
   drafts: Accessor<Record<string, string> | undefined>;
   statuses: Accessor<Record<string, ChatStatus>>;
+  // Offline or disconnected long enough that live work must not be claimed.
+  connectionUncertain?: Accessor<boolean>;
   progress: Accessor<Record<string, PlanProgress>>;
   groupStatuses: Accessor<Record<string, ChatStatus> | undefined>;
   groupProgress: Accessor<Record<string, PlanProgress> | undefined>;

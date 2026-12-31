@@ -97,6 +97,9 @@ interface ComputerPanelProps {
   // What the Chat is doing, from its merged projection: the header and this
   // panel read the same word.
   status: ChatStatus;
+  // The page cannot confirm live work while out of touch: show idle without
+  // reading recent work until a reconnect reconciles the Chat.
+  connectionUncertain?: boolean;
   // The Run the page follows, while it has any: its step, tools, and plan.
   activity: RunActivity | null;
   // The signed-in User, so a remote Local screen is offered only to its owner.
@@ -182,11 +185,12 @@ function OngoingRow(props: {
   status: RunMarkStatus;
   title: string;
   sub: JSX.Element;
+  paused?: boolean;
   onOpen?: (trigger: HTMLElement) => void;
 }) {
   const content = () => (
     <>
-      <RunStatusMark status={props.status} class="computer__ongoing-mark" />
+      <RunStatusMark status={props.status} paused={props.paused} class="computer__ongoing-mark" />
       <span class="computer__ongoing-text">
         <span class="computer__ongoing-title">{props.title}</span>
         <Show when={props.sub}>{(sub) => <span class="computer__ongoing-sub">{sub()}</span>}</Show>
@@ -452,8 +456,12 @@ export default function ComputerPanel(props: ComputerPanelProps) {
       return () => clearInterval(timer);
     },
   );
+  const paused = () => props.connectionUncertain === true;
+  const effectiveStatus = () => (paused() && props.status === "working" ? "idle" : props.status);
   const activeWork = () =>
-    props.status === "working" || props.status === "waiting" || props.status === "failed";
+    effectiveStatus() === "working" ||
+    effectiveStatus() === "waiting" ||
+    effectiveStatus() === "failed";
   // The Computers the panel offers: the Bot's Home Computer, then each Local
   // Computer a Computer Grant lets it use. Each machine keeps its own row.
   const targets = (): PanelTarget[] => {
@@ -570,7 +578,7 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   // never on an always-on Space or a Computer this Space does not bill.
   const canStopComputer = () =>
     canStopHostedComputer(props.computer, props.accountId, resolvedCapability(), {
-      status: props.status,
+      status: effectiveStatus(),
     });
   async function stopComputer() {
     const computer = props.computer;
@@ -938,31 +946,31 @@ export default function ComputerPanel(props: ComputerPanelProps) {
     const activity = props.activity;
     if (!activity) return undefined;
     const open =
-      props.status === "working" && activity.plan.length
+      effectiveStatus() === "working" && activity.plan.length
         ? (props.onOpenPlan ?? props.onOpenRun)
         : props.onOpenRun;
     return open ? (trigger: HTMLElement) => open(activity.run, trigger) : undefined;
   };
   const workStatus = (): RunMarkStatus => {
-    if (props.status === "working") return "running";
-    if (props.status === "waiting") return "waiting";
+    if (effectiveStatus() === "working") return "running";
+    if (effectiveStatus() === "waiting") return "waiting";
     return "failed";
   };
   const workTitle = (): string => {
-    if (props.status === "working") {
+    if (effectiveStatus() === "working") {
       const doing = props.activity?.plan.find((entry) => entry.state === "doing");
       if (doing) return doing.title;
     }
-    return statusOf(props.status);
+    return statusOf(effectiveStatus());
   };
   const workSub = (): string | null => {
     // While waiting the row opens the original Run, not a live plan. Keep
     // the last count beside the request without restating the whole list.
-    if (props.status === "waiting" && props.activity?.plan.length) {
+    if (effectiveStatus() === "waiting" && props.activity?.plan.length) {
       const { done, total } = planProgress(props.activity.plan);
       return t("chat.activity.progress", { done, total });
     }
-    if (props.status === "working") {
+    if (effectiveStatus() === "working") {
       const acting = actingTarget();
       if (acting) return t("computer.work.onComputer", { computer: targetTitle(acting) });
     }
@@ -975,14 +983,14 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   let recentGeneration = 0;
   let recentKey = "";
   createEffect(
-    () => ({ bot: props.bot?.id ?? null, idle: !activeWork() }),
-    ({ bot, idle }) => {
-      const key = `${bot ?? ""}:${idle ? 1 : 0}`;
+    () => ({ bot: props.bot?.id ?? null, idle: !activeWork(), uncertain: paused() }),
+    ({ bot, idle, uncertain }) => {
+      const key = `${bot ?? ""}:${idle ? 1 : 0}:${uncertain ? 1 : 0}`;
       if (key === recentKey) return;
       recentKey = key;
       const generation = ++recentGeneration;
       setRecentRun(null);
-      if (!idle || bot === null) return;
+      if (!idle || bot === null || uncertain) return;
       void props.commands
         .command("run_list", { bot, limit: 1 })
         .then((answer) => {
@@ -1090,6 +1098,7 @@ export default function ComputerPanel(props: ComputerPanelProps) {
             status={workStatus()}
             title={workTitle()}
             sub={workSub()}
+            paused={paused()}
             onOpen={workEntry()}
           />
         </section>
@@ -1112,6 +1121,7 @@ export default function ComputerPanel(props: ComputerPanelProps) {
               status={entry().status}
               title={recentName() || recentStatus(entry())}
               sub={recentSub(entry())}
+              paused={paused()}
               onOpen={
                 props.onOpenRun !== undefined
                   ? (trigger) => props.onOpenRun?.(entry().run, trigger)

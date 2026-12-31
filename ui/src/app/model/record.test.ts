@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import type { Bot, Chat, Commands, Conversation, RecordEvent } from "@/shared/api";
+import type { Bot, Chat, Commands, Conversation, Group, RecordEvent } from "@/shared/api";
 import { createRecordFeed } from "./record";
 
 function event(seq: string): RecordEvent {
@@ -139,6 +139,16 @@ function workspaceFeed(options: {
   retryConversationRefresh?: (reconnect?: boolean) => Promise<void>;
   connectionRevision?: () => number;
   onCommands?: (commands: Commands & { emitConnection: (connected: boolean) => void }) => void;
+  calibrate?: () => Promise<void>;
+  hasActiveRuns?: () => boolean;
+  connectionUncertain?: () => boolean;
+  snapshotActiveRuns?: () => Record<string, ReadonlySet<string>>;
+  reconcileRunsFromLists?: (
+    chats: readonly Chat[],
+    groups: readonly Group[],
+    groupsRead: boolean,
+    knownBeforeRead: Record<string, ReadonlySet<string>>,
+  ) => void;
 }) {
   const listeners = new Set<(connected: boolean) => void>();
   const commands = {
@@ -167,7 +177,11 @@ function workspaceFeed(options: {
     updateChat: vi.fn(),
     applyRecordEvent: vi.fn(),
     applyMutedEvent: vi.fn(),
-    calibrate: vi.fn(async () => {}),
+    calibrate: options.calibrate ?? vi.fn(async () => {}),
+    snapshotActiveRuns: options.snapshotActiveRuns,
+    reconcileRunsFromLists: options.reconcileRunsFromLists,
+    hasActiveRuns: options.hasActiveRuns,
+    connectionUncertain: options.connectionUncertain,
     refreshAfterResume: vi.fn(async () => {}),
     loadMutes: vi.fn(async () => {}),
     startPresence: vi.fn(),
@@ -924,5 +938,121 @@ describe("failed Conversation recovery and workspace waiters", () => {
     expect(providerReads).toBe(3);
     releases.shift()?.();
     await third;
+  });
+});
+
+describe("the workspace read's active Run reconciliation", () => {
+  it("snapshots active Runs before reading the lists and reconciles them with the snapshot", async () => {
+    const order: string[] = [];
+    const snapshot = { h1: new Set(["r1"]) };
+    const reconcileRunsFromLists = vi.fn();
+    const command = vi.fn(async (name: string) => {
+      if (name === "chat_list") {
+        order.push("chat_list");
+        return [primaryChat];
+      }
+      if (name === "bot_list") return [primaryBot];
+      return [];
+    });
+    const feed = workspaceFeed({
+      command,
+      snapshotActiveRuns: () => {
+        order.push("snapshot");
+        return snapshot;
+      },
+      reconcileRunsFromLists,
+    });
+
+    await feed.loadWorkspace(false);
+
+    expect(order).toEqual(["snapshot", "chat_list"]);
+    expect(reconcileRunsFromLists).toHaveBeenCalledWith([primaryChat], [], true, snapshot);
+  });
+});
+
+describe("the foreground calibration after a long absence", () => {
+  it("calibrates once after thirty seconds away only while active Runs exist", async () => {
+    vi.useFakeTimers();
+    let visibility: DocumentVisibilityState = "visible";
+    const visibilitySpy = vi
+      .spyOn(document, "visibilityState", "get")
+      .mockImplementation(() => visibility);
+    try {
+      let active = true;
+      const calibrate = vi.fn(async () => {});
+      const feed = workspaceFeed({
+        command: async () => [],
+        calibrate,
+        hasActiveRuns: () => active,
+      });
+      await feed.startFollowing();
+
+      visibility = "hidden";
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(29_999);
+      visibility = "visible";
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calibrate).not.toHaveBeenCalled();
+
+      active = false;
+      visibility = "hidden";
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(30_000);
+      visibility = "visible";
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calibrate).not.toHaveBeenCalled();
+
+      active = true;
+      visibility = "hidden";
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(30_000);
+      visibility = "visible";
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calibrate).toHaveBeenCalledTimes(1);
+      feed.resetSession();
+    } finally {
+      visibilitySpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("does not add a second calibration when a reconnect already answered while hidden", async () => {
+    vi.useFakeTimers();
+    let visibility: DocumentVisibilityState = "visible";
+    const visibilitySpy = vi
+      .spyOn(document, "visibilityState", "get")
+      .mockImplementation(() => visibility);
+    try {
+      let handlers: { onSnapshot?: (events: unknown[], cursor: string, resumed: boolean) => void } =
+        {};
+      const calibrate = vi.fn(async () => {});
+      const feed = workspaceFeed({
+        command: async () => [],
+        calibrate,
+        hasActiveRuns: () => true,
+        subscribe: vi.fn(async (value: typeof handlers) => {
+          handlers = value;
+        }) as unknown as Commands["subscribe"],
+      });
+      await feed.startFollowing();
+      visibility = "hidden";
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(1_000);
+      handlers.onSnapshot?.([], "5", true);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calibrate).toHaveBeenCalledTimes(1);
+      await vi.advanceTimersByTimeAsync(30_000);
+      visibility = "visible";
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(calibrate).toHaveBeenCalledTimes(1);
+      feed.resetSession();
+    } finally {
+      visibilitySpy.mockRestore();
+      vi.useRealTimers();
+    }
   });
 });

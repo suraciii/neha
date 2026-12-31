@@ -84,12 +84,19 @@ export interface RecordFeedDeps {
   applyMutedEvent(event: RecordEvent): void;
   /** Reads every waiting answer after a resumed snapshot. */
   calibrate(options?: { skipListsAndActive?: boolean }): Promise<void>;
-  /** Seeds active Run projections from freshly loaded workspace lists. */
-  seedRunsFromLists?: (
+  /** Snapshots every Conversation's active Runs before a list read starts. */
+  snapshotActiveRuns?: () => Record<string, ReadonlySet<string>>;
+  /** Reconciles active Run projections from freshly loaded workspace lists. */
+  reconcileRunsFromLists?: (
     chats: readonly Chat[],
     groups: readonly Group[],
     groupsRead: boolean,
+    knownBeforeRead: Record<string, ReadonlySet<string>>,
   ) => void;
+  /** Whether any Conversation still holds an active Run. */
+  hasActiveRuns?: () => boolean;
+  /** Whether the page has confirmed it is out of touch with the Space. */
+  connectionUncertain?: () => boolean;
   /** Re-reads ephemeral Computer notices after a resumed snapshot. */
   refreshAfterResume(): Promise<void>;
   /** Marks every cached Conversation snapshot as needing a full read after a gap. */
@@ -152,7 +159,10 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
     applyRecordEvent,
     applyMutedEvent,
     calibrate,
-    seedRunsFromLists,
+    snapshotActiveRuns,
+    reconcileRunsFromLists,
+    hasActiveRuns,
+    connectionUncertain,
     refreshAfterResume,
     markAllGapped,
     onResumed,
@@ -225,6 +235,11 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
   let failedConversationTimer: number | null = null;
   let recoveryOnline = typeof navigator === "undefined" ? true : navigator.onLine !== false;
   let recoveryCleanup: (() => void) | null = null;
+  // When the tab went to the background and whether a reconnect already
+  // calibrated while it was hidden. Returning after a long absence only asks
+  // for a light calibration when no reconnect already answered for the gap.
+  let hiddenSince: number | null = null;
+  let reconnectedWhileHidden = false;
   const FAILED_CONVERSATION_RETRY_DELAY_MS = 300;
   // A link that named a Chat or Message is the screen the new page opens; the
   // phone's saved screen must not replace it after the first successful read.
@@ -279,7 +294,8 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
   function installRecoverySignals(): void {
     if (recoveryCleanup !== null) return;
     recoveryOnline = typeof navigator === "undefined" ? true : navigator.onLine !== false;
-    let hiddenAt: number | null = null;
+    hiddenSince = null;
+    reconnectedWhileHidden = false;
     const onOffline = () => {
       recoveryOnline = false;
     };
@@ -291,19 +307,31 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
     };
     const onVisibility = () => {
       if (document.visibilityState === "hidden") {
-        hiddenAt = Date.now();
+        hiddenSince = Date.now();
+        reconnectedWhileHidden = false;
         return;
       }
       if (document.visibilityState !== "visible") return;
-      const away = hiddenAt === null ? 0 : Date.now() - hiddenAt;
-      hiddenAt = null;
+      const away = hiddenSince === null ? 0 : Date.now() - hiddenSince;
+      const reconnected = reconnectedWhileHidden;
+      hiddenSince = null;
+      reconnectedWhileHidden = false;
       if (away >= 5_000) scheduleFailedConversationReload();
+      if (
+        away >= 30_000 &&
+        !reconnected &&
+        connectionUncertain?.() !== true &&
+        hasActiveRuns?.() === true
+      ) {
+        queueCalibrate();
+      }
     };
     window.addEventListener("offline", onOffline);
     window.addEventListener("online", onOnline);
     document.addEventListener("visibilitychange", onVisibility);
     const removeConnectionListener = commands.addConnectionListener?.((connected) => {
       if (connected && (commands.connectionRevision?.() ?? 0) > 1) {
+        if (hiddenSince !== null) reconnectedWhileHidden = true;
         scheduleFailedConversationReload();
       }
     });
@@ -403,6 +431,7 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
           // cursor has nothing to catch up on, so it takes the Space's word
           // instead of reading the whole record.
           onSnapshot: (events, cursor, resumed) => {
+            if (hiddenSince !== null) reconnectedWhileHidden = true;
             const page = events ?? [];
             if (resumed) {
               let applied: string | null = null;
@@ -571,6 +600,7 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
     const generation = ++workspaceLoad;
     const quotaGen = ++quotaGeneration;
     updateShell({ busy: true, error: null, readFailed: false });
+    const knownActiveRunsBeforeRead = snapshotActiveRuns?.() ?? {};
     try {
       const [providers, models, bots, chats, groups, users, spaceSettings, quotaRead] =
         await Promise.all([
@@ -617,7 +647,7 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
         groups: orderedGroups,
         users,
       });
-      seedRunsFromLists?.(orderedChats, orderedGroups, true);
+      reconcileRunsFromLists?.(orderedChats, orderedGroups, true, knownActiveRunsBeforeRead);
       const firstSuccess = !workspaceRead;
       workspaceRead = true;
       // The workspace lists are ready; opening the first Conversation can take
@@ -816,6 +846,8 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
     recoveryCleanup?.();
     recoveryCleanup = null;
     recoveryOnline = typeof navigator === "undefined" ? true : navigator.onLine !== false;
+    hiddenSince = null;
+    reconnectedWhileHidden = false;
     resolveWorkspaceWaiters();
     resolveWaiters(currentReadWaiters);
     currentReadWaiters = [];

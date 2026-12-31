@@ -104,6 +104,9 @@ export interface ActivityCardProps {
   // A live voice conversation already names the work in its Dock, so the
   // jobline's active summary becomes a short Run-details entry instead.
   voiceJobline?: boolean;
+  // The page cannot confirm live work while out of touch: the spinner pauses
+  // without pretending the Run finished.
+  paused?: boolean;
   onOpenRun?: (run: string, trigger: HTMLElement, focusAction?: string) => void;
   // The single Chat's live jobline with a real plan opens the plan quick look.
   // The original inline actions, Files, and Subagents stay reachable through a
@@ -1074,7 +1077,7 @@ export default function ActivityCard(props: ActivityCardProps) {
             />
           }
         >
-          <Spinner size="sm" class="activity__job-spin" />
+          <Spinner size="sm" class="activity__job-spin" paused={props.paused} />
         </Show>
       </Show>
       <Show when={props.showBot}>
@@ -1593,7 +1596,7 @@ export default function ActivityCard(props: ActivityCardProps) {
           </Show>
           <Show when={showLive()}>
             <p class="activity__live">
-              <Spinner size="sm" class="activity__live-mark" />
+              <Spinner size="sm" class="activity__live-mark" paused={props.paused} />
               <span>{liveText()}</span>
             </p>
           </Show>

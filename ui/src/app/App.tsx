@@ -577,9 +577,11 @@ export default function App() {
   );
   const boardSummaries = () => {
     const summaries: Record<string, { working: boolean; openCount: number }> = {};
+    const uncertain = chatRuntime.connectionUncertain();
     for (const known of allBoards()) {
       const runs = chatState.runs[known.board]?.active;
       const runActive =
+        !uncertain &&
         runs !== undefined &&
         Object.values(runs).some((step) => step === "queued" || step === "running");
       summaries[known.board] = { working: runActive, openCount: 0 };
@@ -1961,6 +1963,7 @@ export default function App() {
                             previews: () => chatState.previews,
                             drafts: () => chatState.drafts,
                             statuses: chatStates,
+                            connectionUncertain: chatRuntime.connectionUncertain,
                             progress: chatProgress,
                             groupStatuses: groupStates,
                             groupProgress: groupProgress,

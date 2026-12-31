@@ -180,6 +180,7 @@ function view(
     screenOpen?: boolean;
     screenState?: ScreenState | null;
     status?: ChatStatus;
+    connectionUncertain?: boolean;
     accountId?: string;
     activity?: RunActivity | null;
     computers?: Computer[];
@@ -209,6 +210,7 @@ function view(
       localComputerId={localComputerId}
       localAppControlEnabled={options.localAppControlEnabled}
       status={options.status ?? "idle"}
+      connectionUncertain={options.connectionUncertain}
       activity={options.activity ?? null}
       screenOpen={options.screenOpen}
       screenState={options.screenState}
@@ -1303,6 +1305,27 @@ describe("ComputerPanel activity and details", () => {
       "The local screen is unavailable.",
     );
     expect(working.container.querySelector(".computer__work")).toBeTruthy();
+  });
+
+  it("stops claiming live work while the connection is uncertain", () => {
+    const command = vi.fn(async () => ({ subagents: [] }));
+    const uncertain = view({}, null, bot, {
+      status: "working",
+      activity: activityAt("p1"),
+      connectionUncertain: true,
+      commands: { command } as unknown as Commands,
+    });
+    expect(uncertain.container.querySelector(".computer__work")).toBeNull();
+    expect(uncertain.container.querySelector(".computer__ongoing-title")).toBeNull();
+    expect(command).not.toHaveBeenCalledWith("run_list", expect.anything());
+
+    const failed = view({}, null, bot, {
+      status: "failed",
+      activity: activityAt("p1"),
+      connectionUncertain: true,
+    });
+    expect(failed.container.querySelector(".computer__work")).toBeTruthy();
+    expect(element(failed.container, ".computer__ongoing-title").textContent).toBe("Failed");
   });
 
   it("keeps a compact work summary and opens the plan quick look from it", () => {

@@ -8,6 +8,8 @@ export interface SpinnerProps {
   size?: SpinnerSize;
   /** When supplied the spinner announces itself as a status with this label. */
   label?: string;
+  /** Pauses the ring while the page cannot confirm live work. */
+  paused?: boolean;
   class?: string;
 }
 
@@ -18,7 +20,14 @@ export default function Spinner(props: SpinnerProps) {
   const size = () => props.size ?? "md";
   return (
     <span
-      class={["spinner", `spinner--${size()}`, props.class ?? ""].filter(Boolean).join(" ")}
+      class={[
+        "spinner",
+        `spinner--${size()}`,
+        props.paused ? "spinner--paused" : "",
+        props.class ?? "",
+      ]
+        .filter(Boolean)
+        .join(" ")}
       role={props.label ? "status" : undefined}
       aria-hidden={props.label ? undefined : "true"}
     >

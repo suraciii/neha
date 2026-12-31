@@ -224,6 +224,8 @@ export interface ChatPageSurface {
 
   run: {
     status: Accessor<ChatStatus>;
+    // Offline or disconnected long enough that live work must not be claimed.
+    connectionUncertain: Accessor<boolean>;
     canStop: ChatRuntime["canStop"];
     busy: Accessor<boolean>;
     activity: Accessor<RunActivity | null>;
@@ -399,6 +401,7 @@ export function createChatPageSurface(deps: ChatPageDeps): ChatPageSurface {
     attentionGroups: deps.attentionGroups,
     run: {
       status: runtime.chatStatus,
+      connectionUncertain: runtime.connectionUncertain,
       canStop: runtime.canStop,
       busy: runtime.busyChat,
       activity: runtime.activity,

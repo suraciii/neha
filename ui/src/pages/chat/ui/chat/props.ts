@@ -149,6 +149,9 @@ export interface ChatSessionPort {
   // header, its marks, and the composer all read this one word, so a Run the
   // page does not follow still shows in the Chat.
   status: Accessor<ChatStatus>;
+  // Offline or disconnected long enough that live work must not be claimed:
+  // spinners pause and Stop hides until a reconnect reconciles the state.
+  connectionUncertain?: Accessor<boolean>;
   // How this User's Messages behave while a Bot works when this send names no
   // one-shot choice of its own.
   inFlightMode: Accessor<InFlightMode>;

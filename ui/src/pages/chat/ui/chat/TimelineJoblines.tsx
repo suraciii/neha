@@ -214,6 +214,7 @@ export function WorkJobline(props: {
   voiceActive?: boolean;
   composerStop?: boolean;
   thread?: boolean;
+  paused?: boolean;
 }) {
   const voiceJobline = () => props.voiceActive === true;
   return (
@@ -227,7 +228,7 @@ export function WorkJobline(props: {
           ends its predecessor, so this row names the work without linking. */}
       <Show when={!voiceJobline()}>
         <div class="activity__head chat__job-head">
-          <Spinner size="sm" class="activity__job-spin" />
+          <Spinner size="sm" class="activity__job-spin" paused={props.paused} />
           <span class="activity__title">{t("chat.working")}</span>
         </div>
       </Show>

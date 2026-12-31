@@ -25,8 +25,15 @@ import {
 import { isRequestAnswered } from "./credentials";
 import { mergeQuestions } from "./questions";
 import type { RuntimeEpochs } from "./runtimeEpochs";
-import type { AttentionIdentities, ChatState } from "./store";
-import { markUnread, releaseRuns, rememberApprovalSeqs, seedRun, setWait } from "./store";
+import type { ActiveRunSnapshot, AttentionIdentities, ChatState } from "./store";
+import {
+  markUnread,
+  reconcileChatRuns,
+  rememberApprovalSeqs,
+  seedRun,
+  setWait,
+  snapshotActiveRuns,
+} from "./store";
 
 export interface CalibrationDeps {
   commands: Commands;
@@ -63,6 +70,8 @@ export interface CalibrationDeps {
   refreshActive(chat: Conversation, generation: number): Promise<void>;
   followNamed(run: string | null | undefined): void;
   clearFollowed(): void;
+  followedRun?: () => string | null;
+  clearGroupActivities?: (runs: Iterable<string>) => void;
 }
 
 // Whether a command failed because the Space predates it. An older Space
@@ -84,10 +93,11 @@ function isUnsupportedAttention(reason: unknown): boolean {
 }
 
 export function createCalibrationRuntime(deps: CalibrationDeps) {
-  function seedRunsFromLists(
+  function reconcileRunsFromLists(
     chats: readonly Chat[],
     groups: readonly Group[],
     groupsRead: boolean,
+    knownBeforeRead: ActiveRunSnapshot = {},
   ): void {
     // A resumed snapshot can carry a Group Message before the Group list.
     // Now that the kind is known, an unread mark deferred for an unread
@@ -100,13 +110,30 @@ export function createCalibrationRuntime(deps: CalibrationDeps) {
       }
       deps.clearPendingUnknownUnread();
     }
+    const retired = new Set<string>();
+    const retire = (runs: string[]) => {
+      for (const run of runs) retired.add(run);
+    };
     // The Space's word about each Chat becomes part of the page's own
     // projection of Runs, so a Run the page never saw an event for still
     // counts: its Chat waits while it waits, and its end lands on the Chat it
     // belongs to. A Run the page already heard end is not put back to work:
     // an answer about the record as it was does not unmake the User's news.
+    // Every Chat, including idle and failed ones, also retires the Runs the
+    // page held before this read that the Space no longer names.
     for (const chat of chats) {
       const run = chat.active_run;
+      const active = run && !deps.isSettled(run) ? [run] : [];
+      retire(
+        reconcileChatRuns(
+          deps.setChatState,
+          chat.id,
+          active,
+          knownBeforeRead[chat.id],
+          chat.status,
+          { preserveSiblings: true },
+        ),
+      );
       if (!run || deps.isSettled(run)) continue;
       deps.noteRun(run, chat.id, chat.bot);
       // The Space's answer about a screen wait is the authority for a Chat
@@ -119,10 +146,20 @@ export function createCalibrationRuntime(deps: CalibrationDeps) {
     }
     // A Group snapshot names every Run it follows, including Runs whose
     // diagnostics belong to another member. They contribute to the Group's
-    // aggregate state without becoming readable or stoppable here.
+    // aggregate state without becoming readable or stoppable here. The Group's
+    // active_runs list is authoritative for the Group's own projection too.
     for (const group of groups) {
-      for (const summary of group.active_runs) {
-        if (deps.isSettled(summary.run)) continue;
+      const activeRuns = group.active_runs.filter((summary) => !deps.isSettled(summary.run));
+      retire(
+        reconcileChatRuns(
+          deps.setChatState,
+          group.id,
+          activeRuns.map((summary) => summary.run),
+          knownBeforeRead[group.id],
+          group.status,
+        ),
+      );
+      for (const summary of activeRuns) {
         deps.noteRun(summary.run, group.id, summary.bot);
         if (summary.thread_id) deps.setThread?.(summary.run, summary.thread_id);
         seedRun(
@@ -138,11 +175,32 @@ export function createCalibrationRuntime(deps: CalibrationDeps) {
         deps.seedChat(group.id);
       }
     }
+    // A Conversation the lists no longer name keeps no stale active Runs. A
+    // standalone Board is not in these lists and keeps its live projection.
+    if (groupsRead) {
+      const listed = new Set<string>([
+        ...chats.map((chat) => chat.id),
+        ...groups.map((group) => group.id),
+      ]);
+      for (const id of Object.keys(knownBeforeRead)) {
+        if (listed.has(id) || deps.isBoardConversation(id)) continue;
+        retire(reconcileChatRuns(deps.setChatState, id, [], knownBeforeRead[id], "idle"));
+      }
+    }
+    if (retired.size > 0) {
+      deps.clearGroupActivities?.(retired);
+      const followed = deps.followedRun?.() ?? null;
+      if (followed !== null && retired.has(followed)) deps.clearFollowed();
+    }
   }
 
   async function calibrate(options?: { skipListsAndActive?: boolean }) {
     const skipListsAndActive = options?.skipListsAndActive === true;
     const session = deps.epochs.session();
+    // The page's own active Runs before the list read: only these may be
+    // retired by the answer, so a Run started while the read was in flight
+    // survives the older snapshot.
+    const knownActiveRunsBeforeRead = snapshotActiveRuns(deps.chat.runs);
     try {
       let chats: Chat[];
       let groups: Group[] = [];
@@ -186,7 +244,7 @@ export function createCalibrationRuntime(deps: CalibrationDeps) {
         // read here would reconnect the signed-out page before the stale-write
         // check below could stop it.
         if (session !== deps.epochs.session()) return;
-        seedRunsFromLists(chats, groups, groupsRead);
+        reconcileRunsFromLists(chats, groups, groupsRead, knownActiveRunsBeforeRead);
       }
       // The read cannot answer for a request that landed while it was in
       // flight. Only what the page held before the read is retired by it; an
@@ -455,18 +513,6 @@ export function createCalibrationRuntime(deps: CalibrationDeps) {
         // User let work while the page was away, not the one it last heard
         // about.
         if (!isGroup(answered)) deps.followNamed(answered.active_run);
-        // A Chat the Space says holds no Run and is idle keeps nothing: the page
-        // lets go of the follow, the place it held in the queue and the Runs it
-        // still holds, so the composer opens again — and a read that is still on
-        // its way about a Run the Space no longer names is dropped when it
-        // lands, because the version it was sent with is no longer the page's.
-        if (
-          (!isGroup(answered) ? answered.active_run === null : answered.active_runs.length === 0) &&
-          answered.status === "idle"
-        ) {
-          deps.clearFollowed();
-          releaseRuns(deps.setChatState, answered.id);
-        }
         if (session !== deps.epochs.session()) return;
         if (isGroup(answered)) deps.updateChat({ activeGroup: answered });
         else deps.updateChat({ activeChat: answered });
@@ -553,5 +599,5 @@ export function createCalibrationRuntime(deps: CalibrationDeps) {
     if (!skipRefreshActive && deps.activeConversation())
       await deps.refreshActive(deps.activeConversation()!, deps.epochs.run());
   }
-  return { calibrate, seedRunsFromLists };
+  return { calibrate, reconcileRunsFromLists };
 }

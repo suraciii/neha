@@ -56,6 +56,37 @@ import {
 } from "./store";
 import type { UsageAdoption } from "./usage";
 
+// Whether a failed stop means the Run already ended or no longer exists. The
+// Space answers a stop on a finished Run as an invalid argument; an older
+// Space or a missing Run answers not_found. Either way the Run is settled, so
+// the page converges silently instead of offering a retry that cannot work.
+function runAlreadySettled(reason: unknown): boolean {
+  const code =
+    typeof reason === "object" &&
+    reason !== null &&
+    "code" in reason &&
+    typeof (reason as { code?: unknown }).code === "string"
+      ? (reason as { code: string }).code
+      : null;
+  if (code === "not_found") return true;
+  const message =
+    reason instanceof Error
+      ? reason.message
+      : typeof reason === "string"
+        ? reason
+        : typeof reason === "object" &&
+            reason !== null &&
+            typeof (reason as { message?: unknown }).message === "string"
+          ? (reason as { message: string }).message
+          : "";
+  if (code === "invalid_argument" || code === null) {
+    return /already finished|nothing to stop|no longer active|run not found|does not exist/i.test(
+      message,
+    );
+  }
+  return false;
+}
+
 export interface RunDeps {
   commands: Commands;
   epochs: RuntimeEpochs;
@@ -829,6 +860,25 @@ export function createRunRuntime(deps: RunDeps) {
       return true;
     } catch (reason) {
       if (generation === deps.epochs.run()) {
+        if (runAlreadySettled(reason)) {
+          const chatId = deps.registry.chatOf(run) ?? deps.activeId() ?? undefined;
+          const seeded = chatId !== undefined && deps.registry.isSeeded(chatId);
+          forgetRunAttention(deps.setChatState, run, cascade);
+          if (isFollowing(run)) {
+            finishFollowing(
+              run,
+              { failed: false, stopped: false, error: null },
+              deps.acceptedUsage(run),
+            );
+          } else {
+            settledRuns.add(run);
+            endRun(chatId, run, { failed: false, stopped: false, error: null });
+            deps.forgetPlan(run);
+          }
+          deps.queueRefresh();
+          if (!seeded) deps.queueCalibrate();
+          return true;
+        }
         deps.updateShell({ error: reason });
         deps.queueRefresh();
       }
@@ -916,6 +966,23 @@ export function createRunRuntime(deps: RunDeps) {
       if (followVersion !== sent) return false;
       if (expectedRun !== run) return false;
       if (followed && followed.run !== run) return false;
+      // A terminal Run the page still held for this Chat (for example a
+      // history read while `active_run` is already null) is recycled here so
+      // it cannot keep the Chat looking busy.
+      if (!isUnfinished(view.status) && !holds) {
+        const active = deps.chat.runs[chat.id]?.active;
+        if (active && run in active) {
+          const outcome = outcomeOf(view.status, view.error, viewErrorCode(view));
+          if (isFollowing(run)) {
+            finishFollowing(run, outcome);
+          } else {
+            settledRuns.add(run);
+            endRun(chat.id, run, outcome);
+            forgetRunAttention(deps.setChatState, run);
+            deps.forgetPlan(run);
+          }
+        }
+      }
       if (view.quiet) {
         quietRuns.add(run);
         if (expectedRun === run) expectRun(null);

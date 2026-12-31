@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { PlanEntry } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
 import { emitComputerChanged, runListItem, runTraceResult, space } from "@/test/fakeSpace";
-import { drain, element, openChat, record, useView, type View } from "@/test/view";
+import { drain, element, openChat, record, rosterRow, useView, type View } from "@/test/view";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
@@ -1536,5 +1536,93 @@ describe("App run activity", () => {
     await waitFor(() => expect(view.container.querySelector(".chat__loading")).toBeNull());
     expect(states(view)).toEqual(["Working 5/7"]);
     await waitFor(() => expect(title(view)).toBe("Line 6 · 5/7"));
+  });
+});
+
+describe("App working indicator honesty", () => {
+  function startWorkingRun(run = "r1"): void {
+    space.runs[run] = {
+      status: "running",
+      actions: [{ id: "a1", step: 1, tool: "shell", status: "running" }],
+    };
+    space.statuses.h1 = "working";
+    space.activeRuns.h1 = run;
+  }
+
+  function stopButton(view: View): HTMLButtonElement | null {
+    return view.queryByRole<HTMLButtonElement>("button", {
+      name: t("chat.stop.aria", { name: space.bot.name }),
+    });
+  }
+
+  function rosterWorking(view: View): boolean {
+    return rosterRow(view, space.bot.name).textContent?.includes(t("chat.working")) ?? false;
+  }
+
+  it("clears a stale working state across surfaces after a gapped reconnect snapshot", async () => {
+    startWorkingRun();
+    const view = await openChat();
+    await waitFor(() => expect(stopButton(view)).not.toBeNull());
+    await waitFor(() => expect(rosterWorking(view)).toBe(true));
+
+    // The cursor expired while the page was away: the Space now reports the
+    // Chat failed with no active Run.
+    space.runs.r1 = { status: "failed", error: "boom" };
+    space.statuses.h1 = "failed";
+    space.activeRuns.h1 = null;
+    flush(() => space.handlers?.onSnapshot?.([], "200", false));
+
+    await waitFor(() => expect(stopButton(view)).toBeNull());
+    await waitFor(() => expect(rosterWorking(view)).toBe(false));
+    await waitFor(() => expect(view.queryAllByText(t("chat.failed")).length).toBeGreaterThan(0));
+    expect(view.queryByText(t("chat.working"))).toBeNull();
+    expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(false);
+  });
+
+  it("hides Stop and pauses live work while offline, then restores it on online", async () => {
+    const original = Object.getOwnPropertyDescriptor(navigator, "onLine");
+    let online = true;
+    Object.defineProperty(navigator, "onLine", { configurable: true, get: () => online });
+    try {
+      startWorkingRun();
+      const view = await openChat();
+      await waitFor(() => expect(stopButton(view)).not.toBeNull());
+      await waitFor(() => expect(rosterWorking(view)).toBe(true));
+
+      online = false;
+      window.dispatchEvent(new Event("offline"));
+      flush();
+      await waitFor(() => expect(view.queryByText(t("connection.offline"))).not.toBeNull());
+      await waitFor(() => expect(stopButton(view)).toBeNull());
+      await waitFor(() => expect(rosterWorking(view)).toBe(false));
+      expect(view.queryByText(t("chat.working"))).toBeNull();
+
+      online = true;
+      window.dispatchEvent(new Event("online"));
+      flush();
+      await waitFor(() => expect(view.queryByText(t("connection.offline"))).toBeNull());
+      await waitFor(() => expect(stopButton(view)).not.toBeNull());
+      await waitFor(() => expect(rosterWorking(view)).toBe(true));
+    } finally {
+      if (original) Object.defineProperty(navigator, "onLine", original);
+      else Reflect.deleteProperty(navigator, "onLine");
+    }
+  });
+
+  it("converges quietly when Stop hits a Run that already finished", async () => {
+    startWorkingRun();
+    const view = await openChat();
+    await waitFor(() => expect(stopButton(view)).not.toBeNull());
+    // The Run ended on the Space before the click; the stale page still offers
+    // Stop, and the Space refuses it as already finished.
+    space.runs.r1 = { status: "succeeded" };
+    space.statuses.h1 = "idle";
+    space.activeRuns.h1 = null;
+    flush(() => fireEvent.click(stopButton(view) as HTMLButtonElement));
+
+    await waitFor(() => expect(stopButton(view)).toBeNull());
+    await waitFor(() => expect(rosterWorking(view)).toBe(false));
+    expect(view.queryByRole("alert")).toBeNull();
+    expect(view.queryByText(t("chat.work.stopFailed"))).toBeNull();
   });
 });
