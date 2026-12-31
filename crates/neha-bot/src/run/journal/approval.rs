@@ -107,9 +107,10 @@ fn script_metadata<'a>(
 /// The low-friction answer belongs only to the owner's watched solo work
 /// ([`neha_record::state::LocalTrustTier::OwnerWatched`]): a shared container,
 /// another User's Run, a Watcher, and an unattended Schedule keep their cards.
-/// A clean owner Schedule skips only its Local machine actions, in the local
-/// planner and only under the machine's `Allow` policy; it never takes the
-/// generic Minimal skip for Space MCP, management, or Automation writes.
+/// A clean owner Schedule skips its Local machine actions in the local planner
+/// through its own `schedule_local_allows` rule (`Run directly`, a consented
+/// `Ask once` Bot, or Minimal prompts), never through this generic skip, so
+/// Space MCP, management, and Automation writes keep their cards.
 pub fn minimal_prompts_may_skip(state: &State, run: &neha_record::state::RunView) -> bool {
     minimal_prompts_may_skip_with_taint(state, run, run.external_taint == Some(true))
 }
@@ -119,7 +120,9 @@ pub fn minimal_prompts_may_skip(state: &State, run: &neha_record::state::RunView
 ///
 /// External taint is still accepted by callers for future tightening; today
 /// only `OwnerWatched` qualifies and it never skips a tainted Automation
-/// create or update (that hard rule lives with the caller).
+/// create or update (that hard rule lives with the caller). A clean
+/// `OwnerSchedule` never takes this generic skip; its local planner applies its
+/// own policy, first-use consent, and Minimal-prompts predicate.
 pub fn minimal_prompts_may_skip_with_taint(
     state: &State,
     run: &neha_record::state::RunView,
@@ -628,14 +631,18 @@ fn plan_approval_bound_with_taint(
     let watched = tier == neha_record::state::LocalTrustTier::OwnerWatched;
     let scheduled = tier == neha_record::state::LocalTrustTier::OwnerSchedule;
     let owner_trusted = watched || scheduled;
+    // The machine's effective policy is read once so every Local shortcut
+    // below agrees on the same answer.
+    let policy = state.effective_local_execution_policy(&computer_view);
+    // A lasting first-use consent covers this (Bot, acting User, Computer):
+    // the owner's "Only {Bot}" answer or an explicit Computer Grant.
+    let bot_first_use_consented = state.first_use_allowed(bot.id, log.acting, computer);
     // A Group's FirstUseLocal answer covers its own Run only, so it counts
     // beside the lasting first-use allowance and never writes one. The
     // process-write gate below uses it too: a background process outlives the
     // Run that started it, so a later Run on the same machine may not inherit
     // an answer that other Run received.
-    let first_use = local
-        && !state.first_use_allowed(bot.id, log.acting, computer)
-        && !state.local_run_allowed(log.run);
+    let first_use = local && !bot_first_use_consented && !state.local_run_allowed(log.run);
     let approval_mode = state.approval_mode(log.acting);
     let never_ask = approval_mode == neha::record::ApprovalMode::NeverAsk
         && match tier {
@@ -644,6 +651,15 @@ fn plan_approval_bound_with_taint(
             neha_record::state::LocalTrustTier::UnattendedExternal
             | neha_record::state::LocalTrustTier::Shared => false,
         };
+    // The one authoritative predicate for a clean owner Schedule on a Local
+    // Computer: `Run directly`, a consented `Ask once` Bot, or Minimal prompts
+    // runs routine local work silently. External taint already downgraded the
+    // tier above and stays a defensive guard here; hard boundaries, explicit
+    // Ask rules, and `script_first_ask` are decided before this shortcut.
+    let schedule_local_allows = !external
+        && (policy == LocalExecutionPolicy::Allow
+            || (policy == LocalExecutionPolicy::AskFirst && bot_first_use_consented)
+            || never_ask);
     // A transfer that reads from an un-first-used AskFirst Local source asks
     // that source's owner once, unless Minimal prompts already skips routine
     // first-use cards in the owner's watched solo conversation. A target on
@@ -814,7 +830,6 @@ fn plan_approval_bound_with_taint(
         // non-lasting `FirstUseLocal` trap here and continues to the policy
         // gate below (where an un-first-used clean `AskFirst` wake offers the
         // normal lasting `LocalComputer` first-use card).
-        let policy = state.effective_local_execution_policy(&computer_view);
         let solo_allow_process_wake = local
             && tier != neha_record::state::LocalTrustTier::Shared
             && run.origin == neha::record::RunOrigin::ProcessEvent
@@ -854,16 +869,11 @@ fn plan_approval_bound_with_taint(
         // start had: another User's one-time confirmation, the owner's
         // per-machine policy, a shared container, and an unattended Run.
         if local && writes {
-            let policy = state.effective_local_execution_policy(&computer_view);
             let solo = tier != neha_record::state::LocalTrustTier::Shared;
             // The owner's own Schedule has its own three-mode rule below; the
             // owner's watched solo work keeps the attended policy shortcut.
             if scheduled {
-                if cross_run_background
-                    && first_use
-                    && !never_ask
-                    && policy != LocalExecutionPolicy::Allow
-                {
+                if cross_run_background && first_use && !schedule_local_allows {
                     return Ok(process_card(
                         ApprovalReason::Rule,
                         lasting_scope_at(judged, judged_cwd, style),
@@ -871,12 +881,12 @@ fn plan_approval_bound_with_taint(
                         false,
                     ));
                 }
-                // A clean owner Schedule on a Local Computer set to Run
-                // directly runs silently in every mode. An externally tainted
-                // Schedule lost its OwnerSchedule tier above and keeps the
-                // fail-closed reviewer card below; `!external` stays as a
-                // defensive guard.
-                if !external && policy == LocalExecutionPolicy::Allow {
+                // A clean owner Schedule runs silently in every mode through
+                // the shared local predicate: Run directly, a consented Ask
+                // once Bot, or Minimal prompts. An externally tainted Schedule
+                // lost its OwnerSchedule tier above and keeps the fail-closed
+                // reviewer card below; `!external` stays as a defensive guard.
+                if schedule_local_allows {
                     return Ok(ApprovalPlan::Allow(Dispatched {
                         script: None,
                         mcp: None,
@@ -1132,7 +1142,6 @@ fn plan_approval_bound_with_taint(
         // policy, the ownership/attendance boundaries, and the external-taint
         // Auto-review check below are the whole decision. Hosted and SSH
         // Computers keep their existing rules and grant cards untouched.
-        let policy = state.effective_local_execution_policy(&computer_view);
         // A 1:1 Chat and a non-public single-owner Group or Board carry the
         // same trust. A shared container, another User's message, and an
         // unattended Run never take the owner's Allow shortcut.
@@ -1476,18 +1485,20 @@ fn plan_approval_bound_with_taint(
             }
             return Ok(ApprovalPlan::Allow(local_dispatched()));
         }
-        // (b2) The owner's own scheduled Run follows three explicit modes:
-        // a Local Computer set to Run directly runs the owner's clean schedule
-        // silently in every mode; under Auto review the remaining mutations
+        // (b2) The owner's own scheduled Run follows one authoritative local
+        // predicate for routine work: a Local Computer set to Run directly, an
+        // Ask once Bot the owner already confirmed, or Minimal prompts runs a
+        // clean schedule silently. Under Auto review the remaining mutations
         // go to the reviewer against the schedule prompt, and a
         // declared-read-only script whose machine asks every time keeps its
         // card too. Otherwise Standard and Minimal prompts reuse the owner's
         // Allow rules and otherwise ask with a narrowed rule card that
         // "Always allow" can keep. It never raises a FirstUseLocal or Review
         // card, and never offers whole-machine lasting trust. A script the
-        // acting User never ran keeps its first-run confirmation here too:
-        // the manifest's read-only declaration vouches for the bytes, never
-        // for the User's consent to run this plugin.
+        // acting User never ran keeps its first-run confirmation here in
+        // Standard and Auto review (only Minimal prompts skips it): the
+        // manifest's read-only declaration vouches for the bytes, never for the
+        // User's consent to run this plugin.
         if scheduled {
             if script_first_ask && !never_ask {
                 return Ok(local_card(
@@ -1501,10 +1512,10 @@ fn plan_approval_bound_with_taint(
                 // The read-only proof skips only the taint card (a read-only
                 // shell pipeline here). The machine's own `AskEvery` policy
                 // still asks before a declared-read-only script runs.
-                // A clean Schedule on a Local Computer set to Run directly
-                // also runs silently under Auto review, matching Standard and
-                // Minimal prompts.
-                if !external && policy == LocalExecutionPolicy::Allow {
+                // A clean Schedule allowed by the shared local predicate (Run
+                // directly or a consented Ask once Bot) also runs silently
+                // under Auto review, matching Standard and Minimal prompts.
+                if schedule_local_allows {
                     return Ok(ApprovalPlan::Allow(local_dispatched()));
                 }
                 if !tainted_mutation && !script_policy_asks {
@@ -1517,7 +1528,7 @@ fn plan_approval_bound_with_taint(
                     false,
                 ));
             }
-            if policy == LocalExecutionPolicy::Allow {
+            if schedule_local_allows {
                 return Ok(ApprovalPlan::Allow(local_dispatched()));
             }
             if rule_decision == Some(Decision::Allow) {

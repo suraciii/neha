@@ -171,6 +171,48 @@ impl Panel {
             .insert(self.owner, mode);
     }
 
+    fn make_owner_schedule(&self) {
+        let work = Id::new();
+        let mut state = self.space.state.write().unwrap();
+        state.automation.insert(
+            work,
+            neha_record::state::AutomationView {
+                work,
+                bot: self.bot.id,
+                conversation: self.bot.chat,
+                creator: self.owner,
+                name: "nightly".to_owned(),
+                trigger: neha::record::AutomationTrigger::Schedule(
+                    neha::record::AutomationSchedule {
+                        every_seconds: Some(300),
+                        ..neha::record::AutomationSchedule::default()
+                    },
+                ),
+                prompt: "check the desktop".to_owned(),
+                prompt_author: Some(self.owner),
+                time_zone: "UTC".to_owned(),
+                paused: false,
+                done: false,
+                next_due: None,
+                failures: 0,
+                seq: neha::seq::Seq::ZERO,
+                trigger_generation: 0,
+                last_failed_run: None,
+                fingerprint: None,
+                can_manage: None,
+                workday_calendar_known: None,
+                webhook_secret_configured: false,
+                webhook_queued_count: 0,
+            },
+        );
+        let run = state.runs.get_mut(&self.run.id).expect("the Run");
+        run.origin = RunOrigin::Automation;
+        run.origin_attended = false;
+        run.origin_automation = Some(work);
+        run.automation = Some(work);
+        state.remove_attended_run(&self.run.id);
+    }
+
     fn grant_app(&self, allow_foreground: bool) {
         let mut state = self.space.state.write().unwrap();
         state
@@ -238,6 +280,37 @@ async fn a_new_application_merges_first_use_and_is_not_skipped_by_minimal_or_aut
                 also_allow_local: true,
             })
         );
+    }
+}
+
+#[tokio::test]
+async fn a_clean_owner_schedule_still_refuses_an_unauthorized_application() {
+    let panel = Panel::new().await;
+    panel.make_owner_schedule();
+    panel.allow_first_use();
+    panel.windows("Notes", "com.example.notes");
+    for policy in [
+        LocalExecutionPolicy::Allow,
+        LocalExecutionPolicy::AskFirst,
+        LocalExecutionPolicy::AskEvery,
+    ] {
+        panel.set_policy(policy);
+        for mode in [
+            ApprovalMode::Standard,
+            ApprovalMode::Auto,
+            ApprovalMode::NeverAsk,
+        ] {
+            panel.set_mode(mode);
+            let ApprovalPlan::Refuse(reason) =
+                panel.plan("app_observe", json!({"app": "app-1"})).await
+            else {
+                panic!("{mode:?}/{policy:?}: an unattended clean schedule must refuse app control");
+            };
+            assert!(
+                reason.contains("watching this conversation"),
+                "{mode:?}/{policy:?}: unexpected refusal: {reason}"
+            );
+        }
     }
 }
 

@@ -4818,6 +4818,43 @@ mod approval {
     }
 
     #[tokio::test]
+    async fn a_scheduled_run_still_asks_before_an_always_ask_script() {
+        use neha::record::ApprovalMode;
+
+        let panel = panel_with("local", false, None).await;
+        make_owner_schedule(&panel);
+        panel.allow_first_use();
+        add_script_skill(&panel, "email", "mail-send.sh", true, false, false, false);
+        let arguments = json!({
+            "skill": "email",
+            "script": "mail-send.sh",
+            "arguments": ["--to", "ada@example.com"],
+        });
+        for policy in [
+            LocalExecutionPolicy::Allow,
+            LocalExecutionPolicy::AskFirst,
+            LocalExecutionPolicy::AskEvery,
+        ] {
+            panel.set_policy(policy);
+            for mode in [
+                ApprovalMode::Standard,
+                ApprovalMode::Auto,
+                ApprovalMode::NeverAsk,
+            ] {
+                set_mode(&panel, mode);
+                let card = wait_card(panel.plan("run_skill_script", arguments.clone()));
+                assert_eq!(
+                    card.reason,
+                    ApprovalReason::Rule,
+                    "{mode:?}/{policy:?}: an always-ask script must wait on a clean schedule"
+                );
+                assert!(!card.auto_review);
+                assert!(card.lasting_scope.is_none());
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn a_confirmed_declared_read_only_script_keeps_the_track_c_exemption() {
         use neha::record::{ApprovalMode, RunOrigin};
 

@@ -2751,9 +2751,9 @@ fn minimal_prompts_never_skip_a_tainted_automation_write() {
         "Standard never skips a tainted Automation write"
     );
     // A clean OwnerSchedule never takes the generic Minimal skip: its Local
-    // machine actions are handled by the local planner under the Allow policy
-    // only, and unattended Space MCP, management, or Automation writes keep
-    // their cards.
+    // machine actions are handled by the local planner's own predicate (Run
+    // directly, a consented Ask once Bot, or Minimal prompts), and unattended
+    // Space MCP, management, or Automation writes keep their cards.
     let work = neha::id::Id::new();
     state.automation.insert(
         work,
