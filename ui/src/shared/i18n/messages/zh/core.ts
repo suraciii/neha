@@ -647,6 +647,8 @@ const core: Record<CoreKey, string> = {
   "desktop.update.error.verificationFailed": "无法验证下载的更新文件，请重新检查更新。",
   "desktop.update.failed": "无法检查更新",
   "desktop.update.installing": "正在安装更新…",
+  "desktop.update.nightly.confirm":
+    "重启 Neha 以安装每日构建 #{run}？本地 Space 与本地电脑将暂时停止。",
   "desktop.update.nightly.downloading": "正在下载每日构建 #{run}（{progress}%）",
   "desktop.update.nightly.info":
     "每日构建自动在后台下载并等你重启安装，不会自动切回正式版。如需改用正式版，请待兼容正式版发布后手动安装或从备份恢复。",

@@ -193,13 +193,13 @@ turning password sign-in off.
 
 ### Computer update sources
 
-The Space gives Local Computers a same-origin update path. By default it fetches the official release for the Space's version from GitHub Releases, verifies the signed manifest and archive digest, and caches the verified bytes on Pod-local disk. An Operator can prefer a releases directory or a mirror, or explicitly allow the Space's own executable.
+The Space gives Local Computers a same-origin update path. By default it fetches the official release for the Space's version from the official release feed — GitHub Releases, or the official CDN at `https://dl.neha.bot/releases` in official builds — verifies the signed manifest and archive digest, and caches the verified bytes on Pod-local disk. An Operator can prefer a releases directory or a mirror, or explicitly allow the Space's own executable.
 
 | Variable | Value | What it controls |
 | --- | --- | --- |
 | `NEHA_COMPUTER_RELEASES_DIR` | Directory path | Preferred local source containing `manifest.json`, `manifest.json.sig`, and the release archives. |
 | `NEHA_COMPUTER_UPDATE_PUBKEY` | Ed25519 public key in base64url or hex | Key for operator manifests. Set it on the Space and each Computer installing those releases; official upstream always uses the built-in key. |
-| `NEHA_COMPUTER_UPDATE_UPSTREAM` | Release base URL | Mirror of official signed releases. The default is `https://github.com/suraciii/neha/releases/download/v{version}` with the Space's version substituted. |
+| `NEHA_COMPUTER_UPDATE_UPSTREAM` | Release base URL | Mirror of official signed releases. The default is the build's official release base URL (`https://dl.neha.bot/releases` in official builds, otherwise `https://github.com/suraciii/neha/releases`), with `/download/v{version}` and the Space's version substituted. |
 | `NEHA_COMPUTER_ALLOW_TRUSTED_SPACE_BUILD` | Exactly `1` | Allows the Space's own executable as a last source, only for Computers with the same target triple as the Space. |
 | `NEHA_COMPUTER_UPDATE_CACHE_DIR` | Directory path | Verified artifact cache. The default is `$NEHA_HOME/computer-updates/artifacts`. |
 
@@ -258,11 +258,11 @@ Point `NEHA_CLIENT_DOWNLOADS_DIR` at the same directory to serve what the comman
 
 ### Official update feeds and Nightly
 
-Official clients update from official feeds by default, independent of the Space they connect to. Desktop and Android Release builds use GitHub Releases, Nightly desktop builds use the official R2 Nightly feed at `/nightly/`, and containers pull `ghcr.io/suraciii`. A self-hosted Deployment does not need to run its own update feed; [Install Neha](install.md#self-hosting-and-update-feeds) lists the mirroring options.
+Official clients update from official feeds by default, independent of the Space they connect to. Desktop and Android Release builds use the official release feed, published on GitHub Releases and served through the official CDN at `https://dl.neha.bot/releases`; Nightly desktop builds use the official Nightly feed at `https://dl.neha.bot/nightly/`; and containers pull `ghcr.io/suraciii`. A self-hosted Deployment does not need to run its own update feed; [Install Neha](install.md#self-hosting-and-update-feeds) lists the mirroring options.
 
 With `NEHA_IMAGE_REGISTRY` or Kustomize image overrides, mirror every image the stack uses on the same tag, including `neha-worker`. `neha deployment downloads sync` mirrors Release installers only, not Nightly.
 
-To run a self-hosted Nightly deployment, set `NEHA_IMAGE_TAG=nightly` (or pin `nightly-YYYYMMDD-g<sha7>`) on `linux/amd64`, back up, and pull `neha-worker:nightly` explicitly. Install Neha Desktop from the official R2 Nightly feed at `/nightly/`; it follows that feed automatically. For an independent CLI or Local Computer paired to a Nightly Space, set `NEHA_COMPUTER_ALLOW_TRUSTED_SPACE_BUILD=1` on the Space and opt in with `neha update --trust-space-builds`, `NEHA_COMPUTER_TRUST_SPACE_BUILDS=1`, or `trust_space_builds: true`.
+To run a self-hosted Nightly deployment, set `NEHA_IMAGE_TAG=nightly` (or pin `nightly-YYYYMMDD-g<sha7>`) on `linux/amd64`, back up, and pull `neha-worker:nightly` explicitly. Install Neha Desktop from the official Nightly feed at `https://dl.neha.bot/nightly/` (see [Release channels](install.md#release-channels) for how to find the current installer); it follows that feed automatically. For an independent CLI or Local Computer paired to a Nightly Space, set `NEHA_COMPUTER_ALLOW_TRUSTED_SPACE_BUILD=1` on the Space and opt in with `neha update --trust-space-builds`, `NEHA_COMPUTER_TRUST_SPACE_BUILDS=1`, or `trust_space_builds: true`.
 
 Fully offline intranets cannot reach the official Nightly feed. Use Release images with `NEHA_CLIENT_DOWNLOADS_DIR`, `NEHA_COMPUTER_RELEASES_DIR`, and a private container registry instead.
 
@@ -366,7 +366,7 @@ Direct connections from mainland China to public package registries and model ho
 
 An Operator may set public mirrors for a deployment's install and build commands. A Bot may retry a timed-out download with a public mirror after the User adds the skill recipe below. Neither path overrides a proxy or private source that the User set explicitly.
 
-The desktop and Android app update channels, and `agent-desktop`, keep using GitHub Releases. This guide does not change them. [Skills](skills.md) covers how a Bot loads a skill. The desktop managed office runtime has its own `NEHA_UV_MIRROR` setting; see [Managed office runtime](computer.md#managed-office-runtime).
+The desktop and Android app update channels use the official release feeds (GitHub Releases and the official CDN at `dl.neha.bot`), and `agent-desktop` keeps using GitHub Releases. This guide does not change them. [Skills](skills.md) covers how a Bot loads a skill. The desktop managed office runtime has its own `NEHA_UV_MIRROR` setting; see [Managed office runtime](computer.md#managed-office-runtime).
 
 ### Set mirrors for a deployment
 

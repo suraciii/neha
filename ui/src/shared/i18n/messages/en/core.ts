@@ -714,6 +714,8 @@ const core = {
     "The downloaded update could not be verified. Check for updates again.",
   "desktop.update.failed": "Could not check for updates",
   "desktop.update.installing": "Installing update…",
+  "desktop.update.nightly.confirm":
+    "Restart Neha to install Nightly #{run}? Local Space and Local Computer will stop temporarily.",
   "desktop.update.nightly.downloading": "Downloading Nightly #{run} ({progress}%)",
   "desktop.update.nightly.info":
     "Nightly builds download in the background and wait for your restart. They never switch back to Release automatically; install a compatible release or restore a backup to move back.",
