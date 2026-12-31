@@ -7556,6 +7556,7 @@ mod journal {
                 budget: None,
                 meter: None,
                 cache_key: None,
+                on_rate_limit: None,
                 overflow_attempted: false,
             },
             trusted_mcp: neha_bot::run::TrustedMcp::default(),

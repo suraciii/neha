@@ -1573,7 +1573,8 @@ impl BotModelPort for BareModelClient {
             .with_provider_scope(call.provider_scope)
             .with_reads_images(call.reads_images)
             .with_vendor(call.vendor)
-            .with_cache_key(call.cache_key.clone());
+            .with_cache_key(call.cache_key.clone())
+            .with_rate_limit_sink(call.on_rate_limit.clone());
             if let Some(guard) = call.budget {
                 model = model.with_budget_guard(guard);
             }
@@ -2205,7 +2206,8 @@ impl BotModelPort for PlaneModel {
             .with_provider_scope(call.provider_scope)
             .with_reads_images(call.reads_images)
             .with_vendor(call.vendor)
-            .with_cache_key(call.cache_key.clone());
+            .with_cache_key(call.cache_key.clone())
+            .with_rate_limit_sink(call.on_rate_limit.clone());
             if let Some(guard) = call.budget {
                 model = model.with_budget_guard(guard);
             }
@@ -2229,10 +2231,12 @@ impl BotModelPort for PlaneModel {
                     let (delta, restart) = (Arc::clone(&sink), Arc::clone(&sink));
                     let (delta_flag, restart_flag) = (Arc::clone(&flag), flag);
                     let run = call.run;
+                    let runs = Arc::clone(&self.plane.runs);
                     model = model
                         .with_text_delta(Some(Arc::new(move |delta_text| {
                             let seen = if !delta_text.trim().is_empty() {
                                 delta_flag.store(true, std::sync::atomic::Ordering::Release);
+                                runs.note_subagent_first_delta(run);
                                 true
                             } else {
                                 delta_flag.load(std::sync::atomic::Ordering::Acquire)
@@ -2259,10 +2263,13 @@ impl BotModelPort for PlaneModel {
                 }
                 (None, Some(flag)) => {
                     let (delta_flag, restart_flag) = (Arc::clone(&flag), flag);
+                    let run = call.run;
+                    let runs = Arc::clone(&self.plane.runs);
                     model = model
                         .with_text_delta(Some(Arc::new(move |delta_text| {
                             if !delta_text.trim().is_empty() {
                                 delta_flag.store(true, std::sync::atomic::Ordering::Release);
+                                runs.note_subagent_first_delta(run);
                             }
                         })))
                         .with_text_restart(Some(Arc::new(move || {
@@ -2347,6 +2354,7 @@ impl BotModelPort for PlaneModel {
                 native_web_search: None,
                 on_text_delta: None,
                 on_text_restart: None,
+                on_rate_limit: None,
             };
             let started = std::time::Instant::now();
             match self

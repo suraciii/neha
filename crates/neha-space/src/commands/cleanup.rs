@@ -37,6 +37,7 @@ fn release_ended_screen_leases(screens: &crate::screens::Screens, events: &[Even
 pub(crate) fn release_ended_runs(runs: &neha_bot::run::RunQueue, events: &[Event]) {
     for ended in ended_runs(events) {
         runs.cancel_run(ended);
+        runs.note_subagent_settled(ended);
         runs.release_first_use_for_run(ended);
     }
 }

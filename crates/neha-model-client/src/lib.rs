@@ -316,6 +316,9 @@ pub struct ChatRequest<'a> {
     /// discards what it showed. It runs only when the failed attempt emitted
     /// at least one text increment.
     pub on_text_restart: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Called for each Provider attempt that answered HTTP 429, before the
+    /// client retries or returns the failure.
+    pub on_rate_limit: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 /// The sink that receives a reply's text increments while they stream in.
@@ -1029,6 +1032,11 @@ impl ModelClient {
                     return Ok(reply);
                 }
                 Err(error) => {
+                    if matches!(error, ModelError::RateLimited { .. })
+                        && let Some(sink) = &request.on_rate_limit
+                    {
+                        contained(|| sink());
+                    }
                     let attempt_usage = error.usage().unwrap_or_default();
                     let attempt_cost = error.reported_cost_micro_usd();
                     if let Some(meter) = meter
@@ -1223,7 +1231,7 @@ fn contained(callback: impl FnOnce()) {
         tracing::warn!(
             target: "neha::model",
             event = "model.callback_panicked",
-            "a text streaming callback panicked; the reply continues without it"
+            "a Model callback panicked; the reply continues without it"
         );
     }
 }
@@ -2747,6 +2755,7 @@ mod tests {
             native_web_search: None,
             on_text_delta: None,
             on_text_restart: None,
+            on_rate_limit: None,
         }
     }
 
@@ -3613,6 +3622,49 @@ mod tests {
         ));
         assert_eq!(error.code(), neha::error::ErrorCode::RateLimited);
         assert_eq!(attempts.load(Ordering::SeqCst), 5);
+        task.abort();
+    }
+
+    #[tokio::test]
+    async fn a_rate_limit_reports_every_429_attempt_before_retrying() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        let attempts = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&attempts);
+        let app = Router::new().route(
+            "/v1/chat/completions",
+            post(move || {
+                let seen = Arc::clone(&seen);
+                async move {
+                    seen.fetch_add(1, Ordering::SeqCst);
+                    (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        [(axum::http::header::RETRY_AFTER, "0")],
+                        "slow down",
+                    )
+                        .into_response()
+                }
+            }),
+        );
+        let (base, task) = provider(app).await;
+        let client = ModelClient::fast_retry().unwrap();
+        let reported = Arc::new(AtomicUsize::new(0));
+        let reported_for_hook = Arc::clone(&reported);
+        let mut request = request(&base, "sk-test");
+        request.on_rate_limit = Some(Arc::new(move || {
+            reported_for_hook.fetch_add(1, Ordering::SeqCst);
+        }));
+
+        let error = client.chat(request).await.unwrap_err();
+
+        assert!(matches!(error, ModelError::RateLimited { .. }));
+        assert_eq!(attempts.load(Ordering::SeqCst), 5);
+        assert_eq!(
+            reported.load(Ordering::SeqCst),
+            5,
+            "the hook hears each 429 attempt, including the retried ones"
+        );
         task.abort();
     }
 

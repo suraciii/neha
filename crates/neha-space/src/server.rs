@@ -2081,6 +2081,27 @@ pub mod test_support {
             self.server.runs.set_retry_delays_for_test(delays);
         }
 
+        /// Overrides the Subagent launch cadence on this Space's Run queue.
+        pub fn set_subagent_launch_interval_for_test(&self, interval: std::time::Duration) {
+            self.server
+                .runs
+                .set_subagent_launch_interval_for_test(interval);
+        }
+
+        /// Overrides the Subagent Leader warmup timeout on this Space's Run queue.
+        pub fn set_subagent_warmup_timeout_for_test(&self, timeout: std::time::Duration) {
+            self.server
+                .runs
+                .set_subagent_warmup_timeout_for_test(timeout);
+        }
+
+        /// Restricts one Provider's Subagent dispatch quota for a throttle test.
+        pub fn set_subagent_provider_quota_for_test(&self, provider: neha::id::Id, quota: usize) {
+            self.server
+                .runs
+                .set_subagent_provider_quota_for_test(&provider.to_string(), quota);
+        }
+
         /// Returns a clone of this Space's recorded-event broadcast sender.
         #[must_use]
         pub fn events_sender_for_test(

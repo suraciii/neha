@@ -559,6 +559,7 @@ impl Assist {
                 native_web_search: None,
                 on_text_delta: None,
                 on_text_restart: None,
+                on_rate_limit: None,
             };
             deferred.set_inner(Arc::clone(&meter));
             self.client

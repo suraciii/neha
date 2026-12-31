@@ -6043,6 +6043,7 @@ mod compaction {
             budget: None,
             meter: None,
             cache_key: Some("neha:cache".to_owned()),
+            on_rate_limit: None,
             overflow_attempted: false,
         }
     }

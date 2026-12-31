@@ -19,6 +19,7 @@
 
 mod compaction;
 mod delivery;
+mod dispatch;
 mod first_use;
 mod guards;
 mod pump;
@@ -33,6 +34,12 @@ mod tests;
 
 pub(crate) use compaction::*;
 pub use delivery::*;
+pub use dispatch::{
+    DEFAULT_SUBAGENT_LAUNCH_INTERVAL, DEFAULT_SUBAGENT_WARMUP_TIMEOUT,
+    PROVIDER_RATE_LIMIT_RECOVERY_DELAY, PROVIDER_RATE_LIMIT_RECOVERY_STEP_INTERVAL,
+    PROVIDER_RATE_LIMIT_SHRINK_INTERVAL,
+};
+pub(crate) use dispatch::{DispatchAttempt, SubagentDispatch};
 pub use first_use::*;
 pub use guards::*;
 pub use pump::*;
