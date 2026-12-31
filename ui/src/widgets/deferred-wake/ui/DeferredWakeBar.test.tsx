@@ -160,4 +160,87 @@ describe("DeferredWakeBar", () => {
     expect(view.queryByText("Thread A stale")).toBeNull();
     expect(view.getByText("Thread B wake")).toBeTruthy();
   });
+
+  it("issues one refresh without flickering empty on WS reconnect", async () => {
+    const [revision, setRevision] = createSignal(1);
+    let resolveReconnect!: (value: { wakes: DeferredWakeItem[] }) => void;
+    let calls = 0;
+    const { commands, command, emit } = fakeCommands(
+      async () => {
+        calls += 1;
+        if (calls === 1) return { wakes: [wakeItem({ reason: "Initial wake" })] };
+        return new Promise<{ wakes: DeferredWakeItem[] }>((resolve) => {
+          resolveReconnect = resolve;
+        });
+      },
+      { revision, supported: () => true },
+    );
+
+    const view = render(() => <DeferredWakeBar chatId="chat-1" commands={commands} />);
+    expect(await view.findByText("Initial wake")).toBeTruthy();
+    expect(command).toHaveBeenCalledTimes(1);
+
+    // Simulate ws.ts reconnect: emits ("", undefined) and increments connectionRevision.
+    emit("", undefined);
+    setRevision(2);
+    await waitFor(() => expect(command).toHaveBeenCalledTimes(2));
+    // Existing wakes remain visible (no empty flicker) while the single refresh is in flight.
+    expect(view.getByText("Initial wake")).toBeTruthy();
+
+    resolveReconnect({ wakes: [wakeItem({ reason: "Refreshed wake" })] });
+    expect(await view.findByText("Refreshed wake")).toBeTruthy();
+    expect(command).toHaveBeenCalledTimes(2);
+  });
+
+  it("filters change events strictly to the exact (chatId, threadId) scope", async () => {
+    const root = fakeCommands(async () => ({ wakes: [wakeItem({ reason: "Root wake" })] }));
+    const rootView = render(() => <DeferredWakeBar chatId="chat-1" commands={root.commands} />);
+    expect(await rootView.findByText("Root wake")).toBeTruthy();
+    expect(root.command).toHaveBeenCalledTimes(1);
+
+    // Root chat ignores thread-scoped wake changes and other chats.
+    root.emit("chat-1", "thread-1");
+    root.emit("chat-2", undefined);
+    await Promise.resolve();
+    expect(root.command).toHaveBeenCalledTimes(1);
+
+    // Root chat refreshes on root-scoped wake changes for the same chat.
+    root.emit("chat-1", undefined);
+    await waitFor(() => expect(root.command).toHaveBeenCalledTimes(2));
+
+    const thread = fakeCommands(async () => ({
+      wakes: [wakeItem({ chat: "chat-1", thread: "thread-1", reason: "Thread wake" })],
+    }));
+    const threadView = render(() => (
+      <DeferredWakeBar chatId="chat-1" threadId="thread-1" commands={thread.commands} />
+    ));
+    expect(await threadView.findByText("Thread wake")).toBeTruthy();
+    expect(thread.command).toHaveBeenCalledTimes(1);
+
+    // Thread ignores root-scoped and sibling-thread wake changes.
+    thread.emit("chat-1", undefined);
+    thread.emit("chat-1", "thread-2");
+    await Promise.resolve();
+    expect(thread.command).toHaveBeenCalledTimes(1);
+
+    thread.emit("chat-1", "thread-1");
+    await waitFor(() => expect(thread.command).toHaveBeenCalledTimes(2));
+  });
+
+  it("preserves existing wakes when a refresh fails transiently", async () => {
+    let calls = 0;
+    const { commands, command, emit } = fakeCommands(async () => {
+      calls += 1;
+      if (calls === 1) return { wakes: [wakeItem({ reason: "Keep me visible" })] };
+      throw new Error("temporary network failure");
+    });
+
+    const view = render(() => <DeferredWakeBar chatId="chat-1" commands={commands} />);
+    expect(await view.findByText("Keep me visible")).toBeTruthy();
+
+    emit("chat-1", undefined);
+    await waitFor(() => expect(command).toHaveBeenCalledTimes(2));
+    await Promise.resolve();
+    expect(view.getByText("Keep me visible")).toBeTruthy();
+  });
 });

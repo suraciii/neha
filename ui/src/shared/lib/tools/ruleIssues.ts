@@ -2,10 +2,24 @@
 // act on. Approvals lists rules across every Bot the reader owns, and the Bot
 // panel lists one Bot's rules; both read the same answer.
 import type { Bot, Computer, Rule } from "@/shared/api";
+import type { MessageKey } from "@/shared/i18n";
 import { isCurrentComputer } from "@/shared/lib/computers";
-import { isComputerTool } from "@/shared/lib/tools";
+import { isComputerTool } from "./computerTool";
 
 export type RuleTargetIssue = "gone" | "unpaired" | "revoked" | "ssh-unbound";
+
+export function ruleIssueKey(issue: RuleTargetIssue): MessageKey {
+  switch (issue) {
+    case "gone":
+      return "botGrants.rules.saved.gone";
+    case "unpaired":
+      return "settings.approvals.rules.unpaired";
+    case "revoked":
+      return "settings.approvals.rules.revoked";
+    case "ssh-unbound":
+      return "botGrants.rules.saved.sshUnbound";
+  }
+}
 
 // The Computers a new deterministic rule may target: a paired Local/SSH Home,
 // and every paired Local/SSH Computer Grant. A Hosted Home runs Computer tools

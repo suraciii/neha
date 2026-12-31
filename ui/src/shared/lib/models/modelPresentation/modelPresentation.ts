@@ -2,7 +2,7 @@ import type { AccountCreditSummary, Bot, CatalogVendor, Model, Provider } from "
 import { locale, t } from "@/shared/i18n";
 import { distinctName } from "@/shared/lib/computers";
 import { vendorDisplayName } from "@/shared/lib/domain";
-import { pricingIsFree } from "@/shared/lib/usage";
+import { pricingIsFree } from "../modelPricing";
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 

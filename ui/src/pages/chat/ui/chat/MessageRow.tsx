@@ -1165,6 +1165,7 @@ export default function MessageRow(props: {
               waitingThreadIds={props.view.waitingThreadIds}
               rootTask={rootTask()}
               phone={groupPhone()}
+              connectionUncertain={chat.session.connectionUncertain?.() === true}
               groupAvatar={groupAvatar}
               replyLabel={replyLabel}
               onOpen={() => props.actions.onOpenThread?.(message.id)}

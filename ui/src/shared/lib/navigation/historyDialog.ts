@@ -1,4 +1,5 @@
 import { createEffect, createSignal, onCleanup, untrack } from "solid-js";
+import { type BoundedHistoryBackHandle, stepHistoryBackBounded } from "./boundedHistoryBack";
 
 interface HistoryState {
   [key: string]: unknown;
@@ -94,6 +95,12 @@ export function createHistoryDialog({
   const [open, setOpen] = createSignal(recorded());
   let disposed = false;
   let closing = false;
+  let pendingBack: BoundedHistoryBackHandle | null = null;
+
+  function cancelPendingBack(): void {
+    pendingBack?.cancel();
+    pendingBack = null;
+  }
 
   // Opens the dialog and gives a phone one history step for it. `replace`
   // hands the dialog the current entry instead of adding a step, for a task
@@ -101,6 +108,8 @@ export function createHistoryDialog({
   // one.
   function show(options: { replace?: boolean } = {}): void {
     if (disposed) return;
+    cancelPendingBack();
+    closing = false;
     const wasOpen = open();
     if (!wasOpen) setOpen(true);
     if (!isMobile() || recorded()) return;
@@ -120,7 +129,15 @@ export function createHistoryDialog({
     if (disposed || !open() || closing) return;
     if (isMobile() && recorded()) {
       closing = true;
-      history.back();
+      cancelPendingBack();
+      pendingBack = stepHistoryBackBounded(() => {
+        pendingBack = null;
+        if (disposed || !closing) return;
+        closing = false;
+        setOpen(false);
+        if (recorded()) history.replaceState(withoutMarker(), "");
+        onClose?.();
+      });
       return;
     }
     setOpen(false);
@@ -135,6 +152,8 @@ export function createHistoryDialog({
   // uses dismiss() instead.
   function leave(): boolean {
     if (disposed) return false;
+    cancelPendingBack();
+    closing = false;
     const hadRecorded = recorded();
     setOpen(false);
     baseState = null;
@@ -146,11 +165,14 @@ export function createHistoryDialog({
   // the dialog now; the caller's replaceState consumes the marker.
   function dismiss(): void {
     if (disposed) return;
+    cancelPendingBack();
+    closing = false;
     setOpen(false);
     baseState = null;
   }
 
   function onPopState(): void {
+    cancelPendingBack();
     const wasOpen = open();
     const wasClosing = closing;
     closing = false;
@@ -186,6 +208,8 @@ export function createHistoryDialog({
   window.addEventListener("popstate", onPopState);
   onCleanup(() => {
     disposed = true;
+    cancelPendingBack();
+    closing = false;
     window.removeEventListener("popstate", onPopState);
     if (recorded()) history.replaceState(withoutMarker(), "");
   });

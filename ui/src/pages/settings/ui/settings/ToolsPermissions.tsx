@@ -7,6 +7,7 @@ import {
   groupRulesForDisplay,
   presentRuleItem,
   type RuleTargetIssue,
+  ruleIssueKey,
   ruleIssueOf,
   ruleTargets,
 } from "@/shared/lib/tools";
@@ -420,19 +421,6 @@ export default function ToolsPermissions(props: ToolsPermissionsProps) {
       : computerDisplayName(known, props.computers);
   };
 
-  function ruleIssueText(issue: RuleTargetIssue): string {
-    switch (issue) {
-      case "gone":
-        return t("botGrants.rules.saved.gone");
-      case "unpaired":
-        return t("settings.approvals.rules.unpaired");
-      case "revoked":
-        return t("settings.approvals.rules.revoked");
-      case "ssh-unbound":
-        return t("botGrants.rules.saved.sshUnbound");
-    }
-  }
-
   const displayItems = createMemo(() => groupRulesForDisplay(props.rules, props.bots));
   const itemKey = (item: DisplayedRuleItem) => item.ruleIds.join("|");
   const presentationOf = (item: DisplayedRuleItem) =>
@@ -542,7 +530,7 @@ export default function ToolsPermissions(props: ToolsPermissionsProps) {
             {(issue) => (
               <span class="approvals-row__hint approvals-rule-row__issue">
                 <Icon name="alert" size="sm" />
-                {ruleIssueText(issue)}
+                {t(ruleIssueKey(issue))}
               </span>
             )}
           </For>

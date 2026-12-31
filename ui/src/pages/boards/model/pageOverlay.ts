@@ -1,11 +1,10 @@
 import { createEffect, createSignal, onCleanup, onSettled, untrack } from "solid-js";
+import { type BoundedHistoryBackHandle, stepHistoryBackBounded } from "@/shared/lib/navigation";
 
 interface BoardPageState {
   board: string;
   page: string;
 }
-
-const POPSTATE_WAIT_MS = 300;
 
 function recordedPage(board: string): string | null {
   if (board === "") return null;
@@ -64,27 +63,30 @@ export function createBoardPageOverlay(boardId: () => string) {
     if (pushed && recordedPage(board) !== null) {
       pushed = false;
       return new Promise<void>((resolve) => {
-        let timer: number | undefined;
-        const done = () => {
-          if (timer !== undefined) {
-            window.clearTimeout(timer);
-            timer = undefined;
-          }
-          window.removeEventListener("popstate", done);
-          if (cancelPendingClose === done) cancelPendingClose = null;
+        let settled = false;
+        let handle: BoundedHistoryBackHandle | null = null;
+        const settle = () => {
+          if (settled) return;
+          settled = true;
+          if (cancelPendingClose === cancel) cancelPendingClose = null;
           resolve();
         };
-        cancelPendingClose = done;
-        window.addEventListener("popstate", done);
-        timer = window.setTimeout(() => {
-          // A restored tab at the start of its history can step nowhere:
-          // history.back() leaves the entry in place and fires no popstate.
-          if (untrack(openPage) === null && recordedPage(board) !== null) {
-            history.replaceState({ ...(history.state ?? {}), nehaBoardPage: null }, "");
-          }
-          done();
-        }, POPSTATE_WAIT_MS);
-        history.back();
+        const cancel = () => {
+          handle?.cancel();
+          settle();
+        };
+        cancelPendingClose = cancel;
+        handle = stepHistoryBackBounded(
+          () => {
+            // A restored tab at the start of its history can step nowhere:
+            // history.back() leaves the entry in place and fires no popstate.
+            if (untrack(openPage) === null && recordedPage(board) !== null) {
+              history.replaceState({ ...(history.state ?? {}), nehaBoardPage: null }, "");
+            }
+            settle();
+          },
+          { onPopState: settle },
+        );
       });
     }
     pushed = false;

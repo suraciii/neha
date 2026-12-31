@@ -104,6 +104,7 @@ export interface ResolveTaskLiveOptions {
   groupWaitingRun?: boolean;
   runningProcesses: number;
   liveSourcesReady: boolean;
+  connectionUncertain?: boolean;
 }
 
 export function groupThreadRunSignals(
@@ -136,6 +137,7 @@ export function isLiveInfoNotRunning(
 }
 
 export function resolveTaskLiveInfo(options: ResolveTaskLiveOptions): TaskLiveInfo | null {
+  if (options.connectionUncertain === true) return null;
   const waiting = options.waiting || options.groupWaitingRun === true;
   const activeRun = options.task.active_run !== null || options.groupActiveRun === true;
   if (!waiting && !activeRun && options.runningProcesses === 0 && !options.liveSourcesReady) {

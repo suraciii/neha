@@ -12,6 +12,7 @@
 
 import type { CatalogRefresh, CatalogStatus } from "@/generated/catalog";
 import type {
+  ApprovalCardFull,
   AutomationCreateResult,
   AutomationFireResult,
   AutomationWebhookSecretResult,
@@ -43,7 +44,6 @@ import type {
 import { spaceEndpoints } from "@/generated/endpoints";
 import type { ErrorCode } from "@/generated/error";
 import type { FlagReason, FlagStage, LabsScope } from "@/generated/flags";
-import type { PathStyle } from "@/generated/folder";
 import type { DeploymentConfig, HostErrorCode } from "@/generated/host";
 import type { Role } from "@/generated/identity";
 import type {
@@ -805,80 +805,11 @@ export type ApprovalReason = WireApprovalReason;
 // approval listing adds the answer fields, so the answer fields stay optional
 // and nullable: the event spells silence as an absent key, an empty answer as
 // null.
-export interface Approval {
-  approval: string;
-  run: string;
-  bot: string;
-  chat: string;
-  thread?: string | null;
-  subagent_title?: string | null;
-  action: string;
-  step: number;
-  tool: string;
-  // What the Bot asked for, under the tool's own argument names.
-  arguments?: Record<string, unknown> | null;
-  summary: string;
-  reason: ApprovalReason;
-  // The application an AppAccess or AppForeground card asks about. Older
-  // records carry no application and keep their tool-based presentation.
-  app?: ApprovalApp | null;
-  // No rule could judge this action's form, so the Space asked instead.
-  ambiguous?: boolean | null;
-  rule?: string | null;
-  // The cautions the User reads before allowing the action. A record written
-  // before the cautions list carries none, and the client shows no caution.
-  cautions?: Caution[] | null;
-  // What an Always allow would cover; a missing field is a Space that does not
-  // say, and null is a Space that says no lasting rule can be made. A
-  // pre-upgrade Space sends the old sentence as a bare string, which the card
-  // shows verbatim rather than guessing at.
-  lasting_scope?: ApprovalScope | string | null;
-  // The reader-safe copy of the scope. The raw scope stays exact for decisions.
-  lasting_scope_display?: ApprovalScope | string | null;
-  // The MCP server the action's tool belongs to, when it belongs to one.
-  // The record names it by identifier; a card treats a tool as the server's
-  // when this is set, whatever its name says.
-  server?: string | null;
-  // The skill script the action runs, when its tool is `run_skill_script`.
-  script?: string | null;
-  cwd?: string | null;
-  // The target path style bound to the card's normalized scope. An older card
-  // has none and can only allow its action once.
-  path_style?: PathStyle | null;
-  computer?: string | null;
-  acting?: string | null;
-  index?: number | null;
-  call?: string | null;
-  decided?: boolean | null;
+export interface Approval extends ApprovalCardFull {
   // Whether the answer this page saw made a lasting rule. The Space keeps it
   // on the event, not the card read, so a fresh history load has no field and
   // the Card falls back to its generic outcome word.
   decidedLasting?: boolean;
-  // The Space-recorded offer deadline and outcome. Absent on an old Space.
-  expires_at?: string | null;
-  expired?: boolean;
-  // The folder a grant answer covers, when the reason is a grant.
-  grant_folder?: string | null;
-  // The sentence Auto review gave for asking, when it raised the card.
-  review_reason?: string | null;
-  // Why a Review card asked for confirmation, derived from the Run's origin
-  // and external taint.
-  review_context?: ApprovalReviewContext | null;
-  // Auto review was chosen but no review Model was usable, so the card asks
-  // the User directly. Absent on records written before the field existed.
-  review_unavailable?: boolean;
-  // Auto review was chosen but the reviewer did not finish, so the card asks
-  // the User. Absent on records written before the field existed.
-  review_failed?: boolean;
-  // The exact `http://` page origin pinned by a one-time approval for a
-  // non-card Vault fill on an unencrypted page. Absent on every other card.
-  http_fill_origin?: string | null;
-  // The editable outgoing draft, when this card asks to send externally.
-  outgoing_draft?: OutgoingDraft | null;
-  // The final edited values the User sent, when the answer carried a draft.
-  decided_outgoing_draft?: OutgoingDraftValues | null;
-  // The cursor of `approval.requested`.
-  seq?: string;
 }
 
 // One item that waits for the User in the attention list: a pending Approval, a

@@ -120,6 +120,7 @@ export default function AllTasksView(props: AllTasksViewProps) {
       ),
       liveSourcesReady:
         loadedThreadContainers().has(task.group) && summary !== undefined && processList.ready(),
+      connectionUncertain: props.connectionUncertain === true,
     });
   }
 

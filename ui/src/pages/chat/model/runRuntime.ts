@@ -153,7 +153,7 @@ export function createRunRuntime(deps: RunDeps) {
   // The failure class is an optional field on the wire's RunView. Read it
   // narrowly so an older Space and a newer one both answer safely.
   function viewErrorCode(view: RunView): string | null {
-    const code = (view as RunView & { error_code?: string | null }).error_code;
+    const code = view.error_code;
     return typeof code === "string" ? code : null;
   }
 

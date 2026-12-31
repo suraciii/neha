@@ -88,6 +88,7 @@ export interface BoardTaskReveal {
 
 interface BoardViewProps {
   boardId: string;
+  connectionUncertain?: boolean;
   // Where a Search result lands inside this Board, once.
   focus: BoardFocusRequest | null;
   reveal?: BoardTaskReveal | null;
@@ -258,6 +259,7 @@ export default function BoardView(props: BoardViewProps) {
         runningProcessesByThread().get(task.root_message) ?? 0,
       ),
       liveSourcesReady: threadsLoaded() && summary !== undefined && processList.ready(),
+      connectionUncertain: props.connectionUncertain === true,
     });
   }
   function isBoardTaskNotRunning(task: TaskView): boolean {

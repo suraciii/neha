@@ -155,10 +155,9 @@ export interface ExternalSignInRequest {
 export function deploymentFromSpaceBootstrap(
   bootstrap: SpaceBootstrap,
   currentOrigin: string,
-): DeploymentConfig & { allow_private_endpoints?: boolean; direct_invitations?: boolean } {
+): DeploymentConfig & { allow_private_endpoints?: boolean } {
   const rootOrigin = bootstrap.root_origin || currentOrigin;
-  const directInvitations = (bootstrap as SpaceBootstrap & { direct_invitations?: boolean })
-    .direct_invitations;
+  const directInvitations = bootstrap.direct_invitations;
   let domain: string;
   try {
     domain = new URL(rootOrigin).hostname;

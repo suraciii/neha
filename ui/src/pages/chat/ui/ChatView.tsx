@@ -1135,6 +1135,7 @@ export default function ChatView(props: ChatViewProps) {
         runningProcessesByThread().get(task.root_message) ?? 0,
       ),
       liveSourcesReady: threadView().loaded && summary !== undefined && processList.ready(),
+      connectionUncertain: ports.session.connectionUncertain?.() === true,
     });
   };
   const groupNotRunningCount = createMemo(
@@ -2529,6 +2530,7 @@ export default function ChatView(props: ChatViewProps) {
                     codingThread={codingThread}
                     runningProcessesByThread={runningProcessesByThread()}
                     processesReady={processList.ready()}
+                    connectionUncertain={ports.session.connectionUncertain?.() === true}
                     activeThreadId={threadId()}
                     restoreFocus={restoreThreadId()}
                     onFocusRestored={() => setRestoreThreadId(null)}

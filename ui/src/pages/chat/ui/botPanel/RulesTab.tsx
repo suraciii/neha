@@ -15,7 +15,8 @@ import {
   groupRulesForDisplay,
   presentRuleItem,
   type RuleTargetIssue,
-  ruleTargetIssue,
+  ruleIssueKey,
+  ruleIssueOf,
 } from "@/shared/lib/tools";
 import Button from "@/shared/ui/Button";
 import { Field, Textarea } from "@/shared/ui/Field";
@@ -24,7 +25,6 @@ import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import type { MemorySave } from "../../model/botPage";
-import { isComputerTool } from "../../model/computer";
 import "./RulesTab.css";
 
 interface RulesTabProps {
@@ -91,24 +91,7 @@ export default function RulesTab(props: RulesTabProps) {
   // Why a recorded rule cannot act now. It stays in the list: the Space keeps
   // the rule, and a restored authorization makes it effective again.
   function ruleIssue(rule: Rule): RuleTargetIssue | null {
-    // Only a Computer action's rule matches through a Computer. A server's
-    // tool, a Skill call, and a management action are answered by the Space,
-    // so a Computer recorded beside them says nothing about whether the rule
-    // still applies.
-    if (!isComputerTool(rule.tool, rule.server)) return null;
-    return ruleTargetIssue(props.bot(), rule.computer ?? rule.app_computer, props.computers());
-  }
-  function issueText(issue: RuleTargetIssue): string {
-    switch (issue) {
-      case "gone":
-        return t("botGrants.rules.saved.gone");
-      case "unpaired":
-        return t("settings.approvals.rules.unpaired");
-      case "revoked":
-        return t("settings.approvals.rules.revoked");
-      case "ssh-unbound":
-        return t("botGrants.rules.saved.sshUnbound");
-    }
+    return ruleIssueOf(props.bot(), rule, props.computers());
   }
   // The scope the add form writes: the owner writes an owner entry, and another
   // User writes the entry for their Chat with the Bot. The form offers no Group
@@ -227,7 +210,7 @@ export default function RulesTab(props: RulesTabProps) {
             {(issue) => (
               <span class="row__meta row__warning">
                 <Icon name="alert" size="sm" />
-                {issueText(issue)}
+                {t(ruleIssueKey(issue))}
               </span>
             )}
           </For>

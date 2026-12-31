@@ -91,6 +91,9 @@ interface GroupThreadsProps {
   // When false, active Tasks without a confirmed waiting/running signal stay
   // quiet instead of flashing "Not running".
   processesReady?: boolean;
+  // Whether the Space connection is offline or confirmed reconnecting: stale
+  // live activity indicators stay quiet without falsely showing "Not running".
+  connectionUncertain?: boolean;
   // The Thread open beside this list on desktop, for the selected row.
   activeThreadId?: string | null;
   // The Thread the reader just returned from, so its row (or the nearest
@@ -140,17 +143,23 @@ export default function GroupThreads(props: GroupThreadsProps) {
     }
     return map;
   });
+  const uncertain = () => props.connectionUncertain === true;
   const boundTask = (threadId: string) => boundTaskByThread().get(threadId) ?? null;
-  const waitingEntry = (threadId: string) => props.waitingByThread?.get(threadId);
+  const waitingEntry = (threadId: string) =>
+    uncertain() ? undefined : props.waitingByThread?.get(threadId);
   const isUnread = (threadId: string) => Boolean(props.unreadThreads?.[threadId]);
-  const runningCoding = (threadId: string) => props.codingThread?.(threadId)?.running ?? 0;
+  const runningCoding = (threadId: string) =>
+    uncertain() ? 0 : (props.codingThread?.(threadId)?.running ?? 0);
   const runningProcesses = (threadId: string) =>
-    Math.max(runningCoding(threadId), props.runningProcessesByThread?.get(threadId) ?? 0);
+    uncertain()
+      ? 0
+      : Math.max(runningCoding(threadId), props.runningProcessesByThread?.get(threadId) ?? 0);
   const runSignalsFor = (threadId: string, task: TaskView | null) => {
     const ids = task && task.root_message !== threadId ? [threadId, task.root_message] : [threadId];
     return groupThreadRunSignals(props.group, ids);
   };
   const liveActivity = (summary: ThreadSummary): TaskLiveActivity | null => {
+    if (uncertain()) return null;
     const id = summary.thread.id;
     const task = boundTask(id);
     const runSignals = runSignalsFor(id, task);
@@ -169,6 +178,7 @@ export default function GroupThreads(props: GroupThreadsProps) {
     });
   };
   const threadIsLive = (summary: ThreadSummary): boolean => {
+    if (uncertain()) return false;
     const id = summary.thread.id;
     const task = boundTask(id);
     const runSignals = runSignalsFor(id, task);
@@ -350,7 +360,7 @@ export default function GroupThreads(props: GroupThreadsProps) {
     const entry = waitingEntry(id);
     const task = boundTask(id);
     const live = threadIsLive(summary);
-    const tone = threadBackgroundTone(summary);
+    const tone = uncertain() ? null : threadBackgroundTone(summary);
     const activity = liveActivity(summary);
     const failedSignal =
       !entry && !live && tone === null && activity === "failed" && task?.state !== "failed";
@@ -390,7 +400,7 @@ export default function GroupThreads(props: GroupThreadsProps) {
     const avatar = () => rowAvatar(summary);
     const coding = () => runningCoding(id());
     const live = () => threadIsLive(summary);
-    const tone = () => threadBackgroundTone(summary);
+    const tone = () => (uncertain() ? null : threadBackgroundTone(summary));
     const activity = () => liveActivity(summary);
     const request = () => {
       const current = entry();

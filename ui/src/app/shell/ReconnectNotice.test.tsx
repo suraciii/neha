@@ -7,6 +7,7 @@ import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import type { Commands } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { createConnectionUncertainty } from "@/shared/lib/browser";
 import ReconnectNotice from "./ReconnectNotice";
 
 type Connection = {
@@ -480,5 +481,35 @@ describe("the reconnect notice", () => {
     expect(retryButton(container)).toBeNull();
     expect(commands.reconnectNow).toHaveBeenCalledTimes(1);
     expect(onRetry).toHaveBeenCalledTimes(1);
+  });
+
+  it("reuses a shared ConnectionUncertainty without adding duplicate listeners or disposing it", () => {
+    vi.useFakeTimers();
+    const commands = connection();
+    const shared = createConnectionUncertainty(commands as unknown as Commands);
+    try {
+      expect(commands.listeners.size).toBe(1);
+      const { container, unmount } = render(() => (
+        <ReconnectNotice commands={commands as unknown as Commands} connection={shared} />
+      ));
+      // Still exactly one connection listener on commands.
+      expect(commands.listeners.size).toBe(1);
+
+      commands.set(false);
+      vi.advanceTimersByTime(3_000);
+      flush();
+      expect(shown(container)).toBe(true);
+      expect(shared.uncertain()).toBe(true);
+
+      // Unmounting the notice leaves the shared instance alive for other consumers.
+      unmount();
+      expect(commands.listeners.size).toBe(1);
+      commands.set(true);
+      flush();
+      expect(shared.uncertain()).toBe(false);
+    } finally {
+      shared.dispose();
+    }
+    expect(commands.listeners.size).toBe(0);
   });
 });

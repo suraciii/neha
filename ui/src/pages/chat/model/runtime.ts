@@ -2655,6 +2655,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     chatStates,
     chatStatus,
     closeBotPage,
+    connection,
     connectionUncertain,
     closeChat,
     connectVendor,

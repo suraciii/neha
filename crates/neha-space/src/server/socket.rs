@@ -578,9 +578,11 @@ async fn handle_socket(
                 }
             }
             changed = deferred_wake_changes.recv(), if wants_deferred_wake_changes => {
+                // A lagged wake stream cannot be reconstructed from the record.
+                // Close so the client reconnects and reloads its wake lists.
                 let (chat, thread) = match changed {
                     Ok(value) => value,
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => break,
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 };
                 let readable = {
@@ -595,9 +597,11 @@ async fn handle_socket(
                 }
             }
             changed = read_state_changes.recv(), if wants_read_state_changes => {
+                // A lagged read-state stream would leave unread badges out of
+                // sync across tabs; close so the client reconnects and reloads.
                 let change = match changed {
                     Ok(change) => change,
-                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => break,
                     Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
                 };
                 if change.user == account.id && change.source_connection != connection.id() {

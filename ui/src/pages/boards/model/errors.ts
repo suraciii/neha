@@ -34,6 +34,7 @@ export function boardCommandError(reason: unknown): string {
   const message = said.message.toLowerCase();
   if (said.code === "conflict") {
     if (message.includes("archived")) return t("boards.error.archived");
+    if (message.includes("revision is exhausted")) return t("boards.error.revisionExhausted");
     if (message.includes("revision")) return t("boards.error.canvasConflict");
     return t("boards.error.invalid");
   }

@@ -112,4 +112,5 @@ export interface AllTasksViewProps {
   onBack?: () => void;
   onTaskCreated?: (result: import("@/widgets/task-form-sheet").TaskFormResult) => void;
   soloLocal?: boolean;
+  connectionUncertain?: boolean;
 }
