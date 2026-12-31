@@ -74,6 +74,8 @@ pub struct FakeStore {
     pub complete_200_error: Arc<std::sync::atomic::AtomicBool>,
     /// Releases requests stalled after [`FakeStore::set_stall`] is turned off.
     pub stall_release: Arc<tokio::sync::Notify>,
+    /// Notified whenever `stall_hits` increments or `uploads` loses an entry.
+    pub state_changed: Arc<tokio::sync::Notify>,
 }
 
 impl FakeStore {
@@ -225,6 +227,32 @@ impl FakeStore {
     pub fn release_stalled(&self) {
         self.stall_release.notify_waiters();
     }
+
+    /// Waits until [`Self::stall_hits`] exceeds `before`.
+    pub async fn wait_stall_hits_gt(&self, before: usize) {
+        loop {
+            let changed = self.state_changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if self.stall_hits() > before {
+                return;
+            }
+            changed.await;
+        }
+    }
+
+    /// Waits until no multipart uploads remain in progress.
+    pub async fn wait_pending_uploads_empty(&self) {
+        loop {
+            let changed = self.state_changed.notified();
+            tokio::pin!(changed);
+            changed.as_mut().enable();
+            if self.pending_uploads() == 0 {
+                return;
+            }
+            changed.await;
+        }
+    }
 }
 
 async fn fake_s3_handler(
@@ -260,6 +288,7 @@ async fn fake_s3_handler(
         store
             .stall_hits
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        store.state_changed.notify_waiters();
         loop {
             let released = store.stall_release.notified();
             tokio::pin!(released);
@@ -431,6 +460,8 @@ async fn fake_s3_handler(
             uploads.remove(&upload_id);
             objects.insert(key, assembled);
         }
+        drop(uploads);
+        store.state_changed.notify_waiters();
         let body = format!(
             "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\
              <CompleteMultipartUploadResult xmlns=\"http://s3.amazonaws.com/doc/2006-03-01/\">\
@@ -461,6 +492,7 @@ async fn fake_s3_handler(
             .aborted_uploads
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         drop(uploads);
+        store.state_changed.notify_waiters();
         return response(StatusCode::NO_CONTENT, &[], Vec::new());
     }
     if method == Method::GET

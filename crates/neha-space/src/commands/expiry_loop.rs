@@ -579,7 +579,7 @@ mod tests {
 
         tokio::time::timeout(Duration::from_secs(5), async {
             while clock.sleepers() == 0 {
-                tokio::task::yield_now().await;
+                tokio::time::sleep(Duration::from_millis(5)).await;
             }
         })
         .await
@@ -736,7 +736,7 @@ mod tests {
                 if sql_done && hot_done {
                     break;
                 }
-                tokio::task::yield_now().await;
+                tokio::time::sleep(Duration::from_millis(5)).await;
             }
         })
         .await

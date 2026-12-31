@@ -364,7 +364,7 @@ async fn fatal_projection_unloads_only_the_failed_space_and_releases_its_lease()
     ));
     tokio::time::timeout(Duration::from_secs(1), async {
         while failed_runtime.background_tasks_running_for_test() != 0 {
-            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await
@@ -1155,7 +1155,7 @@ async fn a_rejoin_that_races_shutdown_is_not_published() {
             if blocked {
                 break;
             }
-            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await

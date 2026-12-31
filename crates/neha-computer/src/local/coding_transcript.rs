@@ -980,7 +980,8 @@ fn env_last<'a>(env: &'a [(String, String)], key: &str) -> Option<&'a str> {
 
 /// Canonicalizes `path` only when its final component is a real directory (not
 /// a symlink or reparse point), preserving macOS `/var -> /private/var`
-/// resolution while keeping symlinked roots uncanonicalized so later `O_NOFOLLOW`
+/// resolution and folding Windows verbatim `\\?\` prefixes to standard DOS
+/// spelling while keeping symlinked roots uncanonicalized so later `O_NOFOLLOW`
 /// checks refuse them.
 fn canonical_if_real_dir(path: &Path) -> PathBuf {
     let Ok(metadata) = std::fs::symlink_metadata(path) else {
@@ -989,7 +990,9 @@ fn canonical_if_real_dir(path: &Path) -> PathBuf {
     if metadata.file_type().is_symlink() || is_reparse_point(&metadata) || !metadata.is_dir() {
         return path.to_path_buf();
     }
-    std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf())
+    std::fs::canonicalize(path)
+        .map(|canonical| super::fs::normalize_dos_path(&canonical))
+        .unwrap_or_else(|_| path.to_path_buf())
 }
 
 fn normalize_lexical(path: &Path) -> Option<PathBuf> {

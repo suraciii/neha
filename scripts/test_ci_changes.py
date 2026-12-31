@@ -66,6 +66,18 @@ def test_generated_wire_types_runs_ui_and_rust() -> None:
         "rust",
         "platform",
     }
+    assert active(classify_paths(["apps/desktop/src/generated/endpoints.js"])) == {
+        "docs",
+        "desktop",
+        "rust",
+    }
+    assert active(
+        classify_paths(["apps/android/android/app/src/main/java/ai/neha/android/Endpoints.java"])
+    ) == {
+        "docs",
+        "android",
+        "rust",
+    }
 
 
 def test_shared_cross_runtime_fixtures_enable_all_consumers() -> None:
@@ -333,6 +345,8 @@ def test_ci_infrastructure_and_unknown_paths_fail_closed() -> None:
                 "scripts/test_download_nightly.py",
                 "scripts/test_local_dx.py",
                 "scripts/test_release_prep.py",
+                "scripts/test_verify_release_draft.py",
+                "scripts/verify_release_draft.py",
             ]
         )
     ) == {"docs"}
