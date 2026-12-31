@@ -1,11 +1,12 @@
 // Which pane owns the phone's Screen step. A Chat that is leaving keeps its
 // pane mounted for a bounded handoff, and only the Chat on screen may render
 // the room or write the history step.
-import { cleanup, render } from "@solidjs/testing-library";
+import { cleanup, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { Account, Bot, Computer } from "@/shared/api";
+import type { Account, Bot, Computer, ComputerCapability } from "@/shared/api";
+import type { ScreenState } from "../../model/screen";
 import { preloadScreenPanelWhenIdle } from "../preloadScreenPanel";
 import type { ScreenPanelProps } from "../ScreenPanel";
 import ChatScreen from "./ChatScreen";
@@ -26,7 +27,17 @@ const computer = { kind: "hosted", screen: true, online: true } as unknown as Co
 const bot = { id: "b1", name: "Karl" } as unknown as Bot;
 
 function StubPanel(props: ScreenPanelProps) {
-  return <section class="screen screen--stub" data-stub-bot={props.bot} />;
+  return (
+    <section
+      class="screen screen--stub"
+      aria-label="stub screen"
+      data-stub-bot={props.bot}
+      data-stub-account={props.accountId}
+      data-stub-status={props.status}
+      data-stub-capability={String(props.computerCapability?.hosted_computers === true)}
+      data-stub-state-change={String(props.onStateChange !== undefined)}
+    />
+  );
 }
 
 function pendingPanel() {
@@ -47,6 +58,7 @@ function screen(retiring: boolean) {
       localComputerId={null}
       screenOpen
       bot={bot}
+      status="idle"
       onScreenToggle={() => {}}
       claim={false}
       onClaimed={() => {}}
@@ -59,7 +71,12 @@ function screen(retiring: boolean) {
   );
 }
 
-function reactiveScreen(open: () => boolean, toggle: () => void, shownBot: () => Bot = () => bot) {
+function reactiveScreen(
+  open: () => boolean,
+  toggle: () => void,
+  shownBot: () => Bot = () => bot,
+  onPhaseChange?: (state: ScreenState) => void,
+) {
   return (
     <ChatScreen
       account={account}
@@ -67,6 +84,8 @@ function reactiveScreen(open: () => boolean, toggle: () => void, shownBot: () =>
       localComputerId={null}
       screenOpen={open()}
       bot={shownBot()}
+      status="idle"
+      onScreenPhaseChange={onPhaseChange}
       onScreenToggle={toggle}
       claim={false}
       onClaimed={() => {}}
@@ -89,6 +108,7 @@ function chat(
       localComputerId={options.localComputerId ?? null}
       screenOpen={false}
       bot={options.bot === undefined ? bot : options.bot}
+      status="idle"
       onScreenToggle={() => {}}
       claim={false}
       onClaimed={() => {}}
@@ -179,8 +199,8 @@ describe("a Chat's Screen preload", () => {
 });
 
 describe("an open Screen's chunk wait", () => {
-  const starting = ".screen__note[role='status']";
-  const failed = ".screen__note[role='alert']";
+  const starting = ".screen__message[role='status']";
+  const failed = ".screen__message[role='alert']";
   const retry = ".screen__retry";
 
   function opened() {
@@ -378,5 +398,73 @@ describe("an open Screen's chunk wait", () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("reports starting while the chunk loads and failed when it times out", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const chunk = pendingPanel();
+    loadScreenPanel.mockReturnValue(chunk.promise);
+    const [open, setOpen] = createSignal(true);
+    const phases: ScreenState[] = [];
+    const view = render(() =>
+      reactiveScreen(
+        open,
+        () => setOpen((isOpen) => !isOpen),
+        () => bot,
+        (phase) => phases.push(phase),
+      ),
+    );
+    try {
+      flush();
+      expect(phases).toEqual(["starting"]);
+      await vi.advanceTimersByTimeAsync(15_000);
+      flush();
+      expect(phases).toEqual(["starting", "failed"]);
+    } finally {
+      view.unmount();
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("the Screen panel's Chat inputs", () => {
+  it("forwards the account, Chat status, Computer capability, and phase callback", async () => {
+    const capability = {
+      hosted_computers: true,
+      limit: 3,
+      used: 0,
+      space_limit: 5,
+      space_used: 0,
+      always_on: false,
+      compute_supported: true,
+      compute_rate_micro_usd_per_hour: 0,
+      compute_paused: false,
+    } satisfies ComputerCapability;
+    const onPhase = vi.fn();
+    const view = render(() => (
+      <ChatScreen
+        account={account}
+        computer={computer}
+        localComputerId={null}
+        screenOpen
+        bot={bot}
+        status="waiting"
+        computerCapability={capability}
+        onScreenPhaseChange={onPhase}
+        onScreenToggle={() => {}}
+        claim={false}
+        onClaimed={() => {}}
+        mobile={false}
+        conversationId="h1"
+        retiring={false}
+        activity={null}
+        files={{}}
+      />
+    ));
+    const stub = await waitFor(() => view.getByLabelText("stub screen"));
+    expect(stub?.getAttribute("data-stub-account")).toBe("u1");
+    expect(stub?.getAttribute("data-stub-status")).toBe("waiting");
+    expect(stub?.getAttribute("data-stub-capability")).toBe("true");
+    expect(stub?.getAttribute("data-stub-state-change")).toBe("true");
   });
 });

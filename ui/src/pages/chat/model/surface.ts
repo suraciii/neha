@@ -45,6 +45,7 @@ import type { GroupMembersRequest } from "./groupView";
 import type { BotPanelEntry, BotPanelIntent } from "./panels";
 import type { PlanPeekSource } from "./planPeek";
 import type { ChatRuntime } from "./runtime";
+import type { ScreenState } from "./screen";
 import type { ChatSetter, ChatState, DigestCardState } from "./store";
 
 // The digest card reads the one action projection the shell already built for
@@ -239,6 +240,9 @@ export interface ChatPageSurface {
     setFocus: Setter<string | null>;
     setFocusMessage: Setter<string | null>;
     screenOpen: Accessor<boolean>;
+    screenState: Accessor<ScreenState | null>;
+    reportScreenState: (state: ScreenState) => void;
+    clearScreenState: () => void;
     controlRequestClaim: Accessor<boolean>;
     setScreenOpen: Setter<boolean>;
     setControlRequestClaim: Setter<boolean>;
@@ -403,6 +407,9 @@ export function createChatPageSurface(deps: ChatPageDeps): ChatPageSurface {
       setFocus: runtime.setFocus,
       setFocusMessage: runtime.setFocusMessage,
       screenOpen: runtime.screenOpen,
+      screenState: runtime.screenState,
+      reportScreenState: runtime.reportScreenState,
+      clearScreenState: runtime.clearScreenState,
       controlRequestClaim: runtime.controlRequestClaim,
       setScreenOpen: runtime.setScreenOpen,
       setControlRequestClaim: runtime.setControlRequestClaim,
