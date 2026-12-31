@@ -19,7 +19,7 @@ use neha_record_sql::postgres::schema::{
     v71_schema_present, v72_schema_present, v73_schema_present, v74_schema_present,
     v75_schema_present, v76_schema_present, v77_schema_present, v78_schema_present,
     v79_schema_present, v80_schema_present, v81_schema_present, v82_schema_present,
-    validate_runtime_role,
+    v83_schema_present, validate_runtime_role,
 };
 use neha_record_sql::schema::{SCHEMA_VERSION, SchemaError, schema_build_label};
 use neha_record_sql::store::SqlError;
@@ -953,11 +953,12 @@ async fn verify_contract_objects_present(
         || !v80_schema_present(connection).await?
         || !v81_schema_present(connection).await?
         || !v82_schema_present(connection).await?
+        || !v83_schema_present(connection).await?
         || !clean_space_indexes_valid(connection).await?
         || !host_rollout_objects_present(connection).await?
     {
         return Err(PostgresError::Config(
-            "contract requires Space rollout objects (schema 63/64/65/66/67/68/69/70/71/72/73/74/75/76/77/78/79/80/81/82 objects and valid clean indexes) and Host schema 15 through 24 objects; run migrate-schema --expand first"
+            "contract requires Space rollout objects (schema 63/64/65/66/67/68/69/70/71/72/73/74/75/76/77/78/79/80/81/82/83 objects and valid clean indexes) and Host schema 15 through 24 objects; run migrate-schema --expand first"
                 .to_owned(),
         ));
     }
@@ -1180,7 +1181,7 @@ mod tests {
     use super::{
         ContractState, SchemaMigration, SchemaMigrationReport, contract_state, is_pg_deadlock,
         read_version, v78_schema_present, v79_schema_present, v80_schema_present,
-        v81_schema_present, v82_schema_present,
+        v81_schema_present, v82_schema_present, v83_schema_present,
     };
     use crate::postgres::{test_admin_pool, test_database_url, test_pool, verify_schema_versions};
     use neha_host::HOST_SCHEMA_VERSION;
@@ -1771,6 +1772,10 @@ mod tests {
         assert!(
             super::v82_schema_present(&mut transaction).await.unwrap(),
             "expand must add the schema 82 computers application policy columns"
+        );
+        assert!(
+            super::v83_schema_present(&mut transaction).await.unwrap(),
+            "expand must add the schema 83 deferred_wakes table"
         );
         assert!(
             super::v69_schema_present(&mut transaction).await.unwrap(),
@@ -3543,6 +3548,7 @@ mod tests {
         assert!(super::v80_schema_present(&mut conn).await.unwrap());
         assert!(super::v81_schema_present(&mut conn).await.unwrap());
         assert!(super::v82_schema_present(&mut conn).await.unwrap());
+        assert!(super::v83_schema_present(&mut conn).await.unwrap());
 
         // A writer that still names no limits_json column leaves it NULL;
         // contract preserves both rows.
@@ -3640,7 +3646,11 @@ mod tests {
             .await
             .unwrap();
         }
-        sqlx::query("UPDATE neha_schema SET version = 80, min_reader_version = 80")
+        sqlx::query("DROP TABLE IF EXISTS deferred_wakes")
+            .execute(&mut *conn)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE neha_schema SET version = 81, min_reader_version = 81")
             .execute(&mut *conn)
             .await
             .unwrap();
@@ -3678,6 +3688,7 @@ mod tests {
             .await
             .unwrap();
         assert!(super::v82_schema_present(&mut conn).await.unwrap());
+        assert!(super::v83_schema_present(&mut conn).await.unwrap());
 
         // A schema-82 writer records grants and the foreground policy while
         // the N-1 writer can still insert rows that omit the columns; expand
@@ -3888,6 +3899,10 @@ mod tests {
         assert!(
             v82_schema_present(&mut conn).await.unwrap(),
             "offline migration installs the application policy columns"
+        );
+        assert!(
+            v83_schema_present(&mut conn).await.unwrap(),
+            "offline migration installs the deferred_wakes table"
         );
         let actors = actor_map(read_command_actors(&mut conn, space).await);
         assert_eq!(
@@ -4473,7 +4488,7 @@ mod tests {
         assert!(
             matches!(&contract_error, PostgresError::Config(_))
                 && contract_error.to_string().contains(
-                    "schema 63/64/65/66/67/68/69/70/71/72/73/74/75/76/77/78/79/80/81/82 objects"
+                    "schema 63/64/65/66/67/68/69/70/71/72/73/74/75/76/77/78/79/80/81/82/83 objects"
                 )
                 && contract_error
                     .to_string()
@@ -4499,6 +4514,7 @@ mod tests {
         assert!(super::v80_schema_present(&mut conn).await.unwrap());
         assert!(super::v81_schema_present(&mut conn).await.unwrap());
         assert!(super::v82_schema_present(&mut conn).await.unwrap());
+        assert!(super::v83_schema_present(&mut conn).await.unwrap());
         assert!(super::clean_space_indexes_valid(&mut conn).await.unwrap());
         drop(conn);
         admin.close().await;
