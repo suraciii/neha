@@ -667,6 +667,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
         group,
         runThreadOf: chat.session.runThreadOf,
         activities: chat.session.activities() ?? props.view.activities ?? [],
+        summaries: props.view.threadSummaries,
       });
       if (thread === null) return false;
       if (shared === null) shared = thread;
