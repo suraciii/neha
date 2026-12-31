@@ -210,7 +210,7 @@ pub fn memory_prompt_for_entries(
 /// tool descriptions, and the conversation adds scope-specific storage and
 /// ownership sentences so a 1:1 Chat never mentions a Canvas it does not have
 /// and a Board names itself accurately.
-pub(super) const MEMORY_PROMPT: &str = "\n\nMemory: a `note` can never replace a `rule`. Entries appear as `[id=<uuid> YYYY-MM-DD seq=<n>]` (recording date); pass `id` to `forget` or `remember`'s `replaces`, or `seq` to `read_history(around_seq=<n>)`. Earlier history stays searchable (`search_history` / `read_history`), so keep entries concise and durable—distill corrections into reusable rules, date time-bound notes (`YYYY-MM-DD`), and `forget` expired ones;";
+pub(super) const MEMORY_PROMPT: &str = "\n\nMemory: a `note` can never replace a `rule`. Entries appear as `[id=<uuid> YYYY-MM-DD seq=<n>]`; pass `id` to `forget`/`replaces` or `seq` to `read_history(around_seq=<n>)`. History stays searchable, so save `rule` only from explicit user requests/corrections, keep `note` to objective facts (no self-authored lessons), date time-bound notes, and `forget` expired ones;";
 
 pub(super) const MEMORY_LONG_DOCS_CHAT: &str = " put long project docs or notes in a Page instead.";
 pub(super) const MEMORY_LONG_DOCS_SSH_CHAT: &str =

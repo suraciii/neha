@@ -281,10 +281,11 @@ pub async fn compact_history(
     }
     log.attempted.store(true, Ordering::SeqCst);
     let tainted = super::auto_review::run_tainted(store, state, pending.run).await;
-    // The silent turn writes notes first when the Run has not read untrusted
-    // external tool output, so the summary can count on them. A stop that
+    // The silent turn writes notes first when a User-started Run has not read
+    // untrusted external tool output, so the summary can count on them. Non-User
+    // Runs still compact summaries without mutating memory silently. A stop that
     // lands while the turn is in flight ends it, and its notes are not written.
-    if !tainted {
+    if !tainted && crate::memory::origin_may_mutate_memory(pending.origin) {
         let conversation = log
             .flushed_conversation(&history, &offered.mcp.prompt_catalog())
             .await;
@@ -1792,7 +1793,7 @@ struct BackgroundCompactionJob {
     reads_images: bool,
     context_window: u32,
     model_max_output: u32,
-    tainted: bool,
+    allow_note_flush: bool,
     cache_key: Option<String>,
     skills: String,
     mcp_catalog: String,
@@ -1885,7 +1886,8 @@ fn maybe_spawn_background_compaction(
         reads_images: pending.model.reads_images,
         context_window: pending.model.context_limit,
         model_max_output: pending.model.max_output,
-        tainted: recorder.tainted,
+        allow_note_flush: !recorder.tainted
+            && crate::memory::origin_may_mutate_memory(pending.origin),
         cache_key: recorder.compactor.cache_key.clone(),
         skills: offered.skills.clone(),
         mcp_catalog: recorder.mcp.prompt_catalog(),
@@ -2120,7 +2122,7 @@ async fn background_compaction_inner(
         },
         history_cursors: Vec::new(),
     };
-    if !job.tainted {
+    if job.allow_note_flush {
         let conversation = log
             .flushed_conversation(&post_run_history, &job.mcp_catalog)
             .await;
