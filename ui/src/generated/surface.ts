@@ -1131,7 +1131,7 @@ code: string,
  * pairs without an implicit grant and chooses a Bot afterward; an
  * omitted field keeps the grant for older callers.
  */
-grant_primary?: boolean, } } | { "name": "computer_list" } | { "name": "background_process_list", "args": BackgroundProcessList } | { "name": "background_process_inspect", "args": BackgroundProcessInspect } | { "name": "background_process_stop", "args": BackgroundProcessStop } | { "name": "computer_create", "args": ComputerCreate } | { "name": "computer_update", "args": ComputerUpdate } | { "name": "computer_set_update_policy", "args": {
+grant_primary?: boolean, } } | { "name": "computer_list" } | { "name": "background_process_list", "args": BackgroundProcessList } | { "name": "background_process_inspect", "args": BackgroundProcessInspect } | { "name": "background_process_stop", "args": BackgroundProcessStop } | { "name": "deferred_wake_list", "args": DeferredWakeList } | { "name": "deferred_wake_cancel", "args": DeferredWakeCancel } | { "name": "computer_create", "args": ComputerCreate } | { "name": "computer_update", "args": ComputerUpdate } | { "name": "computer_set_update_policy", "args": {
 /**
  * The Local Computer whose policy changes.
  */
@@ -2383,6 +2383,100 @@ screen_geometry?: ScreenGeometry | null, };
  * Which container an entity lives in.
  */
 export type ContainerKind = "chat" | "group" | "board";
+
+/**
+ * The parameters of `deferred_wake_cancel`.
+ */
+export type DeferredWakeCancel = {
+/**
+ * The Conversation (Chat, Group, or Board) whose pending wake is cancelled.
+ */
+chat: string,
+/**
+ * The Thread inside `chat`, when cancelling a Thread-scoped wake.
+ */
+thread?: string,
+/**
+ * Only this Bot's wake when named; absent cancels every pending wake in
+ * `(chat, thread)` that the caller may cancel.
+ */
+bot?: string, };
+
+/**
+ * The answer to `deferred_wake_cancel`.
+ */
+export type DeferredWakeCancelResult = {
+/**
+ * How many pending wakes were cancelled.
+ */
+cancelled: number, };
+
+/**
+ * One pending deferred self-wake shown in a Chat, Group Thread, or Task.
+ */
+export type DeferredWakeItem = {
+/**
+ * The Bot that will wake up.
+ */
+bot: string,
+/**
+ * The Conversation the wake belongs to.
+ */
+chat: string,
+/**
+ * The Thread inside `chat`, when Thread-scoped.
+ */
+thread?: string,
+/**
+ * The User whose Run scheduled the wake.
+ */
+acting: string,
+/**
+ * Why the Bot will wake up (short, scrubbed text).
+ */
+reason: string,
+/**
+ * When the wake is scheduled to fire.
+ */
+due_at: string,
+/**
+ * When the wake was scheduled.
+ */
+created_at: string,
+/**
+ * How many automatic wakes have already fired since the last human message.
+ */
+consecutive_wakes: number,
+/**
+ * Maximum automatic wakes allowed between human messages.
+ */
+max_wakes: number,
+/**
+ * Whether the caller may cancel this wake.
+ */
+can_cancel: boolean, };
+
+/**
+ * The parameters of `deferred_wake_list`.
+ */
+export type DeferredWakeList = {
+/**
+ * The Conversation (Chat, Group, or Board) to inspect.
+ */
+chat: string,
+/**
+ * The Thread inside `chat`, when inspecting one Group or Board Task Thread.
+ */
+thread?: string, };
+
+/**
+ * The answer to `deferred_wake_list`.
+ */
+export type DeferredWakeListResult = {
+/**
+ * Active pending wakes for the requested Conversation or Thread.
+ */
+wakes: Array<DeferredWakeItem>, };
 
 /**
  * One public directory entry a Space may preview and install.
@@ -4448,7 +4542,15 @@ computer: string, } | { "type": "background_processes_changed",
 /**
  * The Computer whose processes changed.
  */
-computer: string, } | { "type": "window_previews_changed",
+computer: string, } | { "type": "deferred_wake_changed",
+/**
+ * The Conversation whose deferred wake changed.
+ */
+chat: string,
+/**
+ * The Thread inside `chat`, when this wake is Thread-scoped.
+ */
+thread?: string, } | { "type": "window_previews_changed",
 /**
  * The Run whose current, complete preview list changed.
  */

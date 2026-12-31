@@ -259,6 +259,10 @@ export class FakeCommands {
     return true;
   }
 
+  supportsDeferredWakes(): boolean {
+    return true;
+  }
+
   /**
    * Sends one command whose name and arguments the caller narrowed as a pair.
    * The fake answers through the same switch every tuple call uses.
@@ -1586,6 +1590,8 @@ export class FakeCommands {
           | "background_process_list"
           | "background_process_inspect"
           | "background_process_stop"
+          | "deferred_wake_list"
+          | "deferred_wake_cancel"
           | "automation_create"
           | "automation_webhook_secret_generate"
           | "automation_webhook_test"

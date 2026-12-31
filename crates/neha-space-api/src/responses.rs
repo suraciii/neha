@@ -169,6 +169,8 @@ macro_rules! with_command_results {
             "background_process_list" => ::neha::surface::BackgroundProcessListResult,
             "background_process_inspect" => ::neha::surface::BackgroundProcessSnapshot,
             "background_process_stop" => ::neha::surface::BackgroundProcessStopResult,
+            "deferred_wake_list" => ::neha::surface::DeferredWakeListResult,
+            "deferred_wake_cancel" => ::neha::surface::DeferredWakeCancelResult,
             "computer_wake" => $crate::responses::ComputerMachineResult,
             "computer_stop" => $crate::responses::ComputerMachineResult,
             "computer_admin_inventory" => $crate::responses::ComputerAdminInventory,

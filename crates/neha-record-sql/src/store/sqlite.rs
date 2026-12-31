@@ -28,6 +28,7 @@ use super::AppendResult;
 use super::RawEventPage;
 use super::archive::{self, WorkspaceArchiveRow};
 use super::background;
+use super::deferred_wake;
 #[cfg(any(test, feature = "test-support"))]
 use super::read::{HistoryRequest, HistorySnapshot};
 use super::read::{ReadRequest, ReadResponse};
@@ -36,18 +37,18 @@ use super::rows::{
     UsageRecordRow,
 };
 use super::{
-    AppendPlanner, AppendRequest, ArchiveStore, ChannelStore, CommandRecord, EventPage,
-    MemberQuotaWrite, PlannedAppend, ProcessStore, Projection, QuotaPolicyWrite, ReadBackend,
-    ReasoningSummary, RecordBackend, Routing, RoutingIds, StoreError, StoreReader,
+    AppendPlanner, AppendRequest, ArchiveStore, ChannelStore, CommandRecord, DeferredWakeStore,
+    EventPage, MemberQuotaWrite, PlannedAppend, ProcessStore, Projection, QuotaPolicyWrite,
+    ReadBackend, ReasoningSummary, RecordBackend, Routing, RoutingIds, StoreError, StoreReader,
     StoredChannelConnection, StoredPushSubscription, StoredReasoning, StoredRunMetadata,
     StoredVaultValue, UsageLedger, append, auxiliary, billing, channel, projection_metadata, reads,
 };
 use neha_record::state::cold_read::{ColdReadBatch, ColdReadError, ColdReadRequest};
 
 use super::shared::{
-    StoreTx, common_archive_methods, common_channel_methods, common_process_methods,
-    common_record_backend_methods, common_store_inherent_methods, common_usage_methods, corrupt,
-    replay_events,
+    StoreTx, common_archive_methods, common_channel_methods, common_deferred_wake_methods,
+    common_process_methods, common_record_backend_methods, common_store_inherent_methods,
+    common_usage_methods, corrupt, replay_events,
 };
 use super::sql_error::{SqlError, sql_error};
 
@@ -1043,6 +1044,10 @@ impl ArchiveStore for SqliteStore {
 
 impl ProcessStore for SqliteStore {
     common_process_methods!();
+}
+
+impl DeferredWakeStore for SqliteStore {
+    common_deferred_wake_methods!();
 }
 
 impl ChannelStore for SqliteStore {

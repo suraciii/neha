@@ -336,6 +336,10 @@ pub struct CommandPlane {
     pub(crate) expiry: Expiry,
     pub(crate) automation: Arc<AutomationControl>,
     pub(crate) events: broadcast::Sender<Arc<neha::record::Event>>,
+    /// Broadcasts `(chat_id, thread_id)` whenever a deferred wake is scheduled,
+    /// fired, or cancelled so both the Space wakeup timer and subscribed
+    /// clients refresh immediately.
+    pub(crate) deferred_wake_changes: broadcast::Sender<(Id, Option<Id>)>,
     pub(crate) fanout: Arc<FanoutRouter>,
     pub(crate) catalog: Arc<CatalogStore>,
     pub(crate) package_indexes: PackageIndexCache,
@@ -380,6 +384,17 @@ impl CommandPlane {
     #[must_use]
     pub fn clock(&self) -> &Arc<dyn neha::clock::Clock> {
         self.expiry.clock_ref()
+    }
+
+    /// Notifies the Space wakeup loop and subscribed clients that a deferred
+    /// self-wake changed in `(chat, thread)`.
+    pub(crate) fn notify_deferred_wake_changed(&self, chat: Id, thread: Option<Id>) {
+        let _ = self.deferred_wake_changes.send((chat, thread));
+    }
+
+    /// Subscribes to live deferred-wake changes.
+    pub(crate) fn deferred_wake_changes(&self) -> broadcast::Receiver<(Id, Option<Id>)> {
+        self.deferred_wake_changes.subscribe()
     }
 
     /// Returns the Space's effective limits with the hot concurrency overrides
@@ -580,6 +595,7 @@ impl CommandPlane {
             deployment: self.deployment,
             space_id: &self.space_id,
             automation: &self.automation,
+            deferred_wake_changes: &self.deferred_wake_changes,
         }
     }
 

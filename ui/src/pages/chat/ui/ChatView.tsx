@@ -62,6 +62,7 @@ import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import type { VoiceSessionWaitKind } from "@/shared/voice";
 import { taskRefCardReference } from "@/widgets/answer-cards";
 import { CodingSummaryBar } from "@/widgets/background-processes";
+import { DeferredWakeBar } from "@/widgets/deferred-wake";
 import PageViewer from "@/widgets/page-viewer";
 import TaskFormSheet, { type TaskFormResult } from "@/widgets/task-form-sheet";
 import { BoardTaskLanes } from "@/widgets/task-lanes";
@@ -2550,6 +2551,11 @@ export default function ChatView(props: ChatViewProps) {
                     }`}
                     inert={threadId() !== null && ports.team.group() !== null}
                   >
+                    <Show when={!ports.team.group() && ports.team.chat()}>
+                      {(chat) => (
+                        <DeferredWakeBar chatId={chat().id} commands={ports.workspace.commands} />
+                      )}
+                    </Show>
                     <Composer
                       identity={identity}
                       status={status}

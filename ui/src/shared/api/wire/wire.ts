@@ -1340,6 +1340,13 @@ export type {
   ModelView,
   ProviderView,
 } from "@/generated/state";
-export type { MessageSendResult } from "@/generated/surface";
+export type {
+  DeferredWakeCancel,
+  DeferredWakeCancelResult,
+  DeferredWakeItem,
+  DeferredWakeList,
+  DeferredWakeListResult,
+  MessageSendResult,
+} from "@/generated/surface";
 export type * from "@/shared/http";
 export { ProtocolError } from "@/shared/lib/errors";

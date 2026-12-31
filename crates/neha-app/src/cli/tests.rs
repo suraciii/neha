@@ -5063,6 +5063,8 @@ fn cli_exposes_every_user_facing_command_call() {
             ComputerMcpConfigSet { .. } => "owner-only Computer MCP editing lives in Settings; no CLI surface",
             ComputerApplyUpdate { .. } => "one-click Computer update lives in the Space UI; `neha update` is this machine's own CLI path",
             ComputerSetUpdatePolicy { .. } => "owner-only Computer update policy lives in Settings; no CLI surface",
+            DeferredWakeList(_) => "UI status bar reads pending per-Chat/Thread deferred self-wakes; no CLI surface",
+            DeferredWakeCancel(_) => "UI status bar cancels a pending deferred self-wake in place; no CLI surface",
         ],
     }
 

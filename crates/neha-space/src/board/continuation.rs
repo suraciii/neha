@@ -613,7 +613,7 @@ async fn active_background_processes(
     };
     let acting = chain.acting();
     let rows = store.background_processes_for_bot(bot).await?;
-    Ok(rows
+    let active_processes = rows
         .into_iter()
         .filter(|row| {
             row.status == BackgroundProcessStatus::Running
@@ -622,7 +622,14 @@ async fn active_background_processes(
                 && row.thread_id.unwrap_or(row.origin_message_id) == task.thread
                 && acting.is_none_or(|acting| row.acting_user_id == acting)
         })
-        .count())
+        .count();
+    let pending_wakes = store
+        .pending_deferred_wakes_for_scope(task.group, Some(task.thread))
+        .await?
+        .into_iter()
+        .filter(|row| row.bot_id == bot && acting.is_none_or(|acting| row.acting_user_id == acting))
+        .count();
+    Ok(active_processes.saturating_add(pending_wakes))
 }
 
 /// `P`: the earliest queued `ProcessEvent` wake that continues this claim.

@@ -12,10 +12,10 @@ use futures_util::{SinkExt, StreamExt};
 use neha::error::ErrorCode;
 use neha::surface::{
     AUTOMATION_WORKDAYS_CAPABILITY, BACKGROUND_PROCESSES_CAPABILITY, COMPUTER_CHANGES_CAPABILITY,
-    ClientFrame, FEATURE_FLAGS_CAPABILITY, LABS_CAPABILITY, MAX_FRAME_BYTES,
-    MESSAGE_FILES_CAPABILITY, MIN_PROTOCOL_VERSION, OUTGOING_DRAFT_CAPABILITY, PROTOCOL_VERSION,
-    READ_STATE_CAPABILITY, SPACE_LIMITS_CAPABILITY, SUBSCRIBE_TAIL_CAPABILITY, ServerFrame,
-    VOICE_INPUT_CAPABILITY, VOICE_SESSION_CAPABILITY, VOICE_SPEECH_CAPABILITY,
+    ClientFrame, DEFERRED_WAKES_CAPABILITY, FEATURE_FLAGS_CAPABILITY, LABS_CAPABILITY,
+    MAX_FRAME_BYTES, MESSAGE_FILES_CAPABILITY, MIN_PROTOCOL_VERSION, OUTGOING_DRAFT_CAPABILITY,
+    PROTOCOL_VERSION, READ_STATE_CAPABILITY, SPACE_LIMITS_CAPABILITY, SUBSCRIBE_TAIL_CAPABILITY,
+    ServerFrame, VOICE_INPUT_CAPABILITY, VOICE_SESSION_CAPABILITY, VOICE_SPEECH_CAPABILITY,
     WINDOW_PREVIEWS_CAPABILITY, parse_client_frame, protocol_version_supported,
 };
 use tokio::sync::mpsc;
@@ -351,6 +351,8 @@ async fn handle_socket(
     let wants_computer_changes = capabilities.contains(COMPUTER_CHANGES_CAPABILITY);
     let mut background_changes = server.links.background_changes();
     let wants_background_changes = capabilities.contains(BACKGROUND_PROCESSES_CAPABILITY);
+    let mut deferred_wake_changes = server.plane.deferred_wake_changes();
+    let wants_deferred_wake_changes = capabilities.contains(DEFERRED_WAKES_CAPABILITY);
     let mut read_state_changes = server.presence.read_state_changes();
     let wants_read_state_changes = capabilities.contains(READ_STATE_CAPABILITY);
     let mut window_preview_changes = match server.plane.runtime.lock() {
@@ -573,6 +575,23 @@ async fn handle_socket(
                         break;
                     }
                     if send(&out, ServerFrame::BackgroundProcessesChanged { computer }).await.is_err() { break; }
+                }
+            }
+            changed = deferred_wake_changes.recv(), if wants_deferred_wake_changes => {
+                let (chat, thread) = match changed {
+                    Ok(value) => value,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+                };
+                let readable = {
+                    let Ok(state) = server.state.read() else { break; };
+                    state.reads_conversation(chat, account.id)
+                };
+                if readable {
+                    if !server.session_is_live_with_source(account.id, &session).await.unwrap_or(false) {
+                        break;
+                    }
+                    if send(&out, ServerFrame::DeferredWakeChanged { chat, thread }).await.is_err() { break; }
                 }
             }
             changed = read_state_changes.recv(), if wants_read_state_changes => {
@@ -1193,6 +1212,7 @@ fn negotiate_hello(
             READ_STATE_CAPABILITY.to_owned(),
             SPACE_LIMITS_CAPABILITY.to_owned(),
             WINDOW_PREVIEWS_CAPABILITY.to_owned(),
+            DEFERRED_WAKES_CAPABILITY.to_owned(),
         ],
         release,
     })
@@ -1534,6 +1554,7 @@ mod tests {
                 super::READ_STATE_CAPABILITY.to_owned(),
                 super::SPACE_LIMITS_CAPABILITY.to_owned(),
                 WINDOW_PREVIEWS_CAPABILITY.to_owned(),
+                super::DEFERRED_WAKES_CAPABILITY.to_owned(),
             ],
             "the hello advertises every capability, including voice and window previews"
         );

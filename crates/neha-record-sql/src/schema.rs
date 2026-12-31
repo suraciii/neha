@@ -21,10 +21,10 @@ pub use neha::schema::{
     BOT_USAGE_TOTALS_SCHEMA_VERSION, BOT_WORKSPACE_DIR_RESERVATIONS_SCHEMA_VERSION,
     CODING_CONVERSATION_SCHEMA_VERSION, COMMAND_ACTOR_SCHEMA_VERSION,
     COMPUTE_POOLS_SPACE_SCHEMA_VERSION, COMPUTER_APP_POLICY_SCHEMA_VERSION,
-    COMPUTER_UPDATE_POLICY_SCHEMA_VERSION, DIGEST_WATERMARKS_SCHEMA_VERSION,
-    EVENT_FACTS_SCHEMA_VERSION, EVENT_RETENTION_SCHEMA_VERSION, MEMORY_TOMBSTONES_SCHEMA_VERSION,
-    P2P_PEERS_SCHEMA_VERSION, READ_WATERMARKS_SCHEMA_VERSION, SCHEMA_VERSION,
-    SPACE_LIMITS_SCHEMA_VERSION, SchemaError, TASK_STATUS_HONESTY_SCHEMA_VERSION,
+    COMPUTER_UPDATE_POLICY_SCHEMA_VERSION, DEFERRED_WAKES_SCHEMA_VERSION,
+    DIGEST_WATERMARKS_SCHEMA_VERSION, EVENT_FACTS_SCHEMA_VERSION, EVENT_RETENTION_SCHEMA_VERSION,
+    MEMORY_TOMBSTONES_SCHEMA_VERSION, P2P_PEERS_SCHEMA_VERSION, READ_WATERMARKS_SCHEMA_VERSION,
+    SCHEMA_VERSION, SPACE_LIMITS_SCHEMA_VERSION, SchemaError, TASK_STATUS_HONESTY_SCHEMA_VERSION,
     WORKSPACE_ARCHIVE_MULTIPART_SCHEMA_VERSION, build_schema_version, parse_schema_build_label,
     schema_build_label,
 };
@@ -298,6 +298,13 @@ pub const V76_TABLES: [&str; 1] = ["memory_tombstones"];
 /// PostgreSQL prefixes the table with `space_id`; SQLite keys the rows without
 /// it.
 pub const V77_TABLES: [&str; 1] = ["run_steers"];
+/// The auxiliary table added by the additive schema 83 expansion.
+///
+/// `deferred_wakes` holds at most one per-`(bot, chat, thread)` one-shot
+/// deferred self-wake slot (`schedule_wake`) plus its `consecutive_wakes`
+/// counter. Like `background_processes` and `read_watermarks`, it is written
+/// and read directly beside the record, never projected from events.
+pub const V83_TABLES: [&str; 1] = ["deferred_wakes"];
 /// Tables the current schema's additive expansions create and the former
 /// current-schema repair path used to recreate.
 ///
@@ -312,7 +319,7 @@ pub const V77_TABLES: [&str; 1] = ["run_steers"];
 /// with the same clear error. Core schema-1 record and credential tables are
 /// intentionally not listed, because restoring a backup tolerates their
 /// absence while invalidating credentials.
-pub const REQUIRED_AUXILIARY_TABLES: [&str; 21] = [
+pub const REQUIRED_AUXILIARY_TABLES: [&str; 22] = [
     "approval_exceptions",
     "background_processes",
     "channel_approval_tags",
@@ -323,6 +330,7 @@ pub const REQUIRED_AUXILIARY_TABLES: [&str; 21] = [
     "channel_run_origins",
     "compute_usage_records",
     "computer_workspace_archives",
+    "deferred_wakes",
     "digest_watermarks",
     "labs_overrides",
     "library_pins",
@@ -410,6 +418,27 @@ pub const REQUIRED_AUXILIARY_COLUMNS: &[(&str, &[&str])] = &[
     ("user_locales", &["user_id", "locale", "updated_at"]),
     ("digest_watermarks", &["user_id", "seen_seq", "seen_at"]),
     (
+        "deferred_wakes",
+        &[
+            "bot_id",
+            "chat_id",
+            "thread_key",
+            "thread_id",
+            "acting_user_id",
+            "origin_run_id",
+            "origin_message_id",
+            "origin_automation_id",
+            "origin_attended",
+            "externally_tainted",
+            "reason",
+            "due_at",
+            "consecutive_wakes",
+            "status",
+            "created_at",
+            "updated_at",
+        ],
+    ),
+    (
         "p2p_peers",
         &[
             "peer_endpoint_id",
@@ -487,6 +516,8 @@ pub const REQUIRED_AUXILIARY_INDEXES: &[(&str, &str)] = &[
     ("background_processes_chat", "background_processes"),
     ("background_processes_owner", "background_processes"),
     ("background_processes_owner_key", "background_processes"),
+    ("deferred_wakes_due", "deferred_wakes"),
+    ("deferred_wakes_chat", "deferred_wakes"),
     ("board_grants_board_ordinal", "board_grants"),
     ("board_grants_principal", "board_grants"),
     ("boards_owner", "boards"),
@@ -1193,6 +1224,36 @@ pub const VERSION_EIGHTY_TWO_STATEMENTS: &[&str] = &[
     "ALTER TABLE computers ADD COLUMN app_grants_json TEXT",
     "ALTER TABLE computers ADD COLUMN require_foreground_consent INTEGER",
 ];
+
+/// Version 83 adds the `deferred_wakes` auxiliary table and its due-time and
+/// conversation lookup indexes for per-Conversation/Thread one-shot deferred
+/// self-wakes (`schedule_wake`).
+///
+/// The table is additive and written directly beside the record (never
+/// projected from events), so a schema 82 reader keeps working during a
+/// mixed-version rollout.
+pub const VERSION_EIGHTY_THREE_STATEMENTS: &[&str] = &[
+    "CREATE TABLE IF NOT EXISTS deferred_wakes (\
+        bot_id TEXT NOT NULL, \
+        chat_id TEXT NOT NULL, \
+        thread_key TEXT NOT NULL, \
+        thread_id TEXT, \
+        acting_user_id TEXT NOT NULL, \
+        origin_run_id TEXT NOT NULL, \
+        origin_message_id TEXT NOT NULL, \
+        origin_automation_id TEXT, \
+        origin_attended INTEGER NOT NULL DEFAULT 0, \
+        externally_tainted INTEGER NOT NULL DEFAULT 0, \
+        reason TEXT NOT NULL, \
+        due_at BIGINT, \
+        consecutive_wakes INTEGER NOT NULL DEFAULT 0, \
+        status TEXT NOT NULL, \
+        created_at BIGINT NOT NULL, \
+        updated_at BIGINT NOT NULL, \
+        PRIMARY KEY (bot_id, chat_id, thread_key))",
+    "CREATE INDEX IF NOT EXISTS deferred_wakes_due ON deferred_wakes(status, due_at)",
+    "CREATE INDEX IF NOT EXISTS deferred_wakes_chat ON deferred_wakes(chat_id, thread_key, status)",
+];
 fn parse_workspace_meta_seq(value: &str, key: &str) -> Result<Seq, SchemaError> {
     if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
         return Err(SchemaError::Database(format!(
@@ -1629,6 +1690,7 @@ const MIGRATIONS: [&[&str]; (SCHEMA_VERSION - OLDEST_SUPPORTED_SCHEMA_VERSION) a
     VERSION_EIGHTY_STATEMENTS,
     VERSION_EIGHTY_ONE_STATEMENTS,
     VERSION_EIGHTY_TWO_STATEMENTS,
+    VERSION_EIGHTY_THREE_STATEMENTS,
 ];
 
 async fn read_version_and_gate(

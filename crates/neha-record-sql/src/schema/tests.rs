@@ -3,7 +3,7 @@ use super::{
     REQUIRED_AUXILIARY_TABLES, RETIRED_V39_TABLES, SCHEMA_VERSION, SchemaError, V37_TABLES,
     V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES, V42_TABLES, V44_TABLES, V45_TABLES, V50_TABLES,
     V51_TABLES, V52_TABLES, V56_TABLES, V58_TABLES, V59_TABLES, V60_TABLES, V61_TABLES, V63_TABLES,
-    V64_TABLES, V65_TABLES, V69_TABLES, V70_TABLES, V74_TABLES, V76_TABLES, V77_TABLES,
+    V64_TABLES, V65_TABLES, V69_TABLES, V70_TABLES, V74_TABLES, V76_TABLES, V77_TABLES, V83_TABLES,
     build_schema_version, migrate, parse_schema_build_label, schema_build_label,
     verify_current_reader,
 };
@@ -99,6 +99,7 @@ async fn a_fresh_database_creates_the_schema_sixty_nine_baseline_and_additive_ob
         .chain(V74_TABLES)
         .chain(V76_TABLES)
         .chain(V77_TABLES)
+        .chain(V83_TABLES)
     {
         assert!(table_exists(&mut connection, table).await, "{table}");
     }
@@ -504,9 +505,19 @@ async fn drop_schema_80_objects(connection: &mut SqliteConnection) {
         .unwrap();
 }
 
+/// Removes the additive schema 83 table so a fresh database simulates a
+/// schema 82 source before a migration test.
+async fn drop_schema_83_objects(connection: &mut SqliteConnection) {
+    sqlx::query("DROP TABLE IF EXISTS deferred_wakes")
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+}
+
 /// Removes only the additive schema 82 application policy columns so a fresh
 /// database simulates a schema 81 source before a migration test.
 async fn drop_schema_82_columns(connection: &mut SqliteConnection) {
+    drop_schema_83_objects(connection).await;
     let columns = table_columns(connection, "computers").await;
     for column in ["app_grants_json", "require_foreground_consent"] {
         if columns.iter().any(|(name, ..)| name == column) {
@@ -1344,6 +1355,8 @@ async fn current_schema_requires_auxiliary_catalog_and_refuses_damaged_opens() {
             "messages.automation_json",
             "ALTER TABLE messages DROP COLUMN automation_json",
         ),
+        ("deferred_wakes_due", "DROP INDEX deferred_wakes_due"),
+        ("deferred_wakes_chat", "DROP INDEX deferred_wakes_chat"),
     ] {
         sqlx::query("SAVEPOINT probe")
             .execute(&mut current)
@@ -2305,6 +2318,41 @@ async fn upgrades_a_v81_database_to_v82_with_application_policy_columns() {
         (None, None),
         "the upgrade preserves the Computer row and leaves the application policy unset"
     );
+}
+
+#[tokio::test]
+async fn upgrades_a_v82_database_to_v83_with_deferred_wakes() {
+    let mut connection = connection().await;
+    migrate(&mut connection).await.unwrap();
+    drop_schema_83_objects(&mut connection).await;
+    sqlx::query("PRAGMA user_version = 82")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE meta SET value = '82' WHERE key = 'min_reader_version'")
+        .execute(&mut connection)
+        .await
+        .unwrap();
+    assert!(
+        !table_exists(&mut connection, "deferred_wakes").await,
+        "a schema 82 source has no deferred_wakes table"
+    );
+
+    migrate(&mut connection).await.unwrap();
+    assert_eq!(user_version(&mut connection).await, SCHEMA_VERSION);
+    assert_eq!(min_reader_version(&mut connection).await, SCHEMA_VERSION);
+    verify_current_reader(&mut connection).await.unwrap();
+    assert!(table_exists(&mut connection, "deferred_wakes").await);
+    for index in ["deferred_wakes_due", "deferred_wakes_chat"] {
+        let count: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?",
+        )
+        .bind(index)
+        .fetch_one(&mut connection)
+        .await
+        .unwrap();
+        assert_eq!(count, 1, "missing upgraded index {index}");
+    }
 }
 
 #[tokio::test]
@@ -3769,6 +3817,9 @@ async fn a_per_release_sqlite_source_upgrades_opens_and_hydrates() {
         if release < neha::schema::TASK_STATUS_HONESTY_SCHEMA_VERSION {
             statements.push("ALTER TABLE tasks DROP COLUMN state_reason".to_owned());
             statements.push("ALTER TABLE tasks DROP COLUMN state_history_json".to_owned());
+        }
+        if release < neha::schema::DEFERRED_WAKES_SCHEMA_VERSION {
+            statements.push("DROP TABLE IF EXISTS deferred_wakes".to_owned());
         }
         if release < neha::schema::COMPUTER_APP_POLICY_SCHEMA_VERSION {
             statements.push("ALTER TABLE computers DROP COLUMN app_grants_json".to_owned());

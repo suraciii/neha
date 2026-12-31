@@ -6,7 +6,7 @@
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 82;
+pub const SCHEMA_VERSION: i64 = 83;
 
 /// The Control Plane Host schema version this build writes.
 ///
@@ -223,6 +223,14 @@ pub const TASK_STATUS_HONESTY_SCHEMA_VERSION: i64 = 81;
 /// Authority events as `UpgradeRequired`.
 pub const COMPUTER_APP_POLICY_SCHEMA_VERSION: i64 = 82;
 
+/// Space schema version that added the `deferred_wakes` auxiliary table for
+/// per-Conversation/Thread one-shot deferred self-wakes (`schedule_wake`).
+///
+/// The table is additive and written directly beside the record (never
+/// projected from events), so a schema 82 reader ignores it during a rolling
+/// rollout and offline migration gates copying the table on this version.
+pub const DEFERRED_WAKES_SCHEMA_VERSION: i64 = 83;
+
 const _: () = assert!(COMPUTE_POOLS_SPACE_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(EVENT_RETENTION_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(DIGEST_WATERMARKS_SCHEMA_VERSION <= SCHEMA_VERSION);
@@ -244,6 +252,7 @@ const _: () = assert!(WORKSPACE_ARCHIVE_MULTIPART_SCHEMA_VERSION <= SCHEMA_VERSI
 const _: () = assert!(SPACE_LIMITS_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(TASK_STATUS_HONESTY_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(COMPUTER_APP_POLICY_SCHEMA_VERSION <= SCHEMA_VERSION);
+const _: () = assert!(DEFERRED_WAKES_SCHEMA_VERSION <= SCHEMA_VERSION);
 
 /// Returns the PostgreSQL schema version this process presents during a
 /// mixed-version rollout. Production builds always present [`SCHEMA_VERSION`].

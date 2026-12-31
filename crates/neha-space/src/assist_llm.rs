@@ -1604,6 +1604,7 @@ mod tests {
                 crate::config::LimitsConfig::default(),
             )),
             events,
+            deferred_wake_changes: tokio::sync::broadcast::channel(128).0,
             fanout: Arc::new(crate::fanout::FanoutRouter::default()),
             catalog: Arc::new(crate::catalog::CatalogStore::open(
                 home.root(),

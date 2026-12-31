@@ -1678,8 +1678,250 @@ macro_rules! common_store_inherent_methods {
     };
 }
 
+macro_rules! common_deferred_wake_methods {
+    () => {
+        fn upsert_deferred_wake(
+            &self,
+            row: deferred_wake::DeferredWakeRow,
+        ) -> BoxFuture<'_, Result<(), StoreError>> {
+            Box::pin(async move {
+                self.fenced_aux_write_op(move |mut exec| {
+                    Box::pin(
+                        async move { deferred_wake::upsert_deferred_wake(&mut exec, &row).await },
+                    )
+                })
+                .await
+                .map_err(StoreError::from)
+            })
+        }
+
+        fn deferred_wake(
+            &self,
+            bot: Id,
+            chat: Id,
+            thread: Option<Id>,
+        ) -> BoxFuture<'_, Result<Option<deferred_wake::DeferredWakeRow>, StoreError>> {
+            Box::pin(async move {
+                self.read_op(move |mut exec| {
+                    Box::pin(async move {
+                        deferred_wake::deferred_wake(&mut exec, bot, chat, thread).await
+                    })
+                })
+                .await
+                .map_err(StoreError::from)
+            })
+        }
+
+        fn pending_deferred_wakes_for_scope(
+            &self,
+            chat: Id,
+            thread: Option<Id>,
+        ) -> BoxFuture<'_, Result<Vec<deferred_wake::DeferredWakeRow>, StoreError>> {
+            Box::pin(async move {
+                self.read_op(move |mut exec| {
+                    Box::pin(async move {
+                        deferred_wake::pending_deferred_wakes_for_scope(&mut exec, chat, thread)
+                            .await
+                    })
+                })
+                .await
+                .map_err(StoreError::from)
+            })
+        }
+
+        fn pending_deferred_wakes_for_chat(
+            &self,
+            chat: Id,
+        ) -> BoxFuture<'_, Result<Vec<deferred_wake::DeferredWakeRow>, StoreError>> {
+            Box::pin(async move {
+                self.read_op(move |mut exec| {
+                    Box::pin(async move {
+                        deferred_wake::pending_deferred_wakes_for_chat(&mut exec, chat).await
+                    })
+                })
+                .await
+                .map_err(StoreError::from)
+            })
+        }
+
+        fn due_deferred_wakes(
+            &self,
+            now: neha::time::Timestamp,
+        ) -> BoxFuture<'_, Result<Vec<deferred_wake::DeferredWakeRow>, StoreError>> {
+            Box::pin(async move {
+                self.read_op(move |mut exec| {
+                    Box::pin(async move { deferred_wake::due_deferred_wakes(&mut exec, now).await })
+                })
+                .await
+                .map_err(StoreError::from)
+            })
+        }
+
+        fn earliest_deferred_wake_due_at(
+            &self,
+        ) -> BoxFuture<'_, Result<Option<neha::time::Timestamp>, StoreError>> {
+            Box::pin(async move {
+                self.read_op(move |mut exec| {
+                    Box::pin(async move {
+                        deferred_wake::earliest_deferred_wake_due_at(&mut exec).await
+                    })
+                })
+                .await
+                .map_err(StoreError::from)
+            })
+        }
+
+        fn earliest_deferred_wake_due_after(
+            &self,
+            after: neha::time::Timestamp,
+        ) -> BoxFuture<'_, Result<Option<neha::time::Timestamp>, StoreError>> {
+            Box::pin(async move {
+                self.read_op(move |mut exec| {
+                    Box::pin(async move {
+                        deferred_wake::earliest_deferred_wake_due_after(&mut exec, after).await
+                    })
+                })
+                .await
+                .map_err(StoreError::from)
+            })
+        }
+
+        fn claim_due_deferred_wake(
+            &self,
+            bot: Id,
+            chat: Id,
+            thread: Option<Id>,
+            expected_due_at: neha::time::Timestamp,
+            now: neha::time::Timestamp,
+        ) -> BoxFuture<'_, Result<Option<deferred_wake::DeferredWakeRow>, StoreError>> {
+            Box::pin(async move {
+                self.fenced_aux_write_op(move |mut exec| {
+                    Box::pin(async move {
+                        deferred_wake::claim_due_deferred_wake(
+                            &mut exec,
+                            bot,
+                            chat,
+                            thread,
+                            expected_due_at,
+                            now,
+                        )
+                        .await
+                    })
+                })
+                .await
+                .map_err(StoreError::from)
+            })
+        }
+
+        fn cancel_pending_deferred_wakes(
+            &self,
+            chat: Id,
+            thread: Option<Id>,
+            bot: Option<Id>,
+            exclude_origin_run: Option<Id>,
+            now: neha::time::Timestamp,
+        ) -> BoxFuture<'_, Result<u64, StoreError>> {
+            Box::pin(async move {
+                self.fenced_aux_write_op(move |mut exec| {
+                    Box::pin(async move {
+                        deferred_wake::cancel_pending_deferred_wakes(
+                            &mut exec,
+                            chat,
+                            thread,
+                            bot,
+                            exclude_origin_run,
+                            now,
+                        )
+                        .await
+                    })
+                })
+                .await
+                .map_err(StoreError::from)
+            })
+        }
+
+        fn reset_deferred_wakes_for_scope(
+            &self,
+            chat: Id,
+            thread: Option<Id>,
+        ) -> BoxFuture<'_, Result<u64, StoreError>> {
+            Box::pin(async move {
+                self.fenced_aux_write_op(move |mut exec| {
+                    Box::pin(async move {
+                        deferred_wake::reset_deferred_wakes_for_scope(&mut exec, chat, thread).await
+                    })
+                })
+                .await
+                .map_err(StoreError::from)
+            })
+        }
+
+        fn delete_deferred_wakes_for_chat(
+            &self,
+            chat: Id,
+        ) -> BoxFuture<'_, Result<u64, StoreError>> {
+            Box::pin(async move {
+                self.fenced_aux_write_op(move |mut exec| {
+                    Box::pin(async move {
+                        deferred_wake::delete_deferred_wakes_for_chat(&mut exec, chat).await
+                    })
+                })
+                .await
+                .map_err(StoreError::from)
+            })
+        }
+
+        fn delete_deferred_wakes_for_bot(&self, bot: Id) -> BoxFuture<'_, Result<u64, StoreError>> {
+            Box::pin(async move {
+                self.fenced_aux_write_op(move |mut exec| {
+                    Box::pin(async move {
+                        deferred_wake::delete_deferred_wakes_for_bot(&mut exec, bot).await
+                    })
+                })
+                .await
+                .map_err(StoreError::from)
+            })
+        }
+
+        fn delete_deferred_wakes_for_user(
+            &self,
+            user: Id,
+        ) -> BoxFuture<'_, Result<u64, StoreError>> {
+            Box::pin(async move {
+                self.fenced_aux_write_op(move |mut exec| {
+                    Box::pin(async move {
+                        deferred_wake::delete_deferred_wakes_for_user(&mut exec, user).await
+                    })
+                })
+                .await
+                .map_err(StoreError::from)
+            })
+        }
+
+        fn has_pending_deferred_wake_for_automation(
+            &self,
+            automation_id: Id,
+        ) -> BoxFuture<'_, Result<bool, StoreError>> {
+            Box::pin(async move {
+                self.read_op(move |mut exec| {
+                    Box::pin(async move {
+                        deferred_wake::has_pending_deferred_wake_for_automation(
+                            &mut exec,
+                            automation_id,
+                        )
+                        .await
+                    })
+                })
+                .await
+                .map_err(StoreError::from)
+            })
+        }
+    };
+}
+
 pub(crate) use common_archive_methods;
 pub(crate) use common_channel_methods;
+pub(crate) use common_deferred_wake_methods;
 pub(crate) use common_process_methods;
 pub(crate) use common_record_backend_methods;
 pub(crate) use common_store_inherent_methods;

@@ -6,7 +6,7 @@ pub use neha_sql::postgres::{column_exists, existing_tables, table_exists};
 
 use crate::schema::{
     SchemaError, V56_TABLES, V58_TABLES, V59_TABLES, V60_TABLES, V61_TABLES, V63_TABLES,
-    V64_TABLES, V65_TABLES, V69_TABLES, V70_TABLES, V74_TABLES, V76_TABLES, V77_TABLES,
+    V64_TABLES, V65_TABLES, V69_TABLES, V70_TABLES, V74_TABLES, V76_TABLES, V77_TABLES, V83_TABLES,
 };
 
 use super::ddl::SPACE_TABLES;
@@ -222,6 +222,7 @@ pub async fn space_tables_present(connection: &mut PgConnection) -> Result<bool,
                 && !V74_TABLES.contains(table)
                 && !V76_TABLES.contains(table)
                 && !V77_TABLES.contains(table)
+                && !V83_TABLES.contains(table)
         })
         .collect();
     required.push("cluster_nodes");

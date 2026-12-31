@@ -1,6 +1,9 @@
 //! The trait adapters that hand a Run to this runtime and the Handoff tool.
 
-use super::redaction::{ViewCardScrubContext, scrub_view_card_for_run, scrub_widget_for_run};
+use super::redaction::{
+    ViewCardScrubContext, scrub_view_card_for_run, scrub_widget_for_run,
+    verify_deferred_wake_reason_for_run,
+};
 use super::*;
 
 /// Records a Handoff from this Run to another Bot in the same Thread.
@@ -803,6 +806,50 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                             serde_json::to_string(&value).unwrap_or_else(|_| "{}".to_owned()),
                         ))),
                         Err(error) => Ok(ActionResult::failed(error.to_string())),
+                    }
+                }
+                SpaceCall::ScheduleWake(call) => {
+                    let Some(log) = self.log.as_ref() else {
+                        return Ok(ActionResult::failed("the active Run is gone".to_owned()));
+                    };
+                    let Some(plane) = &self.plane else {
+                        return Ok(ActionResult::failed("the command plane is gone".to_owned()));
+                    };
+                    let call = match call {
+                        neha_loop::tools::ScheduleWakeCall::Schedule {
+                            delay_seconds,
+                            reason,
+                        } => {
+                            let ctx = ViewCardScrubContext {
+                                state: self.state,
+                                store: self.store,
+                                secrets: self.secrets,
+                                plane: self.plane,
+                                run_secret: self.secret.as_deref(),
+                                computer: self.computer,
+                                extra_computers: Vec::new(),
+                                extra_prefixes: Vec::new(),
+                                bot: self.bot,
+                                acting: self.acting,
+                                run: self.run,
+                            };
+                            match verify_deferred_wake_reason_for_run(ctx, &reason).await {
+                                Ok(verified) => neha_loop::tools::ScheduleWakeCall::Schedule {
+                                    delay_seconds,
+                                    reason: verified,
+                                },
+                                Err(error) => return Ok(ActionResult::failed(error)),
+                            }
+                        }
+                        neha_loop::tools::ScheduleWakeCall::Cancel => {
+                            neha_loop::tools::ScheduleWakeCall::Cancel
+                        }
+                    };
+                    match Box::pin(crate::commands::deferred_wake::tool(plane, log, call)).await {
+                        Ok(value) => Ok(ActionResult::succeeded(ToolOutput::full(
+                            serde_json::to_string(&value).unwrap_or_else(|_| "{}".to_owned()),
+                        ))),
+                        Err(error) => Ok(ActionResult::failed(error)),
                     }
                 }
                 SpaceCall::SpaceManagement(call) => {

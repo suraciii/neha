@@ -198,6 +198,8 @@ impl RouteCommand for CommandCall {
             | CommandCall::BackgroundProcessList(_)
             | CommandCall::BackgroundProcessInspect(_)
             | CommandCall::BackgroundProcessStop(_)
+            | CommandCall::DeferredWakeList(_)
+            | CommandCall::DeferredWakeCancel(_)
             | CommandCall::ComputerCreate(_)
             | CommandCall::ComputerUpdate(_)
             | CommandCall::ComputerExecutionPolicySet { .. }

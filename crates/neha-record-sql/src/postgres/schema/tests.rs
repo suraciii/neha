@@ -10,7 +10,7 @@ use super::{
     V50_SCHEMA, V51_SCHEMA, V52_SCHEMA, V56_SCHEMA, V58_SCHEMA, V59_SCHEMA, V60_SCHEMA, V61_SCHEMA,
     V63_SCHEMA, V64_SCHEMA, V65_SCHEMA, V66_SCHEMA, V67_SCHEMA, V68_SCHEMA, V69_SCHEMA, V70_SCHEMA,
     V71_SCHEMA, V72_SCHEMA, V73_SCHEMA, V74_SCHEMA, V75_SCHEMA, V76_SCHEMA, V77_SCHEMA, V78_SCHEMA,
-    V79_SCHEMA, V80_SCHEMA, V81_SCHEMA, V82_SCHEMA,
+    V79_SCHEMA, V80_SCHEMA, V81_SCHEMA, V82_SCHEMA, V83_SCHEMA,
 };
 
 type RlsSnapshotRow = (String, String, String, bool, bool, String, String, String);
@@ -27,6 +27,7 @@ use crate::schema::{
     V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES, V42_TABLES, V44_TABLES, V45_TABLES,
     V50_TABLES, V51_TABLES, V52_TABLES, V56_TABLES, V58_TABLES, V59_TABLES, V60_TABLES, V61_TABLES,
     V63_TABLES, V64_TABLES, V65_TABLES, V69_TABLES, V70_TABLES, V74_TABLES, V76_TABLES, V77_TABLES,
+    V83_TABLES,
 };
 
 async fn assert_search_indexes(connection: &mut sqlx::postgres::PgConnection) {
@@ -79,6 +80,7 @@ async fn postgres_version_contracts_guard_expand_and_preserve_legacy_baselines()
     assert_v79_probe_refuses_gaps(&admin).await;
     assert_v80_probe_refuses_gaps(&admin).await;
     assert_v82_probe_refuses_gaps(&admin).await;
+    assert_v83_probe_refuses_gaps(&admin).await;
     assert_v65_probe_refuses_gaps(&admin).await;
     assert_baseline_catalog_probe_refuses_gaps(&runtime, &admin).await;
 
@@ -161,8 +163,10 @@ fn every_space_table_is_selected_for_security_and_starts_with_space_id() {
     assert_eq!(&SPACE_TABLES[v70_start..v74_start], V70_TABLES);
     assert_eq!(&SPACE_TABLES[v74_start..v76_start], V74_TABLES);
     let v77_start = v76_start + V76_TABLES.len();
+    let v83_start = v77_start + V77_TABLES.len();
     assert_eq!(&SPACE_TABLES[v76_start..v77_start], V76_TABLES);
-    assert_eq!(&SPACE_TABLES[v77_start..SPACE_TABLES.len() - 1], V77_TABLES);
+    assert_eq!(&SPACE_TABLES[v77_start..v83_start], V77_TABLES);
+    assert_eq!(&SPACE_TABLES[v83_start..SPACE_TABLES.len() - 1], V83_TABLES);
     assert!(
         SPACE_SCHEMA
             .iter()
@@ -205,6 +209,7 @@ fn every_space_table_is_selected_for_security_and_starts_with_space_id() {
             .chain(V80_SCHEMA)
             .chain(V81_SCHEMA)
             .chain(V82_SCHEMA)
+            .chain(V83_SCHEMA)
             .find(|statement| {
                 let prefix = format!("CREATE TABLE IF NOT EXISTS {table} (");
                 statement.starts_with(&prefix)
@@ -395,6 +400,7 @@ async fn sqlite_and_postgres_ddl_have_the_same_portable_shape() {
         .chain(V80_SCHEMA)
         .chain(V81_SCHEMA)
         .chain(V82_SCHEMA)
+        .chain(V83_SCHEMA)
         .copied()
         .collect();
     expand_statements.extend(super::indexes::BASELINE_SPACE_INDEXES);
@@ -1385,6 +1391,39 @@ async fn assert_v82_probe_refuses_gaps(admin: &sqlx::PgPool) {
     assert!(
         super::v82_schema_present(&mut connection).await.unwrap(),
         "restored schema 82 application policy columns must pass the probe"
+    );
+}
+
+/// The schema 83 probe fails closed when `deferred_wakes` or its indexes are
+/// missing and passes once restored.
+async fn assert_v83_probe_refuses_gaps(admin: &sqlx::PgPool) {
+    let mut connection = admin.acquire().await.unwrap();
+    for (index, ddl) in [
+        (
+            "deferred_wakes_due",
+            "CREATE INDEX deferred_wakes_due ON deferred_wakes(space_id, status, due_at)",
+        ),
+        (
+            "deferred_wakes_chat",
+            "CREATE INDEX deferred_wakes_chat ON deferred_wakes(space_id, chat_id, thread_key, status)",
+        ),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP INDEX {index}")))
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        assert!(
+            !super::v83_schema_present(&mut connection).await.unwrap(),
+            "schema 83 probe accepted missing index {index}"
+        );
+        sqlx::query(sqlx::AssertSqlSafe(ddl))
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+    }
+    assert!(
+        super::v83_schema_present(&mut connection).await.unwrap(),
+        "restored schema 83 deferred_wakes objects must pass the probe"
     );
 }
 

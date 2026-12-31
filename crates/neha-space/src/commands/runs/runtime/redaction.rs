@@ -375,6 +375,39 @@ pub(super) async fn scrub_widget_for_run(
     Ok(call)
 }
 
+/// Fail-closed verification and path-hiding for one `schedule_wake` reason.
+///
+/// Reuses [`build_card_scrubber`] so Vault entries, historical Computer
+/// exposures, MCP credentials, Provider API keys, the Run token, and hidden
+/// Local Workspace paths are all enforced by the same authoritative scrubber.
+pub(super) async fn verify_deferred_wake_reason_for_run(
+    ctx: ViewCardScrubContext<'_>,
+    reason: &str,
+) -> Result<String, String> {
+    let (secrets, normalized_prefixes) = build_card_scrubber(ctx).await.map_err(|error| {
+        if error.contains("state is locked") {
+            error
+        } else {
+            "the Space could not verify this schedule_wake reason against its Vault".to_owned()
+        }
+    })?;
+    if contains_embedded_base64_secret(&secrets, reason)
+        || secrets.scrub_text(reason) != reason
+        || secrets.contains_unredacted_in_text(reason)
+    {
+        return Err("schedule_wake reason must not contain a secret or credential".to_owned());
+    }
+    let cleaned = if normalized_prefixes.is_empty() {
+        reason.to_owned()
+    } else {
+        hide_workspace_paths(reason, &normalized_prefixes)
+    };
+    if secrets.contains_unredacted_in_text(&cleaned) {
+        return Err("schedule_wake reason must not contain a secret or credential".to_owned());
+    }
+    Ok(cleaned)
+}
+
 /// Checks whether `text` itself or any embedded base64/base64url token inside
 /// `text` (for example `<div>...</div>`, `data-k=<b64>`, `//<b64>`, `atob("...")`,
 /// line-wrapped base64, or a `data:` URI) decodes to a secret in `secrets`.

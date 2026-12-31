@@ -99,6 +99,7 @@ pub(crate) mod cleanup;
 pub(crate) mod computer_views;
 pub(crate) mod computers;
 mod context;
+pub(crate) mod deferred_wake;
 pub(crate) mod entity_resolve;
 pub(crate) mod expiry_loop;
 pub(crate) mod feature_flags;
@@ -544,6 +545,7 @@ pub(crate) fn dispatch_class(command: &CommandCall) -> DispatchClass {
         | CommandCall::SpaceQuotaGet
         | CommandCall::ComputerList
         | CommandCall::BackgroundProcessList(_)
+        | CommandCall::DeferredWakeList(_)
         | CommandCall::ComputerCapabilities
         | CommandCall::ComputerAdminInventory
         | CommandCall::BotList
@@ -625,6 +627,7 @@ pub(crate) fn dispatch_class(command: &CommandCall) -> DispatchClass {
         | CommandCall::SpaceQuotaMemberSet(_)
         | CommandCall::ComputerAdd { .. }
         | CommandCall::BackgroundProcessStop(_)
+        | CommandCall::DeferredWakeCancel(_)
         | CommandCall::ComputerCreate(_)
         | CommandCall::ComputerUpdate(_)
         | CommandCall::ComputerSetUpdatePolicy { .. }

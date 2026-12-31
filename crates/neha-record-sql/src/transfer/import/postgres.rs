@@ -426,7 +426,17 @@ impl PostgresImport {
                             "imported Space state could not be hydrated for wakeup",
                         )
                     })?;
-            wakeup.next_wakeup_at_including_overdue(&state, Timestamp::now())
+            let base = wakeup.next_wakeup_at_including_overdue(&state, Timestamp::now());
+            let deferred_due =
+                crate::store::deferred_wake::earliest_deferred_wake_due_at(&mut exec)
+                    .await
+                    .map_err(|error| database_error(error.to_string()))?;
+            match (base, deferred_due) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (Some(a), None) => Some(a),
+                (None, Some(b)) => Some(b),
+                (None, None) => None,
+            }
         };
         let space_uuid = *space_id.as_uuid();
         match next {

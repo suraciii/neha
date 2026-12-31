@@ -56,6 +56,12 @@ The Bot uses the same tools for a coding agent's long session: a background term
 
 In the app, the Chat header's process pill lists the Conversation's running background processes, **Coding chat** surfaces supported coding-agent sessions directly in the Chat or Thread ([Computers](computer.md#coding-chats-in-chat)), and **Activity → Computer** lists the Computer's running and recent ended processes (keeping exited session metadata copyable for 7 days, while live output buffers remain on the Computer for 30 minutes). A row shows its state, shows a tool badge for a `dsh`, `pi`, `claude`, `codex`, `agy`, or `opencode` command, copies the working directory and, when the command names one, the session identifier or resume command with one press, and offers Stop with a second confirmation press. To inspect a background process's terminal screen or raw output stream, run `neha computer process show` from the CLI ([Computers](computer.md#background-processes)). When a User stops a background process, the wake says the User stopped it and tells the Bot not to restart it unless asked; the session closes, so `process_read` can no longer read it, and the ended row stays so its working directory and session identifier remain copyable.
 
+## Deferred self-wakes
+
+When the Bot is waiting on external asynchronous state—such as GitHub CI checks, a PR auto-merge, or a deployment—instead of sleeping in a shell or creating a permanent Automation, it calls `schedule_wake` (`delay_seconds`: 30 to 3,600, `reason`: up to 160 characters) and ends its turn.
+
+Each Chat, Group Thread, or Board Task holds at most one pending wake per Bot; calling `schedule_wake` again overwrites the pending wake, and passing `cancel: true` clears it. Pending wakes survive Space restarts, never appear in **Workspace → Automations**, and cancel automatically when you send a Message, when a new Run starts in that Thread, when a Board Task completes or settles, or when the container is archived or deleted. Like background processes, consecutive deferred wakes are capped at eight between human messages and inherit the scheduling Run's trust boundary without escalating it. While a wake is pending on a Board Task, the Task stays `in_progress` instead of auto-settling, and the Chat or Thread shows a quiet status bar above the composer with a **Cancel** control.
+
 ## Ask for work
 
 Ask in the Chat. The Bot chooses the tools:

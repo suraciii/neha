@@ -304,6 +304,7 @@ impl TestSpaceBuilder {
             expiry: Expiry::with_clock(clock, std::time::Duration::from_secs(30 * 60)),
             automation: Arc::new(AutomationControl::with_ceilings(limits, ceilings)),
             events,
+            deferred_wake_changes: tokio::sync::broadcast::channel(128).0,
             fanout: Arc::new(crate::fanout::FanoutRouter::default()),
             catalog: Arc::new(catalog),
             package_indexes: crate::package_index::PackageIndexCache::default(),

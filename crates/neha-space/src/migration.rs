@@ -672,21 +672,20 @@ mod tests {
     use neha_record_sql::schema::{SCHEMA_VERSION, V52_TABLES};
     use sqlx::{Connection as _, SqliteConnection};
 
-    /// Rewinds a fresh current SQLite database to an authentic schema 80
-    /// source by removing the additive schema 81 and 82 objects (the
+    /// Rewinds a fresh current SQLite database to an authentic schema 81
+    /// source by removing the additive schema 82 and 83 objects (the
     /// supported source floor is the previous-but-one schema; older ones are
     /// refused).
-    const REWIND_TO_SCHEMA_80: [&str; 6] = [
+    const REWIND_TO_SCHEMA_81: [&str; 5] = [
+        "DROP TABLE IF EXISTS deferred_wakes",
         "ALTER TABLE computers DROP COLUMN app_grants_json",
         "ALTER TABLE computers DROP COLUMN require_foreground_consent",
-        "ALTER TABLE tasks DROP COLUMN state_reason",
-        "ALTER TABLE tasks DROP COLUMN state_history_json",
-        "PRAGMA user_version = 80",
-        "UPDATE meta SET value = '80' WHERE key = 'min_reader_version'",
+        "PRAGMA user_version = 81",
+        "UPDATE meta SET value = '81' WHERE key = 'min_reader_version'",
     ];
 
-    fn assert_v80_source(source: &SpaceSource) {
-        assert_eq!(source.schema_version(), 80);
+    fn assert_v81_source(source: &SpaceSource) {
+        assert_eq!(source.schema_version(), 81);
         assert!(source.can_copy_v63());
         assert!(source.can_copy_v64());
         assert!(source.can_copy_v65());
@@ -696,16 +695,23 @@ mod tests {
         assert!(source.can_copy_v76());
         assert!(source.can_copy_v77());
         assert!(source.can_copy_v78());
+        assert!(!source.can_copy_v83());
         let columns = source.columns();
         for table in ["p2p_peers", "bot_template_links", "run_steers"] {
             assert!(columns.contains_key(table), "missing {table}");
         }
+        assert!(
+            !columns.contains_key("deferred_wakes"),
+            "schema 81 predates deferred_wakes"
+        );
         for (table, column) in [
             ("runs", "finished_at"),
             ("runs", "usage_web_search_requests"),
             ("bots", "starter_prompts_json"),
             ("computers", "update_policy"),
             ("background_processes", "origin_run_id"),
+            ("tasks", "state_reason"),
+            ("tasks", "state_history_json"),
         ] {
             assert!(columns[table].contains(column), "missing {table}.{column}");
         }
@@ -715,20 +721,14 @@ mod tests {
             columns
                 .get("space_settings")
                 .is_some_and(|cols| cols.contains("limits_json")),
-            "schema 80 space_settings carries the limits_json column"
-        );
-        assert!(
-            columns.get("tasks").is_none_or(
-                |cols| !cols.contains("state_reason") && !cols.contains("state_history_json")
-            ),
-            "schema 80 tasks carry no schema 81 state columns"
+            "schema 81 space_settings carries the limits_json column"
         );
         assert!(
             columns
                 .get("computers")
                 .is_some_and(|cols| !cols.contains("app_grants_json")
                     && !cols.contains("require_foreground_consent")),
-            "schema 80 computers carry no schema 82 application policy columns"
+            "schema 81 computers carry no schema 82 application policy columns"
         );
     }
 
@@ -846,19 +846,19 @@ mod tests {
             assert!(refused.contains(&expected), "unexpected refusal: {refused}");
         }
 
-        // A certified N-2 schema 80 source still loads without rebuilding.
+        // A certified N-2 schema 81 source still loads without rebuilding.
         let mut conn = SqliteConnection::connect(&format!("sqlite://{}", db_path.display()))
             .await
             .unwrap();
-        for sql in REWIND_TO_SCHEMA_80 {
+        for sql in REWIND_TO_SCHEMA_81 {
             sqlx::query(sql).execute(&mut conn).await.unwrap();
         }
         conn.close().await.unwrap();
 
         let source = load_space_source(dir.path(), None)
             .await
-            .expect("a certified N-2 schema 80 source loads");
-        assert_v80_source(&source);
+            .expect("a certified N-2 schema 81 source loads");
+        assert_v81_source(&source);
 
         // Removing a required projection must still fail closed.
         let mut conn = SqliteConnection::connect(&format!("sqlite://{}", db_path.display()))
@@ -873,7 +873,7 @@ mod tests {
         let error = load_space_source(dir.path(), None)
             .await
             .err()
-            .expect("a schema 80 source missing page_public_links must be refused");
+            .expect("a schema 81 source missing page_public_links must be refused");
         let message = error.to_string();
         assert!(
             message.contains("page_public_links") && message.contains("previous release"),
@@ -913,41 +913,35 @@ mod tests {
         let mut conn = SqliteConnection::connect(&format!("sqlite://{}", db_path.display()))
             .await
             .unwrap();
-        for sql in [
-            "ALTER TABLE computers DROP COLUMN app_grants_json",
-            "ALTER TABLE computers DROP COLUMN require_foreground_consent",
-            "ALTER TABLE tasks DROP COLUMN state_reason",
-            "ALTER TABLE tasks DROP COLUMN state_history_json",
-            "PRAGMA user_version = 80",
-            "UPDATE meta SET value = '80' WHERE key = 'min_reader_version'",
-        ] {
+        for sql in REWIND_TO_SCHEMA_81 {
             sqlx::query(sql).execute(&mut conn).await.unwrap();
         }
         conn.close().await.unwrap();
         let source = load_space_source(dir.path(), None).await.unwrap();
-        assert_eq!(source.schema_version(), 80);
+        assert_eq!(source.schema_version(), 81);
         assert!(source.can_copy_v78());
+        assert!(!source.can_copy_v83());
         assert!(source.columns()["commands"].contains("actor_id"));
         assert!(
             source.columns()["computer_workspace_archives"].contains("multipart_upload_id"),
-            "a schema 80 source carries the Workspace archive multipart upload column"
+            "a schema 81 source carries the Workspace archive multipart upload column"
         );
         assert!(
             source.columns()["space_settings"].contains("limits_json"),
-            "a schema 80 source carries the Space limits column"
+            "a schema 81 source carries the Space limits column"
         );
         assert!(
             !source.columns()["computers"].contains("app_grants_json"),
-            "a schema 80 source predates the application policy columns"
+            "a schema 81 source predates the application policy columns"
         );
         assert!(
-            !source.columns()["tasks"].contains("state_reason"),
-            "a schema 80 source predates the Task state columns"
+            !source.columns().contains_key("deferred_wakes"),
+            "a schema 81 source predates deferred_wakes"
         );
     }
 
     #[tokio::test]
-    async fn pruned_v80_source_copies_without_rebuilding() {
+    async fn pruned_v81_source_copies_without_rebuilding() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::open(dir.path()).unwrap();
         let store = neha_record_sql::store::Store::open(&home).await.unwrap();
@@ -984,7 +978,7 @@ mod tests {
         let mut conn = SqliteConnection::connect(&format!("sqlite://{}", db_path.display()))
             .await
             .unwrap();
-        for sql in REWIND_TO_SCHEMA_80.into_iter().chain([
+        for sql in REWIND_TO_SCHEMA_81.into_iter().chain([
             "DELETE FROM events WHERE seq <= 1",
             "INSERT OR REPLACE INTO meta (key, value) VALUES ('floor_seq', '1')",
         ]) {
@@ -995,11 +989,11 @@ mod tests {
         let source = load_space_source(dir.path(), None)
             .await
             .expect("the pruned source must load without rebuilding");
-        assert_v80_source(&source);
+        assert_v81_source(&source);
     }
 
     #[tokio::test]
-    async fn v80_source_without_additive_indexes_copies_directly() {
+    async fn v81_source_without_additive_indexes_copies_directly() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::open(dir.path()).unwrap();
         let store = neha_record_sql::store::Store::open(&home).await.unwrap();
@@ -1030,7 +1024,7 @@ mod tests {
         let mut conn = SqliteConnection::connect(&format!("sqlite://{}", db_path.display()))
             .await
             .unwrap();
-        for sql in REWIND_TO_SCHEMA_80.into_iter().chain([
+        for sql in REWIND_TO_SCHEMA_81.into_iter().chain([
             "DROP INDEX IF EXISTS runs_active_bot_chat",
             "DROP INDEX runs_queued_at",
         ]) {
@@ -1041,6 +1035,6 @@ mod tests {
         let source = load_space_source(dir.path(), None)
             .await
             .expect("missing indexes do not require a rebuild");
-        assert_v80_source(&source);
+        assert_v81_source(&source);
     }
 }

@@ -60,6 +60,7 @@ class FakeSocket {
     "voice_speech",
     "voice_session",
     "window_previews",
+    "deferred_wakes",
   ];
   // When set, the Space refuses this page's protocol and names its own build.
   static outdated: string | null = null;
@@ -258,6 +259,7 @@ afterEach(() => {
     "voice_speech",
     "voice_session",
     "window_previews",
+    "deferred_wakes",
   ];
   FakeSocket.outdated = null;
   FakeSocket.holdHello = false;
@@ -295,6 +297,7 @@ describe("record subscription", () => {
     expect(commands.supportsVoiceSession()).toBe(false);
     expect(commands.supportsOutgoingDraftEdits()).toBe(false);
     expect(commands.supportsWindowPreviews()).toBe(false);
+    expect(commands.supportsDeferredWakes()).toBe(false);
     expect(commands.serverProtocolVersion()).toBeNull();
     await commands.subscribe(handlers);
     const socket = FakeSocket.instances[0];
@@ -311,6 +314,7 @@ describe("record subscription", () => {
     expect(commands.supportsVoiceSession()).toBe(true);
     expect(commands.supportsOutgoingDraftEdits()).toBe(true);
     expect(commands.supportsWindowPreviews()).toBe(true);
+    expect(commands.supportsDeferredWakes()).toBe(true);
     expect(commands.serverProtocolVersion()).toBe(SERVER_PROTOCOL_VERSION);
     expect(socket.sent.find((frame) => frame.type === "hello")).toEqual({
       type: "hello",
@@ -319,6 +323,7 @@ describe("record subscription", () => {
       capabilities: [
         "background_processes",
         "computer_changes",
+        "deferred_wakes",
         "read_state_v1",
         "space_limits",
         "window_previews",
@@ -489,6 +494,7 @@ describe("record subscription", () => {
       capabilities: [
         "background_processes",
         "computer_changes",
+        "deferred_wakes",
         "read_state_v1",
         "space_limits",
         "window_previews",

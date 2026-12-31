@@ -30,12 +30,12 @@ use crate::postgres::{self, PostgresError};
 use crate::schema::{
     BOT_TEMPLATE_LINKS_SCHEMA_VERSION, BOT_USAGE_TOTALS_SCHEMA_VERSION,
     BOT_WORKSPACE_DIR_RESERVATIONS_SCHEMA_VERSION, COMMAND_ACTOR_SCHEMA_VERSION,
-    DIGEST_WATERMARKS_SCHEMA_VERSION, EVENT_FACTS_SCHEMA_VERSION, MEMORY_TOMBSTONES_SCHEMA_VERSION,
-    P2P_PEERS_SCHEMA_VERSION, READ_WATERMARKS_SCHEMA_VERSION, RETIRED_V39_TABLES, SCHEMA_VERSION,
-    V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES, V42_TABLES, V44_TABLES, V45_TABLES,
-    V50_TABLES, V51_TABLES, V52_TABLES, V54_TABLE_RENAMES, V56_TABLES, V58_TABLES, V59_TABLES,
-    V60_TABLES, V61_TABLES, V63_TABLES, V64_TABLES, V65_TABLES, V69_TABLES, V70_TABLES, V74_TABLES,
-    V76_TABLES, V77_TABLES,
+    DEFERRED_WAKES_SCHEMA_VERSION, DIGEST_WATERMARKS_SCHEMA_VERSION, EVENT_FACTS_SCHEMA_VERSION,
+    MEMORY_TOMBSTONES_SCHEMA_VERSION, P2P_PEERS_SCHEMA_VERSION, READ_WATERMARKS_SCHEMA_VERSION,
+    RETIRED_V39_TABLES, SCHEMA_VERSION, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES,
+    V42_TABLES, V44_TABLES, V45_TABLES, V50_TABLES, V51_TABLES, V52_TABLES, V54_TABLE_RENAMES,
+    V56_TABLES, V58_TABLES, V59_TABLES, V60_TABLES, V61_TABLES, V63_TABLES, V64_TABLES, V65_TABLES,
+    V69_TABLES, V70_TABLES, V74_TABLES, V76_TABLES, V77_TABLES, V83_TABLES,
 };
 use crate::store::{StoreError, sqlite};
 use neha_record::config::WorkspaceArchivePolicy;
@@ -105,6 +105,7 @@ pub fn optional_source_tables() -> impl Iterator<Item = &'static str> {
         .chain(V74_TABLES)
         .chain(V76_TABLES)
         .chain(V77_TABLES)
+        .chain(V83_TABLES)
 }
 
 const COPY_BATCH_ROWS: usize = 500;
@@ -266,6 +267,12 @@ impl SpaceSource {
     /// `result["user"]` marker.
     pub fn can_copy_v78(&self) -> bool {
         self.schema_version >= COMMAND_ACTOR_SCHEMA_VERSION
+    }
+    /// A source older than schema 83 has no deferred wakes table; the target
+    /// starts it empty, exactly as a rebuild would leave a table no event
+    /// feeds.
+    pub fn can_copy_v83(&self) -> bool {
+        self.schema_version >= DEFERRED_WAKES_SCHEMA_VERSION
     }
     /// Loads and validates one stopped source Space from SQLite.
     pub async fn load(database: &Path, expected: Option<Id>) -> Result<Self, MigrationSqlError> {
@@ -505,6 +512,7 @@ impl SpaceSource {
             self.can_copy_v74(),
             self.can_copy_v76(),
             self.can_copy_v77(),
+            self.can_copy_v83(),
         )
         .await
     }
@@ -630,6 +638,7 @@ fn primary_key(table: &str) -> Result<&'static [&'static str], MigrationSqlError
         "user_locales" => Ok(&["user_id"]),
         "digest_watermarks" => Ok(&["user_id"]),
         "read_watermarks" => Ok(&["user_id", "conversation_id", "thread_id"]),
+        "deferred_wakes" => Ok(&["bot_id", "chat_id", "thread_key"]),
         "p2p_peers" => Ok(&["peer_endpoint_id"]),
         "bot_template_links" => Ok(&["bot_id"]),
         "bot_usage_totals" => Ok(&["bot_id"]),
@@ -1191,6 +1200,7 @@ async fn build_space_plans(
     include_v74: bool,
     include_v76: bool,
     include_v77: bool,
+    include_v83: bool,
 ) -> Result<Vec<TablePlan>, MigrationSqlError> {
     let mut tables: Vec<&str> = SPACE_SOURCE_TABLES
         .into_iter()
@@ -1216,6 +1226,7 @@ async fn build_space_plans(
         .chain(V74_TABLES)
         .chain(V76_TABLES)
         .chain(V77_TABLES)
+        .chain(V83_TABLES)
         .collect();
     if include_v69 {
         tables.extend(V69_TABLES);
@@ -1280,7 +1291,8 @@ async fn build_space_plans(
                 || (!include_projections && V70_TABLES.contains(&table))
                 || (!include_v74 && V74_TABLES.contains(&table))
                 || ((!include_v76 || !include_projections) && V76_TABLES.contains(&table))
-                || ((!include_v77 || !include_projections) && V77_TABLES.contains(&table)),
+                || ((!include_v77 || !include_projections) && V77_TABLES.contains(&table))
+                || (!include_v83 && V83_TABLES.contains(&table)),
         });
     }
     Ok(plans)
@@ -1469,6 +1481,7 @@ pub async fn verify_target_space_objects(
         || !postgres::v80_schema_present(connection).await?
         || !postgres::v81_schema_present(connection).await?
         || !postgres::v82_schema_present(connection).await?
+        || !postgres::v83_schema_present(connection).await?
         || !postgres::clean_space_indexes_valid(connection).await?
     {
         return Err(invalid(format!(
@@ -1617,6 +1630,7 @@ pub async fn target_spaces_have_data(
         .chain(V74_TABLES)
         .chain(V76_TABLES)
         .chain(V77_TABLES)
+        .chain(V83_TABLES)
         .chain(SPACE_SKIPPED_TABLES)
         .chain(V54_TABLE_RENAMES.into_iter().map(|(legacy, _)| legacy))
         .collect();
@@ -2764,16 +2778,24 @@ async fn verify_space_in_transaction(
     };
     let next_wakeup = if write_wakeup {
         // The offline migration is one of the authoritative wakeup writers: a
-        // migrated Space whose Hosted Computers carry archive rows must keep
-        // the archive deadline alongside the replayed Standing/expiry one.
+        // migrated Space whose Hosted Computers carry archive rows or pending
+        // deferred wakes must keep those deadlines alongside the replayed
+        // Standing/expiry one.
         let archive_due =
             migrated_archive_due(connection, source.id, pg_now, archive_policy).await?;
-        match (base_wakeup, archive_due) {
-            (Some(base), Some(archive)) => Some(base.min(archive)),
-            (Some(base), None) => Some(base),
-            (None, Some(archive)) => Some(archive),
-            (None, None) => None,
-        }
+        let deferred_wake_due = {
+            let mut exec = neha_sql::db::DbExec::Postgres {
+                conn: connection,
+                space_id: Some(*source.id.as_uuid()),
+            };
+            crate::store::deferred_wake::earliest_deferred_wake_due_at(&mut exec)
+                .await
+                .map_err(|error| invalid(format!("deferred wakes wakeup lookup failed: {error}")))?
+        };
+        [base_wakeup, archive_due, deferred_wake_due]
+            .into_iter()
+            .flatten()
+            .min()
     } else {
         base_wakeup
     };
@@ -2892,6 +2914,7 @@ async fn verify_space_in_transaction(
             || V74_TABLES.contains(&plan.target.as_str())
             || V76_TABLES.contains(&plan.target.as_str())
             || V77_TABLES.contains(&plan.target.as_str())
+            || V83_TABLES.contains(&plan.target.as_str())
         {
             let (source_checksum, target_checksum) = if backfilled_memory_tombstones {
                 (
