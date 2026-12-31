@@ -3192,7 +3192,7 @@ const app = {
     "When no review model is available, gated actions come straight to you.",
   "settings.approvals.neverAsk": "Minimal prompts",
   "settings.approvals.neverAsk.hint":
-    "Skip routine prompts in your own chats and personal boards. High-risk actions and explicit rules still ask.",
+    "Skip routine prompts in your own chats, personal boards, and clean schedules. High-risk actions and explicit rules still ask.",
   "settings.approvals.alwaysAskNote":
     "In every mode, payments, saved passwords, outgoing drafts, key permission changes, shared work, and your “Ask first” rules still ask.",
   "settings.approvals.error": "The approval mode was not saved.",
@@ -3360,17 +3360,17 @@ const app = {
   "settings.approvals.computers.relation.standard":
     "Each local and SSH computer uses its setting below to decide whether to ask you first.",
   "settings.approvals.computers.relation.auto":
-    "For “Ask every time”, the review model checks first. Computers set to “Run directly” run routine tasks without asking.",
+    "For “Ask every time”, the review model checks first. Approved “Ask once” Bots and “Run directly” computers run routine tasks without asking.",
   "settings.approvals.computers.relation.neverAsk":
-    "In your own chats, these computers skip routine prompts and ask only about high-risk actions.",
+    "In your own chats and clean schedules, local computers skip routine prompts; high-risk actions and SSH still ask.",
   "settings.approvals.computers.policy.askEvery": "Ask every time",
   "settings.approvals.computers.policy.askEvery.hint": "Asks before every command or file change.",
   "settings.approvals.computers.policy.askFirst": "Ask once",
   "settings.approvals.computers.policy.askFirst.hint":
-    "Asks you the first time each Bot uses this computer.",
+    "Asks once per Bot; once approved, that Bot runs directly in your chats and clean schedules.",
   "settings.approvals.computers.policy.allow": "Run directly",
   "settings.approvals.computers.policy.allow.hint":
-    "Runs your actions directly in your Chats, solo Groups or Boards, and your own scheduled Automations; Auto review still checks changes after reading external content.",
+    "Runs all your Bots directly in your Chats, solo Groups or Boards, and clean schedules without asking per Bot; Auto review still checks changes after external content.",
   "settings.approvals.computers.policy.sshAskEvery.hint":
     "Asks before every command or file change over SSH.",
   "settings.approvals.computers.policy.sshAllow.hint":

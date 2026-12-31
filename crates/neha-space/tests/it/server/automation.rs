@@ -3727,7 +3727,7 @@ async fn a_model_or_thinking_change_is_never_covered_by_a_management_allow_rule(
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn never_ask_asks_an_automations_local_use_with_a_narrowed_rule() {
+async fn never_ask_runs_an_automations_local_use_silently() {
     let mut fixture = fixture(vec![
         tool(
             "automation_create",
@@ -3742,9 +3742,9 @@ async fn never_ask_asks_an_automations_local_use_with_a_narrowed_rule() {
         text("done"),
     ])
     .await;
-    // Minimal prompts silences an Automation's Local work only under the
-    // machine's Allow policy; under Ask first it keeps a narrowed Rule card,
-    // never a whole-machine first-use offer.
+    // Minimal prompts skips a clean owner Automation's routine Local work
+    // under every Local policy, including the default Ask once, matching
+    // watched work; no approval card is raised.
     command(
         &mut fixture.local.socket,
         Id::new(),
@@ -3758,27 +3758,23 @@ async fn never_ask_asks_an_automations_local_use_with_a_narrowed_rule() {
     let triggered = command(&mut worker, Id::new(), CommandCall::AutomationRun { work }).await;
     let run: Id = serde_json::from_value(triggered["outcome"]["run"].clone())
         .expect("the automation run names its Run");
-    wait_status(&mut fixture.local.socket, run, "waiting").await;
-    let approval = approval_for_run(&mut fixture.local.socket, run).await;
-    assert_eq!(
-        approval["reason"], "rule",
-        "an Automation under Ask first keeps a narrowed Rule card"
-    );
-    assert_eq!(
-        approval["lasting_scope"],
-        json!({"shell": {"prefix": "pwd"}}),
-        "an Automation may keep a narrowed command scope, never whole-machine trust"
-    );
-    decide_approval(
-        &mut fixture.local.socket,
-        id_of(&approval["approval"]),
-        false,
-        false,
-    )
-    .await;
+    answer_shell(&mut fixture.local.device, 0, "/tmp\n", "").await;
     assert_eq!(
         wait_run(&mut fixture.local.socket, run).await["status"],
         "succeeded"
+    );
+    let approvals = command(
+        &mut fixture.local.socket,
+        Id::new(),
+        CommandCall::ApprovalList {
+            chat: Some(fixture.local.chat),
+        },
+    )
+    .await;
+    assert_eq!(
+        approvals,
+        json!([]),
+        "Minimal prompts raises no card for a clean Automation's routine Local use"
     );
 
     worker.close(None).await.unwrap();

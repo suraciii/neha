@@ -577,8 +577,8 @@ Each Local Computer has one execution policy, which only its owner sets on the C
 | Policy | What happens |
 | --- | --- |
 | Run directly | Routine mutations run directly in the owner's watched solo work — their 1:1 Chat, attended Subagents and deliveries, solo Board Tasks, and background process wakes in their solo containers on their Hosted or Local Computers — and in their own clean Automations under Standard, Auto review, and Minimal prompts. Watched work runs whatever the Run itself read before, while an externally tainted Automation loses its scheduled trust; under Auto review, a review Model checks a change after external content, while reads and proven read-only shell pipelines stay direct. |
-| Ask once | Each Bot asks once on this machine, then runs; the owner's lasting answer can allow every Bot they have there. Minimal prompts skips that once in your own watched solo work. |
-| Ask every time | Reads run; each execution or write asks, unless an Approval rule or the global mode allows it. |
+| Ask once | Each Bot asks once on this machine, then runs directly in the owner's watched work and clean Automations; the owner's lasting answer can allow every Bot they have there. Minimal prompts skips that once in watched work and clean Automations. |
+| Ask every time | Reads run; each execution or write asks, unless an Approval rule or the global mode allows it; Minimal prompts skips a clean Automation's routine Local actions. |
 
 An SSH Computer has a two-tier policy instead: **Ask every time** (the default) or **Run directly**. Changing its host, port, user, or host key resets it to Ask every time. An SSH Computer never accepts Ask once, and its Run directly applies only to the owner's watched solo work or own clean Automations.
 

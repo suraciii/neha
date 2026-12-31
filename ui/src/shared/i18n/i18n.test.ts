@@ -627,12 +627,24 @@ describe("i18n", () => {
         "Each local and SSH computer uses its setting below to decide whether to ask you first.",
       ],
       "settings.approvals.computers.relation.auto": [
-        "设为「每次询问」的电脑会先由审核模型把关；设为「直接执行」的电脑在常规任务中直接运行。",
-        "For “Ask every time”, the review model checks first. Computers set to “Run directly” run routine tasks without asking.",
+        "设为「每次询问」的电脑会先由审核模型把关；「首次确认」后或设为「直接执行」的电脑在常规任务中直接运行。",
+        "For “Ask every time”, the review model checks first. Approved “Ask once” Bots and “Run directly” computers run routine tasks without asking.",
       ],
       "settings.approvals.computers.relation.neverAsk": [
-        "你自己的日常对话会跳过下面这些电脑的常规确认，仅保留高风险操作确认。",
-        "In your own chats, these computers skip routine prompts and ask only about high-risk actions.",
+        "你自己的日常对话和定时日程会跳过本地电脑的常规确认，仅保留高风险操作和 SSH 确认。",
+        "In your own chats and clean schedules, local computers skip routine prompts; high-risk actions and SSH still ask.",
+      ],
+      "settings.approvals.neverAsk.hint": [
+        "在你自己的聊天、个人看板和定时日程里尽量不打扰，只保留高风险与明确设定的确认。",
+        "Skip routine prompts in your own chats, personal boards, and clean schedules. High-risk actions and explicit rules still ask.",
+      ],
+      "settings.approvals.computers.policy.askFirst.hint": [
+        "每个 Bot 首次使用这台电脑时先问你一次，同意后该 Bot 在你的对话和定时日程中直接运行。",
+        "Asks once per Bot; once approved, that Bot runs directly in your chats and clean schedules.",
+      ],
+      "settings.approvals.computers.policy.allow.hint": [
+        "你的所有 Bot 在你的聊天、个人群组、看板及定时日程中直接执行，无需再做首次确认；开启自动审核时，读过外部内容后的变更仍会交由模型判断。",
+        "Runs all your Bots directly in your Chats, solo Groups or Boards, and clean schedules without asking per Bot; Auto review still checks changes after external content.",
       ],
       "settings.approvals.tools.count": [
         "已保存 {count} 项权限与规则。",
