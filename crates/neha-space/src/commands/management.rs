@@ -3286,41 +3286,15 @@ async fn read_board(
     };
     // The Task list is the container's own read path, so a Grant change between
     // the two reads refuses the Tasks instead of exposing them.
-    let tasks =
-        crate::commands::list_from_bot(plane.store.as_ref(), &plane.state, container, log.acting)
-            .await?;
-    let tasks = serde_json::from_value::<Vec<TaskView>>(tasks)
-        .map_err(|_| ApiError::internal("the Task read returned no Tasks"))?;
+    let (tasks, thread_live) = crate::commands::list_tasks_with_live_from_bot(
+        plane.store.as_ref(),
+        &plane.state,
+        container,
+        log.acting,
+    )
+    .await?;
     let tasks_total = tasks.len();
-    // A Task without its own title falls back to its Thread preview, fetched
-    // in one batch so the Model always sees a readable name beside the ID.
-    let mut untitled_threads: Vec<Id> = Vec::new();
-    for task in &tasks {
-        let has_title = task
-            .title
-            .as_deref()
-            .is_some_and(|title| !sanitize_display_text(title, MAX_ENTITY_TITLE_CHARS).is_empty());
-        if !has_title && !untitled_threads.contains(&task.thread) {
-            untitled_threads.push(task.thread);
-        }
-    }
-    let thread_titles: std::collections::HashMap<Id, String> = if untitled_threads.is_empty() {
-        std::collections::HashMap::new()
-    } else {
-        plane
-            .store
-            .reader()
-            .threads_by_ids(&untitled_threads)
-            .await
-            .map_err(crate::commands::store_error)?
-            .into_iter()
-            .filter_map(|snapshot| {
-                let title = sanitize_display_text(&snapshot.thread.preview, MAX_ENTITY_TITLE_CHARS);
-                (!title.is_empty()).then_some((snapshot.thread.id, title))
-            })
-            .collect()
-    };
-    let selected = select_board_tasks(&tasks, &thread_titles);
+    let selected = select_board_tasks(&tasks, &thread_live);
     let tasks_truncated = selected.len() < tasks_total;
     let account = plane.acting_account(log.acting)?;
     let context = plane.dispatch_context(action);
@@ -3787,7 +3761,7 @@ fn bounded_page_content(body: &[u8]) -> (String, bool) {
 /// Returns the Tasks one Board read shows: the open work plus recent results.
 fn select_board_tasks(
     tasks: &[TaskView],
-    thread_titles: &std::collections::HashMap<Id, String>,
+    thread_live: &std::collections::HashMap<Id, crate::commands::ThreadLiveSummary>,
 ) -> Vec<Value> {
     let mut ordered = tasks.to_vec();
     ordered.sort_by_key(|task| (task.created, task.task));
@@ -3805,12 +3779,13 @@ fn select_board_tasks(
     selected
         .into_iter()
         .map(|task| {
+            let live = thread_live.get(&task.thread);
             let title = task
                 .title
                 .as_deref()
                 .map(|title| sanitize_display_text(title, MAX_ENTITY_TITLE_CHARS))
                 .filter(|title| !title.is_empty())
-                .or_else(|| thread_titles.get(&task.thread).cloned());
+                .or_else(|| live.and_then(|live| live.fallback_title.clone()));
             let mut row = json!({
                 "task": task.task,
                 "thread": task.thread,
@@ -3821,8 +3796,11 @@ fn select_board_tasks(
                 "tags": task.tags,
                 "needs": task.needs,
             });
-            if let Some(title) = title {
+            if let Some(title) = &title {
                 row["title"] = json!(title);
+            }
+            if let Some(live) = live {
+                crate::commands::apply_thread_live_fields(&mut row, title.as_deref(), live);
             }
             row
         })
@@ -4407,11 +4385,19 @@ mod tests {
             root_message: Id::new(),
             ..titled.clone()
         };
-        let thread_titles = std::collections::HashMap::from([(
+        let thread_live = std::collections::HashMap::from([(
             untitled.thread,
-            "Preview of the untitled task".to_owned(),
+            crate::commands::ThreadLiveSummary {
+                fallback_title: Some("Preview of the untitled task".to_owned()),
+                last_activity: neha::time::Timestamp::UNIX_EPOCH,
+                activity: neha_record::state::LiveActivity::Idle,
+                waiting_kind: None,
+                running_processes: 0,
+                latest_author_kind: Some("bot"),
+                latest_preview: Some("Preview of the untitled task".to_owned()),
+            },
         )]);
-        let rows = select_board_tasks(&[titled, untitled], &thread_titles);
+        let rows = select_board_tasks(&[titled, untitled], &thread_live);
         let title_of = |task: Id| {
             rows.iter()
                 .find(|row| row["task"] == json!(task))
@@ -4424,6 +4410,16 @@ mod tests {
         assert_eq!(
             title_of(task_without_title),
             Some("Preview of the untitled task".to_owned())
+        );
+        let untitled_row = rows
+            .iter()
+            .find(|row| row["task"] == json!(task_without_title))
+            .unwrap();
+        assert_eq!(untitled_row["activity"], json!("idle"));
+        assert_eq!(untitled_row["latest_author_kind"], json!("bot"));
+        assert!(
+            untitled_row.get("latest_preview").is_none(),
+            "latest_preview equal to title should not duplicate title"
         );
     }
 

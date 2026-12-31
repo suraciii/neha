@@ -1972,3 +1972,469 @@ async fn computer_updates_reach_attention_digest_and_summary_for_their_owner_onl
     assert!(blocked.update_target_build_id.is_none());
     assert!(blocked.missing_capabilities.is_none());
 }
+
+#[tokio::test]
+async fn live_activity_surfaces_idle_in_progress_tasks_across_attention_task_list_and_group_read() {
+    use neha::record::{RunOrigin, TaskState};
+    use neha_bot::run::{HistoryScope, McpCatalog, answer as run_record_tool};
+    use neha_loop::tools::{GroupReadCall, MemoryCall};
+    use neha_record::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
+
+    let space = TestSpace::open().await;
+    let owner = super::super::fixtures::account(false);
+    let other = super::super::fixtures::account(false);
+    seed_people(&space, &owner, &other).await;
+
+    let computer = Id::new();
+    let bot = Id::new();
+    let group = Id::new();
+    let root_silent = Id::new();
+    let root_failed = Id::new();
+    let root_running_bg = Id::new();
+    let root_waiting = Id::new();
+    let root_done = Id::new();
+
+    let task_silent = Id::new();
+    let task_failed = Id::new();
+    let task_running_bg = Id::new();
+    let task_waiting = Id::new();
+    let task_done = Id::new();
+
+    let failed_run = Id::new();
+    let waiting_run = Id::new();
+    let waiting_approval = Id::new();
+
+    let record_at = |label: &'static str, at_secs: i64, drafts: Vec<EventDraft>| {
+        let store = Arc::clone(&space.plane.store);
+        async move {
+            let at = neha::time::Timestamp::from_microseconds(at_secs * 1_000_000).unwrap();
+            let appended = store
+                .append(
+                    neha_record::store::AppendRequest::new(Id::new(), label.to_owned(), drafts)
+                        .with_at(at),
+                )
+                .await
+                .unwrap();
+            assert!(!appended.existing);
+        }
+    };
+    let task_draft =
+        |data: Value| draft(EventKind::TaskCreated, Author::User(owner.id), data).at_version(2);
+    record_at(
+        "live-activity-setup",
+        1_700_000_000,
+        vec![
+            draft(
+                EventKind::ComputerCreated,
+                Author::User(owner.id),
+                json!({
+                    "computer": computer,
+                    "owner": owner.id,
+                    "kind": "hosted",
+                    "workspace": "/tmp/ws",
+                }),
+            ),
+            draft(
+                EventKind::BotCreated,
+                Author::User(owner.id),
+                json!({
+                    "bot": bot,
+                    "owner": owner.id,
+                    "name": "Neha Dev",
+                    "computer": computer,
+                    "chat": Id::new(),
+                }),
+            ),
+            draft(
+                EventKind::GroupCreated,
+                Author::User(owner.id),
+                json!({"group": group, "owner": owner.id, "name": "neha-dev"}),
+            ),
+            draft(
+                EventKind::GroupMemberAdded,
+                Author::User(owner.id),
+                json!({
+                    "group": group,
+                    "member": {"kind": "bot", "id": bot},
+                    "added_by": owner.id,
+                }),
+            ),
+            // 1) Oldest silent in-progress Task (only an Exited bg process, Bot reply).
+            draft(
+                EventKind::MessageAdded,
+                Author::User(owner.id),
+                json!({
+                    "message": root_silent,
+                    "chat": group,
+                    "text": "Investigate dropped task",
+                    "mentions": [],
+                    "all_bots": false,
+                }),
+            ),
+            task_draft(json!({
+                "task": task_silent,
+                "group": group,
+                "root_message": root_silent,
+                "title": "Silent task",
+                "owner": owner.id,
+                "assignee": bot,
+                "state": TaskState::InProgress,
+                "tags": [],
+                "needs": [],
+            })),
+            draft(
+                EventKind::MessageAdded,
+                Author::Bot(bot),
+                json!({
+                    "message": Id::new(),
+                    "chat": group,
+                    "reply_to": root_silent,
+                    "text": "Dispatched background job",
+                    "mentions": [],
+                    "all_bots": false,
+                }),
+            )
+            .acting(owner.id),
+        ],
+    )
+    .await;
+
+    // Stamp the remaining tasks at a strictly newer deterministic timestamp so
+    // `root_silent` sorts before `root_failed` without relying on wall-clock sleeps.
+    record_at(
+        "live-activity-other-tasks",
+        1_700_003_600,
+        vec![
+            // 2) Failed in-progress Task.
+            draft(
+                EventKind::MessageAdded,
+                Author::User(owner.id),
+                json!({
+                    "message": root_failed,
+                    "chat": group,
+                    "text": "Fix flaky build",
+                    "mentions": [],
+                    "all_bots": false,
+                }),
+            ),
+            task_draft(json!({
+                "task": task_failed,
+                "group": group,
+                "root_message": root_failed,
+                "title": "Failed run task",
+                "owner": owner.id,
+                "assignee": bot,
+                "state": TaskState::InProgress,
+                "tags": [],
+                "needs": [],
+            })),
+            draft(
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                json!({
+                    "run": failed_run,
+                    "chat": group,
+                    "bot": bot,
+                    "command": Id::new(),
+                    "message": root_failed,
+                    "origin": RunOrigin::User,
+                }),
+            )
+            .acting(owner.id),
+            draft(
+                EventKind::RunFinished,
+                Author::Bot(bot),
+                json!({
+                    "run": failed_run,
+                    "status": "failed",
+                    "error": "empty reply",
+                }),
+            )
+            .acting(owner.id),
+            // 3) Actively running in-progress Task via a Running BackgroundProcessRow.
+            draft(
+                EventKind::MessageAdded,
+                Author::User(owner.id),
+                json!({
+                    "message": root_running_bg,
+                    "chat": group,
+                    "text": "Implement feature",
+                    "mentions": [],
+                    "all_bots": false,
+                }),
+            ),
+            task_draft(json!({
+                "task": task_running_bg,
+                "group": group,
+                "root_message": root_running_bg,
+                "title": "Running bg task",
+                "owner": owner.id,
+                "assignee": bot,
+                "state": TaskState::InProgress,
+                "tags": [],
+                "needs": [],
+            })),
+            // 4) Waiting in-progress Task (Approval pending).
+            draft(
+                EventKind::MessageAdded,
+                Author::User(owner.id),
+                json!({
+                    "message": root_waiting,
+                    "chat": group,
+                    "text": "Deploy release",
+                    "mentions": [],
+                    "all_bots": false,
+                }),
+            ),
+            task_draft(json!({
+                "task": task_waiting,
+                "group": group,
+                "root_message": root_waiting,
+                "title": "Waiting approval task",
+                "owner": owner.id,
+                "assignee": bot,
+                "state": TaskState::InProgress,
+                "tags": [],
+                "needs": [],
+            })),
+            draft(
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                json!({
+                    "run": waiting_run,
+                    "chat": group,
+                    "bot": bot,
+                    "command": waiting_run,
+                    "message": root_waiting,
+                    "origin": RunOrigin::User,
+                }),
+            )
+            .acting(owner.id),
+            draft(
+                EventKind::RunStarted,
+                Author::Bot(bot),
+                json!({
+                    "run": waiting_run,
+                    "chat": group,
+                    "bot": bot,
+                    "command": waiting_run,
+                    "message": root_waiting,
+                }),
+            )
+            .acting(owner.id),
+            draft(
+                EventKind::ApprovalRequested,
+                Author::Bot(bot),
+                json!({
+                    "approval": waiting_approval,
+                    "run": waiting_run,
+                    "bot": bot,
+                    "computer": computer,
+                    "chat": group,
+                    "acting": owner.id,
+                    "action": Id::new(),
+                    "index": 0,
+                    "step": 1,
+                    "call": "call-1",
+                    "tool": "shell",
+                    "arguments": {"command": "systemctl restart"},
+                    "summary": "restart service",
+                    "reason": "rule",
+                    "rule": null,
+                    "lasting_scope": null,
+                    "cautions": [],
+                }),
+            )
+            .acting(owner.id),
+            // 5) Completed Task must never appear in idle_in_progress_tasks.
+            draft(
+                EventKind::MessageAdded,
+                Author::User(owner.id),
+                json!({
+                    "message": root_done,
+                    "chat": group,
+                    "text": "Already shipped",
+                    "mentions": [],
+                    "all_bots": false,
+                }),
+            ),
+            task_draft(json!({
+                "task": task_done,
+                "group": group,
+                "root_message": root_done,
+                "title": "Done task",
+                "owner": owner.id,
+                "assignee": bot,
+                "state": TaskState::InProgress,
+                "tags": [],
+                "needs": [],
+            })),
+            draft(
+                EventKind::TaskStateChanged,
+                Author::User(owner.id),
+                json!({
+                    "task": task_done,
+                    "state": TaskState::Completed,
+                    "by": owner.id,
+                }),
+            ),
+        ],
+    )
+    .await;
+
+    let bg_row =
+        |thread: Id, session: &str, status: BackgroundProcessStatus| BackgroundProcessRow {
+            computer_id: computer,
+            session_id: session.to_owned(),
+            bot_id: bot,
+            chat_id: group,
+            thread_id: Some(thread),
+            origin_message_id: thread,
+            origin_run_id: None,
+            externally_tainted: false,
+            acting_user_id: owner.id,
+            owner_key: "owner".to_owned(),
+            label: String::new(),
+            command_summary: "dsh".to_owned(),
+            cwd: String::new(),
+            pty: false,
+            notify_on_exit: true,
+            watch_id: None,
+            watch_idle_secs: None,
+            watch_max_secs: None,
+            consecutive_auto_wakes: 0,
+            status,
+            exit_code: None,
+            created_at: 0,
+            updated_at: 0,
+            exited_at: None,
+            expires_at: None,
+            agent_tool: None,
+            agent_session_id: None,
+            conversation_snapshot: None,
+        };
+    space
+        .plane
+        .store
+        .processes()
+        .insert_background_process(bg_row(
+            root_running_bg,
+            "sess-running",
+            BackgroundProcessStatus::Running,
+        ))
+        .await
+        .unwrap();
+    space
+        .plane
+        .store
+        .processes()
+        .insert_background_process(bg_row(
+            root_silent,
+            "sess-exited",
+            BackgroundProcessStatus::Exited,
+        ))
+        .await
+        .unwrap();
+
+    // 1. `space_attention_summary` lists only idle/failed in-progress Tasks,
+    // oldest-activity first, excluding running-bg, waiting, and completed.
+    let summary =
+        crate::commands::attention::attention_summary(&space.context().attention_env(), &owner)
+            .await
+            .expect("attention summary succeeds");
+    assert_eq!(summary["idle_in_progress_count"], json!(2));
+    let idle = summary["idle_in_progress_tasks"]
+        .as_array()
+        .expect("idle_in_progress_tasks array");
+    assert_eq!(idle.len(), 2, "{idle:?}");
+    assert_eq!(idle[0]["task"], json!(task_silent));
+    assert_eq!(idle[0]["activity"], json!("idle"));
+    assert_eq!(idle[0]["latest_author_kind"], json!("bot"));
+    assert_eq!(
+        idle[0]["latest_preview"],
+        json!("Dispatched background job")
+    );
+    assert_eq!(idle[1]["task"], json!(task_failed));
+    assert_eq!(idle[1]["activity"], json!("failed"));
+    assert_eq!(idle[1]["latest_author_kind"], json!("user"));
+
+    // Unauthorized User sees zero idle Tasks (ACL holds).
+    let other_summary =
+        crate::commands::attention::attention_summary(&space.context().attention_env(), &other)
+            .await
+            .expect("other attention summary succeeds");
+    assert_eq!(other_summary["idle_in_progress_count"], json!(0));
+    assert_eq!(other_summary["idle_in_progress_tasks"], json!([]));
+
+    // 2. `list_from_bot` (backing `task_list`) and `list_tasks_with_live_from_bot`
+    // (backing `space_read_board`) agree on every Task's live activity.
+    let listed = crate::commands::list_from_bot(
+        space.plane.store.as_ref(),
+        &space.plane.state,
+        group,
+        owner.id,
+    )
+    .await
+    .expect("list_from_bot succeeds");
+    let rows = listed.as_array().unwrap();
+    let find_task = |id: Id| {
+        rows.iter()
+            .find(|row| row["task"] == json!(id))
+            .expect("task present")
+    };
+    assert_eq!(find_task(task_running_bg)["activity"], json!("running"));
+    assert_eq!(find_task(task_running_bg)["running_processes"], json!(1));
+    assert_eq!(find_task(task_waiting)["activity"], json!("waiting"));
+    assert_eq!(find_task(task_waiting)["waiting_kind"], json!("approval"));
+    assert_eq!(find_task(task_failed)["activity"], json!("failed"));
+    assert_eq!(find_task(task_silent)["activity"], json!("idle"));
+    assert!(find_task(task_silent).get("running_processes").is_none());
+    assert_eq!(
+        find_task(task_silent)["latest_preview"],
+        json!("Dispatched background job")
+    );
+
+    // 3. `group_read` agrees on every Thread's live activity.
+    let scope = HistoryScope {
+        chat: group,
+        bot,
+        acting: owner.id,
+        run: waiting_run,
+        group: true,
+        cutoff: neha::seq::Seq::from_i64(i64::MAX).unwrap(),
+    };
+    let mcp = McpCatalog::build(Vec::new());
+    let raw = run_record_tool(
+        space.plane.store.backend(),
+        &space.plane.state,
+        &scope,
+        &mcp,
+        &MemoryCall::GroupRead(GroupReadCall {
+            group: None,
+            thread: None,
+            limit: 20,
+            before: None,
+        }),
+    )
+    .await
+    .expect("group_read succeeds");
+    let group_json: Value = serde_json::from_str(&raw).unwrap();
+    let threads = group_json["threads"].as_array().unwrap();
+    let find_thread = |id: Id| {
+        threads
+            .iter()
+            .find(|row| row["thread"] == json!(id))
+            .expect("thread present")
+    };
+    assert_eq!(find_thread(root_running_bg)["activity"], json!("running"));
+    assert_eq!(find_thread(root_running_bg)["running_processes"], json!(1));
+    assert_eq!(find_thread(root_waiting)["activity"], json!("waiting"));
+    assert_eq!(find_thread(root_waiting)["waiting_kind"], json!("approval"));
+    assert_eq!(find_thread(root_failed)["activity"], json!("failed"));
+    assert_eq!(find_thread(root_silent)["activity"], json!("idle"));
+    assert_eq!(find_thread(root_silent)["latest_author_kind"], json!("bot"));
+    assert_eq!(
+        find_thread(root_silent)["latest_preview"],
+        json!("Dispatched background job")
+    );
+}

@@ -21,6 +21,11 @@ use neha::vault::{VaultBots, VaultKind, VaultSchema, VaultTemplate};
 use serde::{Deserialize, Serialize};
 
 pub use access::{Lookup, ReadSet, StateAccess, StateCollections, optional, present, required};
+pub mod activity;
+pub use activity::{
+    LiveActivity, MAX_LATEST_PREVIEW_CHARS, ThreadRunSignals, WaitingKind, derive_live_activity,
+    latest_message_fields,
+};
 pub use cold::{
     BotWorkspaceDirReservationWrite, ColdAccess, ColdDelta, ColdSnapshot, ColdStore, FileLog,
     GroupThreads, HistoricalQuestions, HistoryChange, HistoryEntity, HistoryError, HistoryKey,

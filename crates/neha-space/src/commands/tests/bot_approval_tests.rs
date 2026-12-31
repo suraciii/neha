@@ -635,6 +635,11 @@ async fn a_group_read_lists_threads_with_their_task_and_bounded_preview() {
     assert_eq!(task_thread["author_kind"], "user");
     assert_eq!(task_thread["author_name"], "Eve");
     assert_eq!(task_thread["reply_count"], 1);
+    assert_eq!(task_thread["activity"], "idle");
+    assert!(task_thread.get("running_processes").is_none());
+    assert!(task_thread.get("waiting_kind").is_none());
+    assert!(task_thread.get("latest_author_kind").is_some());
+    assert!(task_thread.get("latest_preview").is_some());
     let other = threads
         .iter()
         .find(|thread| thread["thread"] == json!(space.other_root))
@@ -642,6 +647,9 @@ async fn a_group_read_lists_threads_with_their_task_and_bounded_preview() {
     assert!(other.get("task").is_none());
     assert!(other.get("task_state").is_none());
     assert!(other.get("task_title").is_none());
+    assert_eq!(other["activity"], "idle");
+    assert_eq!(other["latest_author_kind"], "user");
+    assert_eq!(other["latest_preview"], "The release notes are ready");
 
     // A long root preview stops at 200 bytes on a character boundary.
     let preview = other["preview"].as_str().unwrap();

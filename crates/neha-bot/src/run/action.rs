@@ -33,10 +33,12 @@ use serde::Serialize;
 use crate::run::McpCatalog;
 use crate::run::recovery::recorded_call_result_with;
 use neha_record::state::{
-    CONTAINER_CLOSED_REFUSAL, CROSS_CONTAINER_GROUP_GUIDANCE, FileView, MessageView,
+    CONTAINER_CLOSED_REFUSAL, CROSS_CONTAINER_GROUP_GUIDANCE, FileView, LiveActivity, MessageView,
     NO_SUCH_READABLE_CONTAINER, PageView, SHARED_CROSS_CONTAINER_REFUSAL,
-    SOLO_CROSS_CONTAINER_REFUSAL, State, StateAccess, resolve_readable_target_container,
+    SOLO_CROSS_CONTAINER_REFUSAL, State, StateAccess, WaitingKind, derive_live_activity,
+    latest_message_fields, resolve_readable_target_container,
 };
+use neha_record::store::background::BackgroundProcessStatus;
 use neha_record::store::read::{
     HistoryAuthor as StoreAuthor, HistorySearchRequest, HistoryWindowRequest, ThreadActivityRequest,
 };
@@ -485,23 +487,36 @@ async fn thread_list(
     // The empty-query `search_history` list keeps the row it always answered:
     // it reads the stored Thread row alone, so a Task created after the Run's
     // snapshot never appears in it.
-    let group_tasks = if enriched {
-        store
+    let (group_tasks, running_processes_by_thread) = if enriched {
+        let group_tasks = store
             .reader()
             .tasks_page(&[scope.chat], None, None)
             .await
-            .map_err(|error| LoopError::Record(format!("history Tasks: {error}")))?
+            .map_err(|error| LoopError::Record(format!("history Tasks: {error}")))?;
+        let processes = store
+            .background_processes_for_chat(scope.chat)
+            .await
+            .map_err(|error| LoopError::Record(format!("history background processes: {error}")))?;
+        let mut counts: HashMap<Id, usize> = HashMap::new();
+        for row in processes {
+            if row.status == BackgroundProcessStatus::Running
+                && let Some(thread) = row.thread_id
+            {
+                *counts.entry(thread).or_insert(0) += 1;
+            }
+        }
+        (group_tasks, counts)
     } else {
-        Vec::new()
+        (Vec::new(), HashMap::new())
     };
-    let state = if enriched {
-        Some(
-            state
-                .read()
-                .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?,
-        )
+    let (state, run_signals) = if enriched {
+        let guard = state
+            .read()
+            .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+        let signals = guard.chat_thread_run_signals(scope.chat);
+        (Some(guard), signals)
     } else {
-        None
+        (None, HashMap::new())
     };
     let views: HashMap<Id, &neha_record::store::read::ThreadSnapshot> = threads
         .iter()
@@ -549,6 +564,30 @@ async fn thread_list(
                 .map_or((None, None, None), |(task, state, title)| {
                     (Some(task), Some(state), title)
                 });
+            let (
+                live_activity,
+                waiting_kind,
+                running_processes,
+                latest_author_kind,
+                latest_preview,
+            ) = if enriched {
+                let bg = running_processes_by_thread
+                    .get(&thread.thread)
+                    .copied()
+                    .unwrap_or(0);
+                let (live, wait_kind) =
+                    derive_live_activity(run_signals.get(&thread.thread).copied(), view.status, bg);
+                let (latest_author, latest_text) = latest_message_fields(&view.thread, false);
+                (
+                    Some(live),
+                    wait_kind,
+                    (bg > 0).then_some(bg),
+                    latest_author,
+                    latest_text,
+                )
+            } else {
+                (None, None, None, None, None)
+            };
             Some(ThreadEntry {
                 thread: thread.thread,
                 preview: if enriched {
@@ -565,6 +604,11 @@ async fn thread_list(
                 task,
                 task_state,
                 task_title,
+                activity: live_activity,
+                waiting_kind,
+                running_processes,
+                latest_author_kind,
+                latest_preview,
             })
         })
         .collect();
@@ -1905,6 +1949,22 @@ struct ThreadEntry {
     /// That Task's live title, when it has one.
     #[serde(skip_serializing_if = "Option::is_none")]
     task_title: Option<String>,
+    /// Live execution state (`waiting`, `running`, `failed`, or `idle`), in a
+    /// Group read only.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    activity: Option<LiveActivity>,
+    /// Which human input a `waiting` Thread is blocked on, when known.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    waiting_kind: Option<WaitingKind>,
+    /// Count of running Background processes in this Thread, when nonzero.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    running_processes: Option<usize>,
+    /// Author kind (`user` or `bot`) of the latest reply, when a reply exists.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    latest_author_kind: Option<&'static str>,
+    /// Bounded preview of the latest reply, when a reply exists.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    latest_preview: Option<String>,
 }
 
 /// The JSON one Message window answers with.

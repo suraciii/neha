@@ -1318,13 +1318,154 @@ pub(crate) async fn plan_from_bot(
 }
 
 /// Returns the Tasks a Group Bot may read.
+/// Live execution-state snapshot derived for one Task's bound Thread.
+#[derive(Clone, Debug)]
+pub(crate) struct ThreadLiveSummary {
+    /// Fallback title derived from the Thread's Root Message preview.
+    pub(crate) fallback_title: Option<String>,
+    /// When the Thread last received a Message.
+    pub(crate) last_activity: neha::time::Timestamp,
+    /// Live execution state (`waiting`, `running`, `failed`, or `idle`).
+    pub(crate) activity: neha_record::state::LiveActivity,
+    /// Which human input a `waiting` Thread is blocked on, when known.
+    pub(crate) waiting_kind: Option<neha_record::state::WaitingKind>,
+    /// Count of running Background processes in this Thread.
+    pub(crate) running_processes: usize,
+    /// Author kind (`user` or `bot`) of the latest Message in this Thread.
+    pub(crate) latest_author_kind: Option<&'static str>,
+    /// Bounded preview of the latest Message in this Thread.
+    pub(crate) latest_preview: Option<String>,
+}
+
+/// Attaches a Thread's live execution fields to one Bot-facing Task JSON row.
+pub(crate) fn apply_thread_live_fields(
+    row: &mut serde_json::Value,
+    title: Option<&str>,
+    live: &ThreadLiveSummary,
+) {
+    row["last_activity"] = json!(live.last_activity);
+    row["activity"] = json!(live.activity);
+    if let Some(kind) = live.waiting_kind {
+        row["waiting_kind"] = json!(kind);
+    }
+    if live.running_processes > 0 {
+        row["running_processes"] = json!(live.running_processes);
+    }
+    if let Some(author) = live.latest_author_kind {
+        row["latest_author_kind"] = json!(author);
+    }
+    if let Some(preview) = &live.latest_preview
+        && title != Some(preview.as_str())
+    {
+        row["latest_preview"] = json!(preview);
+    }
+}
+
+/// Loads Tasks for one Group or Board together with each Task's bound Thread
+/// live execution summary, using two bounded batch reads (zero N+1 queries).
+pub(crate) async fn list_tasks_with_live_from_bot(
+    store: &neha_record_sql::store::ProjectedStore,
+    state: neha_record::state::StateRef<'_>,
+    group: Id,
+    acting: Id,
+) -> Result<
+    (
+        Vec<neha_record::state::TaskView>,
+        std::collections::HashMap<Id, ThreadLiveSummary>,
+    ),
+    ApiError,
+> {
+    let tasks = tasks_for_group(store, state, group, acting).await?;
+    if tasks.is_empty() {
+        return Ok((tasks, std::collections::HashMap::new()));
+    }
+    let mut thread_ids: Vec<Id> = Vec::new();
+    for task in &tasks {
+        if !thread_ids.contains(&task.thread) {
+            thread_ids.push(task.thread);
+        }
+    }
+    let snapshots = store
+        .reader()
+        .threads_by_ids(&thread_ids)
+        .await
+        .map_err(store_error)?;
+    let processes = store
+        .processes()
+        .background_processes_for_chat(group)
+        .await
+        .map_err(store_error)?;
+    let mut bg_counts: std::collections::HashMap<Id, usize> = std::collections::HashMap::new();
+    for row in processes {
+        if row.status == neha_record::store::background::BackgroundProcessStatus::Running
+            && let Some(thread) = row.thread_id
+        {
+            *bg_counts.entry(thread).or_insert(0) += 1;
+        }
+    }
+    let run_signals = {
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        group_read(&state, group, acting)?;
+        state.chat_thread_run_signals(group)
+    };
+    let mut live_map = std::collections::HashMap::with_capacity(snapshots.len());
+    for snapshot in snapshots {
+        let thread_id = snapshot.thread.id;
+        let bg = bg_counts.get(&thread_id).copied().unwrap_or(0);
+        let (activity, waiting_kind) = neha_record::state::derive_live_activity(
+            run_signals.get(&thread_id).copied(),
+            snapshot.status,
+            bg,
+        );
+        let fallback = neha::entity_ref::sanitize_display_text(
+            &snapshot.thread.preview,
+            neha::entity_ref::MAX_ENTITY_TITLE_CHARS,
+        );
+        let (latest_author_kind, latest_preview) =
+            neha_record::state::latest_message_fields(&snapshot.thread, true);
+        live_map.insert(
+            thread_id,
+            ThreadLiveSummary {
+                fallback_title: (!fallback.is_empty()).then_some(fallback),
+                last_activity: snapshot.thread.last_activity,
+                activity,
+                waiting_kind,
+                running_processes: bg,
+                latest_author_kind,
+                latest_preview,
+            },
+        );
+    }
+    Ok((tasks, live_map))
+}
+
 pub(crate) async fn list_from_bot(
     store: &neha_record_sql::store::ProjectedStore,
     state: neha_record::state::StateRef<'_>,
     group: Id,
     acting: Id,
 ) -> Result<serde_json::Value, ApiError> {
-    Ok(json!(tasks_for_group(store, state, group, acting).await?))
+    let (tasks, live_map) = list_tasks_with_live_from_bot(store, state, group, acting).await?;
+    let mut rows = Vec::with_capacity(tasks.len());
+    for task in tasks {
+        let title = task
+            .title
+            .as_deref()
+            .map(|title| {
+                neha::entity_ref::sanitize_display_text(
+                    title,
+                    neha::entity_ref::MAX_ENTITY_TITLE_CHARS,
+                )
+            })
+            .filter(|title| !title.is_empty());
+        let mut row = json!(task);
+        if let Some(live) = live_map.get(&task.thread) {
+            let effective_title = title.as_deref().or(live.fallback_title.as_deref());
+            apply_thread_live_fields(&mut row, effective_title, live);
+        }
+        rows.push(row);
+    }
+    Ok(serde_json::Value::Array(rows))
 }
 
 /// Settles the Task one Bot Run owns.
