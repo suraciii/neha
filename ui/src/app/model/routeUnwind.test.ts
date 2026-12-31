@@ -63,8 +63,8 @@ describe("feature-flag route unwind", () => {
     }
   });
 
-  it("unwinds /settings/space-labs to /settings/preferences when Space Labs disappear", () => {
-    const [hasSpaceLabs, setHasSpaceLabs] = createSignal(true);
+  it("unwinds /settings/labs and /settings/space-labs to /settings/preferences when no Labs remain", () => {
+    const [hasLabs, setHasLabs] = createSignal(true);
     const { route, dispose } = createRoot((stop) => ({
       dispose: stop,
       route: createRoute({
@@ -76,20 +76,33 @@ describe("feature-flag route unwind", () => {
         allowPersonalProviders: () => true,
         soloLocal: () => false,
         ready: () => true,
-        hasVisibleSpaceLabs: hasSpaceLabs,
+        hasLabsSection: hasLabs,
       }),
     }));
 
     try {
-      flush(() => route.openSettingsLink("space-labs"));
-      expect(route.settingsSection()).toBe("space-labs");
-      expect(location.pathname).toBe("/settings/space-labs");
+      flush(() => route.openSettingsLink("labs"));
+      expect(route.settingsSection()).toBe("labs");
+      expect(location.pathname).toBe("/settings/labs");
       const lengthBefore = history.length;
 
-      flush(() => setHasSpaceLabs(false));
+      flush(() => setHasLabs(false));
       expect(route.settingsSection()).toBe("preferences");
       expect(location.pathname).toBe("/settings/preferences");
       expect(history.length).toBe(lengthBefore);
+      expect(history.state?.section).toBe("preferences");
+
+      // The legacy address resolves to the same Labs page and unwinds in place.
+      flush(() => setHasLabs(true));
+      flush(() => route.openSettingsLink("space-labs"));
+      expect(route.settingsSection()).toBe("space-labs");
+      expect(location.pathname).toBe("/settings/space-labs");
+      const legacyLength = history.length;
+
+      flush(() => setHasLabs(false));
+      expect(route.settingsSection()).toBe("preferences");
+      expect(location.pathname).toBe("/settings/preferences");
+      expect(history.length).toBe(legacyLength);
       expect(history.state?.section).toBe("preferences");
     } finally {
       dispose();
@@ -138,10 +151,10 @@ describe("feature-flag route unwind", () => {
     }
   });
 
-  it("waits until flags finish loading before unwinding deep-linked views or /settings/space-labs", () => {
+  it("waits until flags finish loading before unwinding deep-linked views or /settings/labs", () => {
     const [loaded, setLoaded] = createSignal(false);
     const [flags] = createSignal<Record<string, boolean>>({});
-    const [hasSpaceLabs] = createSignal(false);
+    const [hasLabs] = createSignal(false);
     const { route, dispose } = createRoot((stop) => ({
       dispose: stop,
       route: createRoute({
@@ -156,16 +169,16 @@ describe("feature-flag route unwind", () => {
         featureFlags: flags,
         viewFeatureFlags: { automations: "exp_automations" },
         flagsLoaded: loaded,
-        hasVisibleSpaceLabs: hasSpaceLabs,
+        hasLabsSection: hasLabs,
       }),
     }));
 
     try {
-      flush(() => route.openSettingsLink("space-labs"));
+      flush(() => route.openSettingsLink("labs"));
       flush(() => route.setView("automations"));
       // Before `feature_flags` resolves, neither the section nor the view unwinds.
-      expect(route.settingsSection()).toBe("space-labs");
-      expect(location.pathname).toBe("/settings/space-labs");
+      expect(route.settingsSection()).toBe("labs");
+      expect(location.pathname).toBe("/settings/labs");
       expect(route.view()).toBe("automations");
 
       // Once loaded with empty/disabled flags, both unwind cleanly in place.
@@ -173,6 +186,31 @@ describe("feature-flag route unwind", () => {
       expect(route.settingsSection()).toBe("preferences");
       expect(location.pathname).toBe("/settings/preferences");
       expect(route.view()).toBe("chats");
+    } finally {
+      dispose();
+    }
+  });
+
+  it("keeps the legacy /settings/space-labs address while any Labs remain", () => {
+    const { route, dispose } = createRoot((stop) => ({
+      dispose: stop,
+      route: createRoute({
+        chat: stubChat,
+        chatState: emptyChatState(),
+        boards: () => [],
+        hostedSpaceName: () => null,
+        shell: { account: { is_admin: true }, providers: [], models: [] },
+        allowPersonalProviders: () => true,
+        soloLocal: () => false,
+        ready: () => true,
+        hasLabsSection: () => true,
+      }),
+    }));
+
+    try {
+      flush(() => route.openSettingsLink("space-labs"));
+      expect(route.settingsSection()).toBe("space-labs");
+      expect(location.pathname).toBe("/settings/space-labs");
     } finally {
       dispose();
     }

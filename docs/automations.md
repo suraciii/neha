@@ -34,7 +34,7 @@ A Schedule Run can also act on a Computer granted to the Bot in your own 1:1 Cha
 
 ### Trigger with a Webhook
 
-Webhook triggers are a Space experimental feature (`webhook_triggers`, off by default): a Space Owner or Admin enables it in **Settings → Preferences → Experimental features** or with `neha feature enable webhook_triggers --space`. While the feature is off, Webhook setup stays hidden, the endpoint answers `404`, and existing rows and Firing history stay readable.
+Webhook triggers are a Space experimental feature (`webhook_triggers`, off by default): a Space Owner or Admin enables it in **Settings → Experimental features** or with `neha feature enable webhook_triggers --space`. While the feature is off, Webhook setup stays hidden, the endpoint answers `404`, and existing rows and Firing history stay readable.
 
 A Webhook trigger starts the Automation when an external app or script sends an authenticated `POST` to `/hooks/v1/<automation-id>`, or when you fire it with `neha automation fire <automation-id>`. Only a caller that holds that Automation's own secret can trigger the endpoint: send it as `Authorization: Bearer <secret>` or use Standard Webhooks (HMAC-SHA256) with the `webhook-id`, `webhook-timestamp`, and `webhook-signature` headers; credentials in the URL query string are ignored. The secret belongs to one Automation, is generated in the client on demand, and never enters the Bot's context or the Space's Record.
 

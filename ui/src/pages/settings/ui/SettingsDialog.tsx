@@ -57,7 +57,7 @@ import type {
 import { computerComputeSupported, consoleUrl, isLocalDeployment, isSoloLocal } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import type { WriteOutcome } from "@/shared/lib/errors";
-import type { LabCopyEntry } from "@/shared/lib/flags";
+import { type LabCopyEntry, hasLabsSection as labsSectionVisible } from "@/shared/lib/flags";
 import { closeShortcutLayer, openShortcutLayer } from "@/shared/lib/interaction";
 import { isVoiceOnlyModel, modelProviderSource } from "@/shared/lib/models";
 import type { UsageKind } from "@/shared/lib/usage";
@@ -103,8 +103,13 @@ import ModelConfigDialog from "./ModelConfigDialog";
 import ModelWorkbench, { personalModelsAvailable } from "./ModelWorkbench";
 import ApprovalsSection from "./settings/ApprovalsSection";
 import ChannelsSection from "./settings/ChannelsSection";
+import {
+  type CompanionSettingsController,
+  createCompanionSettingsController,
+} from "./settings/companionSettings";
 import type { DevicePushSettingController } from "./settings/DevicePushSetting";
 import type { LabsFlagsStatus } from "./settings/LabsGroup";
+import LabsSection from "./settings/LabsSection";
 import MembersSection from "./settings/MembersSection";
 import PreferencesSection from "./settings/PreferencesSection";
 import type { SectionNote } from "./settings/SectionProps";
@@ -128,6 +133,7 @@ const SECTION_ICON: Record<SettingsSection, IconName> = {
   "space-usage": "chart",
   computers: "monitor",
   "space-computers": "monitor",
+  labs: "sparkles",
   "space-labs": "sparkles",
   vault: "lock",
   members: "users",
@@ -523,6 +529,8 @@ export interface SettingsDialogShellProps {
   channelsEnabled?: boolean;
   boards?: BoardView[];
   groups?: Group[];
+  /** The desktop shell's companion settings, shared by Labs and Preferences. */
+  companion?: CompanionSettingsController;
 }
 
 export interface SettingsDialogProps extends SettingsDialogShellProps {
@@ -594,6 +602,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
         channelsEnabled={props.channelsEnabled}
         boards={props.boards}
         groups={props.groups}
+        companion={props.companion}
       />
     </SettingsPortsProvider>
   );
@@ -611,6 +620,7 @@ export function SettingsDialogContent(props: SettingsDialogShellProps) {
     account,
     shell,
   } = useSettingsPorts();
+  const companion = props.companion ?? createCompanionSettingsController();
   // Section state belongs to the dialog, so a phone's Back can unmount the
   // pane without losing a one-time invitation or an unfinished form.
   const sections = createSettingsSectionState();
@@ -1019,6 +1029,7 @@ export function SettingsDialogContent(props: SettingsDialogShellProps) {
   // Closing from a subpage must leave every pushed subpage step in one walk;
   // a single Back would only return to the previous subpage.
   function closeDialogNow() {
+    disarmSettingsConfirmations(sections);
     if (props.mobile && pushedSteps > 0) {
       shell.requestAccountFocus();
       closingAll = true;
@@ -1236,6 +1247,16 @@ export function SettingsDialogContent(props: SettingsDialogShellProps) {
 
   const showMembers = () => !soloLocal();
 
+  const hasLabsSection = () =>
+    labsSectionVisible({
+      labs: preferences.labs(),
+      copyMap: preferences.labCopy(),
+      soloLocal: soloLocal(),
+      desktop: companion.desktop(),
+      companionSupported: companion.settings()?.supported === true,
+      flagsStatus: preferences.flagsStatus(),
+    });
+
   const reads = (section: SettingsSection) => {
     // Only a Local Deployment manages its Account here; a Hosted one manages it
     // in the Console.
@@ -1244,6 +1265,7 @@ export function SettingsDialogContent(props: SettingsDialogShellProps) {
       return false;
     }
     if (section === "members") return showMembers();
+    if (section === "labs") return hasLabsSection();
     return true;
   };
 
@@ -1271,6 +1293,16 @@ export function SettingsDialogContent(props: SettingsDialogShellProps) {
   const shown = (): SettingsSection => {
     const addressed = effectiveSettingsSection(props.section, soloLocal());
     const resolved = addressed === null ? null : canonicalSettingsSection(addressed);
+    // A cold deep link to the Labs page waits for the first feature-flag
+    // snapshot (and the desktop companion read) before deciding whether the
+    // page stays; never flash Preferences underneath the Labs address.
+    if (
+      resolved === "labs" &&
+      !hasLabsSection() &&
+      (!companion.ready() || preferences.flagsStatus() === "idle")
+    ) {
+      return "labs";
+    }
     return resolved !== null && reads(resolved) ? resolved : firstVisible();
   };
   // Leaving Usage, a deleted source or a revoked permission ends the edit.
@@ -1327,7 +1359,6 @@ export function SettingsDialogContent(props: SettingsDialogShellProps) {
     const requested = requestedPreferencesAnchor();
     if (requested !== null) return requested.anchor;
     if (props.section === "notifications") return "notifications";
-    if (props.section === "space-labs") return soloLocal() ? "labs" : "space-labs";
     return null;
   };
   // A role change can replace the visible pane without going through a row's
@@ -1674,12 +1705,7 @@ export function SettingsDialogContent(props: SettingsDialogShellProps) {
               canEditSpaceLimits={administers()}
               onSetSpaceLimits={preferences.onSetSpaceLimits}
               labs={preferences.labs()}
-              flagsStatus={preferences.flagsStatus()}
-              labCopy={preferences.labCopy()}
-              onSetLab={preferences.onSetLab}
-              onRetryFlags={preferences.onRetryFlags}
-              armedDisable={sections.labs.armedDisable}
-              setArmedDisable={sections.labs.setArmedDisable}
+              companion={companion}
               focusAnchor={preferencesAnchor()}
               focusAnchorRequest={requestedPreferencesAnchor()?.request ?? 0}
               notificationsState={sections.notifications}
@@ -1700,6 +1726,22 @@ export function SettingsDialogContent(props: SettingsDialogShellProps) {
                 soloLocal() && ownerViewer() && preferences.onRenameSpace !== undefined
               }
               onRenameSpace={preferences.onRenameSpace}
+            />
+
+            <LabsSection
+              shown={shown() === "labs"}
+              labs={preferences.labs()}
+              status={preferences.flagsStatus()}
+              busy={core.busy()}
+              soloLocal={soloLocal()}
+              memberCount={memberCount()}
+              copyMap={preferences.labCopy()}
+              armedDisable={sections.labs.armedDisable}
+              setArmedDisable={sections.labs.setArmedDisable}
+              onSetLab={preferences.onSetLab}
+              onRetry={preferences.onRetryFlags}
+              companion={companion}
+              focusSpace={props.section === "space-labs" && !soloLocal()}
             />
 
             <ApprovalsSection

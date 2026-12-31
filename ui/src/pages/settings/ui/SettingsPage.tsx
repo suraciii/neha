@@ -26,6 +26,7 @@ import type { SettingsSection } from "../model/route";
 import { createSettings } from "../model/settings";
 import type { SettingsState, SharedSettingsReads } from "../model/store";
 import { SettingsDialogContent, type SettingsSectionHead } from "./SettingsDialog";
+import type { CompanionSettingsController } from "./settings/companionSettings";
 import { createDevicePushSetting } from "./settings/DevicePushSetting";
 import type { LabsFlagsStatus } from "./settings/LabsGroup";
 import { createSettingsPagePorts, SettingsPortsProvider } from "./settingsContext";
@@ -106,6 +107,8 @@ export interface SettingsPageProps {
   featureFlags?: () => Readonly<Record<string, boolean>>;
   onSetLab?: (key: string, enabled: boolean | null) => Promise<boolean>;
   onRetryFlags?: () => Promise<void>;
+  /** The desktop shell's companion settings, shared by Labs and Preferences. */
+  companion?: CompanionSettingsController;
 }
 
 export default function SettingsPage(props: SettingsPageProps) {
@@ -179,6 +182,7 @@ export default function SettingsPage(props: SettingsPageProps) {
           channelsEnabled={channelsEnabled(props.featureFlags?.() ?? {})}
           boards={props.boards}
           groups={props.groups}
+          companion={props.companion}
         />
       </SettingsPortsProvider>
     </Show>

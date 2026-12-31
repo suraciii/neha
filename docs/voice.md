@@ -322,8 +322,8 @@ Bot's settings can choose a voice on their own device.
 ## Talk to a Bot
 
 Real-time voice conversation is an experimental feature (`voice_realtime`, off
-by default). Turn on **Real-time voice conversation** under **Settings →
-Preferences → Experimental features** (or run `neha feature enable
+by default). Turn on **Voice conversation** under **Settings →
+Experimental features** (or run `neha feature enable
 voice_realtime`) first. Once enabled, it is available in one-to-one Chats when
 the Space advertises it. It is not offered in Groups or Board Task threads.
 
@@ -335,16 +335,17 @@ DashScope Qwen-Omni-Realtime Model (`qwen3.5-omni-flash-realtime` and other
 `qwen*omni*realtime` names) over its `/api-ws/v1/realtime` WebSocket, with the
 Space relaying audio and tools. Qwen sessions use raw 16 kHz input and the
 Model's default voice `Tina`; the OpenAI voice preference is never sent to
-Qwen. Turn on **Live voice** under the same Experimental features list to
-allow it. The Space picks the native engine only when both features are on, a
+Qwen. Turn on **Faster voice mode** under the same Experimental features list
+(it requires **Voice conversation**) to allow it. The Space picks the native
+engine only when both features are on, a
 usable Realtime Model and its key and pricing exist, and the deployment allows
 a WebSocket to that Provider; otherwise, or if the Provider fails during setup,
 the conversation continues on the cascade engine without asking you to start
 again. The Model's endpoint is its Provider's base URL with the Qwen workspace
 path `/api-ws/v1/realtime?model=...` (for example
 `wss://{workspace}.{region}.maas.aliyuncs.com/api-ws/v1/realtime?model=...`
-for workspace-scoped Alibaba Model Studio endpoints). Turning **Live voice** off during a call keeps the
-call and switches to cascade; turning **Real-time voice conversation** off
+for workspace-scoped Alibaba Model Studio endpoints). Turning **Faster voice mode** off during a call keeps the
+call and switches to cascade; turning **Voice conversation** off
 still ends the call. The native engine is Hands-free only. During a native call
 you can ask about the Bot's current Screen, take control of it, give control
 back, or stop the current work by voice. The Quick Ask companion bar can mute

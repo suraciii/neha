@@ -122,7 +122,7 @@ A Bot on a Local Computer or an SSH Computer is no exception: when you share one
 
 ### Share a 24-hour temporary chat link
 
-When an Admin enables **24-hour temporary Bot chat links** (`bot_temp_chat_link`) in **Settings → Preferences** on a Hosted Deployment with a public origin, a Bot's **Share → Use together** panel also offers **Create 24-hour temporary link**.
+When an Admin enables **Temporary chat links** (`bot_temp_chat_link`) in **Settings → Experimental features** on a Hosted Deployment with a public origin, a Bot's **Share → Use together** panel also offers **Create 24-hour temporary link**.
 
 Anyone holding the link can open a text-only chat page with that Bot without signing in or joining your Space. Each Bot has at most one active link, which expires automatically after 24 hours (capped at 100 visitor messages and rate-limited per IP). Visitor messages stay only in their browser tab and are never stored in the Space; the Bot answers using only its name, description, instructions, and owner Guidelines—with no tools, Files, Computer access, web search, or Notes. Usage is billed to the Bot's owner under a Space or Deployment Model, and revoking the link, deleting the Bot, or switching it to a Personal Model ends access immediately.
 

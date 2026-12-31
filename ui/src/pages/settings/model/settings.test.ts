@@ -20,7 +20,12 @@ import {
   type UsageSummaryResult,
 } from "@/shared/api";
 import { ApiError, api } from "@/shared/http";
-import { effectiveSettingsSection, type SettingsSection } from "./route";
+import {
+  canonicalSettingsSection,
+  effectiveSettingsSection,
+  normalizeSettingsSection,
+  type SettingsSection,
+} from "./route";
 import { createSettings, type SettingsDeps } from "./settings";
 import { emptySettingsState } from "./store";
 
@@ -234,9 +239,11 @@ function harness(
 
 describe("Solo Local settings section authority", () => {
   it("folds hidden sections onto Preferences only for a personal Local Space", () => {
-    for (const section of ["members", "space-usage", "space-computers", "space-labs"] as const) {
+    for (const section of ["members", "space-usage", "space-computers"] as const) {
       expect(effectiveSettingsSection(section, true)).toBe("preferences");
     }
+    expect(effectiveSettingsSection("labs", true)).toBe("labs");
+    expect(effectiveSettingsSection("space-labs", true)).toBe("space-labs");
     expect(effectiveSettingsSection(null, true)).toBeNull();
     expect(effectiveSettingsSection("preferences", true)).toBe("preferences");
     expect(effectiveSettingsSection("computers", true)).toBe("computers");
@@ -245,6 +252,14 @@ describe("Solo Local settings section authority", () => {
     expect(effectiveSettingsSection("members", false)).toBe("members");
     expect(effectiveSettingsSection("space-usage", false)).toBe("space-usage");
     expect(effectiveSettingsSection(null, false)).toBeNull();
+  });
+
+  it("maps the canonical and legacy Labs addresses to the dedicated page", () => {
+    expect(normalizeSettingsSection("labs")).toBe("labs");
+    expect(normalizeSettingsSection("space-labs")).toBe("space-labs");
+    expect(canonicalSettingsSection("labs")).toBe("labs");
+    expect(canonicalSettingsSection("space-labs")).toBe("labs");
+    expect(canonicalSettingsSection("notifications")).toBe("preferences");
   });
 
   it("reads Preferences and skips the hidden reads when a solo Local address names a folded section", async () => {
@@ -1884,17 +1899,26 @@ describe("Unified Computers and Usage workbench reads", () => {
     await Promise.resolve();
     expect(h.loadMutes).toHaveBeenCalledTimes(1);
 
-    // Cold navigation to `/settings/space-labs` loads Space mutes and
-    // preferences and follows live rule events too.
+    // The dedicated Labs page (including the legacy `/settings/space-labs`
+    // address) no longer triggers Preferences reads or live rule refreshes.
     h.setSection("space-labs");
+    flush();
+    await Promise.resolve();
+    expect(h.loadMutes).toHaveBeenCalledTimes(1);
+    expect(h.readInFlightMode).toHaveBeenCalledTimes(2);
+    expect(h.readApprovalMode).toHaveBeenCalledTimes(2);
+
+    h.setRuleEvents(2);
+    flush();
+    await Promise.resolve();
+    expect(h.readApprovalMode).toHaveBeenCalledTimes(2);
+
+    // Legacy Notifications still resolves to Preferences and refreshes there.
+    h.setSection("notifications");
     flush();
     await vi.waitFor(() => expect(h.loadMutes).toHaveBeenCalledTimes(2));
     await vi.waitFor(() => expect(h.readInFlightMode).toHaveBeenCalledTimes(3));
     await vi.waitFor(() => expect(h.readApprovalMode).toHaveBeenCalledTimes(3));
-
-    h.setRuleEvents(2);
-    flush();
-    await vi.waitFor(() => expect(h.readApprovalMode).toHaveBeenCalledTimes(4));
 
     h.setSection("approvals");
     flush();

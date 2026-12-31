@@ -1,25 +1,26 @@
 // Renders a list of known experimental features (Labs) with per-row switches,
-// locked-off explanations, multi-member Space disable confirmation, anti-tombstone
-// persistence, and read-only badges for non-admin Members. Hidden completely when
-// no known experimental features exist for the scope.
+// prerequisite hints, locked-off explanations, multi-member Space disable
+// confirmation, anti-tombstone persistence, and read-only status for non-admin
+// Members. Hidden completely when no known experimental features exist.
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { LabFlagView } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { knownLabs, LAB_COPY, type LabCopyEntry } from "@/shared/lib/flags";
+import { knownLabs, LAB_COPY, type LabCopyEntry, type LabsFlagsStatus } from "@/shared/lib/flags";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import SwitchRow from "@/shared/ui/SwitchRow";
 import "./SettingsGroup.css";
 
-export type LabsFlagsStatus = "idle" | "ready" | "error";
+export type { LabsFlagsStatus };
 
 export interface LabsGroupProps {
   /** Group heading; omitted inside a dedicated section that already owns the page title. */
   title?: string;
   note?: string;
   labs: readonly LabFlagView[];
-  status: LabsFlagsStatus;
+  /** Full Lab list for cross-scope prerequisite lookups; defaults to this group's labs. */
+  allLabs?: readonly LabFlagView[];
   busy: boolean;
   soloLocal: boolean;
   memberCount: number;
@@ -29,7 +30,8 @@ export interface LabsGroupProps {
   armedDisable?: () => string | null;
   setArmedDisable?: (key: string | null) => void;
   onSetLab?: (key: string, enabled: boolean | null) => Promise<boolean>;
-  onRetry?: () => Promise<void>;
+  /** Identifies a group for the legacy Space-Labs deep-link scroll. */
+  groupAnchor?: string;
 }
 
 export default function LabsGroup(props: LabsGroupProps) {
@@ -37,6 +39,7 @@ export default function LabsGroup(props: LabsGroupProps) {
   const [pendingKeys, setPendingKeys] = createSignal<ReadonlySet<string>>(new Set());
   const [failedKeys, setFailedKeys] = createSignal<ReadonlySet<string>>(new Set());
   let group: HTMLDivElement | undefined;
+  let confirmFocused = false;
 
   const armedDisable = () => (props.armedDisable ? props.armedDisable() : localArmed());
   const setArmedDisable = (key: string | null) => {
@@ -51,24 +54,57 @@ export default function LabsGroup(props: LabsGroupProps) {
   const visibleKeys = createMemo(() => visible().map((entry) => entry.lab.key));
   const entryFor = (key: string) => visible().find((entry) => entry.lab.key === key);
   const hasReadOnly = () => visible().some(({ lab }) => !lab.can_edit);
-  const hasRegisteredCopy = () => Object.keys(copyMap()).length > 0;
-  // Never surface a read-error banner when this build has zero known Labs copy
-  // and zero visible rows — the surface stays completely invisible at 0 Labs.
-  const showReadError = () =>
-    props.status === "error" && (visible().length > 0 || hasRegisteredCopy());
 
-  // Disarm confirmation if the armed Lab stops being editable or turns off remotely.
+  function prerequisiteOf(copy: LabCopyEntry): { title: string; active: boolean } | null {
+    const requires = copy.requires;
+    if (requires === undefined) return null;
+    const requiredCopy = copyMap()[requires];
+    if (requiredCopy === undefined) return null;
+    const active = (props.allLabs ?? props.labs).some((lab) => lab.key === requires && lab.enabled);
+    return { title: t(requiredCopy.title), active };
+  }
+
+  // Disarm confirmation if the armed Lab stops being editable or turns off
+  // remotely, returning focus from the confirmation bar to the switch (or the
+  // read-only pane when the switch is gone).
   createEffect(
     () => {
       const key = armedDisable();
-      if (key === null) return false;
+      if (key === null) return null;
       const entry = entryFor(key)?.lab;
-      return !entry || !entry.can_edit || !entry.enabled || entry.locked_off;
+      return !entry || !entry.can_edit || !entry.enabled || entry.locked_off ? key : null;
     },
-    (shouldDisarm) => {
-      if (shouldDisarm) setArmedDisable(null);
+    (disarmKey) => {
+      if (disarmKey === null) return;
+      const active = document.activeElement;
+      const focusInConfirm =
+        confirmFocused ||
+        Boolean(active instanceof Element && active.closest(".inline-confirm") !== null);
+      confirmFocused = false;
+      setArmedDisable(null);
+      if (!focusInConfirm) return;
+      queueMicrotask(() => {
+        const input = switchInput(disarmKey);
+        if (input && !input.disabled) {
+          input.focus();
+          return;
+        }
+        group?.closest<HTMLElement>(".settings__pane")?.focus();
+      });
     },
   );
+
+  function handleFocusIn(event: FocusEvent) {
+    const target = event.target;
+    confirmFocused = target instanceof Element && target.closest(".inline-confirm") !== null;
+  }
+
+  function handleFocusOut(event: FocusEvent) {
+    const next = event.relatedTarget;
+    if (!(next instanceof Element && next.closest(".inline-confirm") !== null)) {
+      confirmFocused = false;
+    }
+  }
 
   function switchInput(key: string): HTMLInputElement | null {
     return group?.querySelector<HTMLInputElement>(`input[name="lab_${key}"]`) ?? null;
@@ -128,25 +164,42 @@ export default function LabsGroup(props: LabsGroupProps) {
     const input = switchInput(lab.key);
     if (input) input.checked = lab.enabled;
     if (!lab.can_edit || lab.locked_off || props.busy || pendingKeys().has(lab.key)) return;
-    if (next) {
-      if (armedDisable() === lab.key) setArmedDisable(null);
-      void commit(lab, true);
+    const copy = entryFor(lab.key)?.copy;
+    const prerequisite = copy ? prerequisiteOf(copy) : null;
+    if (!next && lab.enabled) {
+      // Disabling a Space-scoped Lab in a multi-member Space impacts every Member.
+      if (lab.scope === "space" && props.memberCount > 1) {
+        askBeforeDisablingSpace(lab.key);
+        return;
+      }
+      void commit(lab, disableValue(lab));
       return;
     }
-    // Disabling a Space-scoped Lab in a multi-member Space impacts every Member.
-    if (lab.scope === "space" && props.memberCount > 1) {
-      askBeforeDisablingSpace(lab.key);
+    if (next) {
+      if (prerequisite && !prerequisite.active) return;
+      if (armedDisable() === lab.key) setArmedDisable(null);
+      void commit(lab, true);
       return;
     }
     void commit(lab, disableValue(lab));
   }
 
-  function rowNote(lab: LabFlagView, description: string): string {
-    if (!lab.locked_off) return description;
-    const lockedNote = props.soloLocal
-      ? t("settings.labs.lockedOff.local")
-      : t("settings.labs.lockedOff.deployment");
-    return `${description} ${lockedNote}`;
+  function rowNote(lab: LabFlagView, copy: LabCopyEntry): string {
+    const description = t(copy.description);
+    if (lab.locked_off) {
+      const lockedNote = props.soloLocal
+        ? t("settings.labs.lockedOff.local")
+        : t("settings.labs.lockedOff.deployment");
+      return `${description} ${lockedNote}`;
+    }
+    const prerequisite = prerequisiteOf(copy);
+    if (prerequisite && !prerequisite.active) {
+      const key = lab.enabled
+        ? "settings.labs.requires.inactive"
+        : "settings.labs.requires.enableFirst";
+      return `${description} ${t(key, { feature: prerequisite.title })}`;
+    }
+    return description;
   }
 
   function showReset(lab: LabFlagView): boolean {
@@ -159,100 +212,101 @@ export default function LabsGroup(props: LabsGroupProps) {
   }
 
   return (
-    <Show when={visibleKeys().length > 0 || showReadError()}>
-      <div class="settings-group settings-policies" ref={group}>
+    <Show when={visibleKeys().length > 0}>
+      <div
+        class="settings-group settings-policies"
+        ref={group}
+        data-labs-anchor={props.groupAnchor}
+        onFocusIn={handleFocusIn}
+        onFocusOut={handleFocusOut}
+      >
         <Show when={props.title}>
           {(title) => <h3 class="settings-group__title">{title()}</h3>}
         </Show>
         <Show when={props.note}>{(note) => <p class="settings-group__note">{note()}</p>}</Show>
-        <Show when={visibleKeys().length > 0}>
-          <div class="rows">
-            <For each={visibleKeys()}>
-              {(key) => {
-                const entry = () => entryFor(key);
-                const isPending = () => pendingKeys().has(key);
-                const isFailed = () => failedKeys().has(key);
-                const isArmed = () => armedDisable() === key;
-                return (
-                  <Show when={entry()}>
-                    {(resolved) => {
-                      const lab = () => resolved().lab;
-                      const copy = () => resolved().copy;
-                      const needsSpaceConfirm = () =>
-                        lab().scope === "space" && props.memberCount > 1;
-                      return (
-                        <SwitchRow
-                          label={t(copy().title)}
-                          note={rowNote(lab(), t(copy().description))}
-                          name={`lab_${key}`}
-                          checked={lab().enabled}
-                          status={
-                            lab().enabled
-                              ? t("settings.general.state.on")
-                              : t("settings.general.state.off")
-                          }
-                          disabled={props.busy || isPending() || lab().locked_off}
-                          onChange={
-                            lab().can_edit && props.onSetLab
-                              ? (checked) => handleToggle(lab(), checked)
-                              : undefined
-                          }
+        <div class="rows">
+          <For each={visibleKeys()}>
+            {(key) => {
+              const entry = () => entryFor(key);
+              const isPending = () => pendingKeys().has(key);
+              const isFailed = () => failedKeys().has(key);
+              const isArmed = () => armedDisable() === key;
+              return (
+                <Show when={entry()}>
+                  {(resolved) => {
+                    const lab = () => resolved().lab;
+                    const copy = () => resolved().copy;
+                    const needsSpaceConfirm = () =>
+                      lab().scope === "space" && props.memberCount > 1;
+                    const prerequisite = () => prerequisiteOf(copy());
+                    const blockedByPrerequisite = () =>
+                      prerequisite() !== null && !prerequisite()?.active && !lab().enabled;
+                    return (
+                      <SwitchRow
+                        label={t(copy().title)}
+                        note={rowNote(lab(), copy())}
+                        name={`lab_${key}`}
+                        checked={lab().locked_off ? false : lab().enabled}
+                        status={
+                          !lab().locked_off && lab().enabled
+                            ? t("settings.general.state.on")
+                            : t("settings.general.state.off")
+                        }
+                        plainStatus
+                        disabled={
+                          props.busy || isPending() || lab().locked_off || blockedByPrerequisite()
+                        }
+                        onChange={
+                          lab().can_edit && props.onSetLab
+                            ? (checked) => handleToggle(lab(), checked)
+                            : undefined
+                        }
+                      >
+                        <Show
+                          when={needsSpaceConfirm() && lab().can_edit && Boolean(props.onSetLab)}
                         >
-                          <Show
-                            when={needsSpaceConfirm() && lab().can_edit && Boolean(props.onSetLab)}
-                          >
-                            <InlineConfirm
-                              armed={isArmed()}
-                              label={t("settings.labs.disableSpace.confirm")}
-                              confirmLabel={t("settings.labs.disableSpace.confirm")}
-                              hint={t("settings.labs.disableSpace.hint")}
-                              tone="neutral"
-                              hiddenTrigger
+                          <InlineConfirm
+                            armed={isArmed()}
+                            label={t("settings.labs.disableSpace.confirm")}
+                            confirmLabel={t("settings.labs.disableSpace.confirm")}
+                            hint={t("settings.labs.disableSpace.hint")}
+                            tone="neutral"
+                            hiddenTrigger
+                            disabled={props.busy || isPending()}
+                            working={isPending()}
+                            onArm={() => askBeforeDisablingSpace(key)}
+                            onCancel={() => setArmedDisable(null)}
+                            onConfirm={async () => {
+                              if (await commit(lab(), disableValue(lab()))) {
+                                setArmedDisable(null);
+                              }
+                            }}
+                            fallback={() => switchInput(key)}
+                          />
+                        </Show>
+                        <Show when={showReset(lab()) && !isArmed() && Boolean(props.onSetLab)}>
+                          <div class="settings-labs__actions">
+                            <Button
+                              variant="quiet"
+                              size="sm"
                               disabled={props.busy || isPending()}
-                              working={isPending()}
-                              onArm={() => askBeforeDisablingSpace(key)}
-                              onCancel={() => setArmedDisable(null)}
-                              onConfirm={async () => {
-                                if (await commit(lab(), disableValue(lab()))) {
-                                  setArmedDisable(null);
-                                }
-                              }}
-                              fallback={() => switchInput(key)}
-                            />
-                          </Show>
-                          <Show when={showReset(lab()) && !isArmed() && Boolean(props.onSetLab)}>
-                            <div class="settings-labs__actions">
-                              <Button
-                                variant="quiet"
-                                size="sm"
-                                disabled={props.busy || isPending()}
-                                onClick={() => void commit(lab(), null)}
-                              >
-                                {t("settings.labs.reset")}
-                              </Button>
-                            </div>
-                          </Show>
-                          <Show when={isFailed()}>
-                            <Banner tone="error">{t("settings.labs.saveError")}</Banner>
-                          </Show>
-                        </SwitchRow>
-                      );
-                    }}
-                  </Show>
-                );
-              }}
-            </For>
-          </div>
-        </Show>
-        <Show when={showReadError()}>
-          <Banner
-            tone="error"
-            retryLabel={t("common.retry")}
-            onRetry={props.onRetry ? () => void props.onRetry?.() : undefined}
-          >
-            {t("settings.labs.readError")}
-          </Banner>
-        </Show>
+                              onClick={() => void commit(lab(), null)}
+                            >
+                              {t("settings.labs.reset")}
+                            </Button>
+                          </div>
+                        </Show>
+                        <Show when={isFailed()}>
+                          <Banner tone="error">{t("settings.labs.saveError")}</Banner>
+                        </Show>
+                      </SwitchRow>
+                    );
+                  }}
+                </Show>
+              );
+            }}
+          </For>
+        </div>
         <Show when={hasReadOnly()}>
           <p class="panel__note">{t("settings.general.readOnly")}</p>
         </Show>

@@ -20,6 +20,12 @@
     width: 100%;
   }
 
+  .switch-row .switch-row__text {
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    white-space: nowrap;
+  }
+
   @media (max-width: 900px) {
     .detail-row.detail-row--inline.switch-row {
       grid-template-columns: minmax(0, 1fr) auto;

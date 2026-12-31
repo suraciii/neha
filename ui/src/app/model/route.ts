@@ -211,9 +211,11 @@ export interface RouteDeps {
   // on an N-1 Space). Unwind effects wait for this so deep-links and reloads
   // never prematurely unwind before `feature_flags` resolves.
   flagsLoaded?: () => boolean;
-  // Whether the Space currently exposes any localized Space-scoped Labs so
-  // an open `/settings/space-labs` section unwinds cleanly when all retire.
-  hasVisibleSpaceLabs?: () => boolean;
+  // Whether Settings currently exposes the Experimental features page (any
+  // visible User or Space Lab, the Desktop companion Lab, or a failed flag
+  // read offering Retry). An open `/settings/labs` or legacy
+  // `/settings/space-labs` section unwinds cleanly when all retire.
+  hasLabsSection?: () => boolean;
   // Dismisses global overlays that never wrote a history step of their own
   // when a wide window's Back/Forward moves the screen beneath them.
   dismissUnrecordedOverlays?: () => void;
@@ -1051,7 +1053,11 @@ export function createRoute(deps: RouteDeps) {
       const chosen = settingsSection();
       if (chosen === null) return null;
       let effective = effectiveSettingsSection(chosen, soloLocal());
-      if (effective === "space-labs" && deps.hasVisibleSpaceLabs && !deps.hasVisibleSpaceLabs()) {
+      if (
+        (effective === "labs" || effective === "space-labs") &&
+        deps.hasLabsSection &&
+        !deps.hasLabsSection()
+      ) {
         if (deps.flagsLoaded && !deps.flagsLoaded()) return null;
         effective = "preferences";
       }

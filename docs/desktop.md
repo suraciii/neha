@@ -55,7 +55,7 @@ By default, closing the Neha window hides it to the macOS Dock/menu bar or the W
 
 ## Desktop companion and Point and Chat (experimental)
 
-Neha Desktop includes an optional floating Bot, a global **Quick Ask** bar, and **Point and Chat** screen selection on macOS and Windows. Enable **Desktop companion & Point and Chat** under **Settings → Preferences → Experimental features** on the computer you want to use it on.
+Neha Desktop includes an optional floating Bot, a global **Quick Ask** bar, and **Point and Chat** screen selection on macOS and Windows. Enable **Desktop companion** under **Settings → Experimental features** on the computer you want to use it on.
 
 - **Quick Ask**: Click the floating Bot or press the global shortcut (`Option+Space` on macOS, `Ctrl+Alt+Q` on Windows) to ask any Bot from another app without switching windows. Every message and reply lives in that Bot's real Chat.
 - **Voice from Quick Ask**: When real-time voice conversation is enabled, the Voice button in Quick Ask starts a live conversation without showing the main window. The bar keeps a compact call strip with the Bot, the Space that owns the call, its phase, **Mute**/**Unmute**, and **Hang up**. The Space view stays alive with audio and a sleep blocker while the call is active, so the call continues while Neha is in the background; ending it returns the bar to the start button. Hanging up releases the call without stopping the Bot's work or answering a waiting card. Only one call runs at a time across Spaces: the bar and the tray keep the active call visible and hang-up-able after you switch Spaces, and starting a call in another Space first ends the one already running. Linux and the web app keep the Voice Dock in the Chat instead.

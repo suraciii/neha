@@ -11,6 +11,7 @@ import type {
   Commands,
   Computer,
   DeploymentConfig,
+  LabFlagView,
   Model,
   Provider,
   Session,
@@ -19,6 +20,7 @@ import type {
   User,
   WebSearchSettingsView,
 } from "@/shared/api";
+import type { CompanionSettings } from "@/shared/desktop";
 import { ApiError, api } from "@/shared/http";
 import { setLocale } from "@/shared/i18n";
 import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/interaction";
@@ -33,6 +35,7 @@ import SettingsDialog, {
   type SettingsDialogActions,
   type SettingsDialogState,
 } from "./SettingsDialog";
+import type { CompanionSettingsController } from "./settings/companionSettings";
 import { createDevicePushSetting } from "./settings/DevicePushSetting";
 
 type Props = ComponentProps<typeof SettingsDialog>;
@@ -2169,86 +2172,324 @@ describe("SettingsDialog personal Model focus", () => {
     await waitFor(() => expect(document.activeElement).toBe(restored));
   });
 
-  it("hides experimental features chrome when zero Labs exist and splits User vs Space Labs by posture", () => {
-    // 0 Labs default: no Space Experimental features row and no Preferences Labs group.
+  it("shows the Experimental features row only when a visible Lab, Desktop companion, or retryable error exists", () => {
+    // 0 Labs default: no Labs row and no Labs content in Preferences.
     const empty = renderDialog("preferences");
+    expect(empty.baseElement.querySelector('[data-section="labs"]')).toBeNull();
     expect(empty.baseElement.querySelector('[data-section="space-labs"]')).toBeNull();
     expect(empty.baseElement.textContent).not.toContain("Experimental features");
+    expect(empty.baseElement.textContent).toContain("Local cache");
     empty.unmount();
 
     const labCopy = {
       test_user_lab: {
-        title: "settings.labs.title" as const,
-        description: "settings.labs.personal.note" as const,
+        title: "settings.labs.voiceRealtime.title" as const,
+        description: "settings.labs.voiceRealtime.description" as const,
       },
       test_space_lab: {
-        title: "settings.section.space-labs" as const,
-        description: "settings.labs.space.note" as const,
+        title: "settings.labs.localAppControl.title" as const,
+        description: "settings.labs.localAppControl.description" as const,
       },
     };
-    const bothLabs = [
-      {
-        key: "test_user_lab",
-        scope: "user" as const,
-        enabled: false,
-        base_enabled: false,
-        locked_off: false,
-        can_edit: true,
-        reason: "default" as const,
-      },
-      {
-        key: "test_space_lab",
-        scope: "space" as const,
-        enabled: true,
-        base_enabled: false,
-        override_enabled: true,
-        locked_off: false,
-        can_edit: true,
-        reason: "labs_opt_in" as const,
-      },
-    ];
+    const userLab: LabFlagView = {
+      key: "test_user_lab",
+      scope: "user",
+      enabled: false,
+      base_enabled: false,
+      locked_off: false,
+      can_edit: true,
+      reason: "default",
+    };
+    const spaceLab: LabFlagView = {
+      key: "test_space_lab",
+      scope: "space",
+      enabled: true,
+      base_enabled: false,
+      override_enabled: true,
+      locked_off: false,
+      can_edit: true,
+      reason: "labs_opt_in",
+    };
 
-    // Hosted multi-member: both Labs groups live in Preferences, the Space one
-    // under its own heading; there is no separate Experimental features row.
-    const hosted = renderDialog("preferences", {
-      state: { labs: bothLabs, flagsStatus: "ready", labCopy },
+    // A visible User Lab shows the row and opens the dedicated page.
+    const personal = renderDialog("preferences", {
+      state: { labs: [userLab], flagsStatus: "ready", labCopy },
       actions: { onSetLab: async () => true },
     });
-    expect(hosted.baseElement.querySelector('[data-section="space-labs"]')).toBeNull();
-    expect(hosted.baseElement.querySelector('input[name="lab_test_user_lab"]')).toBeTruthy();
-    const spaceSwitch = hosted.baseElement.querySelector<HTMLInputElement>(
-      'input[name="lab_test_space_lab"]',
-    );
-    expect(spaceSwitch).toBeTruthy();
-    expect(hosted.baseElement.textContent).toContain("Space experimental features");
-    // Arm Space Lab disable confirmation, then switch sections: switching disarms it.
-    flush(() => fireEvent.click(spaceSwitch!));
-    expect(hosted.baseElement.querySelector(".inline-confirm")).toBeTruthy();
-    hosted.open("models");
-    hosted.open("preferences");
-    expect(hosted.baseElement.querySelector(".inline-confirm")).toBeNull();
-    hosted.unmount();
+    expect(personal.baseElement.querySelector('[data-section="labs"]')).toBeTruthy();
+    expect(within(personal.baseElement).getByRole("region", { name: "Preferences" })).toBeTruthy();
+    personal.open("labs");
+    expect(
+      within(personal.baseElement).getByRole("region", { name: "Experimental features" }),
+    ).toBeTruthy();
+    expect(personal.baseElement.querySelector('input[name="lab_test_user_lab"]')).toBeTruthy();
+    personal.unmount();
 
-    // Non-admin Member still sees the Space Labs group with a read-only badge.
-    const member = renderDialog("space-labs", {
+    // A Space-only Lab keeps the row and renders flat inside solo Local too.
+    const hostedSpace = renderDialog("preferences", {
+      state: { labs: [spaceLab], flagsStatus: "ready", labCopy },
+      actions: { onSetLab: async () => true },
+    });
+    expect(hostedSpace.baseElement.querySelector('[data-section="labs"]')).toBeTruthy();
+    hostedSpace.unmount();
+    const soloSpace = renderDialog("preferences", {
+      soloLocal: true,
+      memberCount: 1,
       state: {
-        account: { ...account, is_admin: false, role: "member" },
-        labs: bothLabs.map((lab) => (lab.scope === "space" ? { ...lab, can_edit: false } : lab)),
+        deployment: { ...deployment, deployment_mode: "local" },
+        users: [users[0]!],
+        labs: [spaceLab],
         flagsStatus: "ready",
         labCopy,
       },
       actions: { onSetLab: async () => true },
     });
-    expect(member.baseElement.querySelector('[data-section="space-labs"]')).toBeNull();
-    expect(member.baseElement.querySelector('input[name="lab_test_space_lab"]')).toBeNull();
-    expect(member.baseElement.querySelector(".badge")?.textContent).toBe("On");
-    expect(member.baseElement.textContent).toContain(
-      "Only the Space Owner and Admins can change these.",
-    );
-    member.unmount();
+    expect(soloSpace.baseElement.querySelector('[data-section="labs"]')).toBeTruthy();
+    soloSpace.open("labs");
+    expect(
+      within(soloSpace.baseElement).getByRole("region", { name: "Experimental features" }),
+    ).toBeTruthy();
+    expect(within(soloSpace.baseElement).queryAllByRole("heading", { level: 3 })).toHaveLength(0);
+    expect(soloSpace.baseElement.querySelector('input[name="lab_test_space_lab"]')).toBeTruthy();
+    soloSpace.unmount();
 
-    // solo_local folds Space Labs into the merged Labs group in Preferences.
-    const solo = renderDialog("space-labs", {
+    // A failed flag read with registered copy keeps the row for Retry.
+    const failed = renderDialog("preferences", {
+      state: { labs: [], flagsStatus: "error" },
+    });
+    expect(failed.baseElement.querySelector('[data-section="labs"]')).toBeTruthy();
+    failed.open("labs");
+    expect(within(failed.baseElement).getByRole("alert").textContent).toContain(
+      "Could not load experimental features.",
+    );
+    failed.unmount();
+
+    // A cold deep link waits for the first flag snapshot instead of flashing
+    // Preferences underneath the Labs address.
+    const loading = renderDialog("labs", {
+      state: { labs: [], flagsStatus: "idle" },
+    });
+    expect(
+      within(loading.baseElement).getByRole("region", { name: "Experimental features" }),
+    ).toBeTruthy();
+    loading.unmount();
+
+    // A supported Desktop companion shows the row and the fifth Personal row.
+    const [companionSettings] = createSignal<CompanionSettings>({
+      supported: true,
+      enabled: false,
+      orbVisible: true,
+      shortcut: null,
+      defaultShortcut: "Alt+Space",
+      effectiveShortcut: "Alt+Space",
+      shortcutRegistered: false,
+      shortcutError: null,
+    });
+    const companion: CompanionSettingsController = {
+      desktop: () => true,
+      settings: companionSettings,
+      ready: () => true,
+      busy: () => false,
+      save: async () => ({ ok: true }),
+    };
+    const desktop = renderDialog("labs", {
+      companion,
+      state: { labs: [], flagsStatus: "ready" },
+    });
+    expect(desktop.baseElement.querySelector('[data-section="labs"]')).toBeTruthy();
+    expect(desktop.baseElement.querySelector('input[name="lab_desktop_companion"]')).toBeTruthy();
+    desktop.unmount();
+  });
+
+  it("renders the dedicated Labs page with Personal and This Space groups and disarms confirmations on navigation", async () => {
+    const labCopy = {
+      test_user_lab: {
+        title: "settings.labs.voiceRealtime.title" as const,
+        description: "settings.labs.voiceRealtime.description" as const,
+      },
+      test_space_lab: {
+        title: "settings.labs.localAppControl.title" as const,
+        description: "settings.labs.localAppControl.description" as const,
+      },
+    };
+    const bothLabs: LabFlagView[] = [
+      {
+        key: "test_user_lab",
+        scope: "user",
+        enabled: false,
+        base_enabled: false,
+        locked_off: false,
+        can_edit: true,
+        reason: "default",
+      },
+      {
+        key: "test_space_lab",
+        scope: "space",
+        enabled: true,
+        base_enabled: false,
+        override_enabled: true,
+        locked_off: false,
+        can_edit: true,
+        reason: "labs_opt_in",
+      },
+    ];
+    const onSetLab = vi.fn(async () => true);
+    const view = renderDialog("labs", {
+      state: { labs: bothLabs, flagsStatus: "ready", labCopy },
+      actions: { onSetLab },
+    });
+    expect(
+      Array.from(
+        within(view.baseElement)
+          .getByRole("navigation", { name: "Settings sections" })
+          .querySelectorAll("button"),
+      ).map((item) => item.dataset.section),
+    ).toEqual([
+      "preferences",
+      "models",
+      "computers",
+      "channels",
+      "approvals",
+      "vault",
+      "usage",
+      "members",
+      "labs",
+    ]);
+    expect(view.baseElement.querySelector('[data-section="labs"]')?.textContent).toBe(
+      "Experimental features",
+    );
+    expect(
+      within(view.baseElement).getByRole("region", { name: "Experimental features" }),
+    ).toBeTruthy();
+    expect(view.baseElement.textContent).toContain(
+      "Preview features that may change or be removed.",
+    );
+    const personalGroup = within(view.baseElement).getByRole("heading", {
+      name: "Personal",
+      level: 3,
+    }).parentElement;
+    expect(personalGroup?.textContent).toContain("Only affects you.");
+    const spaceGroup = within(view.baseElement).getByRole("heading", {
+      name: "This Space",
+      level: 3,
+    }).parentElement;
+    expect(spaceGroup?.textContent).toContain("Affects everyone here.");
+    expect(view.baseElement.querySelector('input[name="lab_test_user_lab"]')).toBeTruthy();
+    const spaceSwitch = view.baseElement.querySelector<HTMLInputElement>(
+      'input[name="lab_test_space_lab"]',
+    )!;
+    flush(() => fireEvent.click(spaceSwitch));
+    expect(
+      within(view.baseElement).queryByRole("button", { name: "Turn off for everyone" }),
+    ).toBeTruthy();
+    expect(view.baseElement.textContent).toContain(
+      "Everyone in this Space will lose access to this feature.",
+    );
+    // Cancel returns focus to the original switch.
+    flush(() => fireEvent.click(button(view.baseElement, "Cancel")));
+    expect(
+      within(view.baseElement).queryByRole("button", { name: "Turn off for everyone" }),
+    ).toBeNull();
+    await waitFor(() => expect(document.activeElement).toBe(spaceSwitch));
+
+    // Switching sections disarms a pending confirmation.
+    flush(() => fireEvent.click(spaceSwitch));
+    expect(
+      within(view.baseElement).queryByRole("button", { name: "Turn off for everyone" }),
+    ).toBeTruthy();
+    view.open("models");
+    view.open("labs");
+    expect(
+      within(view.baseElement).queryByRole("button", { name: "Turn off for everyone" }),
+    ).toBeNull();
+  });
+
+  it("keeps Space Labs read-only as plain text for a non-admin Member", () => {
+    const labCopy = {
+      test_user_lab: {
+        title: "settings.labs.voiceRealtime.title" as const,
+        description: "settings.labs.voiceRealtime.description" as const,
+      },
+      test_space_lab: {
+        title: "settings.labs.localAppControl.title" as const,
+        description: "settings.labs.localAppControl.description" as const,
+      },
+    };
+    const bothLabs: LabFlagView[] = [
+      {
+        key: "test_user_lab",
+        scope: "user",
+        enabled: false,
+        base_enabled: false,
+        locked_off: false,
+        can_edit: true,
+        reason: "default",
+      },
+      {
+        key: "test_space_lab",
+        scope: "space",
+        enabled: true,
+        base_enabled: false,
+        override_enabled: true,
+        locked_off: false,
+        can_edit: false,
+        reason: "labs_opt_in",
+      },
+    ];
+    const view = renderDialog("labs", {
+      state: {
+        account: { ...account, is_admin: false, role: "member" },
+        labs: bothLabs,
+        flagsStatus: "ready",
+        labCopy,
+      },
+      actions: { onSetLab: async () => true },
+    });
+    expect(view.baseElement.querySelector('[data-section="labs"]')).toBeTruthy();
+    expect(view.baseElement.querySelector('input[name="lab_test_user_lab"]')).toBeTruthy();
+    expect(view.baseElement.querySelector('input[name="lab_test_space_lab"]')).toBeNull();
+    const spaceGroup = within(view.baseElement).getByRole("heading", {
+      name: "This Space",
+      level: 3,
+    }).parentElement;
+    expect(spaceGroup?.querySelector('[class~="badge"]')).toBeNull();
+    expect(spaceGroup?.querySelector('[class~="switch-row__text"]')?.textContent).toBe("On");
+    expect(spaceGroup?.textContent).toContain("Only the Space Owner and Admins can change these.");
+  });
+
+  it("merges Labs into one flat list in a personal Local Space and keeps the legacy address on the page", () => {
+    const labCopy = {
+      test_user_lab: {
+        title: "settings.labs.voiceRealtime.title" as const,
+        description: "settings.labs.voiceRealtime.description" as const,
+      },
+      test_space_lab: {
+        title: "settings.labs.localAppControl.title" as const,
+        description: "settings.labs.localAppControl.description" as const,
+      },
+    };
+    const bothLabs: LabFlagView[] = [
+      {
+        key: "test_user_lab",
+        scope: "user",
+        enabled: false,
+        base_enabled: false,
+        locked_off: false,
+        can_edit: true,
+        reason: "default",
+      },
+      {
+        key: "test_space_lab",
+        scope: "space",
+        enabled: true,
+        base_enabled: false,
+        override_enabled: true,
+        locked_off: false,
+        can_edit: true,
+        reason: "labs_opt_in",
+      },
+    ];
+    const view = renderDialog("space-labs", {
       soloLocal: true,
       memberCount: 1,
       state: {
@@ -2260,9 +2501,57 @@ describe("SettingsDialog personal Model focus", () => {
       },
       actions: { onSetLab: async () => true },
     });
-    expect(solo.baseElement.querySelector('[data-section="space-labs"]')).toBeNull();
-    expect(solo.baseElement.querySelector('input[name="lab_test_user_lab"]')).toBeTruthy();
-    expect(solo.baseElement.querySelector('input[name="lab_test_space_lab"]')).toBeTruthy();
+    expect(
+      within(view.baseElement).getByRole("region", { name: "Experimental features" }),
+    ).toBeTruthy();
+    expect(within(view.baseElement).queryAllByRole("heading", { level: 3 })).toHaveLength(0);
+    expect(view.baseElement.querySelector('input[name="lab_test_user_lab"]')).toBeTruthy();
+    expect(view.baseElement.querySelector('input[name="lab_test_space_lab"]')).toBeTruthy();
+    expect(view.baseElement.textContent).toContain(
+      "Preview features that may change or be removed.",
+    );
+  });
+
+  it("returns from the mobile Labs page to the list with focus on its row", async () => {
+    const labCopy = {
+      test_user_lab: {
+        title: "settings.labs.voiceRealtime.title" as const,
+        description: "settings.labs.voiceRealtime.description" as const,
+      },
+    };
+    const view = renderDialog("labs", {
+      mobile: true,
+      state: {
+        labs: [
+          {
+            key: "test_user_lab",
+            scope: "user",
+            enabled: false,
+            base_enabled: false,
+            locked_off: false,
+            can_edit: true,
+            reason: "default",
+          },
+        ],
+        flagsStatus: "ready",
+        labCopy,
+      },
+      actions: { onSetLab: async () => true },
+    });
+    expect(
+      within(view.baseElement).getByRole("region", { name: "Experimental features" }),
+    ).toBeTruthy();
+    const back = within(view.baseElement).getByRole("button", { name: "Back to Settings" });
+    flush(() => fireEvent.click(back));
+    expect(
+      within(view.baseElement).getByRole("navigation", { name: "Settings sections" }),
+    ).toBeTruthy();
+    expect(
+      within(view.baseElement).queryByRole("region", { name: "Experimental features" }),
+    ).toBeNull();
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.baseElement.querySelector('[data-section="labs"]')),
+    );
   });
 });
 
