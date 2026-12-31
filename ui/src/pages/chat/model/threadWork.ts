@@ -46,6 +46,9 @@ export function compareThreadsByLastMessage(left: ThreadSummary, right: ThreadSu
 // Whether the Thread has live work: a running main Run, a running background
 // Run, or a running coding conversation. Queued or waiting work is not
 // "working" for this filter; a missing snapshot is never treated as complete.
+// The backend Thread projection reports both queued and running Runs as
+// `status: "working"` (`writer.rs`), so callers pair this with the explicit
+// background/coding clues rather than trusting the status alone.
 export function threadHasLiveWork(summary: ThreadSummary, codingRunning = 0): boolean {
   if (summary.status === "working") return true;
   if (codingRunning > 0) return true;

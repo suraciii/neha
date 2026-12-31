@@ -392,6 +392,7 @@ describe("Group Thread directory", () => {
       onMarkAllRead: () => {},
     });
     expect(rowIds(view)).toEqual(["t1", "t2", "t3", "t4"]);
+    expect(matching(view, "Mine and waiting")?.textContent).toContain("You");
     expect(view.container.querySelector("[data-reading-filter-info]")).toBeNull();
     // The shortcut appears beside the filter while unfiltered and there are requests.
     const shortcut = view.getByRole("button", { name: "Waiting on you 1" });

@@ -197,13 +197,21 @@ export default function ThreadView(props: ThreadViewProps) {
   );
   const background = () => summary()?.background ?? [];
   const threadActiveMainRuns = createMemo(() => {
+    const viewer = view.workspace.account().id;
+    const owned = new Set<string>();
+    for (const message of messages()) {
+      if (message.author.kind !== "user" || message.author.id !== viewer) continue;
+      if (message.run) owned.add(message.run);
+      for (const run of message.runs ?? []) owned.add(run);
+    }
     const runs: string[] = [];
     const seen = new Set<string>();
     for (const run of props.group.active_runs ?? []) {
       if (run.thread_id !== props.thread) continue;
-      if (run.status !== "running" && run.status !== "waiting" && run.status !== "queued") {
+      if (run.status !== "running" && run.status !== "waiting") {
         continue;
       }
+      if (!owned.has(run.run)) continue;
       if (seen.has(run.run)) continue;
       seen.add(run.run);
       runs.push(run.run);
@@ -213,18 +221,14 @@ export default function ThreadView(props: ThreadViewProps) {
   async function refreshThreadBackground(): Promise<readonly BackgroundWorkItem[]> {
     if (props.onRefreshThreads !== undefined) {
       const list = await props.onRefreshThreads();
-      if (list === null) return liveBackground(summary()?.background);
+      if (list === null) throw new Error("Thread background refresh failed");
       return liveBackground(list.find((entry) => entry.thread.id === props.thread)?.background);
     }
-    try {
-      const answer = await view.workspace.commands.command("group_threads_list", {
-        group: props.group.id,
-      });
-      const list = Array.isArray(answer) ? answer : [];
-      return liveBackground(list.find((entry) => entry.thread.id === props.thread)?.background);
-    } catch {
-      return liveBackground(summary()?.background);
-    }
+    const answer = await view.workspace.commands.command("group_threads_list", {
+      group: props.group.id,
+    });
+    if (!Array.isArray(answer)) throw new Error("Thread background refresh failed");
+    return liveBackground(answer.find((entry) => entry.thread.id === props.thread)?.background);
   }
   const workStop = createWorkStopController({
     stopSubagent: (subagent) => stopSubagent(view.workspace.commands, subagent),
@@ -240,7 +244,6 @@ export default function ThreadView(props: ThreadViewProps) {
       }
     },
     refresh: refreshThreadBackground,
-    requireExplicitStop: true,
   });
   const draft = () => view.session.threadDrafts()?.[props.thread] ?? fallbackDraft();
   const edits = () => view.session.threadDraftEdits()?.[props.thread] ?? fallbackEdits();
@@ -907,14 +910,14 @@ export default function ThreadView(props: ThreadViewProps) {
           case "question":
             return (
               questions[entry.question.question] !== undefined ||
-              threadForEntry(entry, group, all) === props.thread
+              threadForEntry(entry, group, all, props.summaries) === props.thread
             );
           case "approval":
             return approvals.some((card) => card.approval === entry.approval.approval);
           case "credential":
             return credentials.some((request) => request.request === entry.request.request);
           case "control_request":
-            return threadForEntry(entry, group, all) === props.thread;
+            return threadForEntry(entry, group, all, props.summaries) === props.thread;
           default:
             return false;
         }

@@ -118,7 +118,7 @@ export function JobStop(props: {
   );
 }
 
-function WorkStopButton(props: { thread?: boolean }) {
+function WorkStopButton(props: { thread?: boolean; pipe?: boolean }) {
   const chat = useChatView();
   return (
     <StopButton
@@ -126,6 +126,7 @@ function WorkStopButton(props: { thread?: boolean }) {
       stopping={chat.session.workStopping() || chat.session.stopping()}
       onStop={() => chat.session.onStopWork()}
       thread={props.thread}
+      pipe={props.pipe}
     />
   );
 }
@@ -133,7 +134,7 @@ function WorkStopButton(props: { thread?: boolean }) {
 export function StopOnlyJobline(props: { thread?: boolean }) {
   return (
     <div class="chat__jobline chat__jobline--stop-only" data-jobline="stop">
-      <WorkStopButton thread={props.thread} />
+      <WorkStopButton thread={props.thread} pipe={false} />
     </div>
   );
 }

@@ -622,6 +622,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
         group: chat.team.group(),
         messages: chat.session.messages(),
         entries: chat.workspace.attentionEntries() ?? [],
+        summaries: props.view.threadSummaries,
       }),
   );
   // Only the Group's main Stream carries the outside-avatar reading layout.
@@ -1871,7 +1872,26 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     return backgroundTone() !== null;
   };
   let hadLiveRow = false;
+  let liveHadFocus = false;
   let dismissTimer: number | null = null;
+  function onLiveFocusIn(event: FocusEvent) {
+    const target = event.target;
+    liveHadFocus = target instanceof Node && (liveEl?.contains(target) ?? false);
+  }
+  function onLivePointerDown(event: PointerEvent) {
+    const target = event.target;
+    if (!(target instanceof Node) || !(liveEl?.contains(target) ?? false)) {
+      liveHadFocus = false;
+    }
+  }
+  if (typeof document !== "undefined") {
+    document.addEventListener("focusin", onLiveFocusIn);
+    document.addEventListener("pointerdown", onLivePointerDown);
+    onCleanup(() => {
+      document.removeEventListener("focusin", onLiveFocusIn);
+      document.removeEventListener("pointerdown", onLivePointerDown);
+    });
+  }
   onCleanup(() => {
     if (dismissTimer !== null) window.clearTimeout(dismissTimer);
   });
@@ -1888,6 +1908,9 @@ export default function MessageTimeline(props: MessageTimelineProps) {
       }
       if (!hadLiveRow) return;
       hadLiveRow = false;
+      const wasFocused = liveHadFocus || (liveEl?.contains(document.activeElement) ?? false);
+      liveHadFocus = false;
+      if (!wasFocused) return;
       if (dismissTimer !== null) window.clearTimeout(dismissTimer);
       dismissTimer = window.setTimeout(() => {
         dismissTimer = null;

@@ -852,9 +852,7 @@ describe("SettingsSurface slice", () => {
       ).toBeTruthy(),
     );
     expect(dialog.queryByRole("spinbutton", { name: "Concurrent chats per Bot" })).toBeNull();
-    await waitFor(() =>
-      expect(trigger.textContent).toContain("2 chats per Bot · 3 automations"),
-    );
+    await waitFor(() => expect(trigger.textContent).toContain("2 chats per Bot · 3 automations"));
   });
 
   it("keeps the concurrency editor and draft when the Space refuses the save", async () => {
@@ -881,8 +879,7 @@ describe("SettingsSurface slice", () => {
 
     await waitFor(() => expect(dialog.getByText(refusal)).toBeTruthy());
     expect(
-      dialog.getByRole<HTMLInputElement>("spinbutton", { name: "Concurrent chats per Bot" })
-        .value,
+      dialog.getByRole<HTMLInputElement>("spinbutton", { name: "Concurrent chats per Bot" }).value,
     ).toBe("6");
     expect(space.spaceLimitsUpdates).toEqual([]);
   });

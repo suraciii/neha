@@ -348,6 +348,41 @@ describe("background work", () => {
     await waitFor(() => expect(document.activeElement).toBe(input));
     expect(input.value).toBe("Keep this draft");
   });
+
+  it("does not move focus to the composer when the work row ends in reading state", async () => {
+    const view = await openChat();
+    const input = element<HTMLTextAreaElement>(view, ".composer__input");
+    (document.activeElement as HTMLElement | null)?.blur();
+    expect(document.activeElement).toBe(document.body);
+    emit("neha.run.queued", 60, {
+      run: "sub-reading",
+      chat: space.chat.id,
+      bot: "b1",
+      command: "sub-reading",
+      message: "m1",
+      origin: "subagent",
+      subagent: "s-reading",
+      subagent_title: "Research",
+      subagent_parent: "r1",
+      input: "Find X",
+    });
+    emit("neha.run.started", 61, {
+      run: "sub-reading",
+      chat: space.chat.id,
+      bot: "b1",
+      command: "sub-reading",
+      message: "m1",
+      subagent: "s-reading",
+    });
+    await waitFor(() => expectBackground(view, "Working…"));
+    expect(document.activeElement).toBe(document.body);
+
+    emit("neha.run.finished", 62, { run: "sub-reading", status: "succeeded" });
+    await waitFor(() => expect(view.container.querySelector("[data-chat-live]")).toBeNull());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(document.activeElement).toBe(document.body);
+    expect(input.value).toBe("");
+  });
 });
 
 // A Chat whose Bot the reader can no longer use keeps its history and its

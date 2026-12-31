@@ -31,7 +31,6 @@ function options(overrides: Partial<WorkStopOptions> = {}): WorkStopOptions {
     mainRuns: () => [],
     stopMain: vi.fn(async () => true),
     refresh: vi.fn(async () => []),
-    requireExplicitStop: false,
     ...overrides,
   };
 }
@@ -108,6 +107,30 @@ describe("work stop controller", () => {
     );
     await work.stop();
     expect(stopSubagent).not.toHaveBeenCalled();
+    expect(work.stopping()).toBe(false);
+    expect(work.error()).toBeNull();
+  });
+
+  it("keeps confirmed items when a mixed snapshot's confirming refresh fails", async () => {
+    const stopSubagent = vi.fn(async () => ({ status: "cancelled", runs: [] }));
+    const refresh = vi
+      .fn<WorkStopOptions["refresh"]>()
+      .mockRejectedValueOnce(new Error("offline"))
+      .mockResolvedValueOnce([]);
+    const work = createWorkStopController(
+      options({
+        background: () => [
+          item("confirmed", { can_stop: true }),
+          item("unknown", { can_stop: undefined }),
+        ],
+        refresh,
+        stopSubagent,
+      }),
+    );
+    await work.stop();
+    expect(stopSubagent).toHaveBeenCalledTimes(1);
+    expect(stopSubagent).toHaveBeenCalledWith("confirmed");
+    expect(stopSubagent).not.toHaveBeenCalledWith("unknown");
     expect(work.stopping()).toBe(false);
     expect(work.error()).toBeNull();
   });

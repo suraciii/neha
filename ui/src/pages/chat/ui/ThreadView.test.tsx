@@ -665,6 +665,24 @@ describe("ThreadView question dock and editor", () => {
     );
   });
 
+  it("shows Stop alone beside a docked Question without a separator", async () => {
+    const view = threadView({
+      messages: [root, questionMessage],
+      questions: { q1: question },
+      background: [
+        { subagent: "s1", title: "Research", status: "running", run: "sub1", can_stop: true },
+      ],
+    });
+    const row = await waitFor(() => {
+      const found = view.container.querySelector<HTMLElement>('[data-jobline="stop"]');
+      if (!found) throw new Error("no stop-only jobline");
+      return found;
+    });
+    expect(within(row).getByRole("button", { name: "Stop your work in this thread" })).toBeTruthy();
+    expect(row.children).toHaveLength(1);
+    expect(row.firstElementChild?.tagName).toBe("BUTTON");
+  });
+
   it("offers the desktop beside/expanded toggle and reports its state", async () => {
     const onToggleWide = vi.fn();
     const view = threadView({ wide: false, onToggleWide });
@@ -713,20 +731,24 @@ it("stops the Thread main Run and then any snapshot background work left after i
     ...group,
     active_runs: [{ run: "main-1", bot: "b1", thread_id: "t1", status: "running" as const }],
   };
-  const refreshed = vi.fn(async () => [
-    summary("t1", [
-      {
-        subagent: "s1",
-        title: "Research",
-        status: "running" as const,
-        run: "sub1",
-        can_stop: true,
-      },
-    ]),
-    summary("t2", []),
-  ]);
+  const refreshed = vi
+    .fn<() => Promise<ThreadSummary[]>>()
+    .mockResolvedValueOnce([
+      summary("t1", [
+        {
+          subagent: "s1",
+          title: "Research",
+          status: "running" as const,
+          run: "sub1",
+          can_stop: true,
+        },
+      ]),
+      summary("t2", []),
+    ])
+    .mockResolvedValueOnce([summary("t1", []), summary("t2", [])]);
   const view = threadView({
     group: active,
+    messages: [{ ...root, run: "main-1", runs: ["main-1"] }],
     background: [
       { subagent: "s1", title: "Research", status: "running", run: "sub1", can_stop: true },
     ],
@@ -739,6 +761,112 @@ it("stops the Thread main Run and then any snapshot background work left after i
     expect(view.command).toHaveBeenCalledWith("subagent_stop", { subagent: "s1" }),
   );
   expect(refreshed).toHaveBeenCalled();
+});
+
+it("does not offer or attempt to stop another member's main Run in a shared Thread", async () => {
+  const otherMessage: Message = {
+    ...root,
+    id: "m-other",
+    author: { kind: "user", id: "u2" },
+    acting: "u2",
+    text: "Please work",
+    run: "main-other",
+    runs: ["main-other"],
+  };
+  const active = {
+    ...group,
+    active_runs: [{ run: "main-other", bot: "b1", thread_id: "t1", status: "running" as const }],
+  };
+  const passive = threadView({
+    group: active,
+    messages: [root, otherMessage],
+    background: [],
+    summaries: [summary("t1", []), summary("t2", [])],
+  });
+  await waitFor(() => expect(passive.getByRole("combobox")).toBeTruthy());
+  expect(
+    within(passive.container).queryByRole("button", { name: "Stop your work in this thread" }),
+  ).toBeNull();
+  expect(passive.container.querySelector('[data-jobline="work"]')).toBeNull();
+  expect(passive.command).not.toHaveBeenCalledWith("run_stop", expect.anything());
+
+  const view = threadView({
+    group: active,
+    messages: [root, otherMessage],
+    background: [
+      { subagent: "s1", title: "Research", status: "running", run: "sub1", can_stop: true },
+    ],
+    onRefreshThreads: async () => [summary("t1", []), summary("t2", [])],
+  });
+  const stop = await waitFor(() =>
+    within(view.container).getByRole<HTMLButtonElement>("button", {
+      name: "Stop your work in this thread",
+    }),
+  );
+  flush(() => fireEvent.click(stop));
+  await waitFor(() =>
+    expect(view.command).toHaveBeenCalledWith("subagent_stop", { subagent: "s1" }),
+  );
+  expect(view.command).not.toHaveBeenCalledWith("run_stop", expect.anything());
+  await waitFor(() => expect(within(view.container).queryByRole("alert")).toBeNull());
+});
+
+it("does not render a queued main Run as Working or offer its Stop", async () => {
+  const queuedMessage: Message = {
+    ...root,
+    run: "main-queued",
+    runs: ["main-queued"],
+  };
+  const workingSummary = { ...summary("t1", []), status: "working" as const };
+  const active = {
+    ...group,
+    active_runs: [{ run: "main-queued", bot: "b1", thread_id: "t1", status: "queued" as const }],
+  };
+  const view = threadView({
+    group: active,
+    messages: [queuedMessage],
+    background: [],
+    summaries: [workingSummary, summary("t2", [])],
+  });
+  await waitFor(() => expect(view.getByRole("combobox")).toBeTruthy());
+  expect(view.container.querySelector('[data-jobline="work"]')).toBeNull();
+  expect(
+    within(view.container).queryByRole("button", { name: "Stop your work in this thread" }),
+  ).toBeNull();
+});
+
+it("keeps a stop retryable when the Thread background refresh cannot confirm", async () => {
+  const current = summary("t1", [
+    { subagent: "s1", title: "Research", status: "running", run: "sub1", can_stop: true },
+  ]);
+  const refresh = vi
+    .fn<() => Promise<ThreadSummary[] | null>>()
+    .mockImplementationOnce(async () => {
+      current.background = [];
+      return null;
+    })
+    .mockResolvedValueOnce([current, summary("t2", [])]);
+  const view = threadView({
+    background: [
+      { subagent: "s1", title: "Research", status: "running", run: "sub1", can_stop: true },
+    ],
+    summaries: [current, summary("t2", [])],
+    onRefreshThreads: refresh,
+  });
+  const stop = await waitFor(() =>
+    within(view.container).getByRole<HTMLButtonElement>("button", {
+      name: "Stop your work in this thread",
+    }),
+  );
+  flush(() => fireEvent.click(stop));
+  const alert = await waitFor(() => within(view.container).getByRole("alert"));
+  expect(alert).toBeTruthy();
+  expect(view.command).toHaveBeenCalledWith("subagent_stop", { subagent: "s1" });
+
+  const retry = within(alert).getByRole<HTMLButtonElement>("button", { name: "Try again" });
+  flush(() => fireEvent.click(retry));
+  await waitFor(() => expect(within(view.container).queryByRole("alert")).toBeNull());
+  expect(view.command.mock.calls.filter(([name]) => name === "subagent_stop")).toHaveLength(1);
 });
 
 it("turns the work row into a gray approval jump and keeps the card reachable", async () => {

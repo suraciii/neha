@@ -88,6 +88,7 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
       group: ports.team.group(),
       messages: ports.session.messages(),
       entries: ports.workspace.attentionEntries() ?? [],
+      summaries: summaries(),
     });
   });
   const waitingThreadIds = createMemo<ReadonlySet<string>>(() => {

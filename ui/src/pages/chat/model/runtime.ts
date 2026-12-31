@@ -1054,7 +1054,6 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       }
       return background;
     },
-    requireExplicitStop: false,
   });
 
   // Window-preview frames are ephemeral. A replacement socket cannot replay

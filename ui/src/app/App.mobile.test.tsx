@@ -671,7 +671,7 @@ describe("the mobile client", () => {
     expect(view.getByRole("button", { name: "Approval needed" })).toBeTruthy();
     const stopBtn = await waitFor(() =>
       within(main).getByRole("button", {
-        name: t("chat.stop.aria", { name: "Scout" }),
+        name: t("chat.work.stopChatAria"),
       }),
     );
     expect(stopBtn).toBeTruthy();
@@ -789,9 +789,7 @@ describe("the mobile client", () => {
     expect(within(main).getByRole("button", { name: "Back to Chats" })).toBeTruthy();
     expect(view.getByRole("button", { name: "Approval needed" })).toBeTruthy();
     await waitFor(() =>
-      expect(
-        within(main).getByRole("button", { name: t("chat.stop.aria", { name: longName }) }),
-      ).toBeTruthy(),
+      expect(within(main).getByRole("button", { name: t("chat.work.stopChatAria") })).toBeTruthy(),
     );
     expect(heading.closest("header")?.classList.contains("chat__head")).toBe(true);
   });

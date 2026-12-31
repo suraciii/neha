@@ -81,7 +81,6 @@ export interface WorkStopOptions {
   stopMain: (run: string) => Promise<boolean>;
   // Re-reads the authoritative background list for this scope.
   refresh: () => Promise<readonly BackgroundWorkItem[]>;
-  requireExplicitStop: boolean;
 }
 
 export interface WorkStopController {
@@ -137,7 +136,9 @@ async function attemptStop(
       } catch {
         if (!unchanged()) return changed;
         // Permission stays unknown: do not widen it. Only confirmed items act.
-        confirmed = initial.map((item) => ({ ...item, can_stop: false }));
+        confirmed = initial.map((item) =>
+          item.can_stop === true ? item : { ...item, can_stop: false },
+        );
       }
     }
     backgroundTargets = confirmed.filter((item) => item.can_stop === true);
@@ -162,7 +163,6 @@ async function attemptStop(
   }
 
   const failedMain: string[] = [];
-  let mainStopped = 0;
   for (const run of mainTargets) {
     if (!unchanged()) return changed;
     let ok = false;
@@ -172,8 +172,7 @@ async function attemptStop(
       ok = false;
     }
     if (!unchanged()) return changed;
-    if (ok) mainStopped += 1;
-    else failedMain.push(run);
+    if (!ok) failedMain.push(run);
   }
 
   // A main stop cascades its children on the Space. Re-read before stopping
@@ -243,10 +242,6 @@ async function attemptStop(
 
   const total = mainTargets.length + backgroundTargets.length;
   const error: WorkStopError = failedCount < total ? "partial" : "failed";
-  // A main stop that succeeded and no background failure is already complete.
-  if (mainStopped > 0 && failed.main.length === 0 && failed.subagents.length === 0) {
-    return { scopeChanged: false, failed: empty, error: null };
-  }
   return { scopeChanged: false, failed, error };
 }
 

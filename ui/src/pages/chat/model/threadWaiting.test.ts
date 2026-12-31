@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import type {
   Approval,
   ApprovalAudienceView,
+  AttentionEntry,
   Group,
   RunActivity,
   TaskView,
@@ -12,6 +13,7 @@ import {
   resolveApprovalThread,
   resolveApprovalThreadSource,
   resolveApprovalThreadTitle,
+  waitingByThread,
 } from "./threadWaiting";
 
 function group(overrides: Partial<Group> = {}): Group {
@@ -165,6 +167,36 @@ describe("resolveApprovalThread", () => {
   it("returns null instead of guessing when no Thread is known", () => {
     expect(resolveApprovalThread(audience(), { group: group() })).toBeNull();
     expect(resolveApprovalThread(approval(), { group: null })).toBeNull();
+  });
+
+  it("attributes an Approval through a Thread summary's background Run when active Runs miss", () => {
+    const card = approval({ run: "r-bg" });
+    const withBackground: ThreadSummary = {
+      ...summary("t-bg", "Background topic"),
+      background: [{ subagent: "s1", title: "Research", status: "running", run: "r-bg" }],
+    };
+    const entry: AttentionEntry = {
+      kind: "approval",
+      approval: card,
+      conversation: group(),
+      conversationId: "g1",
+      bot: "b1",
+      botName: "Scout",
+      detail: "Shell command",
+      waitingOn: "u1",
+    };
+    expect(resolveApprovalThread(card, { group: group(), summaries: [withBackground] })).toBe(
+      "t-bg",
+    );
+    expect(
+      waitingByThread({
+        group: group(),
+        messages: [],
+        entries: [entry],
+        summaries: [withBackground],
+      }).has("t-bg"),
+    ).toBe(true);
+    expect(waitingByThread({ group: group(), messages: [], entries: [entry] }).size).toBe(0);
   });
 });
 

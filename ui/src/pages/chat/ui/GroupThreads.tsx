@@ -238,7 +238,9 @@ export default function GroupThreads(props: GroupThreadsProps) {
   const authorName = (author: Author) =>
     author.kind === "bot"
       ? (props.bots.find((bot) => bot.id === author.id)?.name ?? t("group.member"))
-      : (props.users.find((user) => user.id === author.id)?.display_name ?? t("group.member"));
+      : author.id === props.accountId
+        ? t("group.directory.me")
+        : (props.users.find((user) => user.id === author.id)?.display_name ?? t("group.member"));
   const rowAvatar = (summary: ThreadSummary): RowAvatar | null => {
     const author: Author | null = threadLastMessage(summary).author;
     if (!author) return null;

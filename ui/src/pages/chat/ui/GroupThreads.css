@@ -325,8 +325,8 @@
   .group-threads__task .icon,
   .group-threads__request .icon {
     flex: none;
-    width: 16px;
-    height: 16px;
+    width: var(--sp-4);
+    height: var(--sp-4);
   }
 
   .group-threads__work {
@@ -471,14 +471,6 @@
     min-width: 0;
   }
 
-  .group-reading__option-label[data-group="direct"] {
-    color: var(--warning);
-  }
-
-  .group-reading__option-label[data-group="unread"] {
-    color: var(--ink);
-  }
-
   .group-reading__option .group-reading__count {
     margin-inline-start: auto;
   }
@@ -520,6 +512,11 @@
   }
 
   @media (forced-colors: active) {
+    .group-threads__dot {
+      background: CanvasText;
+      forced-color-adjust: none;
+    }
+
     .group-reading__bar::after,
     .group-threads__list > li + li::before {
       background: CanvasText;
