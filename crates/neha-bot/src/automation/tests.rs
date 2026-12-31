@@ -1372,7 +1372,7 @@ async fn watcher_notice_combines_with_the_hosted_compute_notice() {
     assert_eq!(
         result["notice"],
         json!(
-            "each Watcher check wakes the Bot's Hosted Computer and counts toward Hosted Compute usage Watcher check commands always run on the Bot's Home Computer (Space Computer), never on granted Computers."
+            "each Watcher check wakes the Bot's Hosted Computer and counts toward Hosted Compute usage. Watcher check commands always run on the Bot's Home Computer (Space Computer), never on granted Computers."
         )
     );
 }

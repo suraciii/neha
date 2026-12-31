@@ -1157,6 +1157,14 @@ const app = {
   "chat.activity.lostComputer": "The Computer disconnected before the action finished.",
   "chat.activity.computerOffline": "The target computer is offline right now.",
   "chat.activity.computerOfflineNamed": "{computer} is offline right now.",
+  "chat.activity.computerNeedsUpdate":
+    "The target computer needs an update before it can be used again. Update Neha on that computer, then reconnect it.",
+  "chat.activity.computerNeedsUpdateNamed":
+    "{computer} needs an update before it can be used again. Update Neha on that computer, then reconnect it.",
+  "chat.activity.computerSpaceOutdated":
+    "The target computer runs a newer Neha version than this Space. Update this Space, then reconnect that computer.",
+  "chat.activity.computerSpaceOutdatedNamed":
+    "{computer} runs a newer Neha version than this Space. Update this Space, then reconnect that computer.",
   "chat.activity.computerNoAccess":
     "This Bot does not have access to that computer. Grant access in Settings → Computers.",
   "chat.activity.computerNoAccessNamed":

@@ -487,7 +487,7 @@ impl<'a> AutomationOps<'a> {
             && let Some(watcher_notice) = self.watcher_home_computer_notice(bot)
         {
             notice = Some(match notice {
-                Some(existing) => format!("{existing} {watcher_notice}"),
+                Some(existing) => format!("{existing}. {watcher_notice}"),
                 None => watcher_notice,
             });
         }

@@ -731,7 +731,12 @@ pub fn resolve_named_computer(
 /// confirming whether another User's Computer exists.
 fn unknown_computer_message(state: &State, run: &RunView, bot: &BotView, named: &str) -> String {
     let home = home_computer(run, bot);
-    match state.computers.get(&home).map(|view| view.name.as_str()) {
+    match state
+        .computers
+        .get(&home)
+        .filter(|view| view.kind == "hosted" || view.owner == run.acting)
+        .map(|view| view.name.as_str())
+    {
         Some(home_name) => format!(
             "there is no Computer named {named:?} available to this Run; do not substitute the Bot's Home Computer {home_name:?} for it without asking the User"
         ),
@@ -753,7 +758,11 @@ fn computer_use_error_message(
     error: ComputerUseError,
 ) -> String {
     let home = home_computer(run, bot);
-    let home_name = state.computers.get(&home).map(|view| view.name.as_str());
+    let home_name = state
+        .computers
+        .get(&home)
+        .filter(|view| view.kind == "hosted" || view.owner == run.acting)
+        .map(|view| view.name.as_str());
     let target_name = state
         .computers
         .get(&target)
@@ -778,7 +787,7 @@ fn computer_use_error_message(
         ComputerUseError::NotBotOwner => {
             let subject = target_label("the requested Computer");
             format!(
-                "{}. {}; ask the Bot's owner to run this from their own Chat or move the Bot there",
+                "{}. {}; use a Bot you own to act on a Computer you own, or ask the Bot's owner to run this from their own Chat",
                 error.message(),
                 forbid_substitution(&subject)
             )

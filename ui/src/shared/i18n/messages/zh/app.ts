@@ -1100,6 +1100,14 @@ const app: Record<AppKey, string> = {
   "chat.activity.lostComputer": "电脑在操作完成前断开了连接。",
   "chat.activity.computerOffline": "目标电脑当前离线，暂时无法执行。",
   "chat.activity.computerOfflineNamed": "{computer} 当前离线，暂时无法执行。",
+  "chat.activity.computerNeedsUpdate":
+    "目标电脑上的 Neha 需要更新才能继续使用。请更新那台电脑上的 Neha，然后重新连接。",
+  "chat.activity.computerNeedsUpdateNamed":
+    "{computer} 上的 Neha 需要更新才能继续使用。请更新那台电脑上的 Neha，然后重新连接。",
+  "chat.activity.computerSpaceOutdated":
+    "目标电脑上的 Neha 版本比这个 Space 新。请更新这个 Space，然后重新连接那台电脑。",
+  "chat.activity.computerSpaceOutdatedNamed":
+    "{computer} 上的 Neha 版本比这个 Space 新。请更新这个 Space，然后重新连接那台电脑。",
   "chat.activity.computerNoAccess":
     "这个 Bot 还没有操作这台电脑的权限。请在「设置 → 电脑」中授权。",
   "chat.activity.computerNoAccessNamed":

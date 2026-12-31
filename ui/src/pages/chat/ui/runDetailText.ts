@@ -154,6 +154,22 @@ function localizedKnownActionError(error: string, computerName?: string | null):
   }
   const trimmed = error.trim();
   const preferredName = nonEmptyComputerName(computerName);
+  const needsUpdate = tailComputerName(trimmed, UPDATE_REQUIRED_TAIL);
+  if (needsUpdate !== undefined) {
+    return computerNamedOrPlain(
+      "chat.activity.computerNeedsUpdateNamed",
+      "chat.activity.computerNeedsUpdate",
+      needsUpdate,
+    );
+  }
+  const spaceOutdated = tailComputerName(trimmed, SPACE_OUTDATED_TAIL);
+  if (spaceOutdated !== undefined) {
+    return computerNamedOrPlain(
+      "chat.activity.computerSpaceOutdatedNamed",
+      "chat.activity.computerSpaceOutdated",
+      spaceOutdated,
+    );
+  }
   const offline = offlineComputerName(trimmed);
   if (offline !== undefined) {
     return computerNamedOrPlain(
@@ -166,13 +182,12 @@ function localizedKnownActionError(error: string, computerName?: string | null):
   if (
     trimmed === "this Bot has no grant for that Computer" ||
     trimmed.startsWith("this Bot has no grant for that Computer. Do not substitute ") ||
-    (noGrantNamed !== null &&
-      trimmed.startsWith(`this Bot has no grant for "${noGrantNamed}". Do not substitute `))
+    noGrantNamed?.rest.startsWith(". Do not substitute ")
   ) {
     return computerNamedOrPlain(
       "chat.activity.computerNoAccessNamed",
       "chat.activity.computerNoAccess",
-      noGrantNamed ?? preferredName,
+      noGrantNamed?.name ?? preferredName,
     );
   }
   if (
@@ -190,10 +205,7 @@ function localizedKnownActionError(error: string, computerName?: string | null):
   }
   const missingNamed = quotedComputerName(trimmed, "there is no Computer named ");
   if (
-    (missingNamed !== null &&
-      trimmed.startsWith(
-        `there is no Computer named "${missingNamed}" available to this Run; do not substitute `,
-      )) ||
+    missingNamed?.rest.startsWith(" available to this Run; do not substitute ") ||
     trimmed === "that Computer does not exist" ||
     trimmed.startsWith("that Computer does not exist. Do not substitute ")
   ) {
@@ -203,35 +215,55 @@ function localizedKnownActionError(error: string, computerName?: string | null):
 }
 
 const OFFLINE_SUFFIX = " is offline, so nothing can run there now";
-const UPDATE_REQUIRED_SUFFIX =
-  " needs an update before it can be used again; update Neha on that computer, then reconnect it";
-const SPACE_OUTDATED_SUFFIX =
-  " runs a newer Neha version than this Space; update this Space, then reconnect that computer";
+const UPDATE_REQUIRED_TAIL =
+  "needs an update before it can be used again; update Neha on that computer, then reconnect it";
+const SPACE_OUTDATED_TAIL =
+  "runs a newer Neha version than this Space; update this Space, then reconnect that computer";
 
 function nonEmptyComputerName(value: string | null | undefined): string | null {
   const trimmed = value?.trim() ?? "";
   return trimmed === "" ? null : trimmed;
 }
 
-function quotedComputerName(error: string, lead: string): string | null {
+type QuotedComputerName = { name: string; rest: string };
+
+function quotedComputerName(error: string, lead: string): QuotedComputerName | null {
   if (!error.startsWith(lead)) return null;
   const rest = error.slice(lead.length);
   if (!rest.startsWith('"')) return null;
-  const end = rest.indexOf('"', 1);
-  if (end <= 1) return null;
-  return nonEmptyComputerName(rest.slice(1, end));
+  let name = "";
+  for (let index = 1; index < rest.length; index++) {
+    const char = rest[index];
+    if (char === '"') {
+      return name === "" ? null : { name, rest: rest.slice(index + 1) };
+    }
+    if (char === "\\") {
+      index++;
+      if (index >= rest.length) return null;
+      const escaped = rest[index];
+      name += escaped === '"' || escaped === "\\" ? escaped : `\\${escaped}`;
+    } else {
+      name += char;
+    }
+  }
+  return null;
+}
+
+function tailComputerName(error: string, tail: string): string | null | undefined {
+  if (error === tail) return null;
+  if (!error.endsWith(` ${tail}`)) return undefined;
+  const name = nonEmptyComputerName(error.slice(0, error.length - tail.length - 1));
+  if (name === null || name.includes("\n")) return undefined;
+  return name;
 }
 
 // Matches only the Space's fixed Local refusal sentences, so ordinary shell
 // stderr that merely mentions an offline computer stays as the command wrote it.
 function offlineComputerName(error: string): string | null | undefined {
   if (error === "the source Computer is offline, so nothing can be read there now") return null;
-  for (const suffix of [OFFLINE_SUFFIX, UPDATE_REQUIRED_SUFFIX, SPACE_OUTDATED_SUFFIX]) {
-    if (!error.endsWith(suffix)) continue;
-    const name = nonEmptyComputerName(error.slice(0, error.length - suffix.length));
-    if (name !== null && !name.includes("\n")) return name;
-  }
-  return undefined;
+  if (!error.endsWith(OFFLINE_SUFFIX)) return undefined;
+  const name = nonEmptyComputerName(error.slice(0, error.length - OFFLINE_SUFFIX.length));
+  return name !== null && !name.includes("\n") ? name : undefined;
 }
 
 function computerNamedOrPlain(
