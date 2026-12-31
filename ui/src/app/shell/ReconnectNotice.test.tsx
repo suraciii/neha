@@ -1,9 +1,12 @@
 // A brief disconnect stays silent; only a connection that stays down for
 // three seconds shows the notice, and the notice never takes the User's focus.
-import { cleanup, render } from "@solidjs/testing-library";
+// A device that is explicitly offline says so at once and offers no retry;
+// an online connection that stays down offers one after fifteen seconds.
+import { cleanup, fireEvent, render, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest";
 import type { Commands } from "@/shared/api";
+import { t } from "@/shared/i18n";
 import ReconnectNotice from "./ReconnectNotice";
 
 type Connection = {
@@ -11,6 +14,7 @@ type Connection = {
   onConnectionState: ((connected: boolean) => void) | null;
   isConnected(): boolean;
   set(connected: boolean): void;
+  reconnectNow: Mock;
 };
 
 // The little of Commands the notice reads, driven by the test.
@@ -23,21 +27,64 @@ function connection(connected = true): Connection {
       state.connected = next;
       state.onConnectionState?.(next);
     },
+    reconnectNow: vi.fn(),
   };
   return state;
 }
 
-function notice(commands: Connection) {
-  return render(() => <ReconnectNotice commands={commands as unknown as Commands} />);
+function notice(commands: Connection, onRetry?: () => void) {
+  return render(() => (
+    <ReconnectNotice commands={commands as unknown as Commands} onRetry={onRetry} />
+  ));
+}
+
+function pill(container: HTMLElement): HTMLElement | null {
+  const label = within(container).queryByText(t("connection.reconnecting"));
+  return label?.parentElement ?? null;
 }
 
 function shown(container: HTMLElement): boolean {
-  return container.querySelector(".reconnect-notice") !== null;
+  return pill(container) !== null;
 }
+
+function offlineNotice(container: HTMLElement): HTMLElement | null {
+  return within(container).queryByText(t("connection.offline"));
+}
+
+function retryButton(container: HTMLElement): HTMLButtonElement | null {
+  return within(container).queryByRole("button", { name: t("boot.retry") });
+}
+
+function mustPill(container: HTMLElement): HTMLElement {
+  const element = pill(container);
+  if (!element) throw new Error("no reconnect pill");
+  return element;
+}
+
+function mustRetry(container: HTMLElement): HTMLButtonElement {
+  const button = retryButton(container);
+  if (!button) throw new Error("no retry button");
+  return button;
+}
+
+const originalOnLine = Object.getOwnPropertyDescriptor(navigator, "onLine");
+
+function setOnline(online: boolean): void {
+  Object.defineProperty(navigator, "onLine", {
+    configurable: true,
+    get: () => online,
+  });
+}
+
+beforeEach(() => {
+  setOnline(true);
+});
 
 afterEach(() => {
   cleanup();
   vi.useRealTimers();
+  if (originalOnLine) Object.defineProperty(navigator, "onLine", originalOnLine);
+  else Reflect.deleteProperty(navigator, "onLine");
 });
 
 describe("the reconnect notice", () => {
@@ -110,6 +157,12 @@ describe("the reconnect notice", () => {
 
     expect(shown(container)).toBe(true);
     expect(document.activeElement).toBe(button);
+
+    // Even when the retry action appears, the focus stays where the User left it.
+    vi.advanceTimersByTime(12_000);
+    flush();
+    expect(retryButton(container)).not.toBeNull();
+    expect(document.activeElement).toBe(button);
   });
 
   it("waits three seconds when mounted while already disconnected and hides on reconnect", () => {
@@ -125,9 +178,274 @@ describe("the reconnect notice", () => {
     flush();
     expect(shown(container)).toBe(true);
     expect(container.querySelector('[role="status"][aria-live="polite"]')).not.toBeNull();
+    expect(retryButton(container)).toBeNull();
+
+    // The action is measured from the disconnect, not from the pill appearing.
+    vi.advanceTimersByTime(11_999);
+    flush();
+    expect(retryButton(container)).toBeNull();
+    vi.advanceTimersByTime(1);
+    flush();
+    expect(retryButton(container)).not.toBeNull();
 
     commands.set(true);
     flush();
     expect(shown(container)).toBe(false);
+  });
+
+  it("shows the offline notice immediately when mounted offline, with no retry", () => {
+    vi.useFakeTimers();
+    setOnline(false);
+    const commands = connection();
+    const { container } = notice(commands);
+
+    const offline = offlineNotice(container);
+    expect(offline).not.toBeNull();
+    expect(offline?.textContent).toBe(t("connection.offline"));
+    expect(offline?.classList.contains("reconnect-notice")).toBe(true);
+    expect(offline?.classList.contains("reconnect-notice--offline")).toBe(true);
+    expect(shown(container)).toBe(false);
+    expect(retryButton(container)).toBeNull();
+
+    vi.advanceTimersByTime(20_000);
+    flush();
+    expect(offlineNotice(container)).not.toBeNull();
+    expect(shown(container)).toBe(false);
+    expect(retryButton(container)).toBeNull();
+  });
+
+  it("replaces the pill with the offline notice and restarts the flow from the online moment", () => {
+    vi.useFakeTimers();
+    const commands = connection();
+    const { container } = notice(commands);
+
+    commands.set(false);
+    vi.advanceTimersByTime(3_000);
+    flush();
+    expect(shown(container)).toBe(true);
+
+    window.dispatchEvent(new Event("offline"));
+    flush();
+    expect(offlineNotice(container)).not.toBeNull();
+    expect(shown(container)).toBe(false);
+    expect(retryButton(container)).toBeNull();
+
+    // Time spent offline does not count toward the retry action.
+    vi.advanceTimersByTime(20_000);
+    flush();
+    expect(offlineNotice(container)).not.toBeNull();
+    expect(shown(container)).toBe(false);
+    expect(retryButton(container)).toBeNull();
+
+    setOnline(true);
+    window.dispatchEvent(new Event("online"));
+    flush();
+    expect(offlineNotice(container)).toBeNull();
+    expect(shown(container)).toBe(false);
+
+    vi.advanceTimersByTime(2_999);
+    flush();
+    expect(shown(container)).toBe(false);
+    vi.advanceTimersByTime(1);
+    flush();
+    expect(shown(container)).toBe(true);
+    expect(retryButton(container)).toBeNull();
+
+    vi.advanceTimersByTime(11_999);
+    flush();
+    expect(retryButton(container)).toBeNull();
+    vi.advanceTimersByTime(1);
+    flush();
+    expect(retryButton(container)).not.toBeNull();
+  });
+
+  it("hides the offline notice on online when the connection is already up", () => {
+    vi.useFakeTimers();
+    const commands = connection();
+    const { container } = notice(commands);
+
+    window.dispatchEvent(new Event("offline"));
+    flush();
+    expect(offlineNotice(container)).not.toBeNull();
+
+    setOnline(true);
+    window.dispatchEvent(new Event("online"));
+    flush();
+    expect(offlineNotice(container)).toBeNull();
+    expect(shown(container)).toBe(false);
+    expect(retryButton(container)).toBeNull();
+
+    vi.advanceTimersByTime(20_000);
+    flush();
+    expect(offlineNotice(container)).toBeNull();
+    expect(shown(container)).toBe(false);
+    expect(retryButton(container)).toBeNull();
+  });
+
+  it("waits three seconds for the pill and fifteen seconds from the disconnect for the retry action", () => {
+    vi.useFakeTimers();
+    const commands = connection();
+    const { container } = notice(commands);
+
+    commands.set(false);
+    vi.advanceTimersByTime(2_999);
+    flush();
+    expect(shown(container)).toBe(false);
+
+    vi.advanceTimersByTime(1);
+    flush();
+    const firstPill = mustPill(container);
+    expect(firstPill.classList.contains("reconnect-notice")).toBe(true);
+    expect(firstPill.classList.contains("reconnect-notice--actionable")).toBe(false);
+    expect(retryButton(container)).toBeNull();
+
+    vi.advanceTimersByTime(11_999);
+    flush();
+    expect(retryButton(container)).toBeNull();
+
+    vi.advanceTimersByTime(1);
+    flush();
+    const button = mustRetry(container);
+    expect(button.type).toBe("button");
+    expect(button.classList.contains("reconnect-notice__retry")).toBe(true);
+    expect(button.textContent).toBe(t("boot.retry"));
+    expect(button.firstElementChild?.classList.contains("reconnect-notice__cta")).toBe(true);
+    expect(button.firstElementChild?.textContent).toBe(t("boot.retry"));
+    const actionablePill = mustPill(container);
+    expect(actionablePill.classList.contains("reconnect-notice--actionable")).toBe(true);
+    expect(actionablePill.contains(button)).toBe(true);
+  });
+
+  it("invokes retry once from the button, hides the action, and keeps the pill until connected", () => {
+    vi.useFakeTimers();
+    const commands = connection();
+    const onRetry = vi.fn();
+    const { container } = notice(commands, onRetry);
+
+    commands.set(false);
+    vi.advanceTimersByTime(15_000);
+    flush();
+    const button = mustRetry(container);
+
+    fireEvent.click(button);
+    flush();
+    expect(commands.reconnectNow).toHaveBeenCalledTimes(1);
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    expect(retryButton(container)).toBeNull();
+    const currentPill = mustPill(container);
+    expect(currentPill.classList.contains("reconnect-notice--actionable")).toBe(false);
+    expect(currentPill.textContent).toBe(t("connection.reconnecting"));
+
+    // Repeated triggers while the attempt is in progress merge into the first.
+    fireEvent.click(currentPill);
+    fireEvent.click(button);
+    flush();
+    expect(commands.reconnectNow).toHaveBeenCalledTimes(1);
+    expect(onRetry).toHaveBeenCalledTimes(1);
+
+    commands.set(true);
+    flush();
+    expect(shown(container)).toBe(false);
+
+    vi.advanceTimersByTime(6_000);
+    flush();
+    expect(shown(container)).toBe(false);
+    expect(retryButton(container)).toBeNull();
+  });
+
+  it("invokes retry once when the actionable pill itself is clicked", () => {
+    vi.useFakeTimers();
+    const commands = connection();
+    const onRetry = vi.fn();
+    const { container } = notice(commands, onRetry);
+
+    commands.set(false);
+    vi.advanceTimersByTime(15_000);
+    flush();
+    const actionablePill = mustPill(container);
+
+    fireEvent.click(actionablePill);
+    flush();
+    expect(commands.reconnectNow).toHaveBeenCalledTimes(1);
+    expect(onRetry).toHaveBeenCalledTimes(1);
+    expect(retryButton(container)).toBeNull();
+    expect(shown(container)).toBe(true);
+    expect(actionablePill.classList.contains("reconnect-notice--actionable")).toBe(false);
+  });
+
+  it("restores the retry action when the retry reports the connection is still down", () => {
+    vi.useFakeTimers();
+    const commands = connection();
+    const onRetry = vi.fn();
+    const { container } = notice(commands, onRetry);
+
+    commands.set(false);
+    vi.advanceTimersByTime(15_000);
+    flush();
+    fireEvent.click(mustRetry(container));
+    flush();
+    expect(retryButton(container)).toBeNull();
+
+    commands.set(false);
+    flush();
+    expect(mustPill(container).classList.contains("reconnect-notice--actionable")).toBe(true);
+    expect(retryButton(container)).not.toBeNull();
+    expect(commands.reconnectNow).toHaveBeenCalledTimes(1);
+    expect(onRetry).toHaveBeenCalledTimes(1);
+
+    // The fallback timer from the failed attempt was cleared with the restore.
+    vi.advanceTimersByTime(6_000);
+    flush();
+    expect(retryButton(container)).not.toBeNull();
+    expect(commands.reconnectNow).toHaveBeenCalledTimes(1);
+  });
+
+  it("restores the retry action after the fallback window when no state arrives", () => {
+    vi.useFakeTimers();
+    const commands = connection();
+    const { container } = notice(commands);
+
+    commands.set(false);
+    vi.advanceTimersByTime(15_000);
+    flush();
+    fireEvent.click(mustRetry(container));
+    flush();
+    expect(retryButton(container)).toBeNull();
+
+    vi.advanceTimersByTime(5_999);
+    flush();
+    expect(retryButton(container)).toBeNull();
+
+    vi.advanceTimersByTime(1);
+    flush();
+    expect(mustPill(container).classList.contains("reconnect-notice--actionable")).toBe(true);
+    expect(retryButton(container)).not.toBeNull();
+    expect(commands.reconnectNow).toHaveBeenCalledTimes(1);
+  });
+
+  it("removes the pill when the connection recovers during a retry", () => {
+    vi.useFakeTimers();
+    const commands = connection();
+    const onRetry = vi.fn();
+    const { container } = notice(commands, onRetry);
+
+    commands.set(false);
+    vi.advanceTimersByTime(15_000);
+    flush();
+    fireEvent.click(mustRetry(container));
+    flush();
+
+    vi.advanceTimersByTime(1_000);
+    commands.set(true);
+    flush();
+    expect(shown(container)).toBe(false);
+    expect(retryButton(container)).toBeNull();
+
+    vi.advanceTimersByTime(6_000);
+    flush();
+    expect(shown(container)).toBe(false);
+    expect(retryButton(container)).toBeNull();
+    expect(commands.reconnectNow).toHaveBeenCalledTimes(1);
+    expect(onRetry).toHaveBeenCalledTimes(1);
   });
 });

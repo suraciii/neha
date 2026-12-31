@@ -14,6 +14,8 @@ import type { Account, Commands } from "@/shared/api";
 import { ApiError, api } from "@/shared/http";
 import {
   clearPwaShellCache,
+  clearQuotaDismissals,
+  clearStoredDrafts,
   createClientUpdateController,
   pageRelease,
   refusedSession,
@@ -147,6 +149,18 @@ export function createSession(deps: SessionDeps) {
     // return to Boot until its initial lists and Conversation are known.
     setReady(false);
     workspaceEntryDone = false;
+    const previousAccount = untrack(() => shellState.account?.id ?? null);
+    if (previousAccount !== null && previousAccount !== account.id) {
+      clearStoredDrafts();
+      clearQuotaDismissals();
+      setChat((draft) => {
+        draft.drafts = {};
+        draft.draftEdits = {};
+        draft.draftQuotes = {};
+        draft.threadDrafts = {};
+        draft.threadDraftEdits = {};
+      });
+    }
     setShell((draft) => Object.assign(draft, { account }));
     deps.chatRuntime.beginInitialOpen(() => setReady(true));
     // The first successful read, wherever it comes from, runs the entry work;

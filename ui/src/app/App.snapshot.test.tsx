@@ -592,12 +592,13 @@ describe("App with a Chat the Space already knows", () => {
 
     // Both answers land: the late one about r1 does not fill the card, and the
     // Run it described does not become the one the page follows.
+    expect(view.container.querySelector(".chat__loading")).toBeNull();
+    expect(view.container.querySelector(".chat__stream")?.textContent).toContain("first ask");
     space.releaseRunShow("r1");
     await drain();
-    expect(view.container.querySelector(".chat__loading")).toBeTruthy();
+    expect(view.container.querySelector(".activity")).toBeNull();
     space.releaseRunShow("r2");
-    await waitFor(() => expect(view.container.querySelector(".chat__loading")).toBeNull());
-    expect(element(view, ".activity__title").textContent).toBe("Thinking…");
+    await waitFor(() => expect(element(view, ".activity__title").textContent).toBe("Thinking…"));
     expect(view.container.querySelector(".activity button")).toBeNull();
   });
 
@@ -635,9 +636,10 @@ describe("App with a Chat the Space already knows", () => {
     space.activeRuns.h1 = "r2";
     space.resume([]);
     await waitFor(() => expect(space.runShows).toContain("r2"));
+    expect(view.container.querySelector(".chat__loading")).toBeNull();
+    expect(view.container.querySelector(".chat__stream")?.textContent).toContain("first ask");
     space.releaseRunShow("r2");
-    await waitFor(() => expect(view.container.querySelector(".chat__loading")).toBeNull());
-    expect(view.container.querySelector(".activity")).toBeTruthy();
+    await waitFor(() => expect(view.container.querySelector(".activity")).toBeTruthy());
 
     space.releaseRunShow("r1");
     await drain();
@@ -691,13 +693,15 @@ describe("App with a Chat the Space already knows", () => {
       file: null,
     });
     space.releaseRunShow("r1");
-    await waitFor(() => expect(view.container.querySelector(".chat__loading")).toBeNull());
-    expect(view.container.querySelector(".chat__stream")?.textContent).toContain(
-      "The reply that landed while the Run read was pending.",
+    await waitFor(() =>
+      expect(view.container.querySelector(".chat__stream")?.textContent).toContain(
+        "The reply that landed while the Run read was pending.",
+      ),
     );
+    expect(view.container.querySelector(".chat__loading")).toBeNull();
   });
 
-  it("waits for a calibration's Run read before revealing the first stream", async () => {
+  it("reveals the first stream before a slow Run read finishes", async () => {
     space.messages.push(request("m1", "r1", "please work"));
     space.statuses.h1 = "working";
     space.activeRuns.h1 = "r1";
@@ -708,14 +712,15 @@ describe("App with a Chat the Space already knows", () => {
     await waitFor(() => expect(view.container.querySelector(".chat")).toBeTruthy());
 
     space.resume([]);
-    await waitFor(() => expect(space.runShows).toContain("r1"));
+    await waitFor(() =>
+      expect(view.container.querySelector(".chat__stream")?.textContent).toContain("please work"),
+    );
+    expect(view.container.querySelector(".chat__loading")).toBeNull();
     space.releaseBotShow();
-    await new Promise((resolve) => setTimeout(resolve, 0));
-    expect(view.container.querySelector(".chat__loading")).toBeTruthy();
-
+    await waitFor(() => expect(space.runShows).toContain("r1"));
     space.releaseRunShow("r1");
-    await waitFor(() => expect(view.container.querySelector(".chat__loading")).toBeNull());
-    expect(view.container.querySelector(".activity")).toBeTruthy();
+    await waitFor(() => expect(view.container.querySelector(".activity")).toBeTruthy());
+    expect(view.container.querySelector(".chat__loading")).toBeNull();
   });
 
   it("opens the composer when an idle snapshot lands while a queued Run's read is in flight", async () => {
@@ -779,6 +784,7 @@ describe("App with a Chat the Space already knows", () => {
         1,
       ),
     );
+    await waitFor(() => expect(space.runShows).toContain("r1"));
 
     // r1 was answered while the page sat, and the Chat now waits on r2.
     space.activeRuns["h1"] = "r2";

@@ -83,6 +83,7 @@ describe("the static style audit", () => {
     const found = new Set<number>();
     const pictureGrid = new Set<number>();
     const groupThreadRow = new Set<number>();
+    const quotaBanner = new Set<number>();
     const unparsed: string[] = [];
     for (const { path, root } of all) {
       root.walkAtRules("container", (atRule) => {
@@ -92,7 +93,9 @@ describe("the static style audit", () => {
           : path.endsWith("pages/chat/ui/chat/ChatHeader.css") ||
               path.endsWith("pages/chat/ui/chat/MessageTimeline.css")
             ? groupThreadRow
-            : found;
+            : path.endsWith("pages/chat/ui/ChatView.css")
+              ? quotaBanner
+              : found;
         for (const value of scan.values) thresholds.add(value);
         for (const feature of scan.unparsed) {
           unparsed.push(`${path}: @container ${atRule.params} (${feature})`);
@@ -102,6 +105,7 @@ describe("the static style audit", () => {
     expect(unparsed).toEqual([]);
     expect([...pictureGrid]).toEqual([8 * 44]);
     expect([...groupThreadRow].sort((left, right) => left - right)).toEqual([350, 430, 580, 690]);
+    expect([...quotaBanner]).toEqual([350]);
     expect([...found].sort((left, right) => left - right)).toEqual([440, 460, 880]);
   });
 
@@ -411,6 +415,116 @@ describe("the static style audit", () => {
     );
     expect(rawSpacingPx, `raw px spacing count (${rawSpacingPx})`).toBeLessThanOrEqual(
       MAX_RAW_SPACING_PX,
+    );
+  });
+});
+
+describe("weak-network chat styles", () => {
+  const values = (selector: string, path: string, prop: string, media?: RegExp): string[] =>
+    findRules(selector, { path, ...(media ? { media } : {}) }, all).flatMap((rule) =>
+      (rule.nodes ?? [])
+        .filter((node) => node.type === "decl" && node.prop === prop)
+        .map((node) => (node.type === "decl" ? node.value.trim() : "")),
+    );
+
+  it("lays out the phone quota banner as a compact grid with a corner dismiss and reserved hit tails", () => {
+    const path = "pages/chat/ui/ChatView.css";
+    const phone = /max-width:\s*900px/;
+    expect(values(".chat__quota-banner", path, "display", phone)).toContain("grid");
+    expect(values(".chat__quota-banner", path, "grid-template-columns", phone)).toContain(
+      "16px minmax(0, 1fr) var(--hit)",
+    );
+    expect(values(".chat__quota-banner", path, "grid-template-columns", phone)).toContain(
+      "minmax(0, 1fr) var(--hit)",
+    );
+    expect(values(".chat__quota-banner", path, "padding", phone)).toContain(
+      "var(--inset) 0 0 var(--sp-3)",
+    );
+    expect(values(".chat__quota-banner", path, "margin", phone)).toContain(
+      "var(--sp-3) auto var(--tail)",
+    );
+    expect(values(".chat__quota-banner", path, "border", phone)).toContain("0");
+    expect(values(".chat__quota-banner", path, "overflow", phone)).toContain("visible");
+    expect(values(".chat__quota-banner", path, "box-shadow", phone)).toContain(
+      "inset 0 0 0 1px var(--control-line)",
+    );
+    expect(values(".chat__quota-banner.banner--warning", path, "box-shadow", phone)).toContain(
+      "inset 0 0 0 1px var(--warning-bar)",
+    );
+    expect(values(".chat__quota-banner .banner__dismiss", path, "position", phone)).toContain(
+      "absolute",
+    );
+    expect(values(".chat__quota-banner .banner__dismiss", path, "width", phone)).toContain(
+      "var(--h-ctl-lg)",
+    );
+    expect(values(".chat__quota-banner .banner__dismiss", path, "height", phone)).toContain(
+      "var(--h-ctl-lg)",
+    );
+    expect(values(".chat__quota-banner .banner__action", path, "grid-area", phone)).toContain(
+      "2 / 2 / 3 / 4",
+    );
+    expect(values(".chat__quota-banner .banner__action", path, "gap", phone)).toContain(
+      "0 var(--sp-4)",
+    );
+    expect(values(".chat__quota-banner .banner__action", path, "margin", phone)).toContain(
+      "0 var(--sp-2) calc(-1 * var(--tail)) 0",
+    );
+    expect(
+      values(".chat__quota-banner .banner__action :is(button, a)", path, "min-height", phone),
+    ).toContain("var(--h-ctl-lg)");
+    expect(
+      values(".chat__quota-banner .banner__action :is(button, a)", path, "padding", phone),
+    ).toContain("0 0 var(--tail)");
+    expect(values(".chat__quota-banner .chat__quota-phrase", path, "white-space", phone)).toContain(
+      "nowrap",
+    );
+    expect(values(".chat__quota-banner > .icon", path, "display", phone)).toContain("none");
+    expect(values(".chat__quota-banner .banner__action", path, "grid-area", phone)).toContain(
+      "2 / 1 / 3 / 3",
+    );
+    expect(values(".chat__quota-banner", path, "margin-bottom", /forced-colors/)).toContain("0");
+  });
+
+  it("styles the chat refresh-failed banner as a borderless warning with an info mark and spinner retry", () => {
+    const path = "pages/chat/ui/ChatView.css";
+    expect(values(".chat__refresh-failed", path, "background")).toContain("var(--warning-soft)");
+    expect(values(".chat__refresh-failed", path, "color")).toContain("var(--ink-2)");
+    expect(values(".chat__refresh-failed", path, "border")).toContain("0");
+    expect(values(".chat__refresh-failed", path, "min-height")).toContain("var(--h-ctl-lg)");
+    expect(values(".chat__refresh-failed", path, "padding")).toContain(
+      "0 var(--sp-2) 0 var(--sp-3)",
+    );
+    expect(values(".chat__refresh-failed > .icon", path, "color")).toContain("var(--warning)");
+    expect(values(".chat__refresh-failed .banner__retry", path, "color")).toContain("var(--ink)");
+    expect(values(".chat__refresh-failed .banner__retry", path, "min-height")).toContain(
+      "var(--h-ctl-lg)",
+    );
+    expect(
+      values(".chat__refresh-failed .banner__retry-spinner .spinner__track", path, "stroke"),
+    ).toContain("var(--ink-4)");
+    expect(
+      values(".chat__refresh-failed .banner__retry-spinner .spinner__arc", path, "stroke"),
+    ).toContain("var(--ink)");
+    // Shared Banner warning keeps its default appearance for other callers.
+    expect(values(".banner--warning", "shared/ui/Banner/Banner.css", "border-color")).toContain(
+      "var(--warning-line)",
+    );
+    expect(values(".banner--warning", "shared/ui/Banner/Banner.css", "color")).toContain(
+      "var(--warning)",
+    );
+  });
+
+  it("reserves the floating connection notice band above the chat stream", () => {
+    const path = "pages/chat/ui/ChatView.css";
+    const normalized = (media?: RegExp) =>
+      values(".app:has(.reconnect-notice) .chat__stream", path, "padding-top", media).map((value) =>
+        value.replace(/\s+/g, " ").replace(/\(\s+/g, "(").replace(/\s+\)/g, ")"),
+      );
+    expect(normalized()).toContain(
+      "calc(var(--sp-3) + var(--reconnect-pill-height) + var(--sp-4))",
+    );
+    expect(normalized(/max-width:\s*560px/)).toContain(
+      "calc(var(--h-head-page) + var(--sp-3) + var(--reconnect-pill-height) + var(--sp-4) - var(--h-ctl-lg) - 2 * var(--sp-2))",
     );
   });
 });

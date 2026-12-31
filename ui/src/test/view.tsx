@@ -18,6 +18,7 @@ import type {
 import { ProtocolError } from "@/shared/api";
 import { ApiError, api } from "@/shared/http";
 import { setLocale } from "@/shared/i18n";
+import { clearQuotaDismissals, clearStoredDrafts } from "@/shared/lib/browser";
 import { setTheme, THEME_STORAGE_KEY } from "@/shared/lib/interaction";
 import { type MatchMediaStub, stubMatchMedia } from "./browserEnv";
 import { deploymentConfigOf, hostAccountOf } from "./builders";
@@ -338,9 +339,18 @@ export async function openChat(
   // The first stream is published only after its Run card is ready, so tests
   // observe the same settled surface a reader sees rather than its loading state.
   if (options.settled !== false) {
-    await waitFor(() => expect(view.container.querySelector(".chat__loading")).toBeNull(), {
-      interval: 5,
-    });
+    await waitFor(
+      () => {
+        const stream = view.container.querySelector(".chat__stream");
+        expect(stream).toBeTruthy();
+        expect(stream?.classList.contains("chat__stream--loading")).toBe(false);
+      },
+      { interval: 5 },
+    );
+    // The auxiliary reads and Run restore that follow the core read settle on
+    // the next microtasks; let the tests see that settled surface too.
+    await drain();
+    await drain();
   }
   flush();
   return view;
@@ -590,6 +600,9 @@ export function useView(targetSpace: FakeSpace = space) {
     localStorage.removeItem(THEME_STORAGE_KEY);
     // A test that stored a client preference starts the next test clean.
     localStorage.clear();
+    sessionStorage.clear();
+    clearStoredDrafts();
+    clearQuotaDismissals();
     history.replaceState(null, "", "/");
     activeViewport?.clearListeners();
   });

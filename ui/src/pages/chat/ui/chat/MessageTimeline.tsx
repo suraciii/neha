@@ -78,6 +78,11 @@ import { useChatView } from "./context";
 import MessageCardSlot, { type TimelineCard } from "./MessageCardSlot";
 import MessageRow from "./MessageRow";
 import { TimelineTooltipButton } from "./TimelineBits";
+
+// A fast read must not flash "Loading…". Only a read that is still pending
+// after this delay earns the calm waiting state.
+const LOADING_DELAY_MS = 300;
+
 import TimelineEmptyState from "./TimelineEmptyState";
 
 const ChatModelOnboarding = lazy(() => import("./ChatModelOnboarding"));
@@ -1606,9 +1611,29 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   const loadState = () =>
     chat.session.conversationLoadState?.() ??
     (chat.session.conversationLoaded() ? "ready" : "loading");
-  const loadingConversation = () => loadState() !== "ready" && loadState() !== "failed";
+  const loadingConversation = () => loadState() === "loading";
   const failedConversation = () => loadState() === "failed";
   const readyConversation = () => loadState() === "ready";
+  const [loadingVisible, setLoadingVisible] = createSignal(false);
+  createEffect(
+    () => {
+      const state = loadState();
+      const conversation = chat.session.conversationId();
+      return { state, conversation };
+    },
+    ({ state }) => {
+      setLoadingVisible(false);
+      if (state !== "loading") return;
+      let live = true;
+      const timer = window.setTimeout(() => {
+        if (live) setLoadingVisible(true);
+      }, LOADING_DELAY_MS);
+      return () => {
+        live = false;
+        window.clearTimeout(timer);
+      };
+    },
+  );
 
   const Stream = () => (
     <div
@@ -1622,9 +1647,10 @@ export default function MessageTimeline(props: MessageTimelineProps) {
       }}
       onScroll={onStreamScroll}
     >
-      <Show when={loadingConversation()}>
+      <Show when={loadingConversation() && loadingVisible()}>
         <div class="chat__loading" role="status">
-          {t("chat.loading")}
+          <span class="chat__loading-spinner" aria-hidden="true" />
+          <span>{t("chat.loading")}</span>
         </div>
       </Show>
       <Show when={failedConversation()}>

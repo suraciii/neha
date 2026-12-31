@@ -2,6 +2,7 @@ import { createEffect, createSignal, For, Loading, lazy, Show, untrack } from "s
 import type { PlanEntry, RunActivity } from "@/shared/api";
 import { localComputerId as readLocalComputerId } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
+import { loadStoredDrafts, persistDraft } from "@/shared/lib/browser";
 import { isFeatureEnabled } from "@/shared/lib/flags";
 import Button from "@/shared/ui/Button";
 import EmptyState from "@/shared/ui/EmptyState";
@@ -21,7 +22,13 @@ import type { BotPanelEntry, BotPanelIntent } from "../model/panels";
 import type { FrozenChat } from "../model/panes";
 import type { PlanPeekSource } from "../model/planPeek";
 import { canReadRun } from "../model/runAccess";
-import { setDraft, setDraftQuote, setQuestionDraft, setThreadDraft } from "../model/store";
+import {
+  setDraft,
+  setDraftQuote,
+  setQuestionDraft,
+  setThreadDraft,
+  threadDraftKey,
+} from "../model/store";
 import { type ChatPageDeps, type ChatShellPorts, createChatPageSurface } from "../model/surface";
 import { canStopBackground } from "../model/workStop";
 import ChatView from "./ChatView";
@@ -64,6 +71,38 @@ export default function ChatPage(props: ChatPageProps) {
   const page = createChatPageSurface(props.deps);
   const { commands } = page;
   const { chat, setChat, users, groups, inFlightMode, vaultEntries } = page.record;
+  const draftAccountId = () => props.shell.session.account().id;
+  const writePaneDraft = (conversation: string, text: string, edited = false) => {
+    setDraft(setChat, conversation, text, edited);
+    persistDraft(draftAccountId(), "draft", conversation, text);
+  };
+  const writeThreadDraft = (group: string, thread: string, text: string, edited = false) => {
+    setThreadDraft(setChat, group, thread, text, edited);
+    persistDraft(draftAccountId(), "thread", threadDraftKey(group, thread), text);
+  };
+  // A browser reload restores this account's unsent text drafts. Existing
+  // text always wins, and restoring never sends anything.
+  createEffect(
+    () => draftAccountId(),
+    (accountId) => {
+      if (!accountId) return;
+      const stored = loadStoredDrafts(accountId);
+      if (
+        Object.keys(stored.drafts).length === 0 &&
+        Object.keys(stored.threadDrafts).length === 0
+      ) {
+        return;
+      }
+      setChat((draft) => {
+        for (const [id, text] of Object.entries(stored.drafts)) {
+          if ((draft.drafts[id] ?? "") === "") draft.drafts[id] = text;
+        }
+        for (const [key, text] of Object.entries(stored.threadDrafts)) {
+          if ((draft.threadDrafts[key] ?? "") === "") draft.threadDrafts[key] = text;
+        }
+      });
+    },
+  );
   const { digest } = page;
   const { boards, vendors, vendorsLoaded } = page.catalog;
   const billingUrl = () => page.billingUrl?.() ?? null;
@@ -553,8 +592,7 @@ export default function ChatPage(props: ChatPageProps) {
     if (!id) return;
     const draft = chat.drafts[id] ?? "";
     const prefix = t("chat.sidebar.scheduleDraft");
-    if (!draft.endsWith(prefix))
-      setDraft(setChat, id, draft ? `${draft}\n${prefix}` : prefix, true);
+    if (!draft.endsWith(prefix)) writePaneDraft(id, draft ? `${draft}\n${prefix}` : prefix, true);
     if (overview()) onCloseOverview("composer");
     else queueMicrotask(() => focusChat(".composer__input"));
   }
@@ -765,7 +803,9 @@ export default function ChatPage(props: ChatPageProps) {
               conversationLoadState: () => (retiring() ? "ready" : chat.conversationLoadState),
               conversationLoaded: () => retiring() || chat.conversationLoadState === "ready",
               conversationRevalidating: () => !retiring() && chat.conversationRevalidating,
+              conversationAuxSettled: () => retiring() || chat.conversationAuxSettled,
               conversationRefreshFailed: () => !retiring() && chat.conversationRefreshFailed,
+              conversationRefreshRetrying: () => !retiring() && chat.conversationRefreshRetrying,
               onRetryConversationRefresh: retryConversationRefresh,
               hasEarlierMessages: () => !retiring() && chat.hasEarlierMessages,
               detachedMessageIds: () =>
@@ -851,15 +891,15 @@ export default function ChatPage(props: ChatPageProps) {
               decidingQuestion,
               draft: () => chat.drafts[pane.id] ?? "",
               edits: () => chat.draftEdits[pane.id] ?? 0,
-              onDraft: (text) => setDraft(setChat, pane.id, text),
-              onEdit: (text) => setDraft(setChat, pane.id, text, true),
+              onDraft: (text) => writePaneDraft(pane.id, text),
+              onEdit: (text) => writePaneDraft(pane.id, text, true),
               quote: () => chat.draftQuotes[pane.id]?.quote,
               quoteRevision: () => chat.draftQuotes[pane.id]?.revision ?? 0,
               onQuote: (quote) => setDraftQuote(setChat, pane.id, quote),
               threadDrafts,
               threadDraftEdits,
-              onThreadDraft: (thread, text) => setThreadDraft(setChat, pane.id, thread, text),
-              onThreadEdit: (thread, text) => setThreadDraft(setChat, pane.id, thread, text, true),
+              onThreadDraft: (thread, text) => writeThreadDraft(pane.id, thread, text),
+              onThreadEdit: (thread, text) => writeThreadDraft(pane.id, thread, text, true),
               questionDrafts: () => chat.questionDrafts,
               onQuestionDraft: (question, draft) => setQuestionDraft(setChat, question, draft),
               onSend: (text, files, route, inFlightMode, onSent, options) =>

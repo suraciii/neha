@@ -2500,6 +2500,164 @@ describe("the runtime's Conversation load state", () => {
   });
 });
 
+describe("the runtime's layered Conversation reads", () => {
+  const bot = { id: "b1", owner: "u1", name: "Beta", computer: "c1", chat: "ch1" } as Bot;
+  const chat: Chat = {
+    id: "h1",
+    bot: "b1",
+    owner: "u1",
+    status: "idle",
+    active_run: null,
+    bot_usable: true,
+  } as Chat;
+  const message = {
+    id: "m1",
+    chat: "h1",
+    author: { kind: "bot", id: "b1" },
+    acting: "u1",
+    text: "hello",
+    at: "2026-01-01T00:00:00.000Z",
+    seq: "1",
+    run: null,
+    file: null,
+  } as Message;
+
+  it("publishes the core Messages before auxiliary reads settle and tolerates their failure", async () => {
+    const fixture = runtime({
+      state: { chats: [chat], bots: [bot] },
+      messages: [message],
+    });
+    const original = fixture.command.getMockImplementation()!;
+    let rejectFile!: (reason: Error) => void;
+    const pendingFile = new Promise<never>((_resolve, reject) => {
+      rejectFile = reject;
+    });
+    const approval = {
+      approval: "a1",
+      run: "r1",
+      bot: "b1",
+      chat: "h1",
+      action: "act1",
+      step: 1,
+      tool: "shell",
+      summary: "ls",
+      reason: "first_use_local",
+      rule: null,
+    } as Approval;
+    fixture.command.mockImplementation(((name: string) => {
+      if (name === "chat_read") return Promise.resolve({ messages: [message], has_more: false });
+      if (name === "file_list") return pendingFile;
+      if (name === "approval_list") return Promise.resolve([approval]);
+      if (name === "bot_show") return Promise.reject(new Error("bot_show timeout"));
+      if (name === "question_list") return Promise.resolve(null);
+      if (name === "vault_list") return Promise.resolve({ entries: [], requests: [] });
+      return original(name);
+    }) as never);
+
+    const pending = fixture.value.selectChat(chat);
+    await vi.waitFor(() => expect(fixture.chatState.conversationLoadState).toBe("ready"));
+    expect(fixture.chatState.conversationLoaded).toBe(true);
+    expect(fixture.chatState.messages.map((row) => row.id)).toEqual(["m1"]);
+    expect(fixture.chatState.activeBot?.id).toBe("b1");
+
+    rejectFile(new Error("file_list timeout"));
+    await pending;
+    expect(fixture.chatState.conversationLoadState).toBe("ready");
+    expect(fixture.chatState.conversationAuxDegraded).toBe(true);
+    expect(fixture.chatState.approvals.map((card) => card.approval)).toEqual(["a1"]);
+    expect(fixture.chatState.files).toEqual({});
+  });
+
+  it("keeps a core read failure failed even when auxiliary reads succeed", async () => {
+    const fixture = runtime({ state: { chats: [chat], bots: [bot] } });
+    const original = fixture.command.getMockImplementation()!;
+    fixture.command.mockImplementation((name: string) => {
+      if (name === "chat_read") return Promise.reject(new Error("offline"));
+      return original(name);
+    });
+    await fixture.value.selectChat(chat);
+    expect(fixture.chatState.conversationLoadState).toBe("failed");
+    expect(fixture.chatState.conversationLoaded).toBe(false);
+    expect(fixture.chatState.activeBot?.id).toBe("b1");
+  });
+
+  it("publishes the Messages before a slow run_show restores the activity card", async () => {
+    const working = { ...chat, status: "working", active_run: "r1" } as Chat;
+    let resolveRun!: (view: RunView) => void;
+    const pendingRun = new Promise<RunView>((resolve) => {
+      resolveRun = resolve;
+    });
+    const fixture = runtime({
+      state: { chats: [working], bots: [bot] },
+      messages: [message],
+      runShow: pendingRun as unknown as RunView,
+    });
+    const pending = fixture.value.selectChat(working);
+    await vi.waitFor(() => expect(fixture.chatState.conversationLoadState).toBe("ready"));
+    expect(fixture.chatState.messages.map((row) => row.id)).toEqual(["m1"]);
+    expect(fixture.chatState.conversationLoaded).toBe(true);
+    await pending;
+    expect(fixture.value.shownActivity()).toBeNull();
+    resolveRun({
+      id: "r1",
+      chat: "h1",
+      bot: "b1",
+      acting: "u1",
+      command: "c1",
+      origin: "user",
+      quiet: false,
+      message: "m1",
+      delivered: true,
+      seq: "1",
+      status: "running",
+      reply: null,
+      usage: null,
+      usage_seq: "1",
+      error: null,
+      approval: null,
+      vault_request: null,
+      question: null,
+      cwd: null,
+      once_grant: null,
+      steps: [],
+      actions: [],
+      plan: [],
+      window_previews: [],
+    } as unknown as RunView);
+    await vi.waitFor(() => expect(fixture.value.shownActivity()?.run).toBe("r1"));
+    expect(fixture.chatState.conversationLoadState).toBe("ready");
+  });
+
+  it("turns a core read that misses fifteen seconds into the failed state", async () => {
+    vi.useFakeTimers();
+    try {
+      const fixture = runtime({ state: { chats: [chat], bots: [bot] } });
+      const original = fixture.command.getMockImplementation()!;
+      let resolveRead!: (value: unknown) => void;
+      fixture.command.mockImplementation(((name: string) => {
+        if (name === "chat_read") {
+          return new Promise<unknown>((resolve) => {
+            resolveRead = resolve;
+          });
+        }
+        return original(name);
+      }) as never);
+      const pending = fixture.value.selectChat(chat);
+      await vi.advanceTimersByTimeAsync(14_999);
+      expect(fixture.chatState.conversationLoadState).toBe("loading");
+      await vi.advanceTimersByTimeAsync(1);
+      await pending;
+      expect(fixture.chatState.conversationLoadState).toBe("failed");
+      expect(fixture.chatState.conversationLoaded).toBe(false);
+      resolveRead({ messages: [message], has_more: false });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(fixture.chatState.conversationLoadState).toBe("failed");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
 describe("the runtime's conversation cache lifecycle", () => {
   it("hydrates a cached Chat immediately and clears it on session reset", async () => {
     const first = {

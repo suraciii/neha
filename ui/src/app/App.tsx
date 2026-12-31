@@ -122,6 +122,7 @@ import {
   isStandalone,
   lastKnownDeploymentMode,
   PWA_PUSH_HINT_DISMISS_KEY,
+  persistDraft,
   pushCapability,
   dismissed as pushHintDismissed,
   subscribeDismissSync,
@@ -925,6 +926,7 @@ export default function App() {
         const existing = chatState.drafts[chat.id]?.trim() ?? "";
         const next = existing === "" ? prompt : `${existing}\n${prompt}`;
         setDraft(setChatState, chat.id, next, true);
+        persistDraft(accountId, "draft", chat.id, next);
       },
     });
     queueMicrotask(() =>
@@ -1772,7 +1774,9 @@ export default function App() {
     if (chat === undefined) return;
     const draft = chatState.drafts[chat.id] ?? "";
     if (!draft.endsWith(prefill)) {
-      setDraft(setChatState, chat.id, draft ? `${draft}\n${prefill}` : prefill, true);
+      const next = draft ? `${draft}\n${prefill}` : prefill;
+      setDraft(setChatState, chat.id, next, true);
+      persistDraft(shellState.account?.id ?? null, "draft", chat.id, next);
     }
     queueMicrotask(() => {
       document.querySelector<HTMLTextAreaElement>(".composer__input")?.focus();
@@ -2922,7 +2926,10 @@ export default function App() {
                           </FaultBoundary>
                         )}
                       </Show>
-                      <ReconnectNotice commands={commands} />
+                      <ReconnectNotice
+                        commands={commands}
+                        onRetry={() => void chatRuntime.reloadAfterReconnect()}
+                      />
                       <Show keyed when={fileOverlay()}>
                         {(overlay) =>
                           overlay.kind === "lightbox" ? (

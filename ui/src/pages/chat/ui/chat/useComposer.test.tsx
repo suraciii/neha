@@ -121,6 +121,7 @@ function mountComposer(
     keep?: ComposerContextKeep;
     blocked?: () => boolean;
     editsAllowed?: () => boolean;
+    sendBlockedOffline?: () => boolean;
   } = {},
 ): Mount & { unmount: () => void } {
   const state = {
@@ -152,6 +153,7 @@ function mountComposer(
     get retiring() {
       return retiring();
     },
+    sendBlockedOffline: options.sendBlockedOffline,
     onDraft: (text) => {
       state.draft = text;
       viewProps.draft = text;
@@ -609,6 +611,39 @@ describe("the composer's dropped folders", () => {
     controller.onDrop(dropEvent([droppedFolder()]).event);
     await waitFor(() => expect(state.draft).toContain("`/Users/ada/Reports`"));
     await waitFor(() => expect(controller.dropNotice()).toBeNull());
+  });
+});
+
+describe("a send the connection cannot carry", () => {
+  it("keeps the draft, shows the offline note, and clears it on edit or a real send", async () => {
+    let blocked = true;
+    const sent = vi.fn(async () => "sent" as const);
+    const { controller, state } = mountComposer({
+      bot: namedBot("b1", "p1", "Sage"),
+      draft: "draft text",
+      onSend: sent,
+      sendBlockedOffline: () => blocked,
+    });
+
+    await controller.send();
+    expect(sent).not.toHaveBeenCalled();
+    expect(state.draft).toBe("draft text");
+    expect(controller.sendNote()).toBe("offline");
+
+    controller.edit("draft text edited");
+    flush();
+    expect(controller.sendNote()).toBeNull();
+    expect(state.draft).toBe("draft text edited");
+
+    await controller.send();
+    expect(sent).not.toHaveBeenCalled();
+    expect(controller.sendNote()).toBe("offline");
+
+    blocked = false;
+    await controller.send();
+    expect(sent).toHaveBeenCalledTimes(1);
+    expect(controller.sendNote()).toBeNull();
+    expect(state.draft).toBe("");
   });
 });
 

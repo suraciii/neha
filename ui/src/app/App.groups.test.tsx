@@ -748,7 +748,7 @@ describe("Group conversation cache", () => {
     const release = space.holdCommand("conversation_read");
     try {
       flush(() => fireEvent.click(rosterRow(view, "Launch")));
-      expect(loading(view)).toBeTruthy();
+      await waitFor(() => expect(loading(view)).toBeTruthy());
       release();
       await waitFor(() => expect(element(view, '[data-message="gm1"]')).toBeTruthy());
       await waitFor(() => expect(loading(view)).toBeNull());

@@ -225,6 +225,9 @@ function ComposerTooltipButton(props: {
 export default function Composer(props: ComposerProps) {
   const view = useChatView();
   const uploadLabelId = createUniqueId();
+  const sendNoteId = createUniqueId();
+  const describedBy = () =>
+    composer.sendNote() ? `${composer.hintId} ${sendNoteId}` : composer.hintId;
   const [modelError, setModelError] = createSignal<string | null>(null);
   const modelBlocked = () => Boolean(props.modelBlockedPlaceholder);
   const canPost = () =>
@@ -1736,6 +1739,11 @@ export default function Composer(props: ComposerProps) {
           </p>
         )}
       </Show>
+      <Show when={composer.sendNote()}>
+        <p class="composer__send-note" id={sendNoteId} role="status">
+          {t("chat.send.offline")}
+        </p>
+      </Show>
       <div class="composer__pill">
         <Show
           when={voiceSession()}
@@ -1858,7 +1866,7 @@ export default function Composer(props: ComposerProps) {
                       aria-label={fieldLabel()}
                       value={view.session.draft()}
                       disabled={!view.team.bot() || !canPost()}
-                      aria-describedby={composer.hintId}
+                      aria-describedby={describedBy()}
                       onFocus={() => {
                         inputTouched = true;
                       }}
@@ -1891,7 +1899,7 @@ export default function Composer(props: ComposerProps) {
                     aria-label={fieldLabel()}
                     value={view.session.draft()}
                     disabled={!canPost()}
-                    aria-describedby={composer.hintId}
+                    aria-describedby={describedBy()}
                     role="combobox"
                     aria-autocomplete="list"
                     aria-expanded={composer.mentionOpen() ? "true" : "false"}

@@ -1318,17 +1318,63 @@ describe("ChatView reading, welcome, and quotas", () => {
     });
     const stream = element<HTMLElement>(screen.container, ".chat__stream");
     Object.defineProperty(stream, "scrollHeight", { configurable: true, value: 1000 });
-    expect(element(screen.container, ".chat__loading")).toBeTruthy();
+    // The calm spinner waits out the short grace so a fast read never flashes.
+    expect(screen.queryByText(t("chat.loading"))).toBeNull();
     expect(stream.classList.contains("chat__stream--loading")).toBe(true);
     // Loading is its own exclusive branch: no rows render before the stream is ready.
     expect(screen.container.querySelector(".chat-row")).toBeNull();
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(stream.scrollTop).toBe(0);
+    await waitFor(() => expect(screen.getByText(t("chat.loading"))).toBeTruthy());
 
     setReady(true);
     await waitFor(() => expect(screen.container.querySelector(".chat-row")).toBeTruthy());
     await waitFor(() => expect(stream.scrollTop).toBe(1000));
     expect(screen.container.querySelector(".chat__loading")).toBeNull();
+  });
+
+  it("shows the calm loading spinner only after 300ms and clears it when ready", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const [state, setState] = createSignal<"loading" | "ready">("loading");
+      const screen = view({
+        conversationLoadState: state,
+        conversationLoaded: () => state() === "ready",
+        messages: [],
+      });
+      flush();
+      expect(screen.queryByText(t("chat.loading"))).toBeNull();
+      await vi.advanceTimersByTimeAsync(299);
+      flush();
+      expect(screen.queryByText(t("chat.loading"))).toBeNull();
+      await vi.advanceTimersByTimeAsync(1);
+      flush();
+      const loading = screen.getByText(t("chat.loading")).parentElement;
+      expect(loading).toBeTruthy();
+      expect(loading?.children).toHaveLength(2);
+      expect(loading?.firstElementChild?.getAttribute("aria-hidden")).toBe("true");
+
+      setState("ready");
+      flush();
+      expect(screen.queryByText(t("chat.loading"))).toBeNull();
+
+      // A later load starts a fresh 300ms wait; an earlier timer cannot reopen it.
+      setState("loading");
+      flush();
+      await vi.advanceTimersByTimeAsync(299);
+      flush();
+      expect(screen.queryByText(t("chat.loading"))).toBeNull();
+      await vi.advanceTimersByTimeAsync(1);
+      flush();
+      expect(screen.getByText(t("chat.loading"))).toBeTruthy();
+      setState("ready");
+      flush();
+      await vi.advanceTimersByTimeAsync(500);
+      flush();
+      expect(screen.queryByText(t("chat.loading"))).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("shows background work in the work row instead of a Chat header pill", () => {
@@ -2653,5 +2699,78 @@ describe("ChatView reading, welcome, and quotas", () => {
     await waitFor(() => expect(onFocused).toHaveBeenCalled());
     expect(focus()).toBeNull();
     expect(screen.container.querySelector('[data-approval="a2"]')).toBeTruthy();
+  });
+});
+
+describe("ChatView offline send", () => {
+  it("keeps the draft and shows the unsent note without adding history or resending after reconnect", async () => {
+    const onSend = vi.fn<ChatViewProps["onSend"]>(async () => "sent");
+    const screen = view({ onSend });
+    const input = screen.getByRole<HTMLTextAreaElement>("textbox");
+    const form = input.closest("form");
+    if (!form) throw new Error("no composer form");
+    flush(() => fireEvent.input(input, { target: { value: "Keep this draft" } }));
+    flush(() => window.dispatchEvent(new Event("offline")));
+    flush(() => fireEvent.submit(form));
+    await Promise.resolve();
+    flush();
+
+    expect(onSend).not.toHaveBeenCalled();
+    expect(input.value).toBe("Keep this draft");
+    const note = screen.getByText(t("chat.send.offline"));
+    expect(note.textContent).toBe(t("chat.send.offline"));
+    expect(input.getAttribute("aria-describedby")).toContain(note.id);
+    expect(screen.queryByRole("article")).toBeNull();
+
+    // Reconnecting does not send on the reader's behalf; the note stays until
+    // the reader edits or sends again.
+    flush(() => window.dispatchEvent(new Event("online")));
+    await Promise.resolve();
+    flush();
+    expect(onSend).not.toHaveBeenCalled();
+    expect(screen.queryByText(t("chat.send.offline"))).toBeTruthy();
+    expect(input.value).toBe("Keep this draft");
+
+    flush(() => fireEvent.input(input, { target: { value: "Keep this draft edited" } }));
+    flush();
+    expect(screen.queryByText(t("chat.send.offline"))).toBeNull();
+    flush(() => fireEvent.submit(form));
+    await Promise.resolve();
+    flush();
+    expect(onSend).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the short grace in-flight send before three seconds of disconnect and blocks after", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const onSend = vi.fn<ChatViewProps["onSend"]>(async () => "sent");
+      const disconnected = {
+        command: vi.fn(async () => ({})),
+        isConnected: () => false,
+      } as unknown as Commands;
+      const screen = view({ commands: disconnected, onSend });
+      flush();
+      const input = screen.getByRole<HTMLTextAreaElement>("textbox");
+      const form = input.closest("form");
+      if (!form) throw new Error("no composer form");
+
+      flush(() => fireEvent.input(input, { target: { value: "within grace" } }));
+      flush(() => fireEvent.submit(form));
+      await Promise.resolve();
+      flush();
+      expect(onSend).toHaveBeenCalledTimes(1);
+
+      flush(() => fireEvent.input(input, { target: { value: "after grace" } }));
+      await vi.advanceTimersByTimeAsync(3_000);
+      flush();
+      flush(() => fireEvent.submit(form));
+      await Promise.resolve();
+      flush();
+      expect(onSend).toHaveBeenCalledTimes(1);
+      expect(input.value).toBe("after grace");
+      expect(screen.getByText(t("chat.send.offline")).textContent).toBe(t("chat.send.offline"));
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

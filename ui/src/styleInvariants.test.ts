@@ -640,6 +640,16 @@ const INSET_SHADOWS: readonly { path: string; selector: string; value: RegExp }[
     selector: ".screen__keys",
     value: /^inset 0 1px 0 var\(--line\)$/,
   },
+  {
+    path: "pages/chat/ui/ChatView.css",
+    selector: ".chat__quota-banner",
+    value: /^inset 0 0 0 1px var\(--control-line\)$/,
+  },
+  {
+    path: "pages/chat/ui/ChatView.css",
+    selector: ".chat__quota-banner.banner--warning",
+    value: /^inset 0 0 0 1px var\(--warning-bar\)$/,
+  },
 ];
 
 function shadowFindings(entries: FlatRule[]): string[] {

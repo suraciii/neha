@@ -7,6 +7,7 @@ import type {
 } from "@/shared/api";
 import { computerComputeSupported } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { dismissQuotaBanner, isQuotaBannerDismissed } from "@/shared/lib/browser";
 import { quotaFailureOf } from "@/shared/lib/errors";
 import {
   type BotModelReadiness,
@@ -25,6 +26,10 @@ import {
 import { formatCredits, formatCreditsRemaining, formatMicroUsd } from "@/shared/lib/usage";
 import type { ChatViewProps } from "./props";
 import { templateSuggestionsFrom } from "./suggestions";
+
+// A short disconnect keeps the existing in-flight send path; after this grace
+// the composer knows the request cannot leave and keeps the draft instead.
+const SEND_OFFLINE_GRACE_MS = 3_000;
 
 // The Chat's Model, Hosted Compute, and quota projections: which Model the Bot
 // resolves to, whether the Space allows Personal Models, the onboarding and
@@ -65,8 +70,25 @@ export function useChatModelQuota(
     if (typeof commands?.isConnected === "function") return commands.isConnected();
     return true;
   };
+  const [offlineGraceElapsed, setOfflineGraceElapsed] = createSignal(false);
+  createEffect(
+    () => ({ online: online(), available: connectionAvailable() }),
+    ({ online: isOnline, available }) => {
+      setOfflineGraceElapsed(false);
+      if (!isOnline || available) return;
+      const timer = window.setTimeout(() => setOfflineGraceElapsed(true), SEND_OFFLINE_GRACE_MS);
+      return () => window.clearTimeout(timer);
+    },
+  );
+  const sendBlockedOffline = (): boolean =>
+    !online() || (!connectionAvailable() && offlineGraceElapsed());
   const [computerCapability, setComputerCapability] = createSignal<ComputerCapability | null>(null);
-  const [dismissedQuotaKey, setDismissedQuotaKey] = createSignal<string | null>(null);
+  const quotaAccountId = () => ports.workspace.account().id;
+  const quotaContext = () => ports.session.conversationId();
+  const setDismissedQuotaKey = (key: string | null) => {
+    if (!key) return;
+    dismissQuotaBanner(quotaAccountId(), quotaContext(), key);
+  };
   let quotaGeneration = 0;
   createEffect(
     () =>
@@ -592,7 +614,8 @@ export function useChatModelQuota(
 
   const visibleQuotaBanner = createMemo(() => {
     const banner = quotaBanner();
-    return banner && dismissedQuotaKey() !== banner.key ? banner : null;
+    if (!banner) return null;
+    return isQuotaBannerDismissed(quotaAccountId(), quotaContext(), banner.key) ? null : banner;
   });
 
   // A Model is unavailable but another one this reader can write is ready:
@@ -673,6 +696,7 @@ export function useChatModelQuota(
     personalModelsAllowed,
     privateOwnBot,
     quotaStatus,
+    sendBlockedOffline,
     setDismissedQuotaKey,
     spaceDefault,
     visibleQuotaBanner,

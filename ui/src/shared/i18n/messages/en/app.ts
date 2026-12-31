@@ -1851,6 +1851,7 @@ const app = {
   "chat.screen.watch": "Watch",
   "chat.screen.watchAria": "Watch {name}'s screen read-only",
   "chat.send": "Send Message",
+  "chat.send.offline": "Not sent. Your draft is still here.",
   "chat.sshComputer": "SSH Computer",
   "chat.stop": "Stop",
   "chat.stop.aria": "Stop {name}",
@@ -2104,6 +2105,7 @@ const app = {
   "computer.recent.title": "Most recent work",
   "computer.work.onComputer": "Working on {computer}…",
   "computer.work.title": "Current work",
+  "connection.offline": "You’re offline. We’ll reconnect automatically.",
   "connection.reconnecting": "Reconnecting…",
   "console.invitations.pending.aria": "Invitations, {count} pending",
   "error.fileTooLarge":

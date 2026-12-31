@@ -1,3 +1,4 @@
+import type { JSX } from "@solidjs/web";
 import {
   createEffect,
   createMemo,
@@ -108,6 +109,19 @@ const GroupThreads = lazy(() => import("./GroupThreads"));
 const ThreadView = lazy(() => import("./ThreadView"));
 
 export type { ChatViewProps } from "./chat/props";
+
+// Keeps the billing phrase whole inside a wrapping quota sentence without
+// hardcoding one language: the phrase is the existing action translation.
+function quotaBannerText(text: string): string | JSX.Element[] {
+  const phrase = t("chat.quotaBanner.openBilling");
+  if (!phrase || !text.includes(phrase)) return text;
+  const segments: JSX.Element[] = [];
+  text.split(phrase).forEach((part, index) => {
+    if (index > 0) segments.push(<span class="chat__quota-phrase">{phrase}</span>);
+    if (part !== "") segments.push(part);
+  });
+  return segments;
+}
 
 // The Chat page's assembly root. Record state and drafts belong to ChatPage;
 // the controllers below own the stream, composer, Group view, and shared status
@@ -438,6 +452,7 @@ export default function ChatView(props: ChatViewProps) {
 
   // The pure projections (identity, status, composer, timeline) read a flat
   // source. The getters read the ports' accessors, so nothing is copied.
+  let sendBlockedOffline = () => false;
   const source = {
     get account() {
       return ports.workspace.account();
@@ -505,6 +520,9 @@ export default function ChatView(props: ChatViewProps) {
     get onSend() {
       return ports.session.onSend;
     },
+    get sendBlockedOffline() {
+      return sendBlockedOffline;
+    },
     get quote() {
       return ports.session.quote();
     },
@@ -537,6 +555,9 @@ export default function ChatView(props: ChatViewProps) {
     },
     get conversationRevalidating() {
       return ports.session.conversationRevalidating?.() === true;
+    },
+    get conversationAuxSettled() {
+      return ports.session.conversationAuxSettled?.() !== false;
     },
     get focus() {
       return ports.session.focus();
@@ -848,6 +869,7 @@ export default function ChatView(props: ChatViewProps) {
     personalModelsAllowed,
     privateOwnBot,
     quotaStatus,
+    sendBlockedOffline: readSendBlockedOffline,
     setDismissedQuotaKey,
     spaceDefault,
     visibleQuotaBanner,
@@ -855,6 +877,7 @@ export default function ChatView(props: ChatViewProps) {
     hasContent: () => timeline.hasContent(),
     focusComposer: () => composer.focus(),
   });
+  sendBlockedOffline = readSendBlockedOffline;
 
   let chatSection: HTMLElement | undefined;
   onSettled(() => {
@@ -1787,6 +1810,9 @@ export default function ChatView(props: ChatViewProps) {
     !coldLoadFailed() &&
     conversationReady() &&
     ports.session.conversationRefreshFailed?.() === true;
+  const refreshRetrying = () =>
+    ports.session.conversationRefreshRetrying?.() ??
+    ports.session.conversationRevalidating?.() === true;
   const errorBannerVisible = () =>
     !localComputerNotice() &&
     !connectionProblem() &&
@@ -2103,11 +2129,14 @@ export default function ChatView(props: ChatViewProps) {
           <Show when={refreshFailedVisible()}>
             <Banner
               tone="warning"
+              icon="info"
               role="status"
               ariaLive="polite"
-              class="banner--inchat"
+              class="banner--inchat chat__refresh-failed"
               retryLabel={t("boot.retry")}
               retryDisabled={ports.session.conversationRevalidating()}
+              retryLoading={refreshRetrying()}
+              retryLoadingLabel={t("chat.loading")}
               onRetry={
                 ports.session.onRetryConversationRefresh
                   ? () => void ports.session.onRetryConversationRefresh?.()
@@ -2175,6 +2204,7 @@ export default function ChatView(props: ChatViewProps) {
             {(banner) => (
               <Banner
                 tone={banner().tone ?? "info"}
+                icon="info"
                 role="status"
                 class="banner--inchat chat__quota-banner"
                 onDismiss={() => setDismissedQuotaKey(banner().key)}
@@ -2183,7 +2213,9 @@ export default function ChatView(props: ChatViewProps) {
                   <>
                     <Show when={banner().actionKind === "switch_model"}>
                       <Button variant="quiet" size="sm" onClick={switchUnavailableModel}>
-                        {t("chat.quotaBanner.switchModel")}
+                        <span class="chat__quota-action-label">
+                          {t("chat.quotaBanner.switchModel")}
+                        </span>
                       </Button>
                     </Show>
                     <Show when={banner().actionKind === "connect_provider"}>
@@ -2192,7 +2224,9 @@ export default function ChatView(props: ChatViewProps) {
                         size="sm"
                         onClick={() => ports.actions.onOpenModelsSettings?.()}
                       >
-                        {t("chat.quotaBanner.connectProvider")}
+                        <span class="chat__quota-action-label">
+                          {t("chat.quotaBanner.connectProvider")}
+                        </span>
                       </Button>
                     </Show>
                     <Show when={banner().actionKind === "connect_personal"}>
@@ -2201,13 +2235,17 @@ export default function ChatView(props: ChatViewProps) {
                         size="sm"
                         onClick={() => ports.actions.onOpenPersonalModelsSettings?.()}
                       >
-                        {t("chat.quotaBanner.connectPersonal")}
+                        <span class="chat__quota-action-label">
+                          {t("chat.quotaBanner.connectPersonal")}
+                        </span>
                       </Button>
                     </Show>
                     <Show when={banner().billingUrl}>
                       {(url) => (
                         <Button variant="link" size="sm" href={url()}>
-                          {t("chat.quotaBanner.openBilling")}
+                          <span class="chat__quota-action-label">
+                            {t("chat.quotaBanner.openBilling")}
+                          </span>
                         </Button>
                       )}
                     </Show>
@@ -2217,7 +2255,7 @@ export default function ChatView(props: ChatViewProps) {
                   </>
                 }
               >
-                <span class="chat__quota-text">{banner().text}</span>
+                <span class="chat__quota-text">{quotaBannerText(banner().text)}</span>
               </Banner>
             )}
           </Show>

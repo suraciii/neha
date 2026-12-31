@@ -6,6 +6,10 @@
   /* The reconnect notice floats below the page header and under every dialog:
      it is polite news that clears header controls and the bottom composer, and
      never interrupts what the User opened. */
+  .reconnect-slot {
+    pointer-events: none;
+  }
+
   .reconnect-notice {
     position: fixed;
     top: calc(var(--h-head-page) + var(--sp-3) + var(--safe-top));
@@ -13,13 +17,125 @@
     z-index: var(--z-overlay);
     transform: translateX(-50%);
     max-width: calc(100vw - 2 * var(--sp-4) - var(--safe-left) - var(--safe-right));
-    padding: var(--sp-2) var(--sp-3);
-    border: 1px solid var(--attention-line);
-    border-radius: var(--r-md);
+    min-height: 46px;
+    display: inline-flex;
+    align-items: center;
+    padding: 0 var(--sp-4);
+    border: 1px solid var(--control-line);
+    border-radius: var(--r-pill);
     background: var(--raised);
     color: var(--ink-2);
     font-size: var(--text-sm);
     line-height: 1.45;
+    white-space: nowrap;
     pointer-events: none;
+  }
+
+  .reconnect-notice__extra {
+    display: block;
+    width: 0;
+    overflow: hidden;
+    transition: width var(--dur-base) var(--ease-soft);
+  }
+
+  .reconnect-notice--actionable {
+    pointer-events: auto;
+    cursor: pointer;
+  }
+
+  .reconnect-notice--actionable .reconnect-notice__extra {
+    width: var(--h-ctl-lg);
+  }
+
+  :lang(en) .reconnect-notice--actionable .reconnect-notice__extra {
+    width: calc(4.75em + var(--sp-3));
+  }
+
+  .reconnect-notice__retry {
+    display: inline-flex;
+    align-items: center;
+    justify-content: flex-end;
+    width: 100%;
+    min-width: var(--h-ctl-lg);
+    min-height: var(--h-ctl-lg);
+    padding: 0 0 0 var(--sp-3);
+    border: 0;
+    background: transparent;
+    color: var(--ink);
+    font-weight: 600;
+  }
+
+  .reconnect-notice__cta {
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 3px;
+  }
+
+  .reconnect-notice:has(.reconnect-notice__retry:focus-visible) {
+    box-shadow: var(--focus-ring);
+  }
+
+  .reconnect-notice__retry:focus-visible {
+    box-shadow: none;
+  }
+
+  .reconnect-notice--offline {
+    width: min(calc(100vw - 2 * var(--gutter-page) - var(--safe-left) - var(--safe-right)), 768px);
+    max-width: none;
+    min-height: 0;
+    display: block;
+    padding: var(--sp-2) var(--sp-3);
+    border: 0;
+    border-radius: var(--r-md);
+    background: var(--accent-wash);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    line-height: var(--lh-base);
+    text-align: center;
+    white-space: normal;
+    pointer-events: none;
+  }
+
+  @media (max-width: 900px) {
+    .reconnect-notice--offline {
+      top: calc(var(--h-ctl-lg) + 2 * var(--sp-2) + var(--sp-3) + var(--safe-top));
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .reconnect-notice__extra {
+      transition: none;
+    }
+  }
+
+  @media (forced-colors: active) {
+    .reconnect-notice {
+      outline: 1px solid CanvasText;
+      outline-offset: -1px;
+    }
+
+    .reconnect-notice:has(.reconnect-notice__retry:focus-visible) {
+      box-shadow: none;
+    }
+
+    .reconnect-notice__extra,
+    .reconnect-notice--actionable .reconnect-notice__extra,
+    :lang(en) .reconnect-notice--actionable .reconnect-notice__extra {
+      width: auto;
+      overflow: visible;
+      transition: none;
+    }
+
+    .reconnect-notice__retry {
+      width: auto;
+      margin-left: var(--sp-2);
+      padding: 0 var(--sp-1);
+      border: 1px solid ButtonText;
+    }
+
+    .reconnect-notice__retry:focus-visible {
+      outline: 2px solid Highlight;
+      outline-offset: 1px;
+    }
   }
 }

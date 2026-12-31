@@ -85,8 +85,13 @@ export interface ChatSessionPort {
   conversationLoaded: Accessor<boolean>;
   // A background read is refreshing the open Conversation behind its content.
   conversationRevalidating: Accessor<boolean>;
+  // Whether the open Conversation's auxiliary reads (Files, approvals,
+  // credentials, Questions, Bot/Group details) have all settled.
+  conversationAuxSettled?: Accessor<boolean>;
   // The last background refresh failed while the cached content stayed shown.
   conversationRefreshFailed?: Accessor<boolean>;
+  // A user-initiated background refresh retry is in flight.
+  conversationRefreshRetrying?: Accessor<boolean>;
   // Retries the background refresh for the open Conversation.
   onRetryConversationRefresh?: () => Promise<void>;
   // Whether older Messages exist before the oldest loaded Message in this view.

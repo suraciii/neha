@@ -87,8 +87,12 @@ export interface ChatFlatProps {
   conversationLoaded: boolean;
   // A background read is refreshing the open Conversation behind its content.
   conversationRevalidating?: boolean;
+  // Whether the Conversation's auxiliary reads have all settled.
+  conversationAuxSettled?: boolean;
   // The last background refresh failed while the cached content stayed shown.
   conversationRefreshFailed?: boolean;
+  // A user-initiated background refresh retry is in flight.
+  conversationRefreshRetrying?: boolean;
   // Retries the background refresh for the open Conversation.
   onRetryConversationRefresh?: () => Promise<void>;
   // Whether older Messages exist before the oldest loaded Message in this view.
@@ -507,8 +511,16 @@ export function chatPortsFromFlat(flat: Record<string, unknown>): ChatViewProps 
       conversationLoaded: read("conversationLoaded"),
       conversationRevalidating: () =>
         (flat.conversationRevalidating as boolean | undefined) ?? false,
+      conversationAuxSettled:
+        flat.conversationAuxSettled === undefined
+          ? undefined
+          : () => flat.conversationAuxSettled as boolean,
       conversationRefreshFailed: () =>
         (flat.conversationRefreshFailed as boolean | undefined) ?? false,
+      conversationRefreshRetrying:
+        flat.conversationRefreshRetrying === undefined
+          ? undefined
+          : () => flat.conversationRefreshRetrying as boolean,
       onRetryConversationRefresh: fn("onRetryConversationRefresh"),
       hasEarlierMessages: read("hasEarlierMessages"),
       detachedMessageIds: read("detachedMessageIds"),
