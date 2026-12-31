@@ -3831,6 +3831,37 @@ describe("ThreadView detail task menu", () => {
       summaries: [failedSummary],
     });
     await waitFor(() => expect(within(uncertainFailed.container).getByText("Failed")).toBeTruthy());
+    cleanup();
+
+    const boundInProgress: TaskView = {
+      task: "tk-1",
+      group: "g1",
+      root_message: "t1",
+      thread: "t1",
+      title: "Ship it",
+      owner: "u1",
+      assignee: "b1",
+      tags: [],
+      needs: [],
+      state: "in_progress",
+      active_run: "own-run",
+      claimed_by: "b1",
+      created: "2026-01-01T09:00:00.000Z",
+      changed_seq: "1",
+    };
+    const uncertainTask = threadView({
+      connectionUncertain: true,
+      group: workingGroup,
+      messages: [root],
+      background: [],
+      summaries: [{ ...summary("t1", []), status: "working" }],
+      tasks: [boundInProgress],
+    });
+    await waitFor(() =>
+      expect(within(uncertainTask.container).getByText("In progress")).toBeTruthy(),
+    );
+    expect(within(uncertainTask.container).queryByText("Working")).toBeNull();
+    expect(within(uncertainTask.container).queryByText("Working…")).toBeNull();
   });
 
   it("converges silently and refreshes threads when Thread Stop catches runAlreadySettled", async () => {

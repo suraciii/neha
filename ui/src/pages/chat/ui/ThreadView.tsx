@@ -1344,6 +1344,7 @@ export default function ThreadView(props: ThreadViewProps) {
   // Run, the Thread's working status, or a coding conversation running in
   // this Thread. Nothing from another Thread joins this decision.
   const taskWorking = () => {
+    if (connectionUncertain()) return false;
     const task = boundTask();
     if (task === null) return false;
     return task.active_run !== null || effectiveThreadStatus() === "working";
