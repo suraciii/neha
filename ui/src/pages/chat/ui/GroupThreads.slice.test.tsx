@@ -2031,7 +2031,7 @@ describe("Group views, Threads directory, and ThreadView slices", () => {
     expect(threadPane(view.container).textContent).not.toContain("Research");
   });
 
-  it("disables Thread composers for a Read-only Group and enables them for a writer", async () => {
+  it("hides the Thread composer for a Read-only Group and shows it for a writer", async () => {
     const readOnly: Group = {
       ...groupFixture(),
       owner: "u3",
@@ -2068,12 +2068,12 @@ describe("Group views, Threads directory, and ThreadView slices", () => {
     await waitFor(() =>
       expect(readSlice.view.container.querySelector("#thread-pane")).toBeTruthy(),
     );
-    expect(threadComposerInput(readSlice.view.container).disabled).toBe(true);
+    expect(within(threadPane(readSlice.view.container)).queryByRole("combobox")).toBeNull();
     expect(
-      within(threadPane(readSlice.view.container)).getByRole<HTMLButtonElement>("button", {
+      within(threadPane(readSlice.view.container)).queryByRole<HTMLButtonElement>("button", {
         name: "Attach a file",
-      }).disabled,
-    ).toBe(true);
+      }),
+    ).toBeNull();
     flush(() =>
       fireEvent.click(
         within(threadPane(readSlice.view.container)).getByRole("button", { name: "Close Thread" }),

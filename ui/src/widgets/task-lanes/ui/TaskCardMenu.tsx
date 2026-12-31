@@ -1,17 +1,20 @@
 import type { JSX } from "@solidjs/web";
-import { createSignal, Show } from "solid-js";
+import { createSignal, For, Show } from "solid-js";
 import type { Commands, TaskView } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import type { TaskPermissions } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import ConfirmDialog from "@/shared/ui/ConfirmDialog";
 import { type MenuCloseReason, MenuItem, MenuPanel, MenuSeparator } from "@/shared/ui/Menu";
-import type { TaskMenuSource } from "../model/taskMenu";
+import { type TaskMenuActionId, type TaskMenuSource, taskMenuGroups } from "../model/taskMenu";
 
 export interface TaskCardMenuProps {
   open: boolean;
   anchor?: HTMLElement;
   point?: { x: number; y: number } | null;
+  menuId?: string;
+  // Page-local menu surface class, passed through to the portaled MenuPanel.
+  menuClass?: string;
   task: TaskView;
   // The Task's readable name, for the menu's accessible label.
   title: string;
@@ -19,12 +22,23 @@ export interface TaskCardMenuProps {
   commands: Commands;
   // The source jump to offer, or null when this surface omits it.
   source?: TaskMenuSource | null;
+  // The Task is readable, so its state history is offered even without write
+  // permission and before any history read.
+  canReadHistory?: boolean;
+  onHistory?: (task: TaskView) => void;
+  // A readable coding conversation exists for this Task's Thread.
+  hasCoding?: boolean;
+  onCoding?: (task: TaskView) => void;
+  // Host-owned busy state shared with the conditional row's direct action.
+  busy?: boolean;
+  onBusyChange?: (busy: boolean) => void;
   onClose: (reason: MenuCloseReason) => void;
   onOpen?: (task: TaskView) => void;
   onEdit?: (task: TaskView) => void;
   // Optional override for Draft -> Ready transitions (e.g. guiding assignee
-  // selection on plain Groups before releasing a Draft Task).
-  onSetReady?: (task: TaskView) => void;
+  // selection on plain Groups before releasing a Draft Task). A Promise keeps
+  // the menu's busy state held until the host finishes the transition.
+  onSetReady?: (task: TaskView) => Promise<void> | void;
   // Called after a Task command succeeds so the list can reread its Tasks.
   onChanged?: (task: TaskView) => void;
   // The host owns the visible error surface; no failure is swallowed here.
@@ -32,109 +46,293 @@ export interface TaskCardMenuProps {
   // Render the menu as the phone's bottom action sheet.
   sheet?: boolean;
   align?: "start" | "end";
-  // Extra host entries, such as the Thread's Coding chat directory, after the
-  // Task actions.
+  // Extra host entries, after History and Coding but before the danger group.
   extraItems?: JSX.Element;
 }
 
-// One Task's quick actions over any Task surface. The menu only accelerates
-// the controls the Task card already offers: Open, the source jump, Edit,
-// Complete, Stop, Retry/Reopen, and Cancel. Completing a Task with an active
-// Run and Cancel confirm in the shared dialog rather than inline, and every
-// write is refused while another write is settling.
+// One Task's quick actions over any Task surface. The visible items, order,
+// separators, and availability come from the shared taskMenuGroups table so
+// the Thread, Board card, and Task dialog never disagree. Completing a Task
+// with an active Run and Cancel confirm in the shared dialog rather than
+// inline, and every write is refused while another write is settling.
 export default function TaskCardMenu(props: TaskCardMenuProps) {
-  const [busy, setBusy] = createSignal(false);
+  const [localBusy, setLocalBusy] = createSignal(false);
   const [confirmAction, setConfirmAction] = createSignal<"cancel" | "complete" | null>(null);
+  const [confirmTask, setConfirmTask] = createSignal<TaskView | null>(null);
   const [confirmError, setConfirmError] = createSignal<string | null>(null);
   const label = () => t("task.menu.label", { name: props.title });
   const permissions = () => props.permissions;
+  const busy = () => props.busy === true || localBusy();
+  const groups = () =>
+    taskMenuGroups({
+      permissions: permissions(),
+      state: props.task.state,
+      canOpen: props.onOpen !== undefined,
+      canEdit: props.onEdit !== undefined,
+      hasSource: props.source !== null && props.source !== undefined,
+      canReadHistory: props.onHistory !== undefined && props.canReadHistory === true,
+      hasCoding: props.onCoding !== undefined && props.hasCoding === true,
+    });
+  const hasPrimary = () => groups().primary.length > 0;
+  const hasSecondary = () => groups().secondary.length > 0 || props.extraItems !== undefined;
+  const hasDanger = () => groups().danger.length > 0;
 
-  async function run(command: () => Promise<unknown>): Promise<void> {
+  function startBusy(shareBusy: boolean): void {
+    setLocalBusy(true);
+    if (shareBusy) props.onBusyChange?.(true);
+  }
+
+  function finishBusy(shareBusy: boolean): void {
+    setLocalBusy(false);
+    if (shareBusy) props.onBusyChange?.(false);
+  }
+
+  async function run(
+    command: () => Promise<unknown>,
+    options: { shareBusy?: boolean; notifyChanged?: boolean } = {},
+  ): Promise<void> {
     if (busy()) return;
     const task = props.task;
-    setBusy(true);
+    const shareBusy = options.shareBusy !== false;
+    const notifyChanged = options.notifyChanged !== false;
+    startBusy(shareBusy);
     try {
       await command();
-      props.onChanged?.(task);
+      if (notifyChanged) props.onChanged?.(task);
     } catch (reason) {
       props.onError?.(messageFor(reason), task);
     } finally {
-      setBusy(false);
+      finishBusy(shareBusy);
     }
   }
 
+  function currentTask(expected: TaskView): TaskView | null {
+    const current = props.task;
+    return current.task === expected.task ? current : null;
+  }
+
   async function cancel(): Promise<void> {
-    if (busy()) return;
-    const task = props.task;
-    setBusy(true);
+    const expected = confirmTask();
+    if (busy() || expected === null) return;
+    const task = currentTask(expected);
+    if (task === null || permissions()?.canCancel !== true) {
+      setConfirmAction(null);
+      setConfirmTask(null);
+      setConfirmError(null);
+      return;
+    }
+    startBusy(true);
     setConfirmError(null);
     try {
       await props.commands.command("task_cancel", { task: task.task });
       setConfirmAction(null);
+      setConfirmTask(null);
       props.onChanged?.(task);
     } catch (reason) {
       setConfirmError(messageFor(reason));
     } finally {
-      setBusy(false);
+      finishBusy(true);
     }
   }
 
   function requestComplete(): void {
     const task = props.task;
+    if (busy() || permissions()?.canComplete !== true) return;
+    if (task.state === "completed" || task.state === "canceled") return;
     if (task.active_run === null) {
       void run(() => props.commands.command("task_complete", { task: task.task }));
       return;
     }
     setConfirmError(null);
+    setConfirmTask(task);
     setConfirmAction("complete");
   }
 
   async function complete(): Promise<void> {
-    if (busy()) return;
-    const task = props.task;
-    setBusy(true);
+    const expected = confirmTask();
+    if (busy() || expected === null) return;
+    const task = currentTask(expected);
+    if (task === null || permissions()?.canComplete !== true) {
+      setConfirmAction(null);
+      setConfirmTask(null);
+      setConfirmError(null);
+      return;
+    }
+    startBusy(true);
     setConfirmError(null);
     try {
       await props.commands.command("task_complete", { task: task.task });
       setConfirmAction(null);
+      setConfirmTask(null);
       props.onChanged?.(task);
     } catch (reason) {
       setConfirmError(messageFor(reason));
     } finally {
-      setBusy(false);
+      finishBusy(true);
     }
   }
 
+  function requestCancel(): void {
+    if (busy() || permissions()?.canCancel !== true) return;
+    setConfirmError(null);
+    setConfirmTask(props.task);
+    setConfirmAction("cancel");
+  }
+
   function stop(): void {
+    if (busy() || permissions()?.canStop !== true) return;
     const runId = props.task.active_run;
     if (runId === null) return;
     void run(() => props.commands.command("run_stop", { run: runId }));
   }
 
   function reopen(): void {
+    if (busy() || permissions()?.canReopen !== true) return;
     const task = props.task;
     if (task.state === "failed") {
       void run(() => props.commands.command("task_reopen", { task: task.task }));
       return;
     }
+    if (task.state !== "completed") return;
     void run(() =>
       props.commands.command("task_set_state", { task: task.task, state: "in_progress" }),
     );
   }
 
-  function setState(state: "draft" | "ready"): void {
+  function setReady(): void {
+    if (busy() || permissions()?.canSetState !== true) return;
     const task = props.task;
-    if (state === "ready" && props.onSetReady) {
-      props.onSetReady(task);
+    if (task.state !== "draft") return;
+    if (props.onSetReady) {
+      // The host owns the Ready transition (assignee planning and refresh).
+      void run(
+        async () => {
+          await props.onSetReady?.(task);
+        },
+        { shareBusy: false, notifyChanged: false },
+      );
       return;
     }
-    void run(() => props.commands.command("task_set_state", { task: task.task, state }));
+    void run(() => props.commands.command("task_set_state", { task: task.task, state: "ready" }));
   }
 
   function closeConfirm(): void {
     if (busy()) return;
     setConfirmAction(null);
+    setConfirmTask(null);
     setConfirmError(null);
+  }
+
+  function menuItem(id: TaskMenuActionId): JSX.Element {
+    switch (id) {
+      case "complete":
+        return (
+          <MenuItem
+            label={t("task.complete")}
+            icon="check"
+            disabled={busy()}
+            data-task-menu-action="complete"
+            onSelect={requestComplete}
+          />
+        );
+      case "set-ready":
+        return (
+          <MenuItem
+            label={t("task.setState.toReady")}
+            icon="play"
+            disabled={busy()}
+            data-task-menu-action="set-ready"
+            onSelect={setReady}
+          />
+        );
+      case "retry":
+      case "reopen":
+        return (
+          <MenuItem
+            label={props.task.state === "failed" ? t("task.retry") : t("task.reopen")}
+            icon="repeat"
+            disabled={busy()}
+            data-task-menu-action={props.task.state === "failed" ? "retry" : "reopen"}
+            onSelect={reopen}
+          />
+        );
+      case "stop":
+        return (
+          <MenuItem
+            label={t("chat.stop")}
+            icon="stop"
+            disabled={busy()}
+            data-task-menu-action="stop"
+            onSelect={stop}
+          />
+        );
+      case "open":
+        return (
+          <MenuItem
+            label={t("task.menu.open")}
+            icon="message"
+            data-task-menu-action="open"
+            onSelect={() => props.onOpen?.(props.task)}
+          />
+        );
+      case "source":
+        return (
+          <Show when={props.source}>
+            {(source) => (
+              <MenuItem
+                label={
+                  source().kind === "board"
+                    ? t("boards.dialog.viewInBoard")
+                    : t("boards.dialog.openGroupThread")
+                }
+                icon={source().kind === "board" ? "kanban" : "users"}
+                data-task-menu-action="source"
+                onSelect={() => source().onOpen(props.task)}
+              />
+            )}
+          </Show>
+        );
+      case "edit":
+        return (
+          <MenuItem
+            label={t("task.edit")}
+            icon="edit"
+            disabled={busy()}
+            data-task-menu-action="edit"
+            onSelect={() => props.onEdit?.(props.task)}
+          />
+        );
+      case "history":
+        return (
+          <MenuItem
+            label={t("task.history")}
+            icon="clock"
+            data-task-menu-action="history"
+            onSelect={() => props.onHistory?.(props.task)}
+          />
+        );
+      case "coding":
+        return (
+          <MenuItem
+            label={t("chat.coding.entry")}
+            icon="coding"
+            data-task-menu-action="coding"
+            data-thread-action="coding"
+            onSelect={() => props.onCoding?.(props.task)}
+          />
+        );
+      case "cancel":
+        return (
+          <MenuItem
+            label={t("task.cancel")}
+            icon="trash"
+            danger
+            disabled={busy()}
+            data-task-menu-action="cancel"
+            onSelect={requestCancel}
+          />
+        );
+    }
   }
 
   return (
@@ -143,109 +341,25 @@ export default function TaskCardMenu(props: TaskCardMenuProps) {
         anchor={props.anchor}
         point={props.point}
         open={props.open}
+        id={props.menuId}
         sheet={props.sheet}
         label={label()}
         onClose={props.onClose}
         align={props.align ?? "start"}
         minWidth={200}
         maxWidth={280}
+        class={props.menuClass}
       >
-        <Show when={props.onOpen}>
-          <MenuItem
-            label={t("task.menu.open")}
-            icon="message"
-            data-task-menu-action="open"
-            onSelect={() => props.onOpen?.(props.task)}
-          />
-        </Show>
-        <Show when={props.source}>
-          {(source) => (
-            <MenuItem
-              label={
-                source().kind === "board"
-                  ? t("boards.dialog.viewInBoard")
-                  : t("boards.dialog.openGroupThread")
-              }
-              icon={source().kind === "board" ? "kanban" : "users"}
-              data-task-menu-action="source"
-              onSelect={() => source().onOpen(props.task)}
-            />
-          )}
-        </Show>
-        <Show when={permissions()?.canSetState === true && props.task.state === "draft"}>
-          <MenuItem
-            label={t("task.setState.toReady")}
-            icon="play"
-            disabled={busy()}
-            data-task-menu-action="set-ready"
-            onSelect={() => setState("ready")}
-          />
-        </Show>
-        <Show
-          when={
-            permissions()?.canSetState === true &&
-            props.task.state !== "draft" &&
-            props.task.state !== "canceled"
-          }
-        >
-          <MenuItem
-            label={t("task.setState.toDraft")}
-            icon="edit"
-            disabled={busy()}
-            data-task-menu-action="set-draft"
-            onSelect={() => setState("draft")}
-          />
-        </Show>
-        <Show when={permissions()?.canManageTask === true && props.onEdit !== undefined}>
-          <MenuItem
-            label={t("task.edit")}
-            icon="edit"
-            data-task-menu-action="edit"
-            onSelect={() => props.onEdit?.(props.task)}
-          />
-        </Show>
-        <Show when={permissions()?.canComplete === true}>
-          <MenuItem
-            label={t("task.complete")}
-            icon="check"
-            disabled={busy()}
-            data-task-menu-action="complete"
-            onSelect={requestComplete}
-          />
-        </Show>
-        <Show when={permissions()?.canStop === true}>
-          <MenuItem
-            label={t("chat.stop")}
-            icon="stop"
-            disabled={busy()}
-            data-task-menu-action="stop"
-            onSelect={stop}
-          />
-        </Show>
-        <Show when={permissions()?.canReopen === true}>
-          <MenuItem
-            label={props.task.state === "failed" ? t("task.retry") : t("task.reopen")}
-            icon="repeat"
-            disabled={busy()}
-            data-task-menu-action={props.task.state === "failed" ? "retry" : "reopen"}
-            onSelect={reopen}
-          />
-        </Show>
-        <Show when={permissions()?.canCancel === true}>
+        <For each={groups().primary}>{(id) => menuItem(id)}</For>
+        <Show when={hasPrimary() && hasSecondary()}>
           <MenuSeparator />
-          <MenuItem
-            label={t("task.cancel")}
-            icon="trash"
-            danger
-            disabled={busy()}
-            data-task-menu-action="cancel"
-            onSelect={() => {
-              setConfirmError(null);
-              setConfirmAction("cancel");
-            }}
-          />
         </Show>
+        <For each={groups().secondary}>{(id) => menuItem(id)}</For>
         {props.extraItems}
+        <Show when={(hasPrimary() || hasSecondary()) && hasDanger()}>
+          <MenuSeparator />
+        </Show>
+        <For each={groups().danger}>{(id) => menuItem(id)}</For>
       </MenuPanel>
       <Show when={confirmAction()}>
         {(action) => (
@@ -254,7 +368,7 @@ export default function TaskCardMenu(props: TaskCardMenuProps) {
             message={
               action() === "complete"
                 ? t("task.complete.confirmHint")
-                : t("approval.caution.notUndoable")
+                : t("task.cancel.confirmHint")
             }
             confirmLabel={action() === "complete" ? t("task.complete") : t("task.cancel")}
             cancelLabel={t("common.cancel")}

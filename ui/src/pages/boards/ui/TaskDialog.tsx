@@ -47,10 +47,10 @@ import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import DialogShell from "@/shared/ui/DialogShell";
-import Icon, { type IconName } from "@/shared/ui/Icon";
+import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
-import { type MenuCloseReason, MenuItem, MenuPanel } from "@/shared/ui/Menu";
+import { type MenuCloseReason, MenuItem, MenuPanel, MenuSeparator } from "@/shared/ui/Menu";
 import { LoadingState } from "@/shared/ui/Spinner";
 import StatePill, { type PillState } from "@/shared/ui/StatePill";
 import {
@@ -62,7 +62,12 @@ import { BackgroundProcessesPill } from "@/widgets/background-processes";
 import { DeferredWakeBar } from "@/widgets/deferred-wake";
 import PageViewer from "@/widgets/page-viewer";
 import TaskFormSheet from "@/widgets/task-form-sheet";
-import { TaskStateHistory } from "@/widgets/task-lanes";
+import {
+  type TaskMenuActionId,
+  type TaskMenuGroups,
+  TaskStateHistory,
+  taskMenuGroups,
+} from "@/widgets/task-lanes";
 import { boardCommandError } from "../model/errors";
 import type { TaskDialogProps } from "../model/taskDialog";
 import { taskDraftKey, taskPermissions, taskTargetKey } from "../model/taskDialogData";
@@ -879,7 +884,14 @@ export default function TaskDialog(props: TaskDialogProps) {
 
   async function stopRun(): Promise<void> {
     const current = shownTask();
-    if (current === null || current.active_run === null || taskBusy()) return;
+    if (
+      current === null ||
+      current.active_run === null ||
+      taskBusy() ||
+      permissions()?.canStop !== true
+    ) {
+      return;
+    }
     const target = resolvedTarget();
     const key = taskTargetKey(currentTarget());
     const run = current.active_run;
@@ -898,7 +910,7 @@ export default function TaskDialog(props: TaskDialogProps) {
 
   async function cancelTask(): Promise<void> {
     const current = shownTask();
-    if (current === null || taskBusy()) return;
+    if (current === null || taskBusy() || permissions()?.canCancel !== true) return;
     const target = resolvedTarget();
     const key = taskTargetKey(currentTarget());
     setTaskBusy(true);
@@ -918,7 +930,7 @@ export default function TaskDialog(props: TaskDialogProps) {
 
   async function completeTask(): Promise<void> {
     const current = shownTask();
-    if (current === null || taskBusy()) return;
+    if (current === null || taskBusy() || permissions()?.canComplete !== true) return;
     const target = resolvedTarget();
     const key = taskTargetKey(currentTarget());
     setTaskBusy(true);
@@ -937,7 +949,15 @@ export default function TaskDialog(props: TaskDialogProps) {
 
   function requestComplete(): void {
     const current = shownTask();
-    if (current === null || taskBusy()) return;
+    if (
+      current === null ||
+      taskBusy() ||
+      permissions()?.canComplete !== true ||
+      current.state === "completed" ||
+      current.state === "canceled"
+    ) {
+      return;
+    }
     if (current.active_run === null) {
       void completeTask();
       return;
@@ -948,7 +968,14 @@ export default function TaskDialog(props: TaskDialogProps) {
 
   async function reopenTask(): Promise<void> {
     const current = shownTask();
-    if (current === null || taskBusy()) return;
+    if (
+      current === null ||
+      taskBusy() ||
+      permissions()?.canReopen !== true ||
+      (current.state !== "failed" && current.state !== "completed")
+    ) {
+      return;
+    }
     const target = resolvedTarget();
     const key = taskTargetKey(currentTarget());
     setTaskBusy(true);
@@ -1240,11 +1267,12 @@ export default function TaskDialog(props: TaskDialogProps) {
       : t("boards.dialog.backTo", { title: previous });
   };
 
-  async function setTaskState(state: "draft" | "ready"): Promise<void> {
+  async function setTaskState(): Promise<void> {
     const current = shownTask();
-    if (current === null || taskBusy()) return;
+    if (current === null || taskBusy() || permissions()?.canSetState !== true) return;
+    if (current.state !== "draft") return;
     const plan =
-      state === "ready" && resolvedKind() === "group"
+      resolvedKind() === "group"
         ? planPlainGroupReady(group(), current, props.bots)
         : ({ kind: "ready" } as const);
     if (plan.kind === "no_assignee") {
@@ -1257,6 +1285,8 @@ export default function TaskDialog(props: TaskDialogProps) {
       setEditing(true);
       return;
     }
+    const target = resolvedTarget();
+    const key = taskTargetKey(currentTarget());
     let updatedAssignee = false;
     setTaskBusy(true);
     setActionError(null);
@@ -1268,117 +1298,140 @@ export default function TaskDialog(props: TaskDialogProps) {
         });
         updatedAssignee = true;
       }
-      await props.commands.command("task_set_state", { task: current.task, state });
-      setRefreshTick((value) => value + 1);
-      props.onTaskChanged?.(resolvedTarget());
-    } catch (reason) {
-      if (updatedAssignee) {
-        setRefreshTick((value) => value + 1);
-        props.onTaskChanged?.(resolvedTarget());
+      // Re-check identity and authority before the state write; a partial
+      // assignment still refreshes the surface.
+      const latest = shownTask();
+      if (
+        latest === null ||
+        latest.task !== current.task ||
+        permissions()?.canSetState !== true ||
+        latest.state !== "draft"
+      ) {
+        if (updatedAssignee && taskTargetKey(currentTarget()) === key) {
+          refreshAfterAction(target);
+        }
+        return;
       }
-      setActionError(messageFor(reason));
+      await props.commands.command("task_set_state", { task: current.task, state: "ready" });
+      if (taskTargetKey(currentTarget()) !== key) return;
+      refreshAfterAction(target);
+    } catch (reason) {
+      if (updatedAssignee && taskTargetKey(currentTarget()) === key) {
+        refreshAfterAction(target);
+      }
+      if (taskTargetKey(currentTarget()) === key) setActionError(messageFor(reason));
     } finally {
       setTaskBusy(false);
     }
   }
 
-  function menuItems(): Array<{
-    id: string;
-    label: string;
-    icon: IconName;
-    danger?: boolean;
-    disabled?: boolean;
-    onSelect: () => void;
-  }> {
+  function menuGroups(): TaskMenuGroups {
     const current = shownTask();
     const policy = permissions();
-    const items: Array<{
-      id: string;
-      label: string;
-      icon: IconName;
-      danger?: boolean;
-      disabled?: boolean;
-      onSelect: () => void;
-    }> = [
-      {
-        id: "open-source",
-        label:
-          kind() === "board" ? t("boards.dialog.viewInBoard") : t("boards.dialog.openGroupThread"),
-        icon: kind() === "board" ? "kanban" : "users",
-        onSelect: () => props.onOpenSource(resolvedTarget()),
-      },
-    ];
-    if (current === null || policy === null) return items;
-    if (policy.canSetState && current.state === "draft") {
-      items.push({
-        id: "set-ready",
-        label: t("task.setState.toReady"),
-        icon: "play",
-        disabled: taskBusy(),
-        onSelect: () => void setTaskState("ready"),
-      });
-    } else if (policy.canSetState && current.state !== "canceled") {
-      items.push({
-        id: "set-draft",
-        label: t("task.setState.toDraft"),
-        icon: "edit",
-        disabled: taskBusy(),
-        onSelect: () => void setTaskState("draft"),
-      });
+    if (current === null || policy === null) {
+      return { primary: [], secondary: ["open"], danger: [] };
     }
-    if (policy.canManageTask) {
-      items.push({
-        id: "edit",
-        label: t("task.edit"),
-        icon: "edit",
-        disabled: taskBusy(),
-        onSelect: () => {
-          setEditThenSetReady(false);
-          setEditing(true);
-        },
-      });
+    return taskMenuGroups({
+      permissions: policy,
+      state: current.state,
+      canOpen: true,
+      canEdit: true,
+      hasSource: false,
+      canReadHistory: false,
+      hasCoding: false,
+    });
+  }
+
+  function menuItem(id: TaskMenuActionId) {
+    const current = () => shownTask();
+    switch (id) {
+      case "open":
+        return (
+          <MenuItem
+            label={
+              kind() === "board"
+                ? t("boards.dialog.viewInBoard")
+                : t("boards.dialog.openGroupThread")
+            }
+            icon={kind() === "board" ? "kanban" : "users"}
+            data-task-action="open-source"
+            onSelect={() => props.onOpenSource(resolvedTarget())}
+          />
+        );
+      case "complete":
+        return (
+          <MenuItem
+            label={t("task.complete")}
+            icon="check"
+            disabled={taskBusy()}
+            data-task-action="complete"
+            data-task-menu-action="complete"
+            onSelect={requestComplete}
+          />
+        );
+      case "set-ready":
+        return (
+          <MenuItem
+            label={t("task.setState.toReady")}
+            icon="play"
+            disabled={taskBusy()}
+            data-task-action="set-ready"
+            onSelect={() => void setTaskState()}
+          />
+        );
+      case "retry":
+      case "reopen":
+        return (
+          <MenuItem
+            label={current()?.state === "failed" ? t("task.retry") : t("task.reopen")}
+            icon="repeat"
+            disabled={taskBusy()}
+            data-task-action={current()?.state === "failed" ? "retry" : "reopen"}
+            onSelect={() => void reopenTask()}
+          />
+        );
+      case "stop":
+        return (
+          <MenuItem
+            label={t("chat.stop")}
+            icon="stop"
+            disabled={taskBusy()}
+            data-task-action="stop"
+            onSelect={() => void stopRun()}
+          />
+        );
+      case "edit":
+        return (
+          <MenuItem
+            label={t("task.edit")}
+            icon="edit"
+            disabled={taskBusy()}
+            data-task-action="edit"
+            onSelect={() => {
+              setEditThenSetReady(false);
+              setEditing(true);
+            }}
+          />
+        );
+      case "cancel":
+        return (
+          <MenuItem
+            label={t("task.cancel")}
+            icon="trash"
+            danger
+            disabled={taskBusy()}
+            data-task-action="cancel"
+            onSelect={() => {
+              setCompleteArmed(false);
+              setCancelArmed(true);
+            }}
+          />
+        );
+      case "source":
+      case "history":
+      case "coding":
+        return null;
     }
-    if (policy.canComplete) {
-      items.push({
-        id: "complete",
-        label: t("task.complete"),
-        icon: "check",
-        disabled: taskBusy(),
-        onSelect: requestComplete,
-      });
-    }
-    if (policy.canStop) {
-      items.push({
-        id: "stop",
-        label: t("chat.stop"),
-        icon: "stop",
-        disabled: taskBusy(),
-        onSelect: () => void stopRun(),
-      });
-    }
-    if (policy.canReopen) {
-      items.push({
-        id: current.state === "failed" ? "retry" : "reopen",
-        label: current.state === "failed" ? t("task.retry") : t("task.reopen"),
-        icon: "repeat",
-        disabled: taskBusy(),
-        onSelect: () => void reopenTask(),
-      });
-    }
-    if (policy.canCancel) {
-      items.push({
-        id: "cancel",
-        label: t("task.cancel"),
-        icon: "trash",
-        danger: true,
-        disabled: taskBusy(),
-        onSelect: () => {
-          setCompleteArmed(false);
-          setCancelArmed(true);
-        },
-      });
-    }
-    return items;
   }
 
   const canCompose = () =>
@@ -1442,6 +1495,7 @@ export default function TaskDialog(props: TaskDialogProps) {
           <TaskStateHistory
             class="task-dialog__history"
             history={current().state_history}
+            current={current()}
             bots={props.bots}
             users={props.users}
             deletedBots={deletedBots()}
@@ -1522,19 +1576,20 @@ export default function TaskDialog(props: TaskDialogProps) {
             }}
             onClose={closeMenu}
           >
-            <For each={menuItems()}>
-              {(item) => (
-                <MenuItem
-                  label={item.label}
-                  icon={item.icon}
-                  danger={item.danger}
-                  disabled={item.disabled}
-                  data-task-action={item.id}
-                  data-task-menu-action={item.id === "complete" ? "complete" : undefined}
-                  onSelect={item.onSelect}
-                />
-              )}
-            </For>
+            <For each={menuGroups().primary}>{(id) => menuItem(id)}</For>
+            <Show
+              when={
+                menuGroups().primary.length > 0 &&
+                (menuGroups().secondary.length > 0 || menuGroups().danger.length > 0)
+              }
+            >
+              <MenuSeparator />
+            </Show>
+            <For each={menuGroups().secondary}>{(id) => menuItem(id)}</For>
+            <Show when={menuGroups().secondary.length > 0 && menuGroups().danger.length > 0}>
+              <MenuSeparator />
+            </Show>
+            <For each={menuGroups().danger}>{(id) => menuItem(id)}</For>
           </MenuPanel>
           <IconButton
             icon="x"
@@ -1553,7 +1608,7 @@ export default function TaskDialog(props: TaskDialogProps) {
           hiddenTrigger
           label={t("task.cancel")}
           confirmLabel={t("task.cancel")}
-          hint={t("approval.caution.notUndoable")}
+          hint={t("task.cancel.confirmHint")}
           disabled={taskBusy()}
           fallback={() => moreTrigger}
           onArm={() => setCancelArmed(true)}

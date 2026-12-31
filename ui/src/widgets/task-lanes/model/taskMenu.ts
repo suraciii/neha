@@ -1,4 +1,4 @@
-import type { TaskView } from "@/shared/api";
+import type { TaskState, TaskView } from "@/shared/api";
 import type { TaskPermissions, TaskSourceKind } from "@/shared/lib/domain";
 
 // The source jump a Task surface offers beside the Task itself: its Board or
@@ -9,25 +9,91 @@ export interface TaskMenuSource {
   onOpen: (task: TaskView) => void;
 }
 
+// The one direct action a conditional row offers beside the Task status. It is
+// derived from the same permissions as the menu so the row and the menu can
+// never disagree about whether Retry or Start is available.
+export type TaskMenuShortcut = "retry" | "start";
+
+export type TaskMenuActionId =
+  | "complete"
+  | "set-ready"
+  | "retry"
+  | "reopen"
+  | "stop"
+  | "open"
+  | "source"
+  | "edit"
+  | "history"
+  | "coding"
+  | "cancel";
+
 export interface TaskMenuActionInput {
   permissions: TaskPermissions | null;
+  state: TaskState;
   canOpen: boolean;
   canEdit: boolean;
   hasSource: boolean;
+  // The Task is readable, so its state history is available even to a read-only
+  // or archived reader and before any history read has happened.
+  canReadHistory?: boolean;
+  // A readable coding conversation exists for this Task's Thread.
+  hasCoding?: boolean;
 }
 
-// How many meaningful actions a Task menu would hold. A right-click stays with
-// the native menu when a menu cannot beat the visible card's own click; the
-// `...` trigger stays hidden for the same reason.
-export function taskMenuActionCount(input: TaskMenuActionInput): number {
-  let count = (input.canOpen ? 1 : 0) + (input.hasSource ? 1 : 0);
+export interface TaskMenuGroups {
+  // State and execution commands: Complete, Start, Retry/Reopen, Stop.
+  primary: TaskMenuActionId[];
+  // Navigation and context: Open, Source, Edit, History, Coding, host extras.
+  secondary: TaskMenuActionId[];
+  // Irreversible actions, behind their own separator.
+  danger: TaskMenuActionId[];
+}
+
+export function taskMenuShortcut(
+  permissions: TaskPermissions | null,
+  state: TaskState,
+): TaskMenuShortcut | null {
+  if (permissions === null) return null;
+  if (state === "failed" && permissions.canReopen) return "retry";
+  if (state === "draft" && permissions.canSetState) return "start";
+  return null;
+}
+
+// One ordered, permission-gated menu definition shared by the Thread menu,
+// Board card menu, Task dialog, and the conditional Task row's direct action.
+// `canSetState` only adds Start while the Task is a Draft; it no longer counts
+// a Move-to-Draft entry (D3). History follows Task readability, not whether a
+// read has succeeded or whether the reader may write.
+export function taskMenuGroups(input: TaskMenuActionInput): TaskMenuGroups {
+  const primary: TaskMenuActionId[] = [];
+  const secondary: TaskMenuActionId[] = [];
+  const danger: TaskMenuActionId[] = [];
+  if (input.canOpen) secondary.push("open");
+  if (input.hasSource) secondary.push("source");
   const permissions = input.permissions;
-  if (permissions === null) return count;
-  if (input.canEdit && permissions.canManageTask) count += 1;
-  if (permissions.canSetState) count += 1;
-  if (permissions.canComplete) count += 1;
-  if (permissions.canStop) count += 1;
-  if (permissions.canReopen) count += 1;
-  if (permissions.canCancel) count += 1;
-  return count;
+  if (permissions !== null) {
+    if (permissions.canComplete) primary.push("complete");
+    if (permissions.canSetState && input.state === "draft") primary.push("set-ready");
+    if (permissions.canReopen) {
+      if (input.state === "failed") primary.push("retry");
+      else if (input.state === "completed") primary.push("reopen");
+    }
+    if (permissions.canStop) primary.push("stop");
+    if (input.canEdit && permissions.canManageTask) secondary.push("edit");
+  }
+  if (input.canReadHistory === true) secondary.push("history");
+  if (input.hasCoding === true) secondary.push("coding");
+  if (permissions?.canCancel === true) danger.push("cancel");
+  return { primary, secondary, danger };
+}
+
+export function taskMenuVisibleActions(input: TaskMenuActionInput): TaskMenuActionId[] {
+  const groups = taskMenuGroups(input);
+  return [...groups.primary, ...groups.secondary, ...groups.danger];
+}
+
+// How many meaningful actions a Task menu would hold. Derived from the exact
+// visible items so a menu trigger never opens an empty or phantom-action panel.
+export function taskMenuActionCount(input: TaskMenuActionInput): number {
+  return taskMenuVisibleActions(input).length;
 }

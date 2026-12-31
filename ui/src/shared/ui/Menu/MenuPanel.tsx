@@ -36,6 +36,8 @@ export interface MenuPanelProps {
   /** Where the pointer opened the menu. Absent keeps the menu beside its anchor. */
   point?: PopoverPoint | null;
   open: boolean;
+  /** Id of the menu panel, for a trigger's aria-controls while open. */
+  id?: string;
   /** Names the list for a reader; also its aria-label. */
   label: string;
   onClose: (reason: MenuCloseReason) => void;
@@ -143,6 +145,7 @@ export default function MenuPanel(props: MenuPanelProps) {
         anchor={props.anchor}
         point={props.point}
         open={props.open}
+        id={props.id}
         sheet={props.sheet}
         onClose={(why) => {
           // A press outside already moved the keyboard to the control the

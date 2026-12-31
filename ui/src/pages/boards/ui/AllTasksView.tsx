@@ -480,7 +480,7 @@ export default function AllTasksView(props: AllTasksViewProps) {
             commands={props.commands}
             permissionsOf={permissionsOf}
             onEdit={openEdit}
-            onSetReady={(task) => void setTaskReady(task)}
+            onSetReady={(task) => setTaskReady(task)}
             onTaskChanged={() => {
               void load();
             }}

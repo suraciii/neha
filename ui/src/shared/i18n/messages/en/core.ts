@@ -1270,6 +1270,7 @@ const core = {
   "task.activeRun": "Active run",
   "task.assignee": "Assignee",
   "task.cancel": "Cancel Task",
+  "task.cancel.confirmHint": "This can't be undone",
   "task.complete": "Mark complete",
   "task.complete.confirmHint":
     "This task is still in progress. Marking it complete will stop work on it.",

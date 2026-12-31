@@ -17,16 +17,27 @@
   }
 
   .thread-view__head {
+    position: relative;
     display: flex;
     align-items: center;
-    gap: var(--sp-2);
+    gap: var(--sp-1);
     flex: none;
     min-height: var(--h-head-page);
-    padding: var(--sp-2) var(--sp-3);
+    padding: var(--sp-1) var(--sp-2);
+  }
+
+  .thread-view__head::after {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    bottom: 0;
+    height: 1px;
+    background: var(--line-soft);
+    pointer-events: none;
   }
 
   .thread-view__head h2 {
-    flex: 1;
+    flex: 0 1 auto;
     min-width: 0;
     overflow: hidden;
     font-size: var(--text-md);
@@ -34,6 +45,16 @@
     line-height: 1.35;
     text-overflow: ellipsis;
     white-space: nowrap;
+  }
+
+  .thread-view__head .icon-btn {
+    width: var(--h-composer);
+    height: var(--h-composer);
+  }
+
+  .thread-view__head .icon-btn .icon {
+    width: 18px;
+    height: 18px;
   }
 
   .thread-view__status {
@@ -55,8 +76,14 @@
     }
 
     .thread-view__head {
-      min-height: 44px;
-      padding: 8px var(--chat-gutter) 6px;
+      min-height: var(--h-head-page);
+      padding: var(--sp-1) var(--gutter-page);
+      gap: var(--sp-1);
+    }
+
+    .thread-view__head .icon-btn {
+      width: var(--h-ctl-lg);
+      height: var(--h-ctl-lg);
     }
   }
 
@@ -141,97 +168,178 @@
     flex: 0 0 auto;
   }
 
-  .thread-view__task-bar {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: flex-start;
-    gap: var(--gap-cluster);
-    padding: var(--sp-2) var(--sp-4);
-    border-bottom: 1px solid var(--line-soft);
-    background: var(--bg);
-  }
-
-  .thread-view__task-status {
-    display: flex;
-    flex-wrap: wrap;
+  .thread-task-status {
+    display: inline-flex;
+    flex: none;
     align-items: center;
-    gap: var(--gap-cluster);
-    flex: 0 1 auto;
-    min-width: 0;
-    order: 0;
+    gap: var(--gap-detail);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    line-height: 18px;
+    white-space: nowrap;
   }
 
-  .thread-view__task-actions {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--gap-cluster);
-    flex: 0 0 auto;
-    margin-inline-start: auto;
-    order: 2;
-  }
-
-  .thread-view__task-state--failed,
-  .thread-view__task-state--blocked {
+  .thread-task-status--danger {
     color: var(--danger);
   }
 
-  .thread-view__task-state--completed {
-    display: inline-flex;
-    align-items: center;
-    gap: var(--gap-detail);
+  .thread-task-status--quiet {
     color: var(--ink-4);
-    font-size: var(--text-sm);
-    line-height: var(--lh-base);
+    font-weight: 400;
+  }
+
+  .thread-view__head .thread-task-status {
+    margin-inline-start: var(--sp-2);
+  }
+
+  .thread-view__head-actions {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: var(--sp-1);
+    margin-inline-start: auto;
+  }
+
+  .thread-view__task-bar[data-kind] {
+    position: relative;
+    display: flex;
+    flex: none;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: var(--sp-2);
+    min-height: 44px;
+    padding: 0 var(--chat-gutter);
+    /* Left inset 8 + layout key 44 + gap 4 aligns the notice with the title. */
+    padding-inline-start: calc(var(--sp-7) + var(--sp-6));
+    background: var(--sidebar);
+  }
+
+  .thread-view__task-bar[data-kind]::after {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    bottom: 0;
+    height: 1px;
+    background: var(--line);
+    pointer-events: none;
+  }
+
+  .thread-view__task-bar[data-kind="fallback"] {
+    min-height: 36px;
+  }
+
+  .thread-view__task-bar .thread-task-status {
+    font-size: var(--text-md);
+    line-height: 20px;
+  }
+
+  .thread-view__task-bar .sep {
+    flex: none;
+    color: var(--ink-4);
   }
 
   .thread-view__task-note {
-    font-size: var(--text-sm);
-    color: var(--ink-3);
-  }
-
-  .thread-view__task-history {
     min-width: 0;
-    max-width: 100%;
-    order: 1;
+    flex: 0 1 auto;
+    overflow: hidden;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    line-height: 20px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
-  .thread-view__task-history[open] {
-    flex: 1 1 100%;
-    order: 3;
+  .thread-view__task-action {
+    flex: none;
+    min-width: var(--h-composer);
+    min-height: var(--h-composer);
+    margin-inline-start: auto;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: var(--ink);
   }
 
-  .thread-view__task-history > .disclosure__content {
-    max-width: var(--measure-read);
+  .thread-view__task-action > span {
+    display: grid;
+    place-items: center;
+    min-height: 32px;
+    padding: 0 var(--sp-3);
+    border-radius: var(--r-sm);
+    background: var(--ink);
+    color: var(--bg);
+    font-size: var(--text-sm);
+    font-weight: 500;
   }
 
-  @media (forced-colors: none) {
-    .thread-view__task-history > .disclosure__trigger:focus-visible {
-      outline: none;
-      box-shadow: var(--focus-ring);
+  .thread-view__task-action:hover:not(:disabled),
+  .thread-view__task-action:active:not(:disabled) {
+    background: transparent;
+    color: var(--ink);
+  }
+
+  .thread-view__task-action:hover:not(:disabled) > span,
+  .thread-view__task-action:active:not(:disabled) > span {
+    background: var(--ink-2);
+  }
+
+  .thread-task-menu {
+    width: 216px;
+  }
+
+  .thread-task-menu .action-menu__item {
+    min-height: var(--h-composer);
+  }
+
+  @media (max-width: 900px) {
+    .thread-view__task-bar[data-kind] {
+      padding-inline-start: var(--chat-gutter);
+    }
+
+    .thread-view__task-action {
+      min-width: var(--h-ctl-lg);
+      min-height: var(--h-ctl-lg);
+    }
+
+    .thread-task-menu {
+      width: auto;
+    }
+
+    .thread-task-menu .action-menu__item {
+      min-height: var(--h-ctl-lg);
     }
   }
 
   @media (forced-colors: active) {
-    .thread-view__task-history > .disclosure__trigger {
-      color: CanvasText;
+    .thread-view__task-bar[data-kind],
+    .thread-view .thread-root {
+      outline: 1px solid CanvasText;
+      outline-offset: -1px;
+    }
+
+    .thread-view__task-action > span {
+      outline: 1px solid CanvasText;
+      outline-offset: -1px;
+    }
+
+    .thread-task-menu .action-menu__sep {
+      background: CanvasText;
     }
   }
 }
 
 @layer pages {
-  /* ---- v7 phone Thread: 52px head, 92px origin bar, reply stream, trace ---- */
+  /* ---- v7 phone Thread: 52px head, natural-height origin bar, reply stream, trace ---- */
   @media (max-width: 900px) {
     .thread-view__head {
       min-height: var(--h-head-page);
       padding: var(--sp-1) var(--gutter-page);
-      gap: var(--gap-detail);
-      border-bottom: 1px solid var(--line-soft);
-      background: var(--bg);
+      gap: var(--sp-1);
     }
 
-    .thread-view__head .thread-view__back,
-    .thread-view__head .thread-view__more {
+    .thread-view__head .icon-btn {
       width: var(--h-ctl-lg);
       height: var(--h-ctl-lg);
       border-color: transparent;
@@ -240,11 +348,11 @@
     }
 
     .thread-view__head .thread-view__back {
-      margin-inline: -6px;
+      margin-inline: calc(-1 * var(--sp-2));
     }
 
-    .thread-view__head :is(.thread-view__back, .thread-view__more):hover:not(:disabled),
-    .thread-view__head :is(.thread-view__back, .thread-view__more):active:not(:disabled) {
+    .thread-view__head .icon-btn:hover:not(:disabled),
+    .thread-view__head .icon-btn:active:not(:disabled) {
       border-color: transparent;
       background: var(--ink-hover-soft);
       color: var(--ink);
@@ -266,23 +374,27 @@
       white-space: nowrap;
     }
 
-    .thread-view__reply-count {
-      flex: 1 1 auto;
-      min-width: 0;
-      overflow: hidden;
-      color: var(--ink-4);
-      font-size: var(--text-sm);
-      font-variant-numeric: tabular-nums;
-      text-overflow: ellipsis;
-      white-space: nowrap;
+    .thread-view .thread-root {
+      position: relative;
+      flex: none;
+      min-height: 0;
+      padding: 0;
+      background: var(--sidebar);
     }
 
-    .thread-view .thread-root {
-      flex: none;
-      min-height: 92px;
-      padding: var(--sp-3) var(--gutter-page);
-      background: var(--sidebar);
-      border-bottom: 1px solid var(--line-soft);
+    .thread-view .thread-root::after {
+      content: "";
+      position: absolute;
+      inset-inline: 0;
+      bottom: 0;
+      height: 1px;
+      background: var(--line-soft);
+      pointer-events: none;
+    }
+
+    .thread-view .thread-root[data-followed-by-notice="true"]::after {
+      inset-inline: var(--gutter-page);
+      background: var(--line);
     }
 
     .thread-view .thread-root__toggle {
@@ -292,11 +404,20 @@
       width: 100%;
       min-height: var(--h-ctl-lg);
       margin: 0;
-      padding: 0;
+      padding: var(--sp-2) var(--gutter-page);
       border: 0;
+      border-radius: 0;
       background: transparent;
       color: inherit;
       text-align: start;
+    }
+
+    .thread-view .thread-root__toggle:hover {
+      background: var(--accent-wash);
+    }
+
+    .thread-view .thread-root__toggle:active {
+      background: var(--sunken);
     }
 
     .thread-view .thread-root__copy {
@@ -313,10 +434,12 @@
       color: var(--ink);
       font-size: var(--text-lg);
       font-weight: 500;
-      line-height: 1.45;
+      line-height: 1.375;
       text-overflow: ellipsis;
       -webkit-box-orient: vertical;
       -webkit-line-clamp: 2;
+      text-wrap: balance;
+      overflow-wrap: anywhere;
     }
 
     .thread-view .thread-root[data-expanded="true"] .thread-root__toggle {
@@ -330,13 +453,67 @@
     }
 
     .thread-view .thread-root__meta {
-      color: var(--ink-time);
+      display: flex;
+      min-width: 0;
+      gap: var(--gap-item);
+      align-items: center;
+      color: var(--ink-4);
       font-size: var(--text-sm);
+      line-height: 18px;
       font-variant-numeric: tabular-nums;
     }
 
+    .thread-view .thread-root__who {
+      display: flex;
+      min-width: 0;
+      align-items: baseline;
+      gap: var(--gap-detail);
+      overflow: hidden;
+      white-space: nowrap;
+    }
+
+    .thread-view .thread-root__who time {
+      flex: none;
+    }
+
+    .thread-view .thread-root__author {
+      min-width: 0;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .thread-view .thread-root__meta .sep {
+      flex: none;
+    }
+
+    .thread-view .thread-root[data-expanded="true"] .thread-root__meta,
+    .thread-view .thread-root[data-expanded="true"] .thread-root__who {
+      flex-wrap: wrap;
+      row-gap: var(--gap-detail);
+      overflow: visible;
+      overflow-wrap: anywhere;
+      white-space: normal;
+    }
+
+    .thread-view .thread-root[data-expanded="true"] .thread-root__author {
+      overflow: visible;
+      text-overflow: clip;
+    }
+
+    .thread-view .thread-root__extra {
+      display: flex;
+      flex-direction: column;
+      gap: var(--gap-cluster);
+      padding: var(--sp-1) var(--gutter-page) var(--sp-4);
+      color: var(--ink-2);
+      font-size: var(--text-md);
+      line-height: 1.5;
+      overflow-wrap: anywhere;
+    }
+
     .thread-view .thread-root__body {
-      margin: var(--sp-2) 0 0;
+      margin: 0;
       color: var(--ink-2);
       font-size: var(--text-md);
       line-height: 1.5;
@@ -345,8 +522,8 @@
 
     .thread-view .thread-root__thumb {
       flex: none;
-      width: 52px;
-      height: 52px;
+      width: 48px;
+      height: 48px;
       overflow: hidden;
       border: 1px solid var(--line);
       border-radius: var(--r-sm);
@@ -372,7 +549,7 @@
       display: flex;
       flex-wrap: wrap;
       gap: var(--gap-cluster);
-      margin-top: var(--sp-3);
+      margin-top: 0;
     }
 
     .thread-view .thread-root__image {
@@ -393,6 +570,16 @@
       height: 100%;
       object-fit: cover;
       object-position: top;
+    }
+
+    /* With the keyboard open, the expanded origin joins the scrollable stream
+       so its body and previews move with the replies instead of pinning the
+       header. */
+    .thread-view .chat__stream > .thread-root__extra {
+      margin: calc(-1 * var(--sp-4)) calc(-1 * var(--gutter-page)) var(--sp-2);
+      padding: var(--sp-1) var(--gutter-page) var(--sp-3);
+      background: var(--sidebar);
+      border-bottom: 1px solid var(--line-soft);
     }
 
     .thread-view .chat__stream {
@@ -528,6 +715,25 @@
       color: var(--ink-time);
       font-size: var(--text-sm);
       font-variant-numeric: tabular-nums;
+    }
+  }
+}
+
+@layer pages {
+  @container (max-width: 359px) {
+    .thread-view .thread-root__meta,
+    .thread-view .thread-root__toggle {
+      gap: var(--gap-cluster);
+    }
+
+    .thread-view .thread-root__thumb {
+      width: 44px;
+      height: 44px;
+    }
+
+    .thread-view__task-bar[data-kind] {
+      gap: var(--gap-detail);
+      padding-inline-start: var(--chat-gutter);
     }
   }
 }

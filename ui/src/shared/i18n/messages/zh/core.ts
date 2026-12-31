@@ -1165,6 +1165,7 @@ const core: Record<CoreKey, string> = {
   "task.activeRun": "正在运行",
   "task.assignee": "执行 Bot",
   "task.cancel": "取消任务",
+  "task.cancel.confirmHint": "此操作无法撤销",
   "task.complete": "标记完成",
   "task.complete.confirmHint": "任务仍在处理中，标记完成会停止正在进行的工作。",
   "task.complete.confirmTitle": "标记完成？",

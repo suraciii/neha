@@ -2457,7 +2457,7 @@ export default function ChatView(props: ChatViewProps) {
                           })
                         }
                         onEdit={(task) => setTaskForm({ mode: "edit", task })}
-                        onSetReady={(task) => void setGroupTaskReady(task)}
+                        onSetReady={(task) => setGroupTaskReady(task)}
                         onTaskChanged={() => {
                           void loadTasks(group().id);
                           void loadThreads(group().id);

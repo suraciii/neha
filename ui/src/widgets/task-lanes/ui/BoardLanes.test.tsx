@@ -1240,8 +1240,9 @@ describe("BoardTaskLanes quick menu", () => {
     flush(() => stopCard.dispatchEvent(event));
     expect(event.defaultPrevented).toBe(true);
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
-    expect(actionIds()).toEqual(["open", "set-draft", "edit", "complete", "stop", "cancel"]);
-    expect(document.querySelector(".action-menu__sep")).toBeTruthy();
+    expect(actionIds()).toEqual(["complete", "stop", "open", "edit", "cancel"]);
+    expect(document.querySelectorAll('[role="menu"] [role="separator"]')).toHaveLength(2);
+    expect(document.querySelector('[data-task-menu-action="set-draft"]')).toBeNull();
     // Choosing Open hands the Task to the dialog and returns focus to the card.
     flush(() => fireEvent.click(document.querySelector('[data-task-menu-action="open"]')!));
     expect(onOpen).toHaveBeenCalledTimes(1);
@@ -1266,14 +1267,16 @@ describe("BoardTaskLanes quick menu", () => {
     flush(() => fireEvent.click(reopenTrigger));
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
     expect(reopenTrigger.getAttribute("aria-expanded")).toBe("true");
-    expect(actionIds()).toEqual(["open", "set-draft", "edit", "reopen"]);
+    expect(actionIds()).toEqual(["reopen", "open", "edit"]);
+    expect(document.querySelectorAll('[role="menu"] [role="separator"]')).toHaveLength(1);
     // Pressing the trigger again closes its menu.
     flush(() => fireEvent.click(reopenTrigger));
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
 
     flush(() => fireEvent.click(view.container.querySelector('[data-task-menu="retry-me"]')!));
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
-    expect(actionIds()).toEqual(["open", "set-draft", "edit", "complete", "retry", "cancel"]);
+    expect(actionIds()).toEqual(["complete", "retry", "open", "edit", "cancel"]);
+    expect(document.querySelectorAll('[role="menu"] [role="separator"]')).toHaveLength(2);
     expect(document.querySelector('[data-task-menu-action="retry"]')?.textContent).toBe("Retry");
     expect(document.querySelector('[data-task-menu-action="reopen"]')).toBeNull();
   });
@@ -1325,6 +1328,8 @@ describe("BoardTaskLanes quick menu", () => {
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
     const source = document.querySelector<HTMLButtonElement>('[data-task-menu-action="source"]');
     expect(source?.textContent).toContain("View in its Board");
+    expect(actionIds()).toEqual(["complete", "open", "source", "edit", "cancel"]);
+    expect(document.querySelectorAll('[role="menu"] [role="separator"]')).toHaveLength(2);
     flush(() => fireEvent.click(source!));
     expect(onOpenSource).toHaveBeenCalledTimes(1);
     expect((onOpenSource.mock.calls[0]![0] as TaskView).task).toBe("board-task");
