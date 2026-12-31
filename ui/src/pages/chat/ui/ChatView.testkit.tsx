@@ -264,6 +264,9 @@ export interface Overrides {
   conversationId?: string;
   conversationLoadState?: ConversationLoadState | Accessor<ConversationLoadState>;
   conversationLoaded?: boolean | Accessor<boolean>;
+  conversationRevalidating?: boolean | Accessor<boolean>;
+  conversationRefreshFailed?: boolean | Accessor<boolean>;
+  onRetryConversationRefresh?: () => Promise<void>;
   mobile?: boolean;
   focus?: string | null | Accessor<string | null>;
   onFocused?: () => void;
@@ -504,6 +507,17 @@ export function view(overrides: Overrides = {}) {
         ? overrides.conversationLoaded()
         : (overrides.conversationLoaded ?? true);
     },
+    get conversationRevalidating() {
+      return typeof overrides.conversationRevalidating === "function"
+        ? overrides.conversationRevalidating()
+        : (overrides.conversationRevalidating ?? false);
+    },
+    get conversationRefreshFailed() {
+      return typeof overrides.conversationRefreshFailed === "function"
+        ? overrides.conversationRefreshFailed()
+        : (overrides.conversationRefreshFailed ?? false);
+    },
+    onRetryConversationRefresh: overrides.onRetryConversationRefresh,
     get messages() {
       return typeof overrides.messages === "function"
         ? overrides.messages()

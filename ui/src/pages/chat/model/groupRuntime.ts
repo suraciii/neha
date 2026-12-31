@@ -36,6 +36,7 @@ export interface GroupDeps {
   chatOf: (run: string) => string | undefined;
   seedGroups(groups: Group[]): void;
   backToList(): void;
+  retireActiveChat(): void;
   selectGroup(group: Group): Promise<void> | void;
   forgetGroup(group: string): void;
   noteRun: (run: string, chat: string, bot?: string | null) => void;
@@ -144,7 +145,7 @@ export function createGroupRuntime(deps: GroupDeps): GroupRuntime {
         groups: sorted,
         ...(current && refreshed ? { activeGroup: refreshed } : {}),
       });
-      if (current && !groups.some((group) => group.id === current.id)) deps.backToList();
+      if (current && !groups.some((group) => group.id === current.id)) deps.retireActiveChat();
     } catch {
       // A failed membership read leaves the record events the page already saw.
     }
@@ -347,7 +348,7 @@ export function createGroupRuntime(deps: GroupDeps): GroupRuntime {
       } catch (reason) {
         if (losesAllAccess) {
           deps.forgetGroup(group.id);
-          if (deps.chat.activeGroup?.id === group.id) deps.backToList();
+          if (deps.chat.activeGroup?.id === group.id) deps.retireActiveChat();
           return null;
         }
         throw reason;
@@ -366,7 +367,7 @@ export function createGroupRuntime(deps: GroupDeps): GroupRuntime {
         shown.everyone === undefined
       ) {
         deps.forgetGroup(shown.id);
-        if (deps.chat.activeGroup?.id === shown.id) deps.backToList();
+        if (deps.chat.activeGroup?.id === shown.id) deps.retireActiveChat();
       }
       return null;
     } catch (reason) {
@@ -413,7 +414,7 @@ export function createGroupRuntime(deps: GroupDeps): GroupRuntime {
       });
       if (!add && member.kind === "user" && member.id === deps.accountId()) {
         deps.forgetGroup(shown.id);
-        if (deps.chat.activeGroup?.id === shown.id) deps.backToList();
+        if (deps.chat.activeGroup?.id === shown.id) deps.retireActiveChat();
       }
       return null;
     } catch (reason) {
@@ -426,7 +427,7 @@ export function createGroupRuntime(deps: GroupDeps): GroupRuntime {
     try {
       await deps.commands.command("group_leave", { group: group.id });
       deps.forgetGroup(group.id);
-      if (deps.chat.activeGroup?.id === group.id) deps.backToList();
+      if (deps.chat.activeGroup?.id === group.id) deps.retireActiveChat();
       return null;
     } catch (reason) {
       return messageFor(reason);
@@ -438,7 +439,7 @@ export function createGroupRuntime(deps: GroupDeps): GroupRuntime {
     try {
       await deps.commands.command("group_delete", { group: group.id });
       deps.forgetGroup(group.id);
-      if (deps.chat.activeGroup?.id === group.id) deps.backToList();
+      if (deps.chat.activeGroup?.id === group.id) deps.retireActiveChat();
       return null;
     } catch (reason) {
       return messageFor(reason);

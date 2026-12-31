@@ -292,6 +292,7 @@ export interface ChatPageSurface {
     refreshComputers: ChatRuntime["refreshComputers"];
     refreshConversation: ChatRuntime["refreshConversation"];
     retryConversation: ChatRuntime["retryConversation"];
+    retryConversationRefresh: ChatRuntime["retryConversationRefresh"];
     loadEarlierMessages: ChatRuntime["loadEarlierMessages"];
     readQuoteSource: ChatRuntime["readQuoteSource"];
   };
@@ -477,6 +478,7 @@ export function createChatPageSurface(deps: ChatPageDeps): ChatPageSurface {
       refreshComputers: runtime.refreshComputers,
       refreshConversation: runtime.refreshConversation,
       retryConversation: runtime.retryConversation,
+      retryConversationRefresh: runtime.retryConversationRefresh,
       loadEarlierMessages: runtime.loadEarlierMessages,
       readQuoteSource: runtime.readQuoteSource,
     },

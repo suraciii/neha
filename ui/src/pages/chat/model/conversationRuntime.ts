@@ -8,18 +8,34 @@ import type {
   BotResult,
   Chat,
   Commands,
+  Computer,
   Conversation,
   FileSummary,
   Group,
   GroupApproval,
   Message,
   QuestionView,
+  RunActivity,
   VaultList,
+  VaultRequest,
 } from "@/shared/api";
-import { isGroup } from "@/shared/api";
-import { isAudienceApproval, mergeApprovals, mergeGroupApprovals } from "@/shared/lib/chat";
-import { compareSeq } from "@/shared/lib/primitives";
-import { prependEarlierMessages, unpackMessagePage } from "./messages";
+import { indexFiles, isGroup } from "@/shared/api";
+import {
+  byApproval,
+  isAudienceApproval,
+  mergeApprovals,
+  mergeGroupApprovals,
+} from "@/shared/lib/chat";
+import { ProtocolError } from "@/shared/lib/errors";
+import { compareSeq, sameJson } from "@/shared/lib/primitives";
+import type {
+  ConversationCache,
+  ConversationCacheToken,
+  ConversationSnapshot,
+  ConversationSnapshotDraft,
+} from "./conversationCache";
+import { mergeCredentials } from "./credentials";
+import { mergeRefreshedMessages, prependEarlierMessages, unpackMessagePage } from "./messages";
 import { isTabVisible } from "./readState";
 import type { RunStep } from "./runs";
 import type { ChatRouteScreen, ChatView, WrittenScreen } from "./runtime";
@@ -41,6 +57,7 @@ export interface ConversationDeps {
   updateChat(patch: Partial<ChatState>): void;
   updateShell(patch: { error?: unknown }): void;
   activeConversation(): Conversation | null;
+  activeId(): string | null;
   isCurrentChat(chat: Conversation, generation: number): boolean;
   isMobile(): boolean;
   remember(screen: ChatRouteScreen, force?: boolean, replace?: boolean): void;
@@ -60,6 +77,8 @@ export interface ConversationDeps {
   finishInitialOpen(): void;
   setFocus(focus: string | null): void;
   setFocusMessage(message: string | null): void;
+  focus?(): string | null;
+  focusMessage?(): string | null;
   readQuestions(conversation: string): Promise<QuestionView[] | null>;
   readChatVault(chat: string): Promise<VaultList | null>;
   adoptQuestions(questions: QuestionView[]): void;
@@ -73,6 +92,8 @@ export interface ConversationDeps {
   withCards(chat: string, messages: Message[]): Message[];
   refreshOpenComputers(): Promise<void>;
   refreshBots(): Promise<boolean>;
+  refreshGroups?(): Promise<unknown>;
+  reconnectNow?(): void;
   isSubagentRun(run: string | null | undefined): boolean;
   noteRun(run: string, chat: string, bot?: string | null): void;
   holdChatRun(chat: string, run: string, step: RunStep): void;
@@ -82,6 +103,58 @@ export interface ConversationDeps {
   computerChangeGeneration(): number;
   refreshComputers(): Promise<void>;
   isBoardConversation(conversation: string): boolean;
+  cache: ConversationCache;
+  captureActivity(): { activity: RunActivity | null; stoppedActivity: RunActivity | null };
+  restoreActivitySnapshot(activity: RunActivity | null, stoppedActivity: RunActivity | null): void;
+  followCachedRun(run: string, step: RunStep, startedAt?: string | null): void;
+}
+
+interface ConversationReadResult {
+  messages: Message[];
+  hasMore: boolean;
+  olderCursor: string | null;
+  approvals: GroupApproval[];
+  answered: Conversation;
+  files: FileSummary[];
+  bot: BotResult | null;
+  vault: VaultList | null;
+  questions: QuestionView[] | null;
+}
+
+interface CachedActivityState {
+  activity: RunActivity | null;
+  stoppedActivity: RunActivity | null;
+  followedRun: string | null;
+  followedStep: RunStep;
+}
+
+interface HydratedConversation extends CachedActivityState {
+  conversation: Conversation;
+  approvals: Approval[];
+  credentials: VaultRequest[];
+  bot: Bot | null;
+  computer: Computer | null;
+}
+
+function isAccessLost(reason: unknown): boolean {
+  if (reason instanceof ProtocolError) {
+    return reason.code === "forbidden" || reason.code === "not_found";
+  }
+  if (typeof reason === "object" && reason !== null) {
+    const value = reason as { code?: unknown; status?: unknown };
+    if (value.code === "forbidden" || value.code === "not_found") return true;
+    if (value.status === 403 || value.status === 404) return true;
+  }
+  return false;
+}
+
+// Keeps the previous object when a refreshed read carries the same JSON, so
+// downstream effects do not re-run for an unchanged Bot, Computer, or
+// Conversation.
+function keepSame<T>(previous: T | null, next: T | null): T | null {
+  if (previous === next) return previous;
+  if (previous !== null && next !== null && sameJson(previous, next)) return previous;
+  return next;
 }
 
 export function createConversationRuntime(deps: ConversationDeps) {
@@ -149,188 +222,286 @@ export function createConversationRuntime(deps: ConversationDeps) {
     }
   }
 
-  async function selectConversation(
-    conversation: Conversation,
-    focus?: string | null,
-    message?: string | null,
-    thread?: string | null,
-  ) {
-    // Re-selecting the Conversation already ready on screen is a no-op: it
-    // must not clear the stream, flash loading, or repeat its reads.
-    const current = deps.activeConversation();
-    if (
-      current?.id === conversation.id &&
-      deps.chat.conversationLoadState === "ready" &&
-      !focus &&
-      !message &&
-      !thread
-    ) {
-      // Still acknowledge a reply that arrived while the Chat was behind
-      // another surface: no re-read, but the row is read again.
-      if (!isGroup(conversation) && isTabVisible()) {
-        deps.captureOpenReadSeq?.(conversation.id);
-        deps.noteConversationRead(conversation.id);
-        if (deps.markConversationRead) {
-          deps.markConversationRead(conversation.id);
-        } else {
-          deps.setChatState((draft) => {
-            draft.unread[conversation.id] = false;
-          });
-        }
-      }
-      return;
+  // A cached empty Conversation is stale when the roster already knows of a
+  // Message for it: the reader must not flash the "say hello" empty state.
+  function hasKnownMessages(chat: ChatState, id: string): boolean {
+    const preview = chat.previews[id];
+    const previewed =
+      preview != null &&
+      !("error" in preview) &&
+      (preview.text.trim() !== "" || preview.file === true || preview.card === true);
+    const latest = chat.latestMainSeqs[id];
+    return previewed || (latest !== undefined && latest !== "0");
+  }
+
+  function prefillBotFor(conversation: Conversation): {
+    bot: Bot | null;
+    computer: Computer | null;
+  } {
+    if (isGroup(conversation)) {
+      return { bot: null, computer: null };
     }
-    let generation = -1;
-    let outcome: "ready" | "failed" | null = null;
-    let committed = false;
-    try {
-      // The generation changes first, so even a throw in the synchronous reset
-      // below belongs to this selection and still settles its load state.
-      deps.epochs.bumpRun();
-      generation = deps.epochs.run();
-      // The Chat on screen keeps its view (and its apps' frames) until they close.
-      deps.resetGroupStreamVisible?.();
-      deps.handOffChat(conversation.id);
-      deps.epochs.bumpNavigation();
-      const computerGeneration = deps.computerChangeGeneration();
-      deps.dropFollowed();
-      deps.clearActivities();
-      deps.clearUsage();
-      // The reader left the Chat that was open: no read of it is on its way, so
-      // what the page kept live for it retires before the new Chat's read lands.
-      if (deps.chat.activeChat) deps.forgetChat(deps.chat.activeChat.id);
-      const group = isGroup(conversation) ? conversation : null;
-      const chat = isGroup(conversation) ? null : conversation;
-      // Prefill the Bot and its known Computer from the workspace lists so the
-      // header and composer are usable while the first read is still in flight.
-      const knownBot = chat
-        ? (deps.chat.bots.find((known) => known.id === chat.bot) ?? null)
-        : null;
-      const knownComputer =
-        knownBot !== null
-          ? (deps.chat.computers.find((known) => known.id === knownBot.computer) ?? null)
-          : null;
-      deps.updateChat({
-        activeChat: chat,
-        activeGroup: group,
-        messages: [],
-        hasEarlierMessages: false,
-        olderCursor: null,
-        detachedMessageIds: [],
-        loadingEarlierMessages: false,
-        ...conversationLoadPatch("loading"),
-        files: {},
-        approvals: [],
-        groupApprovals: deps.chat.groupApprovals,
-        credentials: [],
-        activeBot: knownBot,
-        activeComputer: knownComputer,
-        submitting: false,
-        queue: null,
-        deciding: null,
-        answering: null,
-      });
-      deps.updateShell({ error: null });
-      // A Group or Board Card names the machine it runs on and may ask that
-      // machine's owner to allow every Bot there, so opening one loads the
-      // owner's Computer list. A Chat's Bot page already loads it, and a shared
-      // Bot's page never sends the Bot owner's commands.
-      if (isGroup(conversation) || deps.isBoardConversation(conversation.id)) {
-        void deps.refreshComputers();
+    const bot = deps.chat.bots.find((known) => known.id === conversation.bot) ?? null;
+    const computer = bot?.computer
+      ? (deps.chat.computers.find((known) => known.id === bot.computer) ?? null)
+      : null;
+    return { bot, computer };
+  }
+
+  function captureSnapshot(conversation: Conversation): ConversationSnapshotDraft {
+    const groupTarget = isGroup(conversation);
+    const current = groupTarget ? deps.chat.activeGroup : deps.chat.activeChat;
+    const activity = deps.captureActivity();
+    return {
+      kind: groupTarget ? "group" : "chat",
+      conversation: current ?? conversation,
+      messages: deps.chat.messages,
+      hasEarlierMessages: deps.chat.hasEarlierMessages,
+      olderCursor: deps.chat.olderCursor,
+      files: deps.chat.files,
+      approvals: groupTarget ? [] : deps.chat.approvals,
+      credentials: deps.chat.credentials,
+      bot: deps.chat.activeBot,
+      computer: deps.chat.activeComputer,
+      computerGeneration: deps.computerChangeGeneration(),
+      activity: activity.activity,
+      stoppedActivity: activity.stoppedActivity,
+      detachedMessageIds: deps.chat.detachedMessageIds,
+    };
+  }
+
+  function cachedActivityState(
+    conversation: Conversation,
+    cached: ConversationSnapshot,
+  ): CachedActivityState {
+    const id = conversation.id;
+    const runs = deps.chat.runs[id];
+    const active = runs?.active ?? {};
+    const last = runs?.last ?? null;
+    const groupTarget = isGroup(conversation);
+    let activity = cached.activity;
+    if (activity !== null) {
+      const runActive = active[activity.run] !== undefined;
+      const runFailed =
+        activity.failed === true && (last === "failed" || conversation.status === "failed");
+      const runNamed =
+        !groupTarget &&
+        (conversation as Chat).active_run === activity.run &&
+        activity.failed !== true;
+      if (!runActive && !runFailed && !runNamed) activity = null;
+    }
+    let stoppedActivity = cached.stoppedActivity;
+    if (stoppedActivity !== null && last !== "stopped") stoppedActivity = null;
+    let followedRun: string | null = null;
+    let followedStep: RunStep = "running";
+    if (activity !== null && activity.failed !== true) {
+      const activeStep = active[activity.run];
+      if (activeStep !== undefined) {
+        followedRun = activity.run;
+        followedStep = activeStep;
+      } else if (!groupTarget && (conversation as Chat).active_run === activity.run) {
+        followedRun = activity.run;
+        followedStep = conversation.status === "waiting" ? "waiting" : "running";
       }
-      deps.setFocus(focus ?? null);
-      deps.setFocusMessage(message ?? null);
-      // Capture the read watermark BEFORE clearing local main-stream unread so
-      // the stream can draw the "New since last visit" divider above the first
-      // unread Message. For 1:1 Chats (which have no non-stream tabs), clear
-      // optimistically right away while the tab is visible; for Groups, defer
-      // until after `conversation_read` so ChatView's effect has reported
-      // whether the Group opened on its stream or on Threads/Board/Canvas.
-      const wasManualUnread = deps.chat.manualUnread[conversation.id] === true;
-      let optimisticallyRead = false;
-      if (!isGroup(conversation) && isTabVisible()) {
-        optimisticallyRead = true;
-        deps.captureOpenReadSeq?.(conversation.id);
-        deps.noteConversationRead(conversation.id);
-        if (deps.markConversationRead) {
-          deps.markConversationRead(conversation.id);
-        } else {
-          deps.setChatState((draft) => {
-            draft.unread[conversation.id] = false;
-          });
+    }
+    return { activity, stoppedActivity, followedRun, followedStep };
+  }
+
+  function hydrateConversation(
+    conversation: Conversation,
+    cached: ConversationSnapshot,
+  ): HydratedConversation {
+    const id = conversation.id;
+    const groupTarget = isGroup(conversation);
+    const liveConversation = groupTarget
+      ? deps.chat.groups.find((known) => known.id === id)
+      : deps.chat.chats.find((known) => known.id === id);
+    const mergedConversation = (
+      liveConversation ? { ...cached.conversation, ...liveConversation } : cached.conversation
+    ) as Conversation;
+    const botId = isGroup(mergedConversation) ? null : mergedConversation.bot;
+    const liveBot = botId ? (deps.chat.bots.find((known) => known.id === botId) ?? null) : null;
+    const bot = liveBot ?? cached.bot;
+    const generation = deps.computerChangeGeneration();
+    let computer = cached.computerGeneration === generation ? cached.computer : null;
+    const computerId = bot?.computer ?? cached.bot?.computer ?? cached.computer?.id ?? null;
+    if (computerId !== null) {
+      const liveComputer = deps.chat.computers.find((known) => known.id === computerId) ?? null;
+      if (liveComputer) computer = liveComputer;
+    }
+    const approvals: Approval[] = [];
+    if (!groupTarget) {
+      const pending = deps.chat.pending;
+      const decisions = deps.chat.approvalDecisions;
+      const seen = new Set<string>();
+      for (const card of cached.approvals) {
+        seen.add(card.approval);
+        let next = card;
+        const waiting = pending[card.approval];
+        if (waiting) next = { ...next, ...waiting };
+        const decision = decisions[card.approval];
+        if (decision) {
+          next = {
+            ...next,
+            decided: decision.decided,
+            ...(decision.lasting === undefined ? {} : { decidedLasting: decision.lasting }),
+            ...(decision.outgoingDraft === undefined
+              ? {}
+              : { decided_outgoing_draft: decision.outgoingDraft }),
+          };
         }
+        approvals.push(next);
       }
-      deps.finishInitialOpen();
-      let messages: Message[];
-      let hasMore = false;
-      let olderCursor: string | null = null;
-      let detachedMessageIds: string[] = [];
-      let approvals: GroupApproval[];
-      let answered: Conversation;
-      let files: FileSummary[] = [];
-      let bot: BotResult | null = null;
-      let vault: VaultList | null = null;
-      let questions: QuestionView[] | null = null;
-      if (isGroup(conversation)) {
-        const [read, cards, shown, listed, asked, requests] = await Promise.all([
-          deps.commands.command("conversation_read", {
-            conversation: conversation.id,
-            roots_only: true,
-            limit: 50,
-          }),
-          deps.commands.command("approval_list", { chat: conversation.id }),
-          deps.commands.command("group_show", { group: conversation.id }),
-          deps.commands.command("file_list", { chat: conversation.id }),
-          deps.readQuestions(conversation.id),
-          deps.readChatVault(conversation.id),
-        ]);
-        const page = unpackMessagePage(read);
-        messages = page.messages;
-        hasMore = page.has_more;
-        olderCursor = page.older_cursor ?? null;
-        approvals = cards;
-        answered = { ...conversation, ...shown };
-        files = listed;
-        questions = asked;
-        vault = requests;
-      } else {
-        const [read, listed, cards, known, credentials, asked] = await Promise.all([
-          deps.commands.command("chat_read", { chat: conversation.id, limit: 50 }),
-          deps.commands.command("file_list", { chat: conversation.id }),
-          deps.commands.command("approval_list", { chat: conversation.id }),
-          conversation.bot_usable === false
-            ? Promise.resolve(null)
-            : deps.commands.command("bot_show", { bot: conversation.bot }),
-          deps.readChatVault(conversation.id),
-          deps.readQuestions(conversation.id),
-        ]);
-        const page = unpackMessagePage(read);
-        messages = page.messages;
-        hasMore = page.has_more;
-        olderCursor = page.older_cursor ?? null;
-        files = listed;
-        approvals = cards;
-        bot = known;
-        vault = credentials;
-        questions = asked;
-        answered = bot?.chat ? { ...conversation, ...bot.chat } : conversation;
+      for (const waiting of Object.values(pending)) {
+        if (waiting.chat !== id || seen.has(waiting.approval)) continue;
+        approvals.push(waiting);
       }
-      if (generation !== deps.epochs.run()) return;
-      const computerChanged = computerGeneration !== deps.computerChangeGeneration();
-      // The answer about the Bot names its Chat too, and it is the newest word
-      // about what that Chat does: the page takes it over the list's copy, so
-      // the header, the badge and the composer all read the same projection.
-      let shown = deps.withCards(conversation.id, messages);
-      if (isGroup(answered)) deps.noteThreads(shown);
+      approvals.sort(byApproval);
+    }
+    const liveRequests = Object.values(deps.chat.requests).filter((request) => request.chat === id);
+    const credentials = mergeCredentials(liveRequests, cached.credentials);
+    return {
+      conversation: mergedConversation,
+      approvals,
+      credentials,
+      bot,
+      computer,
+      ...cachedActivityState(mergedConversation, cached),
+    };
+  }
+
+  function beginOptimisticRead(conversation: Conversation): boolean {
+    if (isGroup(conversation) || !isTabVisible()) return false;
+    deps.captureOpenReadSeq?.(conversation.id);
+    deps.noteConversationRead(conversation.id);
+    if (deps.markConversationRead) {
+      deps.markConversationRead(conversation.id);
+    } else {
+      deps.setChatState((draft) => {
+        draft.unread[conversation.id] = false;
+      });
+    }
+    return true;
+  }
+
+  async function fetchConversation(conversation: Conversation): Promise<ConversationReadResult> {
+    if (isGroup(conversation)) {
+      const [read, cards, shown, listed, asked, requests] = await Promise.all([
+        deps.commands.command("conversation_read", {
+          conversation: conversation.id,
+          roots_only: true,
+          limit: 50,
+        }),
+        deps.commands.command("approval_list", { chat: conversation.id }),
+        deps.commands.command("group_show", { group: conversation.id }),
+        deps.commands.command("file_list", { chat: conversation.id }),
+        deps.readQuestions(conversation.id),
+        deps.readChatVault(conversation.id),
+      ]);
+      const page = unpackMessagePage(read);
+      return {
+        messages: page.messages,
+        hasMore: page.has_more,
+        olderCursor: page.older_cursor ?? null,
+        approvals: cards,
+        answered: { ...conversation, ...shown },
+        files: listed,
+        bot: null,
+        vault: requests,
+        questions: asked,
+      };
+    }
+    const [read, listed, cards, known, credentials, asked] = await Promise.all([
+      deps.commands.command("chat_read", { chat: conversation.id, limit: 50 }),
+      deps.commands.command("file_list", { chat: conversation.id }),
+      deps.commands.command("approval_list", { chat: conversation.id }),
+      conversation.bot_usable === false
+        ? Promise.resolve(null)
+        : deps.commands.command("bot_show", { bot: conversation.bot }),
+      deps.readChatVault(conversation.id),
+      deps.readQuestions(conversation.id),
+    ]);
+    const page = unpackMessagePage(read);
+    return {
+      messages: page.messages,
+      hasMore: page.has_more,
+      olderCursor: page.older_cursor ?? null,
+      approvals: cards,
+      answered: known?.chat ? { ...conversation, ...known.chat } : conversation,
+      files: listed,
+      bot: known,
+      vault: credentials,
+      questions: asked,
+    };
+  }
+
+  function applyConversationRead(
+    conversation: Conversation,
+    data: ConversationReadResult,
+    options: {
+      hot: boolean;
+      focus?: string | null;
+      message?: string | null;
+      thread?: string | null;
+      deepLink?: Message;
+      wasManualUnread: boolean;
+      optimisticallyRead: boolean;
+      computerGeneration: number;
+    },
+  ): { answered: Conversation; merged: Message[] } | null {
+    const id = conversation.id;
+    const answered = data.answered;
+    const groupTarget = isGroup(answered);
+    const freshShown = deps.withCards(id, data.messages);
+    if (groupTarget) deps.noteThreads(freshShown);
+    const previous = deps.chat.messages;
+    let merged = mergeRefreshedMessages(previous, freshShown, data.hasMore);
+    let hasEarlier = data.hasMore;
+    let olderCursor = data.olderCursor;
+    if (options.hot && previous.length > 0 && merged.length !== freshShown.length) {
+      hasEarlier = deps.chat.hasEarlierMessages;
+      olderCursor = deps.chat.olderCursor;
+    }
+    const detachedMessageIds: string[] = [];
+    let linked = options.message ? merged.find((known) => known.id === options.message) : undefined;
+    if (options.message && !linked && options.deepLink) {
+      linked = options.deepLink;
+      if (!groupTarget) {
+        // The deep-linked Message is prepended ahead of the latest page; the
+        // unloaded Messages between them cannot be proven absent.
+        detachedMessageIds.push(linked.id);
+        merged = prependEarlierMessages(merged, deps.attachCards([linked]));
+      }
+    }
+
+    const finish = (
+      linkedMessage: Message | undefined,
+      detached: string[],
+      messages: Message[],
+    ): { answered: Conversation; merged: Message[] } => {
+      const deepThread =
+        options.thread ?? (linkedMessage ? (linkedMessage.thread_id ?? linkedMessage.id) : null);
+      if (deepThread && groupTarget) {
+        const state = {
+          ...(history.state ?? {}),
+          chat: id,
+          nehaOverlay: { kind: "thread", thread: deepThread },
+        };
+        // The Group entry stays underneath the Thread on a phone, so one Back
+        // closes the Thread and returns to the Group instead of the roster.
+        if (deps.isMobile()) history.pushState(state, "");
+        else history.replaceState(state, "");
+      }
+      if (data.questions) deps.adoptQuestions(data.questions);
       let newestSeq: string | null = null;
-      for (const item of shown) {
+      for (const item of messages) {
         if (item.seq === "optimistic") continue;
         if (newestSeq === null || compareSeq(item.seq, newestSeq) > 0) {
           newestSeq = item.seq;
         }
       }
       const canAutoReadAfterLoad =
-        isTabVisible() && (!isGroup(answered) || (deps.isGroupStreamVisible?.() ?? true));
+        isTabVisible() && (!groupTarget || (deps.isGroupStreamVisible?.() ?? true));
       if (newestSeq !== null) {
         deps.setChatState((draft) => {
           const prev = draft.latestSeqs[answered.id];
@@ -343,7 +514,7 @@ export function createConversationRuntime(deps: ConversationDeps) {
           }
         });
         if (canAutoReadAfterLoad) {
-          if (!optimisticallyRead) {
+          if (!options.optimisticallyRead) {
             deps.captureOpenReadSeq?.(answered.id);
             deps.noteConversationRead(answered.id);
           }
@@ -356,8 +527,9 @@ export function createConversationRuntime(deps: ConversationDeps) {
           }
         }
       } else if (canAutoReadAfterLoad) {
-        const isManualUnread = wasManualUnread || deps.chat.manualUnread[answered.id] === true;
-        if (!optimisticallyRead) {
+        const isManualUnread =
+          options.wasManualUnread || deps.chat.manualUnread[answered.id] === true;
+        if (!options.optimisticallyRead) {
           deps.captureOpenReadSeq?.(answered.id);
           deps.noteConversationRead(answered.id);
           if (deps.markConversationRead) {
@@ -372,113 +544,89 @@ export function createConversationRuntime(deps: ConversationDeps) {
           deps.setManualUnread?.(answered.id, false);
         }
       }
-      // The Conversation's answer names every Subagent working in it: the page
-      // records those Runs and the titles their parents gave them before any
-      // live event can refer to one.
       deps.seedBackground(answered.id, answered.background);
-      let linked = message ? shown.find((known) => known.id === message) : undefined;
-      if (message && !linked) {
-        try {
-          const raw = isGroup(answered)
-            ? await deps.commands.command("conversation_read", {
-                conversation: answered.id,
-                message,
-              })
-            : await deps.commands.command("chat_read", { chat: answered.id, message });
-          if (generation !== deps.epochs.run()) return;
-          const found = unpackMessagePage(raw).messages.find((known) => known.id === message);
-          if (found) {
-            linked = found;
-            if (!isGroup(answered)) {
-              // The deep-linked Message is prepended ahead of the latest page;
-              // the unloaded Messages between them cannot be proven absent.
-              detachedMessageIds = [...detachedMessageIds, found.id];
-              shown = prependEarlierMessages(shown, deps.attachCards([found]));
-            }
-          }
-        } catch {
-          // A missing deep-link target falls through cleanly without blocking the Conversation.
-        }
-      }
-      const deepThread = thread ?? (linked ? (linked.thread_id ?? linked.id) : null);
-      if (deepThread && isGroup(answered)) {
-        const state = {
-          ...(history.state ?? {}),
-          chat: answered.id,
-          nehaOverlay: { kind: "thread", thread: deepThread },
-        };
-        // The Group entry stays underneath the Thread on a phone, so one Back
-        // closes the Thread and returns to the Group instead of the roster.
-        if (deps.isMobile()) history.pushState(state, "");
-        else history.replaceState(state, "");
-      }
-      if (questions) deps.adoptQuestions(questions);
-      deps.updateChat({
-        ...(isGroup(answered) ? { activeGroup: answered } : { activeChat: answered }),
-        messages: shown,
-        hasEarlierMessages: hasMore,
-        olderCursor,
-        detachedMessageIds,
-        loadingEarlierMessages: false,
-        approvals: !isGroup(answered)
-          ? mergeApprovals(
-              approvals.filter((card): card is Approval => !isAudienceApproval(card)),
-              deps.chat.approvals,
-            )
-          : [],
-        activeBot: isGroup(answered) ? null : (bot?.bot ?? knownBot),
-        // A BotShow answer that started before an ephemeral Computer notice is
-        // older than that notice. Leave the snapshot empty until calibration
-        // rereads it rather than committing the stale answer.
-        activeComputer: computerChanged ? null : (bot?.computer ?? knownComputer),
-      });
-      committed = true;
-      rememberApprovalSeqs(
-        deps.setChatState,
-        approvals.filter((card): card is Approval => !isAudienceApproval(card)),
+      const computerChanged = options.computerGeneration !== deps.computerChangeGeneration();
+      const freshCards = data.approvals.filter(
+        (card): card is Approval => !isAudienceApproval(card),
       );
+      const nextActiveChat = groupTarget
+        ? null
+        : (keepSame(deps.chat.activeChat, answered as Chat) as Chat | null);
+      const nextActiveGroup = groupTarget
+        ? (keepSame(deps.chat.activeGroup, answered as Group) as Group | null)
+        : null;
+      const nextBot = groupTarget
+        ? null
+        : (keepSame(
+            deps.chat.activeBot,
+            data.bot?.bot ?? deps.chat.activeBot ?? null,
+          ) as Bot | null);
+      // A BotShow answer that started before an ephemeral Computer notice is
+      // older than that notice. Leave the snapshot empty until calibration
+      // rereads it rather than committing the stale answer.
+      const freshComputer = computerChanged
+        ? null
+        : data.bot !== null
+          ? data.bot.computer
+          : (deps.chat.activeComputer ?? null);
+      const nextComputer = keepSame(deps.chat.activeComputer, freshComputer);
+      deps.updateChat({
+        activeChat: nextActiveChat,
+        activeGroup: nextActiveGroup,
+        messages,
+        hasEarlierMessages: hasEarlier,
+        olderCursor,
+        detachedMessageIds: detached,
+        loadingEarlierMessages: false,
+        approvals: !groupTarget ? mergeApprovals(freshCards, deps.chat.approvals) : [],
+        activeBot: nextBot,
+        activeComputer: nextComputer,
+      });
+      rememberApprovalSeqs(deps.setChatState, freshCards);
       if (computerChanged) void deps.refreshOpenComputers();
       deps.applyApprovalEvents();
       deps.applyRequestEvents();
-      if (isGroup(answered)) {
+      if (groupTarget) {
         deps.setChatState((draft) => {
           draft.groupApprovals[answered.id] = mergeGroupApprovals(
-            approvals,
+            data.approvals,
             draft.groupApprovals[answered.id] ?? [],
           );
           const listed = draft.groups.find((known) => known.id === answered.id);
           draft.groups = listed
-            ? draft.groups.map((known) => (known.id === answered.id ? answered : known))
-            : [...draft.groups, answered];
+            ? draft.groups.map((known) =>
+                known.id === answered.id
+                  ? sameJson(known, answered)
+                    ? known
+                    : (answered as Group)
+                  : known,
+              )
+            : [...draft.groups, answered as Group];
         });
       }
-      if (vault) {
-        adoptChatCredentials(deps.setChatState, vault.requests);
+      if (data.vault) {
+        adoptChatCredentials(deps.setChatState, data.vault.requests);
         deps.applyRequestEvents();
       }
-      // The Cards are mounted now. A focus a link or notification named was set
-      // before this Chat's reads answered, so ask for it again while the Cards
-      // are here: a Card that was not in the stream at the first ask still
-      // takes the focus the notification promised.
-      if (focus) {
+      const focusPending = deps.focus === undefined || deps.focus() === options.focus;
+      if (options.focus && focusPending) {
         deps.setFocus(null);
-        deps.setFocus(focus);
+        deps.setFocus(options.focus);
       }
-      if (message) {
+      const messagePending =
+        deps.focusMessage === undefined || deps.focusMessage() === options.message;
+      if (options.message && messagePending) {
         deps.setFocusMessage(null);
-        deps.setFocusMessage(message);
+        deps.setFocusMessage(options.message);
       }
-      // The Space's word about why this Chat waits for its screen, when it
-      // names a Run and a wait: the page renders the Card from the record and
-      // answers it against that Run. A Chat that no longer waits forgets one.
       if (
-        !isGroup(answered) &&
+        !groupTarget &&
         answered.active_run !== null &&
         !deps.isSubagentRun(answered.active_run)
       ) {
         deps.noteRun(answered.active_run, answered.id, answered.bot);
         setWait(deps.setChatState, answered.active_run, answered.waiting ?? null);
-      } else if (isGroup(answered)) {
+      } else if (groupTarget) {
         for (const summary of answered.active_runs) {
           deps.noteRun(summary.run, answered.id, summary.bot);
           if (summary.thread_id) deps.setThread?.(summary.run, summary.thread_id);
@@ -493,22 +641,441 @@ export function createConversationRuntime(deps: ConversationDeps) {
           );
         }
       }
-      mergeFiles(deps.setChatState, files);
-      const restored =
-        !isGroup(answered) && answered.bot_usable === false
-          ? true
-          : await deps.restoreRun(answered, shown, generation);
-      if (!restored && deps.isCurrentChat(conversation, generation)) {
-        // The Space named another Run while the first answer was in flight.
-        // Read the current projection instead of revealing a stream whose
-        // Activity was cleared or still belongs to the superseded Run.
-        const currentConversation = deps.activeConversation();
-        if (currentConversation) await deps.refreshActive(currentConversation, generation);
-        await deps.settleCurrentRun(generation);
+      mergeFiles(deps.setChatState, data.files);
+      return { answered, merged: messages };
+    };
+
+    return finish(linked, detachedMessageIds, merged);
+  }
+
+  async function restoreAndFinish(
+    answered: Conversation,
+    merged: Message[],
+    generation: number,
+  ): Promise<void> {
+    const restored =
+      !isGroup(answered) && answered.bot_usable === false
+        ? true
+        : await deps.restoreRun(answered, merged, generation);
+    if (!restored && deps.isCurrentChat(answered, generation)) {
+      // The Space named another Run while the first answer was in flight.
+      // Read the current projection instead of revealing a stream whose
+      // Activity was cleared or still belongs to the superseded Run.
+      const current = deps.activeConversation();
+      if (current) await deps.refreshActive(current, generation);
+      await deps.settleCurrentRun(generation);
+    }
+  }
+
+  function silentlyCacheRead(
+    conversation: Conversation,
+    data: ConversationReadResult,
+    token: ConversationCacheToken,
+    computerGeneration: number,
+  ): void {
+    // A live patch or record gap landed after this fetch started: the older
+    // response must not overwrite newer cached state or clear its dirty mark.
+    if (!deps.cache.isCurrent(token) || deps.cache.hasNewerMutations(token)) return;
+    const id = conversation.id;
+    const existing = deps.cache.get(id);
+    const groupTarget = isGroup(conversation);
+    const freshMessages = data.messages;
+    const merged = existing
+      ? mergeRefreshedMessages(existing.messages, freshMessages, data.hasMore)
+      : freshMessages;
+    let hasEarlierMessages = data.hasMore;
+    let olderCursor = data.olderCursor;
+    if (existing && merged.length !== freshMessages.length) {
+      hasEarlierMessages = existing.hasEarlierMessages;
+      olderCursor = existing.olderCursor;
+    }
+    const freshCards = data.approvals.filter((card): card is Approval => !isAudienceApproval(card));
+    const approvals = groupTarget ? [] : mergeApprovals(freshCards, existing?.approvals ?? []);
+    const credentials = data.vault
+      ? mergeCredentials(data.vault.requests, existing?.credentials ?? [])
+      : (existing?.credentials ?? []);
+    const baseConversation = existing?.conversation ?? conversation;
+    const mergedConversation = { ...baseConversation, ...data.answered } as Conversation;
+    const cachedActivity = existing
+      ? cachedActivityState(mergedConversation, existing)
+      : { activity: null, stoppedActivity: null };
+    const generation = deps.computerChangeGeneration();
+    const computer =
+      generation === computerGeneration ? (data.bot?.computer ?? existing?.computer ?? null) : null;
+    const bot = data.bot?.bot ?? existing?.bot ?? null;
+    deps.cache.commit(id, token, {
+      kind: groupTarget ? "group" : "chat",
+      conversation: mergedConversation,
+      messages: merged,
+      hasEarlierMessages,
+      olderCursor,
+      files: indexFiles(data.files),
+      approvals,
+      credentials,
+      bot,
+      computer,
+      computerGeneration: generation,
+      activity: cachedActivity.activity,
+      stoppedActivity: cachedActivity.stoppedActivity,
+    });
+  }
+
+  function evictActiveConversation(conversation: Conversation, reason?: unknown): void {
+    const id = conversation.id;
+    if (deps.activeId() !== id) {
+      deps.cache.evict(id);
+      return;
+    }
+    const groupTarget = isGroup(conversation);
+    deps.cache.evict(id);
+    deps.dropFollowed();
+    deps.clearActivities();
+    deps.clearUsage();
+    deps.forgetChat(id);
+    deps.setChatState((draft) => {
+      for (const [questionId, question] of Object.entries(draft.questions)) {
+        if (question.chat === id) delete draft.questions[questionId];
       }
-      if (generation !== deps.epochs.run()) return;
+      for (const [approvalId, approval] of Object.entries(draft.pending)) {
+        if (approval.chat === id) delete draft.pending[approvalId];
+      }
+      for (const [requestId, request] of Object.entries(draft.requests)) {
+        if (request.chat === id) delete draft.requests[requestId];
+      }
+      if (groupTarget) delete draft.groupApprovals[id];
+    });
+    deps.updateChat({
+      messages: [],
+      hasEarlierMessages: false,
+      olderCursor: null,
+      detachedMessageIds: [],
+      loadingEarlierMessages: false,
+      files: {},
+      approvals: [],
+      credentials: [],
+      activeBot: null,
+      activeComputer: null,
+      submitting: false,
+      queue: null,
+      deciding: null,
+      answering: null,
+      ...conversationLoadPatch("failed", false),
+      conversationRefreshFailed: false,
+    });
+    if (reason !== undefined) deps.updateShell({ error: reason });
+    void deps.refreshBots();
+    void deps.refreshGroups?.();
+  }
+
+  async function refreshHot(
+    conversation: Conversation,
+    focus: string | null | undefined,
+    message: string | null | undefined,
+    thread: string | null | undefined,
+    generation: number,
+    computerGeneration: number,
+    session: number,
+    token: ConversationCacheToken,
+    wasManualUnread: boolean,
+    optimisticallyRead: boolean,
+  ): Promise<void> {
+    try {
+      const data = await fetchConversation(conversation);
+      if (deps.epochs.session() !== session) return;
+      if (generation !== deps.epochs.run()) {
+        if (deps.cache.isCurrent(token)) {
+          silentlyCacheRead(conversation, data, token, computerGeneration);
+        }
+        return;
+      }
+      if (!deps.cache.isCurrent(token)) {
+        if (deps.cache.isInvalidated(token)) evictActiveConversation(conversation);
+        return;
+      }
+      const applied = applyConversationRead(conversation, data, {
+        hot: true,
+        focus,
+        message,
+        thread,
+        wasManualUnread,
+        optimisticallyRead,
+        computerGeneration,
+      });
+      if (applied === null) return;
+      await restoreAndFinish(applied.answered, applied.merged, generation);
+      if (deps.epochs.session() !== session) return;
+      if (generation !== deps.epochs.run()) {
+        deps.cache.markDirty(conversation.id);
+        return;
+      }
+      deps.updateChat({
+        ...conversationLoadPatch("ready", false),
+        conversationRefreshFailed: false,
+      });
+      deps.cache.commit(conversation.id, token, captureSnapshot(applied.answered));
+    } catch (reason) {
+      if (deps.epochs.session() !== session) return;
+      if (generation !== deps.epochs.run()) {
+        deps.cache.markDirty(conversation.id);
+        return;
+      }
+      if (isAccessLost(reason)) {
+        evictActiveConversation(conversation, reason);
+        return;
+      }
+      if (!deps.cache.isCurrent(token)) {
+        if (deps.cache.isInvalidated(token)) evictActiveConversation(conversation);
+        return;
+      }
+      deps.cache.markDirty(conversation.id);
+      deps.updateChat({
+        ...conversationLoadPatch("ready", false),
+        conversationRefreshFailed: true,
+      });
+    }
+  }
+
+  function saveLeavingConversation(conversation: Conversation): void {
+    if (deps.chat.conversationLoadState !== "ready" || deps.isBoardConversation(conversation.id)) {
+      return;
+    }
+    deps.cache.save(conversation.id, captureSnapshot(conversation));
+    if (deps.chat.submitting || deps.chat.conversationRefreshFailed) {
+      deps.cache.markDirty(conversation.id);
+    }
+  }
+
+  async function selectConversation(
+    conversation: Conversation,
+    focus?: string | null,
+    message?: string | null,
+    thread?: string | null,
+  ) {
+    const id = conversation.id;
+    const groupTarget = isGroup(conversation);
+    const previous = deps.activeConversation();
+    // Re-selecting the Conversation already ready on screen is a no-op: it
+    // must not clear the stream, flash loading, or repeat its reads. A 1:1 Chat
+    // still clears the unread mark a live reply may have raised while another
+    // surface covered it, and a failed background refresh may retry.
+    if (
+      previous?.id === id &&
+      deps.chat.conversationLoadState === "ready" &&
+      !focus &&
+      !message &&
+      !thread &&
+      !deps.chat.conversationRefreshFailed
+    ) {
+      if (!groupTarget) beginOptimisticRead(conversation);
+      return;
+    }
+    let generation = -1;
+    let outcome: "ready" | "failed" | null = null;
+    let committed = false;
+    let hot = false;
+    let token: ConversationCacheToken | null = null;
+    const session = deps.epochs.session();
+    try {
+      // The generation changes first, so even a throw in the synchronous reset
+      // below belongs to this selection and still settles its load state.
+      deps.epochs.bumpRun();
+      generation = deps.epochs.run();
+      if (previous !== null) saveLeavingConversation(previous);
+      // The Chat on screen keeps its view (and its apps' frames) until they close.
+      deps.resetGroupStreamVisible?.();
+      deps.handOffChat(id);
+      deps.epochs.bumpNavigation();
+      const computerGeneration = deps.computerChangeGeneration();
+      deps.dropFollowed();
+      deps.clearActivities();
+      deps.clearUsage();
+      // The reader left the Chat that was open: no read of it is on its way, so
+      // what the page kept live for it retires before the new Chat's read lands.
+      if (previous !== null) deps.forgetChat(previous.id);
+      const wasManualUnread = deps.chat.manualUnread[id] === true;
+      const candidate = deps.cache.get(id);
+      const staleEmpty =
+        candidate !== undefined &&
+        candidate.messages.length === 0 &&
+        hasKnownMessages(deps.chat, id);
+      if (
+        candidate !== undefined &&
+        (staleEmpty || candidate.kind !== (groupTarget ? "group" : "chat"))
+      ) {
+        deps.cache.evict(id);
+      }
+      const cached =
+        candidate !== undefined &&
+        !staleEmpty &&
+        candidate.kind === (groupTarget ? "group" : "chat")
+          ? candidate
+          : undefined;
+      let target: Conversation;
+      if (cached !== undefined) {
+        // Path 2: a cached Conversation hydrates synchronously and revalidates
+        // silently behind its visible Messages.
+        hot = true;
+        const hydrated = hydrateConversation(conversation, cached);
+        target = hydrated.conversation;
+        deps.updateChat({
+          activeChat: isGroup(target) ? null : target,
+          activeGroup: isGroup(target) ? target : null,
+          messages: cached.messages,
+          hasEarlierMessages: cached.hasEarlierMessages,
+          olderCursor: cached.olderCursor,
+          detachedMessageIds: [],
+          loadingEarlierMessages: false,
+          files: cached.files,
+          approvals: hydrated.approvals,
+          groupApprovals: deps.chat.groupApprovals,
+          credentials: hydrated.credentials,
+          activeBot: hydrated.bot,
+          activeComputer: hydrated.computer,
+          submitting: false,
+          queue: null,
+          deciding: null,
+          answering: null,
+          ...conversationLoadPatch("ready", true),
+          conversationRefreshFailed: false,
+        });
+        committed = true;
+        deps.restoreActivitySnapshot(hydrated.activity, hydrated.stoppedActivity);
+        if (hydrated.followedRun !== null) {
+          deps.followCachedRun(
+            hydrated.followedRun,
+            hydrated.followedStep,
+            hydrated.activity?.startedAt ?? null,
+          );
+        }
+        deps.updateShell({ error: null });
+        if (isGroup(target) || deps.isBoardConversation(id)) {
+          void deps.refreshComputers();
+        }
+      } else {
+        // Path 3: a cold open prefills what the workspace lists already know and
+        // shows the calm loading state until the first read lands.
+        const prefill = prefillBotFor(conversation);
+        const group = groupTarget ? conversation : null;
+        const chat = groupTarget ? null : conversation;
+        target = conversation;
+        deps.updateChat({
+          activeChat: chat,
+          activeGroup: group,
+          messages: [],
+          hasEarlierMessages: false,
+          olderCursor: null,
+          detachedMessageIds: [],
+          loadingEarlierMessages: false,
+          files: {},
+          approvals: [],
+          groupApprovals: deps.chat.groupApprovals,
+          credentials: [],
+          activeBot: prefill.bot,
+          activeComputer: prefill.computer,
+          submitting: false,
+          queue: null,
+          deciding: null,
+          answering: null,
+          ...conversationLoadPatch("loading"),
+          conversationRefreshFailed: false,
+        });
+        deps.updateShell({ error: null });
+        if (isGroup(conversation) || deps.isBoardConversation(id)) {
+          void deps.refreshComputers();
+        }
+      }
+      deps.setFocus(focus ?? null);
+      deps.setFocusMessage(message ?? null);
+      const optimisticallyRead = beginOptimisticRead(target);
+      deps.finishInitialOpen();
+      token = deps.cache.beginFetch(id);
+      const requestConversation = hot ? target : conversation;
+      const data = await fetchConversation(requestConversation);
+      if (deps.epochs.session() !== session) return;
+      if (generation !== deps.epochs.run()) {
+        if (deps.cache.isCurrent(token)) {
+          silentlyCacheRead(requestConversation, data, token, computerGeneration);
+        }
+        return;
+      }
+      if (!deps.cache.isCurrent(token)) {
+        if (deps.cache.isInvalidated(token)) {
+          evictActiveConversation(requestConversation);
+          outcome = "failed";
+        }
+        return;
+      }
+      let deepLink: Message | undefined;
+      if (
+        message &&
+        !deps.chat.messages.some((known) => known.id === message) &&
+        !data.messages.some((known) => known.id === message)
+      ) {
+        try {
+          const raw = isGroup(requestConversation)
+            ? await deps.commands.command("conversation_read", {
+                conversation: id,
+                message,
+              })
+            : await deps.commands.command("chat_read", { chat: id, message });
+          if (deps.epochs.session() !== session) return;
+          if (generation !== deps.epochs.run()) return;
+          deepLink = unpackMessagePage(raw).messages.find((known) => known.id === message);
+        } catch {
+          // A missing deep-link target falls through cleanly without blocking the Conversation.
+        }
+      }
+      const applied = applyConversationRead(requestConversation, data, {
+        hot,
+        focus,
+        message,
+        thread,
+        deepLink,
+        wasManualUnread,
+        optimisticallyRead,
+        computerGeneration,
+      });
+      if (applied === null) return;
+      committed = true;
+      await restoreAndFinish(applied.answered, applied.merged, generation);
+      if (deps.epochs.session() !== session) return;
+      if (generation !== deps.epochs.run()) {
+        deps.cache.markDirty(id);
+        return;
+      }
+      deps.updateChat({
+        ...conversationLoadPatch("ready"),
+        conversationRefreshFailed: false,
+      });
+      deps.cache.commit(id, token, captureSnapshot(applied.answered));
       outcome = "ready";
     } catch (reason) {
+      if (deps.epochs.session() !== session) return;
+      if (generation !== -1 && generation !== deps.epochs.run()) {
+        if (hot) deps.cache.markDirty(id);
+        return;
+      }
+      if (hot) {
+        if (isAccessLost(reason)) {
+          evictActiveConversation(conversation, reason);
+          outcome = "failed";
+          return;
+        }
+        if (token !== null && !deps.cache.isCurrent(token)) {
+          if (deps.cache.isInvalidated(token)) {
+            evictActiveConversation(conversation);
+            outcome = "failed";
+          }
+          return;
+        }
+        deps.cache.markDirty(id);
+        deps.updateChat({
+          ...conversationLoadPatch("ready"),
+          conversationRefreshFailed: true,
+        });
+        outcome = "ready";
+        return;
+      }
       if (generation !== -1 && generation === deps.epochs.run()) {
         outcome = committed ? "ready" : "failed";
         deps.updateShell({ error: reason });
@@ -517,10 +1084,43 @@ export function createConversationRuntime(deps: ConversationDeps) {
       // The latest selection always settles its own load state, even when its
       // active Conversation was changed underneath it; an older generation
       // leaves the newer selection's state alone.
-      if (generation !== -1 && generation === deps.epochs.run() && outcome !== null) {
+      if (
+        generation !== -1 &&
+        generation === deps.epochs.run() &&
+        deps.epochs.session() === session &&
+        outcome !== null
+      ) {
         deps.updateChat(conversationLoadPatch(outcome));
       }
     }
+  }
+
+  async function retryConversationRefresh(): Promise<void> {
+    const conversation = deps.activeConversation();
+    if (conversation === null) return;
+    if (deps.chat.conversationLoadState !== "ready" || deps.chat.conversationRevalidating) return;
+    deps.reconnectNow?.();
+    const generation = deps.epochs.run();
+    const session = deps.epochs.session();
+    const computerGeneration = deps.computerChangeGeneration();
+    const wasManualUnread = deps.chat.manualUnread[conversation.id] === true;
+    const token = deps.cache.beginFetch(conversation.id);
+    deps.updateChat({
+      ...conversationLoadPatch("ready", true),
+      conversationRefreshFailed: false,
+    });
+    await refreshHot(
+      conversation,
+      null,
+      null,
+      null,
+      generation,
+      computerGeneration,
+      session,
+      token,
+      wasManualUnread,
+      false,
+    );
   }
 
   function selectChat(chat: Chat, focus?: string | null, message?: string | null) {
@@ -615,24 +1215,22 @@ export function createConversationRuntime(deps: ConversationDeps) {
     }
   }
 
-  function retireActiveChat() {
-    // The deleted Bot's Chat stops being readable even when another shell
-    // surface stays open. This retires the Conversation without changing the
-    // shell view or counting as the reader's navigation.
+  function clearActiveConversation() {
+    const current = deps.activeConversation();
     deps.resetGroupStreamVisible?.();
     deps.handOffChat(null);
     deps.epochs.bumpRun();
     deps.dropFollowed();
     deps.clearActivities();
-    if (deps.chat.activeChat) deps.forgetChat(deps.chat.activeChat.id);
+    if (current) deps.forgetChat(current.id);
     deps.updateChat({
       activeChat: null,
       activeGroup: null,
       messages: [],
       hasEarlierMessages: false,
       olderCursor: null,
+      detachedMessageIds: [],
       loadingEarlierMessages: false,
-      ...conversationLoadPatch("idle"),
       files: {},
       approvals: [],
       credentials: [],
@@ -642,14 +1240,26 @@ export function createConversationRuntime(deps: ConversationDeps) {
       queue: null,
       deciding: null,
       answering: null,
+      ...conversationLoadPatch("idle", false),
+      conversationRefreshFailed: false,
     });
   }
 
+  function retireActiveChat() {
+    // The deleted or no-longer-readable Conversation leaves the cache too, so
+    // a later switch cannot resurrect it from a snapshot.
+    const current = deps.activeConversation();
+    if (current) deps.cache.evict(current.id);
+    clearActiveConversation();
+  }
+
   function backToList() {
-    // Leaving to the list is a switch too: the Chat's apps close before its view
-    // leaves, exactly as when another Chat takes the screen.
+    // Leaving to the list is a normal switch: keep the snapshot so returning
+    // hydrates without a loading flash. Only destructive paths evict.
+    const current = deps.activeConversation();
+    if (current) saveLeavingConversation(current);
     deps.epochs.bumpNavigation();
-    retireActiveChat();
+    clearActiveConversation();
     deps.updateShell({ error: null });
   }
 
@@ -665,6 +1275,7 @@ export function createConversationRuntime(deps: ConversationDeps) {
     selectConversation,
     selectChat,
     selectGroup,
+    retryConversationRefresh,
     loadEarlierMessages,
     readQuoteSource,
     retireActiveChat,

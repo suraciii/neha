@@ -137,6 +137,7 @@ export default function ChatPage(props: ChatPageProps) {
     refreshComputers,
     refreshConversation,
     retryConversation,
+    retryConversationRefresh,
     loadEarlierMessages,
     readQuoteSource,
   } = page.actions;
@@ -222,11 +223,11 @@ export default function ChatPage(props: ChatPageProps) {
       return {
         request,
         matches: !chat.activeGroup && active?.id === request.chat && active.bot === request.bot,
-        loaded: chat.conversationLoaded,
+        authoritative: chat.conversationLoadState === "ready" && !chat.conversationRevalidating,
       };
     },
     (state) => {
-      if (state === null || (state.matches && !state.loaded)) return;
+      if (state === null || (state.matches && !state.authoritative)) return;
       props.shell.navigate.clearTemplateSharePrompt();
       if (!state.matches) return;
       const { request } = state;
@@ -236,7 +237,8 @@ export default function ChatPage(props: ChatPageProps) {
           chat.activeGroup ||
           active?.id !== request.chat ||
           active.bot !== request.bot ||
-          !chat.conversationLoaded
+          chat.conversationLoadState !== "ready" ||
+          chat.conversationRevalidating
         )
           return;
         const messages = chat.messages;
@@ -506,11 +508,17 @@ export default function ChatPage(props: ChatPageProps) {
       }
       if (next.id === previousChatKey) return;
       previousChatKey = next.id;
-      if (next.placement !== "overlay") return;
       if (next.wide) {
-        setCollapsed(true);
-        storeOverviewOpen(false);
-      } else if (next.overview) onCloseOverview();
+        // An overlay detail yields the stage to the new Chat. Leaving to no
+        // Chat (for example after deleting the open Bot) also folds it so the
+        // next Bot's Chat is not covered when its detail state is recomputed.
+        if (next.placement === "overlay" || next.id === null) {
+          setCollapsed(true);
+          storeOverviewOpen(false);
+        }
+        return;
+      }
+      if (next.placement === "overlay" && next.overview) onCloseOverview();
     },
   );
 
@@ -755,6 +763,9 @@ export default function ChatPage(props: ChatPageProps) {
               conversationId: () => pane.id,
               conversationLoadState: () => (retiring() ? "ready" : chat.conversationLoadState),
               conversationLoaded: () => retiring() || chat.conversationLoadState === "ready",
+              conversationRevalidating: () => !retiring() && chat.conversationRevalidating,
+              conversationRefreshFailed: () => !retiring() && chat.conversationRefreshFailed,
+              onRetryConversationRefresh: retryConversationRefresh,
               hasEarlierMessages: () => !retiring() && chat.hasEarlierMessages,
               detachedMessageIds: () =>
                 shown(

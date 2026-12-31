@@ -10,6 +10,7 @@ import type { BotActions } from "./botActions";
 import type { BotPage } from "./botPage";
 import type { ComputerInventory } from "./computerInventory";
 import type { ControlRuntime } from "./controlRuntime";
+import type { ConversationCache } from "./conversationCache";
 import type { DesktopNotifications } from "./desktopNotifications";
 import type { GroupEventHost } from "./groupEvents";
 import type { GroupRuntime } from "./groupRuntime";
@@ -61,6 +62,10 @@ export interface RecordHost {
   notifications: { applyEvent(event: RecordEvent): boolean };
   registry: RunRegistry;
   retention: LiveRetention;
+  // The snapshots of inactive Conversations the record patches and invalidates.
+  cache?: ConversationCache;
+  // Moves the Computer change generation so cached Computer snapshots drop.
+  noteComputerChanged?(): void;
   run: RunRuntime;
   runUsage: RunUsage;
   scheduler: RefreshScheduler;

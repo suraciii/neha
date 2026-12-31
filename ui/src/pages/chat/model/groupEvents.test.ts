@@ -28,6 +28,7 @@ function host(initial: Group[], active = initial[0] ?? null) {
     refreshGroups,
     forgetGroup: vi.fn(),
     backToList: vi.fn(),
+    retireActiveChat: vi.fn(),
     accountId: () => "u1",
     taskChanged: vi.fn(),
     boardChanged: vi.fn(),

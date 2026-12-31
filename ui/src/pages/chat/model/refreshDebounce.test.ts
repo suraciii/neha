@@ -48,6 +48,7 @@ function groupRuntime(
     chatOf: () => undefined,
     seedGroups: vi.fn(),
     backToList: vi.fn(),
+    retireActiveChat: vi.fn(),
     selectGroup: vi.fn(),
     forgetGroup: vi.fn(),
     noteRun: vi.fn(),

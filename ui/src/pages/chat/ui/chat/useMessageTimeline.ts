@@ -47,6 +47,9 @@ export interface MessageTimelineSource {
   chat?: Chat | null;
   conversationId: string;
   conversationLoaded: boolean;
+  // A background read is still refreshing the Conversation, so a deep link
+  // must not release a target it has not found yet.
+  conversationRevalidating?: boolean;
   group?: Group | null;
   messages: Message[];
   status: ChatStatus;
@@ -424,15 +427,16 @@ export function createMessageTimeline(
     () => {
       const card = props.focus;
       const ready = props.conversationLoaded;
+      const authoritative = !(props.conversationRevalidating === true);
       const count =
         status.approvalCards().length +
         props.credentials.length +
         Object.keys(props.questions).length;
       const at =
         card && ready ? status.waiting().findIndex((approval) => approval.approval === card) : -1;
-      return { card, ready, count, at };
+      return { card, ready, authoritative, count, at };
     },
-    ({ card: wanted, ready, at }) => {
+    ({ card: wanted, ready, authoritative, at }) => {
       if (!wanted || !ready) return;
       if (at !== -1) {
         setCurrentAt(at);
@@ -448,7 +452,9 @@ export function createMessageTimeline(
           findAttribute("data-question", wanted) ??
           findAttribute("data-wait-card", wanted);
         if (!card) {
-          props.onFocused();
+          // A cached view still revalidating may receive the Card with the
+          // authoritative read; only a settled view may release the target.
+          if (authoritative) props.onFocused();
           return;
         }
         if (typeof card.scrollIntoView === "function") card.scrollIntoView({ block: "center" });
@@ -695,10 +701,11 @@ export function createMessageTimeline(
     () => ({
       message: focusMessage(),
       ready: props.conversationLoaded,
+      authoritative: !(props.conversationRevalidating === true),
       count: visible().length,
       conversation: props.conversationId,
     }),
-    ({ message, ready, conversation }) => {
+    ({ message, ready, authoritative, conversation }) => {
       if (!message || !ready) return;
       // The rows render in the same turn the Message's arrival schedules this
       // effect, so the lookup waits for that render rather than reading the
@@ -707,7 +714,9 @@ export function createMessageTimeline(
         if (!stream || props.conversationId !== conversation) return;
         const target = messagePaperTarget(stream, message);
         if (!target) {
-          props.onFocused();
+          // A cached view still revalidating may receive the Message with the
+          // authoritative read; only a settled view may release the target.
+          if (authoritative) props.onFocused();
           return;
         }
         const land = () => {
