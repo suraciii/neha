@@ -73,6 +73,13 @@ ANDROID_SCRIPTS = {
     "scripts/test_android_release.py",
 }
 
+# Android files directly read by Web UI contract/theme Vitest suites.
+ANDROID_UI_CONTRACT_FILES = {
+    "apps/android/android/app/src/main/java/ai/neha/android/MainActivity.java",
+    "apps/android/android/app/src/main/java/ai/neha/android/VoiceCallSignal.java",
+    "apps/android/www/styles.css",
+}
+
 DOCS_SCRIPTS = {
     "scripts/check_python_cache.py",
     "scripts/check_specs.py",
@@ -269,6 +276,11 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
 
         if path.startswith("ui/"):
             domains["ui"] = True
+            if path.startswith("ui/src/shared/desktop/"):
+                domains["desktop"] = True
+            if path == "ui/src/shared/styles/tokens.css":
+                domains["android"] = True
+                domains["desktop"] = True
             continue
 
         if path == "apps/desktop/src/generated/endpoints.js":
@@ -287,6 +299,8 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
 
         if path.startswith("apps/android/") or path in ANDROID_SCRIPTS:
             domains["android"] = True
+            if path in ANDROID_UI_CONTRACT_FILES:
+                domains["ui"] = True
             continue
 
         if path.startswith("deploy/") or path == ".dockerignore":

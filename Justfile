@@ -228,6 +228,31 @@ android-lint:
 check-android-release:
     python3 scripts/test_android_release.py
 
+# Regenerate the Android UniFFI Kotlin bindings from `neha-p2p-ffi` into a
+# temporary directory and fail when either committed copy differs.
+[group('check')]
+check-android-ffi-bindings:
+    #!/usr/bin/env bash
+    set -euo pipefail
+    target_dir="${CARGO_TARGET_DIR:-target}"
+    cargo build --locked -p neha-p2p-ffi --features bindgen
+    case "$(uname -s)" in
+      Darwin) lib="${target_dir}/debug/libneha_p2p_ffi.dylib" ;;
+      MINGW*|MSYS*|CYGWIN*) lib="${target_dir}/debug/neha_p2p_ffi.dll" ;;
+      *) lib="${target_dir}/debug/libneha_p2p_ffi.so" ;;
+    esac
+    tmp="$(mktemp -d)"
+    trap 'rm -rf "$tmp"' EXIT
+    cargo run --locked -p neha-p2p-ffi --features bindgen --bin uniffi-bindgen -- \
+      generate \
+      "$lib" \
+      --language kotlin \
+      --no-format \
+      --out-dir "$tmp"
+    generated="$tmp/ai/neha/android/p2p/neha_p2p_ffi.kt"
+    diff -u crates/neha-p2p-ffi/android/kotlin/ai/neha/android/p2p/neha_p2p_ffi.kt "$generated"
+    diff -u apps/android/android/app/src/main/java/ai/neha/android/p2p/neha_p2p_ffi.kt "$generated"
+
 # Install the Android shell's locked dependencies.
 [group('check')]
 android-deps:

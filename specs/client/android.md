@@ -9,7 +9,8 @@ Users want to check Bots, answer Approvals or Questions, watch Screens, and mess
 - **Thin native shell over the same web client**: Wrapping the Space web client in WebView keeps feature parity automatic. The shell adds a native Space chooser, saved Spaces, and system Back.
 - **Aligned navigation history**: System Back unwinds overlays, Settings, and Chat routes using the web client's history contract (enforced by `just ui-check`), leaving the app only from the root surface.
 - **Chrome Custom Tabs for sign-in, system browser for external links**: External OIDC sign-in and Space invitations open in Chrome Custom Tabs, falling back to the system browser. Bridge-free WebView overlays handle same-deployment account and connector flows, while unrelated links open externally.
-- **Encrypted UnifiedPush notifications**: Per-Space push uses UnifiedPush with end-to-end Web Push encryption, avoiding proprietary push SDKs while keeping notification payloads private from distributors.
+- **Encrypted background notifications**: Per-Space push ships built-in delivery with UnifiedPush as an optional alternative, keeping end-to-end Web Push encryption without proprietary push SDKs.
+- **Native Direct P2P transport**: Reaching a Local Space directly runs through a native peer-to-peer bridge inside the shell, keeping Space WebView isolation intact.
 
 ## Principles
 
@@ -17,10 +18,6 @@ Users want to check Bots, answer Approvals or Questions, watch Screens, and mess
 - **Unreachable Spaces fail gracefully**: An offline or unreachable Space stays recoverable without trapping the User out of switching to other saved Spaces.
 - **Deployment catalog parity**: A signed-in Hosted Android shell merges the active Spaces of its deployment, so another device shows them without adding each one again.
 - **Verified direct updates**: Official GitHub Release updates verify size and SHA-256 before offering installation and never auto-install silently.
-
-## Gaps
-
-- Background push notifications require a separately installed UnifiedPush distributor app; no built-in push transport ships with the APK.
 
 ## User stories
 

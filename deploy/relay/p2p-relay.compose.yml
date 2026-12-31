@@ -9,7 +9,7 @@
 #   printf '%s\n' "$(openssl rand -hex 32)" > deploy/relay/config/tokens.txt
 #   chmod 600 deploy/relay/config/tokens.txt
 #   cp fullchain.pem privkey.pem deploy/relay/config/certs/
-#   docker compose -f deploy/relay/docker-compose.yml up -d --build
+#   docker compose -f deploy/relay/p2p-relay.compose.yml up -d --build
 #
 # The whole `config/` directory is mounted at /etc/neha-relay, so `tokens.txt`,
 # `certs/fullchain.pem` and `certs/privkey.pem` sit next to `p2p-relay.toml`

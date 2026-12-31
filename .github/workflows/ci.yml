@@ -594,6 +594,11 @@ jobs:
           shared-key: android-ffi-check-v1
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
+      - name: Install just
+        uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: just
+
       - name: Install Java
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
         with:
@@ -691,6 +696,9 @@ jobs:
           export CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$toolchain/aarch64-linux-android26-clang"
           rustup target add aarch64-linux-android
           cargo clippy --locked --target aarch64-linux-android --lib -p neha-p2p-ffi -- -D warnings
+
+      - name: Check Android UniFFI Kotlin bindings
+        run: just check-android-ffi-bindings
 
   # Required gate aggregating every domain check job. Keeps branch protection
   # stable while allowing individual domains to skip cleanly.

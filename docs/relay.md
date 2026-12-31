@@ -352,8 +352,8 @@ The relay's public listener carries plain HTTP and expects a TLS proxy in front.
 Direct access (`neha serve --direct`) can use a relay you run for computers
 that are not on one local network. This is a separate binary from the web
 relay above: `neha-p2p-relay --config <p2p-relay.toml>` (feature
-`relay-server`), with the example configuration and Docker Compose template in
-`deploy/relay/`.
+`relay-server`), with the example configuration (`p2p-relay.toml.example`) and
+Docker Compose template (`p2p-relay.compose.yml`) in `deploy/relay/`.
 
 The relay uses the iroh relay protocol and supports three access modes:
 

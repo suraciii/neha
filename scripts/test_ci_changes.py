@@ -91,6 +91,29 @@ def test_shared_cross_runtime_fixtures_enable_all_consumers() -> None:
     }
 
 
+def test_cross_stack_contract_files_enable_consumers() -> None:
+    for path in (
+        "ui/src/shared/desktop/spaces.ts",
+        "ui/src/shared/desktop/errors.ts",
+        "ui/src/shared/desktop/companion.ts",
+    ):
+        assert active(classify_paths([path])) == {"docs", "ui", "desktop"}, path
+
+    assert active(classify_paths(["ui/src/shared/styles/tokens.css"])) == {
+        "docs",
+        "ui",
+        "android",
+        "desktop",
+    }
+
+    for path in (
+        "apps/android/android/app/src/main/java/ai/neha/android/MainActivity.java",
+        "apps/android/android/app/src/main/java/ai/neha/android/VoiceCallSignal.java",
+        "apps/android/www/styles.css",
+    ):
+        assert active(classify_paths([path])) == {"docs", "android", "ui"}, path
+
+
 def test_non_cluster_rust_skips_chaos_and_ui() -> None:
     assert active(classify_paths(["crates/neha-space/src/commands/bots.rs"])) == {
         "docs",
@@ -552,6 +575,7 @@ def main() -> int:
         test_ui_only_skips_rust_and_shells,
         test_generated_wire_types_runs_ui_and_rust,
         test_shared_cross_runtime_fixtures_enable_all_consumers,
+        test_cross_stack_contract_files_enable_consumers,
         test_non_cluster_rust_skips_chaos_and_ui,
         test_cluster_rust_enables_chaos,
         test_former_chaos_paths_no_longer_enable_chaos,

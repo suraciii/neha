@@ -239,6 +239,19 @@ class DeploymentLayoutTests(unittest.TestCase):
         self.assertIn("./config:/etc/neha-relay:ro", raw_compose)
         self.assertNotIn("./tokens.toml", raw_compose)
 
+        # Keep one canonical Compose filename in deploy/relay/; the separate
+        # P2P relay template uses an explicit `-f` filename to avoid collisions.
+        self.assertFalse(
+            (relay_root / "docker-compose.yml").exists(),
+            "deploy/relay/ must not carry both compose.yml and docker-compose.yml",
+        )
+        p2p_compose = load_yaml(relay_root / "p2p-relay.compose.yml")
+        self.assertEqual(p2p_compose["name"], "neha-p2p-relay")
+        self.assertEqual(
+            p2p_compose["services"]["relay"]["build"]["dockerfile"],
+            "deploy/relay/Dockerfile",
+        )
+
     def test_k8s_admission_and_mail_defaults_are_explicit(self) -> None:
         base_docs = load_yaml_docs(ROOT / "k8s/base/space.yaml")
         base_entries = container_env_entries(base_docs, "neha-space")
