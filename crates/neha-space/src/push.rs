@@ -714,6 +714,13 @@ impl Push {
     /// Replaces the address policy this Space enforces, for tests that stand
     /// a loopback fake device beside the Space.
     #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn set_address_policy_for_test(&self, policy: AddressPolicy) {
+        *self
+            .address_policy
+            .write()
+            .expect("push address policy lock") = policy;
+    }
+
     /// Shortens the T1 storm window for a deterministic test.
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) fn set_t1_storm_window_for_test(&self, window: Duration) {
@@ -721,13 +728,6 @@ impl Push {
             u64::try_from(window.as_millis()).unwrap_or(u64::MAX),
             Ordering::Relaxed,
         );
-    }
-
-    pub(crate) fn set_address_policy_for_test(&self, policy: AddressPolicy) {
-        *self
-            .address_policy
-            .write()
-            .expect("push address policy lock") = policy;
     }
 
     /// Sets the public Push Relay base URL this Space advertises through

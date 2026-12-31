@@ -342,7 +342,7 @@ async fn delivery_bot_and_group_mutes_cover_only_their_object() {
         },
     )
     .await;
-    let mut message = group_message(fixture.group, "@Scout work");
+    let mut message = group_message(fixture.group, "work");
     message.mentions.push(fixture.bots[1]);
     let queued = group_send(&mut fixture.owner, message).await;
     let run: Id = serde_json::from_value(queued["runs"][0]["run"].clone()).unwrap();
