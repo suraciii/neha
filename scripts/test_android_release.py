@@ -393,6 +393,124 @@ class ManifestTests(unittest.TestCase):
             release.build_manifest("2026.12.1", 24, self.apk)
 
 
+class NightlyManifestTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name)
+        self.apk = self.root / "app-release.apk"
+        self.bytes = b"Neha Nightly release fixture\n" * 64
+        self.apk.write_bytes(self.bytes)
+        self.version = "0.0.412-ci.gfe3c569"
+        self.manifest = release.build_manifest(
+            self.version, 24, self.apk, nightly=True
+        )
+
+    def assert_invalid(self, **changes: object) -> None:
+        manifest = dict(self.manifest)
+        manifest.update(changes)
+        with self.assertRaises(release.ReleaseError):
+            release.validate_manifest(manifest, self.apk, nightly=True)
+
+    def test_generated_fields_come_from_the_contract_and_apk(self) -> None:
+        self.assertEqual(
+            self.manifest,
+            {
+                "version": self.version,
+                "versionCode": 412,
+                "minSdk": 24,
+                "apk": "Neha-0.0.412-ci.gfe3c569-release.apk",
+                "size": len(self.bytes),
+                "sha256": hashlib.sha256(self.bytes).hexdigest(),
+            },
+        )
+        release.validate_manifest(
+            self.manifest,
+            self.apk,
+            version=self.version,
+            min_sdk=24,
+            nightly=True,
+        )
+        with self.assertRaises(release.ReleaseError):
+            release.validate_manifest(
+                self.manifest, self.apk, version="0.0.413-ci.gfe3c569", nightly=True
+            )
+        with self.assertRaises(release.ReleaseError):
+            release.validate_manifest(
+                self.manifest, self.apk, min_sdk=26, nightly=True
+            )
+
+    def test_nightly_versions_are_strict(self) -> None:
+        for version in (
+            "",
+            "0.0.0-ci.gfe3c569",
+            "0.0.0412-ci.gfe3c569",
+            "0.0.412-ci.gFE3C569",
+            "0.0.412-ci.gfe3c56",
+            "0.0.412-ci.gfe3c5690",
+            "0.0.412-ci.local",
+            "0.0.412",
+            "0.1.412-ci.gfe3c569",
+            "0.0.65536-ci.gfe3c569",
+            "v0.0.412-ci.gfe3c569",
+            "0.0.412-ci.gfe3c569\n",
+            "2026.12.1",
+        ):
+            with self.subTest(version=version), self.assertRaises(
+                release.ReleaseError
+            ):
+                release.build_manifest(version, 24, self.apk, nightly=True)
+            with self.subTest(version=version):
+                self.assert_invalid(version=version)
+
+    def test_version_code_must_equal_the_nightly_run(self) -> None:
+        for code in (0, 411, 413, 65535, 261_200_099, "412", True):
+            with self.subTest(code=code):
+                self.assert_invalid(versionCode=code)
+
+    def test_apk_name_must_name_the_nightly_version(self) -> None:
+        for name in (
+            "Neha-0.0.413-ci.gfe3c569-release.apk",
+            "Neha-0.0.412-ci.g0123456-release.apk",
+            "Neha-0.0.412-ci.gfe3c569-debug.apk",
+            "Neha-0.0.412-ci.gfe3c569.apk",
+            "Neha-0.0.412-ci.gFE3C569-release.apk",
+            "Neha-0.0.0412-ci.gfe3c569-release.apk",
+            "../Neha-0.0.412-ci.gfe3c569-release.apk",
+            "Neha-2026.12.1-release.apk",
+        ):
+            with self.subTest(name=name):
+                self.assert_invalid(apk=name)
+
+    def test_nightly_manifest_has_exact_fields_and_apk_digest(self) -> None:
+        self.assert_invalid(url="https://dl.neha.bot/nightly/android-latest.json")
+        missing = dict(self.manifest)
+        del missing["minSdk"]
+        with self.assertRaises(release.ReleaseError):
+            release.validate_manifest(missing, self.apk, nightly=True)
+        self.assert_invalid(size=len(self.bytes) + 1)
+        self.assert_invalid(sha256="0" * 64)
+        changed = bytes([self.bytes[0] ^ 1]) + self.bytes[1:]
+        self.apk.write_bytes(changed)
+        with self.assertRaises(release.ReleaseError):
+            release.validate_manifest(self.manifest, self.apk, nightly=True)
+
+    def test_release_track_rejects_nightly_versions_and_manifests(self) -> None:
+        with self.assertRaises(release.ReleaseError):
+            release.build_manifest(self.version, 24, self.apk)
+        with self.assertRaises(release.ReleaseError):
+            release.validate_manifest(self.manifest, self.apk)
+        with self.assertRaises(release.ReleaseError):
+            release.validate_manifest(
+                self.manifest, self.apk, version=self.version, min_sdk=24
+            )
+        release_manifest = release.build_manifest("2026.12.0", 24, self.apk)
+        with self.assertRaises(release.ReleaseError):
+            release.validate_manifest(release_manifest, self.apk, nightly=True)
+        with self.assertRaises(release.ReleaseError):
+            release.build_manifest("2026.12.0", 24, self.apk, nightly=True)
+
+
 class BadgingTests(unittest.TestCase):
     def badging(
         self,
@@ -575,6 +693,66 @@ class CommandTests(unittest.TestCase):
             written = outputs.read_text(encoding="utf-8")
             self.assertIn("version=0.0.412-ci.gfe3c569\n", written)
             self.assertIn("version_code=412\n", written)
+
+    def test_nightly_manifest_entry_points(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            apk = root / "Neha-0.0.412-ci.gfe3c569-release.apk"
+            apk.write_bytes(b"nightly command fixture\n")
+            manifest = root / "android-latest.json"
+            result = self.run_command(
+                "manifest",
+                "--nightly",
+                "--apk",
+                str(apk),
+                "--version",
+                "0.0.412-ci.gfe3c569",
+                "--min-sdk",
+                "24",
+                "--output",
+                str(manifest),
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            self.assertEqual(
+                json.loads(manifest.read_text(encoding="utf-8"))["versionCode"], 412
+            )
+            result = self.run_command(
+                "check-manifest",
+                "--nightly",
+                "--manifest",
+                str(manifest),
+                "--apk",
+                str(apk),
+                "--version",
+                "0.0.412-ci.gfe3c569",
+                "--min-sdk",
+                "24",
+            )
+            self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+            result = self.run_command(
+                "check-manifest",
+                "--manifest",
+                str(manifest),
+                "--apk",
+                str(apk),
+                "--version",
+                "0.0.412-ci.gfe3c569",
+                "--min-sdk",
+                "24",
+            )
+            self.assertNotEqual(result.returncode, 0)
+            result = self.run_command(
+                "manifest",
+                "--apk",
+                str(apk),
+                "--version",
+                "0.0.412-ci.gfe3c569",
+                "--min-sdk",
+                "24",
+                "--output",
+                str(root / "release.json"),
+            )
+            self.assertNotEqual(result.returncode, 0)
 
     def test_nightly_entry_point_falls_back_without_ci(self) -> None:
         result = self.run_command("nightly")

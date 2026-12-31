@@ -34,7 +34,7 @@
     <string name="error_updates_bundled_only">Updates are available only in the Neha app.</string>
     <string name="error_catalog_bundled_only">Your Spaces sync is available only in the Neha app.</string>
     <string name="error_updater_unavailable">Updates are unavailable right now.</string>
-    <string name="error_receive_beta_invalid">Choose whether to receive preview updates.</string>
+    <string name="error_receive_beta_invalid">Choose whether to receive Beta updates.</string>
     <string name="camera_permission_message">Camera access is needed to scan a QR code. You can still type the address.</string>
 
     <!-- WebView camera and microphone requests -->

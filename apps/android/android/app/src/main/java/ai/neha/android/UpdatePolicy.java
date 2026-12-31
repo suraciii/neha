@@ -32,9 +32,17 @@ final class UpdatePolicy {
         return stored == null ? betaBuild : stored.booleanValue();
     }
 
-    /** The release channels that may check for updates. */
-    static boolean supportsAutomaticUpdates(boolean debuggable, String channel) {
-        return !debuggable && ("stable".equals(channel) || "beta".equals(channel));
+    /**
+     * The release channels that may check for updates. A Nightly build needs
+     * the configured Nightly feed; without it the build fails closed and never
+     * falls back to Release feeds.
+     */
+    static boolean supportsAutomaticUpdates(boolean debuggable, String channel, String nightlyFeedUrl) {
+        if (debuggable) return false;
+        if ("nightly".equals(channel)) {
+            return nightlyFeedUrl != null && !nightlyFeedUrl.trim().isEmpty();
+        }
+        return "stable".equals(channel) || "beta".equals(channel);
     }
 
     static boolean mergeManualCaller(boolean existing, boolean newCaller) {
@@ -85,7 +93,7 @@ final class UpdatePolicy {
         return versionCode == dismissedVersionCode;
     }
 
-    /** A development, nightly, or otherwise unsupported build never offers an update. */
+    /** A development or otherwise unsupported build never offers an update. */
     static boolean shouldShowBanner(boolean supported, boolean spaceVisible, boolean hasUpdate, boolean dismissed) {
         return supported && spaceVisible && hasUpdate && !dismissed;
     }
@@ -279,6 +287,9 @@ final class UpdatePolicy {
         if (candidate.endsWith(".part")) candidate = candidate.substring(0, candidate.length() - ".part".length());
         String version = UpdateManifest.versionInApkName(candidate);
         if (version == null) return -1;
+        if (UpdateManifest.isNightlyVersion(version)) {
+            return UpdateManifest.nightlyRunOf(version);
+        }
         try {
             return UpdateManifest.versionCodeOf(version);
         } catch (IllegalArgumentException invalidOrTooLarge) {

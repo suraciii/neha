@@ -231,7 +231,11 @@ final class UpdateDialogSpec {
             return text("This update requires a newer version of Android.", "此更新需要更高版本的 Android。", chinese);
         }
         if (failure == UpdateFailure.UNSUPPORTED) {
-            return text("Development and test builds do not update automatically", "当前为开发/测试构建，不支持自动更新", chinese);
+            return text(
+                "Development builds and Nightly builds without an update feed do not update automatically.",
+                "开发版和未配置更新源的每日构建不支持自动更新。",
+                chinese
+            );
         }
         if (failure == UpdateFailure.PERMISSION) {
             return text("Android could not open the install-permission screen.", "无法打开 Android 安装权限设置。", chinese);

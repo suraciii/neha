@@ -59,8 +59,12 @@ final class AppUpdater {
     private static final int MAX_REDIRECTS = 5;
     private static final String RELEASE_BASE_URL =
         BuildConfig.RELEASE_BASE_URL.replaceAll("/+$", "");
+    private static final String NIGHTLY_FEED_URL =
+        BuildConfig.NIGHTLY_FEED_URL.replaceAll("/+$", "");
     private static final String MANIFEST_URL =
         RELEASE_BASE_URL + "/latest/download/android-latest.json";
+    private static final String NIGHTLY_MANIFEST_URL =
+        NIGHTLY_FEED_URL.isEmpty() ? "" : NIGHTLY_FEED_URL + "/android-latest.json";
     private static final String BETA_POINTER_URL =
         RELEASE_BASE_URL + "/latest/beta.json";
     private static final String BETA_FEED_URL =
@@ -189,7 +193,11 @@ final class AppUpdater {
         return BuildConfig.UPDATE_CHANNEL;
     }
 
-    /** Whether this build receives Beta previews, with the build's own default. */
+    private static boolean isNightlyChannel() {
+        return "nightly".equals(BuildConfig.UPDATE_CHANNEL);
+    }
+
+    /** Whether this build receives Beta updates, with the build's own default. */
     boolean receiveBeta() {
         Boolean stored = preferences.contains(RECEIVE_BETA)
             ? Boolean.valueOf(preferences.getBoolean(RECEIVE_BETA, false))
@@ -262,7 +270,9 @@ final class AppUpdater {
                 return;
             case UNSUPPORTED:
                 changed();
-                activity.openExternal(Uri.parse(UpdateManifest.releasesPageUrl()));
+                if (!isNightlyChannel()) {
+                    activity.openExternal(Uri.parse(UpdateManifest.releasesPageUrl()));
+                }
                 if (callback != null) callback.run();
                 return;
             case JOIN_IN_FLIGHT:
@@ -348,7 +358,11 @@ final class AppUpdater {
     private boolean automaticUpdatesEnabled() {
         int flags = activity.getApplicationInfo().flags;
         boolean debuggable = (flags & android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0;
-        return UpdatePolicy.supportsAutomaticUpdates(debuggable, BuildConfig.UPDATE_CHANNEL);
+        return UpdatePolicy.supportsAutomaticUpdates(
+            debuggable,
+            BuildConfig.UPDATE_CHANNEL,
+            NIGHTLY_FEED_URL
+        );
     }
 
     private boolean isBusy() {
@@ -439,10 +453,16 @@ final class AppUpdater {
     }
 
     private UpdateManifest fetchManifest() throws IOException {
+        if (isNightlyChannel()) {
+            if (NIGHTLY_MANIFEST_URL.isEmpty()) {
+                throw new IOException("Nightly update feed is not configured");
+            }
+            return fetchNightlyManifestAt(NIGHTLY_MANIFEST_URL);
+        }
         if (receiveBeta()) {
             String newest = fetchBetaVersion();
             if (newest != null) {
-                UpdateManifest beta = fetchManifestAt(
+                UpdateManifest beta = fetchReleaseManifestAt(
                     RELEASE_BASE_URL + "/download/v" + newest + "/android-latest.json"
                 );
                 if (beta != null && newest.equals(beta.version())) return beta;
@@ -450,7 +470,7 @@ final class AppUpdater {
         }
         // Before the first Stable release this read is a 404, which is not a
         // failure: the shell has no update yet.
-        return fetchManifestAt(MANIFEST_URL);
+        return fetchReleaseManifestAt(MANIFEST_URL);
     }
 
     /**
@@ -468,9 +488,14 @@ final class AppUpdater {
         return UpdateManifest.parseChannelPointerVersion(pointer);
     }
 
-    private UpdateManifest fetchManifestAt(String address) throws IOException {
+    private UpdateManifest fetchReleaseManifestAt(String address) throws IOException {
         String body = fetchText(address, MAX_MANIFEST_BYTES);
-        return body == null ? null : UpdateManifest.parse(body);
+        return body == null ? null : UpdateManifest.parseRelease(body);
+    }
+
+    private UpdateManifest fetchNightlyManifestAt(String address) throws IOException {
+        String body = fetchText(address, MAX_MANIFEST_BYTES);
+        return body == null ? null : UpdateManifest.parseNightly(body);
     }
 
     private String fetchText(String address, int limit) throws IOException {
@@ -578,7 +603,9 @@ final class AppUpdater {
                     boolean usable = parsed != null
                         && parsed.isNewerThan(BuildConfig.VERSION_CODE, BuildConfig.VERSION_NAME)
                         && parsed.isCompatibleWith(Build.VERSION.SDK_INT)
-                        && (!UpdateManifest.isPrerelease(parsed.version()) || receiveBeta());
+                        && (parsed.isNightly()
+                            || !UpdateManifest.isPrerelease(parsed.version())
+                            || receiveBeta());
                     if (UpdatePolicy.shouldRestoreAvailable(supported, usable)) {
                         manifest = parsed;
                     } else {
@@ -617,7 +644,8 @@ final class AppUpdater {
         File apk = new File(cacheDirectory, UpdatePolicy.apkName(manifest.version()));
         HttpURLConnection connection = null;
         try {
-            connection = openConnection(manifest.apkUrl(RELEASE_BASE_URL), true);
+            String baseUrl = manifest.isNightly() ? NIGHTLY_FEED_URL : RELEASE_BASE_URL;
+            connection = openConnection(manifest.apkUrl(baseUrl), true);
             downloadConnection = connection;
             long declared = connection.getContentLengthLong();
             if (declared >= 0 && declared != manifest.size()) throw new VerificationFailed();

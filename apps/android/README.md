@@ -120,18 +120,23 @@ Space's session and a provider sign-in still work.
   redirect. Images still save to `Pictures/Neha`.
 - **Offline** uses the bundled error page: `error.html` offers Try again and
   Change Space. The shell has no copy of the record.
-- **Shell updates** come only from the official [GitHub Releases](https://github.com/suraciii/neha/releases). A Stable or Beta,
-  non-debuggable release build checks five seconds after launch and then
-  observes a 12-hour cooldown. A newer compatible release appears in a 44dp
-  native banner above the Space and in the chooser's app settings. Nothing downloads
-  until the User chooses Update. The shell streams the APK into its private
-  cache, enforces the manifest size and 128 MiB ceiling, verifies SHA-256, and
-  submits the file through `PackageInstaller`. Android owns the permission
-  prompt and final installation confirmation. A cancelled confirmation keeps
-  the verified APK for Install. Development and nightly builds open Releases
-  on a manual check. A persisted **Receive Beta previews** switch starts on for
-  a Beta build and off for a Stable build; turning it off keeps the installed
-  Beta until the next Stable release.
+- **Shell updates** come from the official feeds. A non-debuggable Stable or
+  Beta release build reads the Release manifest from [GitHub Releases](https://github.com/suraciii/neha/releases)
+  or the configured Release CDN; a non-debuggable Nightly release build reads
+  `NIGHTLY_FEED_URL + "/android-latest.json"` from the configured official
+  Nightly feed. Both check five seconds after launch and then observe a 12-hour
+  cooldown. A newer compatible version within the same track appears in a 44dp
+  native banner above the Space and in the chooser's app settings. Nothing
+  downloads until the User chooses Update. The shell streams the APK into its
+  private cache, enforces the manifest size and 128 MiB ceiling, verifies
+  SHA-256, and submits the file through `PackageInstaller`. Android owns the
+  permission prompt and final installation confirmation. A cancelled
+  confirmation keeps the verified APK for Install. Development builds, debug
+  Nightly builds, and Nightly builds without `NEHA_NIGHTLY_FEED_URL` do not
+  update automatically; a manual check reports unsupported updates (development
+  builds still open Releases). Nightly builds reject Release manifests and
+  never read Beta pointers or atom feeds. The Beta backend preference remains,
+  but the chooser no longer shows a Beta switch.
 
   A release is a calendar version without leading zeros: Stable `YYYY.M.N`
   (`2026.12.0`, tag `v2026.12.0`) or Beta `YYYY.M.N-beta.K`
@@ -139,7 +144,10 @@ Space's session and a provider sign-in still work.
   `(YYYY - 2000) * 10_000_000 + M * 100_000 + N * 100 + P`, with `P` the Beta
   number and `99` for Stable (`2026.12.0` → `261200099`, `2026.12.0-beta.1` →
   `261200001`). A nightly build is `0.0.<N>-ci.g<sha7>` with its CI run number
-  as the code, and a local build is `0.0.0-dev` with code `1`.
+  as the code, and a local build is `0.0.0-dev` with code `1`. Nightly
+  `versionCode` values are much smaller than Release values, so Android cannot
+  install a Nightly build over a Release build; uninstall the Release app
+  first. Install a Release build over a signed Nightly build directly.
 
 ## Requirements
 
@@ -200,8 +208,15 @@ but is not a distributable release.
 
 The nightly workflow reads four repository secrets: `ANDROID_KEYSTORE_BASE64`
 (the keystore, base64-encoded), `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS`,
-and `ANDROID_KEY_PASSWORD`. Without them the workflow uploads a debug preview
-APK instead of a release.
+and `ANDROID_KEY_PASSWORD`. Without them the workflow uploads a debug APK
+instead of a release and skips the R2 Nightly feed publish. Signed release
+Nightly builds publish `Neha-<version>-release.apk` and `android-latest.json`
+to `/nightly/` on the official R2 feed when the repository has
+`NEHA_NIGHTLY_FEED_URL` and the `NIGHTLY_R2_*` secrets. The workflow injects
+`NEHA_NIGHTLY_FEED_URL` into the build as `BuildConfig.NIGHTLY_FEED_URL`; the
+value must be an https URL with a path and without credentials, query,
+fragment, quotes, or backslashes. When it is empty, a Nightly build fails closed
+and does not update automatically.
 
 Verify a signed APK with the SDK's tools:
 
@@ -215,10 +230,12 @@ Verify a signed APK with the SDK's tools:
 ## Update channel
 
 `NEHA_ANDROID_UPDATE_CHANNEL` selects a build's update behaviour and accepts
-`debug`, `nightly`, or `stable`; any other value fails the build. Debug builds
-default to `debug` and release builds to `stable`. Only `stable` in a
-non-debuggable build checks for shell updates automatically; `debug` and
-`nightly` builds open the official Releases page on a manual check instead.
+`debug`, `nightly`, `beta`, or `stable`; any other value fails the build. Debug
+builds default to `debug` and release builds to `stable`. A non-debuggable
+`stable` or `beta` build checks the Release feed, and a non-debuggable `nightly`
+build checks the Nightly feed only when `NEHA_NIGHTLY_FEED_URL` is configured.
+`debug` builds and unconfigured `nightly` builds fail closed; `debug` builds
+open the official Releases page on a manual check.
 
 ## Test on an emulator
 

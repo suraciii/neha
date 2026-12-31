@@ -3,8 +3,8 @@
 
 This file is the authority for the dual-track CalVer release versions
 (`YYYY.M.N` and `YYYY.M.N-beta.K`), the deterministic Android versionCode, the
-nightly version, and the android-latest.json wire contract. APK size and
-SHA-256 always come from the APK bytes; callers cannot supply them.
+nightly version and manifest, and the android-latest.json wire contract. APK
+size and SHA-256 always come from the APK bytes; callers cannot supply them.
 
 Run with: python3 scripts/android_release.py --help
 """
@@ -28,6 +28,9 @@ VERSION_BODY = rf"{NUMBER}\.{NUMBER}\.{NUMBER}(?:-beta\.{NUMBER})?"
 VERSION_PATTERN = re.compile(VERSION_BODY)
 TAG_PATTERN = re.compile(rf"v({VERSION_BODY})")
 APK_PATTERN = re.compile(rf"Neha-({VERSION_BODY})-release\.apk")
+NIGHTLY_VERSION_BODY = r"0\.0\.([1-9][0-9]*)-ci\.g([0-9a-f]{7})"
+NIGHTLY_VERSION_PATTERN = re.compile(NIGHTLY_VERSION_BODY)
+NIGHTLY_APK_PATTERN = re.compile(rf"Neha-({NIGHTLY_VERSION_BODY})-release\.apk")
 SHA256_PATTERN = re.compile(r"[0-9a-f]{64}")
 SHA_PATTERN = re.compile(r"[0-9A-Fa-f]{7,40}")
 PACKAGE_NAME = "ai.neha.android"
@@ -85,6 +88,26 @@ def version_code(version: str) -> int:
     year, month, release, beta = parse_version(version)
     patch = 99 if beta is None else beta
     return (year - 2000) * 10_000_000 + month * 100_000 + release * 100 + patch
+
+
+def parse_nightly_version(value: str, *, label: str = "version") -> tuple[int, str]:
+    """Read one CI Nightly version and reject anything outside its contract."""
+    match = (
+        NIGHTLY_VERSION_PATTERN.fullmatch(value) if isinstance(value, str) else None
+    )
+    if match is None:
+        raise ReleaseError(
+            f"{label} {value!r} is not canonical Nightly 0.0.<run>-ci.g<sha7>; "
+            "use a positive run number without leading zeros and seven lowercase "
+            "hexadecimal commit characters"
+        )
+    run = int(match.group(1))
+    if not 1 <= run <= MAX_RUN_NUMBER:
+        raise ReleaseError(
+            f"{label} {value!r} is outside Nightly; run must be between 1 and "
+            f"{MAX_RUN_NUMBER}"
+        )
+    return run, match.group(2)
 
 
 def is_prerelease(version: str) -> bool:
@@ -297,6 +320,7 @@ def validate_manifest(
     *,
     version: str | None = None,
     min_sdk: int | None = None,
+    nightly: bool = False,
 ) -> None:
     if not isinstance(manifest, dict):
         raise ReleaseError("android-latest.json must contain one JSON object")
@@ -313,25 +337,56 @@ def validate_manifest(
             "android-latest.json has the wrong fields (" + "; ".join(details) + ")"
         )
 
-    parse_version(manifest["version"], label="manifest version")
-    if version is not None and manifest["version"] != version:
-        raise ReleaseError(
-            f"manifest version {manifest['version']!r} does not match expected {version!r}"
+    if nightly:
+        run, _ = parse_nightly_version(manifest["version"], label="manifest version")
+        if version is not None:
+            parse_nightly_version(version, label="expected version")
+            if manifest["version"] != version:
+                raise ReleaseError(
+                    f"manifest version {manifest['version']!r} does not match expected "
+                    f"{version!r}"
+                )
+        code = manifest["versionCode"]
+        if isinstance(code, bool) or not isinstance(code, int) or code != run:
+            raise ReleaseError(
+                f"manifest versionCode {code!r} must equal the Nightly run number {run}"
+            )
+        validate_min_sdk(manifest["minSdk"])
+        if min_sdk is not None and manifest["minSdk"] != min_sdk:
+            raise ReleaseError(
+                f"manifest minSdk {manifest['minSdk']} does not match expected {min_sdk}"
+            )
+        apk_name = manifest["apk"]
+        match = (
+            NIGHTLY_APK_PATTERN.fullmatch(apk_name)
+            if isinstance(apk_name, str)
+            else None
         )
-    validate_version_code(manifest["versionCode"], version=manifest["version"])
-    validate_min_sdk(manifest["minSdk"])
-    if min_sdk is not None and manifest["minSdk"] != min_sdk:
-        raise ReleaseError(
-            f"manifest minSdk {manifest['minSdk']} does not match expected {min_sdk}"
-        )
-
-    apk_name = manifest["apk"]
-    match = APK_PATTERN.fullmatch(apk_name) if isinstance(apk_name, str) else None
-    if match is None:
-        raise ReleaseError(
-            f"manifest apk {apk_name!r} is not an approved release filename; "
-            "use Neha-<version>-release.apk without leading zeros"
-        )
+        if match is None:
+            raise ReleaseError(
+                f"manifest apk {apk_name!r} is not an approved Nightly release filename; "
+                "use Neha-<version>-release.apk"
+            )
+    else:
+        parse_version(manifest["version"], label="manifest version")
+        if version is not None and manifest["version"] != version:
+            raise ReleaseError(
+                f"manifest version {manifest['version']!r} does not match expected "
+                f"{version!r}"
+            )
+        validate_version_code(manifest["versionCode"], version=manifest["version"])
+        validate_min_sdk(manifest["minSdk"])
+        if min_sdk is not None and manifest["minSdk"] != min_sdk:
+            raise ReleaseError(
+                f"manifest minSdk {manifest['minSdk']} does not match expected {min_sdk}"
+            )
+        apk_name = manifest["apk"]
+        match = APK_PATTERN.fullmatch(apk_name) if isinstance(apk_name, str) else None
+        if match is None:
+            raise ReleaseError(
+                f"manifest apk {apk_name!r} is not an approved release filename; "
+                "use Neha-<version>-release.apk without leading zeros"
+            )
     embedded_version = match.group(1)
     if embedded_version != manifest["version"]:
         raise ReleaseError(
@@ -357,9 +412,15 @@ def validate_manifest(
         )
 
 
-def build_manifest(version: str, min_sdk: int, apk: Path) -> dict[str, Any]:
-    parse_version(version)
-    code = validate_version_code(version_code(version), version=version)
+def build_manifest(
+    version: str, min_sdk: int, apk: Path, *, nightly: bool = False
+) -> dict[str, Any]:
+    if nightly:
+        run, _ = parse_nightly_version(version)
+        code = validate_version_code(run)
+    else:
+        parse_version(version)
+        code = validate_version_code(version_code(version), version=version)
     validate_min_sdk(min_sdk)
     size, sha256 = apk_digest(apk)
     manifest = {
@@ -370,7 +431,9 @@ def build_manifest(version: str, min_sdk: int, apk: Path) -> dict[str, Any]:
         "size": size,
         "sha256": sha256,
     }
-    validate_manifest(manifest, apk, version=version, min_sdk=min_sdk)
+    validate_manifest(
+        manifest, apk, version=version, min_sdk=min_sdk, nightly=nightly
+    )
     return manifest
 
 
@@ -419,6 +482,26 @@ def self_check() -> None:
         validate_manifest(manifest, apk, version="2026.12.0", min_sdk=24)
         beta = build_manifest("2026.12.0-beta.1", 24, apk)
         validate_manifest(beta, apk, version="2026.12.0-beta.1", min_sdk=24)
+        nightly = build_manifest("0.0.412-ci.gfe3c569", 24, apk, nightly=True)
+        validate_manifest(
+            nightly,
+            apk,
+            version="0.0.412-ci.gfe3c569",
+            min_sdk=24,
+            nightly=True,
+        )
+        try:
+            validate_manifest(nightly, apk)
+        except ReleaseError:
+            pass
+        else:
+            raise ReleaseError("self-check accepted a Nightly manifest on the release track")
+        try:
+            validate_manifest(manifest, apk, nightly=True)
+        except ReleaseError:
+            pass
+        else:
+            raise ReleaseError("self-check accepted a CalVer manifest on the Nightly track")
         for field, value in (("url", "https://example.invalid/update.apk"), ("sha256", "0" * 64)):
             invalid = dict(manifest)
             invalid[field] = value
@@ -470,12 +553,18 @@ def main(argv: list[str] | None = None) -> int:
     manifest.add_argument("--version", required=True, help="workspace version without the v prefix")
     manifest.add_argument("--min-sdk", type=int, required=True)
     manifest.add_argument("--output", type=Path, required=True)
+    manifest.add_argument(
+        "--nightly", action="store_true", help="generate a Nightly android-latest.json"
+    )
 
     check = commands.add_parser("check-manifest", help="validate a manifest against the APK bytes")
     check.add_argument("--manifest", type=Path, required=True)
     check.add_argument("--apk", type=Path, required=True)
     check.add_argument("--version", required=True)
     check.add_argument("--min-sdk", type=int, required=True)
+    check.add_argument(
+        "--nightly", action="store_true", help="validate a Nightly android-latest.json"
+    )
 
     badging = commands.add_parser(
         "check-badging",
@@ -539,7 +628,12 @@ def main(argv: list[str] | None = None) -> int:
                     output.write(f"latest={'true' if newest else 'false'}\n")
             print("true" if newest else "false")
         elif arguments.command == "manifest":
-            document = build_manifest(arguments.version, arguments.min_sdk, arguments.apk)
+            document = build_manifest(
+                arguments.version,
+                arguments.min_sdk,
+                arguments.apk,
+                nightly=arguments.nightly,
+            )
             write_manifest(arguments.output, document)
             print(f"wrote {arguments.output} for Neha {arguments.version}")
         elif arguments.command == "check-manifest":
@@ -549,6 +643,7 @@ def main(argv: list[str] | None = None) -> int:
                 arguments.apk,
                 version=arguments.version,
                 min_sdk=arguments.min_sdk,
+                nightly=arguments.nightly,
             )
             print(f"ok: {arguments.manifest} matches {arguments.apk}")
         elif arguments.command == "check-badging":

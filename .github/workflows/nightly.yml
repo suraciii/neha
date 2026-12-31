@@ -898,6 +898,8 @@ jobs:
       (github.event_name != 'workflow_dispatch' && needs.changes.outputs.changed == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      NIGHTLY_R2_CONFIGURED: ${{ vars.NEHA_NIGHTLY_FEED_URL != '' && secrets.NIGHTLY_R2_BUCKET != '' && secrets.NIGHTLY_R2_ENDPOINT != '' && secrets.NIGHTLY_R2_ACCESS_KEY_ID != '' && secrets.NIGHTLY_R2_SECRET_ACCESS_KEY != '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -973,6 +975,7 @@ jobs:
           just android-ffi
 
       - name: Package the Android APK
+        id: package
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
           ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
@@ -981,9 +984,11 @@ jobs:
           NEHA_ANDROID_VERSION_NAME: ${{ needs.changes.outputs.version }}
           NEHA_ANDROID_VERSION_CODE: ${{ needs.changes.outputs.version_code }}
           NEHA_ANDROID_UPDATE_CHANNEL: nightly
+          NEHA_NIGHTLY_FEED_URL: ${{ vars.NEHA_NIGHTLY_FEED_URL }}
         run: |
           set -euo pipefail
           tools="${ANDROID_HOME}/build-tools/36.0.0"
+          signed=false
           if [ -n "${ANDROID_KEYSTORE_BASE64}" ]; then
             printf '%s' "${ANDROID_KEYSTORE_BASE64}" | tr -d ' \t\r\n' | base64 -d > "$RUNNER_TEMP/neha-release.jks"
             export NEHA_ANDROID_KEYSTORE="$RUNNER_TEMP/neha-release.jks"
@@ -994,6 +999,7 @@ jobs:
             apk="apps/android/android/app/build/outputs/apk/release/app-release.apk"
             artifact="Neha-${NEHA_ANDROID_VERSION_NAME}-release.apk"
             "$tools/apksigner" verify --verbose --print-certs "$apk"
+            signed=true
           else
             echo "::notice::No Android signing secrets; packaging a debug preview APK."
             pnpm --dir apps/android run apk:debug
@@ -1019,6 +1025,8 @@ jobs:
             --version-code "$NEHA_ANDROID_VERSION_CODE" \
             --min-sdk "$min_sdk"
           cp "$apk" "$RUNNER_TEMP/$artifact"
+          echo "signed=$signed" >> "$GITHUB_OUTPUT"
+          echo "min_sdk=$min_sdk" >> "$GITHUB_OUTPUT"
 
       - name: Upload the APK
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -1027,6 +1035,106 @@ jobs:
           path: ${{ runner.temp }}/Neha-*.apk
           retention-days: 5
           if-no-files-found: error
+
+      - name: Publish the Nightly Android feed to R2
+        if: >-
+          success() &&
+          steps.package.outputs.signed == 'true' &&
+          github.ref == 'refs/heads/main' &&
+          github.event_name != 'pull_request' &&
+          env.NIGHTLY_R2_CONFIGURED == 'true'
+        shell: bash
+        env:
+          NEHA_NIGHTLY_FEED_URL: ${{ vars.NEHA_NIGHTLY_FEED_URL }}
+          NIGHTLY_R2_BUCKET: ${{ secrets.NIGHTLY_R2_BUCKET }}
+          NIGHTLY_R2_ENDPOINT: ${{ secrets.NIGHTLY_R2_ENDPOINT }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.NIGHTLY_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.NIGHTLY_R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_EC2_METADATA_DISABLED: "true"
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          VERSION: ${{ needs.changes.outputs.version }}
+          MIN_SDK: ${{ steps.package.outputs.min_sdk }}
+        run: |
+          set -euo pipefail
+          command -v aws >/dev/null 2>&1 || {
+            echo "::error::AWS CLI is required to publish the Nightly feed."
+            exit 1
+          }
+          feed="$NEHA_NIGHTLY_FEED_URL"
+          while [ "${feed%/}" != "$feed" ]; do feed="${feed%/}"; done
+          case "$feed" in
+            https://*) host_path="${feed#https://}" ;;
+            *) echo "::error::NEHA_NIGHTLY_FEED_URL must be an https:// URL"; exit 1 ;;
+          esac
+          case "$host_path" in
+            */*) prefix="${host_path#*/}/" ;;
+            *) prefix="" ;;
+          esac
+          bucket="$NIGHTLY_R2_BUCKET"
+          endpoint="$NIGHTLY_R2_ENDPOINT"
+          apk="Neha-${VERSION}-release.apk"
+          manifest="$RUNNER_TEMP/android-latest.json"
+          test -f "$RUNNER_TEMP/$apk"
+          python3 scripts/android_release.py manifest \
+            --nightly \
+            --apk "$RUNNER_TEMP/$apk" \
+            --version "$VERSION" \
+            --min-sdk "$MIN_SDK" \
+            --output "$manifest"
+          python3 scripts/android_release.py check-manifest \
+            --nightly \
+            --manifest "$manifest" \
+            --apk "$RUNNER_TEMP/$apk" \
+            --version "$VERSION" \
+            --min-sdk "$MIN_SDK"
+
+          # Step 1: upload the immutable versioned APK first.
+          aws --endpoint-url "$endpoint" s3 cp "$RUNNER_TEMP/$apk" "s3://$bucket/${prefix}${apk}" \
+            --cache-control "public, max-age=31536000, immutable"
+          # Step 2: overwrite the platform manifest last.
+          aws --endpoint-url "$endpoint" s3 cp "$manifest" "s3://$bucket/${prefix}android-latest.json" \
+            --cache-control "no-cache"
+
+          # Retain the newest five Android versions and protect the manifest's APK.
+          pointer="$(aws --endpoint-url "$endpoint" s3 cp "s3://$bucket/${prefix}android-latest.json" - 2>/dev/null || true)"
+          if [ -z "$pointer" ]; then
+            echo "::warning::Could not read the published android-latest.json; skipping retention cleanup."
+            exit 0
+          fi
+          protected="$(printf '%s\n' "$pointer" | tr -d '\r' | grep -E '"apk"[[:space:]]*:' | sed -E 's/.*"apk"[[:space:]]*:[[:space:]]*"([^"]+)".*/\1/' | tr -d "\"'" || true)"
+          if [ -z "$protected" ]; then
+            echo "::warning::android-latest.json references no APK; skipping retention cleanup."
+            exit 0
+          fi
+          if ! printf '%s\n' "$protected" | grep -Eq '^Neha-(0\.0\.[1-9][0-9]*-ci\.g[0-9a-f]+)-release\.apk$'; then
+            echo "::warning::android-latest.json does not reference a Nightly APK; skipping retention cleanup."
+            exit 0
+          fi
+          keys="$(aws --endpoint-url "$endpoint" s3api list-objects-v2 --bucket "$bucket" --prefix "$prefix" --query 'Contents[].Key' --output text | tr '\t' '\n' | tr -d '\r' || true)"
+          versions="$(printf '%s\n' "$keys" | while IFS= read -r key; do
+            [ -n "$key" ] || continue
+            rel="${key#"$prefix"}"
+            printf '%s\n' "$rel" | sed -nE 's/^Neha-(0\.0\.[1-9][0-9]*-ci\.g[0-9a-f]+)-release\.apk$/\1/p'
+          done | sort -u)"
+          if [ -z "$versions" ]; then
+            echo "::warning::Could not parse Android Nightly versions; skipping retention cleanup."
+            exit 0
+          fi
+          keep="$(printf '%s\n' "$versions" | awk -F'[.-]' '{print $3 "\t" $0}' | sort -k1,1nr | awk 'NR <= 5 { print $2 }')"
+          while IFS= read -r key; do
+            [ -n "$key" ] || continue
+            rel="${key#"$prefix"}"
+            version="$(printf '%s\n' "$rel" | sed -nE 's/^Neha-(0\.0\.[1-9][0-9]*-ci\.g[0-9a-f]+)-release\.apk$/\1/p')"
+            [ -n "$version" ] || continue
+            if grep -Fxq "$version" <<< "$keep"; then continue; fi
+            if grep -Fxq "$rel" <<< "$protected"; then continue; fi
+            echo "Removing old Nightly asset: $key"
+            if ! aws --endpoint-url "$endpoint" s3 rm "s3://$bucket/$key" --only-show-errors; then
+              echo "::warning::Failed to remove old Nightly asset: $key"
+            fi
+          done <<< "$keys"
 
   linux-amd64:
     name: Linux x86_64 binaries and tarballs

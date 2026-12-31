@@ -72,6 +72,123 @@ public class UpdateManifestTest {
     }
 
     @Test
+    public void parsesANightlyManifestAndBuildsItsFeedUrl() {
+        String version = "0.0.412-ci.gfe3c569";
+        UpdateManifest nightly = UpdateManifest.parseNightly(
+            json(version, 412, 24, "Neha-0.0.412-ci.gfe3c569-release.apk", 8812544, SHA)
+        );
+
+        assertTrue(nightly.isNightly());
+        assertEquals(412, nightly.nightlyRun());
+        assertEquals(version, nightly.version());
+        assertEquals(412, nightly.versionCode());
+        assertEquals(24, nightly.minSdk());
+        assertEquals("Neha-0.0.412-ci.gfe3c569-release.apk", nightly.apk());
+        assertEquals(8812544L, nightly.size());
+        assertEquals(SHA, nightly.sha256());
+        assertEquals(
+            "https://dl.neha.bot/nightly/Neha-0.0.412-ci.gfe3c569-release.apk",
+            nightly.apkUrl("https://dl.neha.bot/nightly/")
+        );
+        assertEquals(
+            "https://dl.neha.bot/nightly/Neha-0.0.412-ci.gfe3c569-release.apk",
+            nightly.apkUrl("https://dl.neha.bot/nightly")
+        );
+        assertThrows(IllegalArgumentException.class, () -> nightly.apkUrl());
+        assertThrows(IllegalArgumentException.class, () -> nightly.apkUrl(""));
+        assertThrows(IllegalArgumentException.class, () -> nightly.apkUrl("   "));
+        assertEquals(
+            "https://github.com/suraciii/neha/commits/main",
+            UpdateManifest.releasePageUrl(version)
+        );
+        assertTrue(UpdateManifest.isNightlyVersion(version));
+        assertFalse(UpdateManifest.isNightlyVersion("0.0.0-ci.gfe3c569"));
+        assertFalse(UpdateManifest.isNightlyVersion("0.0.65536-ci.gfe3c569"));
+        assertTrue(UpdateManifest.isApkName("Neha-0.0.412-ci.gfe3c569-release.apk"));
+        assertEquals(
+            version,
+            UpdateManifest.versionInApkName("Neha-0.0.412-ci.gfe3c569-release.apk")
+        );
+
+        UpdateManifest restored = UpdateManifest.parse(nightly.toJson());
+        assertTrue(restored.isNightly());
+        assertEquals(version, restored.version());
+        assertEquals(412, restored.versionCode());
+        assertEquals(SHA, restored.sha256());
+    }
+
+    @Test
+    public void rejectsMalformedNightlyManifests() {
+        assertInvalid(json("0.0.0-ci.gfe3c569", 1, 24, "Neha-0.0.0-ci.gfe3c569-release.apk", 1, SHA));
+        assertInvalid(json("0.0.0412-ci.gfe3c569", 412, 24, "Neha-0.0.0412-ci.gfe3c569-release.apk", 1, SHA));
+        assertInvalid(json("0.0.412-ci.gFE3C569", 412, 24, "Neha-0.0.412-ci.gFE3C569-release.apk", 1, SHA));
+        assertInvalid(json("0.0.412-ci.gfe3c56", 412, 24, "Neha-0.0.412-ci.gfe3c56-release.apk", 1, SHA));
+        assertInvalid(json("0.0.412-ci.gfe3c5690", 412, 24, "Neha-0.0.412-ci.gfe3c5690-release.apk", 1, SHA));
+        assertInvalid(json("0.0.412-ci.local", 1, 24, "Neha-0.0.412-ci.local-release.apk", 1, SHA));
+        assertInvalid(json("0.0.412", 412, 24, "Neha-0.0.412-release.apk", 1, SHA));
+        assertInvalid(json("0.0.65536-ci.gfe3c569", 65536, 24, "Neha-0.0.65536-ci.gfe3c569-release.apk", 1, SHA));
+        assertInvalid(json("0.0.412-ci.gfe3c569", 411, 24, "Neha-0.0.412-ci.gfe3c569-release.apk", 1, SHA));
+        assertInvalid(json("0.0.412-ci.gfe3c569", 413, 24, "Neha-0.0.412-ci.gfe3c569-release.apk", 1, SHA));
+        assertInvalid(json("0.0.412-ci.gfe3c569", 412, 24, "Neha-0.0.413-ci.gfe3c569-release.apk", 1, SHA));
+        assertInvalid(json("0.0.412-ci.gfe3c569", 412, 24, "Neha-0.0.412-ci.gfe3c569-debug.apk", 1, SHA));
+        assertInvalid(json("0.0.412-ci.gfe3c569", 412, 24, "Neha-0.0.412-ci.gfe3c569.apk", 1, SHA));
+        assertInvalid(json("0.0.412-ci.gfe3c569", 412, 24, "Neha-0.0.412-ci.g0123456-release.apk", 1, SHA));
+        assertInvalid(json("0.0.412-ci.gfe3c569", 412, 24, "Neha-0.0.412-ci.gfe3c569-release.apk", 0, SHA));
+        assertInvalid(
+            json("0.0.412-ci.gfe3c569", 412, 24, "Neha-0.0.412-ci.gfe3c569-release.apk", 1, SHA)
+                .replace("\"versionCode\":412", "\"versionCode\":412,\"extra\":true")
+        );
+    }
+
+    @Test
+    public void nightlyUpdatesAdvanceOnlyWithinTheNightlyTrack() {
+        UpdateManifest next = UpdateManifest.parseNightly(
+            json("0.0.413-ci.gabcdef0", 413, 24, "Neha-0.0.413-ci.gabcdef0-release.apk", 1, SHA)
+        );
+        assertTrue(next.isNewerThan(412, "0.0.412-ci.gfe3c569"));
+        assertFalse(next.isNewerThan(413, "0.0.413-ci.gabcdef0"));
+
+        UpdateManifest sameRunDifferentSha = UpdateManifest.parseNightly(
+            json("0.0.412-ci.gabcdef0", 412, 24, "Neha-0.0.412-ci.gabcdef0-release.apk", 1, SHA)
+        );
+        assertFalse(sameRunDifferentSha.isNewerThan(412, "0.0.412-ci.gfe3c569"));
+
+        UpdateManifest older = UpdateManifest.parseNightly(
+            json("0.0.411-ci.gabcdef0", 411, 24, "Neha-0.0.411-ci.gabcdef0-release.apk", 1, SHA)
+        );
+        assertFalse(older.isNewerThan(412, "0.0.412-ci.gfe3c569"));
+
+        assertFalse(next.isNewerThan(261200099, "2026.12.0"));
+        assertFalse(next.isNewerThan(261200099, "2026.12.0-beta.1"));
+        assertFalse(next.isNewerThan(0, "0.0.412-ci.gfe3c569"));
+        assertFalse(next.isNewerThan(412, "0.0.412-ci.local"));
+        assertFalse(next.isNewerThan(412, "0.0.0412-ci.gfe3c569"));
+
+        UpdateManifest release = UpdateManifest.parseRelease(
+            json("2026.12.1", 261200199, 24, "Neha-2026.12.1-release.apk", 1, SHA)
+        );
+        assertFalse(release.isNewerThan(412, "0.0.412-ci.gfe3c569"));
+    }
+
+    @Test
+    public void releaseAndNightlyParsersRejectEachOthersManifest() {
+        String releaseJson = json("2026.12.1", 261200199, 24, "Neha-2026.12.1-release.apk", 1, SHA);
+        String nightlyJson = json(
+            "0.0.412-ci.gfe3c569",
+            412,
+            24,
+            "Neha-0.0.412-ci.gfe3c569-release.apk",
+            1,
+            SHA
+        );
+        assertFalse(UpdateManifest.parse(releaseJson).isNightly());
+        assertTrue(UpdateManifest.parse(nightlyJson).isNightly());
+        assertThrows(IllegalArgumentException.class, () -> UpdateManifest.parseRelease(nightlyJson));
+        assertThrows(IllegalArgumentException.class, () -> UpdateManifest.parseNightly(releaseJson));
+        assertInvalidCode("0.0.412-ci.gfe3c569");
+    }
+
+    @Test
     public void readsReleaseTagsFromTheFeedLinkNotTheEditableTitle() {
         // A real releases.atom entry names its tag in the alternate link; the
         // title is a release name an Admin can change to anything.
