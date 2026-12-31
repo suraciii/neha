@@ -225,7 +225,7 @@ fn computer_background_refusal(limit: usize, stoppable_here: usize) -> String {
         )
     } else {
         format!(
-            "This Computer already has {limit}/{limit} running background processes (none in this conversation, so process_stop here cannot free one). Starts are not queued. Do not sleep, poll, or bypass with '&'/'nohup'/'setsid'; call schedule_wake to retry later, use another available Computer, or tell the User they can stop a process in Activity -> Background processes (or raise the limit in Settings -> Computers)."
+            "This Computer already has {limit}/{limit} running background processes (none in this conversation, so process_stop here cannot free one). Starts are not queued. Do not sleep, poll, or bypass with '&'/'nohup'/'setsid'; call schedule_wake to retry later, use another available Computer, or tell the User they can stop a process in Activity -> Background processes."
         )
     }
 }

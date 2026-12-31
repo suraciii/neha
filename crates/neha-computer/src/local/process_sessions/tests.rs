@@ -465,7 +465,7 @@ async fn a_computer_background_limit_spans_bots_without_leaking_other_bots() {
             && refused.contains("Do not sleep")
             && refused.contains("schedule_wake")
             && refused.contains("Activity -> Background processes")
-            && refused.contains("Settings -> Computers")
+            && !refused.contains("Settings -> Computers")
             && !refused.contains("wait for one to finish")
             && !refused.contains("Activity -> Computer"),
         "{refused}"
@@ -537,7 +537,7 @@ async fn an_exited_background_process_releases_its_slot_and_keeps_its_output_rea
         .expect_err("the running background process still holds the slot");
     assert_eq!(
         refused,
-        "This Computer already has 1/1 running background processes (none in this conversation, so process_stop here cannot free one). Starts are not queued. Do not sleep, poll, or bypass with '&'/'nohup'/'setsid'; call schedule_wake to retry later, use another available Computer, or tell the User they can stop a process in Activity -> Background processes (or raise the limit in Settings -> Computers)."
+        "This Computer already has 1/1 running background processes (none in this conversation, so process_stop here cannot free one). Starts are not queued. Do not sleep, poll, or bypass with '&'/'nohup'/'setsid'; call schedule_wake to retry later, use another available Computer, or tell the User they can stop a process in Activity -> Background processes."
     );
 
     // The exited session's output stays readable while it is retained.
