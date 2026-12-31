@@ -21,7 +21,9 @@ import type {
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import {
+  classifyDeploymentCreditState,
   deploymentCreditGateOf,
+  deploymentCreditScopeForModel,
   isDeploymentModelBlocked,
   modelSourceLabel,
 } from "@/shared/lib/models";
@@ -182,9 +184,16 @@ export default function ChatModelValue(props: {
     }
     const gate = deploymentCreditGateOf(props.deploymentCredit);
     if (isDeploymentModelBlocked(model, gate)) {
-      return gate.suspended
+      const state = classifyDeploymentCreditState({
+        conversationReady: true,
+        connectionAvailable: true,
+        quotaKnown: true,
+        credit: props.deploymentCredit,
+        scope: deploymentCreditScopeForModel(model),
+      }).state;
+      return state === "suspended"
         ? "deploymentSuspended"
-        : gate.globalPaused
+        : state === "paused"
           ? "deploymentPaused"
           : "needsCredits";
     }
@@ -218,8 +227,15 @@ export default function ChatModelValue(props: {
     if (mark === "deploymentSuspended") return t("chat.quotaBanner.creditSuspendedMember");
     if (mark === "deploymentPaused") return t("chat.quotaBanner.creditPausedMember");
     if (mark === "needsCredits") {
+      const state = classifyDeploymentCreditState({
+        conversationReady: true,
+        connectionAvailable: true,
+        quotaKnown: true,
+        credit: props.deploymentCredit,
+        scope: { kind: "paid_deployment" },
+      }).state;
       return t(
-        props.deploymentCredit?.granted_micro_usd === 0
+        state === "unfunded"
           ? "chat.quotaBanner.creditUnfundedMember"
           : "chat.quotaBanner.creditExhaustedMember",
       );

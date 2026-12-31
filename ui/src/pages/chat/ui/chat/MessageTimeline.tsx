@@ -142,6 +142,7 @@ export interface MessageTimelineView {
   // The Operator contact link a Space Owner or Admin may use for more credit.
   billingSupportUrl?: string | null;
   deploymentCredit?: AccountCreditSummary | null;
+  connectionAvailable?: boolean;
   hasDeploymentModels?: boolean;
   deploymentModelBlocked?: boolean;
   quotaBannerShown?: boolean;
@@ -1601,9 +1602,16 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     singleChat,
   };
 
+  const loadState = () =>
+    chat.session.conversationLoadState?.() ??
+    (chat.session.conversationLoaded() ? "ready" : "loading");
+  const loadingConversation = () => loadState() !== "ready" && loadState() !== "failed";
+  const failedConversation = () => loadState() === "failed";
+  const readyConversation = () => loadState() === "ready";
+
   const Stream = () => (
     <div
-      class={`chat__stream${chat.session.conversationLoaded() ? "" : " chat__stream--loading"}${
+      class={`chat__stream${loadingConversation() ? " chat__stream--loading" : ""}${
         groupStream() ? " chat__stream--group" : ""
       }`}
       ref={(element) => {
@@ -1613,235 +1621,254 @@ export default function MessageTimeline(props: MessageTimelineProps) {
       }}
       onScroll={onStreamScroll}
     >
-      <Show when={singleChat() && props.actions.onQuoteSelection}>
-        {(take) => (
-          <QuoteSelection
-            root={() => streamEl}
-            conversationId={chat.session.conversationId()}
-            disabled={chat.chrome.retiring() || chat.session.submitting() || props.view.voiceActive}
-            onQuote={take()}
-          />
-        )}
-      </Show>
-      <Show when={!chat.session.conversationLoaded()}>
+      <Show when={loadingConversation()}>
         <div class="chat__loading" role="status">
           {t("chat.loading")}
         </div>
       </Show>
-      <Show
-        when={props.timeline.hasContent()}
-        fallback={
-          <Show when={!props.view.hideEmpty} fallback={null}>
-            <TimelineEmptyState
-              view={props.view}
-              status={props.status}
-              onSuggest={props.actions.onSuggest}
-              sharedBotOwnerName={sharedBotOwnerName()}
-              suggestions={shownSuggestions()}
-              suggestionsLive={suggestionsLive()}
-              onSuggestionsBox={(element) => {
-                suggestionsBox = element;
-              }}
-            />
-          </Show>
-        }
-      >
-        <Show when={chat.session.hasEarlierMessages() && chat.session.onLoadEarlierMessages()}>
-          <div class="chat__load-earlier">
-            <Button
-              class="chat__load-earlier-btn"
-              disabled={chat.session.loadingEarlierMessages() === true}
-              ariaBusy={chat.session.loadingEarlierMessages() === true}
-              onClick={async () => {
-                if (!chat.session.onLoadEarlierMessages()) return;
-                props.timeline.pauseFollowFoot();
-                const el = streamEl;
-                const beforeHeight = el?.scrollHeight ?? 0;
-                const beforeTop = el?.scrollTop ?? 0;
-                const loaded = await chat.session.onLoadEarlierMessages()?.();
-                if (loaded !== false && el) {
-                  queueMicrotask(() => {
-                    const delta = el.scrollHeight - beforeHeight;
-                    if (delta > 0) el.scrollTop = beforeTop + delta;
-                  });
-                }
-              }}
-            >
-              {chat.session.loadingEarlierMessages() ? t("common.working") : t("chat.loadEarlier")}
-            </Button>
-          </div>
-        </Show>
-        <For each={visibleRows()}>
-          {(row, index) => (
-            <MessageRow
-              row={row}
-              index={index}
-              view={props.view}
-              actions={props.actions}
-              stream={rowStream}
-            />
-          )}
-        </For>
-
-        {/* Cards with no recorded cursor or arriving after the latest Message
-            finish the stream in order. */}
-        <For each={cardsTrailing()}>
-          {(item) => (
-            <MessageCardSlot
-              item={item}
-              identity={props.identity}
-              status={props.status}
-              ephemeralSubmitted={ephemeralSubmitted()}
-              threadSourceFor={approvalThreadSource}
-              onOpenCredential={(request, trigger) => {
-                credentialTrigger = trigger;
-                setOpenCredentialId(request.request);
-              }}
-            />
-          )}
-        </For>
-
-        <Show when={props.status.controlRequest()}>
-          {(card) => (
-            <ControlRequestCard
-              botName={props.status.botName()}
-              botPicture={chat.team.bot()?.picture ?? undefined}
-              waitId={card().request ?? card().run}
-              text={card().text}
-              accepted={card().accepted}
-              pending={chat.session.controlRequestPending()}
-              canControl={canControl()}
-              localAssistance={localAssistance()}
-              readOnly={unavailable()}
-              onDecide={(takeControl, assistance) =>
-                chat.session.onControlRequest(card().run, takeControl, assistance)
-              }
-            />
-          )}
-        </Show>
-
-        {/* One waiting card at a time: the first that waits, with its place
-            among the others and the way to them. */}
-        <Show when={props.timeline.current()}>{currentApproval}</Show>
-
-        <Show when={chat.session.stopped()}>{(stopped) => activityRow(stopped, true)}</Show>
-        <Show when={props.status.failed()}>
-          <CurrentActivity />
-        </Show>
-
-        <Show when={blockedOnboarding()}>
-          {(blocked) => (
-            <Loading fallback={null}>
-              <ChatModelOnboarding
-                bot={blocked().bot}
-                readiness={blocked().readiness}
-                account={chat.workspace.account()}
-                privateOwnBot={props.view.privateOwnBot === true}
-                allowPersonalProviders={props.view.allowPersonalProviders === true}
-                personalModelDisabled={props.view.personalModelDisabled === true}
-                hasMessages={true}
-                vendors={chat.workspace.vendors() ?? []}
-                vendorsLoading={chat.workspace.vendorsLoading()}
-                deploymentCredit={props.view.deploymentCredit ?? null}
-                hasDeploymentModels={props.view.hasDeploymentModels === true}
-                deploymentModelBlocked={props.view.deploymentModelBlocked === true}
-                quotaBannerShown={props.view.quotaBannerShown === true}
-                billingUrl={chat.workspace.billingUrl() ?? null}
-                billingSupportUrl={props.view.billingSupportUrl ?? null}
-                providerBusy={chat.workspace.providerBusy() === true}
-                providerError={chat.workspace.error()}
-                readFailed={chat.workspace.readFailed()}
-                onRetryWorkspace={chat.workspace.onRetryWorkspace}
-                onRecheckWorkspace={chat.workspace.onRecheckWorkspace}
-                onConnectVendor={chat.workspace.onConnectVendor}
-                onProvider={chat.workspace.onConnectProvider}
-                onPreviewProvider={chat.workspace.onPreviewProvider}
-                onTestProvider={chat.workspace.onTestProvider}
-                onOpenModelsSettings={chat.actions.onOpenModelsSettings}
-              />
-            </Loading>
-          )}
-        </Show>
-
-        <Show when={!chat.team.group() && !unavailable() && props.view.justConnected}>
-          <p class="chat-onboarding__ready-note" role="status">
-            {t("chat.onboarding.readyContinue")}
-          </p>
-        </Show>
+      <Show when={failedConversation()}>
+        <div class="chat__load-failed" role="status" aria-live="polite">
+          <p class="chat__load-failed-title">{t("chat.loadFailed.title")}</p>
+          <button
+            type="button"
+            class="chat__load-failed-retry"
+            onClick={() => chat.session.onRetryConversation?.()}
+          >
+            {t("boot.retry")}
+          </button>
+        </div>
       </Show>
+      <Show when={readyConversation()}>
+        <Show when={singleChat() && props.actions.onQuoteSelection}>
+          {(take) => (
+            <QuoteSelection
+              root={() => streamEl}
+              conversationId={chat.session.conversationId()}
+              disabled={
+                chat.chrome.retiring() || chat.session.submitting() || props.view.voiceActive
+              }
+              onQuote={take()}
+            />
+          )}
+        </Show>
+        <Show
+          when={props.timeline.hasContent()}
+          fallback={
+            <Show when={!props.view.hideEmpty} fallback={null}>
+              <TimelineEmptyState
+                view={props.view}
+                status={props.status}
+                onSuggest={props.actions.onSuggest}
+                sharedBotOwnerName={sharedBotOwnerName()}
+                suggestions={shownSuggestions()}
+                suggestionsLive={suggestionsLive()}
+                onSuggestionsBox={(element) => {
+                  suggestionsBox = element;
+                }}
+              />
+            </Show>
+          }
+        >
+          <Show when={chat.session.hasEarlierMessages() && chat.session.onLoadEarlierMessages()}>
+            <div class="chat__load-earlier">
+              <Button
+                class="chat__load-earlier-btn"
+                disabled={chat.session.loadingEarlierMessages() === true}
+                ariaBusy={chat.session.loadingEarlierMessages() === true}
+                onClick={async () => {
+                  if (!chat.session.onLoadEarlierMessages()) return;
+                  props.timeline.pauseFollowFoot();
+                  const el = streamEl;
+                  const beforeHeight = el?.scrollHeight ?? 0;
+                  const beforeTop = el?.scrollTop ?? 0;
+                  const loaded = await chat.session.onLoadEarlierMessages()?.();
+                  if (loaded !== false && el) {
+                    queueMicrotask(() => {
+                      const delta = el.scrollHeight - beforeHeight;
+                      if (delta > 0) el.scrollTop = beforeTop + delta;
+                    });
+                  }
+                }}
+              >
+                {chat.session.loadingEarlierMessages()
+                  ? t("common.working")
+                  : t("chat.loadEarlier")}
+              </Button>
+            </div>
+          </Show>
+          <For each={visibleRows()}>
+            {(row, index) => (
+              <MessageRow
+                row={row}
+                index={index}
+                view={props.view}
+                actions={props.actions}
+                stream={rowStream}
+              />
+            )}
+          </For>
 
-      {/* Rendered once outside the split chronological `<For>` lists so a new
+          {/* Cards with no recorded cursor or arriving after the latest Message
+            finish the stream in order. */}
+          <For each={cardsTrailing()}>
+            {(item) => (
+              <MessageCardSlot
+                item={item}
+                identity={props.identity}
+                status={props.status}
+                ephemeralSubmitted={ephemeralSubmitted()}
+                threadSourceFor={approvalThreadSource}
+                onOpenCredential={(request, trigger) => {
+                  credentialTrigger = trigger;
+                  setOpenCredentialId(request.request);
+                }}
+              />
+            )}
+          </For>
+
+          <Show when={props.status.controlRequest()}>
+            {(card) => (
+              <ControlRequestCard
+                botName={props.status.botName()}
+                botPicture={chat.team.bot()?.picture ?? undefined}
+                waitId={card().request ?? card().run}
+                text={card().text}
+                accepted={card().accepted}
+                pending={chat.session.controlRequestPending()}
+                canControl={canControl()}
+                localAssistance={localAssistance()}
+                readOnly={unavailable()}
+                onDecide={(takeControl, assistance) =>
+                  chat.session.onControlRequest(card().run, takeControl, assistance)
+                }
+              />
+            )}
+          </Show>
+
+          {/* One waiting card at a time: the first that waits, with its place
+            among the others and the way to them. */}
+          <Show when={props.timeline.current()}>{currentApproval}</Show>
+
+          <Show when={chat.session.stopped()}>{(stopped) => activityRow(stopped, true)}</Show>
+          <Show when={props.status.failed()}>
+            <CurrentActivity />
+          </Show>
+
+          <Show when={blockedOnboarding()}>
+            {(blocked) => (
+              <Loading fallback={null}>
+                <ChatModelOnboarding
+                  bot={blocked().bot}
+                  readiness={blocked().readiness}
+                  account={chat.workspace.account()}
+                  privateOwnBot={props.view.privateOwnBot === true}
+                  allowPersonalProviders={props.view.allowPersonalProviders === true}
+                  personalModelDisabled={props.view.personalModelDisabled === true}
+                  hasMessages={true}
+                  vendors={chat.workspace.vendors() ?? []}
+                  vendorsLoading={chat.workspace.vendorsLoading()}
+                  deploymentCredit={props.view.deploymentCredit ?? null}
+                  connectionAvailable={props.view.connectionAvailable}
+                  hasDeploymentModels={props.view.hasDeploymentModels === true}
+                  deploymentModelBlocked={props.view.deploymentModelBlocked === true}
+                  quotaBannerShown={props.view.quotaBannerShown === true}
+                  billingUrl={chat.workspace.billingUrl() ?? null}
+                  billingSupportUrl={props.view.billingSupportUrl ?? null}
+                  providerBusy={chat.workspace.providerBusy() === true}
+                  providerError={chat.workspace.error()}
+                  readFailed={chat.workspace.readFailed()}
+                  onRetryWorkspace={chat.workspace.onRetryWorkspace}
+                  onRecheckWorkspace={chat.workspace.onRecheckWorkspace}
+                  onConnectVendor={chat.workspace.onConnectVendor}
+                  onProvider={chat.workspace.onConnectProvider}
+                  onPreviewProvider={chat.workspace.onPreviewProvider}
+                  onTestProvider={chat.workspace.onTestProvider}
+                  onOpenModelsSettings={chat.actions.onOpenModelsSettings}
+                />
+              </Loading>
+            )}
+          </Show>
+
+          <Show when={!chat.team.group() && !unavailable() && props.view.justConnected}>
+            <p class="chat-onboarding__ready-note" role="status">
+              {t("chat.onboarding.readyContinue")}
+            </p>
+          </Show>
+        </Show>
+
+        {/* Rendered once outside the split chronological `<For>` lists so a new
           Message moving a waiting Card from trailing into before-Message never
           unmounts an open secure-form dialog mid-typing. */}
-      <Show when={openCredentialId()} keyed>
-        {(requestId) => {
-          const currentRequest = () =>
-            chat.session.credentials().find((item) => item.request === requestId) ?? null;
-          return (
-            <Show when={currentRequest()}>
-              {(request) => {
-                const bot = () => props.identity.botOf(request().bot);
-                return (
-                  <CredentialDialog
-                    request={request()}
-                    botName={bot()?.name ?? props.identity.botNameOf(request().bot)}
-                    botPicture={bot()?.picture}
-                    entries={chat.session.vaultEntries()}
-                    pending={chat.session.answering() === requestId}
-                    readOnly={unavailable() || chat.chrome.retiring() === true}
-                    restoreFocus={() => {
-                      if (credentialTrigger?.isConnected) return credentialTrigger;
-                      return (
-                        streamEl?.querySelector<HTMLElement>(
-                          `article[data-request="${requestId}"] button`,
-                        ) ??
-                        streamEl?.querySelector<HTMLElement>(
-                          `article[data-request="${requestId}"]`,
-                        ) ??
-                        undefined
-                      );
-                    }}
-                    onClose={() => setOpenCredentialId(null)}
-                    onSave={(req, submission) => {
-                      if (submission.ephemeral) {
-                        setEphemeralSubmitted((current) => ({
-                          ...current,
-                          [req.request]: true,
-                        }));
-                      }
-                      chat.session.onSaveCredential(req, submission);
-                    }}
-                    onSubmitReset={(id) => {
-                      setEphemeralSubmitted((current) => {
-                        if (!current[id]) return current;
-                        const next = { ...current };
-                        delete next[id];
-                        return next;
-                      });
-                    }}
-                    onGrant={chat.session.onGrantCredential}
-                    onDecline={chat.session.onDeclineCredential}
-                  />
-                );
-              }}
-            </Show>
-          );
-        }}
-      </Show>
-      {/* A one-pixel end mark at the very end of a Group's stream. One
+        <Show when={openCredentialId()} keyed>
+          {(requestId) => {
+            const currentRequest = () =>
+              chat.session.credentials().find((item) => item.request === requestId) ?? null;
+            return (
+              <Show when={currentRequest()}>
+                {(request) => {
+                  const bot = () => props.identity.botOf(request().bot);
+                  return (
+                    <CredentialDialog
+                      request={request()}
+                      botName={bot()?.name ?? props.identity.botNameOf(request().bot)}
+                      botPicture={bot()?.picture}
+                      entries={chat.session.vaultEntries()}
+                      pending={chat.session.answering() === requestId}
+                      readOnly={unavailable() || chat.chrome.retiring() === true}
+                      restoreFocus={() => {
+                        if (credentialTrigger?.isConnected) return credentialTrigger;
+                        return (
+                          streamEl?.querySelector<HTMLElement>(
+                            `article[data-request="${requestId}"] button`,
+                          ) ??
+                          streamEl?.querySelector<HTMLElement>(
+                            `article[data-request="${requestId}"]`,
+                          ) ??
+                          undefined
+                        );
+                      }}
+                      onClose={() => setOpenCredentialId(null)}
+                      onSave={(req, submission) => {
+                        if (submission.ephemeral) {
+                          setEphemeralSubmitted((current) => ({
+                            ...current,
+                            [req.request]: true,
+                          }));
+                        }
+                        chat.session.onSaveCredential(req, submission);
+                      }}
+                      onSubmitReset={(id) => {
+                        setEphemeralSubmitted((current) => {
+                          if (!current[id]) return current;
+                          const next = { ...current };
+                          delete next[id];
+                          return next;
+                        });
+                      }}
+                      onGrant={chat.session.onGrantCredential}
+                      onDecline={chat.session.onDeclineCredential}
+                    />
+                  );
+                }}
+              </Show>
+            );
+          }}
+        </Show>
+        {/* A one-pixel end mark at the very end of a Group's stream. One
           IntersectionObserver rooted at the stream watches only this element:
           any row that grows (an image group opening, a chart painting, a
           reply arriving) pushes it out of view, which tells the timeline to
           keep the foot. */}
-      <Show when={groupStream()}>
-        <div
-          class="chat__stream-end"
-          aria-hidden="true"
-          ref={(element) => {
-            streamEndEl = element;
-            setStreamEnd(element);
-          }}
-        />
+        <Show when={groupStream()}>
+          <div
+            class="chat__stream-end"
+            aria-hidden="true"
+            ref={(element) => {
+              streamEndEl = element;
+              setStreamEnd(element);
+            }}
+          />
+        </Show>
       </Show>
     </div>
   );

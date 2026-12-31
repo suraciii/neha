@@ -1320,7 +1320,8 @@ describe("ChatView reading, welcome, and quotas", () => {
     Object.defineProperty(stream, "scrollHeight", { configurable: true, value: 1000 });
     expect(element(screen.container, ".chat__loading")).toBeTruthy();
     expect(stream.classList.contains("chat__stream--loading")).toBe(true);
-    expect(screen.container.querySelector(".chat-row")).toBeTruthy();
+    // Loading is its own exclusive branch: no rows render before the stream is ready.
+    expect(screen.container.querySelector(".chat-row")).toBeNull();
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(stream.scrollTop).toBe(0);
 
@@ -1724,11 +1725,12 @@ describe("ChatView reading, welcome, and quotas", () => {
       models: [chatModel("m1", "GPT-5", true)],
       computer: { ...computer, kind: "hosted" },
     });
-    await waitFor(() =>
-      expect(screen.container.querySelector(".chat__quota-banner")?.textContent).toContain(
-        "Your Account Credits are used up",
-      ),
-    );
+    const quotaBanner = await waitFor(() => {
+      const found = screen.container.querySelector(".chat__quota-banner");
+      expect(found?.textContent).toContain("Your Account Credits are used up");
+      return found;
+    });
+    expect(quotaBanner?.classList.contains("banner--warning")).toBe(true);
     const banner = screen.container.querySelector(".chat__quota-banner")?.textContent ?? "";
     expect(banner).toContain(
       "The Hosted Computer stopped; files in its working directory are kept",

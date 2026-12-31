@@ -136,6 +136,7 @@ export default function ChatPage(props: ChatPageProps) {
     refreshQuestions,
     refreshComputers,
     refreshConversation,
+    retryConversation,
     loadEarlierMessages,
     readQuoteSource,
   } = page.actions;
@@ -752,7 +753,8 @@ export default function ChatPage(props: ChatPageProps) {
           const viewPorts: ChatViewProps = {
             session: {
               conversationId: () => pane.id,
-              conversationLoaded: () => retiring() || chat.conversationLoaded,
+              conversationLoadState: () => (retiring() ? "ready" : chat.conversationLoadState),
+              conversationLoaded: () => retiring() || chat.conversationLoadState === "ready",
               hasEarlierMessages: () => !retiring() && chat.hasEarlierMessages,
               detachedMessageIds: () =>
                 shown(
@@ -895,6 +897,9 @@ export default function ChatPage(props: ChatPageProps) {
                 return onBotModel(known.id, model, thinking);
               },
               onRefreshConversation: refreshConversation,
+              onRetryConversation: () => {
+                if (!retiring()) void retryConversation();
+              },
             },
             workspace: {
               account,

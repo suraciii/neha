@@ -196,6 +196,12 @@ describe("actionable protocol and API error mapping", () => {
     );
   });
 
+  it("maps an HTTP TimeoutError to the unreachable copy", () => {
+    expect(messageFor(new DOMException("The request timed out.", "TimeoutError"))).toBe(
+      "Can’t connect right now. Check your connection and try again.",
+    );
+  });
+
   it("ignores Object.prototype keys in untrusted error codes", () => {
     for (const code of ["toString", "constructor", "valueOf", "__proto__"]) {
       expect(messageFor(new ProtocolError(code, "raw"))).toBe(

@@ -166,6 +166,13 @@ export function messageFor(reason: unknown): string {
     }
     return t("error.generic");
   }
+  if (
+    (reason instanceof Error ||
+      (typeof DOMException !== "undefined" && reason instanceof DOMException)) &&
+    (reason as { name?: unknown }).name === "TimeoutError"
+  ) {
+    return t("error.unreachable");
+  }
   if (reason instanceof ApiError) {
     const field = credentialFieldMessage(reason.code);
     if (field !== null) return field;

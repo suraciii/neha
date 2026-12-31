@@ -108,10 +108,13 @@ describe("the takeover Card", () => {
 
     expect(card(view)?.textContent).toContain("Scout");
     expect(card(view)?.textContent).toContain("asks you to take control");
-    // The takeover Card draws the same avatar as the Chat header.
-    expect(
-      card(view)?.querySelector("svg[data-grokbot-shape]")?.getAttribute("data-grokbot-shape"),
-    ).toBe("cloud");
+    // The takeover Card draws the same avatar as the Chat header. The engine
+    // is a lazy chunk, so wait for the shared picture to paint.
+    await waitFor(() =>
+      expect(
+        card(view)?.querySelector("svg[data-grokbot-shape]")?.getAttribute("data-grokbot-shape"),
+      ).toBe("cloud"),
+    );
     expect(element(view, ".chat__head .bav svg").getAttribute("data-grokbot-shape")).toBe("cloud");
     expect(card(view)?.textContent).toContain("Sign in to the bank, then tell me.");
     expect(cardButtons(view).map((button) => button.textContent)).toEqual([

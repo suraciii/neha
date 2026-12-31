@@ -1,8 +1,6 @@
 import { createEffect, createMemo, createSignal, onCleanup, untrack } from "solid-js";
 import type {
-  Bot,
   ComputerCapability,
-  Model,
   ProviderScope,
   QuotaStatusResult,
   ThinkingLevel,
@@ -14,9 +12,13 @@ import {
   type BotModelReadiness,
   botModelReadiness,
   botPersonalModelDisabled,
+  classifyDeploymentCreditState,
+  creditActionKind as creditActionKindFor,
+  type DeploymentCreditScope,
   deploymentCreditGateOf,
+  deploymentCreditScopeForBot,
+  deploymentCreditScopeForGroup,
   isDeploymentModelBlocked,
-  isFreeDeploymentModel,
   modelUsable,
   resolvedBotModel,
 } from "@/shared/lib/models";
@@ -40,6 +42,28 @@ export function useChatModelQuota(
   const quotaStatus = (): QuotaStatusResult | null => {
     const shared = ports.workspace.quotaStatus();
     return shared !== undefined ? shared : localQuotaStatus();
+  };
+  // Browser connectivity is reactive so a credit banner yields the moment the
+  // device goes offline or the command socket drops.
+  const [online, setOnline] = createSignal(
+    typeof navigator === "undefined" ? true : navigator.onLine !== false,
+  );
+  if (typeof window !== "undefined") {
+    const markOnline = () => setOnline(true);
+    const markOffline = () => setOnline(false);
+    window.addEventListener("online", markOnline);
+    window.addEventListener("offline", markOffline);
+    onCleanup(() => {
+      window.removeEventListener("online", markOnline);
+      window.removeEventListener("offline", markOffline);
+    });
+  }
+  const connectionAvailable = (): boolean => {
+    if (!online()) return false;
+    const commands = ports.workspace.commands;
+    if (typeof commands?.connectionState === "function") return commands.connectionState();
+    if (typeof commands?.isConnected === "function") return commands.isConnected();
+    return true;
   };
   const [computerCapability, setComputerCapability] = createSignal<ComputerCapability | null>(null);
   const [dismissedQuotaKey, setDismissedQuotaKey] = createSignal<string | null>(null);
@@ -138,6 +162,8 @@ export function useChatModelQuota(
   // the viewer's own monthly amount never stands in for the owner's limit.
   const ownsBilledComputer = (): boolean =>
     billedComputer() && ports.session.computer()?.owner === ports.workspace.account().id;
+  const ownsHostedComputer = (): boolean =>
+    hostedComputer() && ports.session.computer()?.owner === ports.workspace.account().id;
   const viewerIsAdmin = (): boolean =>
     ports.workspace.account().role === "owner" || ports.workspace.account().role === "admin";
   // Compute has its own Deployment switch, independent of the Model pause. The
@@ -247,37 +273,6 @@ export function useChatModelQuota(
     return resolved ? (resolved.scope ?? "space") : null;
   });
 
-  // In a Group Chat `ports.bot` is null; inspect the Models resolved by the
-  // Group's Bot members (falling back to the Space default Model when the
-  // Group has no Bot members) so Free Deployment Models and BYOK Spaces do not
-  // trigger false Deployment credit or pause banners.
-  const groupModelState = createMemo(() => {
-    const group = ports.team.group();
-    const models = ports.workspace.models();
-    if (!group || !models) return null;
-    const botById = new Map((ports.team.bots() ?? []).map((bot) => [bot.id, bot]));
-    const memberBots = group.members
-      .filter((entry) => entry.member.kind === "bot")
-      .map((entry) => botById.get(entry.member.id))
-      .filter((bot): bot is Bot => bot !== undefined);
-    const spaceDefault = models.find(
-      (known) => known.is_default && (known.scope ?? "space") !== "personal",
-    );
-    const resolved: (Model | undefined)[] =
-      memberBots.length > 0
-        ? memberBots.map((bot) => resolvedBotModel(bot, models))
-        : [spaceDefault];
-    const deploymentModels = resolved.filter(
-      (model): model is Model => model !== undefined && (model.scope ?? "space") === "deployment",
-    );
-    const hasUnresolved = resolved.some((model) => model === undefined);
-    return {
-      deploymentModels,
-      hasUnresolved,
-      hasSpaceDefault: spaceDefault !== undefined,
-    };
-  });
-
   const hasDeploymentModels = createMemo(() =>
     (ports.workspace.models() ?? []).some((model) => (model.scope ?? "space") === "deployment"),
   );
@@ -356,6 +351,33 @@ export function useChatModelQuota(
 
   const firstRunWelcome = () => !hasContent() && emptyOnboarding()?.readiness === "needs_setup";
 
+  // The single authority for whether Deployment credit may speak to this
+  // Conversation. Loading, failure, offline, an unresolved Bot/Model, or an
+  // incomplete Group Bot list is `unknown` and therefore silent.
+  const creditScope = createMemo<DeploymentCreditScope>(() => {
+    const group = ports.team.group();
+    if (group) {
+      const ids = group.members
+        .filter((entry) => entry.member.kind === "bot")
+        .map((entry) => entry.member.id);
+      return deploymentCreditScopeForGroup(ports.workspace.models(), ports.team.bots(), ids);
+    }
+    return deploymentCreditScopeForBot(ports.team.bot(), activeModel(), ports.workspace.models());
+  });
+
+  const creditClassification = createMemo(() =>
+    classifyDeploymentCreditState({
+      conversationReady:
+        (ports.session.conversationLoadState?.() ??
+          (ports.session.conversationLoaded() ? "ready" : "loading")) === "ready",
+      connectionAvailable: connectionAvailable(),
+      quotaKnown: quotaStatus() != null,
+      credit: quotaStatus()?.deployment_credit,
+      scope: creditScope(),
+      billedOwnedComputer: ownsBilledComputer(),
+      ownsHostedComputer: ownsHostedComputer(),
+    }),
+  );
   const quotaBanner = createMemo<{
     key: string;
     tone?: "info" | "warning";
@@ -365,58 +387,37 @@ export function useChatModelQuota(
     supportUrl?: string;
     supportLabel?: string;
   } | null>(() => {
-    if (
-      firstRunWelcome() ||
-      (!ports.session.conversationLoaded() && modelReadiness() === "needs_setup")
-    ) {
-      return null;
-    }
+    if (firstRunWelcome()) return null;
     const current = quotaStatus();
     if (!current) return null;
+    const classification = creditClassification();
+    if (classification.state === "unknown") return null;
     const scope = activeModelScope();
-    const active = activeModel();
-    const hasDeployment = hasDeploymentModels();
-    const groupModels = groupModelState();
-    const groupUnresolvedDeployment =
-      groupModels?.hasUnresolved && !groupModels.hasSpaceDefault && hasDeployment;
-    const groupDeploymentRelevant =
-      groupModels !== null &&
-      (groupModels.deploymentModels.length > 0 || groupUnresolvedDeployment);
-    const activeIsFreeDeployment =
-      ports.team.group() != null
-        ? groupModels !== null &&
-          groupModels.deploymentModels.length > 0 &&
-          groupModels.deploymentModels.every(isFreeDeploymentModel) &&
-          !groupUnresolvedDeployment
-        : active !== undefined && isFreeDeploymentModel(active);
     const hosted = hostedComputer();
     const billed = billedComputer();
     const owned = ownsBilledComputer();
-    const ownsHosted = hosted && ports.session.computer()?.owner === ports.workspace.account().id;
+    const ownsHosted = ownsHostedComputer();
     const billingUrl = ports.workspace.billingUrl() ?? undefined;
+    const credit = current.deployment_credit;
     const creditActionKind = ():
       | "switch_model"
       | "connect_provider"
       | "connect_personal"
-      | undefined => {
-      if (modelReadiness() === "ready") return undefined;
-      if (canSwitchModel()) return "switch_model";
-      if (viewerIsAdmin() && ports.actions.onOpenModelsSettings) return "connect_provider";
-      if (
-        !viewerIsAdmin() &&
-        privateOwnBot() &&
-        personalModelsAllowed() &&
-        ports.actions.onOpenPersonalModelsSettings
-      ) {
-        return "connect_personal";
-      }
-      return undefined;
-    };
+      | undefined =>
+      creditActionKindFor({
+        canSwitchModel: canSwitchModel(),
+        canConnectProvider: viewerIsAdmin() && Boolean(ports.actions.onOpenModelsSettings),
+        canConnectPersonal:
+          !viewerIsAdmin() &&
+          privateOwnBot() &&
+          personalModelsAllowed() &&
+          Boolean(ports.actions.onOpenPersonalModelsSettings),
+      });
     // A paused Hosted Computer stops whatever Model the Bot runs, and the
     // Deployment's Compute switch reaches free Workers too, so the pause shows
     // without waiting for a rate.
     if (hosted && computePaused()) {
-      const supportUrl = current.deployment_credit?.billing_support_url ?? undefined;
+      const supportUrl = credit?.billing_support_url ?? undefined;
       return {
         key: "compute-paused",
         text: t("chat.quotaBanner.computePaused"),
@@ -428,29 +429,14 @@ export function useChatModelQuota(
     // Hosted Computer still obeys Operator suspension and (when billed) its
     // owner's Account credit or Space monthly limit.
     if (scope === "personal" && !hosted) return null;
-    const credit = current.deployment_credit;
-    const deploymentScopeRelevant =
-      ports.team.group() != null
-        ? groupDeploymentRelevant
-        : scope === "deployment" || (scope === null && hasDeployment);
-    const creditRelevant =
-      credit !== undefined &&
-      (ports.team.group() != null
-        ? (billed && owned) || groupDeploymentRelevant
-        : (billed && owned) ||
-          scope === "deployment" ||
-          (scope === null &&
-            (hasDeployment ||
-              credit.granted_micro_usd > 0 ||
-              credit.global_paused ||
-              credit.suspended)));
-    if (credit?.suspended && (creditRelevant || ownsHosted)) {
+    const state = classification.state;
+    if (state === "suspended") {
       const admin = viewerIsAdmin();
       const personal =
         personalModelsAllowed() && !canSwitchModel()
           ? ` ${t("chat.quotaBanner.personalModelHint")}`
           : "";
-      const supportUrl = credit.billing_support_url ?? undefined;
+      const supportUrl = credit?.billing_support_url ?? undefined;
       return {
         key: "credit-suspended",
         text:
@@ -465,17 +451,13 @@ export function useChatModelQuota(
         supportLabel: supportUrl ? t("credit.contactOperator") : undefined,
       };
     }
-    // `global_paused` stops managed Models only; Compute has its own switch
-    // and the banner above names it. Check before spentCredit and cover
-    // `scope === null && hasDeployment` because the server drops `is_default`
-    // while managed Models are paused.
-    if (credit?.global_paused && deploymentScopeRelevant) {
+    if (state === "paused") {
       const admin = viewerIsAdmin();
       const personal =
         personalModelsAllowed() && !canSwitchModel()
           ? ` ${t("chat.quotaBanner.personalModelHint")}`
           : "";
-      const supportUrl = credit.billing_support_url ?? undefined;
+      const supportUrl = credit?.billing_support_url ?? undefined;
       return {
         key: "credit-paused",
         tone: "warning",
@@ -488,46 +470,48 @@ export function useChatModelQuota(
         supportLabel: supportUrl ? t("credit.contactOperator") : undefined,
       };
     }
-    // A Free Deployment Model stays ready at zero credits when not paused or
-    // suspended. Only an owned billed Hosted Computer still needs credits;
-    // otherwise fall through so shared-Computer draining banners still render.
-    if (activeIsFreeDeployment && credit?.exhausted && billed && owned) {
-      return {
-        key: "compute-credit-exhausted",
-        text: t("chat.quotaBanner.computeExhausted"),
-        billingUrl,
-        supportUrl: credit.billing_support_url ?? undefined,
-      };
-    }
-    // `exhausted` also folds in a Model-only global pause. A paused balance is
-    // not a spent one, so name spent credit only when the balance is actually
-    // gone (or a Deployment Model remains paused).
-    const spentCredit =
-      credit?.exhausted && (!credit.global_paused || credit.remaining_micro_usd === 0);
-    if (creditRelevant && spentCredit && !activeIsFreeDeployment) {
+    if (state === "exhausted") {
+      if (classification.computeOnly) {
+        return {
+          key: "compute-credit-exhausted",
+          text: t("chat.quotaBanner.computeExhausted"),
+          billingUrl,
+          supportUrl: credit?.billing_support_url ?? undefined,
+        };
+      }
       const admin = viewerIsAdmin();
-      const unfunded = credit.granted_micro_usd === 0;
       const parts = [
         t(
-          unfunded
-            ? admin
-              ? "chat.quotaBanner.creditUnfundedAdmin"
-              : "chat.quotaBanner.creditUnfundedMember"
-            : admin
-              ? "chat.quotaBanner.creditExhaustedAdmin"
-              : "chat.quotaBanner.creditExhaustedMember",
+          admin
+            ? "chat.quotaBanner.creditExhaustedAdmin"
+            : "chat.quotaBanner.creditExhaustedMember",
         ),
       ];
-      if (!unfunded && personalModelsAllowed() && !canSwitchModel()) {
+      if (personalModelsAllowed() && !canSwitchModel()) {
         parts.push(t("chat.quotaBanner.personalModelHint"));
       }
       if (billed && owned) parts.push(t("chat.quotaBanner.computeFilesKept"));
       return {
-        key: unfunded ? "credit-unfunded" : "credit-exhausted",
+        key: "credit-exhausted",
+        tone: "warning",
         text: parts.join(" "),
         actionKind: creditActionKind(),
         billingUrl,
-        supportUrl: credit.billing_support_url ?? undefined,
+        supportUrl: credit?.billing_support_url ?? undefined,
+      };
+    }
+    if (state === "unfunded") {
+      const admin = viewerIsAdmin();
+      const parts = [
+        t(admin ? "chat.quotaBanner.creditUnfundedAdmin" : "chat.quotaBanner.creditUnfundedMember"),
+      ];
+      if (billed && owned) parts.push(t("chat.quotaBanner.computeFilesKept"));
+      return {
+        key: "credit-unfunded",
+        text: parts.join(" "),
+        actionKind: creditActionKind(),
+        billingUrl,
+        supportUrl: credit?.billing_support_url ?? undefined,
       };
     }
     // The viewer's own Space quota governs Space-shared Model spend (and
@@ -579,15 +563,15 @@ export function useChatModelQuota(
         return { key: "compute-paused", text: t("chat.quotaBanner.computePaused") };
       }
     }
-    if (creditRelevant && credit.low_credit && !(activeIsFreeDeployment && !(billed && owned))) {
+    if (state === "low") {
       return {
         key: "credit-low",
         text: t("chat.quotaBanner.creditLow", {
-          remaining: formatCreditsRemaining(credit.remaining_micro_usd),
-          granted: formatCredits(credit.granted_micro_usd),
+          remaining: formatCreditsRemaining(credit?.remaining_micro_usd ?? 0),
+          granted: formatCredits(credit?.granted_micro_usd ?? 0),
         }),
         billingUrl,
-        supportUrl: credit.billing_support_url ?? undefined,
+        supportUrl: credit?.billing_support_url ?? undefined,
       };
     }
     if (member?.low_quota) {
@@ -676,6 +660,7 @@ export function useChatModelQuota(
     activeDeploymentModelBlocked,
     allowPersonalProviders,
     canSwitchModel,
+    connectionAvailable,
     emptyOnboarding,
     firstRunWelcome,
     hasDeploymentModels,

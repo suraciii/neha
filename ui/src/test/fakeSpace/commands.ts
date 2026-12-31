@@ -1,6 +1,7 @@
 // The fake Space's command transport: one class answers every command by
 // name, delegating each domain slice to its own module.
 
+import { createSignal } from "solid-js";
 import { isNewerVersion } from "@/pages/library/model/version";
 import type {
   ActionStatus,
@@ -185,8 +186,10 @@ export class FakeCommands {
   private readonly runtime: FakeSpaceRuntime;
   // The fake holds the same connection state contract as the real transport:
   // false until the session greets, true afterwards, and callbacks fire only on
-  // a change.
+  // a change. A reactive signal mirrors `Commands.connectionState()` so views
+  // that hide banners while disconnected update after subscribe/close.
   private connected = false;
+  private readonly connection = createSignal(false, { ownedWrite: true });
 
   constructor(target?: FakeSpace | FakeSpaceRuntime, options?: { trackCurrent?: boolean }) {
     this.runtime =
@@ -204,9 +207,14 @@ export class FakeCommands {
     return this.connected;
   }
 
+  connectionState(): boolean {
+    return this.connection[0]();
+  }
+
   private setConnected(connected: boolean): void {
     if (this.connected === connected) return;
     this.connected = connected;
+    this.connection[1](connected);
     this.onConnectionChange?.(connected);
     this.onConnectionState?.(connected);
   }

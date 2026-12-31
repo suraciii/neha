@@ -1755,3 +1755,36 @@ describe("ModelSection read states", () => {
     expect(suspended.queryByText(/Free models available/i)).toBeNull();
   });
 });
+
+describe("ModelSection Deployment credit classification", () => {
+  const baseCredit: AccountCreditSummary = {
+    granted_micro_usd: 0,
+    spent_micro_usd: 0,
+    compute_spent_micro_usd: 0,
+    model_spent_micro_usd: 0,
+    remaining_micro_usd: 0,
+    low_credit: false,
+    exhausted: true,
+    suspended: false,
+    global_paused: false,
+  };
+
+  it("shows the pause copy instead of not-granted credit when globally paused", () => {
+    const view = renderSection({
+      admin: true,
+      deploymentCredit: { ...baseCredit, global_paused: true },
+    });
+    expect(view.getByText("Deployment Models are paused by the deployment Operator.")).toBeTruthy();
+    expect(view.queryByText(/No Credits granted yet/)).toBeNull();
+    expect(view.queryByRole("progressbar")).toBeNull();
+  });
+
+  it("shows suspended copy instead of not-granted credit when access is suspended", () => {
+    const view = renderSection({
+      admin: true,
+      deploymentCredit: { ...baseCredit, suspended: true },
+    });
+    expect(view.getByText(/suspended by the deployment Operator/i)).toBeTruthy();
+    expect(view.queryByText(/No Credits granted yet/)).toBeNull();
+  });
+});

@@ -521,3 +521,39 @@ describe("ChatModelOnboarding first-run language switch", () => {
     expect(fallback.getByRole("link", { name: "Open Credits" })).toBeTruthy();
   });
 });
+
+describe("ChatModelOnboarding credit classification", () => {
+  it("names the global pause before a zero granted balance", () => {
+    const view = render(() => (
+      <ChatModelOnboarding
+        bot={bot}
+        readiness="needs_setup"
+        account={account(true)}
+        privateOwnBot
+        allowPersonalProviders
+        hasMessages={false}
+        vendors={[]}
+        hasDeploymentModels
+        deploymentCredit={{
+          granted_micro_usd: 0,
+          spent_micro_usd: 0,
+          compute_spent_micro_usd: 0,
+          model_spent_micro_usd: 0,
+          remaining_micro_usd: 0,
+          low_credit: false,
+          exhausted: true,
+          suspended: false,
+          global_paused: true,
+        }}
+        providerBusy={false}
+        providerError={null}
+        onConnectVendor={async () => true}
+        onProvider={async () => true}
+      />
+    ));
+    expect(view.getByRole("status").textContent).toContain(
+      "Deployment Models are paused by the Operator.",
+    );
+    expect(view.container.textContent).not.toContain("No Account Credits have been granted yet");
+  });
+});

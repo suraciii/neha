@@ -565,15 +565,16 @@ describe("App cross-surface attention coordination", () => {
     await waitFor(() => expect(chatHeaderButton(view, "Scout")).toBeTruthy());
     await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
     flush(() => fireEvent.click(element(view, "[data-attention-inbox]")));
-    const completed = await waitFor(() => {
+    await waitFor(() => {
       const found = view.baseElement.querySelector<HTMLElement>(
         '[data-completed-task="t-group-done"]',
       );
       if (!found) throw new Error("completed group outcome missing");
-      return found;
+      // Auxiliary reads still settling after the prefilled Chat header may
+      // replace the sheet's rows; query and press the live row together.
+      flush(() => fireEvent.click(within(found).getByRole("button", { name: "Open task" })));
+      expect(querySheetDialog()).toBeNull();
     });
-    flush(() => fireEvent.click(within(completed).getByRole("button", { name: "Open task" })));
-    await waitFor(() => expect(querySheetDialog()).toBeNull());
     await waitFor(() => expect(chatHeaderButton(view, "Launch")).toBeTruthy());
     expect(framesNamed("digest_ack")).toHaveLength(0);
     expect(history.state?.nehaBoardInbox).not.toBe(true);

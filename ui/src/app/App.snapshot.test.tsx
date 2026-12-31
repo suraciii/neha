@@ -796,6 +796,8 @@ describe("App with a Chat the Space already knows", () => {
   it("opens the composer when the Bot says the Chat is idle, though the list said Working", async () => {
     // The list read while the Run worked, and it named no Run for the Chat.
     space.statuses["h1"] = "working";
+    space.extraBots.push(space.otherBot);
+    space.chats.push({ ...space.chats[0]!, id: "h2", bot: "b2" } as (typeof space.chats)[number]);
     const view = await openChat();
     // Initial boot reads the list once and hydrates attention from the opening
     // snapshot without repeating `chat_list`.
@@ -806,8 +808,12 @@ describe("App with a Chat the Space already knows", () => {
     );
 
     // The Run ended while the page sat, and the Bot's own answer knows it.
+    // Re-open the Chat by moving to another Bot and back: clicking the already
+    // ready Chat itself is a no-op.
     space.statuses["h1"] = "idle";
-    fireEvent.click(element(view, ".roster__item:nth-of-type(1) .roster__row"));
+    fireEvent.click(rosterRow(view, "Quill"));
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Quill"));
+    fireEvent.click(rosterRow(view, "Scout"));
     await drain();
 
     // The Bot's word is the newest one the page has, so the Chat is idle.

@@ -19,6 +19,7 @@ import type {
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import {
+  classifyDeploymentCreditState,
   isFreeDeploymentModel,
   isVoiceOnlyModel,
   modelProviderSource,
@@ -115,39 +116,63 @@ export interface ModelSectionProps {
   onPreviewProvider: (input: ProviderPreviewInput) => Promise<ProviderPreviewResult>;
 }
 
-function DeploymentCredit(props: { credit: AccountCreditSummary; hasFreeModels?: boolean }) {
+function DeploymentCredit(props: {
+  credit: AccountCreditSummary;
+  hasFreeModels?: boolean;
+  admin?: boolean;
+}) {
   const credit = () => props.credit;
+  const state = createMemo(
+    () =>
+      classifyDeploymentCreditState({
+        conversationReady: true,
+        connectionAvailable: true,
+        quotaKnown: true,
+        credit: credit(),
+        scope: { kind: "paid_deployment" },
+      }).state,
+  );
   const zeroGrant = () => credit().granted_micro_usd === 0;
-  const spentOut = () =>
-    credit().granted_micro_usd > 0 &&
-    credit().remaining_micro_usd === 0 &&
-    !credit().suspended &&
-    !credit().global_paused;
+  const paused = () => state() === "paused";
+  const suspended = () => state() === "suspended";
+  const exhausted = () => state() === "exhausted";
+  const low = () => state() === "low";
   const spentOfGrant = () =>
     t("settings.spaceUsage.credit.detail", {
       spent: formatCredits(credit().spent_micro_usd),
       granted: formatCredits(credit().granted_micro_usd),
     });
+  const pausedText = () =>
+    t(props.admin ? "chat.quotaBanner.creditPausedAdmin" : "chat.quotaBanner.creditPausedMember");
+  const suspendedText = () =>
+    t(
+      props.admin
+        ? "chat.quotaBanner.creditSuspendedAdmin"
+        : "chat.quotaBanner.creditSuspendedMember",
+    );
   return (
     <div class="model-credit">
       <Show
         when={!zeroGrant()}
         fallback={
           <div class="model-credit__line">
-            <span>
-              {t("settings.spaceUsage.credit.remaining", {
-                remaining: formatCreditsRemaining(0),
-              })}{" "}
-              · {t("settings.models.deployment.notGranted")}
-            </span>
-            <Show when={credit().global_paused}>
-              <Badge>{t("settings.models.deployment.paused")}</Badge>
-            </Show>
-            <Show when={!credit().global_paused && credit().suspended}>
-              <Badge>{t("settings.models.deployment.suspended")}</Badge>
-            </Show>
-            <Show when={!credit().global_paused && !credit().suspended && props.hasFreeModels}>
-              <Badge>{t("settings.models.deployment.freeModelsAvailable")}</Badge>
+            <Show
+              when={paused() || suspended()}
+              fallback={
+                <>
+                  <span>
+                    {t("settings.spaceUsage.credit.remaining", {
+                      remaining: formatCreditsRemaining(0),
+                    })}{" "}
+                    · {t("settings.models.deployment.notGranted")}
+                  </span>
+                  <Show when={props.hasFreeModels}>
+                    <Badge>{t("settings.models.deployment.freeModelsAvailable")}</Badge>
+                  </Show>
+                </>
+              }
+            >
+              <span>{paused() ? pausedText() : suspendedText()}</span>
             </Show>
           </div>
         }
@@ -159,13 +184,13 @@ function DeploymentCredit(props: { credit: AccountCreditSummary; hasFreeModels?:
             })}{" "}
             · {spentOfGrant()}
           </span>
-          <Show when={credit().global_paused}>
+          <Show when={paused()}>
             <Badge>{t("settings.models.deployment.paused")}</Badge>
           </Show>
-          <Show when={!credit().global_paused && credit().suspended}>
+          <Show when={!paused() && suspended()}>
             <Badge>{t("settings.models.deployment.suspended")}</Badge>
           </Show>
-          <Show when={spentOut()}>
+          <Show when={exhausted()}>
             <Badge>{t("settings.models.deployment.exhausted")}</Badge>
           </Show>
         </div>
@@ -175,23 +200,17 @@ function DeploymentCredit(props: { credit: AccountCreditSummary; hasFreeModels?:
           value={credit().spent_micro_usd}
           max={credit().granted_micro_usd}
           zeroMax="full"
-          tone={
-            spentOut() || credit().suspended ? "danger" : credit().low_credit ? "warning" : "accent"
-          }
+          tone={exhausted() || suspended() ? "danger" : low() ? "warning" : "accent"}
           valueText={spentOfGrant()}
         />
-        <Show when={spentOut() && props.hasFreeModels}>
+        <Show when={exhausted() && props.hasFreeModels}>
           <p class="panel__note">{t("settings.models.deployment.freeAvailable")}</p>
         </Show>
       </Show>
       <Show when={(credit().exhausted || credit().low_credit) && credit().billing_support_url}>
         <CreditSupportLink
           href={credit().billing_support_url ?? null}
-          label={t(
-            credit().suspended || credit().global_paused
-              ? "credit.contactOperator"
-              : "credit.requestMore",
-          )}
+          label={t(suspended() || paused() ? "credit.contactOperator" : "credit.requestMore")}
         />
       </Show>
     </div>
@@ -445,7 +464,11 @@ export default function ModelSection(props: ModelSectionProps) {
       </Show>
       <Show when={!personal() && props.deploymentCredit}>
         {(credit) => (
-          <DeploymentCredit credit={credit()} hasFreeModels={hasFreeDeploymentModels()} />
+          <DeploymentCredit
+            credit={credit()}
+            hasFreeModels={hasFreeDeploymentModels()}
+            admin={props.admin}
+          />
         )}
       </Show>
       <Show when={personal() && !canManage()}>

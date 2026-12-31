@@ -489,9 +489,10 @@ describe("the mobile client", () => {
     const view = renderApp();
 
     await waitFor(() => expect(chatHeaderButton(view, "Scout")).toBeTruthy());
-    const toggle = within(within(view.container).getByRole("main")).getByRole<HTMLButtonElement>(
-      "button",
-      { name: /screen/i },
+    const toggle = await waitFor(() =>
+      within(within(view.container).getByRole("main")).getByRole<HTMLButtonElement>("button", {
+        name: /screen/i,
+      }),
     );
     fireEvent.click(toggle);
 

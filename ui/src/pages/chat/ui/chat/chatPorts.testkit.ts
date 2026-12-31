@@ -60,6 +60,7 @@ import type { BotTemplateCardReference, BotTemplateCardStatus } from "../../mode
 import type { ChatQuote } from "../../model/chatQuote";
 import type { GroupMembersRequest } from "../../model/groupView";
 import type { ChatLocateRequest } from "../../model/libraryOrigin";
+import type { ConversationLoadState } from "../../model/store";
 import type { DigestCardView } from "../../model/surface";
 import type { BackgroundWorkItem } from "../../model/workStop";
 import type { GroupAction } from "../GroupActionDialog";
@@ -76,6 +77,8 @@ export interface ChatFlatProps {
   // The Conversation this mounted view belongs to. The timeline resets its
   // landing and follow state when this identity changes.
   conversationId: string;
+  // The visual load state of the open Conversation.
+  conversationLoadState?: ConversationLoadState;
   // The first authoritative Message and Card read has landed.
   conversationLoaded: boolean;
   // Whether older Messages exist before the oldest loaded Message in this view.
@@ -236,6 +239,7 @@ export interface ChatFlatProps {
   // Saves the Model and thinking level of this Chat's Bot in place, from the
   // composer's value. Only the Bot's owner writes it.
   onBotModel?: (model: string | null, thinking: ThinkingLevel | null) => Promise<boolean>;
+  onRetryConversation?: () => void;
   // The followed Run's tool activity, while it has any.
   activity: RunActivity | null;
   // The last Run this Chat stopped, if any: one quiet row that shows the end.
@@ -480,6 +484,15 @@ export function chatPortsFromFlat(flat: Record<string, unknown>): ChatViewProps 
   return {
     session: {
       conversationId: read("conversationId"),
+      conversationLoadState: () => {
+        const explicit = flat.conversationLoadState;
+        if (explicit !== undefined) {
+          return typeof explicit === "function"
+            ? (explicit as () => ConversationLoadState)()
+            : (explicit as ConversationLoadState);
+        }
+        return flat.conversationLoaded ? "ready" : "loading";
+      },
       conversationLoaded: read("conversationLoaded"),
       hasEarlierMessages: read("hasEarlierMessages"),
       detachedMessageIds: read("detachedMessageIds"),
@@ -562,6 +575,7 @@ export function chatPortsFromFlat(flat: Record<string, unknown>): ChatViewProps 
       onAllowAll: fn("onAllowAll"),
       onStop: fn("onStop"),
       onBotModel: fn("onBotModel"),
+      onRetryConversation: fn("onRetryConversation"),
       onRefreshConversation: fn("onRefreshConversation"),
       onSend: fn("onSend"),
       onDecide: fn("onDecide"),
@@ -681,6 +695,7 @@ const TIMELINE_VIEW_FIELDS = [
   "playback",
   "billingSupportUrl",
   "deploymentCredit",
+  "connectionAvailable",
   "hasDeploymentModels",
   "deploymentModelBlocked",
   "quotaBannerShown",
