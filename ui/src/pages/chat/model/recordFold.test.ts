@@ -1977,4 +1977,92 @@ describe("Group Thread live message routing", () => {
     expect(groups[0]?.archived).toBe(false);
     expect(queueAttentionRefresh).toHaveBeenCalledTimes(2);
   });
+
+  it("bumps boardContentEvents once per non-quiet Board run transition and skips quiet runs", () => {
+    let boardContentEvents = 0;
+    const registry = createRunRegistry();
+    const quietRuns = new Set<string>();
+    const stub = {
+      notifications: { applyEvent: () => false },
+      desktop: { notify: vi.fn() },
+      groupEvents: {},
+      automation: { applyEvent: () => false, loadHistory: vi.fn() },
+      registry,
+      background: {
+        isBackgroundRun: () => false,
+        applyBackground: vi.fn(),
+        holdChatRun: vi.fn(),
+      },
+      run: {
+        isFollowing: () => false,
+        isSettled: () => false,
+        isQuiet: (run: string) => quietRuns.has(run),
+        noteQuiet: (run: string) => quietRuns.add(run),
+        settle: vi.fn(),
+        keepsRun: () => false,
+        refreshRunPlace: vi.fn(),
+        settleChat: vi.fn(),
+        unquiet: (run: string) => quietRuns.delete(run),
+        followed: () => null,
+      },
+      runUsage: {
+        adopt: () => ({ usage: null, adopted: false }),
+      },
+      groups: { reconcileGroupAudience: vi.fn(), refreshGroups: vi.fn() },
+      activity: {
+        registerSubagent: vi.fn(),
+        noteSubagentStatus: vi.fn(),
+        noteStartedAt: vi.fn(),
+        forgetRunIntents: vi.fn(),
+        forgetPlan: vi.fn(),
+        forgetRunProcessLabels: vi.fn(),
+      },
+      chat: { ...emptyChatState(), computers: [] },
+      computers: {
+        takeSshAction: () => false,
+        showsSshComputer: () => false,
+        refreshOpenComputers: vi.fn(),
+      },
+      isGroupConversation: () => false,
+      isBoardConversation: (id: string) => id === "board-1",
+      activeId: () => null,
+      accountId: () => "u1",
+      setChatState: vi.fn(),
+      setBoardContentEvents: (update: (count: number) => number) => {
+        boardContentEvents = update(boardContentEvents);
+      },
+      rememberAnswerable: vi.fn(),
+      forgetAnswerable: vi.fn(),
+      resumeScreenWait: vi.fn(),
+      scheduler: { queueRefresh: vi.fn(), queueAttentionRefresh: vi.fn() },
+    } as unknown as RecordHost;
+
+    const fire = (kind: RecordEvent["kind"], data: Record<string, unknown>, seq: string) => {
+      handleRecordEvent(stub, {
+        seq,
+        kind,
+        version: 1,
+        at: "2026-06-01T00:00:00.000Z",
+        author: { kind: "bot", id: "b1" },
+        data,
+      } as unknown as RecordEvent);
+    };
+
+    fire("neha.run.queued", { run: "br-1", chat: "board-1", bot: "b1" }, "1");
+    expect(boardContentEvents).toBe(1);
+    fire("neha.run.started", { run: "br-1", chat: "board-1", bot: "b1" }, "2");
+    expect(boardContentEvents).toBe(2);
+    fire("neha.run.waiting", { run: "br-1", reason: "control" }, "3");
+    expect(boardContentEvents).toBe(3);
+    fire("neha.run.resumed", { run: "br-1" }, "4");
+    expect(boardContentEvents).toBe(4);
+    fire("neha.run.finished", { run: "br-1", status: "succeeded", error: null }, "5");
+    expect(boardContentEvents).toBe(5);
+
+    // Quiet Watcher checks must not trigger Board content refreshes.
+    fire("neha.run.queued", { run: "br-quiet", chat: "board-1", bot: "b1", quiet: true }, "6");
+    fire("neha.run.started", { run: "br-quiet", chat: "board-1", bot: "b1" }, "7");
+    fire("neha.run.finished", { run: "br-quiet", status: "succeeded", error: null }, "8");
+    expect(boardContentEvents).toBe(5);
+  });
 });

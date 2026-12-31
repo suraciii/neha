@@ -1051,4 +1051,72 @@ describe("AllTasksView quick menu", () => {
     expect(command).toHaveBeenCalledWith("task_update", { task: "t-draft", assignee: "bot-1" });
     expect(command).toHaveBeenCalledWith("task_set_state", { task: "t-draft", state: "ready" });
   });
+
+  it("reloads on live active_runs or background changes for referenced Groups without double-loading on mount", async () => {
+    const otherGroup: Group = {
+      ...designGroup,
+      id: "g-other",
+      name: "Other Group",
+      active_runs: [],
+    };
+    const [groups, setGroups] = createSignal<Group[]>([designGroup, otherGroup]);
+    const command = vi.fn(async (name: string) => {
+      if (name === "task_list") return [task("t1", "g1", { state: "in_progress" })];
+      if (name === "group_threads_list") return [threadSummary("m-t1", "Design work")];
+      throw new Error(`unexpected ${name}`);
+    });
+    const view = render(() => (
+      <AllTasksView
+        {...baseProps}
+        groups={groups()}
+        commands={{ command } as unknown as Commands}
+        attention={() => []}
+        events={() => 0}
+        openings={() => 0}
+        onOpenTask={() => {}}
+      />
+    ));
+    const taskListCalls = () => command.mock.calls.filter(([name]) => name === "task_list").length;
+
+    await waitFor(() => expect(view.container.querySelector('[data-task="t1"]')).toBeTruthy());
+    expect(taskListCalls()).toBe(1);
+
+    // Unrelated Group active_runs change must not trigger a reload.
+    flush(() =>
+      setGroups([
+        designGroup,
+        {
+          ...otherGroup,
+          active_runs: [{ run: "r-other", bot: "bot-1", thread_id: "m-other", status: "running" }],
+        },
+      ]),
+    );
+    await Promise.resolve();
+    expect(taskListCalls()).toBe(1);
+
+    // Referenced Group active_runs change triggers a reload.
+    flush(() =>
+      setGroups([
+        {
+          ...designGroup,
+          active_runs: [{ run: "r-1", bot: "bot-1", thread_id: "m-t1", status: "running" }],
+        },
+        otherGroup,
+      ]),
+    );
+    await waitFor(() => expect(taskListCalls()).toBe(2));
+
+    // Referenced Group background change triggers a reload.
+    flush(() =>
+      setGroups([
+        {
+          ...designGroup,
+          active_runs: [{ run: "r-1", bot: "bot-1", thread_id: "m-t1", status: "running" }],
+          background: [{ subagent: "s1", title: "Sub", status: "running", run: "sub-1" }],
+        },
+        otherGroup,
+      ]),
+    );
+    await waitFor(() => expect(taskListCalls()).toBe(3));
+  });
 });

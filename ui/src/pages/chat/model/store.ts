@@ -145,6 +145,10 @@ export interface ChatState {
   // allowing an open Group Thread to refresh without retaining non-root replies
   // in the Group stream.
   groupMessageVersion: number;
+  // Monotonic tick bumped when `neha.group.state_changed` lands for the active
+  // Group, allowing the Threads directory to refresh even when the Group's
+  // aggregate status and active_runs already settled to the same values.
+  groupStateVersion: number;
   // The visual load state of the open Conversation, aligned with the shared
   // bot-switch-cache contract. `conversationLoaded` is its compatibility
   // boolean, always written through `conversationLoadPatch`.
@@ -333,6 +337,7 @@ export function emptyChatState(): ChatState {
     detachedMessageIds: [],
     loadingEarlierMessages: false,
     groupMessageVersion: 0,
+    groupStateVersion: 0,
     conversationLoadState: "idle",
     conversationLoaded: false,
     conversationRevalidating: false,
@@ -602,6 +607,9 @@ export function reconcileChatRuns(
     const runs = draft.runs[chat];
     for (const run of known) {
       if (authoritative.has(run)) continue;
+      const inActive = runs !== undefined && run in runs.active;
+      const inWaits = run in draft.waits;
+      if (!inActive && !inWaits) continue;
       if (options.preserveSiblings === true && authoritative.size > 0) {
         // While the Chat waits, another waiting or running sibling is not
         // named by `active_run`. Once the Space says the Chat works, it has

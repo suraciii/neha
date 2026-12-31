@@ -186,5 +186,8 @@ describe("phone composer layout", () => {
         phoneMedia,
       ),
     ).toContain("0");
+    expect(
+      declarations(taskDialogCss, ".task-dialog__input", "transition-property", phoneMedia),
+    ).toContain("none");
   });
 });

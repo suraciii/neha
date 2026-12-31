@@ -108,6 +108,8 @@ export interface ChatFlatProps {
   onReadQuoteSource?: (message: string) => Promise<void>;
   // Monotonic tick bumped when a live Message lands in the active Conversation.
   groupMessageVersion?: number;
+  // Monotonic tick bumped when `neha.group.state_changed` lands for the active Group.
+  groupStateVersion?: number;
   // Registers loaded Thread Messages' Runs into the page's Run->Thread table.
   onNoteThreads?: (messages: Message[]) => void;
   // Looks up the Thread a Run belongs to from live events and Group snapshots.
@@ -537,6 +539,7 @@ export function chatPortsFromFlat(flat: Record<string, unknown>): ChatViewProps 
       onLoadEarlierMessages: read("onLoadEarlierMessages"),
       onReadQuoteSource: read("onReadQuoteSource"),
       groupMessageVersion: read("groupMessageVersion"),
+      groupStateVersion: read("groupStateVersion"),
       onNoteThreads: read("onNoteThreads"),
       runThreadOf: fn("runThreadOf"),
       computer: read("computer"),

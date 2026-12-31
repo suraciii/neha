@@ -1907,4 +1907,45 @@ describe("Group Board reading surface", () => {
       restoreScroll();
     }
   });
+
+  it("reloads Group threads on active_runs transitions and skips unrelated group object updates", async () => {
+    const [groupSignal, setGroupSignal] = createSignal<Group>({
+      ...testGroup(),
+      status: "working",
+      active_runs: [{ run: "r1", bot: "b1", thread_id: "t1", status: "running" }],
+    });
+    const commands = threadCommands();
+    view({
+      conversationId: "g1",
+      group: groupSignal,
+      status: "working",
+      messages: [],
+      commands,
+    });
+    const calls = commands.command as unknown as ReturnType<typeof vi.fn>;
+    const threadListCount = () =>
+      calls.mock.calls.filter(([name]) => name === "group_threads_list").length;
+
+    await waitFor(() => expect(threadListCount()).toBe(1));
+
+    // A fresh group object with identical active_runs and background must not re-fetch.
+    flush(() =>
+      setGroupSignal({
+        ...groupSignal(),
+        description: "Updated description",
+        active_runs: [{ run: "r1", bot: "b1", thread_id: "t1", status: "running" }],
+      }),
+    );
+    await Promise.resolve();
+    expect(threadListCount()).toBe(1);
+
+    // A thread Run transition while group status stays working triggers a reload.
+    flush(() =>
+      setGroupSignal({
+        ...groupSignal(),
+        active_runs: [{ run: "r2", bot: "b1", thread_id: "t2", status: "running" }],
+      }),
+    );
+    await waitFor(() => expect(threadListCount()).toBe(2));
+  });
 });
