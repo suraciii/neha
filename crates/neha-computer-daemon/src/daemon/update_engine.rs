@@ -2279,6 +2279,7 @@ mod tests {
     }
 
     /// A `neha` shell script standing in for the running executable.
+    #[cfg(unix)]
     fn fake_neha(home: &Path, body: &str) -> PathBuf {
         use std::os::unix::fs::PermissionsExt as _;
         std::fs::create_dir_all(home.join("bin")).unwrap();
@@ -2742,6 +2743,7 @@ mod tests {
         assert_eq!(seen.artifact_requests.load(Ordering::SeqCst), 0);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn an_operator_release_uses_the_local_key_while_official_never_does() {
         let home = tempfile::tempdir().unwrap();
@@ -3337,6 +3339,7 @@ mod tests {
         assert!(enabled.with_trust_space_builds(false).trust_space_builds);
     }
 
+    #[cfg(unix)]
     #[tokio::test]
     async fn a_404_artifact_and_a_redirect_are_reported_not_followed() {
         let home = tempfile::tempdir().unwrap();

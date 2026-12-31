@@ -271,11 +271,11 @@ jobs:
 
       - name: Test the Windows computer runtime
         if: needs.preflight.outputs.platform == 'true'
-        run: cargo nextest run --locked -p neha-computer --test it --all-features --no-tests=fail
+        run: cargo nextest run --locked -p neha-computer --lib --test it --all-features --no-tests=fail
 
       - name: Test the Windows daemon runtime
         if: needs.preflight.outputs.platform == 'true'
-        run: cargo nextest run --locked -p neha-computer-daemon --test it --all-features --no-tests=fail
+        run: cargo nextest run --locked -p neha-computer-daemon --lib --test it --all-features --no-tests=fail
 
       - name: Probe and request a frame in noninteractive Session 0
         if: needs.preflight.outputs.platform == 'true' && needs.preflight.outputs.platform_runtime == 'true'

@@ -656,7 +656,7 @@ async fn postgres_logout_all_serializes_login_and_reports_only_deleted_roots() {
                 );
                 break;
             }
-            tokio::task::yield_now().await;
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
     })
     .await;
@@ -792,7 +792,7 @@ async fn control_pool_survives_a_full_business_pool() {
             if let Some(lock) = host.try_maintenance_lock().await.unwrap() {
                 break lock;
             }
-            tokio::task::yield_now().await;
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
         }
     })
     .await

@@ -89,7 +89,9 @@ DOCS_SCRIPTS = {
     "scripts/test_download_nightly.py",
     "scripts/test_local_dx.py",
     "scripts/test_release_prep.py",
+    "scripts/test_verify_release_draft.py",
     "scripts/update_models_dev.py",
+    "scripts/verify_release_draft.py",
 }
 
 ARCH_SCRIPTS = {
@@ -269,8 +271,18 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
             domains["ui"] = True
             continue
 
+        if path == "apps/desktop/src/generated/endpoints.js":
+            domains["desktop"] = True
+            domains["rust"] = True
+            continue
+
         if path.startswith("apps/desktop/"):
             domains["desktop"] = True
+            continue
+
+        if path == "apps/android/android/app/src/main/java/ai/neha/android/Endpoints.java":
+            domains["android"] = True
+            domains["rust"] = True
             continue
 
         if path.startswith("apps/android/") or path in ANDROID_SCRIPTS:

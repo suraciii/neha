@@ -738,13 +738,9 @@ fn a_suspended_s3_request_times_out_instead_of_hanging() {
     use crate::test_fake_s3::{FakeS3, FakeStore};
 
     async fn wait_for_request(store: &FakeStore, before: usize) {
-        tokio::time::timeout(Duration::from_secs(5), async {
-            while store.stall_hits() <= before {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("the request reached the stalled store");
+        tokio::time::timeout(Duration::from_secs(5), store.wait_stall_hits_gt(before))
+            .await
+            .expect("the request reached the stalled store");
     }
 
     test_s3::block_on(async {
@@ -1082,7 +1078,7 @@ async fn cancelling_a_pending_local_stream_removes_its_scratch_file() {
             if started {
                 break;
             }
-            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await
@@ -1574,23 +1570,15 @@ fn cancelling_a_stalled_remote_stream_aborts_and_deletes_staging() {
                     .await
             })
         };
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while store.stall_hits() == 0 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("the remote part upload reached the stall");
+        tokio::time::timeout(Duration::from_secs(10), store.wait_stall_hits_gt(0))
+            .await
+            .expect("the remote part upload reached the stall");
 
         upload.abort();
         assert!(upload.await.unwrap_err().is_cancelled());
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while store.pending_uploads() != 0 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("the drop guard aborts the pending multipart upload");
+        tokio::time::timeout(Duration::from_secs(10), store.wait_pending_uploads_empty())
+            .await
+            .expect("the drop guard aborts the pending multipart upload");
 
         assert_eq!(store.aborted_uploads(), 1);
         assert_eq!(store.pending_uploads(), 0);
@@ -1623,23 +1611,15 @@ fn cancelling_a_stalled_copy_fallback_aborts_its_upload() {
                 super::s3::promote_staging(&blobs.operator, staging, "ab/target").await
             })
         };
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while store.stall_hits() == 0 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("the copy fallback reached its stalled part upload");
+        tokio::time::timeout(Duration::from_secs(10), store.wait_stall_hits_gt(0))
+            .await
+            .expect("the copy fallback reached its stalled part upload");
 
         promote.abort();
         assert!(promote.await.unwrap_err().is_cancelled());
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while store.pending_uploads() != 0 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("dropping the fallback aborts its incomplete multipart upload");
+        tokio::time::timeout(Duration::from_secs(10), store.wait_pending_uploads_empty())
+            .await
+            .expect("dropping the fallback aborts its incomplete multipart upload");
 
         assert_eq!(store.pending_uploads(), 0);
         assert_eq!(store.aborted_uploads(), 1);
@@ -1668,23 +1648,15 @@ fn cancelling_a_stalled_buffered_put_aborts_its_upload() {
             let blobs = Arc::clone(&blobs);
             tokio::spawn(async move { blobs.put(payload).await })
         };
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while store.stall_hits() == 0 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("the buffered put reached its stalled part upload");
+        tokio::time::timeout(Duration::from_secs(10), store.wait_stall_hits_gt(0))
+            .await
+            .expect("the buffered put reached its stalled part upload");
 
         put.abort();
         assert!(put.await.unwrap_err().is_cancelled());
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while store.pending_uploads() != 0 {
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("dropping the buffered put aborts its incomplete multipart upload");
+        tokio::time::timeout(Duration::from_secs(10), store.wait_pending_uploads_empty())
+            .await
+            .expect("dropping the buffered put aborts its incomplete multipart upload");
 
         assert_eq!(store.pending_uploads(), 0);
         assert_eq!(store.aborted_uploads(), 1);

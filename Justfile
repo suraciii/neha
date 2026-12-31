@@ -352,6 +352,11 @@ check-release-prep:
     PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_distribute_cdn.py -v
     PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_download_nightly.py -v
 
+# Verify shared draft release asset/manifest/notes contract checks.
+[group('check')]
+check-verify-release-draft:
+    PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_verify_release_draft.py -v
+
 # Check the N-1 generator's later-edit, stale-origin, and shallow cases.
 [group('check')]
 check-chaos-baseline:
@@ -359,7 +364,7 @@ check-chaos-baseline:
 
 # Documentation, Python, architecture, and CI classifier hygiene; needs no Rust, Node, or Java.
 [group('check')]
-checks-docs: check-python-cache check-windows-paths check-python check-arch check-test-hygiene check-specs check-ci-changes check-local-dx check-release-prep check-chaos-baseline
+checks-docs: check-python-cache check-windows-paths check-python check-arch check-test-hygiene check-specs check-ci-changes check-local-dx check-release-prep check-verify-release-draft check-chaos-baseline
 
 # All-features Rust formatting, architecture boundaries, dependency policy, and
 # clippy checks (used by CI's `Rust lint` job while `Rust default features`
