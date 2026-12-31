@@ -81,7 +81,8 @@ pub use journal::{
 };
 pub use journal::{
     CallIndex, Compactor, InstructionState, McpCatalog, PromptParts, ReasoningRedactor, RunLog,
-    RunRecorder, TrustedMcp, check_mcp_url_for_log, exceeded_budget,
+    RunRecorder, TrustedMcp, budget_limits, check_mcp_url_for_log, exceeded_budget,
+    subagent_is_automation_derived, wall_clock_final_margin,
 };
 pub use journal::{ComputerMcpSource, ExposedMcpTool};
 #[cfg(any(test, feature = "test-support"))]

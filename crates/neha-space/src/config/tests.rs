@@ -1003,6 +1003,24 @@ fn automation_limits_have_bounded_defaults_and_strict_keys() {
 }
 
 #[test]
+fn subagent_limits_default_to_one_day_and_thousand_actions_and_accept_short_overrides() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::open(dir.path()).unwrap();
+    let limits = load_without_env(&home).unwrap().limits;
+    assert_eq!(
+        limits.subagent_wall_clock,
+        Duration::from_secs(24 * 60 * 60)
+    );
+    assert_eq!(limits.subagent_max_actions, 1_000);
+
+    let (_dir, home) =
+        home_with("[limits]\nsubagent_wall_clock = \"45m\"\nsubagent_max_actions = 80\n");
+    let limits = load_without_env(&home).unwrap().limits;
+    assert_eq!(limits.subagent_wall_clock, Duration::from_secs(45 * 60));
+    assert_eq!(limits.subagent_max_actions, 80);
+}
+
+#[test]
 fn the_catalog_section_names_its_source_and_interval() {
     let (_dir, home) =
         home_with("[catalog]\nurl = \"https://catalog.example.com/api.json\"\nrefresh_hours = 0\n");

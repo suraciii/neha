@@ -9629,6 +9629,38 @@ async fn budget_pressure_nudges_once_then_runs_tool_free_final_wrap_up_reply() {
     );
 }
 
+#[test]
+fn subagent_budget_hints_address_the_parent_bot_without_the_main_user_copy() {
+    let approaching =
+        super::budget_approaching_hint(BudgetKind::WallClock, super::LongRunCheckpoint::Subagent);
+    assert!(approaching.contains("Subagent"), "{approaching}");
+    assert!(approaching.contains("parent Bot"), "{approaching}");
+    assert!(approaching.contains("session ID"), "{approaching}");
+    assert!(approaching.contains("worktree"), "{approaching}");
+    assert!(
+        approaching.contains("long-running commands"),
+        "{approaching}"
+    );
+    assert!(
+        !approaching.contains("so the User can continue"),
+        "{approaching}"
+    );
+
+    let wrap_up =
+        super::budget_final_wrap_up_hint(BudgetKind::Actions, super::LongRunCheckpoint::Subagent);
+    assert!(wrap_up.contains("Status: partial"), "{wrap_up}");
+    assert!(wrap_up.contains("parent Bot"), "{wrap_up}");
+    assert!(wrap_up.contains("subagent_send"), "{wrap_up}");
+    assert!(wrap_up.contains("tools are disabled"), "{wrap_up}");
+    assert!(!wrap_up.contains("so the User can continue"), "{wrap_up}");
+
+    let main = super::budget_final_wrap_up_hint(
+        BudgetKind::WallClock,
+        super::LongRunCheckpoint::Interactive,
+    );
+    assert!(main.contains("so the User can continue"), "{main}");
+}
+
 #[tokio::test]
 async fn budget_final_wrap_up_stops_cleanly_if_model_still_emits_tool_calls() {
     let model = FakeModel::with(vec![shell_call("echo step1"), shell_call("echo ignored")]);

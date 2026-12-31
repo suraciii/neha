@@ -272,26 +272,44 @@ export function budgetFailureOf(failure: string | null | undefined): BudgetFailu
  * Returns the localized copy key and interpolation parameters for a
  * `budget_exceeded` failure, distinguishing wall-clock timeouts from Action
  * count caps so readers never confuse execution safety limits with billing
- * or credit quotas.
+ * or credit quotas. A Subagent reports to its parent Bot, so it gets the
+ * honest handoff copy instead of telling the reader to reply "continue".
  */
 export function budgetFailureCopy(
   failure: string | null | undefined,
   loc: string,
+  options?: { subagent?: boolean },
 ): LocalizedFailureCopy {
   const detail = budgetFailureOf(failure);
   if (detail?.kind === "wall_clock") {
+    if (options?.subagent) {
+      return {
+        key: "chat.failure.subagent_budget_exceeded.wall_clock",
+        params: { limit: formatBudgetDuration(detail.limitSeconds, loc) },
+      };
+    }
     return {
       key: "chat.failure.budget_exceeded.wall_clock",
       params: { limit: formatBudgetDuration(detail.limitSeconds, loc) },
     };
   }
   if (detail?.kind === "actions") {
+    if (options?.subagent) {
+      return {
+        key: "chat.failure.subagent_budget_exceeded.actions",
+        params: { limit: detail.limit },
+      };
+    }
     return {
       key: "chat.failure.budget_exceeded.actions",
       params: { limit: detail.limit },
     };
   }
-  return { key: "chat.failure.budget_exceeded" };
+  return {
+    key: options?.subagent
+      ? "chat.failure.subagent_budget_exceeded"
+      : "chat.failure.budget_exceeded",
+  };
 }
 
 function budgetExceeded(text: string): boolean {

@@ -1137,6 +1137,12 @@ const app: Record<AppKey, string> = {
     "已达 {limit} 步上限，处理已自动停止。发送「继续」可接着处理，也可以拆分后再试。",
   "chat.failure.budget_exceeded.wall_clock":
     "已达时间上限（{limit}），处理已自动停止。发送「继续」可接着处理，也可以拆分后再试。",
+  "chat.failure.subagent_budget_exceeded":
+    "这项后台处理达到了单次上限，已自动停止并通知 Bot 接手处理。",
+  "chat.failure.subagent_budget_exceeded.actions":
+    "这项后台处理达到了单次操作上限（{limit} 步），已自动停止并通知 Bot 接手处理。",
+  "chat.failure.subagent_budget_exceeded.wall_clock":
+    "这项后台处理达到了单次时长上限（{limit}），已自动停止并通知 Bot 接手处理。",
   "chat.failure.context_too_long":
     "这次对话超出了当前模型的上下文长度。请开始新对话或减少文件后重试。",
   "chat.failure.empty_reply": "模型没有返回任何内容。请重试，或换一种说法。",

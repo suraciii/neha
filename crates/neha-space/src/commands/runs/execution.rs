@@ -464,6 +464,7 @@ pub(crate) async fn finish_quiet_run(
         state.runs.get(&pending.run).and_then(|run| {
             exceeded_budget(
                 run.origin,
+                false,
                 run.actions.len(),
                 run.budget_deadline,
                 run.started_at,

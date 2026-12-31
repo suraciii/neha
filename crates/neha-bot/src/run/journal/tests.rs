@@ -155,6 +155,7 @@ fn an_ordinary_run_stops_at_its_action_limit_not_one_action_earlier() {
     assert!(
         exceeded_budget(
             RunOrigin::User,
+            false,
             1_999,
             None,
             None,
@@ -166,6 +167,7 @@ fn an_ordinary_run_stops_at_its_action_limit_not_one_action_earlier() {
     assert_eq!(
         exceeded_budget(
             RunOrigin::User,
+            false,
             2_000,
             None,
             None,
@@ -180,6 +182,7 @@ fn an_ordinary_run_stops_at_its_action_limit_not_one_action_earlier() {
     assert_eq!(
         exceeded_budget(
             RunOrigin::User,
+            false,
             2_001,
             None,
             None,
@@ -204,6 +207,7 @@ fn automation_uses_the_stricter_action_limit() {
         assert!(
             exceeded_budget(
                 RunOrigin::Automation,
+                false,
                 1,
                 None,
                 None,
@@ -215,6 +219,7 @@ fn automation_uses_the_stricter_action_limit() {
         assert_eq!(
             exceeded_budget(
                 RunOrigin::Automation,
+                false,
                 2,
                 None,
                 None,
@@ -242,6 +247,7 @@ fn a_run_stops_at_the_exact_wall_clock_deadline() {
     assert!(
         exceeded_budget(
             RunOrigin::User,
+            false,
             0,
             Some(deadline),
             Some(started),
@@ -252,6 +258,7 @@ fn a_run_stops_at_the_exact_wall_clock_deadline() {
     );
     let exceeded = exceeded_budget(
         RunOrigin::User,
+        false,
         0,
         Some(deadline),
         Some(started),
@@ -278,9 +285,28 @@ fn an_old_run_without_a_deadline_uses_its_recorded_start_time() {
     let deadline =
         Timestamp::from_microseconds(started.as_microseconds() + 24 * 60 * 60 * 1_000_000).unwrap();
     let before = Timestamp::from_microseconds(deadline.as_microseconds() - 1).unwrap();
-    assert!(exceeded_budget(RunOrigin::User, 0, None, Some(started), limits, before).is_none());
-    let exceeded =
-        exceeded_budget(RunOrigin::User, 0, None, Some(started), limits, deadline).unwrap();
+    assert!(
+        exceeded_budget(
+            RunOrigin::User,
+            false,
+            0,
+            None,
+            Some(started),
+            limits,
+            before
+        )
+        .is_none()
+    );
+    let exceeded = exceeded_budget(
+        RunOrigin::User,
+        false,
+        0,
+        None,
+        Some(started),
+        limits,
+        deadline,
+    )
+    .unwrap();
     assert_eq!(
         exceeded,
         BudgetExceeded::WallClock {
@@ -301,6 +327,7 @@ fn an_existing_deadline_reports_the_limit_it_was_started_with() {
     };
     let exceeded = exceeded_budget(
         RunOrigin::User,
+        false,
         0,
         Some(deadline),
         Some(started),
@@ -334,6 +361,7 @@ fn budget_pressure_transitions_from_normal_to_approaching_to_final_wrap_up() {
     assert_eq!(
         budget_pressure(
             RunOrigin::Automation,
+            false,
             1,
             Some(deadline),
             Some(started),
@@ -349,6 +377,7 @@ fn budget_pressure_transitions_from_normal_to_approaching_to_final_wrap_up() {
     assert_eq!(
         budget_pressure(
             RunOrigin::Automation,
+            false,
             1,
             Some(deadline),
             Some(started),
@@ -365,6 +394,7 @@ fn budget_pressure_transitions_from_normal_to_approaching_to_final_wrap_up() {
     assert_eq!(
         budget_pressure(
             RunOrigin::Automation,
+            false,
             1,
             Some(deadline),
             Some(started),
@@ -378,6 +408,7 @@ fn budget_pressure_transitions_from_normal_to_approaching_to_final_wrap_up() {
     assert_eq!(
         budget_pressure(
             RunOrigin::Automation,
+            false,
             196,
             Some(deadline),
             Some(started),
@@ -389,6 +420,7 @@ fn budget_pressure_transitions_from_normal_to_approaching_to_final_wrap_up() {
     assert_eq!(
         budget_pressure(
             RunOrigin::Automation,
+            false,
             199,
             Some(deadline),
             Some(started),
@@ -404,6 +436,7 @@ fn budget_pressure_transitions_from_normal_to_approaching_to_final_wrap_up() {
     assert_eq!(
         budget_pressure(
             RunOrigin::Automation,
+            false,
             199,
             Some(deadline),
             Some(started),
@@ -422,6 +455,7 @@ fn budget_pressure_transitions_from_normal_to_approaching_to_final_wrap_up() {
     assert_eq!(
         budget_pressure(
             RunOrigin::User,
+            false,
             1,
             Some(deadline),
             Some(started),
@@ -429,6 +463,348 @@ fn budget_pressure_transitions_from_normal_to_approaching_to_final_wrap_up() {
             at_50m,
         ),
         BudgetPressure::Normal
+    );
+}
+
+fn budget_run_view(origin: RunOrigin) -> neha_record::state::RunView {
+    let mut run: neha_record::state::RunView = serde_json::from_value(serde_json::json!({
+        "id": neha::id::Id::new(),
+        "chat": neha::id::Id::new(),
+        "bot": neha::id::Id::new(),
+        "acting": neha::id::Id::new(),
+        "command": neha::id::Id::new(),
+        "message": neha::id::Id::new(),
+        "seq": "1",
+        "status": "running",
+        "reply": null,
+        "usage": null,
+        "error": null,
+        "approval": null,
+        "vault_request": null,
+        "question": null,
+        "cwd": null,
+        "cwd_writable": false,
+        "once_grant": null,
+        "steps": [],
+        "actions": [],
+        "plan": [],
+    }))
+    .unwrap();
+    run.origin = origin;
+    run
+}
+
+#[test]
+fn default_subagent_budgets_and_automation_lineage_layer_the_limits() {
+    use super::guards::budget_limits;
+
+    let defaults = LimitsConfig::default();
+    assert_eq!(
+        defaults.subagent_wall_clock,
+        Duration::from_secs(24 * 60 * 60)
+    );
+    assert_eq!(defaults.subagent_max_actions, 1_000);
+
+    let started = Timestamp::from_microseconds(1_764_112_704_123_456).unwrap();
+    let hour = 60 * 60 * 1_000_000_i64;
+    let day = 24 * hour;
+    let day_deadline = Timestamp::from_microseconds(started.as_microseconds() + day).unwrap();
+    let before_day = Timestamp::from_microseconds(day_deadline.as_microseconds() - 1).unwrap();
+    assert_eq!(
+        exceeded_budget(
+            RunOrigin::Subagent,
+            false,
+            999,
+            Some(day_deadline),
+            Some(started),
+            defaults,
+            before_day,
+        ),
+        None
+    );
+    assert_eq!(
+        exceeded_budget(
+            RunOrigin::Subagent,
+            false,
+            1_000,
+            Some(day_deadline),
+            Some(started),
+            defaults,
+            before_day,
+        ),
+        Some(BudgetExceeded::Actions {
+            used: 1_000,
+            limit: 1_000,
+        })
+    );
+    assert_eq!(
+        exceeded_budget(
+            RunOrigin::Subagent,
+            false,
+            0,
+            Some(day_deadline),
+            Some(started),
+            defaults,
+            before_day,
+        ),
+        None
+    );
+    assert_eq!(
+        exceeded_budget(
+            RunOrigin::Subagent,
+            false,
+            0,
+            Some(day_deadline),
+            Some(started),
+            defaults,
+            day_deadline,
+        ),
+        Some(BudgetExceeded::WallClock {
+            elapsed: Duration::from_secs(24 * 60 * 60),
+            limit: Duration::from_secs(24 * 60 * 60),
+        })
+    );
+
+    let hour_deadline = Timestamp::from_microseconds(started.as_microseconds() + hour).unwrap();
+    let before_hour = Timestamp::from_microseconds(hour_deadline.as_microseconds() - 1).unwrap();
+    assert_eq!(
+        exceeded_budget(
+            RunOrigin::Subagent,
+            true,
+            199,
+            Some(hour_deadline),
+            Some(started),
+            defaults,
+            before_hour,
+        ),
+        None
+    );
+    assert_eq!(
+        exceeded_budget(
+            RunOrigin::Subagent,
+            true,
+            200,
+            Some(hour_deadline),
+            Some(started),
+            defaults,
+            before_hour,
+        ),
+        Some(BudgetExceeded::Actions {
+            used: 200,
+            limit: 200,
+        })
+    );
+    assert_eq!(
+        exceeded_budget(
+            RunOrigin::Subagent,
+            true,
+            0,
+            Some(hour_deadline),
+            Some(started),
+            defaults,
+            before_hour,
+        ),
+        None
+    );
+    assert_eq!(
+        exceeded_budget(
+            RunOrigin::Subagent,
+            true,
+            0,
+            Some(hour_deadline),
+            Some(started),
+            defaults,
+            hour_deadline,
+        ),
+        Some(BudgetExceeded::WallClock {
+            elapsed: Duration::from_secs(60 * 60),
+            limit: Duration::from_secs(60 * 60),
+        })
+    );
+
+    // Operator-configured short values still apply to both Subagent tiers.
+    let custom = LimitsConfig {
+        subagent_wall_clock: Duration::from_secs(45 * 60),
+        subagent_max_actions: 80,
+        ..LimitsConfig::default()
+    };
+    assert_eq!(
+        budget_limits(RunOrigin::Subagent, false, custom),
+        (80, Duration::from_secs(45 * 60))
+    );
+    assert_eq!(
+        budget_limits(RunOrigin::Subagent, true, custom),
+        (80, Duration::from_secs(45 * 60))
+    );
+    let shorter_automation = LimitsConfig {
+        automation_wall_clock: Duration::from_secs(20 * 60),
+        automation_max_actions: 30,
+        ..LimitsConfig::default()
+    };
+    assert_eq!(
+        budget_limits(RunOrigin::Subagent, true, shorter_automation),
+        (30, Duration::from_secs(20 * 60))
+    );
+}
+
+#[test]
+fn automation_lineage_distinguishes_automations_from_group_handoffs() {
+    use super::guards::subagent_is_automation_derived;
+
+    let mut state = neha_record::state::State::default();
+    let parent_automation = budget_run_view(RunOrigin::Automation);
+    let mut parent_schedule = budget_run_view(RunOrigin::User);
+    parent_schedule.origin_automation = Some(neha::id::Id::new());
+    let mut parent_watcher = budget_run_view(RunOrigin::User);
+    parent_watcher.automation = Some(neha::id::Id::new());
+    let mut parent_group_handoff = budget_run_view(RunOrigin::User);
+    parent_group_handoff.origin_attended = false;
+    let parent_board = budget_run_view(RunOrigin::BoardTask);
+    let parent_user = budget_run_view(RunOrigin::User);
+    for run in [
+        &parent_automation,
+        &parent_schedule,
+        &parent_watcher,
+        &parent_group_handoff,
+        &parent_board,
+        &parent_user,
+    ] {
+        state.runs.insert(run.id, run.clone());
+    }
+
+    let mut child = budget_run_view(RunOrigin::Subagent);
+    child.origin_attended = false;
+    assert!(!subagent_is_automation_derived(&state, &child));
+    child.origin_automation = Some(neha::id::Id::new());
+    assert!(subagent_is_automation_derived(&state, &child));
+    child.origin_automation = None;
+    child.automation = Some(neha::id::Id::new());
+    assert!(subagent_is_automation_derived(&state, &child));
+    child.automation = None;
+
+    for parent in [&parent_automation, &parent_schedule, &parent_watcher] {
+        child.subagent_parent = Some(parent.id);
+        assert!(
+            subagent_is_automation_derived(&state, &child),
+            "an Automation-lineage parent tightens the Subagent"
+        );
+    }
+    for parent in [&parent_group_handoff, &parent_board, &parent_user] {
+        child.subagent_parent = Some(parent.id);
+        assert!(
+            !subagent_is_automation_derived(&state, &child),
+            "a Group handoff or human-origin parent is not an Automation"
+        );
+    }
+    child.subagent_parent = Some(neha::id::Id::new());
+    assert!(!subagent_is_automation_derived(&state, &child));
+
+    let mut automation = budget_run_view(RunOrigin::Automation);
+    automation.origin_automation = Some(neha::id::Id::new());
+    assert!(!subagent_is_automation_derived(&state, &automation));
+}
+
+#[test]
+fn wall_clock_final_margin_and_pressure_windows_match_the_budget() {
+    use super::guards::{budget_pressure, wall_clock_final_margin};
+    use neha_loop::{BudgetKind, BudgetPressure};
+
+    assert_eq!(
+        wall_clock_final_margin(Duration::from_secs(60 * 60)),
+        Duration::from_secs(120)
+    );
+    assert_eq!(
+        wall_clock_final_margin(Duration::from_secs(24 * 60 * 60)),
+        Duration::from_secs(120)
+    );
+    assert_eq!(
+        wall_clock_final_margin(Duration::from_secs(10 * 60)),
+        Duration::from_secs(30)
+    );
+    assert_eq!(
+        wall_clock_final_margin(Duration::from_secs(40)),
+        Duration::from_secs(10)
+    );
+
+    let started = Timestamp::from_microseconds(1_764_112_704_123_456).unwrap();
+    let day = 24 * 60 * 60 * 1_000_000_i64;
+    let deadline = Timestamp::from_microseconds(started.as_microseconds() + day).unwrap();
+    let remaining = |seconds: i64| {
+        Timestamp::from_microseconds(deadline.as_microseconds() - seconds * 1_000_000).unwrap()
+    };
+    let limits = LimitsConfig::default();
+    assert_eq!(
+        budget_pressure(
+            RunOrigin::Subagent,
+            false,
+            0,
+            Some(deadline),
+            Some(started),
+            limits,
+            remaining(11 * 60),
+        ),
+        BudgetPressure::Normal
+    );
+    assert_eq!(
+        budget_pressure(
+            RunOrigin::Subagent,
+            false,
+            0,
+            Some(deadline),
+            Some(started),
+            limits,
+            remaining(10 * 60),
+        ),
+        BudgetPressure::Approaching(BudgetKind::WallClock)
+    );
+    assert_eq!(
+        budget_pressure(
+            RunOrigin::Subagent,
+            false,
+            0,
+            Some(deadline),
+            Some(started),
+            limits,
+            remaining(2 * 60),
+        ),
+        BudgetPressure::FinalWrapUp(BudgetKind::WallClock)
+    );
+    // 1,000 actions approach within 10 actions, not only 5.
+    assert_eq!(
+        budget_pressure(
+            RunOrigin::Subagent,
+            false,
+            989,
+            Some(deadline),
+            Some(started),
+            limits,
+            started,
+        ),
+        BudgetPressure::Normal
+    );
+    assert_eq!(
+        budget_pressure(
+            RunOrigin::Subagent,
+            false,
+            990,
+            Some(deadline),
+            Some(started),
+            limits,
+            started,
+        ),
+        BudgetPressure::Approaching(BudgetKind::Actions)
+    );
+    assert_eq!(
+        budget_pressure(
+            RunOrigin::Subagent,
+            false,
+            999,
+            Some(deadline),
+            Some(started),
+            limits,
+            started,
+        ),
+        BudgetPressure::FinalWrapUp(BudgetKind::Actions)
     );
 }
 

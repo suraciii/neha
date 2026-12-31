@@ -1843,11 +1843,17 @@ where
                 BudgetPressure::FinalWrapUp(kind) if !budget_wrap_up_used => {
                     budget_wrap_up_used = true;
                     budget_approach_nudged = true;
-                    (Some(kind), Some(budget_final_wrap_up_hint(kind)))
+                    (
+                        Some(kind),
+                        Some(budget_final_wrap_up_hint(kind, long_run_checkpoint)),
+                    )
                 }
                 BudgetPressure::Approaching(kind) if !budget_approach_nudged => {
                     budget_approach_nudged = true;
-                    (None, Some(budget_approaching_hint(kind)))
+                    (
+                        None,
+                        Some(budget_approaching_hint(kind, long_run_checkpoint)),
+                    )
                 }
                 _ => (None, None),
             }
@@ -2653,11 +2659,21 @@ where
     }
 }
 
-fn budget_approaching_hint(kind: BudgetKind) -> String {
+fn budget_approaching_hint(kind: BudgetKind, long_run_checkpoint: LongRunCheckpoint) -> String {
     let limit = match kind {
         BudgetKind::Actions => "action",
         BudgetKind::WallClock => "time",
     };
+    if long_run_checkpoint == LongRunCheckpoint::Subagent {
+        return format!(
+            "This Subagent Run is approaching its single-run {limit} limit. Do not start new \
+             long-running commands or investigations. If you have an active foreground process \
+             (such as a coding agent), read its current status first and record the session ID, \
+             worktree, and what is done and still left, then converge on a concise handoff to \
+             the parent Bot with what you have already gathered. This is a temporary runtime \
+             reminder for this turn only; do not save it to Memory or Skills."
+        );
+    }
     format!(
         "This Run is approaching its single-run {limit} limit. Stop expanding searches or \
          starting new investigations, and start converging on a clear final answer with what \
@@ -2666,11 +2682,21 @@ fn budget_approaching_hint(kind: BudgetKind) -> String {
     )
 }
 
-fn budget_final_wrap_up_hint(kind: BudgetKind) -> String {
+fn budget_final_wrap_up_hint(kind: BudgetKind, long_run_checkpoint: LongRunCheckpoint) -> String {
     let limit = match kind {
         BudgetKind::Actions => "action",
         BudgetKind::WallClock => "time",
     };
+    if long_run_checkpoint == LongRunCheckpoint::Subagent {
+        return format!(
+            "This Subagent Run is about to reach its single-run {limit} limit, so tools are \
+             disabled for this final reply. Start with `Status: partial` and deliver a structured \
+             handoff to the parent Bot: what is done, deliverable paths, any external session \
+             coordinates (session ID, worktree, process), and what remains so the parent Bot can \
+             continue with `subagent_send`. This is a temporary runtime reminder for this turn \
+             only; do not save it to Memory or Skills."
+        );
+    }
     format!(
         "This Run is about to reach its single-run {limit} limit, so tools are disabled for \
          this final reply. Deliver a clear, useful summary of everything you have gathered and \

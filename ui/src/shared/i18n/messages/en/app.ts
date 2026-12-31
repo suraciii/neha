@@ -1195,6 +1195,12 @@ const app = {
     "Work stopped at the limit of {limit} steps. Reply “continue” to resume, or split the task and try again.",
   "chat.failure.budget_exceeded.wall_clock":
     "Work stopped at the time limit ({limit}). Reply “continue” to resume, or split the task and try again.",
+  "chat.failure.subagent_budget_exceeded":
+    "This background work reached its single-run limit and stopped automatically. The Bot has been notified to handle the next steps.",
+  "chat.failure.subagent_budget_exceeded.actions":
+    "This background work reached its single-run action limit ({limit}) and stopped automatically. The Bot has been notified to handle the next steps.",
+  "chat.failure.subagent_budget_exceeded.wall_clock":
+    "This background work reached its single-run time limit ({limit}) and stopped automatically. The Bot has been notified to handle the next steps.",
   "chat.failure.context_too_long":
     "This conversation is larger than the Model's context. Start a new chat or attach less and try again.",
   "chat.failure.empty_reply":

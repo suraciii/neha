@@ -278,8 +278,8 @@ max_concurrent_runs_per_bot = 3
 max_concurrent_subagents = 4
 max_subagent_depth = 1
 max_subagent_deliveries = 8
-subagent_wall_clock = "30m"
-subagent_max_actions = 100
+subagent_wall_clock = "24h"
+subagent_max_actions = 1000
 max_space_file_bytes = 0
 automations_per_bot = 50
 automations_concurrent = 3
@@ -299,8 +299,8 @@ unattended_expiry = "30m"
 | `max_concurrent_subagents` | `4` | Integer from 1 through 64 | Subagents one Bot may run at once |
 | `max_subagent_depth` | `1` | Only `1` | How deep Subagents may nest; Subagents do not nest |
 | `max_subagent_deliveries` | `8` | Integer from 1 through 64 | Finished Subagent wakes delivered to the parent without a new User Message |
-| `subagent_wall_clock` | `"30m"` | Duration from 1 minute through 30 days | Wall-clock limit for a Subagent Run |
-| `subagent_max_actions` | `100` | Integer from 1 through 100,000 | Action limit for a Subagent Run |
+| `subagent_wall_clock` | `"24h"` | Duration from 1 minute through 30 days | Wall-clock limit for a Subagent Run |
+| `subagent_max_actions` | `1000` | Integer from 1 through 100,000 | Action limit for a Subagent Run |
 | `max_space_file_bytes` | unlimited | `0` or an integer of at least 33,554,432 bytes (32 MiB) | Maximum File bytes one Space may retain; `NEHA_MAX_SPACE_FILE_BYTES` overrides it |
 | `automations_per_bot` | `50` | Integer from 1 through 1,000 | Active Automations per Bot |
 | `automations_concurrent` | `3` | Integer from 1 through 100 | Concurrent Automation Runs per Space |
@@ -312,6 +312,8 @@ unattended_expiry = "30m"
 | `unattended_expiry` | `"30m"` | Duration from 1 minute through 30 days | Approval, Question, and Credential request expiry in an Unattended Run |
 
 Durations are strings such as `90m`, `1h30m`, or `2 days`. Each duration must total from 1 minute through 30 days.
+
+A Subagent Run derived from an Automation (Schedule, Watcher, or Webhook) is additionally capped by `automation_wall_clock` and `automation_max_actions` (default `1h` and `200`).
 
 An unknown key or invalid value refuses startup. The error names the key and, when the key is known, the allowed value or range. Restart the Space after changing the file.
 

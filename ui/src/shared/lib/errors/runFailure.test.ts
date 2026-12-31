@@ -490,4 +490,39 @@ describe("budgetFailureOf and budgetFailureCopy", () => {
     ).toBe("budget_exceeded");
     expect(failureCodeOf(null, `I could not answer: I could not answer: ${wallClock}`)).toBeNull();
   });
+
+  it("routes background work budget copy to the honest Bot handoff keys", () => {
+    const wallClock =
+      "I stopped this run at its next safe point because it reached its wall-clock limit: 3600s elapsed (limit: 3600s).";
+    expect(budgetFailureCopy(wallClock, "zh-CN", { subagent: true })).toEqual({
+      key: "chat.failure.subagent_budget_exceeded.wall_clock",
+      params: { limit: "1 小时" },
+    });
+    expect(budgetFailureCopy(wallClock, "en-US", { subagent: true })).toEqual({
+      key: "chat.failure.subagent_budget_exceeded.wall_clock",
+      params: { limit: "1h" },
+    });
+    const actions =
+      "I stopped this run at its next safe point because it reached its Action limit: actions used: 1000 (limit: 1000).";
+    expect(budgetFailureCopy(actions, "zh-CN", { subagent: true })).toEqual({
+      key: "chat.failure.subagent_budget_exceeded.actions",
+      params: { limit: 1000 },
+    });
+    expect(budgetFailureCopy(actions, "en-US", { subagent: true })).toEqual({
+      key: "chat.failure.subagent_budget_exceeded.actions",
+      params: { limit: 1000 },
+    });
+    expect(budgetFailureCopy("unrelated", "zh-CN", { subagent: true })).toEqual({
+      key: "chat.failure.subagent_budget_exceeded",
+    });
+    // The main Run copy is unchanged when the option is absent or false.
+    expect(budgetFailureCopy(wallClock, "zh-CN")).toEqual({
+      key: "chat.failure.budget_exceeded.wall_clock",
+      params: { limit: "1 小时" },
+    });
+    expect(budgetFailureCopy(actions, "en-US", { subagent: false })).toEqual({
+      key: "chat.failure.budget_exceeded.actions",
+      params: { limit: 1000 },
+    });
+  });
 });

@@ -52,21 +52,70 @@ pub async fn bound_ssh_decision_holds(
 }
 
 /// Returns the configured Action and wall-clock limits for one Run origin.
-fn budget_limits(origin: neha::record::RunOrigin, limits: LimitsConfig) -> (u32, Duration) {
+///
+/// A Subagent Run derived from an Automation is capped by the Automation
+/// limits as well; an ordinary Subagent uses only the Subagent and global
+/// limits.
+pub fn budget_limits(
+    origin: neha::record::RunOrigin,
+    automation_derived: bool,
+    limits: LimitsConfig,
+) -> (u32, Duration) {
     match origin {
         neha::record::RunOrigin::Automation => (
             limits.run_max_actions.min(limits.automation_max_actions),
             limits.run_wall_clock.min(limits.automation_wall_clock),
         ),
-        neha::record::RunOrigin::Subagent => (
-            limits.run_max_actions.min(limits.subagent_max_actions),
-            limits.run_wall_clock.min(limits.subagent_wall_clock),
-        ),
+        neha::record::RunOrigin::Subagent => {
+            let actions = limits.run_max_actions.min(limits.subagent_max_actions);
+            let wall_clock = limits.run_wall_clock.min(limits.subagent_wall_clock);
+            if automation_derived {
+                (
+                    actions.min(limits.automation_max_actions),
+                    wall_clock.min(limits.automation_wall_clock),
+                )
+            } else {
+                (actions, wall_clock)
+            }
+        }
         neha::record::RunOrigin::User
         | neha::record::RunOrigin::BoardTask
         | neha::record::RunOrigin::SubagentDelivery
         | neha::record::RunOrigin::ProcessEvent => (limits.run_max_actions, limits.run_wall_clock),
     }
+}
+
+/// Whether a Subagent Run derives from an Automation (Schedule, Watcher, or
+/// Webhook) rather than a person or a Group Bot-to-Bot handoff.
+///
+/// `origin_automation` names Schedule trust only, so the lineage also checks
+/// the Run's own `automation` and its parent Run. A Group handoff or an
+/// unattended delivery is not an Automation and keeps the ordinary Subagent
+/// budget.
+pub fn subagent_is_automation_derived(
+    state: &neha_record::state::State,
+    run: &neha_record::state::RunView,
+) -> bool {
+    run.origin == neha::record::RunOrigin::Subagent
+        && (run.origin_automation.is_some()
+            || run.automation.is_some()
+            || run
+                .subagent_parent
+                .and_then(|parent| state.runs.get(&parent))
+                .is_some_and(|parent| {
+                    parent.origin == neha::record::RunOrigin::Automation
+                        || parent.origin_automation.is_some()
+                        || parent.automation.is_some()
+                }))
+}
+
+/// Returns the final wrap-up window for one wall-clock budget.
+///
+/// The window is the last 5% of the budget, clamped to 15s..=2m and bounded
+/// below `total / 4` so tiny budgets still leave room to work.
+pub fn wall_clock_final_margin(total: Duration) -> Duration {
+    let final_floor = Duration::from_secs(15).min(total / 4);
+    (total / 20).clamp(final_floor, Duration::from_secs(120))
 }
 
 /// Resolves the effective wall-clock deadline and total wall-clock budget.
@@ -99,13 +148,14 @@ fn wall_clock_bounds(
 /// Returns the budget that stops this Run at its next safe step boundary.
 pub fn exceeded_budget(
     origin: neha::record::RunOrigin,
+    automation_derived: bool,
     actions: usize,
     deadline: Option<neha::time::Timestamp>,
     started_at: Option<neha::time::Timestamp>,
     limits: LimitsConfig,
     now: neha::time::Timestamp,
 ) -> Option<BudgetExceeded> {
-    let (action_limit, wall_clock) = budget_limits(origin, limits);
+    let (action_limit, wall_clock) = budget_limits(origin, automation_derived, limits);
     if actions >= action_limit as usize {
         return Some(BudgetExceeded::Actions {
             used: actions,
@@ -135,13 +185,14 @@ pub fn exceeded_budget(
 /// [`exceeded_budget`] cuts it off.
 pub fn budget_pressure(
     origin: neha::record::RunOrigin,
+    automation_derived: bool,
     actions: usize,
     deadline: Option<neha::time::Timestamp>,
     started_at: Option<neha::time::Timestamp>,
     limits: LimitsConfig,
     now: neha::time::Timestamp,
 ) -> BudgetPressure {
-    let (action_limit, wall_clock) = budget_limits(origin, limits);
+    let (action_limit, wall_clock) = budget_limits(origin, automation_derived, limits);
     if actions >= action_limit as usize {
         return BudgetPressure::Normal;
     }
@@ -162,12 +213,11 @@ pub fn budget_pressure(
             let remaining = Duration::from_micros(u64::try_from(remaining_micros).ok()?);
             // Final wrap-up window: last 5% of total budget (clamped to 15s..=2m,
             // bounded below total/4 so tiny budgets still leave room to work).
-            let final_floor = Duration::from_secs(15).min(total / 4);
-            let final_margin = (total / 20).clamp(final_floor, Duration::from_secs(120));
-            // Approaching window: last 10% of total budget (clamped to 30s..=5m,
+            let final_margin = wall_clock_final_margin(total);
+            // Approaching window: last 10% of total budget (clamped to 30s..=10m,
             // strictly wider than final_margin).
             let approach_floor = Duration::from_secs(30).min(total / 2).max(final_margin);
-            let approach_margin = (total / 10).clamp(approach_floor, Duration::from_secs(300));
+            let approach_margin = (total / 10).clamp(approach_floor, Duration::from_secs(600));
             if remaining <= final_margin {
                 Some(BudgetPressure::FinalWrapUp(BudgetKind::WallClock))
             } else if remaining <= approach_margin {
@@ -182,7 +232,7 @@ pub fn budget_pressure(
     // normal multi-step task (>= 4), preserving strict low-limit test budgets.
     let action_pressure = if action_limit >= 4 {
         let remaining = (action_limit as usize).saturating_sub(actions);
-        let approach_margin = (action_limit as usize / 10).clamp(2, 5);
+        let approach_margin = (action_limit as usize / 10).clamp(2, 10);
         if remaining <= 1 {
             BudgetPressure::FinalWrapUp(BudgetKind::Actions)
         } else if remaining <= approach_margin {

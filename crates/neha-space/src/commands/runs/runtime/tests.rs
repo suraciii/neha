@@ -2928,6 +2928,160 @@ async fn background_process_read_enforces_async_wait_cap_and_allows_exited_drain
 }
 
 #[tokio::test]
+async fn foreground_process_read_wait_is_capped_before_the_final_wrap_up_window() {
+    use neha_record::clock::{Clock as _, ManualClock};
+
+    let clock = Arc::new(ManualClock::default());
+    let now = clock.now();
+    let (space, owner, computer, bot, chat, run) =
+        seed_protocol_space(TestSpace::builder().clock(clock).open().await).await;
+    let set_run_window = |started_ago_secs: i64| {
+        let started = neha::time::Timestamp::from_microseconds(
+            now.as_microseconds() - started_ago_secs * 1_000_000,
+        )
+        .unwrap();
+        let deadline =
+            neha::time::Timestamp::from_microseconds(started.as_microseconds() + 3_600 * 1_000_000)
+                .unwrap();
+        let mut state = space.state.write().unwrap();
+        let run_view = state.runs.get_mut(&run).unwrap();
+        run_view.started_at = Some(started);
+        run_view.budget_deadline = Some(deadline);
+    };
+    let groups = GroupLocks::default();
+    let (inner, mut outgoing, link) =
+        remote_runtime(computer, bot, neha_computer::channel::CHANNEL_VERSION);
+    let mut rt = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+    rt.plane = Some(space.plane.as_ref());
+    fn reply_for(session: String) -> neha_computer::ProcessReply {
+        neha_computer::ProcessReply {
+            watch_id: None,
+            session,
+            stdout: neha_computer::local::ProcessChunk::default(),
+            stderr: neha_computer::local::ProcessChunk::default(),
+            exited: false,
+            exit_code: None,
+            signal: None,
+            pty: false,
+            screen: None,
+            written: 0,
+            note: None,
+            conversation: None,
+        }
+    }
+
+    // A 1-hour budget opens its 120s final wrap-up window 120s before the
+    // deadline. Starting 3,440s ago leaves 40s before that window.
+    set_run_window(3_440);
+    let responder = tokio::spawn({
+        let link = Arc::clone(&link);
+        async move {
+            let frame = outgoing.recv().await.expect("foreground ProcessRead");
+            let neha_computer::HostFrame::ProcessRead {
+                id,
+                session,
+                wait_ms,
+                ..
+            } = frame
+            else {
+                panic!("expected ProcessRead, got {frame:?}");
+            };
+            assert_eq!(session, "fg-capped");
+            let reply = reply_for(session);
+            link.deliver(
+                id,
+                crate::computer_link::Answer::ActionResult {
+                    result: neha_computer::ActionResult::succeeded(
+                        neha_computer::ToolOutput::full(serde_json::to_string(&reply).unwrap()),
+                    ),
+                    picture: None,
+                    ui_preview: None,
+                },
+            );
+            (outgoing, wait_ms)
+        }
+    });
+    let read = rt
+        .run_process(
+            None,
+            neha_computer::ProcessCall::Read {
+                session: "fg-capped".to_owned(),
+                stdout_cursor: None,
+                stderr_cursor: None,
+                wait_ms: 300_000,
+                wait_for_exit: false,
+                view: neha_computer::ProcessReadView::Stream,
+                watch_idle_secs: None,
+                watch_max_secs: None,
+            },
+        )
+        .await;
+    assert_eq!(
+        read.status,
+        neha_computer::ActionStatus::Succeeded,
+        "{read:?}"
+    );
+    let (mut outgoing, wait_ms) = responder.await.unwrap();
+    assert_eq!(
+        wait_ms, 40_000,
+        "the wait must stop at the final wrap-up window start"
+    );
+
+    // Starting 3,500s ago puts the Run inside the 120s final wrap-up window,
+    // so the read returns immediately with whatever is buffered.
+    set_run_window(3_500);
+    let responder = tokio::spawn({
+        let link = Arc::clone(&link);
+        async move {
+            let frame = outgoing.recv().await.expect("foreground ProcessRead");
+            let neha_computer::HostFrame::ProcessRead {
+                id,
+                session,
+                wait_ms,
+                ..
+            } = frame
+            else {
+                panic!("expected ProcessRead, got {frame:?}");
+            };
+            assert_eq!(session, "fg-past");
+            let reply = reply_for(session);
+            link.deliver(
+                id,
+                crate::computer_link::Answer::ActionResult {
+                    result: neha_computer::ActionResult::succeeded(
+                        neha_computer::ToolOutput::full(serde_json::to_string(&reply).unwrap()),
+                    ),
+                    picture: None,
+                    ui_preview: None,
+                },
+            );
+            wait_ms
+        }
+    });
+    let read = rt
+        .run_process(
+            None,
+            neha_computer::ProcessCall::Read {
+                session: "fg-past".to_owned(),
+                stdout_cursor: None,
+                stderr_cursor: None,
+                wait_ms: 300_000,
+                wait_for_exit: false,
+                view: neha_computer::ProcessReadView::Stream,
+                watch_idle_secs: None,
+                watch_max_secs: None,
+            },
+        )
+        .await;
+    assert_eq!(
+        read.status,
+        neha_computer::ActionStatus::Succeeded,
+        "{read:?}"
+    );
+    assert_eq!(responder.await.unwrap(), 0);
+}
+
+#[tokio::test]
 async fn foreground_exit_consumption_covers_screen_read_and_immediate_background_start() {
     let (space, owner, computer, bot, chat, run) = protocol_space().await;
     let groups = GroupLocks::default();

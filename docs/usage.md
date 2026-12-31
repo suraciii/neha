@@ -111,9 +111,9 @@ Every Run stops before its next Action when it reaches its wall-clock or Action 
 
 | Limit | Every Run default | Automation default | Background work default |
 | --- | --- | --- | --- |
-| Wall-clock time | 24 hours | 1 hour | 30 minutes |
-| Actions | 2,000 | 200 | 100 |
+| Wall-clock time | 24 hours | 1 hour | 24 hours |
+| Actions | 2,000 | 200 | 1,000 |
 
-Automations and background work use tighter defaults. A Bot runs at most 4 background tasks at once and background tasks do not nest; extra spawns wait in the queue. Up to 8 background delivery wakes may reach the parent between User Messages. Settings → Preferences shows the two limits for concurrent chats per Bot and concurrent Automations in this Space. The deployment-level limits for background work and the remaining limits are configured with `neha space limits` or in the [limits configuration](deploying.md#work-limits); a Space Owner or Admin can apply changes without restarting the Space.
+Automations and background work use tighter defaults. Background work derived from an Automation is also capped by the Automation limits (default 1 hour and 200 Actions). A Bot runs at most 4 background tasks at once and background tasks do not nest; extra spawns wait in the queue. Up to 8 background delivery wakes may reach the parent between User Messages. Settings → Preferences shows the two limits for concurrent chats per Bot and concurrent Automations in this Space. The deployment-level limits for background work and the remaining limits are configured with `neha space limits` or in the [limits configuration](deploying.md#work-limits); a Space Owner or Admin can apply changes without restarting the Space.
 
 An Admin can pause all Automations from the Automations page or with `neha space settings set --pause-automations true`. No Firing starts while paused, and resuming schedules from the resume time without replaying missed Firings.
