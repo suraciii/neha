@@ -182,7 +182,9 @@ reconnecting a direct Space in the foreground.
   Messages.
 - Safe areas, the on-screen keyboard, and the phone Back action behave as they
   do in the installed browser client: Back closes an open Chat or library
-  first.
+  first. On a current Android System WebView the Space page extends behind the
+  status bar while its controls stay inside the safe area; an older WebView
+  keeps the native top inset.
 - The pages come from the Space. A Space update and a Neha shell update are
   separate; reloading a Space does not install a new APK.
 

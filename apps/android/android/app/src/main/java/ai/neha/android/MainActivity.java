@@ -5,6 +5,7 @@ import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
 import android.content.pm.ApplicationInfo;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.res.ColorStateList;
 import android.content.res.Configuration;
@@ -13,6 +14,8 @@ import android.graphics.drawable.ColorDrawable;
 import android.graphics.drawable.RippleDrawable;
 import android.net.Uri;
 import android.os.Bundle;
+import android.os.Handler;
+import android.os.Looper;
 import android.os.Message;
 import android.util.TypedValue;
 import android.view.Gravity;
@@ -104,6 +107,23 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         "return !!(s&&s.surface==='console'&&typeof s.step==='number'&&s.step>0);" +
         "}catch(e){return false;}})()";
 
+    // Reads the resolved page theme and the page's computed --safe-top value.
+    // The shell evaluates this on the visible top-level WebView; the page gets
+    // no native bridge. The result is a JSON string wrapped by the WebView.
+    private static final String THEME_PROBE_JS =
+        "(function(){try{" +
+        "var r=document.documentElement;" +
+        "var s=window.getComputedStyle(r);" +
+        "return JSON.stringify({" +
+        "theme:r.getAttribute('data-theme')||''," +
+        "safeTop:s.getPropertyValue('--safe-top').trim()" +
+        "});" +
+        "}catch(e){return '';}})()";
+
+    private static final long THEME_PROBE_INTERVAL_MS = 500L;
+    private static final long SAFE_TOP_PROBE_DELAY_MS = 120L;
+    private static final long SAFE_TOP_RECHECK_DELAY_MS = 150L;
+
     private WebView local;
     private WebView space;
     private AppUpdater updater;
@@ -132,6 +152,37 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
     private WebView rootView;
     private int rootHandoffGeneration;
     private LinearLayout spaceShell;
+    private boolean spaceTopReleaseSupported;
+    private boolean spaceTopReleaseEnabled;
+    private boolean spaceTopFallback;
+    private int lastSpaceWebViewTopInsetPx;
+    private int spaceInvalidSafeTopProbes;
+    private int spaceDocumentGeneration;
+    private boolean spacePageFinished;
+    private SurfaceThemePolicy.ResolvedTheme spaceTheme = SurfaceThemePolicy.ResolvedTheme.UNKNOWN;
+    private SurfaceThemePolicy.ResolvedTheme rootTheme = SurfaceThemePolicy.ResolvedTheme.UNKNOWN;
+    private SurfaceThemePolicy.ResolvedTheme authTheme = SurfaceThemePolicy.ResolvedTheme.UNKNOWN;
+    private boolean resumed;
+    private boolean destroyed;
+    private final Handler themeHandler = new Handler(Looper.getMainLooper());
+    private final Runnable themeProbeTick = new Runnable() {
+        @Override
+        public void run() {
+            if (!resumed || destroyed || isFinishing() || isDestroyed()) return;
+            WebView target = visibleRemoteWebView();
+            if (target == null) return;
+            probeTheme(target);
+            themeHandler.postDelayed(this, THEME_PROBE_INTERVAL_MS);
+        }
+    };
+    private final Runnable applyWindowSurfaceTask = new Runnable() {
+        @Override
+        public void run() {
+            if (destroyed || isFinishing() || isDestroyed()) return;
+            boolean dark = visiblePageDark();
+            applyWindowSurface(dark, surfaceGroundColor(dark));
+        }
+    };
     private int openGeneration;
     private boolean spaceCommitted;
     private String committedSpaceUrl;
@@ -233,6 +284,8 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
     @Override
     public void onPause() {
         super.onPause();
+        resumed = false;
+        themeHandler.removeCallbacks(themeProbeTick);
         // Android may stop the process while the app is in the background; a
         // hosted session cookie must survive that. A running direct bridge's
         // gate is intentionally memory-only and is cleared before the next flush.
@@ -254,6 +307,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
     @Override
     public void onResume() {
         super.onResume();
+        resumed = true;
         voiceCall.appForeground();
         reconcileVoiceCallService();
         if (directSession != null) directSession.appForeground();
@@ -264,17 +318,24 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         if (rootView != null) rootView.onResume();
         if (updater != null) updater.onResume();
         if (customTabsAuth != null) customTabsAuth.pokePoll();
+        updateSpaceTopReleaseSupport();
+        refreshVisibleTheme();
     }
 
     @Override
     public void onConfigurationChanged(Configuration newConfig) {
         super.onConfigurationChanged(newConfig);
-        applySurfaceTheme();
+        if (spaceShell != null) ViewCompat.requestApplyInsets(spaceShell);
+        refreshVisibleTheme();
         if (updater != null) updater.onConfigurationChanged();
     }
 
     @Override
     public void onDestroy() {
+        destroyed = true;
+        resumed = false;
+        themeHandler.removeCallbacks(themeProbeTick);
+        themeHandler.removeCallbacks(applyWindowSurfaceTask);
         openGeneration++;
         rootHandoffGeneration++;
         if (fileChooser != null) fileChooser.cancelPending();
@@ -317,45 +378,238 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
             == Configuration.UI_MODE_NIGHT_YES;
     }
 
+    private int surfaceGroundColor(boolean dark) {
+        return dark ? 0xFF0A0A0A : Color.WHITE;
+    }
+
     private int surfaceGroundColor() {
-        return isNightMode() ? 0xFF0A0A0A : Color.WHITE;
+        return surfaceGroundColor(isNightMode());
+    }
+
+    private boolean darkFor(SurfaceThemePolicy.ResolvedTheme theme) {
+        switch (theme) {
+            case LIGHT:
+                return false;
+            case DARK:
+                return true;
+            case UNKNOWN:
+            default:
+                return isNightMode();
+        }
+    }
+
+    private boolean visiblePageDark() {
+        if (auth != null) return darkFor(authTheme);
+        if (rootView != null) return darkFor(rootTheme);
+        if (
+            space != null &&
+            spaceShell != null &&
+            spaceShell.getVisibility() == View.VISIBLE &&
+            space.getVisibility() == View.VISIBLE
+        ) {
+            return darkFor(spaceTheme);
+        }
+        return isNightMode();
+    }
+
+    private void applyWindowSurface(boolean dark, int ground) {
+        if (getWindow() == null) return;
+        View decor = getWindow().getDecorView();
+        if (decor == null) return;
+        decor.setBackgroundColor(ground);
+        WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(getWindow(), decor);
+        if (controller != null) {
+            controller.setAppearanceLightStatusBars(!dark);
+            controller.setAppearanceLightNavigationBars(!dark);
+        }
     }
 
     /**
-     * Applies the shell's light or dark surface. The Activity updates the
-     * DecorView, system-bar appearances, and every native surface on each
-     * configuration change so the Space WebView, overlays, and bundled pages
-     * stay in sync with the device theme.
+     * Re-applies the window background and icon appearance after Capacitor's
+     * SystemBars plugin posts its own system-theme style on start and on
+     * configuration changes.
+     */
+    private void applyWindowSurfaceDeferred() {
+        themeHandler.removeCallbacks(applyWindowSurfaceTask);
+        themeHandler.post(applyWindowSurfaceTask);
+    }
+
+    /**
+     * Applies the shell's light or dark surface. Each surface follows its own
+     * resolved page theme (falling back to the device theme before a page
+     * reports one), and the window's status/navigation icon appearance follows
+     * the visible top-level page so a manually chosen page theme keeps the
+     * system icons readable.
      */
     private void applySurfaceTheme() {
-        boolean night = isNightMode();
-        int ground = surfaceGroundColor();
-        int ink = night ? 0xFFF5F5F5 : 0xFF0A0A0A;
-        if (getWindow() != null) {
-            View decor = getWindow().getDecorView();
-            if (decor != null) {
-                decor.setBackgroundColor(ground);
-                WindowInsetsControllerCompat controller = WindowCompat.getInsetsController(
-                    getWindow(),
-                    decor
-                );
-                if (controller != null) {
-                    controller.setAppearanceLightStatusBars(!night);
-                    controller.setAppearanceLightNavigationBars(!night);
-                }
+        if (local != null) local.setBackgroundColor(surfaceGroundColor(isNightMode()));
+        int spaceGround = surfaceGroundColor(darkFor(spaceTheme));
+        if (spaceShell != null) spaceShell.setBackgroundColor(spaceGround);
+        if (space != null) space.setBackgroundColor(spaceGround);
+        int rootGround = surfaceGroundColor(darkFor(rootTheme));
+        if (rootLayer != null) rootLayer.setBackgroundColor(rootGround);
+        if (rootView != null) rootView.setBackgroundColor(rootGround);
+        boolean authDark = darkFor(authTheme);
+        int authGround = surfaceGroundColor(authDark);
+        if (authLayer != null) authLayer.setBackgroundColor(authGround);
+        if (auth != null) auth.setBackgroundColor(authGround);
+        if (authClose != null) {
+            authClose.setTextColor(authDark ? 0xFFF5F5F5 : 0xFF0A0A0A);
+            authClose.setBackgroundColor(authDark ? 0xFF1A1A1A : Color.WHITE);
+        }
+        boolean visibleDark = visiblePageDark();
+        applyWindowSurface(visibleDark, surfaceGroundColor(visibleDark));
+        applyWindowSurfaceDeferred();
+    }
+
+    private WebView visibleRemoteWebView() {
+        if (auth != null) return auth;
+        if (rootView != null) return rootView;
+        if (
+            space != null &&
+            spaceShell != null &&
+            spaceShell.getVisibility() == View.VISIBLE &&
+            space.getVisibility() == View.VISIBLE
+        ) {
+            return space;
+        }
+        return null;
+    }
+
+    private void refreshVisibleTheme() {
+        if (destroyed || isFinishing() || isDestroyed()) return;
+        applySurfaceTheme();
+        if (!resumed) return;
+        WebView target = visibleRemoteWebView();
+        if (target == null) {
+            themeHandler.removeCallbacks(themeProbeTick);
+            return;
+        }
+        probeTheme(target);
+        scheduleThemeProbe();
+    }
+
+    private void scheduleThemeProbe() {
+        themeHandler.removeCallbacks(themeProbeTick);
+        if (!resumed || destroyed) return;
+        themeHandler.postDelayed(themeProbeTick, THEME_PROBE_INTERVAL_MS);
+    }
+
+    private void probeVisibleTheme() {
+        if (!resumed || destroyed || isFinishing() || isDestroyed()) return;
+        WebView target = visibleRemoteWebView();
+        if (target != null) probeTheme(target);
+    }
+
+    private void probeTheme(WebView target) {
+        if (target == null || destroyed || isFinishing() || isDestroyed()) return;
+        int generation = -1;
+        if (target == space) {
+            if (!spaceRequested) return;
+            generation = spaceDocumentGeneration;
+        }
+        final int expectedGeneration = generation;
+        target.evaluateJavascript(
+            THEME_PROBE_JS,
+            result -> onThemeProbeResult(target, expectedGeneration, result)
+        );
+    }
+
+    private void onThemeProbeResult(WebView target, int expectedGeneration, String result) {
+        if (destroyed || isFinishing() || isDestroyed()) return;
+        SurfaceThemePolicy.PageProbe probe = SurfaceThemePolicy.parseProbeResult(result);
+        if (target == space) {
+            if (space == null || !spaceRequested || expectedGeneration != spaceDocumentGeneration) {
+                return;
+            }
+            onSpaceThemeProbe(probe);
+        } else if (target == rootView) {
+            if (probe == null) return;
+            if (rootTheme != probe.theme) {
+                rootTheme = probe.theme;
+                applySurfaceTheme();
+            }
+        } else if (target == auth) {
+            if (probe == null) return;
+            if (authTheme != probe.theme) {
+                authTheme = probe.theme;
+                applySurfaceTheme();
             }
         }
-        if (local != null) local.setBackgroundColor(ground);
-        if (spaceShell != null) spaceShell.setBackgroundColor(ground);
-        if (space != null) space.setBackgroundColor(ground);
-        if (rootLayer != null) rootLayer.setBackgroundColor(ground);
-        if (rootView != null) rootView.setBackgroundColor(ground);
-        if (authLayer != null) authLayer.setBackgroundColor(ground);
-        if (auth != null) auth.setBackgroundColor(ground);
-        if (authClose != null) {
-            authClose.setTextColor(ink);
-            authClose.setBackgroundColor(night ? 0xFF1A1A1A : Color.WHITE);
+    }
+
+    private void onSpaceThemeProbe(SurfaceThemePolicy.PageProbe probe) {
+        if (probe == null) {
+            if (
+                spacePageFinished &&
+                spaceTopReleaseSupported &&
+                spaceTopReleaseEnabled &&
+                !spaceTopFallback &&
+                lastSpaceWebViewTopInsetPx > 0
+            ) {
+                fallbackSpaceTop();
+            }
+            return;
         }
+        boolean themeChanged = spaceTheme != probe.theme;
+        spaceTheme = probe.theme;
+        if (spaceTopReleaseSupported && !spaceTopFallback) {
+            if (!SurfaceThemePolicy.allowsTopRelease(0, probe)) {
+                fallbackSpaceTop();
+            } else if (!spaceTopReleaseEnabled) {
+                // The page's resolved theme is confirmed while native top
+                // padding still keeps the safe area solid. Release the top
+                // edge so env() can read the real inset, then verify the
+                // reading on the next probe.
+                spaceTopReleaseEnabled = true;
+                spaceInvalidSafeTopProbes = 0;
+                if (spaceShell != null) ViewCompat.requestApplyInsets(spaceShell);
+            } else if (!SurfaceThemePolicy.isSafeTopReadingValid(
+                lastSpaceWebViewTopInsetPx,
+                probe.safeTopCss
+            )) {
+                spaceInvalidSafeTopProbes++;
+                if (spaceInvalidSafeTopProbes >= 2) {
+                    fallbackSpaceTop();
+                } else {
+                    space.postDelayed(
+                        MainActivity.this::probeVisibleTheme,
+                        SAFE_TOP_RECHECK_DELAY_MS
+                    );
+                }
+            } else {
+                spaceInvalidSafeTopProbes = 0;
+            }
+        }
+        if (themeChanged) applySurfaceTheme();
+    }
+
+    private void fallbackSpaceTop() {
+        if (spaceTopFallback && !spaceTopReleaseEnabled) return;
+        spaceTopFallback = true;
+        spaceTopReleaseEnabled = false;
+        spaceInvalidSafeTopProbes = 0;
+        if (spaceShell != null) ViewCompat.requestApplyInsets(spaceShell);
+    }
+
+    private boolean supportsSpaceTopRelease() {
+        try {
+            PackageInfo info = WebViewCompat.getCurrentWebViewPackage(this);
+            return info != null && SpaceInsetPolicy.supportsSpaceTopRelease(info.versionName);
+        } catch (RuntimeException unavailable) {
+            return false;
+        }
+    }
+
+    private void updateSpaceTopReleaseSupport() {
+        boolean supported = supportsSpaceTopRelease();
+        if (supported == spaceTopReleaseSupported) return;
+        spaceTopReleaseSupported = supported;
+        if (!supported) {
+            spaceTopReleaseEnabled = false;
+            spaceTopFallback = false;
+        }
+        if (spaceShell != null) ViewCompat.requestApplyInsets(spaceShell);
     }
 
     private void configureLocalWebView() {
@@ -429,13 +683,66 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         ));
         // INVISIBLE keeps the WebViews attached and measured while the address
         // page remains visible; a GONE WebView is not guaranteed a first-frame
-        // callback when it later becomes visible. This column takes the top
-        // inset itself, leaving Capacitor's SystemBars handling on the local
-        // WebView untouched.
+        // callback when it later becomes visible.
         shell.setVisibility(View.INVISIBLE);
-        MainActivityWebViews.applySystemBarInsets(shell, false);
+        spaceTopReleaseSupported = supportsSpaceTopRelease();
+        MainActivityWebViews.applySpaceSystemBarInsets(
+            shell,
+            new MainActivityWebViews.SpaceInsetSource() {
+                @Override
+                public boolean releaseTop() {
+                    return spaceTopReleaseSupported && spaceTopReleaseEnabled && !spaceTopFallback;
+                }
+
+                @Override
+                public boolean bannerVisible() {
+                    return banner.getVisibility() == View.VISIBLE;
+                }
+
+                @Override
+                public int bannerBlockHeightPx() {
+                    if (banner.getVisibility() != View.VISIBLE) return 0;
+                    int bannerHeight = banner.getHeight() > 0 ? banner.getHeight() : dp(44);
+                    int dividerHeight = divider.getVisibility() == View.VISIBLE
+                        ? (divider.getHeight() > 0 ? divider.getHeight() : dp(1))
+                        : 0;
+                    return bannerHeight + dividerHeight;
+                }
+
+                @Override
+                public int shellTopInWindowPx() {
+                    if (!shell.isLaidOut()) return 0;
+                    int[] location = new int[2];
+                    shell.getLocationInWindow(location);
+                    return Math.max(0, location[1]);
+                }
+
+                @Override
+                public void onTopInset(int topInsetPx) {
+                    if (topInsetPx == lastSpaceWebViewTopInsetPx) return;
+                    lastSpaceWebViewTopInsetPx = topInsetPx;
+                    if (
+                        topInsetPx > 0 &&
+                        spaceTopReleaseSupported &&
+                        spaceTopReleaseEnabled &&
+                        !spaceTopFallback &&
+                        space != null
+                    ) {
+                        space.postDelayed(
+                            MainActivity.this::probeVisibleTheme,
+                            SAFE_TOP_PROBE_DELAY_MS
+                        );
+                    }
+                }
+            }
+        );
         ViewCompat.requestApplyInsets(shell);
         space.setVisibility(View.INVISIBLE);
+        space.addOnLayoutChangeListener(
+            (view, left, top, right, bottom, oldLeft, oldTop, oldRight, oldBottom) -> {
+                if (top != oldTop || bottom != oldBottom) ViewCompat.requestApplyInsets(shell);
+            }
+        );
         updater = new AppUpdater(this, shell, banner, divider, bannerText, update, later);
     }
 
@@ -607,6 +914,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
             space.setVisibility(View.INVISIBLE);
             if (updater != null) updater.setSpaceVisible(false);
         }
+        refreshVisibleTheme();
     }
 
     private void loadSpaceInWebView(String url, Map<String, String> headers) {
@@ -645,6 +953,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         }
         if (updater != null) updater.setSpaceVisible(space.getVisibility() == View.VISIBLE);
         space.onResume();
+        refreshVisibleTheme();
         if (headers != null) {
             space.loadUrl(url, headers);
         } else {
@@ -673,6 +982,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
             }
             local.setVisibility(View.VISIBLE);
             local.loadUrl(localUrl() + "/index.html" + (query == null ? "" : query));
+            refreshVisibleTheme();
         });
     }
 
@@ -691,6 +1001,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
             }
             local.setVisibility(View.VISIBLE);
             local.loadUrl(localUrl() + "/error.html");
+            refreshVisibleTheme();
         });
     }
 
@@ -724,6 +1035,8 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
             space.loadUrl(url);
             if (local != null) local.setVisibility(View.GONE);
             if (updater != null) updater.setSpaceVisible(true);
+            if (spaceShell != null) ViewCompat.requestApplyInsets(spaceShell);
+            refreshVisibleTheme();
         });
     }
 
@@ -1269,6 +1582,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
             if (space != null && space.getVisibility() != View.GONE) space.onPause();
             if (updater != null) updater.setSpaceVisible(false);
 
+            rootTheme = SurfaceThemePolicy.ResolvedTheme.UNKNOWN;
             FrameLayout layer = new FrameLayout(this);
             layer.setBackgroundColor(surfaceGroundColor());
             WebView view = new WebView(this);
@@ -1306,7 +1620,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
             ViewCompat.requestApplyInsets(layer);
             rootLayer = layer;
             rootView = view;
-            applySurfaceTheme();
+            refreshVisibleTheme();
             view.loadUrl(url);
         });
     }
@@ -1372,6 +1686,10 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         return view != null && view == rootView;
     }
 
+    void onOverlayPageFinished(WebView view) {
+        if (view != null && (view == rootView || view == auth)) probeTheme(view);
+    }
+
     void closeRootWindow(WebView window) {
         runOnUiThread(() -> {
             if (window != null && window == rootView) closeRootAndReturn();
@@ -1384,11 +1702,13 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         FrameLayout layer = rootLayer;
         rootView = null;
         rootLayer = null;
+        rootTheme = SurfaceThemePolicy.ResolvedTheme.UNKNOWN;
         if (view != null) view.stopLoading();
         if (layer != null && layer.getParent() instanceof ViewGroup) {
             ((ViewGroup) layer.getParent()).removeView(layer);
         }
         if (view != null) view.destroy();
+        refreshVisibleTheme();
     }
 
     private void closeRootAndReturn() {
@@ -1400,6 +1720,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
             space.setVisibility(View.VISIBLE);
             space.onResume();
             if (updater != null) updater.setSpaceVisible(true);
+            refreshVisibleTheme();
         } else {
             showChooser();
         }
@@ -1451,6 +1772,19 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
 
     void onSpacePageStarted(String url) {
         if (!spaceRequested || url == null || !isSpaceAddress(url)) return;
+        spaceDocumentGeneration++;
+        spacePageFinished = false;
+        spaceInvalidSafeTopProbes = 0;
+        boolean keepRelease =
+            spaceTopReleaseSupported &&
+            spaceTopReleaseEnabled &&
+            !spaceTopFallback &&
+            SpaceAddress.sameOrigin(committedSpaceUrl, url);
+        if (!keepRelease) {
+            spaceTopReleaseEnabled = false;
+            spaceTopFallback = false;
+            if (spaceShell != null) ViewCompat.requestApplyInsets(spaceShell);
+        }
         // A new document ends the previous page's voice conversation, whose
         // script can no longer say so itself.
         endVoiceCall();
@@ -1481,6 +1815,10 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
     }
 
     void onSpacePageFinished(String url) {
+        spacePageFinished = true;
+        if (space != null && spaceRequested && space.getVisibility() == View.VISIBLE) {
+            probeTheme(space);
+        }
         if (!isPendingSpace(url)) return;
         SpaceStore store = new SpaceStore(this);
         String origin = store.spaces().activeOrigin();
@@ -1531,6 +1869,11 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         runOnUiThread(() -> {
             if (space == null || local == null) return;
             boolean changedSpace = !SpaceAddress.sameOrigin(committedSpaceUrl, url);
+            boolean keepRelease =
+                !changedSpace &&
+                spaceTopReleaseSupported &&
+                spaceTopReleaseEnabled &&
+                !spaceTopFallback;
             spaceCommitted = true;
             committedSpaceUrl = SpaceNavigationPolicy.sanitizeRetainedSpaceUrl(
                 url,
@@ -1540,11 +1883,21 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
                 // The new document is now the current history entry, so this
                 // removes the previous Space without clearing the one we show.
                 space.clearHistory();
+                spaceTheme = SurfaceThemePolicy.ResolvedTheme.UNKNOWN;
             }
             space.setVisibility(View.VISIBLE);
             local.setVisibility(View.GONE);
             if (updater != null) updater.setSpaceVisible(true);
-            ViewCompat.requestApplyInsets(space);
+            if (!keepRelease) {
+                spaceTopReleaseEnabled = false;
+                spaceTopFallback = false;
+                spaceInvalidSafeTopProbes = 0;
+                spacePageFinished = false;
+                applySurfaceTheme();
+                if (spaceShell != null) ViewCompat.requestApplyInsets(spaceShell);
+            }
+            probeTheme(space);
+            scheduleThemeProbe();
         });
     }
 
@@ -1579,6 +1932,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
             closeAuth();
             if (resultMsg == null || !(resultMsg.obj instanceof WebView.WebViewTransport)) return;
 
+            authTheme = SurfaceThemePolicy.ResolvedTheme.UNKNOWN;
             FrameLayout layer = new FrameLayout(this);
             layer.setBackgroundColor(surfaceGroundColor());
             WebView view = new WebView(this);
@@ -1630,7 +1984,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
             authLayer = layer;
             auth = view;
             authClose = close;
-            applySurfaceTheme();
+            refreshVisibleTheme();
 
             WebView.WebViewTransport transport = (WebView.WebViewTransport) resultMsg.obj;
             transport.setWebView(view);
@@ -1655,11 +2009,13 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         auth = null;
         authLayer = null;
         authClose = null;
+        authTheme = SurfaceThemePolicy.ResolvedTheme.UNKNOWN;
         if (view != null) view.stopLoading();
         if (layer != null && layer.getParent() instanceof ViewGroup) {
             ((ViewGroup) layer.getParent()).removeView(layer);
         }
         if (view != null) view.destroy();
+        refreshVisibleTheme();
     }
 
     boolean showFileChooser(ValueCallback<Uri[]> callback, WebChromeClient.FileChooserParams params) {
