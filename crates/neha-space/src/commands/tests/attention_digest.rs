@@ -3230,3 +3230,366 @@ async fn in_progress_failed_task_enters_digest_and_reopens_but_idle_or_running_d
         );
     }
 }
+
+#[tokio::test]
+async fn in_progress_failed_task_without_message_after_digest_ack_still_surfaces_and_reopens() {
+    use neha::record::{RunOrigin, TaskState};
+
+    let space = TestSpace::open().await;
+    let owner = super::super::fixtures::account(true);
+    let other = super::super::fixtures::account(false);
+    seed_people(&space, &owner, &other).await;
+
+    let computer = Id::new();
+    let bot = Id::new();
+    let group = Id::new();
+    let root = Id::new();
+    let task = Id::new();
+    let failed_run = Id::new();
+    space
+        .record(
+            Id::new(),
+            "in-progress-failed-after-ack-setup",
+            vec![
+                draft(
+                    EventKind::ComputerCreated,
+                    Author::User(owner.id),
+                    json!({
+                        "computer": computer,
+                        "owner": owner.id,
+                        "kind": "hosted",
+                        "workspace": "/tmp/ws",
+                    }),
+                ),
+                draft(
+                    EventKind::BotCreated,
+                    Author::User(owner.id),
+                    json!({
+                        "bot": bot,
+                        "owner": owner.id,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": Id::new(),
+                    }),
+                ),
+                draft(
+                    EventKind::GroupCreated,
+                    Author::User(owner.id),
+                    json!({"group": group, "owner": owner.id, "name": "Ops"}),
+                ),
+                draft(
+                    EventKind::GroupGrantSet,
+                    Author::User(owner.id),
+                    json!({
+                        "group": group,
+                        "principal": {"kind": "bot", "id": bot},
+                        "role": "post",
+                    }),
+                ),
+                draft(
+                    EventKind::MessageAdded,
+                    Author::User(owner.id),
+                    json!({"message": root, "chat": group, "text": "Watch CI"}),
+                ),
+                draft(
+                    EventKind::TaskCreated,
+                    Author::User(owner.id),
+                    json!({
+                        "task": task,
+                        "group": group,
+                        "root_message": root,
+                        "owner": owner.id,
+                        "assignee": bot,
+                        "state": TaskState::InProgress,
+                        "tags": [],
+                        "needs": [],
+                    }),
+                )
+                .at_version(2),
+            ],
+            json!({}),
+        )
+        .await;
+
+    // The User acknowledges everything up to the root Message first.
+    command(&space, &owner, CommandCall::DigestAck { up_to_seq: None }).await;
+
+    // A later wake Run fails without adding any Message to the Thread.
+    space
+        .record(
+            Id::new(),
+            "in-progress-failed-after-ack-run",
+            vec![
+                draft(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": failed_run,
+                        "chat": group,
+                        "bot": bot,
+                        "command": failed_run,
+                        "message": root,
+                        "origin": RunOrigin::ProcessEvent,
+                    }),
+                )
+                .acting(owner.id),
+                draft(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": failed_run,
+                        "status": "failed",
+                        "error": "provider 500",
+                    }),
+                )
+                .acting(owner.id),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let listed = command(&space, &owner, CommandCall::AttentionList).await;
+    let outcomes = listed["recent_outcomes"]
+        .as_array()
+        .expect("the un-messaged failure still surfaces after the digest floor");
+    assert_eq!(outcomes.len(), 1, "{outcomes:?}");
+    assert_eq!(outcomes[0]["task"], json!(task));
+    assert_eq!(outcomes[0]["state"], json!("failed"));
+
+    let reopened = execute(
+        &space.context(),
+        &owner,
+        &session(),
+        Id::new(),
+        CommandCall::TaskReopen { task },
+    )
+    .await
+    .expect("the failed in_progress Task reopens");
+    assert_eq!(reopened.result["state"], json!("ready"));
+    assert!(reopened.queued.contains(&bot), "{:?}", reopened.queued);
+}
+
+#[tokio::test]
+async fn in_progress_failed_task_reopen_refuses_running_process_or_pending_wake() {
+    use neha::record::{RunOrigin, TaskState};
+    use neha_record::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
+    use neha_record::store::deferred_wake::{DeferredWakeRow, DeferredWakeStatus};
+
+    let space = TestSpace::open().await;
+    let owner = super::super::fixtures::account(true);
+    let other = super::super::fixtures::account(false);
+    seed_people(&space, &owner, &other).await;
+
+    let computer = Id::new();
+    let bot = Id::new();
+    let group = Id::new();
+    let root_bg = Id::new();
+    let root_wake = Id::new();
+    let task_bg = Id::new();
+    let task_wake = Id::new();
+    let bg_run = Id::new();
+    let wake_run = Id::new();
+    let task_draft = |task: Id, root: Id| {
+        draft(
+            EventKind::TaskCreated,
+            Author::User(owner.id),
+            json!({
+                "task": task,
+                "group": group,
+                "root_message": root,
+                "owner": owner.id,
+                "assignee": bot,
+                "state": TaskState::InProgress,
+                "tags": [],
+                "needs": [],
+            }),
+        )
+        .at_version(2)
+    };
+    space
+        .record(
+            Id::new(),
+            "in-progress-failed-reopen-guards",
+            vec![
+                draft(
+                    EventKind::ComputerCreated,
+                    Author::User(owner.id),
+                    json!({
+                        "computer": computer,
+                        "owner": owner.id,
+                        "kind": "hosted",
+                        "workspace": "/tmp/ws",
+                    }),
+                ),
+                draft(
+                    EventKind::BotCreated,
+                    Author::User(owner.id),
+                    json!({
+                        "bot": bot,
+                        "owner": owner.id,
+                        "name": "Scout",
+                        "computer": computer,
+                        "chat": Id::new(),
+                    }),
+                ),
+                draft(
+                    EventKind::GroupCreated,
+                    Author::User(owner.id),
+                    json!({"group": group, "owner": owner.id, "name": "Ops"}),
+                ),
+                draft(
+                    EventKind::GroupGrantSet,
+                    Author::User(owner.id),
+                    json!({
+                        "group": group,
+                        "principal": {"kind": "bot", "id": bot},
+                        "role": "post",
+                    }),
+                ),
+                draft(
+                    EventKind::MessageAdded,
+                    Author::User(owner.id),
+                    json!({"message": root_bg, "chat": group, "text": "Build with bg"}),
+                ),
+                task_draft(task_bg, root_bg),
+                draft(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": bg_run,
+                        "chat": group,
+                        "bot": bot,
+                        "command": bg_run,
+                        "message": root_bg,
+                        "origin": RunOrigin::ProcessEvent,
+                    }),
+                )
+                .acting(owner.id),
+                draft(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": bg_run,
+                        "status": "failed",
+                        "error": "empty reply",
+                    }),
+                )
+                .acting(owner.id),
+                draft(
+                    EventKind::MessageAdded,
+                    Author::User(owner.id),
+                    json!({"message": root_wake, "chat": group, "text": "Wait for CI"}),
+                ),
+                task_draft(task_wake, root_wake),
+                draft(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": wake_run,
+                        "chat": group,
+                        "bot": bot,
+                        "command": wake_run,
+                        "message": root_wake,
+                        "origin": RunOrigin::ProcessEvent,
+                    }),
+                )
+                .acting(owner.id),
+                draft(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": wake_run,
+                        "status": "failed",
+                        "error": "empty reply",
+                    }),
+                )
+                .acting(owner.id),
+            ],
+            json!({}),
+        )
+        .await;
+    space
+        .plane
+        .store
+        .processes()
+        .insert_background_process(BackgroundProcessRow {
+            computer_id: computer,
+            session_id: "bg-still-running".to_owned(),
+            bot_id: bot,
+            chat_id: group,
+            thread_id: Some(root_bg),
+            origin_message_id: root_bg,
+            origin_run_id: None,
+            externally_tainted: false,
+            acting_user_id: owner.id,
+            owner_key: "owner".to_owned(),
+            label: String::new(),
+            command_summary: "dsh".to_owned(),
+            cwd: String::new(),
+            pty: false,
+            notify_on_exit: true,
+            watch_id: None,
+            watch_idle_secs: None,
+            watch_max_secs: None,
+            consecutive_auto_wakes: 0,
+            status: BackgroundProcessStatus::Running,
+            exit_code: None,
+            created_at: 0,
+            updated_at: 0,
+            exited_at: None,
+            expires_at: None,
+            agent_tool: None,
+            agent_session_id: None,
+            conversation_snapshot: None,
+        })
+        .await
+        .unwrap();
+    let now = space.plane.expiry.clock().now();
+    space
+        .plane
+        .store
+        .deferred_wakes()
+        .upsert_deferred_wake(DeferredWakeRow {
+            bot_id: bot,
+            chat_id: group,
+            thread_id: Some(root_wake),
+            acting_user_id: owner.id,
+            origin_run_id: Id::new(),
+            origin_message_id: root_wake,
+            origin_automation_id: None,
+            origin_attended: true,
+            externally_tainted: false,
+            reason: "check CI".to_owned(),
+            due_at: Some(
+                neha::time::Timestamp::from_microseconds(now.as_microseconds() + 120_000_000)
+                    .unwrap(),
+            ),
+            consecutive_wakes: 0,
+            status: DeferredWakeStatus::Pending,
+            created_at: now,
+            updated_at: now,
+        })
+        .await
+        .unwrap();
+
+    for task in [task_bg, task_wake] {
+        let refused = execute(
+            &space.context(),
+            &owner,
+            &session(),
+            Id::new(),
+            CommandCall::TaskReopen { task },
+        )
+        .await
+        .err()
+        .expect("a failed in_progress Task with live work cannot be reopened");
+        assert_eq!(
+            refused.code(),
+            neha::error::ErrorCode::InvalidArgument,
+            "{}",
+            refused.test_message()
+        );
+        let shown = command(&space, &owner, CommandCall::TaskShow { task }).await;
+        assert_eq!(shown["state"], json!("in_progress"), "{shown}");
+    }
+}

@@ -2303,8 +2303,17 @@ mod tests {
         assert_eq!(pending_wakes_for_thread(&fixture).await, 0);
     }
 
-    #[tokio::test]
-    async fn cancelling_a_claimed_tasks_last_wake_settles_it_to_in_progress() {
+    struct ClaimedWakeFixture {
+        space: TestSpace,
+        owner: Id,
+        bot: Id,
+        group: Id,
+        root: Id,
+        task: Id,
+        run: Id,
+    }
+
+    async fn setup_claimed_task_wake() -> ClaimedWakeFixture {
         let space = TestSpace::open().await;
         let owner = Id::new();
         let computer = Id::new();
@@ -2420,52 +2429,123 @@ mod tests {
                 json!({}),
             )
             .await;
-        let log = test_log(&space, bot, owner, group, run);
-        tool(
-            &space.plane,
-            &log,
-            ScheduleWakeCall::Schedule {
-                delay_seconds: 60,
-                reason: "Check CI".to_owned(),
-            },
-        )
-        .await
-        .expect("the claimed Task schedules a wake");
-        space
+        {
+            let log = test_log(&space, bot, owner, group, run);
+            tool(
+                &space.plane,
+                &log,
+                ScheduleWakeCall::Schedule {
+                    delay_seconds: 60,
+                    reason: "Check CI".to_owned(),
+                },
+            )
+            .await
+            .expect("the claimed Task schedules a wake");
+        }
+        ClaimedWakeFixture {
+            space,
+            owner,
+            bot,
+            group,
+            root,
+            task,
+            run,
+        }
+    }
+
+    async fn finish_claimed_run(fixture: &ClaimedWakeFixture) {
+        fixture
+            .space
             .record(
                 Id::new(),
                 "finish-claimed-run",
                 vec![
                     EventDraft::new(
                         EventKind::RunFinished,
-                        Author::Bot(bot),
-                        json!({"run": run, "status": "succeeded"}),
+                        Author::Bot(fixture.bot),
+                        json!({"run": fixture.run, "status": "succeeded"}),
                     )
-                    .acting(owner),
+                    .acting(fixture.owner),
                 ],
                 json!({}),
             )
             .await;
-        let claimed = space
+    }
+
+    async fn block_claimed_task_bound(fixture: &ClaimedWakeFixture) {
+        fixture
+            .space
+            .record(
+                Id::new(),
+                "block-claimed-task-bound",
+                vec![EventDraft::new(
+                    EventKind::TaskStateChanged,
+                    Author::User(fixture.owner),
+                    json!({
+                        "task": fixture.task,
+                        "state": "blocked",
+                        "run": fixture.run,
+                        "bot": fixture.bot,
+                        "by": fixture.owner,
+                        "reason": "waiting on the User",
+                        "source": "user",
+                    }),
+                )],
+                json!({}),
+            )
+            .await;
+    }
+
+    async fn make_claimed_wake_due(fixture: &ClaimedWakeFixture) {
+        let mut row = fixture
+            .space
+            .plane
+            .store
+            .deferred_wakes()
+            .deferred_wake(fixture.bot, fixture.group, Some(fixture.root))
+            .await
+            .unwrap()
+            .expect("a pending wake row");
+        row.due_at = Some(Timestamp::UNIX_EPOCH);
+        fixture
+            .space
+            .plane
+            .store
+            .deferred_wakes()
+            .upsert_deferred_wake(row)
+            .await
+            .unwrap();
+    }
+
+    async fn claimed_task_view(fixture: &ClaimedWakeFixture) -> TaskView {
+        fixture
+            .space
             .plane
             .store
             .reader()
-            .task_by_id(task)
+            .task_by_id(fixture.task)
             .await
             .unwrap()
-            .expect("the Task exists");
-        assert_eq!(claimed.state, TaskState::Claimed);
-        assert_eq!(claimed.active_run, Some(run));
-        assert_eq!(claimed.claimed_by, Some(bot));
+            .expect("the Task exists")
+    }
 
-        let ctx = space.context();
+    #[tokio::test]
+    async fn cancelling_a_claimed_tasks_last_wake_settles_it_to_in_progress() {
+        let fixture = setup_claimed_task_wake().await;
+        finish_claimed_run(&fixture).await;
+        let claimed = claimed_task_view(&fixture).await;
+        assert_eq!(claimed.state, TaskState::Claimed);
+        assert_eq!(claimed.active_run, Some(fixture.run));
+        assert_eq!(claimed.claimed_by, Some(fixture.bot));
+
+        let ctx = fixture.space.context();
         let env = ctx.computers_env();
         let cancelled = cancel(
             &env,
-            owner,
+            fixture.owner,
             DeferredWakeCancel {
-                chat: group,
-                thread: Some(root),
+                chat: fixture.group,
+                thread: Some(fixture.root),
                 bot: None,
             },
         )
@@ -2473,16 +2553,68 @@ mod tests {
         .unwrap()
         .result;
         assert_eq!(cancelled["cancelled"], 1);
-        let settled = space
-            .plane
-            .store
-            .reader()
-            .task_by_id(task)
-            .await
-            .unwrap()
-            .expect("the Task exists");
+        let settled = claimed_task_view(&fixture).await;
         assert_eq!(settled.state, TaskState::InProgress);
         assert_eq!(settled.active_run, None);
         assert_eq!(settled.claimed_by, None);
+    }
+
+    #[tokio::test]
+    async fn fire_due_drop_settles_a_claimed_task_kept_by_its_last_wake() {
+        let fixture = setup_claimed_task_wake().await;
+        finish_claimed_run(&fixture).await;
+        block_claimed_task_bound(&fixture).await;
+        assert_eq!(claimed_task_view(&fixture).await.state, TaskState::Blocked);
+        make_claimed_wake_due(&fixture).await;
+
+        let woken = fire_due(&fixture.space.plane, fixture.space.deps())
+            .await
+            .expect("fire_due succeeds");
+        assert!(
+            woken.is_empty(),
+            "the blocked Task's wake is dropped instead of firing"
+        );
+        let settled = claimed_task_view(&fixture).await;
+        assert_eq!(settled.state, TaskState::InProgress);
+        assert_eq!(settled.active_run, None);
+        assert_eq!(settled.claimed_by, None);
+        assert!(
+            fixture
+                .space
+                .plane
+                .store
+                .deferred_wakes()
+                .pending_deferred_wakes_for_scope(fixture.group, Some(fixture.root))
+                .await
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[tokio::test]
+    async fn reconcile_cancel_scope_settles_a_claimed_task_kept_by_its_last_wake() {
+        let fixture = setup_claimed_task_wake().await;
+        finish_claimed_run(&fixture).await;
+        block_claimed_task_bound(&fixture).await;
+        assert_eq!(claimed_task_view(&fixture).await.state, TaskState::Blocked);
+
+        reconcile_pending(&fixture.space.plane)
+            .await
+            .expect("reconcile_pending succeeds");
+        let settled = claimed_task_view(&fixture).await;
+        assert_eq!(settled.state, TaskState::InProgress);
+        assert_eq!(settled.active_run, None);
+        assert_eq!(settled.claimed_by, None);
+        assert!(
+            fixture
+                .space
+                .plane
+                .store
+                .deferred_wakes()
+                .pending_deferred_wakes_for_scope(fixture.group, Some(fixture.root))
+                .await
+                .unwrap()
+                .is_empty()
+        );
     }
 }

@@ -438,10 +438,28 @@ pub(crate) async fn outcome_candidates(
             if activity != neha_record::state::LiveActivity::Failed {
                 continue;
             }
-            let changed_seq = snapshot.thread.last_activity_seq;
-            if floor.is_some_and(|seen| changed_seq <= seen) {
+            // `RunFinished(failed)` refreshes the Thread's run status without
+            // advancing `last_activity_seq`; date the failure by its latest
+            // top-level Run cursor so a failure after the digest floor still
+            // surfaces, while an already-acknowledged failure stays hidden.
+            let Some(latest_run) = context
+                .core
+                .store
+                .reader()
+                .latest_thread_run(task.group, task.thread)
+                .await
+                .map_err(store_error)?
+            else {
+                continue;
+            };
+            if latest_run.status != neha::record::RunStatus::Failed || latest_run.subagent.is_some()
+            {
                 continue;
             }
+            if floor.is_some_and(|seen| latest_run.seq <= seen) {
+                continue;
+            }
+            let changed_seq = snapshot.thread.last_activity_seq.max(latest_run.seq);
             let Some(board_name) = board_names.get(&task.group).cloned() else {
                 continue;
             };
@@ -1345,6 +1363,10 @@ async fn idle_in_progress_tasks(
                 row["latest_preview"] = json!(preview);
             }
         }
+        // A pending wake forces the activity above to `Waiting` or `Running`,
+        // so this branch is unreachable under the `Idle | Failed` filter.
+        // Keep the fields so this Bot read entry stays field-compatible with
+        // `task_list`, `group_read`, and `space_read_board`.
         if let Some((due_at, reason)) = wake {
             row["next_wake_at"] = json!(due_at);
             if let Some(reason) = short_field(reason, MAX_NEXT_WAKE_REASON_CHARS) {

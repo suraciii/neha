@@ -120,6 +120,12 @@ pub enum ReadRequest {
     Run {
         run: Id,
     },
+    /// The latest top-level Run of one Group or Board Thread, whatever its
+    /// status, ordered by its record cursor.
+    LatestThreadRun {
+        chat: Id,
+        thread: Id,
+    },
     RunIdentity {
         run: Id,
     },

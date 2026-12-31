@@ -1548,6 +1548,7 @@ pub(crate) async fn list_from_bot(
 pub(crate) async fn settle_from_bot(
     write: BoardWrite<'_>,
     run: BoardRun,
+    group: Id,
     task_id: Id,
     target: TaskState,
     reason: Option<String>,
@@ -1561,17 +1562,15 @@ pub(crate) async fn settle_from_bot(
     } = write;
     let BoardRun { bot, run, acting } = run;
     let reason = tasks::normalize_optional_reason(reason)?;
+    let _group_lock = groups.lock_many(&[group]).await;
     let gate = runs.gate(bot).await;
-    {
+    let run_chat = {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-        let live = state
-            .runs
-            .get(&run)
-            .is_some_and(|run| run.status.is_active());
-        if !live {
+        let Some(live) = state.runs.get(&run).filter(|run| run.status.is_active()) else {
             return Err(ApiError::conflict("the Run already ended"));
-        }
-    }
+        };
+        live.chat
+    };
     let view = load_task(store, task_id).await?;
     if view.archived_at.is_some() {
         return Err(ApiError::conflict("the Task is archived; restore it first"));
@@ -1583,6 +1582,9 @@ pub(crate) async fn settle_from_bot(
         && view.state == TaskState::InProgress
         && view.active_run.is_none();
     if in_progress_fail {
+        if view.group != group || view.group != run_chat {
+            return Err(ApiError::not_found("no such Task in this Group or Board"));
+        }
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
         require_bot_can_post(&state, view.group, bot, acting)?;
         if view.assignee.is_some_and(|assignee| assignee != bot) {
@@ -1674,6 +1676,8 @@ pub(crate) async fn settle_from_bot(
         None,
     )
     .await?;
+    drop(gate);
+    drop(_group_lock);
     if !appended.existing {
         crate::commands::cleanup::release_ended_executions(
             &plane.runs,
@@ -1687,7 +1691,6 @@ pub(crate) async fn settle_from_bot(
             crate::commands::deferred_wake::reset_scope(plane, view.group, Some(view.thread)).await;
         }
     }
-    drop(gate);
     let queued = if target == TaskState::Ready {
         schedule_container(
             store,

@@ -520,6 +520,24 @@ pub async fn read_projection_snapshot_with_batch(
             }
             Ok(ReadResponse::Run(Box::new(view)))
         }
+        ReadRequest::LatestThreadRun { chat, thread } => {
+            let mut q = exec.sql();
+            q.push("SELECT ")
+                .push(RUN_SUMMARY_COLUMNS)
+                .push(" FROM runs WHERE ")
+                .where_space()
+                .push("chat_id = ")
+                .bind(chat)
+                .push(" AND thread_id = ")
+                .bind(thread)
+                .push(" AND subagent IS NULL ORDER BY seq DESC LIMIT 1");
+            let row = exec.fetch_optional(q).await?;
+            let view = row
+                .as_ref()
+                .map(|row| RunRow::from_db_row(row)?.into_view())
+                .transpose()?;
+            Ok(ReadResponse::Run(Box::new(view)))
+        }
         ReadRequest::RunIdentity { run } => {
             let mut q = exec.sql();
             q.push(

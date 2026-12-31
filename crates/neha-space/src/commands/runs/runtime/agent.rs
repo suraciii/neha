@@ -780,6 +780,7 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                                     run: log.run,
                                     acting: log.acting,
                                 },
+                                log.chat,
                                 task,
                                 target,
                                 reason,

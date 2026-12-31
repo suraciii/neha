@@ -382,6 +382,18 @@ impl StoreReader {
             .run()
     }
 
+    /// Reads the latest top-level Run of one Thread, whatever its status.
+    pub async fn latest_thread_run(
+        &self,
+        chat: Id,
+        thread: Id,
+    ) -> Result<Option<RunView>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::LatestThreadRun { chat, thread })
+            .await?
+            .run()
+    }
+
     /// Reads only the identity, Thread anchor, and status used by Hot gates.
     pub async fn run_identity(&self, run: Id) -> Result<Option<read::RunIdentity>, StoreError> {
         self.backend
