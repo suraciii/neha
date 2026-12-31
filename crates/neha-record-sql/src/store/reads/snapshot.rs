@@ -1296,7 +1296,7 @@ pub async fn read_projection_snapshot_with_batch(
             }
             q.push(" WHERE ")
                 .where_space()
-                .push("state IN ('claimed', 'blocked')");
+                .push("state IN ('claimed', 'blocked') AND active_run_id IS NOT NULL");
             if let Some(group) = group {
                 q.push(" AND group_id = ").bind(group);
             }

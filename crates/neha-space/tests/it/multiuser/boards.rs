@@ -1691,3 +1691,138 @@ async fn member_leave_schedules_surviving_claimant_for_released_board_task() {
 
     fixture.close().await;
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn member_leave_cancels_in_progress_and_unbound_blocked_tasks() {
+    let (mut fixture, _outsider) = group_fixture(
+        &["Scout"],
+        vec![
+            GroupReply::Text("step 1 done".to_owned()),
+            GroupReply::Text("step 2 done".to_owned()),
+        ],
+    )
+    .await;
+    let bot = fixture.bots[0];
+
+    let in_progress_task = id(&command(
+        &mut fixture.member,
+        CommandCall::TaskCreate {
+            group: fixture.group,
+            title: None,
+            text: "member in-progress task".to_owned(),
+            state: None,
+            start_run: None,
+            assignee: Some(bot),
+            tags: Vec::new(),
+            needs: Vec::new(),
+            file_ids: None,
+            source_chat: None,
+        },
+    )
+    .await["task"]);
+    let blocked_task = id(&command(
+        &mut fixture.member,
+        CommandCall::TaskCreate {
+            group: fixture.group,
+            title: None,
+            text: "member unbound blocked task".to_owned(),
+            state: None,
+            start_run: None,
+            assignee: Some(bot),
+            tags: Vec::new(),
+            needs: Vec::new(),
+            file_ids: None,
+            source_chat: None,
+        },
+    )
+    .await["task"]);
+
+    // Wait for both Runs to finish so both Tasks sit unbound in `in_progress`.
+    for task in [in_progress_task, blocked_task] {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            loop {
+                let shown = command(&mut fixture.member, CommandCall::TaskShow { task }).await;
+                if shown["state"] == json!("in_progress") && shown["active_run"].is_null() {
+                    return;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the Task reaches unbound in_progress");
+    }
+
+    // Move the second Task into unbound `blocked`.
+    command(
+        &mut fixture.member,
+        CommandCall::TaskSetState {
+            task: blocked_task,
+            state: neha::record::TaskState::Blocked,
+            title: None,
+            reason: Some("waiting on sign-off".to_owned()),
+        },
+    )
+    .await;
+    let blocked_view = command(
+        &mut fixture.member,
+        CommandCall::TaskShow { task: blocked_task },
+    )
+    .await;
+    assert_eq!(blocked_view["state"], json!("blocked"));
+    assert_eq!(blocked_view["active_run"], json!(null));
+
+    let impact =
+        neha_space::test_support::server::departure_impact(&fixture.running, fixture.member_id)
+            .await;
+    assert_eq!(
+        impact.open_tasks_to_cancel,
+        Some(2),
+        "both InProgress and unbound Blocked Tasks count toward departure impact: {impact:?}"
+    );
+
+    let leaving = neha_space::identity::Account {
+        id: fixture.member_id,
+        display_name: "Member".to_owned(),
+        role: neha::role::Role::Member,
+        is_admin: false,
+    };
+    neha_space::test_support::server::remove_account(&fixture.running, &leaving, 1)
+        .await
+        .unwrap();
+
+    for task in [in_progress_task, blocked_task] {
+        let shown = command(&mut fixture.owner, CommandCall::TaskShow { task }).await;
+        assert_eq!(shown["state"], json!("canceled"), "{shown}");
+        assert_eq!(shown["assignee"], json!(null), "{shown}");
+        assert_eq!(shown["active_run"], json!(null), "{shown}");
+    }
+
+    let events = fixture
+        .running
+        .test_fields()
+        .store
+        .events_from(neha::seq::Seq::ZERO, 100_000)
+        .await
+        .unwrap()
+        .events;
+    let removed_seq = events
+        .iter()
+        .find(|event| event.kind == EventKind::UserRemoved)
+        .expect("the departure commits UserRemoved")
+        .seq;
+    for task in [in_progress_task, blocked_task] {
+        let canceled = events
+            .iter()
+            .rev()
+            .find(|event| {
+                event.kind == EventKind::TaskStateChanged
+                    && event.data["task"] == json!(task)
+                    && event.data["state"] == json!("canceled")
+            })
+            .expect("the departing member's Task is canceled");
+        assert_eq!(canceled.data["reason"], json!("owner left the Space"));
+        assert!(canceled.seq < removed_seq, "cancel precedes UserRemoved");
+    }
+
+    fixture.close().await;
+}

@@ -607,7 +607,7 @@ impl PostgresDepartureReader {
         let task_rows = sqlx::query(
             "SELECT task_id, group_id, owner_id, state FROM tasks \
              WHERE space_id = $1 AND owner_id = $2 \
-               AND state IN ('draft', 'waiting', 'ready', 'claimed', 'blocked')",
+               AND state IN ('draft', 'waiting', 'ready', 'claimed', 'in_progress', 'blocked')",
         )
         .bind(*space_id.as_uuid())
         .bind(account.to_string())
@@ -636,6 +636,7 @@ impl PostgresDepartureReader {
                 "waiting" => TaskState::Waiting,
                 "ready" => TaskState::Ready,
                 "claimed" => TaskState::Claimed,
+                "in_progress" => TaskState::InProgress,
                 "blocked" => TaskState::Blocked,
                 _ => continue,
             };

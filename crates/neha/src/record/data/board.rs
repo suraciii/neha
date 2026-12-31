@@ -133,6 +133,79 @@ impl TaskState {
             Self::Canceled => "canceled",
         }
     }
+
+    /// Whether a Task in `self` may move to `target`.
+    ///
+    /// `Canceled` is terminal and accepts no transitions. Non-canceled states
+    /// accept same-state updates (such as rebinding an active claim or updating
+    /// a `blocked` reason).
+    #[must_use]
+    pub const fn can_transition_to(self, target: Self) -> bool {
+        matches!(
+            (self, target),
+            (
+                Self::Draft,
+                Self::Draft | Self::Ready | Self::Waiting | Self::Completed | Self::Canceled
+            ) | (
+                Self::Waiting,
+                Self::Draft | Self::Waiting | Self::Ready | Self::Completed | Self::Canceled
+            ) | (
+                Self::Ready,
+                Self::Draft
+                    | Self::Waiting
+                    | Self::Ready
+                    | Self::Claimed
+                    | Self::InProgress
+                    | Self::Blocked
+                    | Self::Completed
+                    | Self::Canceled
+            ) | (
+                Self::Claimed,
+                Self::Draft
+                    | Self::Ready
+                    | Self::Claimed
+                    | Self::InProgress
+                    | Self::Blocked
+                    | Self::Completed
+                    | Self::Failed
+                    | Self::Canceled
+            ) | (
+                Self::InProgress,
+                Self::Draft
+                    | Self::Waiting
+                    | Self::Ready
+                    | Self::Claimed
+                    | Self::InProgress
+                    | Self::Blocked
+                    | Self::Completed
+                    | Self::Failed
+                    | Self::Canceled
+            ) | (
+                Self::Blocked,
+                Self::Draft
+                    | Self::Waiting
+                    | Self::Ready
+                    | Self::Claimed
+                    | Self::InProgress
+                    | Self::Blocked
+                    | Self::Completed
+                    | Self::Failed
+                    | Self::Canceled
+            ) | (
+                Self::Completed,
+                Self::Draft | Self::Waiting | Self::Ready | Self::InProgress | Self::Completed
+            ) | (
+                Self::Failed,
+                Self::Draft
+                    | Self::Waiting
+                    | Self::Ready
+                    | Self::InProgress
+                    | Self::Completed
+                    | Self::Failed
+                    | Self::Canceled
+            )
+        )
+    }
 }
 
 /// Who initiated a Task state transition.
@@ -285,7 +358,13 @@ pub struct TaskStateChanged {
 impl TaskStateChanged {
     /// Checks the transition's reason.
     pub fn validate(&self) -> Result<(), EventDataError> {
-        validate_task_reason(self.reason.as_deref())
+        // Schema 81 writers always set `source` and normalize reasons; pre-81
+        // historical events (`source: None`) may carry unbounded or multiline
+        // failure reasons and must continue to decode cleanly on replay.
+        if self.source.is_some() {
+            validate_task_reason(self.reason.as_deref())?;
+        }
+        Ok(())
     }
 }
 

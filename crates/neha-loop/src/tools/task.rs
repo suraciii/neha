@@ -65,7 +65,7 @@ pub(super) fn task_set_state_schema() -> serde_json::Value {
     })
 }
 
-/// The optional `reason` property of `task_set_state` and `task_complete`.
+/// The optional `reason` property of `task_set_state`, `task_complete`, and `task_fail`.
 fn task_reason_schema() -> serde_json::Value {
     json!({
         "type": "string",
@@ -273,7 +273,7 @@ pub(super) fn task_specs() -> Vec<ToolSpec> {
                 "type": "object",
                 "properties": {
                     "task": {"type": "string"},
-                    "reason": {"type": "string"}
+                    "reason": task_reason_schema()
                 },
                 "required": ["task"],
                 "additionalProperties": false
