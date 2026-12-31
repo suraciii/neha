@@ -759,6 +759,23 @@ export default function App() {
     },
     applyRecordEvent: (event) => {
       chatRuntime.recordHooks.applyRecordEvent(event);
+      // A deleted or revoked Board must not hydrate from its old detail
+      // snapshot on the next open.
+      if (event.kind === "neha.board.deleted" || event.kind === "neha.board.grant_revoked") {
+        const data = event.data as Record<string, unknown>;
+        const boardId = typeof data.board === "string" ? data.board : null;
+        const principal =
+          data.principal !== null && typeof data.principal === "object"
+            ? (data.principal as { kind?: unknown; id?: unknown })
+            : null;
+        const accountId = shellState.account?.id ?? null;
+        const revokedForSelf =
+          principal?.kind === "everyone" ||
+          (principal?.kind === "user" && accountId !== null && principal.id === accountId);
+        if (boardId !== null && (event.kind === "neha.board.deleted" || revokedForSelf)) {
+          boards.detailCache.evict(boardId);
+        }
+      }
       // Renames, deletions, and archive changes invalidate the resolved-entity
       // cache; hot Bot, Group, Board, Task, and File stores stay live in L0.
       if (entityRefEventInvalidates(event.kind)) invalidateEntityRefs?.();
@@ -2269,6 +2286,9 @@ export default function App() {
                                   onClearBoardReveal={clearBoardReveal}
                                   account={account}
                                   commands={commands}
+                                  detailCache={boards.detailCache}
+                                  storeTasks={boards.tasks}
+                                  storeTasksLoaded={boards.tasksLoaded}
                                   boards={boards.active}
                                   archivedBoards={boards.archived}
                                   boardsStatus={boards.status}
@@ -2711,6 +2731,7 @@ export default function App() {
                                 target={card.target}
                                 initialTask={card.initialTask}
                                 initialTitle={card.initialTitle}
+                                threadCache={chatRuntime.threadCache}
                                 account={account()}
                                 boards={taskDialogBoards()}
                                 groups={chatState.groups}

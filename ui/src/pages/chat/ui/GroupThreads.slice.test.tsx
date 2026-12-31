@@ -116,6 +116,28 @@ function groupThread(preview = "Kickoff notes", id = "t1"): ThreadSummary {
   };
 }
 
+function threadSummaryOf(
+  root: Message,
+  overrides: Partial<ThreadSummary["thread"]> = {},
+): ThreadSummary {
+  return {
+    thread: {
+      id: root.id,
+      chat: root.chat,
+      author: root.author,
+      preview: root.text,
+      created: root.at,
+      created_seq: root.seq,
+      reply_count: 0,
+      participants: [root.author],
+      last_activity: root.at,
+      last_activity_seq: root.seq,
+      ...overrides,
+    },
+    status: "idle",
+  };
+}
+
 function groupTaskFixture(root = "t1"): TaskView {
   return {
     task: "tk1",
@@ -2383,5 +2405,263 @@ describe("Group views, Threads directory, and ThreadView slices", () => {
     await runtime.selectChat(space.chat);
     await waitFor(() => expect(capturedSignal?.aborted).toBe(true));
     rejectUpload?.();
+  });
+
+  it("reopens a cached Thread at once and merges its silent refresh in place", async () => {
+    const root = groupMessage("t1", "Topic one", "user", "u1");
+    const reply: Message = {
+      ...groupMessage("r1", "Reply one", "bot", "b1"),
+      thread_id: "t1",
+    };
+    const second = groupMessage("t2", "Topic two", "user", "u1");
+    const { view, space } = await mountGroupThreads({
+      messages: [root, reply, second],
+      setup: (s) => {
+        s.groupThreads = [threadSummaryOf(root), threadSummaryOf(second)];
+      },
+    });
+    await openThreadsView(view.container);
+    const threadRow = (id: string) => {
+      const row = view.container.querySelector<HTMLButtonElement>(`button[data-thread-id="${id}"]`);
+      if (!row) throw new Error(`no Thread row ${id}`);
+      return row;
+    };
+    const closeThread = () => {
+      flush(() =>
+        fireEvent.click(
+          within(threadPane(view.container)).getByRole("button", { name: "Close Thread" }),
+        ),
+      );
+    };
+
+    flush(() => fireEvent.click(threadRow("t1")));
+    await waitFor(() => expect(threadPane(view.container).textContent).toContain("Reply one"));
+    closeThread();
+    await waitFor(() => expect(view.container.querySelector("#thread-pane")).toBeNull());
+    flush(() => fireEvent.click(threadRow("t2")));
+    await waitFor(() => expect(threadPane(view.container).textContent).toContain("Topic two"));
+    closeThread();
+    await waitFor(() => expect(view.container.querySelector("#thread-pane")).toBeNull());
+
+    const release = space.holdCommand("conversation_read");
+    try {
+      flush(() => fireEvent.click(threadRow("t1")));
+      const pane = threadPane(view.container);
+      expect(pane.textContent).toContain("Reply one");
+      expect(within(pane).queryByText("Loading…")).toBeNull();
+      const row = pane.querySelector<HTMLElement>('article[data-message="r1"]');
+      if (!row) throw new Error("no cached reply row");
+
+      space.groupMessages.push({
+        ...groupMessage("r2", "Fresh reply", "bot", "b1"),
+        thread_id: "t1",
+      });
+      release();
+      await waitFor(() => expect(threadPane(view.container).textContent).toContain("Fresh reply"));
+      expect(threadPane(view.container).querySelector('article[data-message="r1"]')).toBe(row);
+      expect(within(threadPane(view.container)).queryByText("Loading…")).toBeNull();
+    } finally {
+      release();
+    }
+
+    const releaseSwitch = space.holdCommand("conversation_read");
+    try {
+      flush(() => fireEvent.click(threadRow("t2")));
+      expect(threadPane(view.container).textContent).toContain("Topic two");
+      expect(within(threadPane(view.container)).queryByText("Loading…")).toBeNull();
+      releaseSwitch();
+      await drain();
+    } finally {
+      releaseSwitch();
+    }
+  });
+
+  it("shows cached Threads and the Board tab at once when returning to a Group", async () => {
+    const first = { ...groupFixture(), id: "g1", name: "Launch" };
+    const second = { ...groupFixture(), id: "g2", name: "Second" };
+    const topic = groupMessage("t1", "Topic one", "user", "u1");
+    const taskRoot = groupMessage("m1", "Ship the launch", "user", "u1");
+    const other: Message = {
+      ...groupMessage("x1", "Other topic", "user", "u1"),
+      chat: "g2",
+    };
+    const { view, runtime, space } = await mountGroupThreads({
+      group: first,
+      groups: [first, second],
+      messages: [topic, taskRoot, other],
+      setup: (s) => {
+        s.groupThreads = [
+          threadSummaryOf(topic),
+          threadSummaryOf(taskRoot),
+          threadSummaryOf(other),
+        ];
+        s.tasks = [groupTaskFixture("m1")];
+      },
+    });
+    await waitFor(() => {
+      const cached = runtime.threadCache.getGroup("g1");
+      expect(cached?.summariesLoaded).toBe(true);
+      expect(cached?.tasksLoaded).toBe(true);
+    });
+
+    const directory = await openThreadsView(view.container);
+    await waitFor(() => expect(directory.textContent).toContain("Topic one"));
+    const boardControl = groupViewControl(view.container, "board");
+    if (!boardControl) throw new Error("no Board view control");
+    flush(() => fireEvent.click(boardControl));
+    await waitFor(() =>
+      expect(view.container.querySelector("#group-board-panel")?.textContent).toContain(
+        "Ship the launch",
+      ),
+    );
+
+    await runtime.selectGroup(second);
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Open members of Second" })).toBeTruthy(),
+    );
+    await waitFor(() => expect(runtime.threadCache.getGroup("g2")?.summariesLoaded).toBe(true));
+
+    const releaseThreads = space.holdCommand("group_threads_list");
+    const releaseTasks = space.holdCommand("task_list");
+    try {
+      await runtime.selectGroup(first);
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: "Open members of Launch" })).toBeTruthy(),
+      );
+      flush();
+      const boardPanel = view.container.querySelector<HTMLElement>("#group-board-panel");
+      expect(boardPanel).toBeTruthy();
+      expect(boardPanel?.textContent).toContain("Ship the launch");
+      expect(within(boardPanel!).queryByText("Loading…")).toBeNull();
+
+      const threadsControl = groupViewControl(view.container, "threads");
+      if (!threadsControl) throw new Error("no Threads view control");
+      flush(() => fireEvent.click(threadsControl));
+      const cachedDirectory = await waitFor(() => {
+        const found = view.container.querySelector<HTMLElement>('[aria-label="Threads of Launch"]');
+        if (!found) throw new Error("no Threads directory");
+        return found;
+      });
+      expect(cachedDirectory.textContent).toContain("Topic one");
+      expect(cachedDirectory.textContent).not.toContain("Other topic");
+      expect(within(cachedDirectory).queryByText("Loading…")).toBeNull();
+    } finally {
+      releaseThreads();
+      releaseTasks();
+    }
+  });
+
+  it("keeps the newest Thread when reads answer out of order and drops a late read after Group deletion", async () => {
+    const alpha = groupMessage("a", "Alpha topic", "user", "u1");
+    const alphaReply: Message = {
+      ...groupMessage("a2", "Alpha reply", "bot", "b1"),
+      thread_id: "a",
+    };
+    const beta = groupMessage("b", "Beta topic", "user", "u1");
+    const betaReply: Message = {
+      ...groupMessage("b2", "Beta reply", "bot", "b1"),
+      thread_id: "b",
+    };
+    const { view, space, runtime, emit } = await mountGroupThreads({
+      messages: [alpha, alphaReply, beta, betaReply],
+      setup: (s) => {
+        s.groupThreads = [threadSummaryOf(alpha), threadSummaryOf(beta)];
+      },
+    });
+    const releaseAlpha = space.holdCommand("conversation_read");
+    const releaseBeta = space.holdCommand("conversation_read");
+    try {
+      openThreadFromStream(view.container, "a");
+      flush();
+      openThreadFromStream(view.container, "b");
+      flush();
+      releaseBeta();
+      await waitFor(() => expect(threadPane(view.container).textContent).toContain("Beta reply"));
+      releaseAlpha();
+      await drain();
+      expect(threadPane(view.container).textContent).toContain("Beta reply");
+      expect(threadPane(view.container).textContent).not.toContain("Alpha reply");
+      expect(runtime.threadCache.getThread("g1", "b")?.messages.map((entry) => entry.id)).toEqual([
+        "b",
+        "b2",
+      ]);
+      expect(runtime.threadCache.getThread("g1", "a")).toBeUndefined();
+    } finally {
+      releaseAlpha();
+      releaseBeta();
+    }
+
+    const releaseLate = space.holdCommand("conversation_read");
+    try {
+      openThreadFromStream(view.container, "a");
+      await waitFor(() =>
+        expect(
+          space.frames.filter((frame) => frame.name === "conversation_read").length,
+        ).toBeGreaterThan(0),
+      );
+      emit("neha.group.deleted", { group: "g1", members: ["u1"] });
+      flush();
+      releaseLate();
+      await drain();
+      expect(runtime.threadCache.getThread("g1", "a")).toBeUndefined();
+      expect(runtime.threadCache.getGroup("g1")).toBeUndefined();
+    } finally {
+      releaseLate();
+    }
+  });
+
+  it("keeps cached Thread Messages on refresh failure and evicts them on access loss", async () => {
+    const root = groupMessage("t1", "Cached topic", "user", "u1");
+    const reply: Message = {
+      ...groupMessage("r1", "Cached reply", "bot", "b1"),
+      thread_id: "t1",
+    };
+    const { view, space, runtime } = await mountGroupThreads({
+      messages: [root, reply],
+      setup: (s) => {
+        s.groupThreads = [threadSummaryOf(root, { reply_count: 1 })];
+      },
+    });
+    const closeThread = () =>
+      flush(() =>
+        fireEvent.click(
+          within(threadPane(view.container)).getByRole("button", { name: "Close Thread" }),
+        ),
+      );
+
+    openThreadFromStream(view.container, "t1");
+    await waitFor(() => expect(threadPane(view.container).textContent).toContain("Cached reply"));
+    await waitFor(() => expect(runtime.threadCache.getThread("g1", "t1")).toBeDefined());
+    closeThread();
+    await waitFor(() => expect(view.container.querySelector("#thread-pane")).toBeNull());
+
+    space.refuse.conversation_read = new Error("Thread read refused");
+    openThreadFromStream(view.container, "t1");
+    await waitFor(() => expect(threadPane(view.container).textContent).toContain("Cached reply"));
+    expect(within(threadPane(view.container)).queryByText("Loading…")).toBeNull();
+    await waitFor(() => expect(within(threadPane(view.container)).getByRole("alert")).toBeTruthy());
+    expect(runtime.threadCache.getThread("g1", "t1")).toBeDefined();
+    delete space.refuse.conversation_read;
+    flush(() =>
+      fireEvent.click(
+        within(threadPane(view.container)).getByRole("button", { name: "Try again" }),
+      ),
+    );
+    await waitFor(() => expect(within(threadPane(view.container)).queryByRole("alert")).toBeNull());
+    expect(threadPane(view.container).textContent).toContain("Cached reply");
+
+    closeThread();
+    await waitFor(() => expect(view.container.querySelector("#thread-pane")).toBeNull());
+    space.refuse.conversation_read = new ProtocolError("not_found", "gone");
+    openThreadFromStream(view.container, "t1");
+    expect(threadPane(view.container).textContent).toContain("Cached reply");
+    await waitFor(() => expect(runtime.threadCache.getThread("g1", "t1")).toBeUndefined());
+    await waitFor(() =>
+      expect(
+        within(threadPane(view.container)).getByRole("button", { name: "Try again" }),
+      ).toBeTruthy(),
+    );
+    expect(threadPane(view.container).textContent).not.toContain("Cached reply");
+    delete space.refuse.conversation_read;
   });
 });

@@ -761,6 +761,7 @@ export default function ChatPage(props: ChatPageProps) {
           const viewPorts: ChatViewProps = {
             session: {
               conversationId: () => pane.id,
+              threadCache: props.deps.runtime.threadCache,
               conversationLoadState: () => (retiring() ? "ready" : chat.conversationLoadState),
               conversationLoaded: () => retiring() || chat.conversationLoadState === "ready",
               conversationRevalidating: () => !retiring() && chat.conversationRevalidating,

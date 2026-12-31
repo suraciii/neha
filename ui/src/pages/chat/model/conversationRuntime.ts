@@ -104,6 +104,9 @@ export interface ConversationDeps {
   refreshComputers(): Promise<void>;
   isBoardConversation(conversation: string): boolean;
   cache: ConversationCache;
+  // Drops the Thread and Group-workspace snapshots of a Conversation that is
+  // no longer readable.
+  evictThreadCache?(conversationId: string): void;
   captureActivity(): { activity: RunActivity | null; stoppedActivity: RunActivity | null };
   restoreActivitySnapshot(activity: RunActivity | null, stoppedActivity: RunActivity | null): void;
   followCachedRun(run: string, step: RunStep, startedAt?: string | null): void;
@@ -1249,7 +1252,10 @@ export function createConversationRuntime(deps: ConversationDeps) {
     // The deleted or no-longer-readable Conversation leaves the cache too, so
     // a later switch cannot resurrect it from a snapshot.
     const current = deps.activeConversation();
-    if (current) deps.cache.evict(current.id);
+    if (current) {
+      deps.cache.evict(current.id);
+      deps.evictThreadCache?.(current.id);
+    }
     clearActiveConversation();
   }
 

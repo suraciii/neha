@@ -27,6 +27,7 @@ import type { PopoverPoint } from "@/shared/ui/Popover";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import { LoadingState } from "@/shared/ui/Spinner";
 import type { TaskFormResult } from "@/widgets/task-form-sheet";
+import type { BoardDetailCache } from "../model/boardDetailCache";
 import { type BoardMenuAction, boardMenuItems } from "../model/boardMenu";
 import type { BoardsStatus } from "../model/boards";
 import AllTasksView from "./AllTasksView";
@@ -57,6 +58,10 @@ interface BoardsPageProps {
   onClearBoardReveal?: () => void;
   account: () => Account;
   commands: Commands;
+  // The Boards store's Board detail snapshots and Task seed for cold opens.
+  detailCache?: BoardDetailCache;
+  storeTasks?: () => TaskView[];
+  storeTasksLoaded?: () => boolean;
   boards: () => Board[];
   archivedBoards: () => Board[];
   boardsStatus: () => BoardsStatus;
@@ -120,6 +125,9 @@ export default function BoardsPage(props: BoardsPageProps) {
             attention={props.attention()}
             unreadThreads={props.unreadThreads?.()[board()]}
             commands={props.commands}
+            detailCache={props.detailCache}
+            storeTasks={props.storeTasks}
+            storeTasksLoaded={props.storeTasksLoaded}
             events={props.events}
             openings={props.openings()}
             pageEvents={props.pageEvents()}

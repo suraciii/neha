@@ -62,6 +62,7 @@ import type { GroupMembersRequest } from "../../model/groupView";
 import type { ChatLocateRequest } from "../../model/libraryOrigin";
 import type { ConversationLoadState } from "../../model/store";
 import type { DigestCardView } from "../../model/surface";
+import type { ThreadCache } from "../../model/threadCache";
 import type { BackgroundWorkItem } from "../../model/workStop";
 import type { GroupAction } from "../GroupActionDialog";
 
@@ -77,6 +78,9 @@ export interface ChatFlatProps {
   // The Conversation this mounted view belongs to. The timeline resets its
   // landing and follow state when this identity changes.
   conversationId: string;
+  // The runtime-owned snapshots of visited Group Threads and Group workspace
+  // lists; omitted by tests that exercise the cold path only.
+  threadCache?: ThreadCache;
   // The visual load state of the open Conversation.
   conversationLoadState?: ConversationLoadState;
   // The first authoritative Message and Card read has landed.
@@ -490,6 +494,7 @@ export function chatPortsFromFlat(flat: Record<string, unknown>): ChatViewProps 
   return {
     session: {
       conversationId: read("conversationId"),
+      threadCache: flat.threadCache as ThreadCache | undefined,
       conversationLoadState: () => {
         const explicit = flat.conversationLoadState;
         if (explicit !== undefined) {

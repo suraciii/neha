@@ -91,6 +91,7 @@ import {
   setPreview,
   setWait,
 } from "./store";
+import { createThreadCache } from "./threadCache";
 import { createVaultRuntime } from "./vaultRuntime";
 import { createWorkStopController } from "./workStop";
 
@@ -306,6 +307,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // The bounded snapshots of Conversations the reader visited. The runtime
   // owns the one instance; it never lives at module scope.
   const conversationCache = createConversationCache();
+  // The bounded snapshots of Group Threads, Group workspace lists, and Board
+  // Task Threads. The runtime owns the one instance beside the Conversation
+  // cache; resetSession() and dispose() clear both.
+  const threadCache = createThreadCache();
 
   const activeConversation = (): Conversation | null =>
     chatState.activeGroup ?? chatState.activeChat;
@@ -1281,6 +1286,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     settleCurrentRun,
     computerChangeGeneration: () => computerChangeGeneration,
     cache: conversationCache,
+    evictThreadCache: (conversationId) => {
+      threadCache.evictGroup(conversationId);
+      threadCache.evictThreadsByConversation(conversationId);
+    },
     captureActivity: () => ({ activity: activity(), stoppedActivity: stoppedActivity() }),
     restoreActivitySnapshot: (nextActivity, nextStopped) => {
       setActivity(nextActivity);
@@ -1574,6 +1583,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // Counts what the live maps still keep, for the test hook below.
 
   function forgetGroup(group: string) {
+    threadCache.evictGroup(group);
+    threadCache.evictThreadsByConversation(group);
     pendingUnknownUnread.delete(group);
     lastSentReadSeq.delete(group);
     const prefix = `${group}/`;
@@ -2242,6 +2253,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       conversationRefreshFailed: false,
     });
     conversationCache.reset();
+    threadCache.reset();
     setMutesLoaded(false);
     invalidateBotReads();
     epochs.bumpSession();
@@ -2293,6 +2305,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     scheduler.dispose();
     paneHandoff.dispose();
     conversationCache.reset();
+    threadCache.reset();
   }
 
   const recordHost: RecordHost = {
@@ -2334,6 +2347,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     registry,
     retention,
     cache: conversationCache,
+    threadCache,
     noteComputerChanged: () => {
       computerChangeGeneration += 1;
     },
@@ -2391,7 +2405,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     calibrate,
     seedRunsFromLists,
     refreshAfterResume,
-    markAllGapped: () => conversationCache.markAllGapped(),
+    markAllGapped: () => {
+      conversationCache.markAllGapped();
+      threadCache.markAllGapped();
+    },
     loadMutes: () => notifications.loadMutes(),
     loadReadState,
     startPresence: () => {
@@ -2478,6 +2495,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     loadVendors,
     providerWriting,
     recordHooks,
+    threadCache,
     setWorkspaceReadyHandler: (handler: () => Promise<void>) =>
       record().setWorkspaceReadyHandler(handler),
     shouldRestoreScreen: () => record().shouldRestoreScreen(),
