@@ -169,4 +169,23 @@ public class SpaceInsetPolicyTest {
         assertEquals(0, SpaceInsetPolicy.remainingTopInset(0, 10));
         assertEquals(44, SpaceInsetPolicy.remainingTopInset(44, -5));
     }
+
+    @Test
+    public void nullAndNegativeInputsAreClamped() {
+        assertEdges(SpaceInsetPolicy.Edges.max(null, edges(-5, -1, 10, 0)), 0, 0, 10, 0);
+        assertEdges(SpaceInsetPolicy.Edges.max(edges(-5, -1, 10, 0), null), 0, 0, 10, 0);
+        assertEdges(SpaceInsetPolicy.Edges.max(null, null), 0, 0, 0, 0);
+
+        SpaceInsetPolicy.Plan plan = SpaceInsetPolicy.resolve(
+            edges(0, 24, 0, 0),
+            edges(0, 0, 0, 0),
+            true,
+            true,
+            -45,
+            -10,
+            false
+        );
+        assertEdges(plan.containerPadding, 0, 24, 0, 0);
+        assertEdges(plan.webViewInsets, 0, 0, 0, 0);
+    }
 }
