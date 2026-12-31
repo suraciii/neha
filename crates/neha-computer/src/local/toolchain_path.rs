@@ -327,13 +327,17 @@ mod tests {
             ".pi/agent/bin",
             ".opencode/bin",
             ".local/bin",
-            ".hermes/node/bin",
         ] {
             assert!(
                 directories.contains(&home.join(expected)),
                 "{expected} missing: {directories:?}"
             );
         }
+        #[cfg(unix)]
+        assert!(
+            directories.contains(&home.join(".hermes/node/bin")),
+            ".hermes/node/bin missing: {directories:?}"
+        );
         assert!(
             !directories
                 .iter()

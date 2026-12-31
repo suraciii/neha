@@ -1281,12 +1281,20 @@ async fn an_ended_windows_session_ends_its_descendants() {
         run: "run-1",
     };
     let pid_file = directory.path().join("pid");
-    // The inner PowerShell starts a background ping and names it. Its
-    // encoded form is one plain word, so it reads the same through
-    // whichever shell this Computer resolved.
+    let child_out = directory.path().join("child.out");
+    let child_err = directory.path().join("child.err");
+    // The inner PowerShell starts a background ping and names it. Redirect its
+    // standard streams away from the session's pipes so the outer shell leader
+    // can exit immediately while the ping descendant keeps running until the
+    // closed Job ends it. Its encoded form is one plain word, so it reads the
+    // same through whichever shell this Computer resolved.
     let script = format!(
-        "$p = Start-Process cmd -ArgumentList '/C','ping -n 30 127.0.0.1' -WindowStyle Hidden -PassThru; \
+        "$p = Start-Process cmd -ArgumentList '/C','ping -n 30 127.0.0.1' \
+         -RedirectStandardOutput '{}' -RedirectStandardError '{}' \
+         -WindowStyle Hidden -PassThru; \
          Set-Content -Path '{}' -Value $p.Id; exit 0",
+        child_out.display(),
+        child_err.display(),
         pid_file.display()
     );
     let units: Vec<u8> = script
