@@ -14,7 +14,6 @@ import {
 } from "solid-js";
 import { BotAvatar } from "@/entities/bot";
 import type { AccountCreditSummary, Bot, ThinkingLevel } from "@/shared/api";
-import { formatBytes } from "@/shared/api";
 import {
   notifyCompanionStartControllerReady,
   preflightDesktopVoiceStart,
@@ -74,7 +73,7 @@ import { canPostGroup } from "../../model/groupAuthority";
 import ActiveQueueRow from "../active/ActiveQueueRow";
 import type { ModelPickerHandle } from "../BotModelPicker";
 import ChatModelValue from "../ChatModelValue";
-import { attachmentLabels } from "./attachmentLabels";
+import ComposerAttachments from "./ComposerAttachments";
 import ComposerQuote from "./ComposerQuote";
 import { useChatView } from "./context";
 import { hasMentionToken } from "./groupMentions";
@@ -234,10 +233,24 @@ export default function Composer(props: ComposerProps) {
     !modelBlocked() &&
     (!view.team.group() || canPostGroup(view.team.group(), view.workspace.account()));
   const { composer, identity, status } = props;
-  const attachmentNameLabels = createMemo(() =>
-    attachmentLabels(composer.attachments().map((attachment) => attachment.file.name)),
-  );
   const [expandedAttachment, setExpandedAttachment] = createSignal<string | null>(null);
+  const expandedAttachmentFile = () => {
+    const id = expandedAttachment();
+    if (id === null) return null;
+    return composer.attachments().find((attachment) => attachment.id === id) ?? null;
+  };
+  createEffect(
+    () => ({
+      id: expandedAttachment(),
+      uploading: composer.uploading(),
+      attachments: composer.attachments(),
+    }),
+    ({ id, uploading, attachments }) => {
+      if (id !== null && (uploading || !attachments.some((attachment) => attachment.id === id))) {
+        setExpandedAttachment(null);
+      }
+    },
+  );
   const [fitForm, setFitForm] = createSignal<HTMLFormElement>();
   const [fitInput, setFitInput] = createSignal<HTMLTextAreaElement>();
   let inputEl: HTMLTextAreaElement | undefined;
@@ -345,6 +358,7 @@ export default function Composer(props: ComposerProps) {
     canPost() &&
     !modelBlocked() &&
     !props.submitting &&
+    !composer.uploading() &&
     !view.session.busy() &&
     !status.waitingForAnswer() &&
     !status.myQuestionWaiting() &&
@@ -695,7 +709,10 @@ export default function Composer(props: ComposerProps) {
   };
 
   const micDisabled = () =>
-    props.submitting || !canPost() || (!view.team.bot() && !view.team.group());
+    props.submitting ||
+    composer.uploading() ||
+    !canPost() ||
+    (!view.team.bot() && !view.team.group());
 
   function beginDictation() {
     if (!voiceSupported() || micDisabled()) return;
@@ -1339,6 +1356,12 @@ export default function Composer(props: ComposerProps) {
           "composer--composed": composedGroup(),
           "composer--multiline": draftMultiline() && !dictating() && !voiceOpen(),
           "composer--quoting": quoting(),
+          "composer--has-attachments":
+            composer.attachments().length > 0 ||
+            composer.uploading() ||
+            composer.uploadingAttachments().length > 0,
+          "composer--uploading": composer.uploading(),
+          "composer--upload-progress": composer.uploading() && composer.uploadProgress() !== null,
         },
       ]}
       onPointerDown={(event) => {
@@ -1352,7 +1375,7 @@ export default function Composer(props: ComposerProps) {
           pressed = null;
       }}
       onSubmit={(event) => {
-        if (dictating() || voiceOpen() || composing) {
+        if (dictating() || voiceOpen() || composing || composer.uploading()) {
           event.preventDefault();
           return;
         }
@@ -1383,86 +1406,6 @@ export default function Composer(props: ComposerProps) {
             />
           </div>
         )}
-      </Show>
-      <Show when={composer.attachments().length > 0}>
-        <ul class="attachment-strip" aria-label={t("chat.attachments.label")}>
-          <For each={composer.attachments()}>
-            {(attachment, index) => {
-              const label = () =>
-                attachmentNameLabels()[index()] ?? {
-                  context: "",
-                  name: attachment.file.name,
-                  version: "",
-                  extension: "",
-                  longName: false,
-                };
-              const expanded = () => expandedAttachment() === attachment.id;
-              const size = formatBytes(attachment.file.size);
-              return (
-                <li class={label().longName ? "attachment attachment--fills-row" : "attachment"}>
-                  <button
-                    type="button"
-                    class="attachment__open"
-                    aria-label={`${attachment.file.name}, ${size}`}
-                    aria-expanded={expanded() ? "true" : "false"}
-                    onClick={() => {
-                      setExpandedAttachment((open) =>
-                        open === attachment.id ? null : attachment.id,
-                      );
-                    }}
-                  >
-                    <Show
-                      when={attachment.previewUrl}
-                      fallback={
-                        <>
-                          <span class="attachment__icon">
-                            <Icon name="file" size="sm" />
-                          </span>
-                          <span class="attachment__text">
-                            <span class="attachment__heading" dir="auto" aria-hidden="true">
-                              <Show when={label().context}>
-                                <span class="attachment__context">{label().context}</span>
-                              </Show>
-                              <span class="attachment__name">{label().name}</span>
-                            </span>
-                            <Show when={label().version}>
-                              <span class="attachment__version">{label().version}</span>
-                            </Show>
-                            <span class="attachment__meta" dir="auto" aria-hidden="true">
-                              <Show when={label().extension}>
-                                <span class="attachment__extension">{label().extension}</span>
-                                <span class="attachment__dot">·</span>
-                              </Show>
-                              <span class="attachment__size">{size}</span>
-                            </span>
-                          </span>
-                        </>
-                      }
-                    >
-                      {(url) => <img class="attachment__image" src={url()} alt="" />}
-                    </Show>
-                  </button>
-                  <IconButton
-                    class="attachment__remove"
-                    icon="x"
-                    size="xs"
-                    shape="circle"
-                    label={t("chat.attachment.remove", { name: attachment.file.name })}
-                    onClick={() => {
-                      if (expanded()) setExpandedAttachment(null);
-                      composer.removeAttachment(attachment.id);
-                    }}
-                  />
-                  <Show when={expanded()}>
-                    <span class="attachment__full" dir="auto" aria-hidden="true">
-                      {attachment.file.name}
-                    </span>
-                  </Show>
-                </li>
-              );
-            }}
-          </For>
-        </ul>
       </Show>
       <Show when={composer.attachmentNotice()}>
         {(text) => (
@@ -1631,44 +1574,6 @@ export default function Composer(props: ComposerProps) {
           </div>
         )}
       </Show>
-      <Show when={composer.uploadProgress()}>
-        {(progress) => (
-          <div class="composer__upload">
-            <div class="composer__upload-head">
-              <p class="composer__upload-text" id={uploadLabelId}>
-                {progress().total === 1
-                  ? t("chat.composer.uploadingFile", {
-                      name: progress().name,
-                      percent: progress().percent,
-                    })
-                  : t("chat.composer.uploadingFiles", {
-                      current: progress().index,
-                      total: progress().total,
-                      percent: progress().percent,
-                    })}
-              </p>
-              <Button
-                variant="ghost"
-                size="sm"
-                class="composer__upload-cancel"
-                onClick={() => composer.cancelUpload()}
-              >
-                {t("chat.composer.cancelUpload")}
-              </Button>
-            </div>
-            <div
-              class="composer__upload-track"
-              role="progressbar"
-              aria-valuemin={0}
-              aria-valuemax={100}
-              aria-valuenow={progress().percent}
-              aria-labelledby={uploadLabelId}
-            >
-              <div class="composer__upload-bar" style={{ width: `${progress().percent}%` }} />
-            </div>
-          </div>
-        )}
-      </Show>
       <Show when={attachmentFailure()}>
         {(message) => (
           <div class="composer__failure">
@@ -1704,6 +1609,14 @@ export default function Composer(props: ComposerProps) {
               {t("fault.retry")}
             </Button>
           </Show>
+          <IconButton
+            class="composer__failure-dismiss"
+            icon="x"
+            size="xs"
+            shape="circle"
+            label={t("chat.composer.dismissError")}
+            onClick={() => composer.dismissSendFailure()}
+          />
         </div>
       </Show>
       <Show when={dictationFailure()}>
@@ -1761,7 +1674,29 @@ export default function Composer(props: ComposerProps) {
           {t("chat.send.offline")}
         </p>
       </Show>
-      <div class="composer__pill">
+      <Show when={expandedAttachmentFile()}>
+        {(attachment) => (
+          <div class="composer__attachment-full">
+            <Icon name="file" size="sm" />
+            <span class="attachment__full" dir="auto">
+              {attachment().file.name}
+            </span>
+            <IconButton
+              class="composer__failure-dismiss"
+              icon="x"
+              size="xs"
+              shape="circle"
+              label={t("common.close")}
+              onClick={() => setExpandedAttachment(null)}
+            />
+          </div>
+        )}
+      </Show>
+      <div
+        class="composer__pill"
+        data-drop={t("chat.attachments.dropHere")}
+        aria-busy={composer.uploading() ? "true" : undefined}
+      >
         <Show
           when={voiceSession()}
           keyed
@@ -1857,13 +1792,21 @@ export default function Composer(props: ComposerProps) {
                   />
                 )}
               </Show>
+              <ComposerAttachments
+                composer={composer}
+                expandedId={expandedAttachment()}
+                onToggleName={setExpandedAttachment}
+              />
               <ComposerTooltipButton
                 class="composer__attach"
                 icon="plus"
                 label={t("chat.attach")}
                 tooltip={t("chat.attach")}
                 disabled={
-                  (!view.team.bot() && !view.team.group()) || props.submitting || !canPost()
+                  (!view.team.bot() && !view.team.group()) ||
+                  props.submitting ||
+                  composer.uploading() ||
+                  !canPost()
                 }
                 onClick={composer.attach}
               />
@@ -1883,6 +1826,7 @@ export default function Composer(props: ComposerProps) {
                       aria-label={fieldLabel()}
                       value={view.session.draft()}
                       disabled={!view.team.bot() || !canPost()}
+                      readonly={composer.uploading()}
                       aria-describedby={describedBy()}
                       onFocus={() => {
                         inputTouched = true;
@@ -1916,6 +1860,7 @@ export default function Composer(props: ComposerProps) {
                     aria-label={fieldLabel()}
                     value={view.session.draft()}
                     disabled={!canPost()}
+                    readonly={composer.uploading()}
                     aria-describedby={describedBy()}
                     role="combobox"
                     aria-autocomplete="list"
@@ -1963,7 +1908,7 @@ export default function Composer(props: ComposerProps) {
                       allowPersonalProviders={props.allowPersonalProviders !== false}
                       defaultThinking={props.defaultThinking}
                       defaultThinkingPreference={props.defaultThinkingPreference}
-                      busy={props.submitting}
+                      busy={props.submitting || composer.uploading()}
                       onModel={value().onModel}
                       modelPicker={props.modelPicker}
                       onError={setModelError}
@@ -2046,6 +1991,27 @@ export default function Composer(props: ComposerProps) {
                   />
                 </Show>
               </div>
+              <Show when={composer.uploading() ? composer.uploadProgress() : null}>
+                {(progress) => (
+                  <div class="composer__upload-row">
+                    <p class="composer__upload-text" id={uploadLabelId} role="status">
+                      {t("chat.attachments.uploadingShort", {
+                        current: progress().index,
+                        total: progress().total,
+                        percent: progress().percent,
+                      })}
+                    </p>
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      class="composer__upload-cancel"
+                      onClick={() => composer.cancelUpload()}
+                    >
+                      {t("chat.composer.cancelUpload")}
+                    </Button>
+                  </div>
+                )}
+              </Show>
             </Show>
           }
         >
@@ -2133,7 +2099,12 @@ export default function Composer(props: ComposerProps) {
         type="file"
         multiple
         hidden
-        disabled={(!view.team.bot() && !view.team.group()) || props.submitting || !canPost()}
+        disabled={
+          (!view.team.bot() && !view.team.group()) ||
+          props.submitting ||
+          composer.uploading() ||
+          !canPost()
+        }
         onChange={composer.pick}
       />
     </form>

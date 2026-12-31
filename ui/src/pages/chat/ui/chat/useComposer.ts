@@ -133,11 +133,33 @@ export function isImageFile(file: File): boolean {
   return IMAGE_NAME.test(file.name);
 }
 
+const SAFE_RASTER_NAME = /\.(?:gif|jpe?g|png|webp)$/i;
+const UNSAFE_IMAGE_NAME = /\.(?:avif|bmp|heic|heif|svg)$/i;
+
+// The inline route paints only the safe raster set. Other image formats keep
+// their File identity and send unchanged, but show as a file chip rather than
+// a broken preview.
+export function isSafeRasterPreviewFile(file: File): boolean {
+  const declared = file.type.split(";")[0]?.trim().toLowerCase() ?? "";
+  if (UNSAFE_IMAGE_NAME.test(file.name)) return false;
+  if (
+    declared === "image/png" ||
+    declared === "image/jpeg" ||
+    declared === "image/webp" ||
+    declared === "image/gif"
+  ) {
+    return true;
+  }
+  if (declared !== "" && declared !== "application/octet-stream") return false;
+  return SAFE_RASTER_NAME.test(file.name);
+}
+
 function createPendingAttachment(file: File): PendingAttachment {
   pendingSerial += 1;
   let previewUrl: string | null = null;
   if (
     isImageFile(file) &&
+    isSafeRasterPreviewFile(file) &&
     typeof URL !== "undefined" &&
     typeof URL.createObjectURL === "function"
   ) {
@@ -304,6 +326,8 @@ export function createComposer(
   const [attachmentError, setAttachmentError] = createSignal<string | null>(null);
   const [uploading, setUploading] = createSignal(false);
   const [uploadProgress, setUploadProgress] = createSignal<UploadProgress | null>(null);
+  const [uploadingAttachments, setUploadingAttachments] = createSignal<PendingAttachment[]>([]);
+  const [brokenPreviewIds, setBrokenPreviewIds] = createSignal<ReadonlySet<string>>(new Set());
   const [dragging, setDragging] = createSignal(false);
   const [mentionOpen, setMentionOpen] = createSignal(false);
   const [mentionQuery, setMentionQuery] = createSignal("");
@@ -347,6 +371,26 @@ export function createComposer(
   const [dismissedError, setDismissedError] = createSignal<string | null>(null);
   let activeUploadAbort: AbortController | null = null;
   let uploadProgressTimer: ReturnType<typeof setTimeout> | undefined;
+  let sendSerial = 0;
+  const markBrokenPreview = (id: string) => {
+    setBrokenPreviewIds((previous) => {
+      if (previous.has(id)) return previous;
+      const next = new Set(previous);
+      next.add(id);
+      return next;
+    });
+  };
+  const pruneBrokenPreviews = (keep: (id: string) => boolean) => {
+    setBrokenPreviewIds((previous) => {
+      let changed = false;
+      const next = new Set<string>();
+      for (const id of previous) {
+        if (keep(id)) next.add(id);
+        else changed = true;
+      }
+      return changed ? next : previous;
+    });
+  };
   const clearUploadUi = () => {
     if (uploadProgressTimer !== undefined) {
       clearTimeout(uploadProgressTimer);
@@ -355,6 +399,7 @@ export function createComposer(
     activeUploadAbort = null;
     setUploading(false);
     setUploadProgress(null);
+    setUploadingAttachments([]);
   };
   const clearUploadUiFor = (target: AbortController | null) => {
     if (target !== null && activeUploadAbort !== target) return;
@@ -369,6 +414,11 @@ export function createComposer(
       if (props.error) setDismissedError(props.error);
       setSendFailure(null);
     }
+  };
+  const dismissSendFailure = () => {
+    if (sendFailure() !== "upload" && sendFailure() !== "send") return;
+    if (props.error) setDismissedError(props.error);
+    setSendFailure(null);
   };
   // A Message whose send receipt never arrived: the draft stays sent, and the
   // reader can ask the record again instead of sending it twice.
@@ -523,12 +573,17 @@ export function createComposer(
     const accepted = files.slice(0, available).map(createPendingAttachment);
     const truncated = files.length > accepted.length;
     if (accepted.length > 0) {
+      for (const attachment of accepted) {
+        if (isImageFile(attachment.file) && !isSafeRasterPreviewFile(attachment.file)) {
+          markBrokenPreview(attachment.id);
+        }
+      }
       setAttachments([...contextState.attachments, ...accepted]);
     }
     setAttachmentNotice(truncated ? t("chat.attachments.limit") : null);
   };
   const admitFiles = (files: File[]) => {
-    if (files.length === 0) return;
+    if (uploading() || files.length === 0) return;
     setAttachmentError(null);
     if (sendFailure() === "file_too_large") {
       if (props.error) setDismissedError(props.error);
@@ -550,8 +605,10 @@ export function createComposer(
     }
   };
   const removeAttachment = (id: string) => {
+    if (uploading()) return;
     const next = contextState.attachments.filter((attachment) => attachment.id !== id);
     setAttachments(next);
+    pruneBrokenPreviews((brokenId) => brokenId !== id);
     if (next.length < MAX_ATTACHMENTS) setAttachmentNotice(null);
     if (sendFailure() === "file_too_large" && !matchesAttachmentSizeError(props.error, next)) {
       if (props.error) setDismissedError(props.error);
@@ -643,6 +700,7 @@ export function createComposer(
         ),
       );
       contextState.attachments = [...incomingAttachments];
+      pruneBrokenPreviews((id) => incomingAttachments.some((attachment) => attachment.id === id));
       contextState.mentions = [...slot.context.mentions];
       contextState.allBots = slot.context.allBots;
       contextState.reply = slot.context.reply;
@@ -672,6 +730,7 @@ export function createComposer(
       activeUploadAbort?.abort();
       clearUploadUi();
       setAttachments([]);
+      setBrokenPreviewIds(new Set<string>());
       setAttachmentNotice(null);
       setAttachmentError(null);
       setDragging(false);
@@ -1039,12 +1098,14 @@ export function createComposer(
   }
 
   function attach() {
+    if (uploading()) return;
     picker?.click();
   }
 
   // A draft is not empty just because it cannot be sent yet.
   const hasDraft = () => props.draft.trim() !== "" || attachments().length > 0;
-  const hasContent = () => !props.submitting && (!!props.bot || !!props.group) && hasDraft();
+  const hasContent = () =>
+    !uploading() && !props.submitting && (!!props.bot || !!props.group) && hasDraft();
   const choosingModel = () => modelChoice?.needs() === true;
   // The send gate still refuses a Bot that cannot run, including one whose
   // Model list has not loaded; only the press is redirected to the chooser.
@@ -1076,7 +1137,7 @@ export function createComposer(
     // on, so neither is put back over what the composer holds now.
     const started = visit();
     const edits = props.edits;
-    if (!canSend()) return;
+    if (!canSend() || uploading()) return;
     if (props.sendBlockedOffline?.() === true) {
       sendNoteDraft = props.draft;
       setSendNote("offline");
@@ -1095,9 +1156,11 @@ export function createComposer(
     props.onDraft("");
     setAttachmentNotice(null);
     // Hold the object URLs through the send outcome: a refusal may restore
-    // these exact attachments, while a delivery releases them below.
+    // these exact attachments, while a delivery releases them below. The
+    // uploading snapshot keeps the rail on screen until the outcome settles.
     setAttachments([], { revoke: false });
     const hasFiles = sentAttachments.length > 0;
+    const sendToken = ++sendSerial;
     const route: MessageRoute | undefined = props.group
       ? {
           mentions: sentMentions,
@@ -1136,6 +1199,8 @@ export function createComposer(
       }
       activeUploadAbort = uploadAbort;
       setUploading(true);
+      setUploadingAttachments(sentAttachments);
+      setUploadProgress(null);
       uploadProgressTimer = setTimeout(() => {
         if (activeUploadAbort !== uploadAbort) return;
         uploadProgressTimer = undefined;
@@ -1172,11 +1237,13 @@ export function createComposer(
     // Nothing left the composer, so it takes its text back: the text it was
     // given, and only while the User has written nothing since. The File
     // belongs to that same draft, so it returns while no newer File replaced
-    // it; a newer reply target does not take the failed File away.
+    // it; a newer reply target does not take the failed File away. A late
+    // outcome from an older send never touches a newer draft.
+    const latestSend = sendToken === sendSerial;
     const aborted = uploadAbort?.signal.aborted === true;
     let restoredAttachments = false;
     if (outcome === "failed") {
-      if (props.edits === edits) {
+      if (latestSend && props.edits === edits) {
         props.onDraft(text);
         if (
           sentAttachments.length > 0 &&
@@ -1187,7 +1254,7 @@ export function createComposer(
         }
       }
       if (!restoredAttachments) releaseAttachments(sentAttachments);
-      if (!aborted && props.edits === edits) {
+      if (latestSend && !aborted && props.edits === edits) {
         if (restoredAttachments && matchesAttachmentSizeError(props.error, sentAttachments)) {
           setDismissedError(null);
           setSendFailure("file_too_large");
@@ -1195,43 +1262,49 @@ export function createComposer(
           setSendFailure(props.error === t("error.upload") ? "upload" : "send");
         }
       }
-      if (hasFiles) clearUploadUiFor(uploadAbort);
+      if (hasFiles && latestSend) clearUploadUiFor(uploadAbort);
+      else if (hasFiles && activeUploadAbort === uploadAbort) clearUploadUiFor(uploadAbort);
     } else {
-      if (hasFiles) clearUploadUiFor(uploadAbort);
-      if (outcome === "unknown" && !props.group) {
-        const delivered = recordedMessage(sentText, before);
-        setUnconfirmed({
-          text: sentText,
-          checking: false,
-          checked: delivered,
-          delivered,
-          before,
-        });
+      if (hasFiles && latestSend) clearUploadUiFor(uploadAbort);
+      if (latestSend) {
+        if (outcome === "unknown" && !props.group) {
+          const delivered = recordedMessage(sentText, before);
+          setUnconfirmed({
+            text: sentText,
+            checking: false,
+            checked: delivered,
+            delivered,
+            before,
+          });
+        }
+        pruneBrokenPreviews((id) =>
+          contextState.attachments.some((attachment) => attachment.id === id),
+        );
+        // Mentions belong to the draft: clear them only while the composer holds
+        // the Message this send took, never a new draft that still routes to
+        // the same Bot or all Bots. A reply is independent, so clear it only if
+        // it is still the one this send carried.
+        if (props.edits === edits) {
+          setMentions([]);
+          setAllBots(false);
+          setMentionOpen(false);
+        }
+        if (contextState.reply === sentReply) setReply(null);
+        const currentQuote = quote();
+        if (
+          sentQuote &&
+          currentQuote &&
+          props.conversationId === sentConversationId &&
+          sameQuote(currentQuote, sentQuote) &&
+          (props.quoteRevision ?? 0) === sentQuoteRevision
+        ) {
+          clearQuoteUndo();
+          props.onQuote?.(null);
+        }
       }
       releaseAttachments(sentAttachments);
-      // Mentions belong to the draft: clear them only while the composer holds
-      // the Message this send took, never a new draft that still routes to
-      // the same Bot or all Bots. A reply is independent, so clear it only if
-      // it is still the one this send carried.
-      if (props.edits === edits) {
-        setMentions([]);
-        setAllBots(false);
-        setMentionOpen(false);
-      }
-      if (contextState.reply === sentReply) setReply(null);
-      const currentQuote = quote();
-      if (
-        sentQuote &&
-        currentQuote &&
-        props.conversationId === sentConversationId &&
-        sameQuote(currentQuote, sentQuote) &&
-        (props.quoteRevision ?? 0) === sentQuoteRevision
-      ) {
-        clearQuoteUndo();
-        props.onQuote?.(null);
-      }
     }
-    if (composer) composer.focus();
+    if (composer && latestSend) composer.focus();
   }
 
   // Asks the record again through the view's real refresh and reports what it
@@ -1279,6 +1352,7 @@ export function createComposer(
   }
 
   function pick(event: Event) {
+    if (uploading()) return;
     setDropNotice(null);
     const input = event.currentTarget as HTMLInputElement;
     admitFiles(Array.from(input.files ?? []));
@@ -1287,7 +1361,9 @@ export function createComposer(
   }
 
   function onPaste(event: ClipboardEvent) {
-    if (!canEditAttachments() || (!props.bot && !props.group) || props.submitting) return;
+    if (uploading() || !canEditAttachments() || (!props.bot && !props.group) || props.submitting) {
+      return;
+    }
     setDropNotice(null);
     const pasted = Array.from(event.clipboardData?.files ?? []);
     if (pasted.length === 0) return;
@@ -1296,7 +1372,9 @@ export function createComposer(
   }
 
   function onDragOver(event: DragEvent) {
-    if (!canEditAttachments() || (!props.bot && !props.group) || props.submitting) return;
+    if (uploading() || !canEditAttachments() || (!props.bot && !props.group) || props.submitting) {
+      return;
+    }
     if (!event.dataTransfer?.types.includes("Files")) return;
     event.preventDefault();
     setDragging(true);
@@ -1316,7 +1394,9 @@ export function createComposer(
   function onDrop(event: DragEvent) {
     setDragging(false);
     setDropNotice(null);
-    if (!canEditAttachments() || (!props.bot && !props.group) || props.submitting) return;
+    if (uploading() || !canEditAttachments() || (!props.bot && !props.group) || props.submitting) {
+      return;
+    }
     const folder = droppedFolder(event);
     if (folder !== null) {
       // A folder is never an attachment, whatever the shell answers later.
@@ -1351,10 +1431,14 @@ export function createComposer(
     attachmentNotice,
     attachmentError,
     dismissAttachmentError,
+    dismissSendFailure,
     dismissedError,
     uploading,
+    uploadingAttachments,
     uploadProgress,
     cancelUpload,
+    brokenPreviewIds,
+    markBrokenPreview,
     setAttachments,
     removeAttachment,
     dragging,
@@ -1375,6 +1459,7 @@ export function createComposer(
     clearQuote,
     setForm,
     setComposer,
+    inputElement: () => composer,
     setPicker,
     mentionMatches,
     edit,

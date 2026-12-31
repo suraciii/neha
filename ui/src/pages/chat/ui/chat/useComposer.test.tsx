@@ -1557,11 +1557,13 @@ describe("the composer's pending attachments", () => {
       expect(progressbar.getAttribute("aria-valuemin")).toBe("0");
       expect(progressbar.getAttribute("aria-valuemax")).toBe("100");
       expect(progressbar.getAttribute("aria-valuenow")).toBe("45");
-      const labelId = progressbar.getAttribute("aria-labelledby");
-      expect(labelId).toBeTruthy();
-      const label = labelId ? view.container.querySelector(`#${CSS.escape(labelId)}`) : null;
-      expect(label?.textContent).toContain("clip.mp3");
-      expect(label?.getAttribute("role")).toBeNull();
+      expect(progressbar.getAttribute("aria-label")).toBe("Uploading 1/1 · 45%");
+      expect(view.getByText("Uploading 1/1 · 45%")).toBeTruthy();
+      expect(view.getByRole("button", { name: "Cancel" })).toBeTruthy();
+      expect(view.getByRole<HTMLButtonElement>("button", { name: /clip\.mp3/ }).disabled).toBe(
+        true,
+      );
+      expect(view.queryByRole("button", { name: /^Remove / })).toBeNull();
 
       resolveSend("sent");
       await sending;
@@ -1660,5 +1662,97 @@ describe("useComposerFit", () => {
     await Promise.resolve();
     flush();
     expect(multiline?.()).toBe(false);
+  });
+});
+
+describe("the composer's Phase 1 attachment safety", () => {
+  it("marks unsafe image formats by attachment id without changing the files sent", async () => {
+    const originalCreate = Object.getOwnPropertyDescriptor(URL, "createObjectURL");
+    const originalRevoke = Object.getOwnPropertyDescriptor(URL, "revokeObjectURL");
+    Object.defineProperty(URL, "createObjectURL", {
+      configurable: true,
+      value: vi.fn(() => "blob:safe-preview"),
+    });
+    Object.defineProperty(URL, "revokeObjectURL", { configurable: true, value: vi.fn() });
+    try {
+      const sent: string[][] = [];
+      const { controller } = mountComposer({
+        bot: namedBot("b1", "p1", "Sage"),
+        draft: "send these",
+        onSend: async (_text, files) => {
+          sent.push(files.map((file) => file.name));
+          return "sent";
+        },
+      });
+      const pngFile = new File(["png"], "photo.png", { type: "image/png" });
+      const heicFile = new File(["heic"], "camera.heic", { type: "image/heic" });
+      const svgFile = new File(["svg"], "diagram.svg", { type: "image/svg+xml" });
+      const textFile = new File(["text"], "notes.txt", { type: "text/plain" });
+      pickFiles(controller, [pngFile, heicFile, svgFile, textFile]);
+      const attachments = controller.attachments();
+      expect(attachments.map((entry) => entry.file.name)).toEqual([
+        "photo.png",
+        "camera.heic",
+        "diagram.svg",
+        "notes.txt",
+      ]);
+      const [png, heic, svg, text] = attachments as [
+        PendingAttachment,
+        PendingAttachment,
+        PendingAttachment,
+        PendingAttachment,
+      ];
+      expect(png.previewUrl).toBeTypeOf("string");
+      expect(heic.previewUrl).toBeNull();
+      expect(svg.previewUrl).toBeNull();
+      expect(text.previewUrl).toBeNull();
+      expect(controller.brokenPreviewIds().has(png.id)).toBe(false);
+      expect(controller.brokenPreviewIds().has(heic.id)).toBe(true);
+      expect(controller.brokenPreviewIds().has(svg.id)).toBe(true);
+      expect(controller.brokenPreviewIds().has(text.id)).toBe(false);
+
+      flush(() => controller.markBrokenPreview(png.id));
+      expect(controller.brokenPreviewIds().has(png.id)).toBe(true);
+      flush(() => controller.removeAttachment(png.id));
+      expect(controller.brokenPreviewIds().has(png.id)).toBe(false);
+      expect(controller.brokenPreviewIds().has(heic.id)).toBe(true);
+
+      await controller.send();
+      expect(sent).toEqual([["camera.heic", "diagram.svg", "notes.txt"]]);
+      expect(controller.attachments()).toEqual([]);
+      expect(controller.brokenPreviewIds().size).toBe(0);
+    } finally {
+      if (originalCreate) Object.defineProperty(URL, "createObjectURL", originalCreate);
+      else Reflect.deleteProperty(URL, "createObjectURL");
+      if (originalRevoke) Object.defineProperty(URL, "revokeObjectURL", originalRevoke);
+      else Reflect.deleteProperty(URL, "revokeObjectURL");
+    }
+  });
+
+  it("does not let a late older send failure overwrite the next draft", async () => {
+    let resolveFirst!: (outcome: SendOutcome) => void;
+    let resolveSecond!: (outcome: SendOutcome) => void;
+    let calls = 0;
+    const { controller, state } = mountComposer({
+      bot: namedBot("b1", "p1", "Sage"),
+      draft: "first",
+      onSend: () =>
+        new Promise<SendOutcome>((resolve) => {
+          calls += 1;
+          if (calls === 1) resolveFirst = resolve;
+          else resolveSecond = resolve;
+        }),
+    });
+    const first = controller.send();
+    controller.edit("second");
+    const second = controller.send();
+    resolveSecond("sent");
+    await second;
+    flush();
+    expect(state.draft).toBe("");
+    resolveFirst("failed");
+    await first;
+    flush();
+    expect(state.draft).toBe("");
   });
 });

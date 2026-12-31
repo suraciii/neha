@@ -15,6 +15,7 @@ import { setLocale, t } from "@/shared/i18n";
 import { computerDisplayName } from "@/shared/lib/computers";
 import { closeShortcutLayer } from "@/shared/lib/interaction";
 import { toolDisplayName } from "@/shared/lib/tools";
+import { stubMatchMedia } from "@/test/browserEnv";
 import ActivityCard, {
   closeWindowPreview,
   visibleActionCount,
@@ -1577,28 +1578,27 @@ describe("ActivityCard window previews", () => {
   });
 
   it("gives a phone Back one step that closes only the lightbox", async () => {
-    withNarrowViewport(() => {
-      render(() => (
-        <>
-          <ActivityCard
-            activity={activity({ windowPreviews: [windowPreview()] })}
-            expanded
-            onExpandChange={() => {}}
-            botName="Scout"
-            files={{}}
-            failed={false}
-            stopped={false}
-          />
-          <WindowPreviewLightbox />
-        </>
-      ));
-    });
+    stubMatchMedia({ width: 390 });
+    render(() => (
+      <>
+        <ActivityCard
+          activity={activity({ windowPreviews: [windowPreview()] })}
+          expanded
+          onExpandChange={() => {}}
+          botName="Scout"
+          files={{}}
+          failed={false}
+          stopped={false}
+        />
+        <WindowPreviewLightbox />
+      </>
+    ));
     flush();
     fireEvent.click(
       document.querySelector<HTMLButtonElement>("[data-window-preview]") as HTMLButtonElement,
     );
     await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeTruthy());
-    expect(history.state?.nehaWindowPreview).toBe(true);
+    await waitFor(() => expect(history.state?.nehaWindowPreview).toBe(true));
     history.back();
     await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
     expect(history.state?.nehaWindowPreview).not.toBe(true);

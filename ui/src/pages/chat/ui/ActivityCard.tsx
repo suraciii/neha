@@ -52,7 +52,6 @@ import {
 } from "@/shared/lib/errors";
 import { cleanWorkTitle } from "@/shared/lib/format";
 import { createNarrowViewport } from "@/shared/lib/interaction";
-import { createHistoryDialog } from "@/shared/lib/navigation";
 import { toolDisplayName, webActivityTarget, webSourcesOf } from "@/shared/lib/tools";
 import Button from "@/shared/ui/Button";
 import CreditSupportLink from "@/shared/ui/CreditSupportLink";
@@ -458,7 +457,6 @@ interface WindowPreviewOpening {
 // remains until the User closes it.
 let currentWindowPreview: WindowPreviewOpening | null = null;
 const windowPreviewListeners = new Set<(opening: WindowPreviewOpening | null) => void>();
-let showWindowPreview: (() => void) | null = null;
 
 function publishWindowPreview(opening: WindowPreviewOpening | null): void {
   currentWindowPreview = opening;
@@ -478,7 +476,6 @@ export function closeWindowPreview(): void {
 
 function openWindowPreview(opening: WindowPreviewOpening): void {
   publishWindowPreview(opening);
-  showWindowPreview?.();
 }
 
 function windowPreviewName(preview: WindowPreviewView): string {
@@ -550,27 +547,16 @@ function WindowPreviewCard(props: { run: string; preview: WindowPreviewView }) {
 }
 
 export function WindowPreviewLightbox() {
-  const narrow = createNarrowViewport();
   const [opening, setOpening] = createSignal(currentWindowPreview);
   const unsubscribe = subscribeWindowPreview(setOpening);
-  const dialog = createHistoryDialog({
-    isMobile: narrow,
-    key: "WindowPreview",
-    onClose: closeWindowPreview,
-  });
-  showWindowPreview = dialog.show;
-  queueMicrotask(() => {
-    if (currentWindowPreview) dialog.show();
-  });
   onCleanup(() => {
     unsubscribe();
-    if (showWindowPreview === dialog.show) showWindowPreview = null;
     queueMicrotask(() => {
       if (currentWindowPreview) closeWindowPreview();
     });
   });
   return (
-    <Show when={dialog.open() ? opening() : null}>
+    <Show when={opening()}>
       {(item) => {
         const trigger = untrack(() => item().trigger);
         return (
@@ -579,7 +565,8 @@ export function WindowPreviewLightbox() {
             src={windowPreviewUrl(item().run, item().preview.id ?? "", item().preview.updated_at)}
             name={windowPreviewName(item().preview)}
             restoreFocus={() => (trigger?.isConnected ? trigger : undefined)}
-            onClose={dialog.close}
+            historyKey="WindowPreview"
+            onClose={closeWindowPreview}
           />
         );
       }}
