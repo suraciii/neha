@@ -6039,6 +6039,132 @@ async fn a_structured_card_saves_defaults_and_delivers_a_file() {
 }
 
 #[tokio::test]
+async fn a_replacement_clearing_a_public_field_is_not_refilled_by_defaults() {
+    let (space, owner, bot, chat, run, _command) = vault_space().await;
+    let context = space.context();
+    let context = context.vault_env();
+    let pem = "-----BEGIN OPENSSH PRIVATE KEY-----\nbody\n-----END OPENSSH PRIVATE KEY-----";
+    let entry = answered_entry(
+        &super::super::vault_set(
+            &context,
+            &owner,
+            Id::new(),
+            "set".to_owned(),
+            VaultSet {
+                kind: VaultKind::Secret,
+                name: "prod-bastion".to_owned(),
+                label: "Bastion".to_owned(),
+                hint: "Reach the bastion.".to_owned(),
+                value: None,
+                template: Some(neha::vault::VaultTemplate::Ssh),
+                schema: None,
+                values: Some(BTreeMap::from([
+                    ("host".to_owned(), json!("10.0.1.5")),
+                    ("port".to_owned(), json!(2200)),
+                    ("username".to_owned(), json!("ubuntu")),
+                ])),
+                secrets: Some(BTreeMap::from([(
+                    "private_key".to_owned(),
+                    pem.to_owned().into(),
+                )])),
+                bots: None,
+            },
+        )
+        .await
+        .unwrap(),
+    );
+    let defaults = Some(BTreeMap::from([
+        ("host".to_owned(), json!("default-host")),
+        ("port".to_owned(), json!(2222)),
+    ]));
+    let request = structured_vault_request(
+        &space,
+        owner.clone(),
+        bot,
+        chat,
+        run,
+        "prod-bastion",
+        neha::vault::VaultTemplate::Ssh,
+        defaults.clone(),
+        Some(entry),
+    )
+    .await;
+    super::super::vault_submit(
+        &context,
+        &owner,
+        Id::new(),
+        "clear-port".to_owned(),
+        request,
+        None,
+        Some(BTreeMap::from([(
+            "private_key".to_owned(),
+            pem.to_owned().into(),
+        )])),
+        Some(BTreeMap::from([("port".to_owned(), json!(null))])),
+        None,
+        false,
+    )
+    .await
+    .unwrap();
+    {
+        let state = space.plane.state.read().unwrap();
+        let view = state.vault_entry(entry).expect("the replaced entry");
+        let values = view.values.as_ref().expect("the public values");
+        assert!(
+            !values.contains_key("port"),
+            "a cleared field is not refilled by defaults: {values:?}"
+        );
+        assert_eq!(
+            values["host"],
+            json!("10.0.1.5"),
+            "an existing value wins over the request's default"
+        );
+        assert_eq!(values["username"], json!("ubuntu"));
+    }
+
+    // Without a clearing patch, defaults still fill a key the entry no longer
+    // holds.
+    let request = structured_vault_request(
+        &space,
+        owner.clone(),
+        bot,
+        chat,
+        run,
+        "prod-bastion",
+        neha::vault::VaultTemplate::Ssh,
+        defaults,
+        Some(entry),
+    )
+    .await;
+    super::super::vault_submit(
+        &context,
+        &owner,
+        Id::new(),
+        "default-port".to_owned(),
+        request,
+        None,
+        Some(BTreeMap::from([(
+            "private_key".to_owned(),
+            pem.to_owned().into(),
+        )])),
+        None,
+        None,
+        false,
+    )
+    .await
+    .unwrap();
+    let state = space.plane.state.read().unwrap();
+    let view = state.vault_entry(entry).expect("the replaced entry");
+    let values = view.values.as_ref().expect("the public values");
+    assert_eq!(
+        values["port"],
+        json!(2222),
+        "defaults fill an absent optional field"
+    );
+    assert_eq!(values["host"], json!("10.0.1.5"));
+}
+
+#[tokio::test]
 async fn a_listing_answers_the_resolved_schema_of_a_builtin_template() {
     let (space, owner, bot, chat, run, _command) = vault_space().await;
     // A built-in request records its template alone; a browser renders its

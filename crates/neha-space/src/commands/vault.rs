@@ -1383,7 +1383,12 @@ fn submitted_replacement(
     if shape.template == Some(VaultTemplate::Card) {
         neha::vault::check_card_public_patch(&patch).map_err(vault_refusal)?;
     }
-    let mut public = existing.values.clone().unwrap_or_default();
+    // Defaults fill absent keys before the patch applies, so a `null` patch
+    // clears a field instead of a default putting it back.
+    let mut public = with_defaults(
+        existing.values.clone().unwrap_or_default(),
+        request.defaults.as_ref(),
+    );
     for (key, value) in patch {
         if value.is_null() {
             public.remove(&key);
@@ -1391,7 +1396,6 @@ fn submitted_replacement(
             public.insert(key, value);
         }
     }
-    let mut public = with_defaults(public, request.defaults.as_ref());
     let mut secrets = secret_values(secrets);
     prepare_structured(&existing.name, shape, &mut public, &mut secrets)?;
     let plaintext = encode_secret_values(Some(schema), &secrets).map_err(vault_refusal)?;
