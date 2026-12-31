@@ -1463,10 +1463,10 @@ fn missed_waiting_summary(card: &ReadyWaiting, locale: ChannelLocale) -> (&'stat
         PendingCard::SkillSave { title, .. } => {
             let name = short_field(title, 50).unwrap_or_default();
             let summary = match (locale, name.is_empty()) {
-                (ChannelLocale::Zh, false) => format!("[{source}] 待确认流程：{name}"),
-                (ChannelLocale::Zh, true) => format!("[{source}] 待确认流程"),
-                (ChannelLocale::En, false) => format!("[{source}] Workflow waiting: {name}"),
-                (ChannelLocale::En, true) => format!("[{source}] Workflow waiting"),
+                (ChannelLocale::Zh, false) => format!("[{source}] 待确认技能：{name}"),
+                (ChannelLocale::Zh, true) => format!("[{source}] 待确认技能"),
+                (ChannelLocale::En, false) => format!("[{source}] Skill waiting: {name}"),
+                (ChannelLocale::En, true) => format!("[{source}] Skill waiting"),
             };
             ("skill", summary)
         }
@@ -1725,9 +1725,9 @@ fn skill_save_waiting_text(card: &ReadyWaiting, locale: ChannelLocale) -> String
     let tag = skill_draft_tag(draft);
     if card.cross_bot {
         return match locale {
-            ChannelLocale::Zh => format!("有一条待确认流程 ({tag})，请在 Neha 客户端查看并处理。"),
+            ChannelLocale::Zh => format!("有一条待确认技能 ({tag})，请在 Neha 客户端查看并处理。"),
             ChannelLocale::En => {
-                format!("A workflow draft ({tag}) is waiting in Neha; open Neha to review it.")
+                format!("A skill draft ({tag}) is waiting in Neha; open Neha to review it.")
             }
         };
     }

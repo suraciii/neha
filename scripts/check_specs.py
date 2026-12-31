@@ -172,7 +172,7 @@ DOCS_AVOID_PATTERNS = tuple(
 # Retired Simplified Chinese product-doc terms, scanned separately from English
 # aliases so localized docs are never checked as English prose and vice versa.
 ZH_AVOID_TERMS = (
-    ("屏幕接管", "屏幕控制"),
+    ("屏幕接管", "控制屏幕"),
     ("子代理", "后台处理"),
     ("子智能体", "后台处理"),
     ("运维管理员", "部署管理员"),
@@ -185,6 +185,11 @@ ZH_AVOID_TERMS = (
     ("凭据", "凭证"),
     ("群聊", "群组"),
     ("部署额度", "账号积分"),
+    ("自动化任务", "自动化"),
+    ("定时任务", "自动化 / 日程"),
+    ("运维人员", "部署管理员"),
+    ("托管额度", "托管积分"),
+    ("审批例外", "自定义偏好"),
 )
 ZH_AVOID_PATTERNS = tuple(
     (alias, preferred, re.compile(re.escape(alias)))

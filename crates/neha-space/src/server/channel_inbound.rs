@@ -2275,7 +2275,7 @@ async fn status_summary(
         ChannelLocale::Zh => {
             lines.push(format!("目标 Bot：{}", attention.bot_name));
             lines.push(format!(
-                "Chat 状态：{}",
+                "聊天状态：{}",
                 copy::chat_status_label(locale, attention.chat_status)
             ));
         }

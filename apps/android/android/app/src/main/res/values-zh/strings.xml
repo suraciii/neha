@@ -44,10 +44,10 @@
     <string name="media_permission_camera_microphone">相机和麦克风</string>
     <string name="file_chooser_camera_permission_denied">请允许相机权限以拍照。</string>
 
-    <!-- 语音通话后台保活前台服务 -->
-    <string name="voice_call_channel_name">语音通话</string>
-    <string name="voice_call_channel_description">在后台保持正在进行的语音通话。</string>
-    <string name="voice_call_notification_title">语音通话进行中</string>
+    <!-- 语音对话后台保活前台服务 -->
+    <string name="voice_call_channel_name">语音对话</string>
+    <string name="voice_call_channel_description">在后台保持正在进行的语音对话。</string>
+    <string name="voice_call_notification_title">语音对话进行中</string>
     <string name="voice_call_notification_text">你使用其他应用时，Neha 会保持麦克风和连接。</string>
     <string name="voice_call_hang_up">挂断</string>
 

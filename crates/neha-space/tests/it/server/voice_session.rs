@@ -5855,7 +5855,7 @@ async fn a_long_tool_transition_and_brief_speak_the_chinese_locale() {
     let summary = waiting["summary"].as_str().unwrap().to_owned();
     let (waiting_state, _) = voice.until("state").await;
     assert_eq!(waiting_state["state"], json!("waiting"));
-    let brief = format!("我需要你的批准：{summary}");
+    let brief = format!("需要你的审批：{summary}");
     wait_spoken(&mut voice, &brief).await;
     assert!(
         upstream.speech_inputs().iter().any(|input| input == &brief),

@@ -253,7 +253,7 @@ pub(crate) fn waiting_text_for(card: &WaitingCard, locale: ChannelLocale) -> Str
                 } else if *pending > 1 {
                     match locale {
                         ChannelLocale::Zh => out.push_str(&format!(
-                            "\n本 Chat 有 {pending} 条待批操作。请带编号回复：1 {tag} 允许一次{lasting}、0 {tag} 拒绝；或回复 全部允许 一次性允许全部。"
+                            "\n本聊天有 {pending} 条待批操作。请带编号回复：1 {tag} 允许一次{lasting}、0 {tag} 拒绝；或回复 全部允许 一次性允许全部。"
                         )),
                         ChannelLocale::En => out.push_str(&format!(
                             "\n{pending} approvals pending in this Chat. Reply: 1 {tag} allow once{lasting}, 0 {tag} deny, or allow all."
@@ -262,7 +262,7 @@ pub(crate) fn waiting_text_for(card: &WaitingCard, locale: ChannelLocale) -> Str
                 } else {
                     match locale {
                         ChannelLocale::Zh => out.push_str(&format!(
-                            "\n本 Chat 还有其它待处理事项。请带编号回复：1 {tag} 允许一次{lasting}、0 {tag} 拒绝；用 /status 查看全部待处理。"
+                            "\n本聊天还有其它待处理事项。请带编号回复：1 {tag} 允许一次{lasting}、0 {tag} 拒绝；用 /status 查看全部待处理。"
                         )),
                         ChannelLocale::En => out.push_str(&format!(
                             "\nOther items are pending in this Chat. Reply: 1 {tag} allow once{lasting}, 0 {tag} deny. Send /status to list all."
@@ -384,13 +384,13 @@ pub(crate) fn waiting_text_for(card: &WaitingCard, locale: ChannelLocale) -> Str
             updated,
         } => {
             let mut out = match (locale, *updated) {
-                (ChannelLocale::Zh, false) => format!("[{source}] 记住这套流程 ({tag})"),
-                (ChannelLocale::Zh, true) => format!("[{source}] 更新已有流程 ({tag})"),
+                (ChannelLocale::Zh, false) => format!("[{source}] 记住这项技能 ({tag})"),
+                (ChannelLocale::Zh, true) => format!("[{source}] 更新已有技能 ({tag})"),
                 (ChannelLocale::En, false) => {
-                    format!("[{source}] Remember this workflow ({tag})")
+                    format!("[{source}] Remember this skill ({tag})")
                 }
                 (ChannelLocale::En, true) => {
-                    format!("[{source}] Update an existing workflow ({tag})")
+                    format!("[{source}] Update an existing skill ({tag})")
                 }
             };
             let title = title.trim();
@@ -918,10 +918,10 @@ pub(crate) fn batch_waiting_text_for(cards: &[BatchCard], locale: ChannelLocale)
                 let title = short_field(title, BATCH_SUMMARY_LIMIT).unwrap_or_default();
                 match locale {
                     ChannelLocale::Zh => {
-                        out.push_str(&format!("[{source}] 待确认流程 ({tag})"));
+                        out.push_str(&format!("[{source}] 待确认技能 ({tag})"));
                     }
                     ChannelLocale::En => {
-                        out.push_str(&format!("[{source}] Workflow ({tag})"));
+                        out.push_str(&format!("[{source}] Skill ({tag})"));
                     }
                 }
                 if !title.is_empty() {
@@ -929,7 +929,7 @@ pub(crate) fn batch_waiting_text_for(cards: &[BatchCard], locale: ChannelLocale)
                 }
                 if *updated {
                     match locale {
-                        ChannelLocale::Zh => out.push_str("（更新已有流程）"),
+                        ChannelLocale::Zh => out.push_str("（更新已有技能）"),
                         ChannelLocale::En => out.push_str(" (update)"),
                     }
                 }
@@ -981,10 +981,10 @@ pub(crate) fn batch_waiting_text_for(cards: &[BatchCard], locale: ChannelLocale)
     }
     for tag in skills {
         match locale {
-            ChannelLocale::Zh => guide.push(format!("流程：回复 1 {tag} 保存，0 {tag} 取消")),
-            ChannelLocale::En => guide.push(format!(
-                "Workflow: reply 1 {tag} to save, 0 {tag} to dismiss"
-            )),
+            ChannelLocale::Zh => guide.push(format!("技能：回复 1 {tag} 保存，0 {tag} 取消")),
+            ChannelLocale::En => {
+                guide.push(format!("Skill: reply 1 {tag} to save, 0 {tag} to dismiss"))
+            }
         }
     }
     if !guide.is_empty() {

@@ -44,7 +44,7 @@ Neha 是开源、可自托管的 AI 助手，运行在你自己的电脑或服�
 
 - **卡片与页面**：除文本回复外，Bot 可在对话中输出包含指标、标签页与快捷操作的卡片，并生成可长期保存、带版本记录且支持分享的[页面](docs/zh-CN/pages.md)，支持[语音](docs/voice.md)与 Office 文档，适配手机与桌面阅读。
 - **真实电脑与屏幕控制**：Bot 可在隔离的托管电脑、本地电脑或 SSH 电脑上运行命令、读写文件、使用浏览器和桌面软件，并调用 Claude Code、Codex、`pi` 等 Coding Agent。你可以实时[观看并控制 Bot 的屏幕](docs/screen.md)。
-- **记忆、自动化与审批**：Bot 会在不同对话间保留记忆，支持后台定时自动化与命令监听；触及发送[邮件](docs/zh-CN/email.md)等边界操作时，会发起[审批](docs/approvals.md)、提问或凭证请求。
+- **记忆、自动化与审批**：Bot 会在不同对话间保留记忆，支持后台按日程运行的自动化与命令监听；触及发送[邮件](docs/zh-CN/email.md)等边界操作时，会发起[审批](docs/approvals.md)、提问或凭证请求。
 - **凭证库隔离**：账号密码、API 密钥与个人资料保存在 Space [凭证库](docs/vault.md)中，仅在经允许的工具执行时注入，返回给模型前自动脱敏。
 - **个人与团队**：默认从与主 Bot 的一对一对话开始；需要多人协作或并行推进时，可扩展至[群组](docs/zh-CN/groups.md)、[看板](docs/zh-CN/boards.md)、任务与共享 Bot，或通过 `.neha-bot` [Bot 模板](docs/bot-templates.md)离线与公开链接分享。
 - **模型与扩展**：支持主流模型提供商、自定义 OpenAI 兼容或 Anthropic 接口及本地模型；可通过 MCP 服务器、技能与插件扩展能力。

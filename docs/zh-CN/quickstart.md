@@ -203,7 +203,7 @@ neha search release --kind page --since 2026-01-01T00:00:00Z
 ## 延伸阅读
 
 - [观看与控制 Bot 屏幕](../screen.md) — 实时观看操作过程并随时控制屏幕。
-- [自动化任务](../automations.md) — 配置周期性任务与命令监听。
+- [自动化](../automations.md) — 配置周期性任务与命令监听。
 - [凭证库](../vault.md) — 安全地向 Bot 授权凭证，同时避免密钥暴露给模型。
 - [聊天渠道](channels.md) — 在微信或 Telegram 中与你的 Bot 对话。
 - [升级与回滚](../upgrading.md) — 安全完成备份、校验、升级与回滚。

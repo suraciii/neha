@@ -628,7 +628,7 @@ pub(crate) fn localized_run_failure(
             "This run reached its usage limit.",
         )),
         Some("quota_exceeded") => Some((
-            "额度已用完，请稍后再试。",
+            "当前限额已用完，请稍后再试。",
             "Your quota is used up. Please try again later.",
         )),
         Some("interrupted") => Some((
@@ -835,8 +835,8 @@ pub(crate) fn action_guidance(locale: ChannelLocale, target: &ActionTarget) -> S
                     BoardOpen::Share => format!("看板 {board_id} 的看板设置"),
                 },
                 ActionTarget::Group { group_id, open } => match open {
-                    GroupOpen::View => format!("群聊 {group_id}"),
-                    GroupOpen::Members => format!("群聊 {group_id} 的成员"),
+                    GroupOpen::View => format!("群组 {group_id}"),
+                    GroupOpen::Members => format!("群组 {group_id} 的成员"),
                 },
             };
             format!("请在电脑上的 Neha 中打开「{path}」")
@@ -1330,6 +1330,11 @@ mod tests {
             "\u{51ED}\u{636E}",
             "接管",
             "子智能体",
+            "流程",
+            "群聊",
+            "额度",
+            "任务失败",
+            "任务已完成",
         ];
         let mut outputs = vec![
             telegram_paired_confirmation(ChannelLocale::Zh, Some("Ada")),
