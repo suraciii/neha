@@ -8,6 +8,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use neha::clock::{Clock, ClockExt as _};
 use neha::computer::{ChannelCapabilities, ResolvedAppTarget, ScreenCommand};
 use neha::id::Id;
 use neha::record::ScreenGeometry;
@@ -82,6 +83,8 @@ pub struct ComputerLink {
     pub(super) next_id: Arc<AtomicU64>,
     /// Shared per-Space frame send timeout (in milliseconds).
     frame_timeout_ms: Arc<AtomicU64>,
+    /// The clock used for MCP cooldowns and frame/discovery timeouts.
+    pub(super) clock: Arc<dyn Clock>,
     /// The version metadata this Computer's Hello declared.
     pub(super) metadata: HelloMetadata,
     /// Recognized optional capabilities negotiated for this channel.
@@ -103,6 +106,7 @@ impl ComputerLink {
         mut screen: ScreenDeclaration,
         next_id: Arc<AtomicU64>,
         frame_timeout_ms: Arc<AtomicU64>,
+        clock: Arc<dyn Clock>,
         metadata: HelloMetadata,
     ) -> Self {
         screen.restrict_control(screen.requires_macos_permissions());
@@ -131,6 +135,7 @@ impl ComputerLink {
             writer_stopped,
             next_id,
             frame_timeout_ms,
+            clock,
             metadata,
             capabilities,
             liveness_probe: tokio::sync::Notify::new(),
@@ -917,8 +922,10 @@ impl ComputerLink {
         // waiting forever. A writer that went away while the frame waited is
         // not the same loss: the receiver is dropped, nothing entered the
         // queue, and the request may be sent again over a replacement channel.
-        let room =
-            tokio::time::timeout(self.frame_timeout(), self.frames.clone().reserve_owned()).await;
+        let room = self
+            .clock
+            .timeout(self.frame_timeout(), self.frames.clone().reserve_owned())
+            .await;
         let room = match room {
             Ok(Ok(room)) => room,
             // The writer dropped its receiving half, so no frame can leave

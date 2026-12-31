@@ -3,8 +3,10 @@
 
 use std::collections::HashMap;
 use std::sync::Arc;
+use std::time::Duration;
 
 use neha::billing::{CallEstimate, ReservationGuard, UsageMeter};
+use neha::clock::ClockExt as _;
 use neha::flags::FeatureFlag;
 use neha::id::Id;
 use neha::model::RealtimeDialogKind;
@@ -36,6 +38,9 @@ const HYDRATION_MESSAGE_CHARS: usize = 2000;
 const HYDRATION_HISTORY_CHARS: usize = 24000;
 /// The most characters a Bot persona contributes.
 const HYDRATION_PERSONA_CHARS: usize = 4000;
+/// Maximum time allowed for the native voice engine to become ready before
+/// falling back to Cascade.
+const NATIVE_START_BUDGET: Duration = Duration::from_secs(8);
 /// The only tool names the Talker may offer; the patterns live in Rust, so
 /// Record or persona text can never rewrite a tool definition.
 pub(super) const TOOL_DELEGATE: &str = "delegate_to_bot";
@@ -88,8 +93,11 @@ pub(in crate::server::voice_session) async fn plan_native(
     request: NativePlanRequest<'_>,
 ) -> Option<NativeHandoff> {
     let chat = request.chat;
-    let budget = request.server.voice_timings.native_start_budget();
-    match tokio::time::timeout(budget, plan_native_inner(request)).await {
+    let clock = Arc::clone(request.server.plane.clock());
+    match clock
+        .timeout(NATIVE_START_BUDGET, plan_native_inner(request))
+        .await
+    {
         Ok(handoff) => handoff,
         Err(_) => {
             tracing::warn!(
@@ -104,7 +112,7 @@ pub(in crate::server::voice_session) async fn plan_native(
     }
 }
 
-/// The native attempt that runs inside `voice_timings.native_start_budget()`.
+/// The native attempt that runs inside [`NATIVE_START_BUDGET`].
 async fn plan_native_inner(request: NativePlanRequest<'_>) -> Option<NativeHandoff> {
     let NativePlanRequest {
         server,

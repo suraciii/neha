@@ -23,8 +23,6 @@ mod inspect;
 mod state;
 mod tools;
 
-use std::time::{SystemTime, UNIX_EPOCH};
-
 use neha::flags::FeatureFlag;
 use neha::id::Id;
 use neha::surface::CommandCall;
@@ -131,7 +129,7 @@ pub(super) struct TalkerChannels<'a> {
     pub(super) stream: &'a mut futures_util::stream::SplitStream<WebSocket>,
     pub(super) revocations: &'a mut tokio::sync::broadcast::Receiver<Id>,
     pub(super) stopping: &'a mut tokio::sync::broadcast::Receiver<()>,
-    pub(super) liveness: &'a mut tokio::time::Interval,
+    pub(super) liveness: &'a mut ClockInterval,
     pub(super) writer_done: &'a mut oneshot::Receiver<()>,
 }
 
@@ -242,10 +240,9 @@ impl TalkerCoordinator {
         if let Some(exit) = self.pump_tail().await {
             return self.finish(exit).await;
         }
-        let mut renew = tokio::time::interval(RENEW_INTERVAL);
-        renew.tick().await;
-        let mut flag_poll = tokio::time::interval(FLAG_POLL_INTERVAL);
-        flag_poll.tick().await;
+        let clock = Arc::clone(self.server.plane.clock());
+        let mut renew = ClockInterval::new(Arc::clone(&clock), RENEW_INTERVAL);
+        let mut flag_poll = ClockInterval::new(clock, FLAG_POLL_INTERVAL);
         loop {
             if self.server.is_closed() {
                 return self.finish_closed().await;
@@ -350,9 +347,12 @@ impl TalkerCoordinator {
             self.abort_inspect();
             self.interrupt_current().await;
             self.finish_turns_on_exit().await;
-            let timeout = self.server.voice_timings.exit_usage_settle_timeout();
             self.billing
-                .settle_on_exit(self.session.as_mut(), &self.target, timeout)
+                .settle_on_exit(
+                    self.session.as_mut(),
+                    &self.target,
+                    self.server.plane.clock().as_ref(),
+                )
                 .await;
             self.close_voice_screen_control().await;
             self.session.close();
@@ -367,9 +367,12 @@ impl TalkerCoordinator {
             self.abort_inspect();
             self.interrupt_current().await;
             self.finish_turns_on_exit().await;
-            let timeout = self.server.voice_timings.exit_usage_settle_timeout();
             self.billing
-                .settle_on_exit(self.session.as_mut(), &self.target, timeout)
+                .settle_on_exit(
+                    self.session.as_mut(),
+                    &self.target,
+                    self.server.plane.clock().as_ref(),
+                )
                 .await;
             self.session.close();
         }
@@ -624,14 +627,12 @@ impl TalkerCoordinator {
         };
         self.force_state(state, None).await;
     }
-}
 
-/// Milliseconds since the Unix epoch.
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|elapsed| u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX))
-        .unwrap_or(0)
+    /// Milliseconds since the Unix epoch according to the Space clock.
+    fn now_ms(&self) -> u64 {
+        let micros = self.server.plane.clock().now().as_microseconds().max(0);
+        u64::try_from(micros / 1_000).unwrap_or(u64::MAX)
+    }
 }
 
 #[cfg(test)]
@@ -725,27 +726,33 @@ mod tests {
             media_type: "image/jpeg".to_owned(),
             bytes: vec![1; 8],
         };
+        let now = std::time::Instant::now();
         for index in 0..9 {
             cache.insert(
                 format!("call_{index}"),
                 CachedToolResult {
                     output: "ok".to_owned(),
                     image: Some(image()),
-                    stored_at: std::time::Instant::now(),
+                    stored_at: now,
                 },
+                now,
             );
         }
-        assert!(matches!(cache.lookup("call_0"), ToolLookup::Missing));
-        assert!(matches!(cache.lookup("call_8"), ToolLookup::Found(_)));
+        assert!(matches!(cache.lookup("call_0", now), ToolLookup::Missing));
+        assert!(matches!(cache.lookup("call_8", now), ToolLookup::Found(_)));
         cache.insert(
             "old".to_owned(),
             CachedToolResult {
                 output: "old".to_owned(),
                 image: None,
-                stored_at: std::time::Instant::now() - Duration::from_secs(301),
+                stored_at: now,
             },
+            now,
         );
-        assert!(matches!(cache.lookup("old"), ToolLookup::Expired));
+        assert!(matches!(
+            cache.lookup("old", now + Duration::from_secs(301)),
+            ToolLookup::Expired
+        ));
     }
 
     #[test]

@@ -222,8 +222,10 @@ pub struct SpaceServer {
     /// started), so a graceful stop waits for it before aborting tasks.
     outbound_flushed: tokio::sync::watch::Sender<bool>,
     pub(crate) tool_timeout: Duration,
-    /// Configurable timeouts/cooldowns for voice sessions.
-    pub(crate) voice_timings: voice_session::VoiceSessionTimings,
+    /// Counts `ResponseStarted` events observed by the native voice Talker so
+    /// barge-in tests can synchronize after `response.created`.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) native_responses_started: std::sync::atomic::AtomicUsize,
     /// Bounded `events` retention policy validated at Space startup.
     pub(crate) event_retention_policy: crate::config::EventRetentionPolicy,
     /// Local-ticket and device-code starts, counted per source address.
@@ -740,6 +742,12 @@ impl SpaceServer {
         }
         headers
     }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn note_native_response_started(&self) {
+        self.native_responses_started
+            .fetch_add(1, std::sync::atomic::Ordering::Release);
+    }
 }
 
 #[derive(serde::Serialize)]
@@ -936,6 +944,22 @@ pub mod test_support {
         let mut options = super::SpaceOptions::from_env(home)?;
         options.public_url = super::public_url_from_env()?;
         options.workers = crate::config::WorkerPlan::from_parts(worker_config, false);
+        options.fast_sqlite_for_test = true;
+        start_with_options_for_test(options, port).await
+    }
+
+    /// Starts a disposable test Space with an explicit worker configuration,
+    /// clock, and fast SQLite durability.
+    pub async fn start_fast_with_worker_config_and_clock_for_test(
+        home: Home,
+        port: u16,
+        worker_config: Option<crate::workers::WorkerConfig>,
+        clock: Arc<dyn neha_record::clock::Clock>,
+    ) -> Result<Running, super::ServerError> {
+        let mut options = super::SpaceOptions::from_env(home)?;
+        options.public_url = super::public_url_from_env()?;
+        options.workers = crate::config::WorkerPlan::from_parts(worker_config, false);
+        options.clock = clock;
         options.fast_sqlite_for_test = true;
         start_with_options_for_test(options, port).await
     }
@@ -2601,42 +2625,14 @@ pub mod test_support {
         running.server.screens.set_pointer_interval(interval);
     }
 
-    /// Overrides the native voice start budget on one running Space for slow-
-    /// handshake fallback tests.
-    pub fn set_voice_native_start_budget(running: &Running, budget: std::time::Duration) {
-        running.server.voice_timings.set_native_start_budget(budget);
-    }
-
-    /// Overrides both the voice Talker and Screen inspect cooldowns on one
-    /// running Space for multi-turn `inspect_screen` tests.
-    pub fn set_voice_inspect_min_interval(running: &Running, interval: std::time::Duration) {
-        running
-            .server
-            .voice_timings
-            .set_inspect_min_interval(interval);
-        running.server.screens.set_inspect_min_interval(interval);
-    }
-
-    /// Overrides the STT speech-stop tail window on one running Space for tail-
-    /// expiry tests.
-    pub fn set_voice_stt_speech_stop_tail(running: &Running, tail: std::time::Duration) {
-        running.server.voice_timings.set_stt_speech_stop_tail(tail);
-    }
-
-    /// Overrides the native voice exit usage settle timeout on one running
-    /// Space for fallback-billing exit tests.
-    pub fn set_voice_exit_usage_settle_timeout(running: &Running, timeout: std::time::Duration) {
-        running
-            .server
-            .voice_timings
-            .set_exit_usage_settle_timeout(timeout);
-    }
-
     /// Returns how many `ResponseStarted` events the native Talker has
     /// processed on this running Space, so barge-in tests can synchronize
     /// after `response.created` without racing the browser socket.
     pub fn native_responses_started(running: &Running) -> usize {
-        running.server.voice_timings.native_responses_started()
+        running
+            .server
+            .native_responses_started
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Pauses a Bot's next move before it orders the screens it ends.

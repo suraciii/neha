@@ -5517,6 +5517,9 @@ async fn subagent_stop_answers_only_to_the_lanes_own_claim() {
     let children = wait_for_subagents(&running, group, 1).await;
     let ordinary_child = children[0];
     wait_status(&mut socket, ordinary_child, "running").await;
+    // Wait until the ordinary child claims script[2] before launching claim_run,
+    // otherwise the two concurrent runs race for script[2] vs script[3].
+    wait_for_requests(&recorded, 3).await;
     let ordinary_lane = subagent_of(&running, ordinary_child).await;
 
     // The thread's root becomes a Task: its Run may not reach the ordinary
@@ -5568,6 +5571,9 @@ async fn subagent_stop_answers_only_to_the_lanes_own_claim() {
     let children = wait_for_subagents(&running, group, 2).await;
     let claimed_child = children[1];
     wait_status(&mut socket, claimed_child, "running").await;
+    // Wait until the claimed child claims script[6] before launching the later
+    // ordinary run, otherwise they race for script[6] vs script[7].
+    wait_for_requests(&recorded, 7).await;
     let claimed_lane = subagent_of(&running, claimed_child).await;
     let claimed = task_show(&mut socket, task).await;
     assert_eq!(claimed["state"], "claimed");

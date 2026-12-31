@@ -876,6 +876,12 @@ pub struct PlaneHolder {
 }
 
 impl PlaneHolder {
+    /// Returns the Space's wall and monotonic clock.
+    #[must_use]
+    pub fn clock(&self) -> &Arc<dyn neha::clock::Clock> {
+        self.expiry.clock_ref()
+    }
+
     /// Returns whether the owning Space has begun closing.
     pub fn is_closed(&self) -> bool {
         self.closed.load(Ordering::SeqCst)

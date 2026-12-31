@@ -256,9 +256,12 @@ impl TestSpaceBuilder {
             secrets.clone(),
             neha_ssh::SshEgress::of(&config.policy.security),
         );
-        let screens = Arc::new(crate::screens::Screens::with_state(state.clone()));
+        let screens = Arc::new(crate::screens::Screens::with_state_and_clock(
+            state.clone(),
+            Arc::clone(&clock),
+        ));
         screens.use_fast_timings_for_test();
-        let links = Arc::new(ComputerLinks::new());
+        let links = Arc::new(ComputerLinks::with_clock(Arc::clone(&clock)));
         links.use_fast_timeouts_for_test();
         let plane = Arc::new(crate::commands::plane::CommandPlane {
             store,

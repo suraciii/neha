@@ -1697,7 +1697,7 @@ pub(super) async fn fail_queued_run_retrying(
     stop: &mut watch::Receiver<bool>,
     wake: &Notify,
 ) -> bool {
-    let mut backoff = RetryBackoff::new(deps.plane.runs.retry_delays());
+    let mut backoff = deps.plane.runs.retry_backoff();
     loop {
         match fail_queued_run(
             &deps.plane.store,
@@ -1746,7 +1746,7 @@ pub(super) async fn fail_execution_error_retrying(
     stop: &mut watch::Receiver<bool>,
     wake: &Notify,
 ) -> bool {
-    let mut backoff = RetryBackoff::new(deps.plane.runs.retry_delays());
+    let mut backoff = deps.plane.runs.retry_backoff();
     let text = format!("I could not finish the run: {error}");
     let detail = error.to_string();
     loop {
@@ -1982,7 +1982,7 @@ pub(super) async fn work_inner(
             worker_id,
             wake: &wake,
             stop: &mut stop,
-            retry_backoff: RetryBackoff::new(deps.plane.runs.retry_delays()),
+            retry_backoff: deps.plane.runs.retry_backoff(),
             stale_projection_retries: 0,
             started_run: &mut exit_guard.started_run,
         };
@@ -2059,7 +2059,7 @@ impl PumpTurn<'_> {
         let bot = self.bot;
         let lane = self.lane;
         let lane_runs = {
-            let mut backoff = RetryBackoff::new(deps.plane.runs.retry_delays());
+            let mut backoff = deps.plane.runs.retry_backoff();
             loop {
                 *self.started_run = false;
                 deps.plane
@@ -2113,7 +2113,7 @@ impl PumpTurn<'_> {
             })
             .unwrap_or_default();
         let wait_rows = {
-            let mut backoff = RetryBackoff::new(deps.plane.runs.retry_delays());
+            let mut backoff = deps.plane.runs.retry_backoff();
             loop {
                 match read_lane_wait_rows(deps, &wait_candidates).await {
                     Ok(rows) => break rows,
@@ -2255,7 +2255,7 @@ impl PumpTurn<'_> {
         let deps = self.deps;
         let bot = self.bot;
         let lane = self.lane;
-        let mut backoff = RetryBackoff::new(deps.plane.runs.retry_delays());
+        let mut backoff = deps.plane.runs.retry_backoff();
         loop {
             match fail_denied_run(&deps.plane.store, &deps.plane.state, &run, &deps.plane.runs)
                 .await
@@ -3571,7 +3571,7 @@ pub(super) async fn settle_superseded_process_event_retrying(
     stop: &mut watch::Receiver<bool>,
     wake: &Notify,
 ) -> bool {
-    let mut backoff = RetryBackoff::new(deps.plane.runs.retry_delays());
+    let mut backoff = deps.plane.runs.retry_backoff();
     loop {
         match settle_superseded_process_event(deps, run).await {
             Ok(()) => return true,

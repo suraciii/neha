@@ -14,9 +14,9 @@ use serde_json::{Value, json};
 
 use crate::server::voice_session::{Locale, VoiceServerFrame, Waiting, speak_eligible};
 
+use super::TalkerCoordinator;
 use super::handoff::{TOOL_DELEGATE, TOOL_INSPECT_SCREEN, TOOL_PAUSE_OR_STOP};
 use super::state::ToolCallAuth;
-use super::{TalkerCoordinator, now_ms};
 
 /// The longest instruction the Talker may delegate.
 const MAX_DELEGATE_INSTRUCTION_CHARS: usize = 4000;
@@ -115,11 +115,11 @@ pub(super) struct ToolCache {
 }
 
 impl ToolCache {
-    pub(super) fn lookup(&mut self, call_id: &str) -> ToolLookup {
+    pub(super) fn lookup(&mut self, call_id: &str, now: Instant) -> ToolLookup {
         let Some(index) = self.entries.iter().position(|(id, _)| id == call_id) else {
             return ToolLookup::Missing;
         };
-        if self.entries[index].1.stored_at.elapsed() > TOOL_CACHE_TTL {
+        if now.saturating_duration_since(self.entries[index].1.stored_at) > TOOL_CACHE_TTL {
             // The entry stays as a bounded tombstone so a repeated duplicate
             // keeps reporting expiry instead of running the tool again.
             return ToolLookup::Expired;
@@ -130,13 +130,13 @@ impl ToolCache {
         ToolLookup::Found(result)
     }
 
-    pub(super) fn insert(&mut self, call_id: String, result: CachedToolResult) {
+    pub(super) fn insert(&mut self, call_id: String, result: CachedToolResult, now: Instant) {
         self.entries.retain(|(id, _)| id != &call_id);
         self.entries.push_back((call_id, result));
-        self.evict();
+        self.evict(now);
     }
 
-    fn evict(&mut self) {
+    fn evict(&mut self, now: Instant) {
         loop {
             let images = self
                 .entries
@@ -157,11 +157,9 @@ impl ToolCache {
             }
             // Expired tombstones go first, then the oldest image result, then
             // the oldest text result, so the cache stays bounded.
-            if let Some(index) = self
-                .entries
-                .iter()
-                .position(|(_, entry)| entry.stored_at.elapsed() > TOOL_CACHE_TTL)
-            {
+            if let Some(index) = self.entries.iter().position(|(_, entry)| {
+                now.saturating_duration_since(entry.stored_at) > TOOL_CACHE_TTL
+            }) {
                 self.entries.remove(index);
                 continue;
             }
@@ -368,7 +366,8 @@ impl TalkerCoordinator {
         }
         // A duplicated provider call id is answered from the bounded cache
         // without running the tool again; an evicted result is expired.
-        match self.tool_cache.lookup(&call_id) {
+        let now = self.server.plane.clock().monotonic_now();
+        match self.tool_cache.lookup(&call_id, now) {
             ToolLookup::Found(cached) => {
                 let sent_image = cached.image.is_some();
                 if sent_image
@@ -437,12 +436,14 @@ impl TalkerCoordinator {
         output: String,
         image: Option<CachedScreenImage>,
     ) {
+        let now = self.server.plane.clock().monotonic_now();
         let cached = CachedToolResult {
             output,
             image,
-            stored_at: Instant::now(),
+            stored_at: now,
         };
-        self.tool_cache.insert(call_id.to_owned(), cached.clone());
+        self.tool_cache
+            .insert(call_id.to_owned(), cached.clone(), now);
         let parts = tool_parts(&cached);
         self.send_tool_parts(call_id, &parts, true).await;
     }
@@ -572,7 +573,7 @@ impl TalkerCoordinator {
         let started_ms = self
             .turn
             .as_ref()
-            .map_or_else(now_ms, |turn| turn.started_ms);
+            .map_or_else(|| self.now_ms(), |turn| turn.started_ms);
         let server = Arc::clone(&self.server);
         let context = server.command_context();
         let mut stopped = 0usize;

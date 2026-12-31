@@ -20,7 +20,7 @@ use crate::server::voice_session::{
 
 use super::handoff::flag_enabled;
 use super::state::{InputTarget, Turn};
-use super::{TalkerCoordinator, TalkerExit, now_ms};
+use super::{TalkerCoordinator, TalkerExit};
 
 /// The most characters one Record event injection carries.
 const EVENT_INJECTION_CHARS: usize = 500;
@@ -56,7 +56,7 @@ impl TalkerCoordinator {
             } => {
                 self.begin_response(&response_id, tools_disabled);
                 #[cfg(any(test, feature = "test-support"))]
-                self.server.voice_timings.note_native_response_started();
+                self.server.note_native_response_started();
             }
             RealtimeDialogEvent::OutputStarted {
                 item_id,
@@ -142,7 +142,7 @@ impl TalkerCoordinator {
         self.interrupt_current().await;
         self.stash_current_turn().await;
         self.prune_outputs();
-        let mut turn = Turn::new(now_ms());
+        let mut turn = Turn::new(self.now_ms());
         turn.input_item_id = item_id.filter(|id| !id.is_empty());
         self.turn = Some(turn);
         self.input_text.clear();
@@ -161,7 +161,8 @@ impl TalkerCoordinator {
             self.input_text.clear();
         }
         self.input_text.push_str(&delta);
-        let turn = self.turn.get_or_insert_with(|| Turn::new(now_ms()));
+        let now_ms = self.now_ms();
+        let turn = self.turn.get_or_insert_with(|| Turn::new(now_ms));
         if turn.input_item_id.is_none() {
             turn.input_item_id = Some(item_id);
         }
@@ -193,7 +194,8 @@ impl TalkerCoordinator {
             }
             InputTarget::Current => {}
         }
-        let turn = self.turn.get_or_insert_with(|| Turn::new(now_ms()));
+        let now_ms = self.now_ms();
+        let turn = self.turn.get_or_insert_with(|| Turn::new(now_ms));
         turn.input_item_id = Some(item_id);
         if text.is_empty() {
             if turn.response_finished() {

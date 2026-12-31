@@ -13,7 +13,7 @@ engine = true
 [features]
 default = []
 # Exposes test-only helpers to workspace tests.
-test-support = []
+test-support = ["neha/test-support"]
 
 [dependencies]
 neha = { path = "../neha" }
@@ -29,6 +29,7 @@ ts-rs.workspace = true
 url.workspace = true
 
 [dev-dependencies]
+neha = { path = "../neha", features = ["test-support"] }
 proptest.workspace = true
 sha2.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync", "time"] }

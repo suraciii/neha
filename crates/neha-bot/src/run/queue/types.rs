@@ -151,13 +151,18 @@ impl Default for RunQueue {
 
 /// Walks a pump's capped retry delays across repeated failures.
 pub(super) struct RetryBackoff {
+    clock: Arc<dyn Clock>,
     delays: [Duration; 4],
     attempt: usize,
 }
 
 impl RetryBackoff {
-    pub(super) fn new(delays: [Duration; 4]) -> Self {
-        Self { delays, attempt: 0 }
+    pub(super) fn new(clock: Arc<dyn Clock>, delays: [Duration; 4]) -> Self {
+        Self {
+            clock,
+            delays,
+            attempt: 0,
+        }
     }
 
     pub(super) fn reset(&mut self) {
@@ -179,11 +184,12 @@ impl RetryBackoff {
             return false;
         }
         let delay = self.next_delay();
+        let sleep = self.clock.sleep(delay);
         tokio::select! {
             biased;
             _ = stop.changed() => false,
             _ = wake.notified() => true,
-            _ = tokio::time::sleep(delay) => true,
+            _ = sleep => true,
         }
     }
 }
@@ -318,6 +324,10 @@ impl RunQueue {
             .delivery_batch_window
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner) = window;
+    }
+
+    pub(super) fn retry_backoff(&self) -> RetryBackoff {
+        RetryBackoff::new(Arc::clone(&self.clock), self.retry_delays())
     }
 
     pub(super) fn retry_delays(&self) -> [Duration; 4] {

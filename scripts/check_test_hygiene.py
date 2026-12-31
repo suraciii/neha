@@ -91,7 +91,6 @@ PRODUCTION_TEST_SPLIT_ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
         # Remaining timing splits (including deferred `neha-supervisor-client/src/config.rs`
         # and recent `#1439`/`#1447` additions).
         ("crates/neha-app/src/computer.rs", "restart_min::Duration"),
-        ("crates/neha-bot/src/process_events.rs", "CAPTURE_RETRY_DELAYS"),
         ("crates/neha-computer-daemon/src/daemon/channel.rs", "CHANNEL_WRITE_TIMEOUT"),
         ("crates/neha-computer-daemon/src/daemon/channel.rs", "CONNECT_TIMEOUT"),
         ("crates/neha-computer-daemon/src/daemon/channel.rs", "SILENT_READ_TIMEOUT"),
@@ -100,10 +99,6 @@ PRODUCTION_TEST_SPLIT_ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
         ("crates/neha-computer-daemon/src/daemon/mod.rs", "version_rejection_delay::Duration"),
         ("crates/neha-computer/src/local/mcp/rpc.rs", "CANCEL_GRACE"),
         ("crates/neha-p2p/src/server.rs", "PAIR_CLOSE_GRACE"),
-        ("crates/neha-space/src/commands/processes.rs", "STOP_CONVERSATION_TIMEOUT"),
-        ("crates/neha-space/src/server/ssh_upgrade.rs", "PAIR_REDEEM_GRACE"),
-        ("crates/neha-space/src/space/workers.rs", "deterministic_jitter::Duration"),
-        ("crates/neha-space/src/space/workers.rs", "pressure_poll_interval::Duration"),
         ("crates/neha-ssh/src/exec.rs", "CLEANUP_TIMEOUT"),
         ("crates/neha-ssh/src/exec.rs", "INTERRUPT_GRACE"),
         ("crates/neha-supervisor-client/src/client.rs", "retry_after_duration::Duration"),

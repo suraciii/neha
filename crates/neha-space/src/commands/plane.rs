@@ -374,6 +374,12 @@ pub struct CommandPlane {
 }
 
 impl CommandPlane {
+    /// Returns the Space's wall and monotonic clock.
+    #[must_use]
+    pub fn clock(&self) -> &Arc<dyn neha::clock::Clock> {
+        self.expiry.clock_ref()
+    }
+
     /// Returns the Space's effective limits with the hot concurrency overrides
     /// and Operator ceilings applied.
     pub(crate) fn effective_limits(&self) -> neha::config::LimitsConfig {

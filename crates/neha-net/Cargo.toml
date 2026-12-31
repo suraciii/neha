@@ -19,6 +19,7 @@ cluster = ["neha/cluster"]
 test-support = ["tokio/io-util", "tokio/rt"]
 
 [dependencies]
+futures-util.workspace = true
 http = { workspace = true }
 neha = { path = "../neha" }
 reqwest = { workspace = true }

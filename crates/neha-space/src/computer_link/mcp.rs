@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+use neha::clock::ClockExt as _;
 use neha::id::Id;
 use neha_computer::channel::{HostFrame, McpServerInfo, McpServerState, McpToolInfo};
 use tokio::sync::watch;
@@ -165,12 +166,13 @@ impl ComputerLink {
     /// recent failure.
     #[must_use]
     pub fn mcp_discovery_in_cooldown(&self, server: &str) -> bool {
+        let now = self.clock.monotonic_now();
         self.mcp
             .lock()
             .expect("computer mcp lock")
             .failed_at
             .get(server)
-            .is_some_and(|at| at.elapsed() < MCP_DISCOVERY_FAILURE_COOLDOWN)
+            .is_some_and(|at| now.saturating_duration_since(*at) < MCP_DISCOVERY_FAILURE_COOLDOWN)
     }
 
     /// Records one successful tool-list answer for a server.
@@ -189,7 +191,8 @@ impl ComputerLink {
         if !mcp.servers.iter().any(|entry| entry.name == server) {
             return;
         }
-        mcp.failed_at.insert(server.to_owned(), Instant::now());
+        mcp.failed_at
+            .insert(server.to_owned(), self.clock.monotonic_now());
     }
 
     fn mcp_note_discovery_failure_at_epoch(
@@ -205,7 +208,8 @@ impl ComputerLink {
         {
             return;
         }
-        mcp.failed_at.insert(server.to_owned(), Instant::now());
+        mcp.failed_at
+            .insert(server.to_owned(), self.clock.monotonic_now());
     }
 
     /// Sends one configured Computer-local MCP server's list request.
@@ -287,11 +291,13 @@ impl ComputerLink {
         };
         tokio::spawn(async move {
             let flight_guard = flight_guard;
-            let outcome = tokio::time::timeout(
-                neha::computer::COMPUTER_MCP_STARTUP_BUDGET,
-                link.mcp_list_request(id, &server_name, epoch, live),
-            )
-            .await;
+            let outcome = link
+                .clock
+                .timeout(
+                    neha::computer::COMPUTER_MCP_STARTUP_BUDGET,
+                    link.mcp_list_request(id, &server_name, epoch, live),
+                )
+                .await;
             let result = match outcome {
                 Ok(answer) => mcp_list_result(answer),
                 Err(_) => {
@@ -404,7 +410,8 @@ impl ComputerLink {
             }
             Answer::McpTools { error: Some(_), .. } | Answer::Failed { .. } | Answer::Gone(_) => {
                 mcp.tools.remove(server);
-                mcp.failed_at.insert(server.to_owned(), Instant::now());
+                mcp.failed_at
+                    .insert(server.to_owned(), self.clock.monotonic_now());
                 mcp.servers[index].state = McpServerState::Failed;
                 mcp.servers[index].tool_count = None;
             }
