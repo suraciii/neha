@@ -108,6 +108,46 @@ export function pulse(t: number, a: number, b: number, c: number): number {
   return hold(t, a, b, b, c);
 }
 
+/**
+ * Relative SVG rig increments for the home roster's gentle working cycle.
+ * All lengths are in the canonical 256-unit viewBox; `t` is milliseconds in
+ * the 8,400 ms cycle. Every increment is zero (and both eye scales are 1) in
+ * the rest windows, so the cycle starts and ends on the same open-eye pose.
+ */
+export interface RosterWorkPose {
+  /** Head group translateY: -3 * pulse(300, 1350, 2800). */
+  head: number;
+  /** Eye group local translateX: 2.4 * hold(1260, 1600, 1990, 2460). */
+  eyeX: number;
+  /** Eye group local translateY: 2 * hold(1260, 1600, 1990, 2460). */
+  eyeY: number;
+  /** Eye scale X: 1 + .26 * blinkHold(620, 720, 760, 880). */
+  eyeW: number;
+  /** Eye scale Y: 1 - .78 * blinkHold(620, 720, 760, 880). */
+  eyeH: number;
+  /** Right paw translateY: -10 * liftPulse(1440, 1760, 2020) + 1.6 * pressPulse(1970, 2050, 2200). */
+  paw: number;
+  /** Right paw extra rotation around (182, 203): 3 * liftPulse - .5 * pressPulse. */
+  tilt: number;
+}
+
+export function rosterWorkPose(t: number): RosterWorkPose {
+  const headLift = pulse(t, 300, 1350, 2800);
+  const blinkHold = hold(t, 620, 720, 760, 880);
+  const gazeHold = hold(t, 1260, 1600, 1990, 2460);
+  const pawLift = pulse(t, 1440, 1760, 2020);
+  const pawPress = pulse(t, 1970, 2050, 2200);
+  return {
+    head: -3 * headLift,
+    eyeX: 2.4 * gazeHold,
+    eyeY: 2 * gazeHold,
+    eyeW: 1 + 0.26 * blinkHold,
+    eyeH: 1 - 0.78 * blinkHold,
+    paw: -10 * pawLift + 1.6 * pawPress,
+    tilt: 3 * pawLift - 0.5 * pawPress,
+  };
+}
+
 export function blink(t: number, a: number, w = 0.18): number {
   return 1 - 0.94 * hold(t, a, a + w * 0.41, a + w * 0.51, a + w);
 }

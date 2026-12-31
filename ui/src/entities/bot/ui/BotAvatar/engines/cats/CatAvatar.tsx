@@ -1,8 +1,9 @@
-import { createEffect, createSignal, createUniqueId } from "solid-js";
+import { createEffect, createMemo, createSignal, createUniqueId } from "solid-js";
 
 import type { BotPicture } from "@/shared/api";
 import type { AvatarRenderProps } from "../../engine";
 import { subscribe } from "../../liveTicker";
+import { createRosterWorkClock } from "../../rosterWork";
 import {
   act,
   botStateToCatMotion,
@@ -10,6 +11,8 @@ import {
   type CatMotionState,
   type CatPose,
   mixPose,
+  type RosterWorkPose,
+  rosterWorkPose,
   smooth,
   staticCatPose,
 } from "./beats";
@@ -35,14 +38,105 @@ function isTransientMotion(state: CatMotionState): boolean {
   return state === "heard" || state === "done";
 }
 
+function fmtRig(value: number): string {
+  const rounded = Math.round(value * 1e5) / 1e5;
+  return Object.is(rounded, -0) ? "0" : String(rounded);
+}
+
+interface CatRosterRig {
+  setEnabled(enabled: boolean, options?: { reset?: boolean }): void;
+  release(): void;
+}
+
+function createCatRosterRig(
+  host: HTMLElement,
+  series: CatSeries,
+  catNum: number,
+  uid: string,
+): CatRosterRig {
+  // The roster-work cycle starts from the grounded working pose, never the
+  // expressive preview peak with one paw held up.
+  host.innerHTML = renderCatSvg(series, catNum, act("working", 0, catNum), {
+    uid,
+    state: "working",
+    animating: false,
+  });
+  const svg = host.querySelector("svg");
+  const head = host.querySelector<SVGGElement>("[data-cat-head]");
+  const gaze = host.querySelector<SVGGElement>("[data-cat-eyes]");
+  const eyes = Array.from(host.querySelectorAll<SVGGElement>("[data-cat-eye]"));
+  const paw = host.querySelector<SVGGElement>('[data-cat-foot="right"]');
+  const pawCutout = host.querySelector<SVGGElement>('[data-cat-foot-cutout="right"]');
+  if (!head || !gaze || !paw) {
+    return { setEnabled: () => undefined, release: () => undefined };
+  }
+
+  const headBase = head.getAttribute("transform") ?? "";
+  const gazeBase = gaze.getAttribute("transform") ?? "";
+  const eyeBases = eyes.map((eye) => eye.getAttribute("transform") ?? "");
+  const pawBase = paw.getAttribute("transform") ?? "";
+  const cutoutBase = pawCutout?.getAttribute("transform") ?? null;
+
+  const setTransform = (node: Element, value: string): void => {
+    if (node.getAttribute("transform") !== value) node.setAttribute("transform", value);
+  };
+
+  const paint = (pose: RosterWorkPose): void => {
+    setTransform(head, `translate(0 ${fmtRig(pose.head)}) ${headBase}`);
+    setTransform(gaze, `${gazeBase} translate(${fmtRig(pose.eyeX)} ${fmtRig(pose.eyeY)})`);
+    for (let index = 0; index < eyes.length; index += 1) {
+      const eye = eyes[index];
+      if (!eye) continue;
+      setTransform(
+        eye,
+        `${eyeBases[index] ?? ""} scale(${fmtRig(pose.eyeW)} ${fmtRig(pose.eyeH)})`,
+      );
+    }
+    const pawTransform = `translate(0 ${fmtRig(pose.paw)}) rotate(${fmtRig(pose.tilt)} 182 203) ${pawBase}`;
+    setTransform(paw, pawTransform);
+    if (pawCutout && cutoutBase !== null) {
+      setTransform(
+        pawCutout,
+        `translate(0 ${fmtRig(pose.paw)}) rotate(${fmtRig(pose.tilt)} 182 203) ${cutoutBase}`,
+      );
+    }
+  };
+
+  const clock = createRosterWorkClock({
+    activeStartMs: 300,
+    activeEndMs: 2800,
+    paint: (phase) => paint(rosterWorkPose(phase)),
+  });
+  paint(rosterWorkPose(0));
+
+  return {
+    setEnabled(enabled, options) {
+      if (svg) {
+        if (enabled) svg.setAttribute("data-cat-animating", "true");
+        else svg.removeAttribute("data-cat-animating");
+      }
+      clock.setEnabled(enabled, options);
+    },
+    release() {
+      clock.release();
+    },
+  };
+}
+
 function CatAvatarCore(props: {
   series: CatSeries;
   catNum: number;
   state: AvatarRenderProps["state"];
   live: boolean;
   reducedMotion: boolean;
+  motion?: AvatarRenderProps["motion"];
+  visible?: boolean;
 }) {
   const uid = `bav-cat-${createUniqueId()}`;
+  const series = createMemo(() => props.series);
+  const catNum = createMemo(() => props.catNum);
+  const artKey = createMemo(() => `${series()}:${catNum()}`);
+  const rosterWork = () => props.motion === "roster-work" && !props.live;
   const [pageHidden, setPageHidden] = createSignal(
     typeof document !== "undefined" && document.hidden,
   );
@@ -50,12 +144,13 @@ function CatAvatarCore(props: {
   let currentPose: CatPose | null = null;
   let lastCatKey: string | undefined;
   let lastBotMotion: CatMotionState | undefined;
+  let rosterRig: CatRosterRig | null = null;
 
   // Keep a reactive visibility listener attached while live motion is enabled
   // so hiding a tab pauses rAF/timers and returning to the tab resumes cleanly
   // (including when a Run starts while the tab is in the background).
   createEffect(
-    () => props.live && !props.reducedMotion,
+    () => (props.live || rosterWork()) && !props.reducedMotion,
     (trackVisibility) => {
       if (!trackVisibility || typeof document === "undefined") {
         setPageHidden(typeof document !== "undefined" && document.hidden);
@@ -68,17 +163,61 @@ function CatAvatarCore(props: {
     },
   );
 
+  // The roster-work tier builds its SVG once per art change, then writes only
+  // relative transforms. Leaving the tier releases the clock and lets the
+  // preview effect paint the target still (waiting/blocked/idle) immediately.
   createEffect(
     () => ({
-      series: props.series,
-      catNum: props.catNum,
+      active: rosterWork(),
+      artKey: artKey(),
+      series: series(),
+      catNum: catNum(),
+    }),
+    ({ active, series: nextSeries, catNum: nextCatNum }) => {
+      if (!active || host == null) return;
+      const rig = createCatRosterRig(host, nextSeries, nextCatNum, uid);
+      rosterRig = rig;
+      return () => {
+        if (rosterRig === rig) rosterRig = null;
+        rig.release();
+      };
+    },
+  );
+
+  createEffect(
+    () => ({
+      active: rosterWork(),
+      artKey: artKey(),
+      visible: props.visible ?? true,
+      reduced: props.reducedMotion,
+      hidden: pageHidden(),
+    }),
+    ({ active, visible, reduced, hidden }) => {
+      if (!active || host == null) return;
+      const rig = rosterRig;
+      if (rig == null) return;
+      rig.setEnabled(visible && !hidden && !reduced, { reset: reduced });
+    },
+  );
+
+  createEffect(
+    () => ({
+      series: series(),
+      catNum: catNum(),
       motion: botStateToCatMotion(props.state),
       live: props.live,
       reduced: props.reducedMotion,
       hidden: pageHidden(),
+      roster: rosterWork(),
     }),
-    ({ series, catNum, motion, live, reduced, hidden }) => {
+    ({ series, catNum, motion, live, reduced, hidden, roster }) => {
       if (host == null) return;
+      if (roster) {
+        lastCatKey = undefined;
+        lastBotMotion = undefined;
+        currentPose = null;
+        return;
+      }
       const catKey = `${series}:${catNum}`;
       const prevCatKey = lastCatKey;
       const prevBotMotion = lastBotMotion;
@@ -269,6 +408,8 @@ export function CatEarsAvatar(props: AvatarRenderProps<CatEarsPicture>) {
       state={props.state}
       live={props.live}
       reducedMotion={props.reducedMotion}
+      motion={props.motion}
+      visible={props.visible}
     />
   );
 }
@@ -285,6 +426,8 @@ export function CatCoatsAvatar(props: AvatarRenderProps<CatCoatsPicture>) {
       state={props.state}
       live={props.live}
       reducedMotion={props.reducedMotion}
+      motion={props.motion}
+      visible={props.visible}
     />
   );
 }

@@ -150,6 +150,13 @@ export default function RosterBotsSection(props: RosterBotsSectionProps) {
             );
             onCleanup(press.cancel);
             const isPrimary = () => bot.primary === true && bot.owner === props.chrome.account().id;
+            // Only the owner's Primary Bot on the open home roster asks for
+            // the gentle working motion; the row state still comes from the
+            // running tone, never from its display text.
+            const rosterMotion = () =>
+              isPrimary() && state().tone === "running" && !props.chrome.collapsed()
+                ? "roster-work"
+                : undefined;
             const previewHidden = () =>
               isPrimary() &&
               !(props.chrome.mobile() && (state().mark === "unread" || draft() !== ""));
@@ -268,6 +275,7 @@ export default function RosterBotsSection(props: RosterBotsSectionProps) {
                       name={bot.name}
                       size={isPrimary() ? "lg" : "md"}
                       state={state().mark}
+                      motion={rosterMotion()}
                       showDot={isPrimary() || !props.chrome.mobile()}
                       picture={bot.picture}
                     />

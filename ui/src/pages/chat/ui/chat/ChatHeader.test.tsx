@@ -1,10 +1,12 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { BotAvatarChatCue } from "@/entities/bot";
 import type {
   Account,
   Approval,
   Bot,
+  BotPicture,
   Chat,
   ChatStatus,
   CommandResultMap,
@@ -137,6 +139,8 @@ function header(
     codingAvailable?: boolean;
     codingRunning?: number;
     onOpenCoding?: () => void;
+    picture?: BotPicture | null;
+    headerAvatarCue?: BotAvatarChatCue | null;
   } = {},
 ) {
   const command = vi.fn(async (name: string, args?: { session_id?: string }) => {
@@ -154,15 +158,16 @@ function header(
   const commands = { command } as unknown as Commands;
   const [conversationId, setConversationId] = createSignal("h1");
   const viewer = options.account ?? account;
-  const shownChat = { ...chat };
+  const shownBot = { ...bot, picture: options.picture ?? null } as Bot;
+  const shownChat = { ...chat, bot_picture: options.picture ?? null };
   const onGroupView = options.onGroupView ?? vi.fn();
   const onCanvasToggle = options.onCanvasToggle ?? vi.fn();
   const onGroupSettings = options.onGroupSettings ?? vi.fn();
   const base = {
     account: viewer,
     users: [],
-    bots: [bot],
-    bot,
+    bots: [shownBot],
+    bot: shownBot,
     chat: shownChat,
     group: options.group ?? null,
     computer: options.computer ?? null,
@@ -236,6 +241,7 @@ function header(
           hasWaitingThread={base.hasWaitingThread}
           canvasOpen={base.canvasOpen}
           onCanvasToggle={base.onCanvasToggle}
+          headerAvatarCue={options.headerAvatarCue}
         />
       </ChatViewProvider>
     );
@@ -261,6 +267,41 @@ afterEach(() => {
 
 beforeEach(() => {
   vi.mocked(preloadScreenPanel).mockClear();
+});
+
+describe("ChatHeader identity avatar motion", () => {
+  it("keeps cat identity avatars still while working", async () => {
+    for (const picture of [
+      { engine: "cat_coats", cat: "marmalade" },
+      { engine: "cat_ears", cat: "listen", colour: "blue" },
+    ] as BotPicture[]) {
+      const view = header({ status: "working", busy: true, picture });
+      const avatar = element<HTMLElement>(
+        view.container,
+        `[data-avatar-engine="${picture.engine}"]`,
+      );
+      await waitFor(() => expect(avatar.querySelector("svg")).toBeTruthy());
+      expect(avatar.querySelector("svg")?.getAttribute("data-cat-state")).toBe("working");
+      expect(avatar.querySelector("svg")?.getAttribute("data-cat-animating")).toBeNull();
+      view.unmount();
+    }
+  });
+
+  it("keeps the vermilion chat cue on the header avatar", async () => {
+    const view = header({
+      status: "working",
+      busy: true,
+      picture: { engine: "vermilion" },
+      headerAvatarCue: { cue: "ask", seq: 1 },
+    });
+    const avatar = element<HTMLElement>(view.container, '[data-avatar-engine="vermilion"]');
+    await waitFor(() => expect(avatar.querySelector("img")).toBeTruthy());
+    expect(
+      avatar.querySelector<HTMLElement>("[data-vermilion-cue]")?.getAttribute("data-vermilion-cue"),
+    ).toBe("ask");
+    expect(avatar.querySelector("canvas")).toBeTruthy();
+    view.unmount();
+  });
 });
 
 describe("ChatHeader state precedence", () => {

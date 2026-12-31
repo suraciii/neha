@@ -268,6 +268,12 @@ export default function ChatHeader(props: ChatHeaderProps) {
     status.controlRequest() !== null;
   const avatarState = (): BotAvatarState =>
     status.failed() ? "blocked" : pending() ? "waiting" : view.session.busy() ? "working" : "idle";
+  // Small identity portraits stay still: cats never run their looping working
+  // preview in the Chat header. Vermilion's one-shot cue still needs `front`.
+  const avatarPose = (): "still" | "front" => {
+    const engine = view.team.bot()?.picture?.engine;
+    return engine === "cat_coats" || engine === "cat_ears" ? "still" : "front";
+  };
   const screenReady = () =>
     screenAvailable(
       view.session.computer(),
@@ -619,7 +625,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
                           name={status.title()}
                           size="sm"
                           state={avatarState()}
-                          pose="front"
+                          pose={avatarPose()}
                           chatCue={props.headerAvatarCue ?? null}
                           showDot={false}
                           picture={bot().picture}

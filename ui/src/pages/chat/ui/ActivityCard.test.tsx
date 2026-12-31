@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-li
 import { createSignal, flush, Show } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
+  BotPicture,
   Computer,
   FileSummary,
   RunActivity,
@@ -176,6 +177,7 @@ interface RenderOptions {
   thisComputerOffline?: boolean;
   thisComputerId?: string | null;
   botName?: string;
+  botPicture?: BotPicture | null;
   viewerIsAdmin?: boolean;
   billingSupportUrl?: string | null;
 }
@@ -189,6 +191,7 @@ function renderCard(activityValue: RunActivity, options: RenderOptions = {}) {
       expanded={expanded()}
       onExpandChange={onExpandChange}
       botName={options.botName ?? "Scout"}
+      botPicture={options.botPicture}
       files={options.files ?? {}}
       failed={options.failed ?? false}
       stopped={options.stopped ?? false}
@@ -257,6 +260,35 @@ function manyActions(count: number): ToolAction[] {
     }),
   );
 }
+
+describe("ActivityCard identity avatar motion", () => {
+  it("keeps cat identity avatars still while working", async () => {
+    for (const picture of [
+      { engine: "cat_coats", cat: "marmalade" },
+      { engine: "cat_ears", cat: "listen", colour: "blue" },
+    ] as BotPicture[]) {
+      const { view } = renderCard(activity(), { botPicture: picture });
+      const avatar = view.container.querySelector<HTMLElement>(
+        `[data-avatar-engine="${picture.engine}"]`,
+      );
+      expect(avatar).toBeTruthy();
+      await waitFor(() => expect(avatar?.querySelector("svg")).toBeTruthy());
+      expect(avatar?.querySelector("svg")?.getAttribute("data-cat-state")).toBe("working");
+      expect(avatar?.querySelector("svg")?.getAttribute("data-cat-animating")).toBeNull();
+      view.unmount();
+    }
+  });
+
+  it("keeps vermilion on its still image while working without a cue", async () => {
+    const { view } = renderCard(activity(), { botPicture: { engine: "vermilion" } });
+    const avatar = view.container.querySelector<HTMLElement>('[data-avatar-engine="vermilion"]');
+    expect(avatar).toBeTruthy();
+    await waitFor(() => expect(avatar?.querySelector("img")).toBeTruthy());
+    expect(avatar?.querySelector("canvas")).toBeNull();
+    expect(avatar?.querySelector("[data-vermilion-cue]")).toBeNull();
+    view.unmount();
+  });
+});
 
 describe("ActivityCard L0 phrase", () => {
   it("names a waking Hosted Computer before the running action", () => {

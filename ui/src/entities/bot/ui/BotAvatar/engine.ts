@@ -4,7 +4,7 @@ import type { BotPicture } from "@/shared/api";
 import type { MessageKey } from "@/shared/i18n";
 import type { VermilionChatCue, VermilionCue } from "./engines/vermilion/vermilionMotion";
 import type { BotColour } from "./palette";
-import type { BotSize, BotState } from "./types";
+import type { BotAvatarMotion, BotSize, BotState } from "./types";
 
 export type BotPictureEngine = BotPicture["engine"];
 
@@ -26,6 +26,12 @@ export interface AvatarRenderProps<P extends BotPicture = BotPicture> {
   live: boolean;
   /** Optional one-shot chat motion cue for eligible vermilion Primary Bot surfaces. */
   chatCue?: VermilionChatCue | null;
+  /** Optional admitted roster-work motion tier; engines stay still without it. */
+  motion?: BotAvatarMotion;
+  /** True while an admitted roster-work candidate is visible in the viewport. */
+  visible?: boolean;
+  /** Measured CSS box width for an admitted roster-work candidate. */
+  boxWidth?: number;
   /** Reactive reduced-motion preference owned by the BotAvatar shell. */
   reducedMotion: boolean;
 }

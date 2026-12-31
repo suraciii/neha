@@ -1,9 +1,16 @@
 import { Dynamic } from "@solidjs/web";
-import { createMemo, Errored, Loading, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, Errored, Loading, Show } from "solid-js";
 
 import { useReducedMotion } from "@/shared/lib/interaction";
 import { resolvePicture } from "./engines";
 import { pictureColour } from "./palette";
+import {
+  hasIntersectionObserver,
+  observeAvatarSize,
+  observeAvatarVisibility,
+  playsRosterWorkMotion,
+  ROSTER_WORK_MIN_SIZE_PX,
+} from "./rosterWork";
 import type { BotAvatarProps } from "./types";
 
 import "./BotAvatar.css";
@@ -19,6 +26,44 @@ export default function BotAvatar(props: BotAvatarProps) {
   const reducedMotion = useReducedMotion();
   const resolved = createMemo(() => resolvePicture(props.picture, props.name, props.engines));
   const colour = () => pictureColour(resolved().picture);
+  let rootEl!: HTMLDivElement;
+  const [measuredWidth, setMeasuredWidth] = createSignal(0);
+  const [visible, setVisible] = createSignal(!hasIntersectionObserver());
+  // A running Bot can be marked unread; the roster still passes `unread` as
+  // the shell state so the corner dot stays, while the working motion tier
+  // reads its semantics from the row's running tone through this request.
+  const rosterWorkTier = createMemo(
+    () => props.motion === "roster-work" && (state() === "working" || state() === "unread"),
+  );
+  const admitted = createMemo(() => rosterWorkTier() && measuredWidth() >= ROSTER_WORK_MIN_SIZE_PX);
+  const engineMotion = createMemo(() =>
+    admitted() && props.pose !== "front" ? "roster-work" : undefined,
+  );
+  const engineState = createMemo(() => (engineMotion() ? "working" : state()));
+  const motionActive = createMemo(
+    () =>
+      engineMotion() !== undefined && playsRosterWorkMotion(resolved().engine.id, measuredWidth()),
+  );
+
+  createEffect(
+    () => rosterWorkTier(),
+    (tier) => {
+      if (!tier || rootEl == null) {
+        setMeasuredWidth(0);
+        return;
+      }
+      return observeAvatarSize(rootEl, (width) => setMeasuredWidth(width));
+    },
+  );
+
+  createEffect(
+    () => rosterWorkTier(),
+    (tier) => {
+      if (!tier || rootEl == null) return;
+      setVisible(!hasIntersectionObserver());
+      return observeAvatarVisibility(rootEl, setVisible);
+    },
+  );
 
   const classes = () =>
     [
@@ -39,8 +84,11 @@ export default function BotAvatar(props: BotAvatarProps) {
 
   return (
     <div
+      ref={rootEl}
       class={classes()}
       data-avatar-engine={resolved().engine.id}
+      data-avatar-motion={rosterWorkTier() ? "roster-work" : undefined}
+      data-avatar-motion-active={motionActive() ? "true" : undefined}
       data-avatar-surface={surface() === "desktop-orb" ? "desktop-orb" : undefined}
       aria-hidden="true"
     >
@@ -50,10 +98,13 @@ export default function BotAvatar(props: BotAvatarProps) {
             component={resolved().engine.Render}
             picture={resolved().picture}
             name={props.name}
-            state={state()}
+            state={engineState()}
             size={size()}
             live={props.pose === "front"}
             chatCue={props.chatCue ?? null}
+            motion={engineMotion()}
+            visible={visible()}
+            boxWidth={measuredWidth()}
             reducedMotion={reducedMotion()}
           />
         </Loading>
