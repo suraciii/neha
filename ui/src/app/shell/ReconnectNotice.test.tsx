@@ -282,6 +282,31 @@ describe("the reconnect notice", () => {
     expect(retryButton(container)).toBeNull();
   });
 
+  it("does not restart the reconnect flow on a redundant online event while already online", () => {
+    vi.useFakeTimers();
+    const commands = connection();
+    const { container } = notice(commands);
+
+    commands.set(false);
+    vi.advanceTimersByTime(15_000);
+    flush();
+    expect(shown(container)).toBe(true);
+    expect(retryButton(container)).not.toBeNull();
+
+    // The device is already online; a browser that dispatches online again
+    // must not fold the pill or restart the 3s/15s timers.
+    window.dispatchEvent(new Event("online"));
+    flush();
+    expect(shown(container)).toBe(true);
+    expect(retryButton(container)).not.toBeNull();
+
+    vi.advanceTimersByTime(3_000);
+    flush();
+    expect(shown(container)).toBe(true);
+    expect(retryButton(container)).not.toBeNull();
+    expect(commands.reconnectNow).not.toHaveBeenCalled();
+  });
+
   it("waits three seconds for the pill and fifteen seconds from the disconnect for the retry action", () => {
     vi.useFakeTimers();
     const commands = connection();
