@@ -39,14 +39,14 @@ fn from_row(row: &DbRow) -> Result<DeferredWakeRow, StoreError> {
         origin_run_id: required_id(row.get_str("origin_run_id")?)?,
         origin_message_id: required_id(row.get_str("origin_message_id")?)?,
         origin_automation_id: parse_id(row.get_opt_str("origin_automation_id")?)?,
-        origin_attended: row.get_flag("origin_attended")?,
-        externally_tainted: row.get_flag("externally_tainted")?,
+        origin_attended: row.get_int_flag("origin_attended")?,
+        externally_tainted: row.get_int_flag("externally_tainted")?,
         reason: row.get_str("reason")?,
         due_at: row
             .get_opt_i64("due_at")?
             .map(|us| required_timestamp(us, "due_at"))
             .transpose()?,
-        consecutive_wakes: u32::try_from(row.get_i64("consecutive_wakes")?)
+        consecutive_wakes: u32::try_from(row.get_int("consecutive_wakes")?)
             .map_err(|_| corrupt("deferred wake consecutive_wakes is out of range"))?,
         status: row.get_str("status")?.parse()?,
         created_at: required_timestamp(row.get_i64("created_at")?, "created_at")?,
@@ -414,10 +414,10 @@ pub async fn has_pending_deferred_wake_for_automation(
     automation_id: Id,
 ) -> Result<bool, StoreError> {
     let mut q = exec.sql();
-    q.push("SELECT 1 FROM deferred_wakes WHERE ")
+    q.push("SELECT EXISTS(SELECT 1 FROM deferred_wakes WHERE ")
         .where_space()
         .push("origin_automation_id = ")
         .bind(automation_id)
-        .push(" AND status = 'pending' LIMIT 1");
-    Ok(exec.fetch_opt_i64(q).await?.is_some())
+        .push(" AND status = 'pending')");
+    Ok(exec.fetch_bool(q).await?)
 }
