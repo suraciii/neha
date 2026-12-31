@@ -163,6 +163,7 @@ impl RouteCommand for CommandCall {
             | CommandCall::FileList { .. }
             | CommandCall::ChatRead { .. }
             | CommandCall::ConversationRead { .. }
+            | CommandCall::TaskStatusRefresh { .. }
             | CommandCall::Search(_)
             | CommandCall::MessageSend(_) => Routed::Chats(self),
             CommandCall::TaskCreate { .. }
@@ -551,7 +552,7 @@ mod tests {
     /// routed to the wrong domain. A command whose arguments are all optional
     /// is decoded from its bare name and routed; the others are counted so
     /// the pin grows with them.
-    const ROUTED_WITH_BARE_ARGUMENTS: usize = 20;
+    const ROUTED_WITH_BARE_ARGUMENTS: usize = 21;
 
     const DOMAINS: &[(&str, &str)] = &[
         ("approval_decide", "approvals"),
@@ -772,6 +773,7 @@ mod tests {
         ("task_reopen", "board"),
         ("task_set_state", "board"),
         ("task_show", "board"),
+        ("task_status_refresh", "chats"),
         ("task_update", "board"),
         ("usage_summary", "accounts"),
         ("user_list", "accounts"),

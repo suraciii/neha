@@ -375,6 +375,203 @@ pub(super) async fn scrub_widget_for_run(
     Ok(call)
 }
 
+fn task_status_scrub_string(
+    text: &str,
+    secrets: &neha::redact::SecretSet,
+    prefixes: &[String],
+) -> Result<String, String> {
+    if contains_embedded_base64_secret(secrets, text) {
+        return Err("a Task Status Card cannot carry a credential".to_owned());
+    }
+    let scrubbed = secrets.scrub_text(text);
+    let scrubbed = if prefixes.is_empty() {
+        scrubbed
+    } else {
+        hide_workspace_paths(&scrubbed, prefixes)
+    };
+    if secrets.contains_unredacted_in_text(&scrubbed) {
+        return Err("a Task Status Card cannot carry a credential".to_owned());
+    }
+    Ok(scrubbed)
+}
+
+fn task_status_scrub_url(
+    url: &str,
+    secrets: &neha::redact::SecretSet,
+    prefixes: &[String],
+) -> Result<(), String> {
+    if contains_embedded_base64_secret(secrets, url) || secrets.contains_unredacted_in_text(url) {
+        return Err("a Task Status Card URL cannot carry a credential".to_owned());
+    }
+    let scrubbed = secrets.scrub_text(url);
+    let scrubbed = if prefixes.is_empty() {
+        scrubbed
+    } else {
+        hide_workspace_paths(&scrubbed, prefixes)
+    };
+    if scrubbed != url {
+        return Err("a Task Status Card URL cannot carry a credential".to_owned());
+    }
+    Ok(())
+}
+
+/// Scrubs and validates one `present_task_status` call against Vault entries,
+/// historical exposures, MCP credentials, Provider keys, and hidden Local
+/// Workspace paths. Fails closed like `present_card` scrubbing.
+pub(super) async fn scrub_present_task_status_call_for_run(
+    ctx: ViewCardScrubContext<'_>,
+    mut call: neha_loop::tools::PresentTaskStatusCall,
+) -> Result<neha_loop::tools::PresentTaskStatusCall, String> {
+    let (secrets, normalized_prefixes) = build_card_scrubber(ctx).await?;
+    let scrub_text = |text: &str| -> Result<String, String> {
+        task_status_scrub_string(text, &secrets, &normalized_prefixes)
+    };
+    let scrub_link = |link: &mut Option<neha::record::TaskDetailLink>| -> Result<(), String> {
+        let Some(link) = link else {
+            return Ok(());
+        };
+        task_status_scrub_url(&link.url, &secrets, &normalized_prefixes)?;
+        let label = scrub_text(&link.label)?;
+        neha::record::check_strict_text(
+            &label,
+            neha::record::MAX_TASK_DETAIL_LINK_LABEL_CHARS,
+            "a task_detail link label",
+        )
+        .map_err(|error| error.to_string())?;
+        link.label = label;
+        link.validate().map_err(|error| error.to_string())
+    };
+    match &mut call {
+        neha_loop::tools::PresentTaskStatusCall::Ref { .. } => {}
+        neha_loop::tools::PresentTaskStatusCall::List { title, items, .. } => {
+            let scrubbed = scrub_text(title)?;
+            neha::record::check_strict_text(
+                &scrubbed,
+                neha::record::MAX_TASK_LIST_TITLE_CHARS,
+                "a task_list title",
+            )
+            .map_err(|error| error.to_string())?;
+            *title = scrubbed;
+            for item in items {
+                if let Some(note) = &item.note {
+                    let scrubbed = scrub_text(note)?;
+                    neha::record::check_strict_text(
+                        &scrubbed,
+                        neha::record::MAX_TASK_STATUS_NOTE_CHARS,
+                        "a task_list note",
+                    )
+                    .map_err(|error| error.to_string())?;
+                    item.note = Some(scrubbed);
+                }
+            }
+        }
+        neha_loop::tools::PresentTaskStatusCall::Detail {
+            completed,
+            next_steps,
+            failure_reason,
+            failure_link,
+        } => {
+            for item in completed {
+                let scrubbed = scrub_text(&item.text)?;
+                neha::record::check_strict_text(
+                    &scrubbed,
+                    neha::record::MAX_TASK_DETAIL_ITEM_CHARS,
+                    "a task_detail completed item",
+                )
+                .map_err(|error| error.to_string())?;
+                item.text = scrubbed;
+                scrub_link(&mut item.link)?;
+            }
+            for step in next_steps {
+                let scrubbed = scrub_text(&step.text)?;
+                neha::record::check_strict_text(
+                    &scrubbed,
+                    neha::record::MAX_TASK_DETAIL_ITEM_CHARS,
+                    "a task_detail next step",
+                )
+                .map_err(|error| error.to_string())?;
+                step.text = scrubbed;
+                scrub_link(&mut step.link)?;
+            }
+            if let Some(reason) = failure_reason {
+                let scrubbed = scrub_text(reason)?;
+                neha::record::check_strict_text(
+                    &scrubbed,
+                    neha::record::MAX_TASK_DETAIL_FAILURE_REASON_CHARS,
+                    "a task_detail failure reason",
+                )
+                .map_err(|error| error.to_string())?;
+                *reason = scrubbed;
+            }
+            scrub_link(failure_link)?;
+        }
+    }
+    Ok(call)
+}
+
+fn scrub_task_status_json(
+    value: &mut Value,
+    secrets: &neha::redact::SecretSet,
+    prefixes: &[String],
+) -> Result<(), String> {
+    match value {
+        Value::Object(map) => {
+            for (key, entry) in map.iter_mut() {
+                if key == "url" {
+                    if let Some(url) = entry.as_str() {
+                        task_status_scrub_url(url, secrets, prefixes)?;
+                    }
+                } else if matches!(
+                    key.as_str(),
+                    "task" | "group" | "thread" | "kind" | "state" | "note_state" | "owner"
+                ) {
+                    continue;
+                } else {
+                    scrub_task_status_json(entry, secrets, prefixes)?;
+                }
+            }
+        }
+        Value::Array(items) => {
+            for item in items {
+                scrub_task_status_json(item, secrets, prefixes)?;
+            }
+        }
+        Value::String(text) => {
+            *text = task_status_scrub_string(text, secrets, prefixes)?;
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+/// Scrubs one built Task Status Card input and re-validates its strict schema.
+pub(super) async fn scrub_task_status_card_for_run(
+    ctx: ViewCardScrubContext<'_>,
+    kind: &str,
+    mut input: Value,
+) -> Result<Value, String> {
+    let (secrets, normalized_prefixes) = build_card_scrubber(ctx).await?;
+    scrub_task_status_json(&mut input, &secrets, &normalized_prefixes)?;
+    match kind {
+        neha::record::TASK_CARD_KIND => {
+            let parsed = neha::record::TaskCardReference::from_json_value(&input)
+                .map_err(|error| error.to_string())?;
+            serde_json::to_value(parsed).map_err(|error| error.to_string())
+        }
+        neha::record::TASK_LIST_CARD_KIND => {
+            let parsed = neha::record::TaskListCardInput::from_json_value(&input)
+                .map_err(|error| error.to_string())?;
+            serde_json::to_value(parsed).map_err(|error| error.to_string())
+        }
+        neha::record::TASK_DETAIL_CARD_KIND => {
+            let parsed = neha::record::TaskDetailCardInput::from_json_value(&input)
+                .map_err(|error| error.to_string())?;
+            serde_json::to_value(parsed).map_err(|error| error.to_string())
+        }
+        _ => Err("unknown Task Status Card kind".to_owned()),
+    }
+}
+
 /// Fail-closed verification and path-hiding for one `schedule_wake` reason.
 ///
 /// Reuses [`build_card_scrubber`] so Vault entries, historical Computer
@@ -869,6 +1066,34 @@ impl ReasoningRedactor for VaultReasoningRedactor<'_> {
                         Err(_) => json!({"redacted": true}),
                     }
                 }
+            }
+        })
+    }
+
+    fn scrub_present_task_status<'a>(
+        &'a self,
+        arguments: &'a Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send + 'a>> {
+        Box::pin(async move {
+            let Ok(parsed) = neha_loop::tools::parse_present_task_status_value(arguments) else {
+                return json!({"redacted": true});
+            };
+            let ctx = ViewCardScrubContext {
+                state: self.state,
+                store: self.store,
+                secrets: self.secrets,
+                plane: self.plane,
+                run_secret: self.secret.as_deref(),
+                computer: self.computer,
+                extra_computers: Vec::new(),
+                extra_prefixes: Vec::new(),
+                bot: self.bot,
+                acting: self.acting,
+                run: self.run,
+            };
+            match scrub_present_task_status_call_for_run(ctx, parsed).await {
+                Ok(scrubbed) => neha_loop::tools::present_task_status_to_value(&scrubbed),
+                Err(_) => json!({"redacted": true}),
             }
         })
     }

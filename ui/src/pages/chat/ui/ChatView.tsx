@@ -16,6 +16,8 @@ import type {
   BotPicture,
   Group,
   Message,
+  TaskStatusEntryHydration,
+  TaskStatusHydration,
   TaskView,
   ThreadSummary,
 } from "@/shared/api";
@@ -69,7 +71,13 @@ import SegmentedControl from "@/shared/ui/SegmentedControl";
 import SplitResizer from "@/shared/ui/SplitResizer";
 import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
 import type { VoiceSessionWaitKind } from "@/shared/voice";
-import { taskRefCardReference } from "@/widgets/answer-cards";
+import {
+  parseTaskListCardInput,
+  TASK_LIST_CARD_KIND,
+  TASK_REF_CARD_KIND,
+  taskListCardHasEmptyItems,
+  taskRefCardReference,
+} from "@/widgets/answer-cards";
 import { CodingSummaryBar } from "@/widgets/background-processes";
 import { DeferredWakeBar } from "@/widgets/deferred-wake";
 import PageViewer from "@/widgets/page-viewer";
@@ -440,8 +448,14 @@ export default function ChatView(props: ChatViewProps) {
     },
   );
   const [openedThreadFromBoard, setOpenedThreadFromBoard] = createSignal(false);
-  const [chatRefTasks, setChatRefTasks] = createSignal<Record<string, TaskView>>({});
-  let chatRefTaskGeneration = 0;
+  const [chatTaskStatus, setChatTaskStatus] = createSignal<
+    Record<string, TaskStatusEntryHydration>
+  >({});
+  const [chatTaskStatusLoaded, setChatTaskStatusLoaded] = createSignal(false);
+  const [chatTaskStatusCovered, setChatTaskStatusCovered] = createSignal<ReadonlySet<string>>(
+    new Set(),
+  );
+  let chatTaskStatusGeneration = 0;
   // Closing or switching a Thread disposes its view; keep the reply parts that
   // belong to that Thread for this visit of the Group. Each field has its own
   // revision so an older view's late send can reconcile a field nobody touched
@@ -687,6 +701,14 @@ export default function ChatView(props: ChatViewProps) {
       threadUploadAbort.abort();
       threadUploadAbort = new AbortController();
     },
+    onFocusWait: (thread, id, kind) => {
+      setThreadWaitFocus({
+        thread,
+        id,
+        kind,
+        seq: ++threadWaitFocusSerial,
+      });
+    },
   });
 
   // The pure projections (identity, status, composer, timeline) read a flat
@@ -864,81 +886,201 @@ export default function ChatView(props: ChatViewProps) {
     },
   );
 
-  // Keep embedded 1:1 `task_ref` Cards in sync with live WebSocket Task events
-  // without reloading the entire Chat (only runs when `task_ref` Cards exist).
-  const chatTaskRefIds = createMemo(() => {
-    if (ports.team.group()) return [] as string[];
-    const ids: string[] = [];
+  // Keep embedded Task Status Cards in sync with live WebSocket Task events
+  // using bounded `task_status_refresh` batches instead of N `task_show` calls.
+  const TASK_STATUS_REFRESH_BATCH = 40;
+  const chunked = <T,>(items: readonly T[], size: number): T[][] => {
+    const chunks: T[][] = [];
+    for (let index = 0; index < items.length; index += size) {
+      chunks.push(items.slice(index, index + size));
+    }
+    return chunks;
+  };
+  const chatTaskTargets = createMemo(() => {
+    const tasks: string[] = [];
+    const threads: Array<{ group: string; thread: string }> = [];
+    const addTask = (id: string | undefined) => {
+      if (id && !tasks.includes(id)) tasks.push(id);
+    };
+    const addThread = (group: string, thread: string) => {
+      if (!threads.some((item) => item.group === group && item.thread === thread)) {
+        threads.push({ group, thread });
+      }
+    };
     for (const message of ports.session.messages()) {
-      if (!message.card) continue;
-      const ref = taskRefCardReference(message.card);
-      if (ref && !ids.includes(ref.task)) {
-        ids.push(ref.task);
+      const card = message.card;
+      if (!card) continue;
+      if (card.kind === TASK_REF_CARD_KIND) {
+        const reference = taskRefCardReference(card);
+        if (reference) addTask(reference.task);
+      } else if (card.kind === TASK_LIST_CARD_KIND) {
+        const input = parseTaskListCardInput(card);
+        if (!input) continue;
+        for (const item of input.items) {
+          if (item.kind === "task") addTask(item.task);
+          else addThread(item.group, item.thread);
+        }
       }
     }
-    return ids;
+    return { tasks, threads };
   });
-  let chatRefTaskTimer: ReturnType<typeof setTimeout> | null = null;
-  const clearChatRefTaskTimer = () => {
-    if (chatRefTaskTimer !== null) {
-      clearTimeout(chatRefTaskTimer);
-      chatRefTaskTimer = null;
+  let chatTaskStatusTimer: ReturnType<typeof setTimeout> | null = null;
+  const clearChatTaskStatusTimer = () => {
+    if (chatTaskStatusTimer !== null) {
+      clearTimeout(chatTaskStatusTimer);
+      chatTaskStatusTimer = null;
     }
   };
   onCleanup(() => {
-    chatRefTaskGeneration += 1;
-    clearChatRefTaskTimer();
+    chatTaskStatusGeneration += 1;
+    clearChatTaskStatusTimer();
+  });
+  const chatUnhydratedTargets = createMemo(() => {
+    const covered = chatTaskStatusCovered();
+    const tasks: string[] = [];
+    const threads: Array<{ group: string; thread: string }> = [];
+    const addTask = (id: string | undefined) => {
+      if (id && !tasks.includes(id)) tasks.push(id);
+    };
+    const addThread = (group: string, thread: string) => {
+      if (!threads.some((item) => item.group === group && item.thread === thread)) {
+        threads.push({ group, thread });
+      }
+    };
+    for (const message of ports.session.messages()) {
+      const card = message.card;
+      if (!card) continue;
+      const hydration = message.task_status;
+      const hydrated = (predicate: (entry: TaskStatusEntryHydration) => boolean) =>
+        hydration?.items.some(predicate) === true;
+      if (card.kind === TASK_REF_CARD_KIND) {
+        const reference = taskRefCardReference(card);
+        if (!reference) continue;
+        const key = `task:${reference.task}`;
+        if (covered.has(key)) continue;
+        if (!hydrated((entry) => entry.kind === "task" && entry.task === reference.task)) {
+          addTask(reference.task);
+        }
+      } else if (card.kind === TASK_LIST_CARD_KIND) {
+        const input = parseTaskListCardInput(card);
+        if (!input) continue;
+        for (const item of input.items) {
+          const key =
+            item.kind === "task"
+              ? `task:${item.task ?? ""}`
+              : `thread:${item.group}:${item.thread}`;
+          if (covered.has(key)) continue;
+          if (item.kind === "task") {
+            if (!hydrated((entry) => entry.kind === "task" && entry.task === item.task)) {
+              addTask(item.task);
+            }
+          } else if (
+            !hydrated(
+              (entry) =>
+                entry.kind === "thread" &&
+                entry.group === item.group &&
+                entry.thread === item.thread,
+            )
+          ) {
+            addThread(item.group, item.thread);
+          }
+        }
+      }
+    }
+    return { tasks, threads };
   });
   createEffect(
-    () =>
-      [
+    () => {
+      const targets = chatTaskTargets();
+      const unhydrated = chatUnhydratedTargets();
+      return [
         ports.session.conversationId(),
         ports.chrome.retiring() === true,
-        chatTaskRefIds().join(","),
+        JSON.stringify(targets),
         ports.workspace.taskEvents() ?? 0,
-      ] as const,
-    ([conversationId, retiring, joined, events], previous) => {
-      const switched = previous === undefined || previous[0] !== conversationId;
-      if (switched || joined === "") {
-        chatRefTaskGeneration += 1;
-        clearChatRefTaskTimer();
-        setChatRefTasks({});
+        targets,
+        unhydrated,
+        JSON.stringify(unhydrated),
+      ] as const;
+    },
+    ([conversationId, retiring, key, events, targets, unhydrated, unhydratedKey], previous) => {
+      const initial = previous === undefined;
+      const switched = initial || previous[0] !== conversationId;
+      const hasTargets = targets.tasks.length > 0 || targets.threads.length > 0;
+      const hasUnhydrated = unhydrated.tasks.length > 0 || unhydrated.threads.length > 0;
+      if (switched || !hasTargets) {
+        chatTaskStatusGeneration += 1;
+        clearChatTaskStatusTimer();
+        setChatTaskStatus({});
+        setChatTaskStatusLoaded(false);
+        if (untrack(() => chatTaskStatusCovered().size > 0)) {
+          setChatTaskStatusCovered(new Set<string>());
+        }
       }
       if (retiring) {
-        chatRefTaskGeneration += 1;
-        clearChatRefTaskTimer();
+        chatTaskStatusGeneration += 1;
+        clearChatTaskStatusTimer();
         return;
       }
-      if (joined === "" || switched) return;
-      // On initial mount or conversation switch, `chat_read` already enriched
-      // embedded `task_ref` Cards; only poll `task_show` when `taskEvents`
-      // actually advances while this Chat is active, coalescing rapid bursts.
-      const previousEvents = previous[3];
-      if (events === 0 || events === previousEvents) return;
-      const ids = joined.split(",");
-      const current = ++chatRefTaskGeneration;
-      clearChatRefTaskTimer();
-      chatRefTaskTimer = setTimeout(() => {
-        chatRefTaskTimer = null;
-        if (current !== chatRefTaskGeneration) return;
+      if (!hasTargets) return;
+      // On a conversation switch, `chat_read` already enriched embedded Task
+      // Status Cards; only a cached live Card with no hydration needs a refresh.
+      if (switched && !hasUnhydrated) return;
+      const previousKey = previous?.[2];
+      const previousEvents = previous?.[3];
+      const previousUnhydratedKey = previous?.[6];
+      const targetsChanged = previousKey !== key;
+      const eventsAdvanced = previous !== undefined && events > 0 && events !== previousEvents;
+      const unhydratedChanged = previous !== undefined && previousUnhydratedKey !== unhydratedKey;
+      if (
+        !eventsAdvanced &&
+        !(hasUnhydrated && (switched || targetsChanged || unhydratedChanged))
+      ) {
+        return;
+      }
+      const current = ++chatTaskStatusGeneration;
+      clearChatTaskStatusTimer();
+      chatTaskStatusTimer = setTimeout(() => {
+        chatTaskStatusTimer = null;
+        if (current !== chatTaskStatusGeneration) return;
+        const payloads: Array<{
+          tasks?: string[];
+          threads?: Array<{ group: string; thread: string }>;
+        }> = [];
+        for (const tasks of chunked(targets.tasks, TASK_STATUS_REFRESH_BATCH)) {
+          payloads.push({ tasks });
+        }
+        for (const threads of chunked(targets.threads, TASK_STATUS_REFRESH_BATCH)) {
+          payloads.push({ threads });
+        }
+        const requested = new Set<string>();
+        for (const task of targets.tasks) requested.add(`task:${task}`);
+        for (const thread of targets.threads) {
+          requested.add(`thread:${thread.group}:${thread.thread}`);
+        }
         void Promise.all(
-          ids.map(async (taskId) => {
-            try {
-              const shown = await ports.workspace.commands.command("task_show", { task: taskId });
-              return shown ? ([taskId, shown] as const) : null;
-            } catch {
-              return null;
+          payloads.map((payload) =>
+            ports.workspace.commands.command("task_status_refresh", payload),
+          ),
+        )
+          .then((results) => {
+            if (current !== chatTaskStatusGeneration) return;
+            const next: Record<string, TaskStatusEntryHydration> = {};
+            for (const result of results) {
+              for (const entry of result?.items ?? []) {
+                const entryKey =
+                  entry.kind === "task"
+                    ? `task:${entry.task ?? ""}`
+                    : `thread:${entry.group}:${entry.thread}`;
+                next[entryKey] = entry;
+              }
             }
-          }),
-        ).then((entries) => {
-          if (current !== chatRefTaskGeneration) return;
-          const next: Record<string, TaskView> = {};
-          for (const entry of entries) {
-            if (entry !== null) next[entry[0]] = entry[1];
-          }
-          setChatRefTasks(next);
-        });
-      }, 40);
+            setChatTaskStatus(next);
+            setChatTaskStatusCovered(requested);
+            setChatTaskStatusLoaded(true);
+          })
+          .catch(() => {});
+      }, 80);
     },
   );
   const groupThreadsKey = createMemo(() => {
@@ -970,6 +1112,55 @@ export default function ChatView(props: ChatViewProps) {
     const groupId = key.slice(0, key.indexOf("\0"));
     void loadThreads(groupId);
   });
+
+  function taskStatusForMessage(message: Message): TaskStatusHydration | null | undefined {
+    const card = message.card;
+    if (!card) return undefined;
+    const loaded = chatTaskStatusLoaded();
+    const covered = chatTaskStatusCovered();
+    const cached = chatTaskStatus();
+    const server = message.task_status;
+    if (card.kind === TASK_REF_CARD_KIND) {
+      const reference = taskRefCardReference(card);
+      if (!reference) return undefined;
+      const key = `task:${reference.task}`;
+      if (loaded && covered.has(key)) {
+        const entry = cached[key];
+        return entry ? { items: [entry], hidden: false } : null;
+      }
+      const entry = server?.items.find(
+        (item) => item.kind === "task" && item.task === reference.task,
+      );
+      return entry ? { items: [entry], hidden: false } : null;
+    }
+    if (card.kind === TASK_LIST_CARD_KIND) {
+      if (taskListCardHasEmptyItems(card) || server?.hidden === true) {
+        return { items: [], hidden: true };
+      }
+      const input = parseTaskListCardInput(card);
+      if (!input) return undefined;
+      const items: TaskStatusEntryHydration[] = [];
+      for (const item of input.items) {
+        const key =
+          item.kind === "task" ? `task:${item.task ?? ""}` : `thread:${item.group}:${item.thread}`;
+        if (loaded && covered.has(key)) {
+          const entry = cached[key];
+          if (entry) items.push(entry);
+          continue;
+        }
+        const entry = server?.items.find((candidate) =>
+          item.kind === "task"
+            ? candidate.kind === "task" && candidate.task === item.task
+            : candidate.kind === "thread" &&
+              candidate.group === item.group &&
+              candidate.thread === item.thread,
+        );
+        if (entry) items.push(entry);
+      }
+      return { items, hidden: items.length === 0 };
+    }
+    return undefined;
+  }
 
   // A search result or another surface asks for one Page of this conversation
   // to open in its viewer. The request lands here so an open Chat opens the
@@ -2327,8 +2518,8 @@ export default function ChatView(props: ChatViewProps) {
     get waitingByThread() {
       return threadWaitingByThread();
     },
-    get liveTaskOf() {
-      return ports.team.group() ? undefined : (taskId: string) => chatRefTasks()[taskId] ?? null;
+    get taskStatusOf() {
+      return taskStatusForMessage;
     },
     get canTrackFromChat() {
       return hasTrackTargetsFromChat();

@@ -45,7 +45,11 @@ import type {
 } from "@/shared/api";
 import type { ActionTarget } from "@/shared/lib/navigation";
 import type { CredentialActionOutcome, CredentialSubmission } from "@/shared/lib/vault";
-import type { QuestionDraft, TaskRefCardReference } from "@/widgets/answer-cards";
+import type {
+  QuestionDraft,
+  TaskOpenWaitFocus,
+  TaskRefCardReference,
+} from "@/widgets/answer-cards";
 import type {
   CustomProviderInput,
   ProviderConnectFormProps,
@@ -426,7 +430,16 @@ export interface ChatTeamPort {
   chat: Accessor<Chat | null | undefined>;
   group: Accessor<Group | null | undefined>;
   bots: Accessor<Bot[] | undefined>;
-  threadRequest: Accessor<{ group: string; thread: string; request: number } | null | undefined>;
+  threadRequest: Accessor<
+    | {
+        group: string;
+        thread: string;
+        request: number;
+        waitFocus?: { id: string; kind: AttentionEntry["kind"] };
+      }
+    | null
+    | undefined
+  >;
   onClearThreadRequest?: () => void;
   // A Group's Members sheet opened from outside the Chat.
   groupMembersRequest: Accessor<GroupMembersRequest | null | undefined>;
@@ -477,7 +490,13 @@ export interface ChatActionsPort {
   // Opens an action Card's target. Absent leaves the bar without a handler.
   onOpenAction?: (target: ActionTarget) => Promise<string | null> | string | null;
   // Opens a 1:1 `task_ref` Card's Thread or Board Task.
-  onOpenTaskRef?: (reference: TaskRefCardReference) => Promise<string | null> | string | null;
+  onOpenTaskRef?: (
+    reference: TaskRefCardReference,
+    waitFocus?: TaskOpenWaitFocus,
+  ) => Promise<string | null> | string | null;
+  onOpenAllTasks?: () => void;
+  // Opens a Group's Board tab from a Task Status Card footer.
+  onOpenGroupBoard?: (group: string) => Promise<string | null> | string | null;
   // Opens the app-level Run details reader over this mounted Chat. An action
   // row carries the action the reader should land on.
   onOpenRun?: (run: string, trigger: HTMLElement, focusAction?: string) => void;

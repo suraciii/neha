@@ -24,6 +24,8 @@ import type {
   RunActivity,
   RunProgress,
   SendOptions,
+  TaskStatusEntryHydration,
+  TaskStatusHydration,
   TaskView,
   ThreadSummary,
   VaultRequest,
@@ -57,6 +59,16 @@ import Button from "@/shared/ui/Button";
 import DialogShell from "@/shared/ui/DialogShell";
 import IconButton from "@/shared/ui/IconButton";
 import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
+import {
+  parseTaskDetailCardInput,
+  parseTaskListCardInput,
+  sanitizeTaskStatusText,
+  TASK_DETAIL_CARD_KIND,
+  TASK_LIST_CARD_KIND,
+  TASK_REF_CARD_KIND,
+  taskListCardHasEmptyItems,
+  taskRefCardReference,
+} from "@/widgets/answer-cards";
 import { BackgroundProcessPill, CodingSummaryBar } from "@/widgets/background-processes";
 import { DeferredWakeBar } from "@/widgets/deferred-wake";
 import { TaskCardMenu, TaskStateHistoryBody, taskMenuActionCount } from "@/widgets/task-lanes";
@@ -202,6 +214,14 @@ export default function ThreadView(props: ThreadViewProps) {
   const [taskHistory, setTaskHistory] = createSignal<TaskStateTransition[] | null>(null);
   const [taskHistoryLoading, setTaskHistoryLoading] = createSignal(false);
   const [taskHistoryError, setTaskHistoryError] = createSignal<string | null>(null);
+  const [threadTaskStatus, setThreadTaskStatus] = createSignal<
+    Record<string, TaskStatusEntryHydration>
+  >({});
+  const [threadTaskStatusCovered, setThreadTaskStatusCovered] = createSignal<ReadonlySet<string>>(
+    new Set(),
+  );
+  let threadTaskStatusGeneration = 0;
+  let threadTaskStatusTimer: ReturnType<typeof setTimeout> | null = null;
   // Snapshot of this Thread's prior read cursor when opened so the timeline can
   // draw the "New since last visit" divider even after `onMarkThreadRead` clears
   // the live unread state.
@@ -700,6 +720,13 @@ export default function ThreadView(props: ThreadViewProps) {
       const group = key.slice(0, split);
       const thread = key.slice(split + 1);
       visitGeneration += 1;
+      threadTaskStatusGeneration += 1;
+      if (threadTaskStatusTimer !== null) {
+        clearTimeout(threadTaskStatusTimer);
+        threadTaskStatusTimer = null;
+      }
+      setThreadTaskStatus({});
+      setThreadTaskStatusCovered(new Set<string>());
       lastMarkedKey = "";
       setInitialReadSeq(
         untrack(() => {
@@ -814,9 +841,182 @@ export default function ThreadView(props: ThreadViewProps) {
   onCleanup(() => {
     generation += 1;
     visitGeneration += 1;
+    threadTaskStatusGeneration += 1;
+    if (threadTaskStatusTimer !== null) {
+      clearTimeout(threadTaskStatusTimer);
+      threadTaskStatusTimer = null;
+    }
     loadingInFlight = false;
     disposed = true;
   });
+  const TASK_STATUS_REFRESH_BATCH = 40;
+  const chunked = <T,>(items: readonly T[], size: number): T[][] => {
+    const chunks: T[][] = [];
+    for (let index = 0; index < items.length; index += size) {
+      chunks.push(items.slice(index, index + size));
+    }
+    return chunks;
+  };
+  const threadTaskTargets = createMemo(() => {
+    const tasks: string[] = [];
+    const threads: Array<{ group: string; thread: string }> = [];
+    const addTask = (id: string | undefined) => {
+      if (id && !tasks.includes(id)) tasks.push(id);
+    };
+    const addThread = (group: string, thread: string) => {
+      if (!threads.some((item) => item.group === group && item.thread === thread)) {
+        threads.push({ group, thread });
+      }
+    };
+    for (const message of messages()) {
+      const card = message.card;
+      if (!card) continue;
+      if (card.kind === TASK_REF_CARD_KIND) {
+        const reference = taskRefCardReference(card);
+        if (reference) addTask(reference.task);
+      } else if (card.kind === TASK_LIST_CARD_KIND) {
+        const input = parseTaskListCardInput(card);
+        if (!input) continue;
+        for (const item of input.items) {
+          if (item.kind === "task") addTask(item.task);
+          else addThread(item.group, item.thread);
+        }
+      }
+    }
+    return { tasks, threads };
+  });
+  const threadUnhydratedTargets = createMemo(() => {
+    const covered = threadTaskStatusCovered();
+    const tasks: string[] = [];
+    const threads: Array<{ group: string; thread: string }> = [];
+    const addTask = (id: string | undefined) => {
+      if (id && !tasks.includes(id)) tasks.push(id);
+    };
+    const addThread = (group: string, thread: string) => {
+      if (!threads.some((item) => item.group === group && item.thread === thread)) {
+        threads.push({ group, thread });
+      }
+    };
+    for (const message of messages()) {
+      const card = message.card;
+      if (!card) continue;
+      const hydration = message.task_status;
+      const hydrated = (predicate: (entry: TaskStatusEntryHydration) => boolean) =>
+        hydration?.items.some(predicate) === true;
+      if (card.kind === TASK_REF_CARD_KIND) {
+        const reference = taskRefCardReference(card);
+        if (!reference) continue;
+        const key = `task:${reference.task}`;
+        if (covered.has(key)) continue;
+        if (!hydrated((entry) => entry.kind === "task" && entry.task === reference.task)) {
+          addTask(reference.task);
+        }
+      } else if (card.kind === TASK_LIST_CARD_KIND) {
+        const input = parseTaskListCardInput(card);
+        if (!input) continue;
+        for (const item of input.items) {
+          const key =
+            item.kind === "task"
+              ? `task:${item.task ?? ""}`
+              : `thread:${item.group}:${item.thread}`;
+          if (covered.has(key)) continue;
+          if (item.kind === "task") {
+            if (!hydrated((entry) => entry.kind === "task" && entry.task === item.task)) {
+              addTask(item.task);
+            }
+          } else if (
+            !hydrated(
+              (entry) =>
+                entry.kind === "thread" &&
+                entry.group === item.group &&
+                entry.thread === item.thread,
+            )
+          ) {
+            addThread(item.group, item.thread);
+          }
+        }
+      }
+    }
+    return { tasks, threads };
+  });
+  createEffect(
+    () => {
+      if (!loaded()) return null;
+      const targets = threadTaskTargets();
+      const unhydrated = threadUnhydratedTargets();
+      return {
+        group: props.group.id,
+        thread: props.thread,
+        targets,
+        unhydrated,
+        events: view.workspace.taskEvents() ?? 0,
+        key: `${JSON.stringify(targets)}\0${JSON.stringify(unhydrated)}`,
+      };
+    },
+    (state, previous) => {
+      if (state === null) return;
+      const hasTargets = state.targets.tasks.length > 0 || state.targets.threads.length > 0;
+      if (!hasTargets) {
+        threadTaskStatusGeneration += 1;
+        if (threadTaskStatusTimer !== null) {
+          clearTimeout(threadTaskStatusTimer);
+          threadTaskStatusTimer = null;
+        }
+        return;
+      }
+      const hasUnhydrated =
+        state.unhydrated.tasks.length > 0 || state.unhydrated.threads.length > 0;
+      const switched =
+        previous == null || previous.group !== state.group || previous.thread !== state.thread;
+      const eventsAdvanced =
+        previous != null && state.events > 0 && state.events !== previous.events;
+      const changed = switched || previous?.key !== state.key;
+      if (switched && !hasUnhydrated) return;
+      if (!eventsAdvanced && !(hasUnhydrated && changed)) return;
+      const current = ++threadTaskStatusGeneration;
+      if (threadTaskStatusTimer !== null) clearTimeout(threadTaskStatusTimer);
+      threadTaskStatusTimer = setTimeout(() => {
+        threadTaskStatusTimer = null;
+        if (current !== threadTaskStatusGeneration) return;
+        const payloads: Array<{
+          tasks?: string[];
+          threads?: Array<{ group: string; thread: string }>;
+        }> = [];
+        for (const tasks of chunked(state.targets.tasks, TASK_STATUS_REFRESH_BATCH)) {
+          payloads.push({ tasks });
+        }
+        for (const threads of chunked(state.targets.threads, TASK_STATUS_REFRESH_BATCH)) {
+          payloads.push({ threads });
+        }
+        const requested = new Set<string>();
+        for (const task of state.targets.tasks) requested.add(`task:${task}`);
+        for (const thread of state.targets.threads) {
+          requested.add(`thread:${thread.group}:${thread.thread}`);
+        }
+        void Promise.all(
+          payloads.map((payload) =>
+            view.workspace.commands.command("task_status_refresh", payload),
+          ),
+        )
+          .then((results) => {
+            if (current !== threadTaskStatusGeneration) return;
+            const next: Record<string, TaskStatusEntryHydration> = {};
+            for (const result of results) {
+              for (const entry of result?.items ?? []) {
+                const entryKey =
+                  entry.kind === "task"
+                    ? `task:${entry.task ?? ""}`
+                    : `thread:${entry.group}:${entry.thread}`;
+                next[entryKey] = entry;
+              }
+            }
+            setThreadTaskStatus(next);
+            setThreadTaskStatusCovered(requested);
+          })
+          .catch(() => {});
+      }, 80);
+    },
+  );
 
   const messageIds = createMemo(() => new Set(messages().map((message) => message.id)));
   const runIds = createMemo(
@@ -1240,6 +1440,26 @@ export default function ThreadView(props: ThreadViewProps) {
       .sort(compareWaitingEntries);
   });
   const threadWaitIds = createMemo(() => threadWaitingEntries().map((entry) => attentionId(entry)));
+  // Keep the local live projection aligned with the server hydrator: strip
+  // control/bidi characters, bound lengths, and pick the same wait priority
+  // (Approval > Credential > Question > Control).
+  function sanitizeLiveCardText(raw: string, maxChars = 80): string {
+    return sanitizeTaskStatusText(raw, maxChars);
+  }
+  function serverWaitPriority(kind: AttentionEntry["kind"]): number {
+    switch (kind) {
+      case "approval":
+        return 0;
+      case "credential":
+        return 1;
+      case "question":
+        return 2;
+      case "control_request":
+        return 3;
+      default:
+        return 4;
+    }
+  }
   const threadVisibleWaits = createWaitCardVisibility({
     // The Question dock sits beside the Thread's scroll container, so the
     // whole Thread is the visibility surface; clipping ancestors still bound
@@ -1659,6 +1879,137 @@ export default function ThreadView(props: ThreadViewProps) {
       connectionUncertain: connectionUncertain(),
     });
   });
+  // Live projection of the Task bound to this Thread, overlaid on embedded
+  // `task_detail` Cards so a Task that completes while the Thread is open flips
+  // the original Card in place without changing the Message or its facts.
+  const liveTaskStatusEntry = createMemo<TaskStatusEntryHydration | null>(() => {
+    const task = boundTask();
+    if (!task) return null;
+    const threadSummary = summary();
+    const live = taskLive();
+    const waitingEntries = threadWaitingEntries();
+    const bots = view.team.bots() ?? [];
+    const assigneeId = task.claimed_by ?? task.assignee ?? undefined;
+    const assigneeName = assigneeId ? bots.find((bot) => bot.id === assigneeId)?.name : undefined;
+    const unfinishedNeeds = task.needs
+      .map((id) => props.tasks.find((candidate) => candidate.task === id))
+      .filter(
+        (candidate): candidate is TaskView =>
+          candidate !== undefined && candidate.state !== "completed",
+      );
+    const firstWait = [...waitingEntries].sort(
+      (left, right) =>
+        serverWaitPriority(left.kind) - serverWaitPriority(right.kind) ||
+        attentionId(left).localeCompare(attentionId(right)),
+    )[0];
+    const waitKind =
+      firstWait === undefined
+        ? undefined
+        : firstWait.kind === "control_request"
+          ? "control"
+          : firstWait.kind;
+    const title = sanitizeLiveCardText(
+      task.title?.trim() || threadSummary?.thread.preview?.trim() || "",
+      120,
+    );
+    const stateReason = sanitizeLiveCardText(task.state_reason ?? "");
+    const lastActivity =
+      live?.lastActivity ?? threadSummary?.thread.latest?.at ?? threadSummary?.thread.last_activity;
+    return {
+      kind: "task",
+      task: task.task,
+      group: task.group,
+      thread: task.thread,
+      title,
+      group_name: props.group.name,
+      group_bot_count: assignableBots(props.group, bots).length,
+      state: task.state,
+      activity: live?.activity ?? "idle",
+      ...(firstWait && waitKind
+        ? {
+            active_wait: {
+              id: attentionId(firstWait),
+              kind: waitKind,
+              summary: sanitizeLiveCardText(firstWait.detail),
+            },
+          }
+        : {}),
+      ...(lastActivity ? { last_activity: lastActivity } : {}),
+      ...(stateReason ? { state_reason: stateReason } : {}),
+      ...(task.state === "waiting"
+        ? {
+            waiting_on_count: unfinishedNeeds.length,
+            ...(unfinishedNeeds[0]
+              ? (() => {
+                  const title = sanitizeLiveCardText(
+                    unfinishedNeeds[0].title?.trim() ||
+                      props.titles?.[unfinishedNeeds[0].thread] ||
+                      "",
+                    120,
+                  );
+                  return title ? { waiting_on_title: title } : {};
+                })()
+              : {}),
+          }
+        : {}),
+      ...(assigneeId ? { assignee_id: assigneeId } : {}),
+      ...(assigneeName ? { assignee_name: assigneeName } : {}),
+    };
+  });
+  function taskStatusForThreadMessage(message: Message): TaskStatusHydration | null | undefined {
+    const card = message.card;
+    if (!card) return undefined;
+    if (card.kind === TASK_DETAIL_CARD_KIND) {
+      const input = parseTaskDetailCardInput(card);
+      const task = boundTask();
+      const live = liveTaskStatusEntry();
+      if (!input || !task || input.task !== task.task || !live) return undefined;
+      return { items: [live], hidden: false };
+    }
+    const covered = threadTaskStatusCovered();
+    const cached = threadTaskStatus();
+    const server = message.task_status;
+    if (card.kind === TASK_REF_CARD_KIND) {
+      const reference = taskRefCardReference(card);
+      if (!reference) return undefined;
+      const key = `task:${reference.task}`;
+      if (covered.has(key)) {
+        const entry = cached[key];
+        return entry ? { items: [entry], hidden: false } : null;
+      }
+      const entry = server?.items.find(
+        (item) => item.kind === "task" && item.task === reference.task,
+      );
+      return entry ? { items: [entry], hidden: false } : null;
+    }
+    if (card.kind === TASK_LIST_CARD_KIND) {
+      if (taskListCardHasEmptyItems(card) || server?.hidden === true) {
+        return { items: [], hidden: true };
+      }
+      const input = parseTaskListCardInput(card);
+      if (!input) return undefined;
+      const items: TaskStatusEntryHydration[] = [];
+      for (const item of input.items) {
+        const key =
+          item.kind === "task" ? `task:${item.task ?? ""}` : `thread:${item.group}:${item.thread}`;
+        if (covered.has(key)) {
+          const entry = cached[key];
+          if (entry) items.push(entry);
+          continue;
+        }
+        const entry = server?.items.find((candidate) =>
+          item.kind === "task"
+            ? candidate.kind === "task" && candidate.task === item.task
+            : candidate.kind === "thread" &&
+              candidate.group === item.group &&
+              candidate.thread === item.thread,
+        );
+        if (entry) items.push(entry);
+      }
+      return { items, hidden: items.length === 0 };
+    }
+    return undefined;
+  }
   const taskPresentation = createMemo(() =>
     threadTaskPresentation({
       task: boundTask(),
@@ -1900,6 +2251,9 @@ export default function ThreadView(props: ThreadViewProps) {
     },
     get titles() {
       return props.titles;
+    },
+    get taskStatusOf() {
+      return taskStatusForThreadMessage;
     },
     get hideEmpty() {
       return view.chrome.mobile() === true && rootCollapsible();

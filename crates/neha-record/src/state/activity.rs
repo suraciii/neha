@@ -12,7 +12,7 @@ use std::collections::{HashMap, HashSet};
 use neha::entity_ref::sanitize_display_text;
 use neha::id::Id;
 use neha::record::{Author, RunStatus};
-use serde::{Deserialize, Serialize};
+pub use neha::surface::{LiveActivity, WaitingKind};
 
 use super::waits::{ActiveWait, WaitSlots};
 use super::{ChatStatus, RunView, State, StateAccess, ThreadView};
@@ -20,34 +20,6 @@ use super::{ChatStatus, RunView, State, StateAccess, ThreadView};
 /// Bounded character count for the latest reply preview attached to Thread and
 /// Task summaries.
 pub const MAX_LATEST_PREVIEW_CHARS: usize = 120;
-
-/// Live execution state derived for a Thread at read time (never persisted).
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LiveActivity {
-    /// A waiting Run needs human input (Approval, Question, Credential, or Control).
-    Waiting,
-    /// An active Run or running Background process is advancing this Thread.
-    Running,
-    /// Not waiting or running, and the Thread's latest top-level Run failed.
-    Failed,
-    /// No waiting request, no active Run, no running Background process, and no failed latest Run.
-    Idle,
-}
-
-/// Which kind of human input a `Waiting` Thread is blocked on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum WaitingKind {
-    /// Waiting on a tool/action Approval.
-    Approval,
-    /// Waiting on a Vault Credential request.
-    Credential,
-    /// Waiting on a Bot Question.
-    Question,
-    /// Waiting on Screen control / takeover.
-    Control,
-}
 
 impl From<ActiveWait> for WaitingKind {
     fn from(wait: ActiveWait) -> Self {

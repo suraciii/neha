@@ -26,6 +26,7 @@ import type {
   Message,
   QuestionView,
   RunActivity,
+  TaskStatusHydration,
   TaskView,
   ThreadSummary,
 } from "@/shared/api";
@@ -190,8 +191,8 @@ export interface MessageTimelineView {
   // non-self Message newer than this cursor.
   unreadAfterSeq?: string | null;
   canTrackFromChat?: boolean;
-  // Optional live Task lookup so embedded `task_ref` Cards update live on Task events.
-  liveTaskOf?: (taskId: string) => TaskView | null | undefined;
+  // Optional live Task Status hydration override for embedded Task Status Cards.
+  taskStatusOf?: (message: Message) => TaskStatusHydration | null | undefined;
   /**
    * The verified coding-conversation action for one Message, when the host
    * found readable work related to it (its origin, or its Group topic).
@@ -408,7 +409,15 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   // marks out of the stream while the pending Card freezes in place.
   const visibleRows = createMemo(() => {
     const views = skillSaveCards();
-    return props.timeline.rows().filter((row) => views.get(row.message.id)?.hidden !== true);
+    return props.timeline.rows().filter((row) => {
+      const message = row.message;
+      const hiddenBareTaskList =
+        message.card?.kind === "task_list" &&
+        message.task_status?.hidden === true &&
+        message.text.trim() === "" &&
+        messageFiles(message).length === 0;
+      return views.get(message.id)?.hidden !== true && !hiddenBareTaskList;
+    });
   });
   // The original stream position of each row, since the visible list drops a
   // hidden Skill save row while approval Cards still place by the full stream.

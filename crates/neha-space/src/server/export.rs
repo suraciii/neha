@@ -641,6 +641,7 @@ mod tests {
         let pages = HashMap::new();
         let budget = 256;
         let msg = MessageView {
+            task_status: None,
             seq: Seq::from_i64(1).unwrap(),
             id: Id::new(),
             chat: Id::new(),

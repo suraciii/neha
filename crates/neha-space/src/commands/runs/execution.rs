@@ -1873,6 +1873,14 @@ pub(crate) async fn offered_tools_with(
                 )
             })
         });
+    let task_status_visible = state
+        .read()
+        .is_ok_and(|state| task_status_visible_for_run(&state, bot, acting, chat));
+    if !task_status_visible {
+        offered
+            .tools
+            .retain(|tool| tool.name != neha_loop::tools::PRESENT_TASK_STATUS);
+    }
     if !in_group {
         if cross_container_read {
             offered.tools.retain(|tool| {
@@ -1908,6 +1916,37 @@ pub(crate) async fn offered_tools_with(
         self_containers::self_containers_tools_open(state, bot, acting, chat, run);
     attach_authoring_groups(&mut offered, skill_open, template_open, containers_open);
     offered
+}
+
+/// Whether one Run may see the `present_task_status` tool.
+///
+/// Every Group or Board conversation offers it. In a 1:1 Chat only the User's
+/// Primary Bot, or a dedicated Bot that can read at least one Group or Board
+/// with that User, sees it; an ordinary private Bot with no task surface
+/// keeps the tool out of its prompt and schemas.
+fn task_status_visible_for_run(
+    state: &neha_record::state::State,
+    bot: Id,
+    acting: Id,
+    chat: Option<Id>,
+) -> bool {
+    use neha_record::state::StateAccess as _;
+    if let Some(chat) = chat {
+        if state.is_threaded_container(chat) {
+            return true;
+        }
+    } else {
+        return true;
+    }
+    if state.primary_bot(acting) == Some(bot) {
+        return true;
+    }
+    let manages = state.manages_space(bot, acting);
+    let readable = |id: Id| {
+        state.reads_container(id, acting)
+            && (manages || state.bot_container_role(id, bot).is_some())
+    };
+    state.groups.keys().any(|&id| readable(id)) || state.boards.keys().any(|&id| readable(id))
 }
 
 /// Adds the on-demand authoring groups one Run may load.
@@ -1949,7 +1988,8 @@ mod tests {
     use serde_json::json;
 
     use super::{
-        OfferedTools, attach_authoring_groups, offer_subagent_tools, worker_computer_availability,
+        OfferedTools, attach_authoring_groups, offer_subagent_tools, task_status_visible_for_run,
+        worker_computer_availability,
     };
     use crate::workers::{WorkerConfig, WorkerPhase, WorkerRuntime};
     use neha_bot::run::HostedComputerAvailability;
@@ -2077,6 +2117,10 @@ mod tests {
             "a non-Subagent Run receives present_widget"
         );
         assert!(
+            names(&parent).contains(&neha_loop::tools::PRESENT_TASK_STATUS),
+            "a non-Subagent Run starts with present_task_status before visibility filtering"
+        );
+        assert!(
             parent.interactive_widgets,
             "a non-Subagent Run preserves interactive_widgets capability"
         );
@@ -2095,9 +2139,100 @@ mod tests {
             "a Subagent never receives present_widget"
         );
         assert!(
+            !names(&child).contains(&neha_loop::tools::PRESENT_TASK_STATUS),
+            "a Subagent never receives present_task_status"
+        );
+        assert!(
             !child.interactive_widgets,
             "a Subagent clears interactive_widgets capability"
         );
+    }
+
+    #[tokio::test]
+    async fn present_task_status_is_offered_only_when_the_run_can_see_tasks() {
+        use crate::commands::fixtures::TestSpace;
+        use neha::record::{EventDraft, EventKind};
+        use neha_record::state::StateAccess as _;
+
+        let space = TestSpace::open().await;
+        let owner = Id::new();
+        let computer = Id::new();
+        let primary = Id::new();
+        let dedicated = Id::new();
+        let outsider = Id::new();
+        let primary_chat = Id::new();
+        let dedicated_chat = Id::new();
+        let outsider_chat = Id::new();
+        let group = Id::new();
+        let by = neha::record::Author::User(owner);
+        let mut drafts = vec![EventDraft::new(
+            EventKind::UserJoined,
+            by,
+            json!({"display_name": "Ada", "is_admin": true}),
+        )];
+        for (bot, name, chat) in [
+            (primary, "Neha", primary_chat),
+            (dedicated, "Helper", dedicated_chat),
+            (outsider, "Private", outsider_chat),
+        ] {
+            let bot_computer = Id::new();
+            drafts.push(EventDraft::new(
+                EventKind::ComputerCreated,
+                by,
+                json!({"computer": bot_computer, "owner": owner, "kind": "hosted",
+                       "workspace": "/tmp/workspace"}),
+            ));
+            drafts.push(EventDraft::new(
+                EventKind::BotCreated,
+                by,
+                json!({"bot": bot, "owner": owner, "name": name, "computer": bot_computer,
+                       "chat": chat}),
+            ));
+        }
+        drafts.push(EventDraft::new(
+            EventKind::GroupCreated,
+            by,
+            json!({"group": group, "owner": owner, "name": "Launch"}),
+        ));
+        drafts.push(EventDraft::new(
+            EventKind::GroupGrantSet,
+            by,
+            json!({"group": group, "principal": {"kind": "bot", "id": dedicated}, "role": "post"}),
+        ));
+        let _ = computer;
+        space
+            .record(Id::new(), "task-status-visibility", drafts, json!({}))
+            .await;
+        {
+            let mut state = space.plane.state.write().unwrap();
+            state.primary_bots.insert(owner, primary);
+        }
+        let state = space.plane.state.read().unwrap();
+        assert!(task_status_visible_for_run(
+            &state,
+            primary,
+            owner,
+            Some(primary_chat)
+        ));
+        assert!(task_status_visible_for_run(
+            &state,
+            dedicated,
+            owner,
+            Some(dedicated_chat)
+        ));
+        assert!(!task_status_visible_for_run(
+            &state,
+            outsider,
+            owner,
+            Some(outsider_chat)
+        ));
+        assert!(task_status_visible_for_run(
+            &state,
+            outsider,
+            owner,
+            Some(group)
+        ));
+        let _ = state.is_threaded_container(group);
     }
 
     #[test]

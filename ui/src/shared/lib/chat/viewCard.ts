@@ -475,12 +475,95 @@ export function widgetCardPlainText(card: Card | null | undefined): string | und
  * Single-line summary of a `view` or `widget` Card for live previews.
  */
 export function cardSummary(card: Card | null | undefined): string {
-  return viewCardSummary(card) || widgetCardSummary(card);
+  return viewCardSummary(card) || widgetCardSummary(card) || taskStatusCardSummary(card);
 }
 
 /**
  * Plain-text copy projection of a `view` or `widget` Card.
  */
 export function cardPlainText(card: Card | null | undefined): string | undefined {
-  return viewCardPlainText(card) ?? widgetCardPlainText(card);
+  return viewCardPlainText(card) ?? widgetCardPlainText(card) ?? taskStatusCardPlainText(card);
+}
+
+const TASK_REF_KIND = "task_ref";
+const TASK_LIST_KIND = "task_list";
+const TASK_DETAIL_KIND = "task_detail";
+
+function taskText(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed === "" ? undefined : trimmed;
+}
+
+function taskStatusCardSummary(card: Card | null | undefined): string {
+  if (
+    !card ||
+    (card.kind !== TASK_REF_KIND && card.kind !== TASK_LIST_KIND && card.kind !== TASK_DETAIL_KIND)
+  ) {
+    return "";
+  }
+  const input = asObject(card.input);
+  if (!input) return "";
+  if (card.kind === TASK_REF_KIND || card.kind === TASK_LIST_KIND) {
+    if (card.kind === TASK_LIST_KIND) {
+      const items = Array.isArray(input.items) ? input.items : [];
+      if (items.length === 0) return "";
+    }
+    return taskText(input.title) ?? "";
+  }
+  const failure = asObject(input.failure);
+  const reason = taskText(failure?.reason);
+  if (reason) return reason;
+  const completed = Array.isArray(input.completed) ? input.completed : [];
+  for (const item of completed) {
+    const text = taskText(asObject(item)?.text);
+    if (text) return text;
+  }
+  const nextSteps = Array.isArray(input.next_steps) ? input.next_steps : [];
+  for (const step of nextSteps) {
+    const text = taskText(asObject(step)?.text);
+    if (text) return text;
+  }
+  return "";
+}
+
+function taskStatusCardPlainText(card: Card | null | undefined): string | undefined {
+  if (!card) return undefined;
+  if (card.kind === TASK_REF_KIND) {
+    const input = asObject(card.input);
+    return taskText(input?.title);
+  }
+  if (card.kind === TASK_LIST_KIND) {
+    const input = asObject(card.input);
+    if (!input) return undefined;
+    const title = taskText(input.title);
+    const items = Array.isArray(input.items) ? input.items : [];
+    if (items.length === 0) return undefined;
+    const lines = items
+      .map((item) => taskText(asObject(item)?.title))
+      .filter((value): value is string => value !== undefined)
+      .map((value) => `- ${value}`);
+    const body = [title, ...lines].filter((value): value is string => Boolean(value));
+    return body.length > 0 ? body.join("\n") : undefined;
+  }
+  if (card.kind === TASK_DETAIL_KIND) {
+    const input = asObject(card.input);
+    if (!input) return undefined;
+    const lines: string[] = [];
+    const failure = asObject(input.failure);
+    const reason = taskText(failure?.reason);
+    if (reason) lines.push(reason);
+    const completed = Array.isArray(input.completed) ? input.completed : [];
+    for (const item of completed) {
+      const text = taskText(asObject(item)?.text);
+      if (text) lines.push(`- ${text}`);
+    }
+    const nextSteps = Array.isArray(input.next_steps) ? input.next_steps : [];
+    for (const step of nextSteps) {
+      const text = taskText(asObject(step)?.text);
+      if (text) lines.push(`- ${text}`);
+    }
+    return lines.length > 0 ? lines.join("\n") : undefined;
+  }
+  return undefined;
 }

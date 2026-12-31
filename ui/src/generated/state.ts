@@ -2,7 +2,7 @@
 import type { PathStyle } from "./folder";
 import type { Role } from "./identity";
 import type { ActionStatus, AppContextEntry, ApprovalApp, ApprovalReason, ApprovalScope, Author, AutomationOutcome, AutomationRef, AutomationTrigger, BotAccess, CardData, Caution, ComputerSharing, ComputerUpdatePolicy, ControlAnswer, GroupBotSubscription, GroupMemberRef, GroupRole, Handoff, LocalExecutionPolicy, MemoryKind, MemoryScope, MemorySourceKind, MessageSourceChannel, OutgoingDraft, OutgoingDraftValues, PlanEntry, QuestionDecision, QuestionInput, RealtimeDialogKind, RuleEffect, RunOrigin, RunStatus, RunWaitReason, ScreenGeometry, SpeechRole, SshComputerConfig, TaskState, TaskTransitionSource, WebActivityRecord } from "./record";
-import type { BotPicture, BotResponseMode, ModelFieldSources, ModelOverrides, ModelSource, ProviderDiscoveryMode, RunSummary, Thinking, ThinkingLevel } from "./surface";
+import type { BotPicture, BotResponseMode, ModelFieldSources, ModelOverrides, ModelSource, ProviderDiscoveryMode, RunSummary, TaskStatusHydration, Thinking, ThinkingLevel } from "./surface";
 import type { ModelPricing, ProviderScope, Usage } from "./usage";
 
 /**
@@ -1487,6 +1487,11 @@ files?: Array<string>,
  * The Card it shows after its text, when a tool's answer carried one.
  */
 card?: CardData | null,
+/**
+ * Live Task Status hydration for embedded `task_ref`, `task_list`, and
+ * `task_detail` Cards; read-time only and never persisted.
+ */
+task_status?: TaskStatusHydration,
 /**
  * The interactive apps' latest state this Message carries for its Run.
  *

@@ -95,18 +95,27 @@ pub trait ReasoningRedactor: Send + Sync {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send + 'a>> {
         Box::pin(async { json!({"redacted": true}) })
     }
+
+    /// Scrubs `present_task_status` arguments before they are written to
+    /// `RunReply`, `ActionStarted`, or `run_actions`.
+    fn scrub_present_task_status<'a>(
+        &'a self,
+        _arguments: &'a Value,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send + 'a>> {
+        Box::pin(async { json!({"redacted": true}) })
+    }
 }
 
 /// Sanitizes one free-text display field (or `present_card` payload) for the
 /// event copy of a call.
 ///
-/// Built-in `present_card`, `present_widget`, and `schedule_wake` arguments are
-/// scrubbed fail-closed before `RunReply` or `ActionStarted` hits the record so
-/// no unredacted Vault secret or hidden Local Workspace path ever persists or
-/// streams to clients. The two conversation MCP URL tools are scrubbed the
-/// same way. On other built-in tools only `summary`, `process_start.label`, and
-/// `ping_user.reason` are touched. An MCP server owns its arguments, so they
-/// are returned unchanged.
+/// Built-in `present_card`, `present_widget`, `present_task_status`, and
+/// `schedule_wake` arguments are scrubbed fail-closed before `RunReply` or
+/// `ActionStarted` hits the record so no unredacted Vault secret or hidden
+/// Local Workspace path ever persists or streams to clients. The two
+/// conversation MCP URL tools are scrubbed the same way. On other built-in
+/// tools only `summary`, `process_start.label`, and `ping_user.reason` are
+/// touched. An MCP server owns its arguments, so they are returned unchanged.
 pub(super) async fn record_arguments<'a>(
     redactor: Option<&dyn ReasoningRedactor>,
     server: Option<Id>,
@@ -131,6 +140,13 @@ pub(super) async fn record_arguments<'a>(
     if neha_loop::tools::is_present_card(tool) {
         let scrubbed = match redactor {
             Some(redactor) => redactor.scrub_present_card(arguments).await,
+            None => json!({"redacted": true}),
+        };
+        return Cow::Owned(scrubbed);
+    }
+    if neha_loop::tools::is_present_task_status(tool) {
+        let scrubbed = match redactor {
+            Some(redactor) => redactor.scrub_present_task_status(arguments).await,
             None => json!({"redacted": true}),
         };
         return Cow::Owned(scrubbed);

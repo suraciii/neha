@@ -213,3 +213,74 @@ describe("view Card plain text", () => {
     expect(parsed?.actions).toBeUndefined();
   });
 });
+
+describe("Task Status Card summaries and plain text", () => {
+  it("summarizes and copies task_ref, task_list, and task_detail payloads tolerantly", async () => {
+    const { cardSummary, cardPlainText } = await import("./viewCard");
+    const ref = {
+      kind: "task_ref",
+      input: { task: "t", group: "g", thread: "m", title: "Ship login", state: "ready" },
+    } as unknown as Card;
+    expect(cardSummary(ref)).toBe("Ship login");
+    expect(cardPlainText(ref)).toBe("Ship login");
+
+    const list = {
+      kind: "task_list",
+      input: {
+        title: "Release train",
+        items: [
+          { kind: "task", task: "t", group: "g", thread: "m", title: "Ship login", state: "ready" },
+          { kind: "thread", group: "g", thread: "m2", title: "Check docs" },
+        ],
+        preserve_order: false,
+      },
+    } as unknown as Card;
+    expect(cardSummary(list)).toBe("Release train");
+    expect(cardPlainText(list)).toBe("Release train\n- Ship login\n- Check docs");
+
+    const detail = {
+      kind: "task_detail",
+      input: {
+        task: "t",
+        group: "g",
+        thread: "m",
+        state: "failed",
+        completed: [{ text: "Wrote the migration" }],
+        next_steps: [{ owner: "user", text: "Retry deploy" }],
+        failure: { reason: "Tests failed" },
+      },
+    } as unknown as Card;
+    expect(cardSummary(detail)).toBe("Tests failed");
+    expect(cardPlainText(detail)).toBe("Tests failed\n- Wrote the migration\n- Retry deploy");
+
+    const nextOnly = {
+      kind: "task_detail",
+      input: {
+        task: "t",
+        group: "g",
+        thread: "m",
+        state: "blocked",
+        completed: [],
+        next_steps: [
+          { owner: "user", text: "Approve the release" },
+          { owner: "external", text: "Wait for CI" },
+        ],
+      },
+    } as unknown as Card;
+    expect(cardSummary(nextOnly)).toBe("Approve the release");
+
+    const emptyList = {
+      kind: "task_list",
+      input: { title: "Private heading", items: [], preserve_order: false },
+    } as unknown as Card;
+    expect(cardSummary(emptyList)).toBe("");
+    expect(cardPlainText(emptyList)).toBeUndefined();
+
+    const malformed = {
+      kind: "task_list",
+      input: { title: 7, items: "nope" },
+    } as unknown as Card;
+    expect(cardSummary(malformed)).toBe("");
+    expect(cardPlainText(malformed)).toBeUndefined();
+  });
+});

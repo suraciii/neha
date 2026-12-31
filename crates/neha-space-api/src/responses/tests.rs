@@ -523,6 +523,10 @@ fn every_command_variant_has_a_declared_result() {
                 result_type("task_show").expect("the map answers task_show");
                 "task_show"
             }
+            CommandCall::TaskStatusRefresh { .. } => {
+                result_type("task_status_refresh").expect("the map answers task_status_refresh");
+                "task_status_refresh"
+            }
             CommandCall::TaskCancel { .. } => {
                 result_type("task_cancel").expect("the map answers task_cancel");
                 "task_cancel"
@@ -1624,7 +1628,7 @@ fn a_bot_template_result_reads_its_recorded_wire_shape() {
 fn result_map_pins_the_command_variant_count() {
     assert_eq!(
         commands().len(),
-        240,
+        241,
         "the result map and the CommandCall variants disagree; update this pin with the next variant"
     );
 }

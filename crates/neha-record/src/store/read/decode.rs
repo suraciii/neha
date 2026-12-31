@@ -290,6 +290,7 @@ impl MessageRow {
             file: files.first().copied(),
             files,
             card: optional_json(self.card_json)?,
+            task_status: None,
             at: timestamp(self.at)?,
             seq: seq(self.seq)?,
             run: optional_id(self.run_id)?,

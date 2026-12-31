@@ -892,12 +892,11 @@ describe("Thread back navigation across containers", () => {
     const openInThread = async (title: string) => {
       const buttonInThread = await waitFor(() => {
         const found = within(threadPane(view)).getByRole<HTMLButtonElement>("button", {
-          name: "Open Thread",
+          name: new RegExp(`^Open Task: ${title}`),
         });
         if (!found.closest(`[data-task-ref]`)) throw new Error("no task_ref in thread");
         return found;
       });
-      void title;
       flush(() => fireEvent.click(buttonInThread));
     };
     await waitFor(() => expect(threadPane(view).textContent).toContain("Go to two"));

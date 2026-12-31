@@ -1980,6 +1980,7 @@ mod tests {
 
     fn message(chat: Id, thread: Option<Id>, seq: i64, at: Timestamp) -> MessageView {
         MessageView {
+            task_status: None,
             id: Id::new(),
             chat,
             author: Author::User(Id::new()),

@@ -4196,6 +4196,7 @@ mod tests {
 
         fn app_message(id: Id, thread_id: Option<Id>, card: Option<CardData>) -> MessageView {
             MessageView {
+                task_status: None,
                 id,
                 chat: Id::new(),
                 author: Author::Bot(Id::new()),
