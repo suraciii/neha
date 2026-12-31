@@ -387,7 +387,7 @@ describe("a personal Local Deployment", () => {
     expect(settings.querySelectorAll(".board-settings__choice")).toHaveLength(0);
     expect(
       [...settings.querySelectorAll("label")].some((known) =>
-        known.textContent?.includes("Add a User"),
+        known.textContent?.includes("Add a Member"),
       ),
     ).toBe(false);
     flush(() => fireEvent.click(button(view, "Close")));

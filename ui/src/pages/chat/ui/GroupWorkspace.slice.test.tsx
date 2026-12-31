@@ -336,7 +336,7 @@ describe("Group workspace messaging, mentions, files, handoffs, and composer sli
     await waitFor(() => expect(view.container.querySelector('[role="status"]')).toBeTruthy());
     expect(Object.keys(space.runs)).toHaveLength(2);
     expect(screen.getByRole("button", { name: "Attach a file" })).toBeTruthy();
-    expect(screen.queryByRole("button", { name: "Mention a User or Bot" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Mention a Member or Bot" })).toBeNull();
   });
 
   it("uploads a Group File and sends it with the Message", async () => {
