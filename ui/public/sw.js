@@ -33,6 +33,7 @@ const COPY = {
     summon_review: "Ready for your review.",
     summon: "Waiting for your reply.",
     summon_aggregate: "{N} more items need you.",
+    summon_aggregate_one: "1 more item needs you.",
     announcement: "Someone mentioned everyone.",
     title: {
       automation_stopped: "Automation stopped",
@@ -82,6 +83,7 @@ function notificationBody(kind, actor, count) {
   if (kind === "summon_aggregate") {
     const total =
       typeof count === "number" && Number.isFinite(count) && count > 0 ? Math.floor(count) : 1;
+    if (language === "en" && total === 1) return COPY.en.summon_aggregate_one;
     return COPY[language].summon_aggregate.replace("{N}", String(total));
   }
   const normalized = kind === "takeover" ? "control_request" : kind;

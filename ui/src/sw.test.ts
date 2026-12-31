@@ -799,12 +799,12 @@ describe("the installed shell worker", () => {
       title: "Neha",
       url: "/?requests=1",
       tag: "summon:batch",
-      count: 4,
+      count: 3,
     });
     expect(english.showNotification).toHaveBeenCalledWith(
       "Neha",
       expect.objectContaining({
-        body: "4 more items need you.",
+        body: "3 more items need you.",
         data: { url: "/?requests=1" },
         tag: "summon:batch",
       }),
@@ -815,18 +815,47 @@ describe("the installed shell worker", () => {
       kind: "summon_aggregate",
       title: "Neha",
       url: "/?requests=1",
-      count: 4,
+      count: 3,
     });
     expect(chinese.showNotification).toHaveBeenCalledWith(
       "Neha",
-      expect.objectContaining({ body: "还有 4 项等你处理。" }),
+      expect.objectContaining({ body: "还有 3 项等你处理。" }),
+    );
+
+    const singularEnglish = fakeWorker(async () => new Response("ok"));
+    await pushed(singularEnglish.handlers, {
+      kind: "summon_aggregate",
+      title: "Neha",
+      url: "/?requests=1",
+      tag: "summon:batch",
+      count: 1,
+    });
+    expect(singularEnglish.showNotification).toHaveBeenCalledWith(
+      "Neha",
+      expect.objectContaining({
+        body: "1 more item needs you.",
+        data: { url: "/?requests=1" },
+        tag: "summon:batch",
+      }),
+    );
+
+    const singularChinese = fakeWorker(async () => new Response("ok"), "zh-CN");
+    await pushed(singularChinese.handlers, {
+      kind: "summon_aggregate",
+      title: "Neha",
+      url: "/?requests=1",
+      count: 1,
+    });
+    expect(singularChinese.showNotification).toHaveBeenCalledWith(
+      "Neha",
+      expect.objectContaining({ body: "还有 1 项等你处理。" }),
     );
 
     const missingCount = fakeWorker(async () => new Response("ok"));
     await pushed(missingCount.handlers, { kind: "summon_aggregate", title: "Neha" });
     expect(missingCount.showNotification).toHaveBeenCalledWith(
       "Neha",
-      expect.objectContaining({ body: "1 more items need you." }),
+      expect.objectContaining({ body: "1 more item needs you." }),
     );
 
     const zeroCount = fakeWorker(async () => new Response("ok"), "zh-CN");

@@ -1718,7 +1718,6 @@ async fn process_batch(
     }
     *cursor = last;
     let notices = context.push.notices_batch(context, &events).await;
-    let now = tokio::time::Instant::now();
     for notice in notices {
         if notice.tier == NoticeTier::T1 {
             if storm.has_window(notice.account) {
@@ -1728,7 +1727,7 @@ async fn process_batch(
                 if delivered {
                     let window =
                         Duration::from_millis(context.push.storm_window_ms.load(Ordering::Relaxed));
-                    storm.open_window(notice.account, now, window);
+                    storm.open_window(notice.account, tokio::time::Instant::now(), window);
                 }
             }
         } else {
@@ -1739,6 +1738,21 @@ async fn process_batch(
         .push
         .processed
         .store(last.as_i64() as u64, Ordering::SeqCst);
+}
+
+/// Whether one notice is suppressed by the account's mutes or an active
+/// desktop lease. An aggregate already filtered its members individually in
+/// `flush_storm`, so its synthetic first-conversation scope must not drop the
+/// whole batch when that conversation's main stream is merely open.
+fn notice_suppressed(host: &dyn PushHost, state: &State, notice: &Notice) -> bool {
+    state.notification_muted(notice.account, notice.scope, notice.bot)
+        || (notice.kind != "summon_aggregate"
+            && host.suppresses(
+                notice.account,
+                notice.attention,
+                notice.conversation,
+                notice.thread,
+            ))
 }
 
 async fn process_notice(context: &PushContext, notice: &Notice) -> bool {
@@ -1788,13 +1802,7 @@ async fn process_notice(context: &PushContext, notice: &Notice) -> bool {
                             || notice.bot.is_none_or(|bot| {
                                 state.can_use_bot(bot, notice.account).is_some()
                             })));
-                let suppressed = state.notification_muted(notice.account, notice.scope, notice.bot)
-                    || context.host.suppresses(
-                        notice.account,
-                        notice.attention,
-                        notice.conversation,
-                        notice.thread,
-                    );
+                let suppressed = notice_suppressed(context.host.as_ref(), &state, notice);
                 (allowed, suppressed)
             }
             Err(_) => (false, false),
@@ -2519,7 +2527,7 @@ fn summon(event: &Event, state: &State, projections: &PushNotifications) -> Vec<
                 conversation: data.chat,
                 thread,
                 scope: notice_scope(container, data.chat, data.bot),
-                attention: crate::presence::NoticeKind::Address,
+                attention: crate::presence::NoticeKind::Result,
                 title: title.clone(),
                 kind,
                 url: url.clone(),
@@ -2671,7 +2679,7 @@ fn mentions(event: &Event, state: &State, projections: &PushNotifications) -> Ve
                 conversation: data.chat,
                 thread,
                 scope,
-                attention: crate::presence::NoticeKind::Address,
+                attention: crate::presence::NoticeKind::Result,
                 title: title.clone(),
                 kind: "announcement",
                 url: url.clone(),
@@ -2685,6 +2693,7 @@ fn mentions(event: &Event, state: &State, projections: &PushNotifications) -> Ve
     }
     users
         .into_iter()
+        .filter(|account| *account != author)
         .map(|account| Notice {
             account,
             actor: actor.clone(),

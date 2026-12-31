@@ -127,25 +127,31 @@ public final class PushPayloadTest {
         assertEquals("在等你回复。", blocked.notificationBody(true));
 
         PushPayload aggregate = PushPayload.parse(
-            "{\"kind\":\"summon_aggregate\",\"title\":\"Neha\",\"url\":\"/?requests=1\",\"tag\":\"summon:batch\",\"count\":4}"
+            "{\"kind\":\"summon_aggregate\",\"title\":\"Neha\",\"url\":\"/?requests=1\",\"tag\":\"summon:batch\",\"count\":3}"
         );
         assertEquals("Neha", aggregate.notificationTitle(false));
         assertEquals("Neha", aggregate.notificationTitle(true));
-        assertEquals("4 more items need you.", aggregate.notificationBody(false));
-        assertEquals("还有 4 项等你处理。", aggregate.notificationBody(true));
-        assertEquals(4, aggregate.count());
+        assertEquals("3 more items need you.", aggregate.notificationBody(false));
+        assertEquals("还有 3 项等你处理。", aggregate.notificationBody(true));
+        assertEquals(3, aggregate.count());
         assertEquals("summon:batch", aggregate.tag());
+
+        PushPayload aggregateOne = PushPayload.parse(
+            "{\"kind\":\"summon_aggregate\",\"title\":\"Neha\",\"count\":1}"
+        );
+        assertEquals("1 more item needs you.", aggregateOne.notificationBody(false));
+        assertEquals("还有 1 项等你处理。", aggregateOne.notificationBody(true));
 
         PushPayload aggregateWithoutCount = PushPayload.parse(
             "{\"kind\":\"summon_aggregate\",\"title\":\"Neha\"}"
         );
-        assertEquals("1 more items need you.", aggregateWithoutCount.notificationBody(false));
+        assertEquals("1 more item needs you.", aggregateWithoutCount.notificationBody(false));
         assertEquals("还有 1 项等你处理。", aggregateWithoutCount.notificationBody(true));
 
         PushPayload aggregateZeroCount = PushPayload.parse(
             "{\"kind\":\"summon_aggregate\",\"title\":\"Neha\",\"count\":0}"
         );
-        assertEquals("1 more items need you.", aggregateZeroCount.notificationBody(false));
+        assertEquals("1 more item needs you.", aggregateZeroCount.notificationBody(false));
         assertEquals("还有 1 项等你处理。", aggregateZeroCount.notificationBody(true));
 
         PushPayload announcement = PushPayload.parse(

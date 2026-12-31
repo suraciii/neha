@@ -244,9 +244,10 @@ final class PushPayload {
         }
         if ("summon_aggregate".equals(kind)) {
             int total = count > 0 ? count : 1;
-            return chinese
-                ? "还有 " + total + " 项等你处理。"
-                : total + " more items need you.";
+            if (chinese) {
+                return "还有 " + total + " 项等你处理。";
+            }
+            return total == 1 ? "1 more item needs you." : total + " more items need you.";
         }
         if ("summon_decision".equals(kind)) {
             return chinese ? "需要你的决定。" : "Needs your decision.";

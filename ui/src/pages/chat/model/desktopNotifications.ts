@@ -489,10 +489,15 @@ export function createDesktopNotifications(deps: DesktopNotificationsDeps): Desk
       };
       // Default Group/Board Task completion is T3a; only a failed Task is T1.
       if (data.state !== "failed") return;
-      if (event.acting !== accountId) return;
-      if (event.author.kind !== "bot" && typeof data.bot !== "string") return;
       const route = resolveTaskRoute(data.task);
-      if (route?.owner && route.owner !== accountId) return;
+      if (event.author.kind !== "bot" && typeof data.bot !== "string") return;
+      // The server addresses a failed Task to its owner; `acting` only fills
+      // in when the Task's route or owner is unknown.
+      if (route?.owner) {
+        if (route.owner !== accountId) return;
+      } else if (event.acting !== accountId) {
+        return;
+      }
       const chat =
         typeof data.group === "string"
           ? data.group

@@ -2022,6 +2022,48 @@ async fn group_audiences_follow_explicit_addresses_and_user_mentions() {
     assert_eq!(notices[0].account, other);
     assert_eq!(notices[0].kind, "announcement");
     assert_eq!(notices[0].tag, format!("update:{group}"));
+    assert_eq!(
+        notices[0].attention,
+        crate::presence::NoticeKind::Result,
+        "a T2 announcement is suppressed by any active desktop lease"
+    );
+    let clock = std::sync::Arc::new(neha_record::clock::ManualClock::default());
+    let presence = crate::presence::Presence::with_clock(clock);
+    let session = Id::new();
+    let connection = Id::new();
+    presence.connect(other, session, connection, None);
+    presence.report(other, connection, true, Some(Id::new()));
+    assert!(
+        presence.suppresses_thread(
+            other,
+            notices[0].attention,
+            notices[0].conversation,
+            notices[0].thread,
+        ),
+        "a lease on another conversation suppresses @all"
+    );
+
+    let mut direct_all = mentioned.clone();
+    direct_all.data["text"] = serde_json::json!("@all direct");
+    direct_all.data["all_bots"] = serde_json::json!(true);
+    direct_all.data["mentions"] = serde_json::json!([]);
+    let notices = push.notices(&direct_all, &state);
+    assert_eq!(
+        notices.len(),
+        1,
+        "all_bots broadcasts directly without naming every reader in mentions"
+    );
+    assert_eq!(notices[0].account, other);
+    assert_eq!(notices[0].kind, "announcement");
+
+    let mut self_mention = mentioned.clone();
+    self_mention.data["text"] = serde_json::json!("@Ada note");
+    self_mention.data["mentions"] = serde_json::json!([owner]);
+    assert!(
+        push.notices(&self_mention, &state).is_empty(),
+        "a non-broadcast mention never notifies its own author"
+    );
+
     all.data["text"] = serde_json::json!("ordinary post");
     all.data["mentions"] = serde_json::json!([]);
     assert!(push.notices(&all, &state).is_empty());
@@ -4029,8 +4071,23 @@ fn summon_added_maps_every_kind_to_a_tier_one_tagged_notice() {
         assert_eq!(notice.url, format!("/?chat={chat}&message={message}"));
         assert_eq!(notice.tier, NoticeTier::T1);
         assert_eq!(notice.scope, NotificationScope::Bot { bot });
+        assert_eq!(
+            notice.attention,
+            crate::presence::NoticeKind::Result,
+            "a soft summon is suppressed by any active desktop lease"
+        );
         assert!(!notice.title.contains("PRIVATE"));
         assert!(!notice.url.contains("PRIVATE"));
+        let clock = std::sync::Arc::new(neha_record::clock::ManualClock::default());
+        let presence = crate::presence::Presence::with_clock(clock);
+        let session = Id::new();
+        let connection = Id::new();
+        presence.connect(user, session, connection, None);
+        presence.report(user, connection, true, Some(Id::new()));
+        assert!(
+            presence.suppresses_thread(user, notice.attention, notice.conversation, notice.thread),
+            "a lease on another conversation suppresses the soft summon"
+        );
     }
 }
 
@@ -4170,6 +4227,50 @@ fn storm_folds_later_t1_into_one_aggregate_without_reopening() {
     storm.open_window(account, now + window, window);
     assert!(storm.flush_due(now + window + window).is_empty());
     assert!(!storm.has_window(account));
+}
+
+struct SuppressingHost;
+
+impl PushHost for SuppressingHost {
+    fn live_session_ids(&self, _account: Id) -> BoxFuture<'_, HashSet<Id>> {
+        Box::pin(async { HashSet::new() })
+    }
+
+    fn session_exists(&self, _account: Id, _session: Id) -> BoxFuture<'_, bool> {
+        Box::pin(async { false })
+    }
+
+    fn suppresses(
+        &self,
+        _account: Id,
+        _kind: NoticeKind,
+        _conversation: Id,
+        _thread: Option<Id>,
+    ) -> bool {
+        true
+    }
+}
+
+#[test]
+fn aggregate_notice_is_not_dropped_by_a_lease_on_the_first_conversation() {
+    let (state, account, _bot, chat, _run) = state();
+    let host = SuppressingHost;
+    let mut aggregate = storm_notice(account, "summon:batch", None);
+    aggregate.kind = "summon_aggregate";
+    aggregate.conversation = chat;
+    aggregate.attention = NoticeKind::Waiting;
+    aggregate.tier = NoticeTier::T2;
+    assert!(
+        !super::notice_suppressed(&host, state.hot(), &aggregate),
+        "flush_storm already filtered every member; the aggregate itself must survive"
+    );
+    let mut waiting = aggregate.clone();
+    waiting.kind = "approval";
+    assert!(super::notice_suppressed(&host, state.hot(), &waiting));
+    let mut summon = storm_notice(account, "summon:x", None);
+    summon.kind = "summon_decision";
+    summon.attention = NoticeKind::Result;
+    assert!(super::notice_suppressed(&host, state.hot(), &summon));
 }
 
 #[test]

@@ -2066,3 +2066,121 @@ describe("Group Thread live message routing", () => {
     expect(boardContentEvents).toBe(5);
   });
 });
+
+describe("Summon attention refreshes", () => {
+  function summonHost() {
+    const world = messageHost();
+    const queueAttentionRefresh = vi.fn();
+    world.host.scheduler = {
+      queueRefresh: world.host.scheduler.queueRefresh,
+      queueAttentionRefresh,
+    } as unknown as RecordHost["scheduler"];
+    return { ...world, queueAttentionRefresh };
+  }
+
+  function summonItem(conversation: string) {
+    return {
+      summon: "s1",
+      message: "m-s1",
+      conversation,
+      conversation_kind: "chat" as const,
+      bot: "b1",
+      run: "r1",
+      kind: "decision" as const,
+      reason: "Needs input",
+      waiting_on: "u1",
+      created_at: "2026-01-02T10:00:00.000Z",
+      seq: "1",
+    };
+  }
+
+  it("queues an attention refresh when a summon is added or dismissed", () => {
+    const world = summonHost();
+    handleRecordEvent(world.host, {
+      seq: "1",
+      kind: "neha.summon.added",
+      version: 1,
+      at: "2026-01-02T10:00:00.000Z",
+      author: { kind: "bot", id: "b1" },
+      acting: "u1",
+      data: {
+        summon: "s1",
+        message: "m-s1",
+        chat: "h1",
+        bot: "b1",
+        run: "r1",
+        acting: "u1",
+        kind: "decision",
+        reason: "Needs input",
+        users: ["u1"],
+        tasks: [],
+      },
+    } as unknown as RecordEvent);
+    expect(world.queueAttentionRefresh).toHaveBeenCalledTimes(1);
+
+    handleRecordEvent(world.host, {
+      seq: "2",
+      kind: "neha.summon.dismissed",
+      version: 1,
+      at: "2026-01-02T10:00:01.000Z",
+      author: { kind: "user", id: "u1" },
+      acting: "u1",
+      data: { summon: "s1", user: "u1", chat: "h1" },
+    } as unknown as RecordEvent);
+    expect(world.queueAttentionRefresh).toHaveBeenCalledTimes(2);
+    expect(world.host.desktop.notify).toHaveBeenCalledTimes(2);
+  });
+
+  it("queues an attention refresh for a Message in a Conversation with an active summon", () => {
+    const world = summonHost();
+    world.host.chat.attentionSummons = [summonItem("h1")];
+
+    handleRecordEvent(world.host, {
+      seq: "3",
+      kind: "neha.message.added",
+      version: 1,
+      at: "2026-01-02T10:00:02.000Z",
+      author: { kind: "user", id: "u1" },
+      acting: "u1",
+      data: { chat: "h1", message: "m-reply", text: "Done", reply_to: "m-s1" },
+    } as unknown as RecordEvent);
+
+    expect(world.queueAttentionRefresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("queues an attention refresh for a Board Message in a Conversation with an active summon", () => {
+    const world = summonHost();
+    world.host.chat.attentionSummons = [summonItem("bd1")];
+    world.host.isBoardConversation = (id: string) => id === "bd1";
+    world.host.setBoardContentEvents = vi.fn();
+
+    handleRecordEvent(world.host, {
+      seq: "4",
+      kind: "neha.message.added",
+      version: 1,
+      at: "2026-01-02T10:00:03.000Z",
+      author: { kind: "user", id: "u1" },
+      acting: "u1",
+      data: { chat: "bd1", message: "m-board", text: "Board note" },
+    } as unknown as RecordEvent);
+
+    expect(world.queueAttentionRefresh).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not queue an attention refresh for a Message in an unrelated Conversation", () => {
+    const world = summonHost();
+    world.host.chat.attentionSummons = [summonItem("h2")];
+
+    handleRecordEvent(world.host, {
+      seq: "5",
+      kind: "neha.message.added",
+      version: 1,
+      at: "2026-01-02T10:00:04.000Z",
+      author: { kind: "user", id: "u1" },
+      acting: "u1",
+      data: { chat: "h1", message: "m-other", text: "Elsewhere" },
+    } as unknown as RecordEvent);
+
+    expect(world.queueAttentionRefresh).not.toHaveBeenCalled();
+  });
+});

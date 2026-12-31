@@ -1288,4 +1288,67 @@ describe("desktop notifications", () => {
       message: null,
     });
   });
+
+  it("addresses a failed Task to route.owner and falls back to acting when the owner is unknown", () => {
+    const notify = vi.fn();
+    installDesktopNotify(notify);
+    setWindowFocus(false);
+    const desktop = createDesktopNotifications({
+      accountId: () => "u1",
+      bots: () => [{ id: "b1", owner: "u1", name: "Scout" } as unknown as Bot],
+      boards: () => [{ board: "bd1", name: "Release" }],
+      tasks: () => [
+        {
+          task: "k-other",
+          group: "bd1",
+          thread: "tk-other",
+          root_message: "tk-other",
+          owner: "u2",
+        },
+        { task: "k-mine", group: "bd1", thread: "tk-mine", root_message: "tk-mine", owner: "u1" },
+        {
+          task: "k-unowned",
+          group: "bd1",
+          thread: "tk-unowned",
+          root_message: "tk-unowned",
+          owner: "",
+        },
+      ],
+      chatOf: () => "bd1",
+      botOf: () => "b1",
+      isSubagent: () => false,
+      muted: () => false,
+    });
+
+    // Another User's failed Task stays silent even when this account acted.
+    desktop.notify(taskStateChanged({ task: "k-other", state: "failed", acting: "u1" }));
+    expect(notify).not.toHaveBeenCalled();
+
+    // This account's failed Task notifies even when another User acted.
+    desktop.notify(taskStateChanged({ task: "k-mine", state: "failed", acting: "u2" }));
+    expect(notify).toHaveBeenCalledOnce();
+    expect(notify).toHaveBeenLastCalledWith({
+      title: "Scout · Release",
+      body: "Could not finish.",
+      chat: "bd1",
+      thread: "tk-mine",
+      message: null,
+    });
+
+    // An empty owner falls back to the acting User.
+    desktop.notify(taskStateChanged({ task: "k-unowned", state: "failed", acting: "u2" }));
+    expect(notify).toHaveBeenCalledTimes(1);
+    desktop.notify(taskStateChanged({ task: "k-unowned", state: "failed", acting: "u1" }));
+    expect(notify).toHaveBeenCalledTimes(2);
+
+    // An unknown route also falls back to the acting User.
+    desktop.notify(
+      taskStateChanged({ task: "k-missing", state: "failed", group: "bd1", acting: "u2" }),
+    );
+    expect(notify).toHaveBeenCalledTimes(2);
+    desktop.notify(
+      taskStateChanged({ task: "k-missing", state: "failed", group: "bd1", acting: "u1" }),
+    );
+    expect(notify).toHaveBeenCalledTimes(3);
+  });
 });
