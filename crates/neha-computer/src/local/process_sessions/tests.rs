@@ -461,7 +461,12 @@ async fn a_computer_background_limit_spans_bots_without_leaking_other_bots() {
         refused.contains("this Computer already runs 2 background sessions across all Bots"),
         "{refused}"
     );
-    assert!(refused.contains("process_stop"), "{refused}");
+    assert!(
+        refused.contains("none in this conversation")
+            && refused.contains("process_stop")
+            && !refused.contains("stop one with process_stop first"),
+        "{refused}"
+    );
     for leaked in [
         "bot-alpha",
         "bot-beta",

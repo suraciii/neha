@@ -136,6 +136,7 @@ pub(super) async fn run(
     in_flight: InFlight<'_>,
     timeout: Duration,
     spill: Option<SpillTarget>,
+    uses_subreaper_wrapper: bool,
 ) -> ActionResult {
     let pid = child.id();
     let stdout = child.stdout.take();
@@ -154,6 +155,7 @@ pub(super) async fn run(
             stderr,
             wait,
             spill,
+            uses_subreaper_wrapper,
         },
         in_flight,
         timeout,
@@ -172,6 +174,7 @@ pub(super) struct RunningShell {
     pub(super) stderr: Option<BoxedRead>,
     pub(super) wait: BoxedWait,
     pub(super) spill: Option<SpillTarget>,
+    pub(super) uses_subreaper_wrapper: bool,
 }
 
 /// Runs one spawned shell child and collects its bounded result.
@@ -186,6 +189,7 @@ pub(super) async fn run_running(
         stderr,
         wait,
         spill,
+        uses_subreaper_wrapper,
     } = shell;
     let stem = spill
         .as_ref()
@@ -231,7 +235,7 @@ pub(super) async fn run_running(
     // the pipes still hold. A full-access shell's wrapper has already
     // ended the descendants that left its process group. The tree is
     // cleaned here, so the guard no longer owns it.
-    kill_group(pid);
+    let killed_group = kill_group(pid);
     let canceled = in_flight.finish();
     let grace = if timed_out {
         DRAIN_GRACE
@@ -251,6 +255,20 @@ pub(super) async fn run_running(
         drain_lost: stdout_lost || stderr_lost,
     };
     let mut output = render_shell(&stdout, &stderr, &outcome, timeout);
+    // Non-wrapper Unix shells (Managed Worker / macOS) surface a notice when
+    // `kill_group` reached leftover children after a normal exit. Hosted
+    // bubblewrap containers reap inside their own PID namespace (`--unshare-pid
+    // --new-session`) and Windows reaps via Job Objects, so neither emits here.
+    if !timed_out && !canceled && !uses_subreaper_wrapper && killed_group {
+        if !output.text.is_empty() && !output.text.ends_with('\n') {
+            output.text.push('\n');
+        }
+        output.text.push_str(
+            "[neha] terminated background process(es) left behind on exit; '&'/'nohup'/'setsid' \
+             do not survive command exit. Run the command in the foreground via \
+             process_start(background: true).\n",
+        );
+    }
     if output.truncated {
         if let Some(path) = stdout_spill_path {
             output.text.push_str(&format!(
@@ -479,12 +497,14 @@ async fn drain(
 
 #[cfg(unix)]
 #[allow(unsafe_code)]
-pub(super) fn kill_group(pid: Option<u32>) {
+pub(super) fn kill_group(pid: Option<u32>) -> bool {
     if let Some(pid) = pid {
-        // The child was spawned as its own process group leader.
-        unsafe {
-            libc::kill(-(pid as i32), libc::SIGKILL);
-        }
+        // The child was spawned as its own process group leader. After `wait`
+        // reaps the leader, `kill(-pid, SIGKILL) == 0` means the signal
+        // reached at least one leftover process in the group.
+        unsafe { libc::kill(-(pid as i32), libc::SIGKILL) == 0 }
+    } else {
+        false
     }
 }
 
@@ -506,13 +526,16 @@ pub(super) fn signal_group(pid: u32, signal: i32) -> std::io::Result<()> {
 }
 
 #[cfg(windows)]
-fn kill_group(_pid: Option<u32>) {
+fn kill_group(_pid: Option<u32>) -> bool {
     // The Windows shell's Job Object owns the whole tree. Its owner closes the
     // job on every exit path; there is no parent-link walk or taskkill fallback.
+    false
 }
 
 #[cfg(all(not(unix), not(windows)))]
-fn kill_group(_pid: Option<u32>) {}
+fn kill_group(_pid: Option<u32>) -> bool {
+    false
+}
 
 /// Kills one shell and every process below it.
 ///

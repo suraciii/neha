@@ -136,10 +136,15 @@ async fn a_background_process_survives_the_channel_and_a_run_bound_one_does_not(
             .await
             .is_err()
     );
-    manager
+    let stopped = manager
         .stop(owner, &background.session, Cursors::default())
         .await
         .expect("the background session stops");
+    assert!(
+        !stopped.stderr.text.contains("[neha] terminated "),
+        "stopping a foreground managed session must not emit an orphan-exit notice: {}",
+        stopped.stderr.text
+    );
     assert_eq!(manager.shutdown_and_wait().await, 0);
 }
 
@@ -164,16 +169,33 @@ async fn background_quotas_hold_per_owner_per_bot_and_in_total() {
         .await
         .expect_err("a session past the per-owner bound is refused");
     assert!(refused.contains("conversation"), "{refused}");
+    assert!(
+        refused.contains("stop one with process_stop first"),
+        "{refused}"
+    );
 
-    // Another member of the same shared Bot still has room.
-    for _ in 0..(super::MAX_BACKGROUND_PER_BOT - super::MAX_BACKGROUND_PER_OWNER_PER_BOT) {
+    // Other members of the same shared Bot still have room. Split across two
+    // owners so we can exercise both `in_conversation == 0` and `> 0` when the
+    // Bot's background bound is reached.
+    let remaining_bg = super::MAX_BACKGROUND_PER_BOT - super::MAX_BACKGROUND_PER_OWNER_PER_BOT;
+    let owner2_count = 2.min(remaining_bg);
+    for _ in 0..owner2_count {
         manager
             .start_now(
                 &runtime,
                 background("bot-1", "run-1", "owner-2", "sleep 30"),
             )
             .await
-            .expect("another owner's session starts");
+            .expect("owner-2's session starts");
+    }
+    for _ in owner2_count..remaining_bg {
+        manager
+            .start_now(
+                &runtime,
+                background("bot-1", "run-1", "owner-4", "sleep 30"),
+            )
+            .await
+            .expect("owner-4's session starts");
     }
     let refused = manager
         .start_now(
@@ -183,6 +205,24 @@ async fn background_quotas_hold_per_owner_per_bot_and_in_total() {
         .await
         .expect_err("the Bot's background bound is refused");
     assert!(refused.contains("background sessions"), "{refused}");
+    assert!(
+        refused.contains("none in this conversation")
+            && refused.contains("Activity -> Computer")
+            && !refused.contains("stop one with process_stop first"),
+        "a conversation with zero stoppable sessions must not be told to call process_stop first: {refused}"
+    );
+    let refused_owner2 = manager
+        .start_now(
+            &runtime,
+            background("bot-1", "run-1", "owner-2", "sleep 30"),
+        )
+        .await
+        .expect_err("owner-2 also hits the Bot's background bound");
+    assert!(
+        refused_owner2.contains(&format!("{owner2_count} in this conversation"))
+            && refused_owner2.contains("stop one here with process_stop"),
+        "a conversation with stoppable background sessions should be told how many it can stop here: {refused_owner2}"
+    );
 
     // Two of the Bot's slots stay free for its Run-bound sessions.
     manager
@@ -200,6 +240,163 @@ async fn background_quotas_hold_per_owner_per_bot_and_in_total() {
     assert!(
         refused.contains(&format!("{} sessions", super::MAX_SESSIONS_PER_BOT)),
         "{refused}"
+    );
+    assert!(
+        refused.contains("none in this Run")
+            && refused.contains("check process_list")
+            && !refused.contains("process_stop here cannot free a slot"),
+        "a Run-bound start while background sessions exist must not claim process_stop cannot free a slot: {refused}"
+    );
+    let refused_local = manager
+        .start_now(&runtime, request("bot-1", "run-1", "sleep 30"))
+        .await
+        .expect_err("a Run with an existing session still hits the Bot's total bound");
+    assert!(
+        refused_local.contains("1 in this Run")
+            && refused_local.contains("stop one here with process_stop"),
+        "a Run with a local session should learn it can stop one here: {refused_local}"
+    );
+    assert_eq!(manager.shutdown_and_wait().await, 0);
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn managed_session_reports_orphan_on_natural_exit_and_stays_quiet_on_interrupt() {
+    let (directory, runtime) = workspace();
+    let manager = ProcessManager::new();
+    let owner = SessionOwner::Background {
+        bot: "bot-1",
+        owner_key: "owner-1",
+    };
+
+    // Case 1: natural exit with a backgrounded child (`nohup ... &`) reaps the
+    // orphan and surfaces the notice on stderr so the Bot sees why it died.
+    let started = manager
+        .start_now(
+            &runtime,
+            background(
+                "bot-1",
+                "run-1",
+                "owner-1",
+                "nohup sleep 30 >/dev/null 2>&1 & echo started",
+            ),
+        )
+        .await
+        .expect("background session starts");
+    let mut cursors = Cursors {
+        stdout: started.stdout.next_cursor,
+        stderr: started.stderr.next_cursor,
+    };
+    let mut out = started.stdout.text.clone();
+    let mut err = started.stderr.text.clone();
+    let mut exited = started.exited;
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !exited && std::time::Instant::now() < deadline {
+        let reply = manager
+            .read(
+                owner,
+                &started.session,
+                cursors,
+                Duration::from_secs(5),
+                true,
+                View::Stream,
+                None,
+            )
+            .await
+            .expect("read succeeds");
+        out.push_str(&reply.stdout.text);
+        err.push_str(&reply.stderr.text);
+        cursors.stdout = reply.stdout.next_cursor;
+        cursors.stderr = reply.stderr.next_cursor;
+        exited = reply.exited;
+    }
+    assert!(exited, "natural-exit session should finish");
+    assert!(out.contains("started"), "{out:?}");
+    assert!(
+        err.contains("[neha] terminated 1 background process(es) left behind on exit"),
+        "managed session must report backgrounded orphan on natural exit: {err:?}"
+    );
+
+    // Case 2: interrupting a live session (`SIGINT` -> wrapper INT trap with
+    // `neha_signaled=1`) still reaps an out-of-pgrp `setsid` orphan, preserves
+    // exit code 130, and suppresses the orphan-exit warning.
+    let marker = directory.path().join("interrupt-orphan-alive");
+    let command = format!(
+        "setsid sh -c 'sleep 0.6; echo alive > {}' >/dev/null 2>&1 & echo ready; sleep 30",
+        marker.display()
+    );
+    let live = manager
+        .start_now(&runtime, background("bot-1", "run-1", "owner-1", &command))
+        .await
+        .expect("live session starts");
+    let mut cursors = Cursors {
+        stdout: live.stdout.next_cursor,
+        stderr: live.stderr.next_cursor,
+    };
+    let mut out = live.stdout.text.clone();
+    let mut err = live.stderr.text.clone();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !out.contains("ready") && std::time::Instant::now() < deadline {
+        let reply = manager
+            .read(
+                owner,
+                &live.session,
+                cursors,
+                Duration::from_secs(5),
+                false,
+                View::Stream,
+                None,
+            )
+            .await
+            .expect("read ready");
+        out.push_str(&reply.stdout.text);
+        err.push_str(&reply.stderr.text);
+        cursors.stdout = reply.stdout.next_cursor;
+        cursors.stderr = reply.stderr.next_cursor;
+    }
+    assert!(out.contains("ready"), "session should emit ready: {out:?}");
+    manager
+        .write(
+            owner,
+            &live.session,
+            None,
+            Some(neha::computer::ProcessSignal::Interrupt),
+            None,
+        )
+        .await
+        .expect("interrupt reaches session");
+    let mut exit_code = None;
+    let mut exited = false;
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    while !exited && std::time::Instant::now() < deadline {
+        let reply = manager
+            .read(
+                owner,
+                &live.session,
+                cursors,
+                Duration::from_secs(5),
+                true,
+                View::Stream,
+                None,
+            )
+            .await
+            .expect("read after interrupt");
+        err.push_str(&reply.stderr.text);
+        cursors.stdout = reply.stdout.next_cursor;
+        cursors.stderr = reply.stderr.next_cursor;
+        exited = reply.exited;
+        exit_code = reply.exit_code;
+    }
+    assert!(exited, "interrupted session should exit");
+    assert_eq!(exit_code, Some(130), "INT trap must preserve exit code 130");
+    assert!(
+        !err.contains("[neha] terminated "),
+        "interrupted session must not emit an orphan-exit notice: {err:?}"
+    );
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert!(
+        !marker.exists(),
+        "interrupted session must still reap its setsid orphan"
     );
     assert_eq!(manager.shutdown_and_wait().await, 0);
 }

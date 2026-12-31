@@ -107,6 +107,19 @@ impl Registry {
                 .count()
     }
 
+    fn sessions_for_run(&self, bot: &str, run: &str) -> usize {
+        let owner = Owner { bot, run };
+        self.sessions
+            .values()
+            .filter(|session| !session.is_background() && session.bot == bot && session.run == run)
+            .count()
+            + self
+                .starting
+                .values()
+                .filter(|starting| starting.owns(owner) && !starting.committed)
+                .count()
+    }
+
     fn background_processes_for_owner(&self, bot: &str, owner_key: &str) -> usize {
         self.sessions
             .values()
@@ -189,6 +202,22 @@ impl Registry {
             })
         });
         before - self.sessions.len()
+    }
+}
+
+/// Explains whether this caller can free a quota slot locally with
+/// `process_stop` or whether the slots belong to other conversations/Bots.
+fn quota_action_hint(stoppable_here: usize, scope_label: &str) -> String {
+    if stoppable_here > 0 {
+        format!(
+            "{stoppable_here} in this {scope_label}; wait for one to finish or stop one here with process_stop"
+        )
+    } else {
+        format!(
+            "none in this {scope_label}, so process_stop here cannot free a slot; do not work \
+             around this with shell '&'/'nohup'/'setsid'—wait for an active session to finish or \
+             ask the User to stop one in Activity -> Computer"
+        )
     }
 }
 
@@ -392,14 +421,24 @@ impl ProcessManager {
                     && session.fully_read())
         });
         let refused = match scope {
-            SessionScope::Run(_) => {
+            SessionScope::Run(run) => {
                 if registry.sessions_for_bot(bot) < MAX_SESSIONS_PER_BOT {
                     None
                 } else {
                     registry.reclaim_exited_background(bot, None, now);
                     (registry.sessions_for_bot(bot) >= MAX_SESSIONS_PER_BOT).then(|| {
+                        let in_run = registry.sessions_for_run(bot, run);
+                        let hint = if in_run == 0 && registry.background_processes_for_bot(bot) > 0
+                        {
+                            "none in this Run; check process_list to see if this conversation has \
+                             a background session you can stop with process_stop, or wait / ask \
+                             the User to stop one in Activity -> Computer"
+                                .to_owned()
+                        } else {
+                            quota_action_hint(in_run, "Run")
+                        };
                         format!(
-                            "this Bot already runs {MAX_SESSIONS_PER_BOT} sessions on this Computer; stop one with process_stop first"
+                            "this Bot already runs {MAX_SESSIONS_PER_BOT} sessions on this Computer ({hint})"
                         )
                     })
                 }
@@ -414,25 +453,28 @@ impl ProcessManager {
                     None
                 } else {
                     registry.reclaim_exited_background(bot, Some(owner_key), now);
+                    let in_conversation = registry.background_processes_for_owner(bot, owner_key);
                     if registry.sessions_for_bot(bot) >= MAX_SESSIONS_PER_BOT {
+                        let stoppable_here = in_conversation + registry.sessions_for_run(bot, run);
+                        let hint = quota_action_hint(stoppable_here, "conversation");
                         Some(format!(
-                            "this Bot already runs {MAX_SESSIONS_PER_BOT} sessions on this Computer; stop one with process_stop first"
+                            "this Bot already runs {MAX_SESSIONS_PER_BOT} sessions on this Computer ({hint})"
                         ))
                     } else if registry.background_processes_for_bot(bot) >= MAX_BACKGROUND_PER_BOT {
+                        let hint = quota_action_hint(in_conversation, "conversation");
                         Some(format!(
-                            "this Bot already runs {MAX_BACKGROUND_PER_BOT} background sessions; stop one with process_stop first"
+                            "this Bot already runs {MAX_BACKGROUND_PER_BOT} background sessions ({hint})"
                         ))
-                    } else if registry.background_processes_for_owner(bot, owner_key)
-                        >= MAX_BACKGROUND_PER_OWNER_PER_BOT
-                    {
+                    } else if in_conversation >= MAX_BACKGROUND_PER_OWNER_PER_BOT {
                         Some(format!(
                             "this conversation already runs {MAX_BACKGROUND_PER_OWNER_PER_BOT} background sessions on this Bot; stop one with process_stop first"
                         ))
                     } else if registry.background_processes_total()
                         >= self.max_background_per_computer
                     {
+                        let hint = quota_action_hint(in_conversation, "conversation");
                         Some(format!(
-                            "this Computer already runs {} background sessions across all Bots; wait for one to finish or stop one with process_stop first",
+                            "this Computer already runs {} background sessions across all Bots ({hint})",
                             self.max_background_per_computer
                         ))
                     } else {
