@@ -25,7 +25,7 @@ use neha_bot::run::{RunDeps, RunLog};
 use neha_loop::tools::{
     MAX_WAKE_DELAY_SECS, MAX_WAKE_REASON_CHARS, MIN_WAKE_DELAY_SECS, ScheduleWakeCall,
 };
-use neha_record::state::{LocalTrustTier, State, StateAccess as _};
+use neha_record::state::{LocalTrustTier, State, StateAccess as _, TaskView};
 use neha_record::store::AppendRequest;
 use neha_record::store::deferred_wake::{
     DeferredWakeRow, DeferredWakeStatus, MAX_DEFERRED_WAKES, thread_key,
@@ -147,6 +147,23 @@ pub(crate) async fn tool(
                     "reason must be non-empty and at most {MAX_WAKE_REASON_CHARS} characters"
                 ));
             };
+            if let Some(thread) = thread_id
+                && let Some(task) = plane
+                    .store
+                    .reader()
+                    .tasks_for_threads(&[(chat, thread)])
+                    .await
+                    .map_err(|error| format!("could not read Task state: {error}"))?
+                    .pop()
+            {
+                let state = plane
+                    .state
+                    .read()
+                    .map_err(|_| "the Space state is locked".to_owned())?;
+                if let Err(reason) = task_allows_deferred_wake(&state, &task, log.bot, log.acting) {
+                    return Err(deferred_wake_task_refusal(reason).to_owned());
+                }
+            }
 
             let existing = plane
                 .store
@@ -267,18 +284,70 @@ enum FireCheck {
     /// that Run finishes instead of cancelling it prematurely.
     Defer,
     /// Scope or permission is gone or superseded; discard the pending wake.
-    Drop,
+    Drop(&'static str),
+}
+
+/// Whether one Bot may hold a deferred wake for `task` right now.
+///
+/// Both scheduling (`tool`) and firing (`check_fire_eligibility`) call this one
+/// rule, so a wake that was accepted at schedule time is never silently
+/// dropped later because the two sides disagree.
+fn task_allows_deferred_wake(
+    state: &State,
+    task: &TaskView,
+    bot_id: Id,
+    acting_user_id: Id,
+) -> Result<(), &'static str> {
+    if task.archived_at.is_some() {
+        return Err("task_archived");
+    }
+    match task.state {
+        TaskState::Claimed => {
+            if task.claimed_by != Some(bot_id) {
+                return Err("task_claimed_by_other_bot");
+            }
+        }
+        TaskState::InProgress | TaskState::Draft => {
+            if task.assignee.is_some_and(|assignee| assignee != bot_id) {
+                return Err("task_assigned_to_other_bot");
+            }
+            if !state.can_act_in_conversation(task.group, bot_id, acting_user_id) {
+                return Err("task_bot_cannot_act");
+            }
+        }
+        TaskState::Blocked
+        | TaskState::Ready
+        | TaskState::Waiting
+        | TaskState::Completed
+        | TaskState::Failed
+        | TaskState::Canceled => return Err("task_state_ineligible"),
+    }
+    Ok(())
+}
+
+/// The tool refusal for a Task that cannot schedule a deferred wake.
+fn deferred_wake_task_refusal(reason: &'static str) -> &'static str {
+    match reason {
+        "task_archived" => "this Task is archived and cannot schedule a deferred wake",
+        "task_state_ineligible" => {
+            "schedule_wake is only available while the Task is draft, in progress, or claimed by this Bot"
+        }
+        "task_claimed_by_other_bot" | "task_assigned_to_other_bot" => {
+            "only the Bot working this Task can schedule its deferred wake"
+        }
+        _ => "this Bot cannot schedule a deferred wake for this Task",
+    }
 }
 
 fn check_fire_eligibility(
     state: &State,
     row: &DeferredWakeRow,
-    task: Option<&neha_record::state::TaskView>,
+    task: Option<&TaskView>,
 ) -> FireCheck {
     if !state.bots.contains_key(&row.bot_id)
         || !state.can_act_in_conversation(row.chat_id, row.bot_id, row.acting_user_id)
     {
-        return FireCheck::Drop;
+        return FireCheck::Drop("bot_cannot_act");
     }
     if state
         .groups
@@ -289,7 +358,7 @@ fn check_fire_eligibility(
             .get(&row.chat_id)
             .is_some_and(|board| board.archived)
     {
-        return FireCheck::Drop;
+        return FireCheck::Drop("container_archived");
     }
     // If another non-subagent Run for this Bot is already active in this
     // `(chat, thread)`, the work has already resumed and this timer is stale.
@@ -307,7 +376,7 @@ fn check_fire_eligibility(
             if run.id == row.origin_run_id {
                 origin_still_active = true;
             } else {
-                return FireCheck::Drop;
+                return FireCheck::Drop("run_active");
             }
         }
     }
@@ -315,18 +384,17 @@ fn check_fire_eligibility(
         return FireCheck::Defer;
     }
 
-    // If this Thread lives in a Board, fire only when a matching active Task
-    // exists and is currently claimed by this Bot.
+    // A Thread with a Task fires only while that Task still allows this Bot to
+    // hold a deferred wake.
     let mut candidate_task_run = None;
     if let Some(task) = task {
-        if !matches!(task.state, TaskState::Claimed | TaskState::InProgress)
-            || task.claimed_by != Some(row.bot_id)
+        if let Err(reason) = task_allows_deferred_wake(state, task, row.bot_id, row.acting_user_id)
         {
-            return FireCheck::Drop;
+            return FireCheck::Drop(reason);
         }
         candidate_task_run = task.active_run;
     } else if state.boards.contains_key(&row.chat_id) {
-        return FireCheck::Drop;
+        return FireCheck::Drop("task_missing");
     }
 
     // Re-verify solo ownership before carrying forward watched or schedule trust.
@@ -472,7 +540,16 @@ pub(crate) async fn fire_due(plane: &Arc<CommandPlane>, deps: &RunDeps) -> Resul
                 candidate_task_run,
             } => (origin_attended, origin_automation, candidate_task_run),
             FireCheck::Defer => continue,
-            FireCheck::Drop => {
+            FireCheck::Drop(reason) => {
+                tracing::info!(
+                    target: "neha::deferred_wake",
+                    task = ?task.as_ref().map(|task| task.task),
+                    bot = %row.bot_id,
+                    chat = %row.chat_id,
+                    thread = ?row.thread_id,
+                    reason,
+                    "dropping ineligible deferred wake"
+                );
                 let cancelled = plane
                     .store
                     .deferred_wakes()
@@ -487,6 +564,20 @@ pub(crate) async fn fire_due(plane: &Arc<CommandPlane>, deps: &RunDeps) -> Resul
                     .unwrap_or(0);
                 if cancelled > 0 {
                     plane.notify_deferred_wake_changed(row.chat_id, row.thread_id);
+                    if let Some(thread) = row.thread_id
+                        && let Err(error) =
+                            crate::board::settle_thread_tasks(&plane.store, row.chat_id, thread)
+                                .await
+                    {
+                        tracing::warn!(
+                            target: "neha::deferred_wake",
+                            bot = %row.bot_id,
+                            chat = %row.chat_id,
+                            thread = %thread,
+                            %error,
+                            "failed to settle Thread tasks after dropping deferred wake"
+                        );
+                    }
                 }
                 continue;
             }
@@ -723,7 +814,16 @@ pub(crate) async fn reconcile_pending(plane: &CommandPlane) -> Result<(), String
                 actions.push(StaleAction::ResetScope(row.chat_id, row.thread_id));
                 continue;
             }
-            if matches!(check_fire_eligibility(&state, row, task), FireCheck::Drop) {
+            if let FireCheck::Drop(reason) = check_fire_eligibility(&state, row, task) {
+                tracing::info!(
+                    target: "neha::deferred_wake",
+                    task = ?task.map(|task| task.task),
+                    bot = %row.bot_id,
+                    chat = %row.chat_id,
+                    thread = ?row.thread_id,
+                    reason,
+                    "dropping ineligible deferred wake during reconciliation"
+                );
                 actions.push(StaleAction::CancelScope(
                     row.chat_id,
                     row.thread_id,
@@ -752,7 +852,20 @@ pub(crate) async fn reconcile_pending(plane: &CommandPlane) -> Result<(), String
                 reset_scope(plane, chat, thread).await;
             }
             StaleAction::CancelScope(chat, thread, bot) => {
-                cancel_pending_scope(plane, chat, thread, Some(bot), None).await;
+                let cancelled = cancel_pending_scope(plane, chat, thread, Some(bot), None).await;
+                if cancelled > 0
+                    && let Some(thread) = thread
+                    && let Err(error) =
+                        crate::board::settle_thread_tasks(&plane.store, chat, thread).await
+                {
+                    tracing::warn!(
+                        target: "neha::deferred_wake",
+                        chat = %chat,
+                        thread = %thread,
+                        %error,
+                        "failed to settle Thread tasks after reconciling deferred wakes"
+                    );
+                }
             }
             _ => {}
         }
@@ -795,17 +908,18 @@ pub(crate) async fn cancel_pending_scope(
     thread: Option<Id>,
     bot: Option<Id>,
     exclude_origin_run: Option<Id>,
-) {
+) -> u64 {
     let now = plane.expiry.clock().now();
-    if let Ok(cancelled) = plane
+    let cancelled = plane
         .store
         .deferred_wakes()
         .cancel_pending_deferred_wakes(chat, thread, bot, exclude_origin_run, now)
         .await
-        && cancelled > 0
-    {
+        .unwrap_or(0);
+    if cancelled > 0 {
         plane.notify_deferred_wake_changed(chat, thread);
     }
+    cancelled
 }
 
 /// Deletes all deferred wakes for an archived or deleted Conversation.
@@ -978,6 +1092,18 @@ pub(crate) async fn cancel(
             .core
             .deferred_wake_changes
             .send((request.chat, request.thread));
+        if let Some(thread) = request.thread
+            && let Err(error) =
+                crate::board::settle_thread_tasks(context.core.store, request.chat, thread).await
+        {
+            tracing::warn!(
+                target: "neha::deferred_wake",
+                chat = %request.chat,
+                thread = %thread,
+                %error,
+                "failed to settle Thread tasks after deferred wake cancel"
+            );
+        }
     }
     Outcome::read(DeferredWakeCancelResult { cancelled })
 }
@@ -1681,5 +1807,682 @@ mod tests {
         assert_eq!(remaining[0].bot_id, bot);
         assert_eq!(remaining[0].chat_id, chat);
         assert_eq!(remaining[0].thread_id, None);
+    }
+
+    struct GroupTaskFixture {
+        space: TestSpace,
+        owner: Id,
+        bot: Id,
+        other_bot: Id,
+        group: Id,
+        root: Id,
+        task: Id,
+        run: Id,
+    }
+
+    async fn setup_group_task_run(task_state: &str) -> GroupTaskFixture {
+        let space = TestSpace::open().await;
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let other_bot = Id::new();
+        let group = Id::new();
+        let root = Id::new();
+        let task = Id::new();
+        let run = Id::new();
+        let command = Id::new();
+        space
+            .record(
+                Id::new(),
+                "deferred-wake-group-task",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({
+                            "computer": computer,
+                            "owner": owner,
+                            "kind": "local",
+                            "workspace": "/tmp/ws",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({
+                            "bot": bot,
+                            "owner": owner,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": Id::new(),
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({
+                            "bot": other_bot,
+                            "owner": owner,
+                            "name": "Other",
+                            "computer": computer,
+                            "chat": Id::new(),
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupCreated,
+                        Author::User(owner),
+                        json!({"group": group, "name": "Ops", "owner": owner}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupGrantSet,
+                        Author::User(owner),
+                        json!({
+                            "group": group,
+                            "principal": {"kind": "bot", "id": bot},
+                            "role": "post",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupGrantSet,
+                        Author::User(owner),
+                        json!({
+                            "group": group,
+                            "principal": {"kind": "bot", "id": other_bot},
+                            "role": "post",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({"message": root, "chat": group, "text": "Track work"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::TaskCreated,
+                        Author::User(owner),
+                        json!({
+                            "task": task,
+                            "group": group,
+                            "root_message": root,
+                            "owner": owner,
+                            "assignee": bot,
+                            "state": task_state,
+                            "tags": [],
+                            "needs": [],
+                        }),
+                    )
+                    .at_version(2),
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "chat": group,
+                            "bot": bot,
+                            "command": command,
+                            "message": root,
+                            "origin": "user",
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "chat": group,
+                            "bot": bot,
+                            "command": command,
+                            "message": root,
+                        }),
+                    )
+                    .acting(owner),
+                ],
+                json!({}),
+            )
+            .await;
+        GroupTaskFixture {
+            space,
+            owner,
+            bot,
+            other_bot,
+            group,
+            root,
+            task,
+            run,
+        }
+    }
+
+    async fn finish_origin_run(fixture: &GroupTaskFixture) {
+        fixture
+            .space
+            .record(
+                Id::new(),
+                "finish-task-origin-run",
+                vec![
+                    EventDraft::new(
+                        EventKind::RunFinished,
+                        Author::Bot(fixture.bot),
+                        json!({"run": fixture.run, "status": "succeeded"}),
+                    )
+                    .acting(fixture.owner),
+                ],
+                json!({}),
+            )
+            .await;
+    }
+
+    async fn make_wake_due(fixture: &GroupTaskFixture) {
+        let mut row = fixture
+            .space
+            .plane
+            .store
+            .deferred_wakes()
+            .deferred_wake(fixture.bot, fixture.group, Some(fixture.root))
+            .await
+            .unwrap()
+            .expect("a pending wake row");
+        row.due_at = Some(Timestamp::UNIX_EPOCH);
+        fixture
+            .space
+            .plane
+            .store
+            .deferred_wakes()
+            .upsert_deferred_wake(row)
+            .await
+            .unwrap();
+    }
+
+    async fn pending_wakes_for_thread(fixture: &GroupTaskFixture) -> usize {
+        fixture
+            .space
+            .plane
+            .store
+            .deferred_wakes()
+            .pending_deferred_wakes_for_scope(fixture.group, Some(fixture.root))
+            .await
+            .unwrap()
+            .len()
+    }
+
+    #[tokio::test]
+    async fn in_progress_task_schedules_a_wake_that_fires_a_process_event_run() {
+        let fixture = setup_group_task_run("in_progress").await;
+        let log = test_log(
+            &fixture.space,
+            fixture.bot,
+            fixture.owner,
+            fixture.group,
+            fixture.run,
+        );
+        let scheduled = tool(
+            &fixture.space.plane,
+            &log,
+            ScheduleWakeCall::Schedule {
+                delay_seconds: 60,
+                reason: "Check CI".to_owned(),
+            },
+        )
+        .await
+        .expect("an in_progress Task accepts a deferred wake");
+        assert_eq!(scheduled["scheduled"], true);
+
+        finish_origin_run(&fixture).await;
+        make_wake_due(&fixture).await;
+        let woken = fire_due(&fixture.space.plane, fixture.space.deps())
+            .await
+            .expect("fire_due succeeds");
+        assert_eq!(woken, vec![fixture.bot]);
+        {
+            let state = fixture.space.state.read().unwrap();
+            let wake_run = state
+                .runs
+                .values()
+                .find(|run| run.origin == RunOrigin::ProcessEvent)
+                .expect("the wake queued a ProcessEvent Run");
+            assert!(
+                wake_run.input.as_deref().unwrap_or("").contains("Check CI"),
+                "{:?}",
+                wake_run.input
+            );
+        }
+        assert_eq!(pending_wakes_for_thread(&fixture).await, 0);
+    }
+
+    #[tokio::test]
+    async fn reassigned_in_progress_task_drops_the_previous_bots_wake() {
+        let fixture = setup_group_task_run("in_progress").await;
+        let log = test_log(
+            &fixture.space,
+            fixture.bot,
+            fixture.owner,
+            fixture.group,
+            fixture.run,
+        );
+        tool(
+            &fixture.space.plane,
+            &log,
+            ScheduleWakeCall::Schedule {
+                delay_seconds: 60,
+                reason: "Check CI".to_owned(),
+            },
+        )
+        .await
+        .expect("the assignee schedules a wake");
+        fixture
+            .space
+            .record(
+                Id::new(),
+                "reassign-task",
+                vec![EventDraft::new(
+                    EventKind::TaskUpdated,
+                    Author::User(fixture.owner),
+                    json!({"task": fixture.task, "assignee": fixture.other_bot}),
+                )],
+                json!({}),
+            )
+            .await;
+        finish_origin_run(&fixture).await;
+        make_wake_due(&fixture).await;
+
+        let woken = fire_due(&fixture.space.plane, fixture.space.deps())
+            .await
+            .expect("fire_due succeeds");
+        assert!(
+            woken.is_empty(),
+            "the old assignee must not be woken after reassignment"
+        );
+        assert_eq!(pending_wakes_for_thread(&fixture).await, 0);
+    }
+
+    #[tokio::test]
+    async fn draft_task_allows_a_deferred_wake_to_fire() {
+        let fixture = setup_group_task_run("draft").await;
+        let log = test_log(
+            &fixture.space,
+            fixture.bot,
+            fixture.owner,
+            fixture.group,
+            fixture.run,
+        );
+        tool(
+            &fixture.space.plane,
+            &log,
+            ScheduleWakeCall::Schedule {
+                delay_seconds: 60,
+                reason: "Revisit draft".to_owned(),
+            },
+        )
+        .await
+        .expect("a draft Task accepts a deferred wake");
+        finish_origin_run(&fixture).await;
+        make_wake_due(&fixture).await;
+        let woken = fire_due(&fixture.space.plane, fixture.space.deps())
+            .await
+            .expect("fire_due succeeds");
+        assert_eq!(woken, vec![fixture.bot]);
+    }
+
+    #[tokio::test]
+    async fn blocked_task_refuses_and_drops_a_deferred_wake() {
+        let fixture = setup_group_task_run("in_progress").await;
+        let log = test_log(
+            &fixture.space,
+            fixture.bot,
+            fixture.owner,
+            fixture.group,
+            fixture.run,
+        );
+        tool(
+            &fixture.space.plane,
+            &log,
+            ScheduleWakeCall::Schedule {
+                delay_seconds: 60,
+                reason: "Check CI".to_owned(),
+            },
+        )
+        .await
+        .expect("the in_progress Task schedules a wake");
+        fixture
+            .space
+            .record(
+                Id::new(),
+                "block-task",
+                vec![EventDraft::new(
+                    EventKind::TaskStateChanged,
+                    Author::User(fixture.owner),
+                    json!({
+                        "task": fixture.task,
+                        "state": "blocked",
+                        "by": fixture.owner,
+                        "reason": "waiting on the User",
+                        "source": "user",
+                    }),
+                )],
+                json!({}),
+            )
+            .await;
+        let refused = tool(
+            &fixture.space.plane,
+            &log,
+            ScheduleWakeCall::Schedule {
+                delay_seconds: 60,
+                reason: "Should refuse".to_owned(),
+            },
+        )
+        .await
+        .expect_err("a blocked Task must refuse schedule_wake");
+        assert!(refused.contains("draft, in progress"), "{refused}");
+
+        finish_origin_run(&fixture).await;
+        make_wake_due(&fixture).await;
+        let woken = fire_due(&fixture.space.plane, fixture.space.deps())
+            .await
+            .expect("fire_due succeeds");
+        assert!(woken.is_empty());
+        assert_eq!(pending_wakes_for_thread(&fixture).await, 0);
+    }
+
+    #[tokio::test]
+    async fn archived_task_refuses_and_drops_a_deferred_wake() {
+        let fixture = setup_group_task_run("in_progress").await;
+        let log = test_log(
+            &fixture.space,
+            fixture.bot,
+            fixture.owner,
+            fixture.group,
+            fixture.run,
+        );
+        tool(
+            &fixture.space.plane,
+            &log,
+            ScheduleWakeCall::Schedule {
+                delay_seconds: 60,
+                reason: "Check CI".to_owned(),
+            },
+        )
+        .await
+        .expect("the in_progress Task schedules a wake");
+        fixture
+            .space
+            .record(
+                Id::new(),
+                "complete-and-archive-task",
+                vec![
+                    EventDraft::new(
+                        EventKind::TaskStateChanged,
+                        Author::User(fixture.owner),
+                        json!({
+                            "task": fixture.task,
+                            "state": "completed",
+                            "by": fixture.owner,
+                            "source": "user",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ThreadArchived,
+                        Author::User(fixture.owner),
+                        json!({
+                            "chat": fixture.group,
+                            "thread": fixture.root,
+                            "archived": true,
+                        }),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+        let refused = tool(
+            &fixture.space.plane,
+            &log,
+            ScheduleWakeCall::Schedule {
+                delay_seconds: 60,
+                reason: "Should refuse".to_owned(),
+            },
+        )
+        .await
+        .expect_err("an archived Task must refuse schedule_wake");
+        assert!(refused.contains("archived"), "{refused}");
+
+        finish_origin_run(&fixture).await;
+        make_wake_due(&fixture).await;
+        let woken = fire_due(&fixture.space.plane, fixture.space.deps())
+            .await
+            .expect("fire_due succeeds");
+        assert!(woken.is_empty());
+        assert_eq!(pending_wakes_for_thread(&fixture).await, 0);
+    }
+
+    #[tokio::test]
+    async fn reconcile_pending_clears_a_blocked_tasks_wake() {
+        let fixture = setup_group_task_run("in_progress").await;
+        let log = test_log(
+            &fixture.space,
+            fixture.bot,
+            fixture.owner,
+            fixture.group,
+            fixture.run,
+        );
+        tool(
+            &fixture.space.plane,
+            &log,
+            ScheduleWakeCall::Schedule {
+                delay_seconds: 60,
+                reason: "Check CI".to_owned(),
+            },
+        )
+        .await
+        .expect("the in_progress Task schedules a wake");
+        fixture
+            .space
+            .record(
+                Id::new(),
+                "block-task-for-reconcile",
+                vec![EventDraft::new(
+                    EventKind::TaskStateChanged,
+                    Author::User(fixture.owner),
+                    json!({
+                        "task": fixture.task,
+                        "state": "blocked",
+                        "by": fixture.owner,
+                        "reason": "waiting on the User",
+                        "source": "user",
+                    }),
+                )],
+                json!({}),
+            )
+            .await;
+        finish_origin_run(&fixture).await;
+        reconcile_pending(&fixture.space.plane)
+            .await
+            .expect("reconcile_pending succeeds");
+        assert_eq!(pending_wakes_for_thread(&fixture).await, 0);
+    }
+
+    #[tokio::test]
+    async fn cancelling_a_claimed_tasks_last_wake_settles_it_to_in_progress() {
+        let space = TestSpace::open().await;
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let group = Id::new();
+        let root = Id::new();
+        let task = Id::new();
+        let run = Id::new();
+        let command = Id::new();
+        space
+            .record(
+                Id::new(),
+                "claimed-task-wake-cancel",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({
+                            "computer": computer,
+                            "owner": owner,
+                            "kind": "local",
+                            "workspace": "/tmp/ws",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({
+                            "bot": bot,
+                            "owner": owner,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": Id::new(),
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupCreated,
+                        Author::User(owner),
+                        json!({"group": group, "name": "Ops", "owner": owner}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupGrantSet,
+                        Author::User(owner),
+                        json!({
+                            "group": group,
+                            "principal": {"kind": "bot", "id": bot},
+                            "role": "post",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({"message": root, "chat": group, "text": "Track work"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::TaskCreated,
+                        Author::User(owner),
+                        json!({
+                            "task": task,
+                            "group": group,
+                            "root_message": root,
+                            "owner": owner,
+                            "assignee": bot,
+                            "state": "ready",
+                            "tags": [],
+                            "needs": [],
+                        }),
+                    )
+                    .at_version(2),
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "chat": group,
+                            "bot": bot,
+                            "command": command,
+                            "message": root,
+                            "origin": "board_task",
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "chat": group,
+                            "bot": bot,
+                            "command": command,
+                            "message": root,
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::TaskStateChanged,
+                        Author::User(owner),
+                        json!({
+                            "task": task,
+                            "state": "claimed",
+                            "run": run,
+                            "bot": bot,
+                            "by": owner,
+                            "source": "user",
+                        }),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+        let log = test_log(&space, bot, owner, group, run);
+        tool(
+            &space.plane,
+            &log,
+            ScheduleWakeCall::Schedule {
+                delay_seconds: 60,
+                reason: "Check CI".to_owned(),
+            },
+        )
+        .await
+        .expect("the claimed Task schedules a wake");
+        space
+            .record(
+                Id::new(),
+                "finish-claimed-run",
+                vec![
+                    EventDraft::new(
+                        EventKind::RunFinished,
+                        Author::Bot(bot),
+                        json!({"run": run, "status": "succeeded"}),
+                    )
+                    .acting(owner),
+                ],
+                json!({}),
+            )
+            .await;
+        let claimed = space
+            .plane
+            .store
+            .reader()
+            .task_by_id(task)
+            .await
+            .unwrap()
+            .expect("the Task exists");
+        assert_eq!(claimed.state, TaskState::Claimed);
+        assert_eq!(claimed.active_run, Some(run));
+        assert_eq!(claimed.claimed_by, Some(bot));
+
+        let ctx = space.context();
+        let env = ctx.computers_env();
+        let cancelled = cancel(
+            &env,
+            owner,
+            DeferredWakeCancel {
+                chat: group,
+                thread: Some(root),
+                bot: None,
+            },
+        )
+        .await
+        .unwrap()
+        .result;
+        assert_eq!(cancelled["cancelled"], 1);
+        let settled = space
+            .plane
+            .store
+            .reader()
+            .task_by_id(task)
+            .await
+            .unwrap()
+            .expect("the Task exists");
+        assert_eq!(settled.state, TaskState::InProgress);
+        assert_eq!(settled.active_run, None);
+        assert_eq!(settled.claimed_by, None);
     }
 }

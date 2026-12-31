@@ -4398,6 +4398,8 @@ mod tests {
                 running_processes: 0,
                 latest_author_kind: Some("bot"),
                 latest_preview: Some("Preview of the untitled task".to_owned()),
+                next_wake_at: None,
+                next_wake_reason: None,
             },
         )]);
         let rows = select_board_tasks(&[titled, untitled], &thread_live);

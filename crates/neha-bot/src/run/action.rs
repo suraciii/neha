@@ -55,6 +55,9 @@ const SNIPPET_LEAD_CHARS: usize = 60;
 /// The longest preview one Thread list entry carries, in UTF-8 bytes.
 const THREAD_PREVIEW_BYTES: usize = 200;
 
+/// The longest pending-wake reason one Thread list entry carries.
+const MAX_NEXT_WAKE_REASON_CHARS: usize = 120;
+
 /// The Thread preview bound, for tests outside this crate.
 #[cfg(any(test, feature = "test-support"))]
 pub const THREAD_PREVIEW_BYTES_FOR_TEST: usize = THREAD_PREVIEW_BYTES;
@@ -500,7 +503,7 @@ async fn thread_list(
     // The empty-query `search_history` list keeps the row it always answered:
     // it reads the stored Thread row alone, so a Task created after the Run's
     // snapshot never appears in it.
-    let (group_tasks, running_processes_by_thread, deferred_wake_threads) = if enriched {
+    let (group_tasks, running_processes_by_thread, deferred_wakes_by_thread) = if enriched {
         let group_tasks = store
             .reader()
             .tasks_page(&[scope.chat], None, None)
@@ -522,11 +525,15 @@ async fn thread_list(
             .pending_deferred_wakes_for_chat(scope.chat)
             .await
             .map_err(|error| LoopError::Record(format!("history deferred wakes: {error}")))?;
-        let wake_threads: std::collections::HashSet<Id> =
-            wakes.into_iter().filter_map(|row| row.thread_id).collect();
-        (group_tasks, counts, wake_threads)
+        let mut wake_by_thread: HashMap<Id, (Timestamp, String)> = HashMap::new();
+        for row in wakes {
+            if let (Some(thread), Some(due_at)) = (row.thread_id, row.due_at) {
+                wake_by_thread.entry(thread).or_insert((due_at, row.reason));
+            }
+        }
+        (group_tasks, counts, wake_by_thread)
     } else {
-        (Vec::new(), HashMap::new(), std::collections::HashSet::new())
+        (Vec::new(), HashMap::new(), HashMap::new())
     };
     #[cfg(feature = "test-support")]
     if let Some((caller_scope, _)) = group_acl {
@@ -601,12 +608,15 @@ async fn thread_list(
                 running_processes,
                 latest_author_kind,
                 latest_preview,
+                next_wake_at,
+                next_wake_reason,
             ) = if enriched {
                 let bg = running_processes_by_thread
                     .get(&thread.thread)
                     .copied()
                     .unwrap_or(0);
-                let has_deferred_wake = deferred_wake_threads.contains(&thread.thread);
+                let wake = deferred_wakes_by_thread.get(&thread.thread);
+                let has_deferred_wake = wake.is_some();
                 let (live, wait_kind) = derive_live_activity(
                     run_signals.get(&thread.thread).copied(),
                     view.status,
@@ -614,15 +624,27 @@ async fn thread_list(
                     has_deferred_wake,
                 );
                 let (latest_author, latest_text) = latest_message_fields(&view.thread, false);
+                let (next_wake_at, next_wake_reason) = match wake {
+                    Some((due_at, reason)) => {
+                        let cleaned = neha::entity_ref::sanitize_display_text(
+                            reason,
+                            MAX_NEXT_WAKE_REASON_CHARS,
+                        );
+                        (Some(*due_at), (!cleaned.is_empty()).then_some(cleaned))
+                    }
+                    None => (None, None),
+                };
                 (
                     Some(live),
                     wait_kind,
                     (bg > 0).then_some(bg),
                     latest_author,
                     latest_text,
+                    next_wake_at,
+                    next_wake_reason,
                 )
             } else {
-                (None, None, None, None, None)
+                (None, None, None, None, None, None, None)
             };
             Some(ThreadEntry {
                 thread: thread.thread,
@@ -645,6 +667,8 @@ async fn thread_list(
                 running_processes,
                 latest_author_kind,
                 latest_preview,
+                next_wake_at,
+                next_wake_reason,
             })
         })
         .collect();
@@ -2001,6 +2025,12 @@ struct ThreadEntry {
     /// Bounded preview of the latest reply, when a reply exists.
     #[serde(skip_serializing_if = "Option::is_none")]
     latest_preview: Option<String>,
+    /// When the earliest pending deferred wake fires, when one is scheduled.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_wake_at: Option<Timestamp>,
+    /// Bounded reason of that pending deferred wake, when one is scheduled.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    next_wake_reason: Option<String>,
 }
 
 /// The JSON one Message window answers with.

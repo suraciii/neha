@@ -8069,6 +8069,7 @@ fn task_context_covers_five_states_and_appends_without_mutating_prefix() {
     assert!(claimed_untitled.contains(&blocked_call));
     assert!(claimed_untitled.contains(&complete_call));
     assert!(claimed_untitled.contains(&draft_call));
+    assert!(claimed_untitled.contains("`schedule_wake`"));
 
     let in_progress = format_task_context(&make_task(TaskState::InProgress, Some("In flight")))
         .expect("in_progress task");
@@ -8076,6 +8077,10 @@ fn task_context_covers_five_states_and_appends_without_mutating_prefix() {
     assert!(in_progress.contains("Ending this turn does not complete the Task"));
     assert!(in_progress.contains(&blocked_call));
     assert!(in_progress.contains(&complete_call));
+    assert!(in_progress.contains("no completion notice"));
+    assert!(in_progress.contains("`schedule_wake`"));
+    assert!(in_progress.contains("managed background processes"));
+    assert!(in_progress.contains("do not set a duplicate wake"));
 
     let mut blocked_reason = make_task(TaskState::Blocked, Some("Waiting on approval"));
     blocked_reason.state_reason = Some("Waiting on owner D1-D2".to_owned());

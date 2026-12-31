@@ -970,6 +970,7 @@ async fn cleanup_deferred_wakes_for_event(plane: &Arc<CommandPlane>, event: &Eve
                         | neha::record::TaskState::Canceled
                         | neha::record::TaskState::Failed
                         | neha::record::TaskState::Ready
+                        | neha::record::TaskState::Blocked
                 )
             {
                 let scope = plane
@@ -1181,6 +1182,140 @@ mod tests {
             .expect("the test record applies");
         }
         state
+    }
+
+    #[tokio::test]
+    async fn a_blocked_task_state_change_clears_its_pending_deferred_wake() {
+        use crate::commands::fixtures::{TestSpace, account};
+        use neha_record::store::deferred_wake::{DeferredWakeRow, DeferredWakeStatus};
+
+        let space = TestSpace::open().await;
+        let owner = account(true);
+        let computer = Id::new();
+        let bot = Id::new();
+        let group = Id::new();
+        let root = Id::new();
+        let task = Id::new();
+        space
+            .record(
+                Id::new(),
+                "automation-loop-blocked-wake-fixture",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner.id),
+                        serde_json::json!({"display_name": owner.display_name, "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner.id),
+                        serde_json::json!({
+                            "computer": computer,
+                            "owner": owner.id,
+                            "kind": "hosted",
+                            "workspace": "/tmp/workspace",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner.id),
+                        serde_json::json!({
+                            "bot": bot,
+                            "owner": owner.id,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": Id::new(),
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupCreated,
+                        Author::User(owner.id),
+                        serde_json::json!({"group": group, "name": "Ops", "owner": owner.id}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupGrantSet,
+                        Author::User(owner.id),
+                        serde_json::json!({
+                            "group": group,
+                            "principal": {"kind": "bot", "id": bot},
+                            "role": "post",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner.id),
+                        serde_json::json!({"message": root, "chat": group, "text": "Track work"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::TaskCreated,
+                        Author::User(owner.id),
+                        serde_json::json!({
+                            "task": task,
+                            "group": group,
+                            "root_message": root,
+                            "owner": owner.id,
+                            "assignee": bot,
+                            "state": "in_progress",
+                            "tags": [],
+                            "needs": [],
+                        }),
+                    )
+                    .at_version(2),
+                ],
+                serde_json::json!({}),
+            )
+            .await;
+        let now = space.plane.expiry.clock().now();
+        space
+            .plane
+            .store
+            .deferred_wakes()
+            .upsert_deferred_wake(DeferredWakeRow {
+                bot_id: bot,
+                chat_id: group,
+                thread_id: Some(root),
+                acting_user_id: owner.id,
+                origin_run_id: Id::new(),
+                origin_message_id: root,
+                origin_automation_id: None,
+                origin_attended: true,
+                externally_tainted: false,
+                reason: "check later".to_owned(),
+                due_at: Some(
+                    Timestamp::from_microseconds(now.as_microseconds() + 600_000_000).unwrap(),
+                ),
+                consecutive_wakes: 0,
+                status: DeferredWakeStatus::Pending,
+                created_at: now,
+                updated_at: now,
+            })
+            .await
+            .unwrap();
+        let blocked = event(
+            EventKind::TaskStateChanged,
+            Author::User(owner.id),
+            Some(owner.id),
+            serde_json::json!({
+                "task": task,
+                "state": "blocked",
+                "by": owner.id,
+                "reason": "waiting on the User",
+                "source": "user",
+            }),
+            1,
+        );
+        cleanup_deferred_wakes_for_event(&space.plane, &blocked).await;
+        assert!(
+            space
+                .plane
+                .store
+                .deferred_wakes()
+                .pending_deferred_wakes_for_scope(group, Some(root))
+                .await
+                .unwrap()
+                .is_empty(),
+            "a blocked Task transition must clear its stale pending wake"
+        );
     }
 
     #[tokio::test]

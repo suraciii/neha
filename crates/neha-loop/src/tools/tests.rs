@@ -2277,17 +2277,40 @@ fn task_plan_parses_whole_or_not_at_all_and_binds_its_call() {
 fn task_list_parses_no_argument_or_one_group() {
     assert_eq!(
         parse(TASK_LIST, "{}").unwrap(),
-        Call::Space(SpaceCall::Task(super::TaskCall::List { group: None }))
+        Call::Space(SpaceCall::Task(super::TaskCall::List {
+            group: None,
+            activity: None,
+            mine_only: false,
+        }))
     );
     let group = Id::new();
     assert_eq!(
         parse(TASK_LIST, &serde_json::json!({"group": group}).to_string()).unwrap(),
         Call::Space(SpaceCall::Task(super::TaskCall::List {
-            group: Some(group)
+            group: Some(group),
+            activity: None,
+            mine_only: false,
+        }))
+    );
+    assert_eq!(
+        parse(
+            TASK_LIST,
+            &serde_json::json!({
+                "activity": "idle",
+                "mine_only": true,
+            })
+            .to_string(),
+        )
+        .unwrap(),
+        Call::Space(SpaceCall::Task(super::TaskCall::List {
+            group: None,
+            activity: Some("idle".to_owned()),
+            mine_only: true,
         }))
     );
     assert!(parse(TASK_LIST, r#"{"unknown":true}"#).is_err());
     assert!(parse(TASK_LIST, r#"{"group":"not-an-id"}"#).is_err());
+    assert!(parse(TASK_LIST, r#"{"activity":"stalled"}"#).is_err());
 }
 
 #[test]

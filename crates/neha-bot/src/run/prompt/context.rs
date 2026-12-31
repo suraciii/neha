@@ -440,7 +440,10 @@ pub fn format_task_context(task: &neha_record::state::TaskView) -> Option<String
             "{TASK_CONTEXT_PREFIX} Task {title_part}({id}) is in progress. \
              Ending this turn does not complete the Task: if you are reporting progress or \
              waiting for the next turn, reply directly and end your turn; the Task stays in \
-             progress. If the User must decide or unblock something without a card, call \
+             progress. When waiting on external state with no completion notice (CI, a merge, \
+             a quota slot, etc.), call `schedule_wake`; managed background processes already \
+             wake you when they finish, so do not set a duplicate wake for them. If the User \
+             must decide or unblock something without a card, call \
              `task_set_state(task=\"{id}\", state=\"blocked\", reason=\"...\")`. Once delivery is \
              verified end to end, call `task_complete(task=\"{id}\")`. To park it for later, \
              call `task_set_state(task=\"{id}\", state=\"draft\")`.{title_note}"

@@ -208,6 +208,7 @@ async fn background_quotas_hold_per_owner_per_bot_and_in_total() {
     assert!(
         refused.contains("none in this conversation")
             && refused.contains("Activity -> Computer")
+            && refused.contains("or call schedule_wake to retry later")
             && !refused.contains("stop one with process_stop first"),
         "a conversation with zero stoppable sessions must not be told to call process_stop first: {refused}"
     );

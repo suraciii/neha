@@ -215,8 +215,9 @@ fn quota_action_hint(stoppable_here: usize, scope_label: &str) -> String {
     } else {
         format!(
             "none in this {scope_label}, so process_stop here cannot free a slot; do not work \
-             around this with shell '&'/'nohup'/'setsid'—wait for an active session to finish or \
-             ask the User to stop one in Activity -> Computer"
+             around this with shell '&'/'nohup'/'setsid'—wait for an active session to finish \
+             or call schedule_wake to retry later, or ask the User to stop one in Activity -> \
+             Computer"
         )
     }
 }

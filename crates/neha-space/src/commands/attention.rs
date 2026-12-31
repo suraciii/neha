@@ -20,7 +20,7 @@
 //! existed before the new process started hidden, so only results completed
 //! after it appear.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -56,6 +56,8 @@ const OUTCOME_TASK_BATCH_ROWS: usize = 32;
 const OUTCOME_THREAD_LIMIT: usize = 128;
 /// The longest Task title, Board name, or Thread message an outcome carries.
 const OUTCOME_TITLE_CHARS: usize = 80;
+/// The longest pending-wake reason one Bot-facing Task row carries.
+const MAX_NEXT_WAKE_REASON_CHARS: usize = 120;
 /// The longest result hint an outcome carries.
 const OUTCOME_HINT_CHARS: usize = 160;
 /// The most Files one outcome names.
@@ -331,12 +333,138 @@ pub(crate) async fn outcome_candidates(
             None => break,
         }
     }
+    // An `in_progress` Task whose latest top-level Run failed stays
+    // `in_progress` rather than becoming a terminal Task row, so it is read
+    // through the live-activity derivation. Its Thread cursor is the activity
+    // that changed, not `task.changed_seq`.
+    let active_tasks = context
+        .core
+        .store
+        .reader()
+        .in_progress_tasks_for_groups(&readable)
+        .await
+        .map_err(store_error)?;
+    if !active_tasks.is_empty() {
+        let mut thread_ids = Vec::new();
+        for task in &active_tasks {
+            if !thread_ids.contains(&task.thread) {
+                thread_ids.push(task.thread);
+            }
+        }
+        let snapshots = context
+            .core
+            .store
+            .reader()
+            .threads_by_ids(&thread_ids)
+            .await
+            .map_err(store_error)?;
+        let snapshots_by_id: HashMap<Id, neha_record::store::read::ThreadSnapshot> = snapshots
+            .into_iter()
+            .map(|snapshot| (snapshot.thread.id, snapshot))
+            .collect();
+        let processes = context
+            .core
+            .store
+            .processes()
+            .background_processes_all_summaries()
+            .await
+            .map_err(store_error)?;
+        let pending_wakes: HashSet<(Id, Option<Id>)> = context
+            .core
+            .store
+            .deferred_wakes()
+            .pending_deferred_wakes_all()
+            .await
+            .map_err(store_error)?
+            .into_iter()
+            .map(|row| (row.chat_id, row.thread_id))
+            .collect();
+        let readable_set: HashSet<Id> = readable.iter().copied().collect();
+        let (board_names, still_readable, run_signals) = {
+            let state = context
+                .core
+                .state
+                .read()
+                .map_err(|_| ApiError::internal("state lock"))?;
+            let mut names = HashMap::new();
+            let mut still = HashSet::new();
+            for id in &readable {
+                if !state.reads_conversation(*id, account) {
+                    continue;
+                }
+                if let Some(board) = state.boards.get(id)
+                    && !board.archived
+                {
+                    still.insert(*id);
+                    names.insert(*id, board.name.clone());
+                } else if let Some(group) = state.groups.get(id)
+                    && !group.archived
+                {
+                    still.insert(*id);
+                    names.insert(*id, group.name.clone());
+                }
+            }
+            let signals = state.thread_run_signals_for_chats(&still);
+            (names, still, signals)
+        };
+        let mut bg_counts: HashMap<(Id, Id), usize> = HashMap::new();
+        for summary in processes {
+            if summary.row.status
+                == neha_record::store::background::BackgroundProcessStatus::Running
+                && readable_set.contains(&summary.row.chat_id)
+                && let Some(thread) = summary.row.thread_id
+            {
+                *bg_counts.entry((summary.row.chat_id, thread)).or_insert(0) += 1;
+            }
+        }
+        for task in active_tasks {
+            if task.state != TaskState::InProgress || !still_readable.contains(&task.group) {
+                continue;
+            }
+            let Some(snapshot) = snapshots_by_id.get(&task.thread) else {
+                continue;
+            };
+            let bg = bg_counts
+                .get(&(task.group, task.thread))
+                .copied()
+                .unwrap_or(0);
+            let has_deferred_wake = pending_wakes.contains(&(task.group, Some(task.thread)));
+            let (activity, _) = neha_record::state::derive_live_activity(
+                run_signals.get(&(task.group, task.thread)).copied(),
+                snapshot.status,
+                bg,
+                has_deferred_wake,
+            );
+            if activity != neha_record::state::LiveActivity::Failed {
+                continue;
+            }
+            let changed_seq = snapshot.thread.last_activity_seq;
+            if floor.is_some_and(|seen| changed_seq <= seen) {
+                continue;
+            }
+            let Some(board_name) = board_names.get(&task.group).cloned() else {
+                continue;
+            };
+            candidates.push(OutcomeCandidate {
+                board: task.group,
+                board_name,
+                task: task.task,
+                root_message: task.root_message,
+                thread: task.thread,
+                state: TaskState::Failed,
+                created: task.created,
+                changed_seq,
+            });
+        }
+    }
     candidates.sort_by(|left, right| {
         right
             .changed_seq
             .cmp(&left.changed_seq)
             .then_with(|| right.task.cmp(&left.task))
     });
+    let mut seen_tasks = HashSet::new();
+    candidates.retain(|candidate| seen_tasks.insert(candidate.task));
     candidates.truncate(MAX_RECENT_OUTCOMES);
     Ok(candidates)
 }
@@ -1105,16 +1233,21 @@ async fn idle_in_progress_tasks(
         .background_processes_all_summaries()
         .await
         .map_err(store_error)?;
-    let pending_wake_scopes: std::collections::HashSet<(Id, Option<Id>)> = context
+    let mut pending_wakes: HashMap<(Id, Option<Id>), (Timestamp, String)> = HashMap::new();
+    for row in context
         .core
         .store
         .deferred_wakes()
         .pending_deferred_wakes_all()
         .await
         .map_err(store_error)?
-        .into_iter()
-        .map(|row| (row.chat_id, row.thread_id))
-        .collect();
+    {
+        if let Some(due_at) = row.due_at {
+            pending_wakes
+                .entry((row.chat_id, row.thread_id))
+                .or_insert((due_at, row.reason));
+        }
+    }
     // Re-check container read ACLs and archive state after the async SQL reads
     // (closing TOCTOU revocation/archive windows) and capture live Run signals
     // from the same fresh lock.
@@ -1165,7 +1298,8 @@ async fn idle_in_progress_tasks(
             .get(&(task.group, task.thread))
             .copied()
             .unwrap_or(0);
-        let has_deferred_wake = pending_wake_scopes.contains(&(task.group, Some(task.thread)));
+        let wake = pending_wakes.get(&(task.group, Some(task.thread)));
+        let has_deferred_wake = wake.is_some();
         let (activity, _) = neha_record::state::derive_live_activity(
             run_signals.get(&(task.group, task.thread)).copied(),
             projected_status,
@@ -1209,6 +1343,12 @@ async fn idle_in_progress_tasks(
                 && title.as_deref() != Some(preview.as_str())
             {
                 row["latest_preview"] = json!(preview);
+            }
+        }
+        if let Some((due_at, reason)) = wake {
+            row["next_wake_at"] = json!(due_at);
+            if let Some(reason) = short_field(reason, MAX_NEXT_WAKE_REASON_CHARS) {
+                row["next_wake_reason"] = json!(reason);
             }
         }
         rows.push((last_activity, task.task, row));
