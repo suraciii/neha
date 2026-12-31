@@ -1182,7 +1182,7 @@ async fn shared_container_writes_require_one_time_rar_approval_and_execute_after
                     action,
                     true,
                     fx.shared_task,
-                    TaskState::Blocked,
+                    Some(TaskState::Blocked),
                     None,
                     None,
                     Some("waiting on API".to_owned()),
@@ -1610,7 +1610,7 @@ async fn tainted_solo_cross_container_writes_run_when_auto_review_allows() {
                 action,
                 false,
                 fx.solo_task,
-                TaskState::Blocked,
+                Some(TaskState::Blocked),
                 None,
                 None,
                 Some("waiting on review".to_owned()),
@@ -1916,7 +1916,7 @@ async fn approval_recovery_and_execution_reject_parameter_drift() {
         action,
         true,
         fx.shared_task,
-        TaskState::Ready,
+        Some(TaskState::Ready),
         None,
         None,
         None,
@@ -1931,7 +1931,7 @@ async fn approval_recovery_and_execution_reject_parameter_drift() {
         action,
         true,
         fx.shared_task,
-        TaskState::Blocked,
+        Some(TaskState::Blocked),
         None,
         None,
         Some("waiting on API".to_owned()),
@@ -2334,7 +2334,7 @@ async fn a_solo_container_turned_shared_before_execution_fails_closed() {
         Id::new(),
         false,
         fx.solo_task,
-        TaskState::Blocked,
+        Some(TaskState::Blocked),
         None,
         None,
         Some("race".to_owned()),
@@ -2729,7 +2729,7 @@ async fn shared_bot_subagent_schedule_and_in_group_boundaries_hold() {
         Id::new(),
         false,
         fx.solo_task,
-        TaskState::Blocked,
+        Some(TaskState::Blocked),
         None,
         None,
         Some("cross".to_owned()),
@@ -3672,4 +3672,137 @@ async fn primary_bot_in_one_to_one_chat_loads_the_tracking_writes_from_the_neha_
     fx.space.plane.runs.stop();
     fx.space.plane.runs.shutdown().await;
     provider_task.abort();
+}
+
+#[tokio::test]
+async fn cross_container_approval_summaries_match_optional_state_defaults() {
+    // 1. task_attach with omitted state summarizes the actual in_progress default.
+    {
+        let fx = seed(false).await;
+        let attach_call = loop_call(
+            "call-attach-default-state",
+            neha_loop::tools::TASK_ATTACH,
+            json!({
+                "group": fx.shared_group,
+                "thread": fx.shared_thread,
+                "title": "Default state track",
+            }),
+        );
+        let attach_action = Id::new();
+        let attach_auth = ask_write(
+            &fx.space,
+            &fx,
+            WriteTool::Attach,
+            &attach_call,
+            attach_action,
+        )
+        .await;
+        assert!(matches!(attach_auth, Authorization::Wait(_)));
+        let attach_card = fx
+            .space
+            .plane
+            .store
+            .reader()
+            .approval_for_action(fx.specialist_run, attach_action)
+            .await
+            .unwrap()
+            .expect("attach approval card recorded");
+        assert!(
+            attach_card.summary.contains("state=in_progress"),
+            "omitted task_attach state must summarize as state=in_progress: {}",
+            attach_card.summary
+        );
+        assert!(
+            !attach_card.summary.contains("state=draft"),
+            "omitted task_attach state must not claim state=draft: {}",
+            attach_card.summary
+        );
+    }
+
+    // 2. Metadata-only task_set_state omits state= in its approval summary and
+    //    executes cleanly once approved without emitting a state transition.
+    let fx = seed(false).await;
+    let refine_call = loop_call(
+        "call-refine-title-only",
+        neha_loop::tools::TASK_SET_STATE,
+        json!({
+            "group": fx.shared_group,
+            "task": fx.shared_task,
+            "title": "Refined shared title",
+        }),
+    );
+    let refine_action = Id::new();
+    let refine_auth = ask_write(
+        &fx.space,
+        &fx,
+        WriteTool::SetState,
+        &refine_call,
+        refine_action,
+    )
+    .await;
+    assert!(matches!(refine_auth, Authorization::Wait(_)));
+    let refine_card = fx
+        .space
+        .plane
+        .store
+        .reader()
+        .approval_for_action(fx.specialist_run, refine_action)
+        .await
+        .unwrap()
+        .expect("refine approval card recorded");
+    assert!(
+        refine_card
+            .summary
+            .contains("title=\"Refined shared title\""),
+        "metadata-only task_set_state summary must include title: {}",
+        refine_card.summary
+    );
+    assert!(
+        !refine_card.summary.contains("state="),
+        "metadata-only task_set_state summary must omit state=: {}",
+        refine_card.summary
+    );
+
+    decide(&fx.space, fx.owner, refine_card.approval, true, false)
+        .await
+        .expect("one-time allow lands");
+    let before_state_changes = all_events(&fx.space)
+        .await
+        .into_iter()
+        .filter(|event| event.kind == EventKind::TaskStateChanged)
+        .count();
+    let (refined, _) = crate::commands::set_state_from_bot(
+        board_write(&fx.space),
+        board_run(fx.specialist, fx.specialist_run, fx.owner),
+        fx.shared_group,
+        refine_action,
+        true,
+        fx.shared_task,
+        None,
+        Some("Refined shared title".to_owned()),
+        None,
+        None,
+    )
+    .await
+    .expect("approved metadata-only task_set_state executes");
+    assert_eq!(refined["title"], json!("Refined shared title"));
+    let after_state_changes = all_events(&fx.space)
+        .await
+        .into_iter()
+        .filter(|event| event.kind == EventKind::TaskStateChanged)
+        .count();
+    assert_eq!(
+        after_state_changes, before_state_changes,
+        "approved metadata-only task_set_state must not emit TaskStateChanged"
+    );
+    let updated_task = fx
+        .space
+        .plane
+        .store
+        .reader()
+        .task_by_id(fx.shared_task)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(updated_task.title.as_deref(), Some("Refined shared title"));
 }

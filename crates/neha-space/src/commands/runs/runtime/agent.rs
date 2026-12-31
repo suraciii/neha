@@ -272,7 +272,7 @@ async fn set_task_state_from_bot(
     action: Id,
     group: Option<Id>,
     task: Id,
-    state: neha::record::TaskState,
+    state: Option<neha::record::TaskState>,
     title: Option<String>,
     assignee: Option<Id>,
     reason: Option<String>,

@@ -592,7 +592,7 @@ async fn cross_container_write_summary(
             let state = arguments
                 .get("state")
                 .and_then(Value::as_str)
-                .unwrap_or("draft");
+                .unwrap_or("in_progress");
             let mut params = format!("state={state}");
             if let Some(title) = string_argument(arguments, "title") {
                 params.push_str(&format!(" title=\"{}\"", clip_chars(title, 60)));
@@ -636,20 +636,20 @@ async fn cross_container_write_summary(
             } else {
                 format!("task {}", clip_chars(task, 16))
             };
-            let state = arguments
-                .get("state")
-                .and_then(Value::as_str)
-                .unwrap_or("draft");
-            let mut params = format!("state={state}");
+            let mut parts = Vec::new();
+            if let Some(state) = arguments.get("state").and_then(Value::as_str) {
+                parts.push(format!("state={state}"));
+            }
             if let Some(reason) = string_argument(arguments, "reason") {
-                params.push_str(&format!(" reason=\"{}\"", clip_chars(reason, 60)));
+                parts.push(format!("reason=\"{}\"", clip_chars(reason, 60)));
             }
             if let Some(title) = string_argument(arguments, "title") {
-                params.push_str(&format!(" title=\"{}\"", clip_chars(title, 60)));
+                parts.push(format!("title=\"{}\"", clip_chars(title, 60)));
             }
             if let Some(assignee) = short_argument_id(arguments, "assignee") {
-                params.push_str(&format!(" assignee={assignee}"));
+                parts.push(format!("assignee={assignee}"));
             }
+            let params = parts.join(" ");
             (object, params)
         }
         neha_loop::tools::CANVAS_EDIT => {
