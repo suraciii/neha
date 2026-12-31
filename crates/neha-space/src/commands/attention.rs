@@ -142,20 +142,16 @@ pub(crate) async fn summon_and_task_items(
     context: &AttentionEnv<'_>,
     account: Id,
 ) -> Result<(Vec<SummonAttentionItem>, Vec<TaskRequestAttentionItem>), ApiError> {
-    let reader = context.core.store.reader();
-    let events = reader.summon_events().await.map_err(store_error)?;
     let now = Timestamp::now().as_microseconds();
     let cutoff = now.saturating_sub(SUMMON_MAX_AGE_MICROS);
+    let reader = context.core.store.reader();
+    let events = reader.summon_events(cutoff).await.map_err(store_error)?;
     let mut dismissals: HashMap<Id, HashMap<Id, Seq>> = HashMap::new();
     let mut summon_added: Vec<(neha::record::Event, SummonAdded)> = Vec::new();
-    let mut covered_blocked_tasks: HashSet<Id> = HashSet::new();
     for event in &events {
         match event.kind {
             EventKind::SummonAdded => {
                 if let Ok(data) = serde_json::from_value::<SummonAdded>(event.data.clone()) {
-                    for task in &data.tasks {
-                        covered_blocked_tasks.insert(*task);
-                    }
                     summon_added.push((event.clone(), data));
                 }
             }
@@ -330,6 +326,12 @@ pub(crate) async fn summon_and_task_items(
         });
     }
     summons.sort_by_key(|item| (item.created_at, item.seq));
+    let mut covered_blocked_tasks: HashSet<Id> = HashSet::new();
+    for item in &summons {
+        for task in &item.tasks {
+            covered_blocked_tasks.insert(*task);
+        }
+    }
 
     let (readable, names) = {
         let state = context
@@ -362,6 +364,19 @@ pub(crate) async fn summon_and_task_items(
     } else {
         reader
             .tasks_by_ids(&failed_ids)
+            .await
+            .map_err(store_error)?
+    };
+    let failed_pairs: Vec<(Id, Id)> = failed_tasks
+        .values()
+        .filter(|task| matches!(task.state, TaskState::Claimed | TaskState::InProgress))
+        .map(|task| (task.group, task.thread))
+        .collect();
+    let failed_run_marks = if failed_pairs.is_empty() {
+        HashMap::new()
+    } else {
+        reader
+            .latest_failed_runs(&failed_pairs)
             .await
             .map_err(store_error)?
     };
@@ -433,12 +448,14 @@ pub(crate) async fn summon_and_task_items(
             if !matches!(task.state, TaskState::Claimed | TaskState::InProgress) {
                 continue;
             }
-            if task
-                .state_changed_at
-                .unwrap_or(task.created)
-                .as_microseconds()
-                < cutoff
-            {
+            let baseline = failed_run_marks
+                .get(&(task.group, task.thread))
+                .copied()
+                .unwrap_or_else(|| neha_record::store::read::FailedRunMark {
+                    at: task.state_changed_at.unwrap_or(task.created),
+                    seq: task.changed_seq,
+                });
+            if baseline.at.as_microseconds() < cutoff {
                 continue;
             }
             if !state.reads_conversation(task.group, account) {
@@ -454,7 +471,7 @@ pub(crate) async fn summon_and_task_items(
             if dismissals
                 .get(&task.task)
                 .and_then(|users| users.get(&account))
-                .is_some_and(|seq| *seq > task.changed_seq)
+                .is_some_and(|seq| *seq > baseline.seq)
             {
                 continue;
             }
@@ -479,8 +496,8 @@ pub(crate) async fn summon_and_task_items(
                     .and_then(|reason| short_field(reason, OUTCOME_HINT_CHARS)),
                 bot: task.claimed_by.or(task.assignee),
                 waiting_on: task.owner,
-                created_at: task.state_changed_at.unwrap_or(task.created),
-                seq: task.changed_seq,
+                created_at: baseline.at,
+                seq: baseline.seq,
             });
         }
     }

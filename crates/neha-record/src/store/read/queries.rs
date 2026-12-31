@@ -123,6 +123,16 @@ pub struct DigestWatermark {
     pub at: Timestamp,
 }
 
+/// The latest failed Run of one `(chat, thread)` pair, used as the aging and
+/// dismissal baseline of a failed Task request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FailedRunMark {
+    /// When the failed Run finished.
+    pub at: Timestamp,
+    /// The record cursor of the Run's failure.
+    pub seq: Seq,
+}
+
 /// One persisted read watermark row in `read_watermarks`.
 ///
 /// `conversation: None, thread: None` holds the User's cold-start baseline.

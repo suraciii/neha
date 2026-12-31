@@ -39,9 +39,9 @@ pub use history::{
 pub use queries::{
     ActionImageSnapshot, ActiveMainRun, ActiveSubagentRun, BotTemplateLinkRow,
     ConversationUserRunsQuery, DEFAULT_HISTORY_LIST_ROWS, DeliveryContext, DeliveryContextQuery,
-    DigestWatermark, FileSearch, FileSearchMatch, LaneRunQuery, LaneRuns, LatestNonSelfMessage,
-    MAX_HISTORY_LIST_ROWS, MAX_PREVIEW_TEXT_BYTES, MessagePageQuery, MessagePageRows,
-    MessageSearch, PageCursor, PageLibraryRows, PagePublicLinkRow, PageWindow,
+    DigestWatermark, FailedRunMark, FileSearch, FileSearchMatch, LaneRunQuery, LaneRuns,
+    LatestNonSelfMessage, MAX_HISTORY_LIST_ROWS, MAX_PREVIEW_TEXT_BYTES, MessagePageQuery,
+    MessagePageRows, MessageSearch, PageCursor, PageLibraryRows, PagePublicLinkRow, PageWindow,
     ParticipatedThreadsResult, PendingDeliveryQuery, ProjectionMetrics, ProjectionRecentRun,
     PushMessage, PushNotificationRequest, PushNotifications, PushRun, QueuePlaceQuery,
     READ_BATCH_ROWS, ReadWatermark, RunActionTool, RunChildrenQuery, RunIdentity, RunListQuery,
@@ -76,8 +76,16 @@ pub enum ReadRequest {
         after: Seq,
         limit: Option<usize>,
     },
-    /// Every summon-added and summon-dismissed event, oldest first.
-    SummonEvents,
+    /// Every summon-added and summon-dismissed event at or after
+    /// `since_micros`, oldest first.
+    SummonEvents {
+        since_micros: i64,
+    },
+    /// Latest failed Run per `(chat_id, thread_id)` pair, for failed Task
+    /// aging and dismissal baselines.
+    LatestFailedRuns {
+        pairs: Vec<(Id, Id)>,
+    },
     MessagePage(MessagePageQuery),
     LastMessagePreviews {
         chats: Vec<Id>,
@@ -481,6 +489,7 @@ pub enum RunReadRequest {
 pub enum ReadResponse {
     Messages(Vec<MessageView>),
     SummonEvents(Vec<neha::record::Event>),
+    LatestFailedRuns(HashMap<(Id, Id), FailedRunMark>),
     MessagePage(MessagePageRows),
     LastMessagePreviews(BTreeMap<Id, LastMessagePreview>),
     Threads(Vec<ThreadSnapshot>),
@@ -601,6 +610,7 @@ impl ReadResponse {
         direct:
             (messages, Messages, Vec<MessageView>, "messages"),
             (summon_events, SummonEvents, Vec<neha::record::Event>, "summon events"),
+            (latest_failed_runs, LatestFailedRuns, HashMap<(Id, Id), FailedRunMark>, "latest failed Runs"),
             (message_page, MessagePage, MessagePageRows, "message page"),
             (last_message_previews, LastMessagePreviews, BTreeMap<Id, LastMessagePreview>, "last message previews"),
             (pages, Pages, Vec<PageView>, "pages"),
