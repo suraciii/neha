@@ -244,6 +244,7 @@ impl RunQueue {
             worker.abort();
             let _ = worker.await;
         }
+        self.retire_bot_dispatch(bot);
     }
 
     /// Waits until this Bot may take the next place in its queue.
@@ -2829,6 +2830,7 @@ impl PumpTurn<'_> {
             DispatchAttempt::Proceed
         } else {
             deps.plane.runs.try_begin_subagent_dispatch(
+                bot,
                 run.id,
                 &pending.provider.id.to_string(),
                 &pending.model.name,
@@ -2840,25 +2842,34 @@ impl PumpTurn<'_> {
             drop(revoking);
             drop(admit);
             drop(pending);
+            let (_cancel_hold, mut cancel) = deps.plane.runs.hold_cancel(run.id);
+            let still_queued = deps.plane.state.read().is_ok_and(|state| {
+                state
+                    .runs
+                    .get(&run.id)
+                    .is_some_and(|current| current.status == RunStatus::Queued)
+            });
+            if !still_queued {
+                return PumpFlow::Continue;
+            }
             if !deps
                 .plane
                 .runs
-                .wait_subagent_dispatch(self.stop, generation, until)
+                .wait_subagent_dispatch(self.stop, &mut cancel, generation, until)
                 .await
             {
                 return PumpFlow::Return;
             }
             return PumpFlow::Continue;
         }
+        let mut unstarted_dispatch =
+            UnstartedSubagentDispatch::new(&deps.plane.runs, run.id, !lane.is_main());
         // The drain gate makes this check and the execution count atomic with
         // `begin_drain`: no Run starts after it returns.
         let Some(_drain_work) = deps.plane.runs.begin_work() else {
             drop(commit);
             drop(revoking);
             drop(admit);
-            if !lane.is_main() {
-                deps.plane.runs.release_unstarted_subagent_dispatch(run.id);
-            }
             return PumpFlow::Continue;
         };
         // The cancellation channel exists before `RunStarted` is recorded, so
@@ -2880,6 +2891,7 @@ impl PumpTurn<'_> {
             // The run was stopped before it could start; the pump keeps working
             // the queue behind it.
             Ok(StartRunOutcome::NotQueued) => {
+                unstarted_dispatch.disarm();
                 drop(commit);
                 drop(revoking);
                 drop(admit);
@@ -2897,12 +2909,12 @@ impl PumpTurn<'_> {
                 drop(commit);
                 drop(revoking);
                 drop(admit);
-                if !lane.is_main() {
-                    deps.plane.runs.release_unstarted_subagent_dispatch(run.id);
-                }
                 return PumpFlow::Park;
             }
-            Ok(StartRunOutcome::Started(active_run)) => active_run,
+            Ok(StartRunOutcome::Started(active_run)) => {
+                unstarted_dispatch.disarm();
+                active_run
+            }
             Err(error) => {
                 tracing::warn!(
                     target: "neha::runs",
@@ -2914,9 +2926,7 @@ impl PumpTurn<'_> {
                 drop(commit);
                 drop(revoking);
                 drop(admit);
-                if !lane.is_main() {
-                    deps.plane.runs.release_unstarted_subagent_dispatch(run.id);
-                }
+                drop(unstarted_dispatch);
                 if pumping_stopped(deps, self.stop) {
                     return PumpFlow::Return;
                 }

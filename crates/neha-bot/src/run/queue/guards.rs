@@ -50,6 +50,36 @@ pub struct ActiveRunGuard<'a> {
 impl Drop for ActiveRunGuard<'_> {
     fn drop(&mut self) {
         self.runs.clear_active(self.bot, self.lane, self.run);
+        if !self.lane.is_main() {
+            self.runs.note_subagent_settled(self.run);
+        }
+    }
+}
+
+/// Releases an unstarted Subagent's dispatch reservation if the pump returns,
+/// unwinds, or is aborted between `try_begin_subagent_dispatch` and
+/// `StartRunOutcome::Started`.
+pub(super) struct UnstartedSubagentDispatch<'a> {
+    runs: &'a RunQueue,
+    run: Id,
+    armed: bool,
+}
+
+impl<'a> UnstartedSubagentDispatch<'a> {
+    pub(super) fn new(runs: &'a RunQueue, run: Id, armed: bool) -> Self {
+        Self { runs, run, armed }
+    }
+
+    pub(super) fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for UnstartedSubagentDispatch<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            self.runs.release_unstarted_subagent_dispatch(self.run);
+        }
     }
 }
 

@@ -264,6 +264,15 @@ fn managed_list(reply: neha_computer::ProcessListReply) -> ActionResult {
     }
 }
 
+/// Whether one Run owns a Schedule-Automation tracking Thread Root in a Group
+/// or Board when it starts a background process before emitting any visible
+/// Message.
+fn is_automation_tracking_origin(run: &neha_record::state::RunView) -> bool {
+    run.origin == neha::record::RunOrigin::Automation
+        || (run.origin == neha::record::RunOrigin::SubagentDelivery
+            && run.origin_automation.is_some())
+}
+
 /// The background-start eligibility rules, independent of one runtime handle.
 ///
 /// Kept free so a unit test can state each context's Run, Bot, and Computer
@@ -283,10 +292,26 @@ pub(crate) fn background_start_refusal(
         );
     }
     match run.origin {
-        neha::record::RunOrigin::User
-        | neha::record::RunOrigin::BoardTask
-        | neha::record::RunOrigin::SubagentDelivery
-        | neha::record::RunOrigin::ProcessEvent => {}
+        neha::record::RunOrigin::User | neha::record::RunOrigin::BoardTask => {}
+        neha::record::RunOrigin::SubagentDelivery => {
+            if !run.origin_attended
+                && state.local_trust_tier(run) != neha_record::state::LocalTrustTier::OwnerSchedule
+            {
+                return Some(
+                    "only an attended Run or the owner's own clean Schedule Automation in a solo Chat, Group, or Board may start a background process"
+                        .to_owned(),
+                );
+            }
+        }
+        neha::record::RunOrigin::ProcessEvent => {
+            if state.local_trust_tier(run) == neha_record::state::LocalTrustTier::UnattendedExternal
+            {
+                return Some(
+                    "an unattended or externally tainted process wakeup cannot start a background process"
+                        .to_owned(),
+                );
+            }
+        }
         neha::record::RunOrigin::Automation => {
             if state.local_trust_tier(run) != neha_record::state::LocalTrustTier::OwnerSchedule {
                 return Some(
@@ -428,7 +453,7 @@ impl RedactingRuntime<'_> {
             if let Some(reason) = self.background_start_refusal(target) {
                 return ActionResult::failed(reason);
             }
-            if self.run_is_automation()
+            if self.run_is_owner_schedule()
                 && neha_record::state::taint::run_external_tainted_reader(
                     &self.store.reader(),
                     self.state,
@@ -925,7 +950,7 @@ impl RedactingRuntime<'_> {
             .computers
             .get(&target)
             .is_some_and(|view| view.kind == "hosted");
-        let origin_message = if run.origin == neha::record::RunOrigin::Automation {
+        let origin_message = if is_automation_tracking_origin(run) {
             run.thread_id.unwrap_or(run.message)
         } else {
             run.message
@@ -944,12 +969,11 @@ impl RedactingRuntime<'_> {
         ))
     }
 
-    fn run_is_automation(&self) -> bool {
+    fn run_is_owner_schedule(&self) -> bool {
         self.state.read().ok().is_some_and(|state| {
-            state
-                .runs
-                .get(&self.run)
-                .is_some_and(|run| run.origin == neha::record::RunOrigin::Automation)
+            state.runs.get(&self.run).is_some_and(|run| {
+                state.local_trust_tier(run) == neha_record::state::LocalTrustTier::OwnerSchedule
+            })
         })
     }
 
@@ -974,13 +998,20 @@ impl RedactingRuntime<'_> {
             let Some(run) = state.runs.get(&self.run) else {
                 return Ok(None);
             };
-            if run.origin != neha::record::RunOrigin::Automation
+            if !is_automation_tracking_origin(run)
                 || run.thread_id.is_some()
                 || !neha_record::state::StateAccess::is_threaded_container(&*state, run.chat)
             {
                 return Ok(None);
             }
-            let automation = state.automation_of(run);
+            let automation = run
+                .automation
+                .or(run.origin_automation)
+                .and_then(|work| state.automation.get(&work))
+                .map(|work| neha::record::AutomationRef {
+                    id: work.work,
+                    name: work.name.clone(),
+                });
             let text = label
                 .as_deref()
                 .map(str::trim)
