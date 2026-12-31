@@ -595,6 +595,23 @@ pub async fn fail_run(
     fail_run_locked(store, state, run, text, error).await
 }
 
+/// Writes a Bot Message and a failed [`EventKind::RunFinished`] naming the
+/// stable failure class one Run ended with.
+///
+/// The store publishes the returned events when the append commits.
+pub async fn fail_run_with_code(
+    store: &ProjectedStore,
+    state: neha_record::state::StateRef<'_>,
+    run: &RunView,
+    text: &str,
+    error: &str,
+    error_code: Option<neha::model::RunFailureCode>,
+    runs: &RunQueue,
+) -> Result<Vec<Event>, BotError> {
+    let _gate = runs.gate(run.bot).await;
+    fail_run_locked_with_code(store, state, run, text, error, error_code).await
+}
+
 /// Records a Run that failed inside its own execution as failed.
 ///
 /// The queue calls this when an executor returned an error instead of an
@@ -630,6 +647,19 @@ pub async fn fail_run_locked(
     run: &RunView,
     text: &str,
     error: &str,
+) -> Result<Vec<Event>, BotError> {
+    fail_run_locked_with_code(store, state, run, text, error, None).await
+}
+
+/// Writes a failed Run while the caller holds the Bot gate, naming its stable
+/// failure class when the caller knows one.
+async fn fail_run_locked_with_code(
+    store: &ProjectedStore,
+    state: neha_record::state::StateRef<'_>,
+    run: &RunView,
+    text: &str,
+    error: &str,
+    error_code: Option<neha::model::RunFailureCode>,
 ) -> Result<Vec<Event>, BotError> {
     // A stop recorded the end while this failure was on its way: the run has
     // nothing left to write and the record already says how it ended.
@@ -699,7 +729,7 @@ pub async fn fail_run_locked(
     }
     // A failed Board Task Run leaves no child lane running: the Task fails in
     // the same transaction, and a Subagent that kept working would be an
-    drafts.push(crate::run::finish_run(
+    drafts.push(crate::run::finish_run_with_code(
         run.bot,
         run.acting,
         run.id,
@@ -707,6 +737,7 @@ pub async fn fail_run_locked(
         reply,
         usage,
         Some(error.to_owned()),
+        error_code,
         tainted,
         Some(external_taint.unwrap_or(true)),
         false,

@@ -1286,6 +1286,10 @@ const app = {
   "chat.failure.retry": "Retry",
   "chat.failure.continue": "Continue from where it left off",
   "chat.failure.continuePrompt": "Continue from where you left off.",
+  "chat.failure.interrupted":
+    'The service restarted before the last action could be confirmed, so I paused here. Tap "Continue" for me to check the state and pick up, or send your next instruction.',
+  "chat.failure.interrupted.continue": "Continue",
+  "chat.failure.interrupted.continuePrompt": "Continue",
   "chat.activity.running": "Running",
   "chat.activity.app.activate": "activate",
   "chat.activity.app.click": "click",

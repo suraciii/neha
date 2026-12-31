@@ -1641,6 +1641,7 @@ async fn finish_failed_completion(
     // The Run ends before its recorder rebuilt the live flag; the record is the
     // one source that cannot launder a tainted Run.
     let taint = super::auto_review::run_taint(store, state, pending.run).await;
+    let error = text.clone();
     match Box::pin(finish_completion(
         store,
         state,
@@ -1649,8 +1650,8 @@ async fn finish_failed_completion(
             text,
             usage,
             succeeded: false,
-            error_code: None,
-            error: None,
+            error_code: Some(RunFailureCode::Interrupted),
+            error: Some(error),
         },
         runs,
         host,

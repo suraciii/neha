@@ -29,10 +29,10 @@ use neha_bot::run::RunDeps;
 use neha_bot::run::record_recovered_action as record_recovered_action_with;
 use neha_bot::run::{
     ContinuePlan, Finished, McpCatalog, OfferedTools, RecoveryInput, RecoveryPlan, RunQueue,
-    fail_resume, fail_run, finish_recovered_final, history_messages_from_snapshot,
-    load_history_snapshot, load_resume_continuation, prepare_recovery_snapshot, replay_pictures,
-    restore_loaded_tools, resume_pending_with_billing, screens_offered,
-    subagent_history_from_snapshot,
+    fail_resume, fail_run, fail_run_with_code, finish_recovered_final,
+    history_messages_from_snapshot, load_history_snapshot, load_resume_continuation,
+    prepare_recovery_snapshot, replay_pictures, restore_loaded_tools, resume_pending_with_billing,
+    screens_offered, subagent_history_from_snapshot,
 };
 #[cfg(test)]
 use neha_bot::run::{plan_recovery, plan_resume};
@@ -763,12 +763,14 @@ async fn resume_run_inner(
                     error_message = scrub_error(&error.to_string()).as_str(),
                     "cannot recover run"
                 );
-                let events = fail_run(
+                let text = format!("I could not continue after the interruption: {error}");
+                let events = fail_run_with_code(
                     store,
                     state,
                     run,
-                    &format!("I could not continue after the interruption: {error}"),
-                    &error,
+                    &text,
+                    &text,
+                    Some(neha::model::RunFailureCode::Interrupted),
                     runs,
                 )
                 .await?;
@@ -829,14 +831,15 @@ async fn resume_run_inner(
                                 ));
                             }
                             Err(error) => {
-                                let events = fail_run(
+                                let text =
+                                    format!("I could not continue after the interruption: {error}");
+                                let events = fail_run_with_code(
                                     store,
                                     state,
                                     &current,
-                                    &format!(
-                                        "I could not continue after the interruption: {error}"
-                                    ),
-                                    &error,
+                                    &text,
+                                    &text,
+                                    Some(neha::model::RunFailureCode::Interrupted),
                                     runs,
                                 )
                                 .await?;
@@ -1124,6 +1127,9 @@ pub(crate) async fn record_recovered_action(
 #[cfg(test)]
 mod tests {
     use neha::id::Id;
+    use neha::record::{Author, EventDraft, EventKind};
+    use neha_record::state::RunStatus;
+    use serde_json::json;
 
     use super::*;
 
@@ -1203,6 +1209,146 @@ mod tests {
                 .unwrap()
                 .is_empty(),
             "a quiet check never posts its failure to the Chat"
+        );
+    }
+
+    /// Path 2 (a recovering Run whose recorded action cannot be verified)
+    /// writes a fixed failure sentence whose prefix the SQL cold read decodes
+    /// back to the `interrupted` class; the projection keeps no error_code
+    /// column, so a bare error would silently lose the class on reload.
+    #[tokio::test]
+    async fn a_recovery_that_cannot_plan_keeps_the_interrupted_class_through_cold_read() {
+        let space = crate::commands::fixtures::TestSpace::open().await;
+        let user = Id::new();
+        let bot = Id::new();
+        let computer = Id::new();
+        let chat = Id::new();
+        let message = Id::new();
+        let run = Id::new();
+        let command = Id::new();
+        let action = Id::new();
+        space
+            .record(
+                command,
+                "seed-recovering-shell",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(user),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(user),
+                        json!({
+                            "computer": computer,
+                            "owner": user,
+                            "kind": "managed",
+                            "workspace": "/tmp/workspace",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(user),
+                        json!({
+                            "bot": bot,
+                            "owner": user,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(user),
+                        json!({"chat": chat, "owner": user, "bot": bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(user),
+                        json!({"message": message, "chat": chat, "text": "hello", "run": run}),
+                    ),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "chat": chat,
+                            "bot": bot,
+                            "message": message,
+                            "command": command,
+                        }),
+                    )
+                    .acting(user),
+                    EventDraft::new(
+                        EventKind::RunReply,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "step": 1,
+                            "content": null,
+                            "calls": [{
+                                "call": "call-1",
+                                "tool": "shell",
+                                "arguments": {"command": "echo hi"},
+                                "refused": null,
+                            }],
+                            "usage": null,
+                        }),
+                    )
+                    .acting(user),
+                    EventDraft::new(
+                        EventKind::ActionStarted,
+                        Author::Bot(bot),
+                        json!({
+                            "action": action,
+                            "run": run,
+                            "step": 1,
+                            "tool": "shell",
+                            "arguments": {"command": "echo hi"},
+                        }),
+                    )
+                    .acting(user),
+                ],
+                json!({}),
+            )
+            .await;
+        let run_view = space
+            .state
+            .read()
+            .unwrap()
+            .runs
+            .get(&run)
+            .cloned()
+            .expect("the seeded recovering Run");
+        space.state.write().unwrap().mark_recovered(run);
+
+        let finished = resume_run(&space.plane, space.deps(), &run_view, false)
+            .await
+            .expect("the unverifiable recovery ends as a failed Run");
+        assert!(
+            matches!(finished, Finished::Completed(ref events) if !events.is_empty()),
+            "the recovery ends with its failure events"
+        );
+        let snapshot = space
+            .plane
+            .store
+            .reader()
+            .run_snapshot(run)
+            .await
+            .unwrap()
+            .expect("the failed Run is in the record");
+        assert_eq!(snapshot.run.status, RunStatus::Failed);
+        assert_eq!(
+            snapshot.run.error.as_deref(),
+            Some(
+                "I could not continue after the interruption: step 1's shell action never returned and cannot be verified"
+            )
+        );
+        assert_eq!(
+            snapshot.run.error_code.as_deref(),
+            Some("interrupted"),
+            "the SQL cold read derives the interrupted class from the fixed sentence"
         );
     }
 }

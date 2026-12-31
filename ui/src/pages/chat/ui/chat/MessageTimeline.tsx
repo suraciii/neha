@@ -38,6 +38,7 @@ import {
   type MessageDocumentGroup,
 } from "@/shared/lib/chat";
 import { isSoloOwnerGroup } from "@/shared/lib/domain";
+import { failureCodeOf } from "@/shared/lib/errors";
 import {
   type AudioPlaybackController,
   createMediaQuery,
@@ -1356,7 +1357,8 @@ export default function MessageTimeline(props: MessageTimelineProps) {
           (message) =>
             message.author.kind === "bot" &&
             (message.run === runId || message.run_summary?.run === runId) &&
-            message.text !== activity().error,
+            message.text !== activity().error &&
+            failureCodeOf(undefined, message.text) === null,
         );
     return (
       <ActivityCard

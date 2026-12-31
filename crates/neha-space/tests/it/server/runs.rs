@@ -443,6 +443,282 @@ async fn a_restart_answers_an_interrupted_run() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_restart_closes_an_unfinished_action_and_marks_the_run_interrupted() {
+    use neha::record::EventKind;
+
+    let directory = tempfile::tempdir().unwrap();
+    let home = Home::open(directory.path()).unwrap();
+    let store = Store::open(&home).await.unwrap();
+    let user = Id::new();
+    seed_account(&home, user, "Ada").await;
+    let bot = Id::new();
+    let computer = Id::new();
+    let chat = Id::new();
+    let message = Id::new();
+    let run = Id::new();
+    let command = Id::new();
+    let action = Id::new();
+    let drafts = vec![
+        EventDraft::new(
+            EventKind::UserJoined,
+            Author::User(user),
+            json!({"display_name": "Ada", "is_admin": true}),
+        ),
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(user),
+            json!({"computer": computer, "owner": user, "kind": "managed", "workspace": "/tmp/workspace"}),
+        ),
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(user),
+            json!({"bot": bot, "owner": user, "name": "Scout", "computer": computer, "chat": chat}),
+        ),
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(user),
+            json!({"chat": chat, "owner": user, "bot": bot}),
+        ),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(user),
+            json!({"message": message, "chat": chat, "text": "hello", "run": run}),
+        ),
+        EventDraft::new(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "message": message,
+                "command": command,
+            }),
+        )
+        .acting(user),
+        EventDraft::new(
+            EventKind::RunReply,
+            Author::Bot(bot),
+            json!({
+                "run": run,
+                "step": 1,
+                "content": null,
+                "calls": [{
+                    "call": "call-1",
+                    "tool": "shell",
+                    "arguments": {"command": "echo hi"},
+                    "refused": null,
+                }],
+                "usage": null,
+            }),
+        )
+        .acting(user),
+        EventDraft::new(
+            EventKind::ActionStarted,
+            Author::Bot(bot),
+            json!({
+                "action": action,
+                "run": run,
+                "step": 1,
+                "tool": "shell",
+                "arguments": {"command": "echo hi"},
+            }),
+        )
+        .acting(user),
+    ];
+    store
+        .append(AppendRequest::new(command, "seed", drafts))
+        .await
+        .unwrap();
+    store.close().await.unwrap();
+    rebuild_projections_offline(&home).await;
+
+    let running = crate::start(home, 0).await.unwrap();
+    let reader = running.test_fields().store.reader();
+    let snapshot = reader
+        .run_snapshot(run)
+        .await
+        .unwrap()
+        .expect("the recovered Run");
+    let recovered = snapshot.run;
+    assert_eq!(recovered.status, neha_record::state::RunStatus::Failed);
+    assert_eq!(recovered.error_code.as_deref(), Some("interrupted"));
+    assert_eq!(
+        recovered.error.as_deref(),
+        Some(
+            "the Space stopped before the run finished: step 1's shell action never returned and cannot be verified"
+        )
+    );
+    assert_eq!(recovered.actions.len(), 1);
+    assert!(
+        recovered.actions[0].finished,
+        "the unfinished Action records its unknown end"
+    );
+    assert_eq!(
+        recovered.actions[0].status,
+        neha::record::ActionStatus::Unknown
+    );
+    let messages = reader
+        .messages_after(chat, None, Seq::ZERO, None)
+        .await
+        .unwrap();
+    let reply = messages
+        .iter()
+        .find(|message| Some(message.id) == recovered.reply)
+        .expect("the interrupted Run posts its explanation");
+    assert_eq!(
+        reply.text,
+        "I could not continue after the interruption: step 1's shell action never returned and cannot be verified."
+    );
+    assert_eq!(messages.len(), 2, "only the user Message and the reply");
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_fails_an_interrupted_subagent_without_posting_a_message() {
+    use neha::record::EventKind;
+
+    let directory = tempfile::tempdir().unwrap();
+    let home = Home::open(directory.path()).unwrap();
+    let store = Store::open(&home).await.unwrap();
+    let user = Id::new();
+    seed_account(&home, user, "Ada").await;
+    let bot = Id::new();
+    let computer = Id::new();
+    let chat = Id::new();
+    let message = Id::new();
+    let run = Id::new();
+    let parent = Id::new();
+    let subagent = Id::new();
+    let command = Id::new();
+    let action = Id::new();
+    let drafts = vec![
+        EventDraft::new(
+            EventKind::UserJoined,
+            Author::User(user),
+            json!({"display_name": "Ada", "is_admin": true}),
+        ),
+        EventDraft::new(
+            EventKind::ComputerCreated,
+            Author::User(user),
+            json!({"computer": computer, "owner": user, "kind": "managed", "workspace": "/tmp/workspace"}),
+        ),
+        EventDraft::new(
+            EventKind::BotCreated,
+            Author::User(user),
+            json!({"bot": bot, "owner": user, "name": "Scout", "computer": computer, "chat": chat}),
+        ),
+        EventDraft::new(
+            EventKind::ChatCreated,
+            Author::User(user),
+            json!({"chat": chat, "owner": user, "bot": bot}),
+        ),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(user),
+            json!({"message": message, "chat": chat, "text": "hello"}),
+        ),
+        EventDraft::new(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "command": command,
+                "message": message,
+                "origin": "subagent",
+                "subagent": subagent,
+                "subagent_title": "Helper",
+                "subagent_parent": parent,
+                "input": "check",
+            }),
+        )
+        .acting(user),
+        EventDraft::new(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "message": message,
+                "command": command,
+                "subagent": subagent,
+            }),
+        )
+        .acting(user),
+        EventDraft::new(
+            EventKind::RunReply,
+            Author::Bot(bot),
+            json!({
+                "run": run,
+                "step": 1,
+                "content": null,
+                "calls": [{
+                    "call": "call-1",
+                    "tool": "shell",
+                    "arguments": {"command": "echo hi"},
+                    "refused": null,
+                }],
+                "usage": null,
+            }),
+        )
+        .acting(user),
+        EventDraft::new(
+            EventKind::ActionStarted,
+            Author::Bot(bot),
+            json!({
+                "action": action,
+                "run": run,
+                "step": 1,
+                "tool": "shell",
+                "arguments": {"command": "echo hi"},
+            }),
+        )
+        .acting(user),
+    ];
+    store
+        .append(AppendRequest::new(command, "seed-subagent", drafts))
+        .await
+        .unwrap();
+    store.close().await.unwrap();
+    rebuild_projections_offline(&home).await;
+
+    let running = crate::start(home, 0).await.unwrap();
+    let reader = running.test_fields().store.reader();
+    let snapshot = reader
+        .run_snapshot(run)
+        .await
+        .unwrap()
+        .expect("the recovered Subagent Run");
+    let recovered = snapshot.run;
+    assert_eq!(recovered.status, neha_record::state::RunStatus::Failed);
+    assert_eq!(recovered.error_code.as_deref(), Some("interrupted"));
+    assert_eq!(recovered.reply, None, "a Subagent failure posts no Message");
+    assert_eq!(recovered.actions.len(), 1);
+    assert!(
+        recovered.actions[0].finished,
+        "the Subagent's unfinished Action records its unknown end"
+    );
+    assert_eq!(
+        recovered.actions[0].status,
+        neha::record::ActionStatus::Unknown
+    );
+    let messages = reader
+        .messages_after(chat, None, Seq::ZERO, None)
+        .await
+        .unwrap();
+    assert_eq!(
+        messages.len(),
+        1,
+        "the Subagent failure adds no MessageAdded: {messages:?}"
+    );
+    assert_eq!(messages[0].text, "hello");
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn recovered_empty_reply_error_matches_message_text() {
     use neha::record::EventKind;
 

@@ -3474,7 +3474,7 @@ async fn fail_interrupted(
     run: &neha_record::state::RunView,
     reason: &str,
 ) -> Result<(), StoreError> {
-    let message = Id::new();
+    let message = run.subagent.is_none().then(Id::new);
     let text = format!("I could not continue after the interruption: {reason}.");
     let error = format!("the Space stopped before the run finished: {reason}");
     let usage = known_usage(state, run.id);
@@ -3500,19 +3500,35 @@ async fn fail_interrupted(
     }) {
         drafts.push(expired);
     }
-    drafts.push(
-        MessageDraft::bot_reply(run.bot, run.acting, run.chat, message, text.clone(), run.id)
-            .automation(automation)
-            .into_draft(),
-    );
-    drafts.push(neha_bot::run::finish_run(
+    if let Some(expired) = state
+        .read()
+        .ok()
+        .and_then(|state| neha_bot::run::drafts::close_pending_question_draft(&state, run.id))
+    {
+        drafts.push(expired);
+    }
+    if let Ok(state) = state.read() {
+        let live = state.runs.get(&run.id).unwrap_or(run);
+        drafts.extend(neha_bot::run::drafts::unfinished_action_drafts(
+            &state, live,
+        ));
+    }
+    if let Some(message) = message {
+        drafts.push(
+            MessageDraft::bot_reply(run.bot, run.acting, run.chat, message, text, run.id)
+                .automation(automation)
+                .into_draft(),
+        );
+    }
+    drafts.push(neha_bot::run::finish_run_with_code(
         run.bot,
         run.acting,
         run.id,
         neha_record::state::RunStatus::Failed,
-        Some(message),
+        message,
         usage,
-        Some(error.clone()),
+        Some(error),
+        Some(neha::model::RunFailureCode::Interrupted),
         run.tainted,
         Some(external_taint),
         false,

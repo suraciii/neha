@@ -99,7 +99,7 @@ pub use lifecycle::fail_queued_run;
 pub use lifecycle::resumed_access;
 pub use lifecycle::{ContinuePlan, PendingRun, RecoveryPlan, StartRunOutcome};
 pub use lifecycle::{
-    fail_resume, fail_run, fail_run_locked, known_usage, quota_refusal_text,
+    fail_resume, fail_run, fail_run_locked, fail_run_with_code, known_usage, quota_refusal_text,
     resume_pending_with_billing, run_is_active, start_run,
 };
 pub use prompt::PrerequisiteEvidence;

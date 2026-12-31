@@ -759,4 +759,32 @@ describe("Group Thread directory", () => {
       expect(label).not.toContain("coding");
     }
   });
+
+  it("localizes historical interrupted failure previews in Chinese", () => {
+    setLocale("zh-CN");
+    const raw =
+      "I could not continue after the interruption: step 35's shell action never returned and cannot be verified.";
+    const view = directory({
+      threads: [
+        summary("t-int", raw, "u1", "idle", {
+          latest: { author: { kind: "bot", id: "b1" }, preview: raw },
+        }),
+        summary("t-wait-int", raw, "u1", "waiting", {
+          latest: { author: { kind: "bot", id: "b1" }, preview: raw },
+        }),
+      ],
+      waitingByThread: new Map([
+        ["t-wait-int", { prompt: "", bot: "b1", kind: "approval" as const }],
+      ]),
+    });
+    const rows = rowButtons(view);
+    expect(rows).toHaveLength(2);
+    for (const row of rows) {
+      expect(row.textContent).toContain("服务刚刚重启");
+      expect(row.getAttribute("aria-label")).toContain("服务刚刚重启");
+      expect(row.textContent).not.toContain("I could not continue");
+      expect(row.textContent).not.toContain("shell action");
+      expect(row.getAttribute("aria-label")).not.toContain("I could not continue");
+    }
+  });
 });

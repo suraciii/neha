@@ -194,6 +194,35 @@ describe("failureCodeOf", () => {
   });
 });
 
+describe("interrupted failure", () => {
+  it("recognizes the stable code and all three legacy sentences", () => {
+    expect(failureCodeOf("interrupted", "anything")).toBe("interrupted");
+    expect(isTransientRunFailure("interrupted")).toBe(true);
+    for (const sentence of [
+      "I could not continue after the interruption: step 35's shell action never returned and cannot be verified.",
+      "I could not continue after the interruption: another action's result is unknown.",
+      "the Space stopped before the run finished: step 35's shell action never returned and cannot be verified",
+      "I stopped while an action was running. Its result is unknown: its recorded arguments cannot be read: bad json. I did not run it again.",
+    ]) {
+      expect(failureCodeOf(null, sentence), sentence).toBe("interrupted");
+      expect(failureCodeOf(undefined, sentence), sentence).toBe("interrupted");
+    }
+  });
+
+  it("does not rewrite ordinary prose that mentions the phrases", () => {
+    for (const text of [
+      "I could not continue after the interruption: ",
+      "the Space stopped before the run finished: ",
+      "I stopped while an action was running. Its result is unknown: detail.",
+      "I stopped while an action was running. Its result is unknown:  I did not run it again.",
+      "Earlier I saw: I could not continue after the interruption: something",
+      "The Space stopped before the run finished: something",
+    ]) {
+      expect(failureCodeOf(null, text), text).toBeNull();
+    }
+  });
+});
+
 describe("failureLooksLikeOfflineComputer", () => {
   it("matches the Space refusing a Computer that is offline", () => {
     for (const failure of [

@@ -1220,6 +1220,10 @@ const app: Record<AppKey, string> = {
   "chat.failure.retry": "重试",
   "chat.failure.continue": "从中断处继续",
   "chat.failure.continuePrompt": "从中断处继续。",
+  "chat.failure.interrupted":
+    "服务刚刚重启，上一步操作的结果无法确认，已暂停处理。点「继续」让我检查状态后接着做，或直接发消息告诉我下一步。",
+  "chat.failure.interrupted.continue": "继续",
+  "chat.failure.interrupted.continuePrompt": "继续",
   "chat.activity.running": "进行中",
   "chat.activity.app.activate": "切到前台",
   "chat.activity.app.click": "点击",

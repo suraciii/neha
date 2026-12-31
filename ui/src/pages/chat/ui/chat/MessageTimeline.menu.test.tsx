@@ -5,11 +5,13 @@ import type {
   Account,
   Approval,
   Card,
+  ChatStatus,
   Commands,
   FileSummary,
   Group,
   Message,
   QuestionView,
+  RunActivity,
   RunSummary,
   TaskView,
   ThreadSummary,
@@ -70,6 +72,21 @@ function botMessage(id: string, text: string, overrides: Partial<Message> = {}):
   return messageOf({ id, author: { kind: "bot", id: "b1" }, text, seq: id, ...overrides });
 }
 
+function failedActivity(run: string, error: string, errorCode: string | null = null): RunActivity {
+  return {
+    run,
+    bot: bot.id,
+    step: 1,
+    actions: [],
+    plan: [],
+    files: [],
+    error,
+    errorCode,
+    failed: true,
+    usage: null,
+  };
+}
+
 function commandsWith(voice = false): Commands {
   return commandsOf({
     command: async (name) => {
@@ -103,6 +120,8 @@ interface TimelineOptions {
   botUsable?: boolean;
   onOpenPage?: (page: string) => void;
   primary?: boolean;
+  activities?: RunActivity[];
+  status?: ChatStatus;
   featureFlags?: Record<string, boolean>;
   conversationLoaded?: boolean;
   onOpenChannels?: () => void;
@@ -153,7 +172,7 @@ function renderTimeline(options: TimelineOptions) {
       approvals,
       credentials,
       questions,
-      status: "idle" as const,
+      status: options.status ?? ("idle" as const),
       queue: null,
       waiting: null,
       waitingRun: null,
@@ -170,14 +189,14 @@ function renderTimeline(options: TimelineOptions) {
     const timeline = createMessageTimeline(
       {
         account: viewer,
-        activity: null,
-        activities: [],
+        activity: options.activities?.[0] ?? null,
+        activities: options.activities ?? [],
         chat: chatValue,
         conversationId,
         conversationLoaded,
         group: grouped,
         messages,
-        status: "idle",
+        status: options.status ?? ("idle" as const),
         focus: null,
         focusMessage: null,
         onFocused: () => {},
@@ -217,7 +236,8 @@ function renderTimeline(options: TimelineOptions) {
       connectionUncertain: options.connectionUncertain,
       canStop: false,
       stopping: false,
-      activity: null,
+      activity: options.activities?.[0] ?? null,
+      activities: options.activities ?? [],
       stopped: null,
       focus: null,
       focusMessage: null,
@@ -1302,6 +1322,86 @@ describe("transient failure recovery action", () => {
       ],
     });
     expect(unusableView.queryByRole("button", { name: "Retry" })).toBeNull();
+  });
+
+  it("localizes a historical interrupted failure in a Group thread, copies Chinese, and sends Continue to the same Thread", async () => {
+    setLocale("zh-CN");
+    const writeText = clipboard();
+    const onSend = vi.fn(async () => "sent" as const);
+    const onOpenThread = vi.fn();
+    const raw =
+      "I could not continue after the interruption: step 35's shell action never returned and cannot be verified.";
+    const error =
+      "the Space stopped before the run finished: step 35's shell action never returned and cannot be verified";
+    const view = renderTimeline({
+      group,
+      onSend,
+      onOpenThread,
+      activities: [failedActivity("r1", error)],
+      messages: [
+        userMessage("u1", `@${bot.name} Finish the task`, { seq: "10", mentions: [bot.id] }),
+        botMessage("b1", raw, {
+          seq: "20",
+          run: "r1",
+          reply_to: "u1",
+          run_summary: {
+            run: "r1",
+            action_count: 35,
+            has_reasoning: true,
+            has_details: true,
+            actions: [],
+            action_counts: [],
+          },
+        }),
+      ],
+    });
+    expect(view.container.textContent).toContain(t("chat.failure.interrupted"));
+    expect(view.container.textContent).not.toContain("I could not continue");
+    expect(view.container.textContent).not.toContain("shell action");
+
+    rightClick(bubble(view.container, "b1"));
+    await waitFor(() => expect(menuFor("b1")).toBeTruthy());
+    flush(() => fireEvent.click(document.querySelector('[data-message-menu-action="copy"]')!));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    const copied = String(writeText.mock.calls[0]?.[0]);
+    expect(copied).toContain(t("chat.failure.interrupted"));
+    expect(copied).not.toContain("I could not continue");
+
+    const button = view.getByRole("button", { name: t("chat.failure.interrupted.continue") });
+    button.click();
+    expect(onSend).toHaveBeenCalledWith(
+      `@${bot.name} ${t("chat.failure.interrupted.continuePrompt")}`,
+      [],
+      { mentions: [bot.id], replyTo: "u1", thread: "u1" },
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(onOpenThread).toHaveBeenCalledWith("u1", false);
+  });
+
+  it("keeps a single localized voice when a 1:1 failed ActivityCard expands", () => {
+    setLocale("zh-CN");
+    const onSend = vi.fn(async () => "sent" as const);
+    const raw =
+      "I could not continue after the interruption: step 35's shell action never returned and cannot be verified.";
+    const error =
+      "the Space stopped before the run finished: step 35's shell action never returned and cannot be verified";
+    const view = renderTimeline({
+      onSend,
+      status: "failed",
+      activities: [failedActivity("r1", error)],
+      messages: [
+        userMessage("u1", "Finish the task", { seq: "10" }),
+        botMessage("b1", raw, { seq: "20", run: "r1" }),
+      ],
+    });
+    const head = view.getAllByRole("button").find((button) => button.hasAttribute("aria-controls"));
+    expect(head?.getAttribute("aria-expanded")).toBe("true");
+    expect(view.queryByText(t("chat.failure.interrupted"))).toBeNull();
+    expect(view.getByRole("alert").textContent).toContain(t("chat.failure.interrupted"));
+    const continueButton = view.getByRole("button", { name: t("chat.activity.continue") });
+    flush(() => fireEvent.click(continueButton));
+    expect(onSend).toHaveBeenCalledWith(t("chat.activity.continuePrompt"), []);
   });
 });
 

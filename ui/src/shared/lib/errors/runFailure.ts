@@ -49,6 +49,7 @@ const FAILURE_KEYS: Record<RunFailureCode, MessageKey> = {
   request_rejected: "chat.failure.request_rejected",
   budget_exceeded: "chat.failure.budget_exceeded",
   quota_exceeded: "chat.failure.quota_exceeded",
+  interrupted: "chat.failure.interrupted",
 };
 
 const KNOWN_FAILURE_CODES = Object.keys(FAILURE_KEYS) as readonly RunFailureCode[];
@@ -59,6 +60,7 @@ const TRANSIENT_FAILURE_CODES: ReadonlySet<RunFailureCode> = new Set([
   "stream_ended",
   "empty_reply",
   "truncated",
+  "interrupted",
 ]);
 
 /** The copy key that explains one failure class in the reader's language. */
@@ -572,7 +574,30 @@ function legacyFailureCode(failure: string): RunFailureCode | null {
   if (providerUnavailable(text)) return "provider_unavailable";
   if (budgetExceeded(text)) return "budget_exceeded";
   if (quotaExceeded(text)) return "quota_exceeded";
+  if (interruptedRecovery(text)) return "interrupted";
   return null;
+}
+
+function interruptedRecovery(text: string): boolean {
+  const continued = "I could not continue after the interruption: ";
+  if (text.startsWith(continued) && text.slice(continued.length).trim().length > 0) {
+    return true;
+  }
+  const stopped = "the Space stopped before the run finished: ";
+  if (text.startsWith(stopped) && text.slice(stopped.length).trim().length > 0) {
+    return true;
+  }
+  const unknown = "I stopped while an action was running. Its result is unknown: ";
+  const tail = " I did not run it again.";
+  if (
+    text.startsWith(unknown) &&
+    text.endsWith(tail) &&
+    text.length >= unknown.length + tail.length
+  ) {
+    const detail = text.slice(unknown.length, text.length - tail.length);
+    return detail.trim().length > 0;
+  }
+  return false;
 }
 
 /**

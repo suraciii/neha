@@ -12,4 +12,4 @@ export type ErrorCode = "invalid_argument" | "unauthorized" | "forbidden" | "not
  * reader's language; the raw failure text stays in the Run's `error` for
  * diagnosis. A failure outside this vocabulary keeps its text alone.
  */
-export type RunFailureCode = "truncated" | "filtered" | "stream_ended" | "empty_reply" | "context_too_long" | "rate_limited" | "auth_failed" | "provider_unavailable" | "request_rejected" | "budget_exceeded" | "quota_exceeded";
+export type RunFailureCode = "truncated" | "filtered" | "stream_ended" | "empty_reply" | "context_too_long" | "rate_limited" | "auth_failed" | "provider_unavailable" | "request_rejected" | "budget_exceeded" | "quota_exceeded" | "interrupted";
