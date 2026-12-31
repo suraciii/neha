@@ -871,10 +871,26 @@ fn plan_approval_bound_with_taint(
                         false,
                     ));
                 }
-                // Auto review keeps its reviewer card for a scheduled process
-                // write. Outside Auto, a clean owner Schedule on a Local
-                // Computer set to Run directly runs silently under Standard
-                // and Minimal prompts alike, matching the main branch.
+                // A clean owner Schedule on a Local Computer set to Run
+                // directly runs silently under Auto review too, matching
+                // Standard and Minimal prompts. An externally tainted
+                // Schedule lost its OwnerSchedule tier above and keeps the
+                // fail-closed reviewer card below.
+                if approval_mode == neha::record::ApprovalMode::Auto
+                    && !external
+                    && policy == LocalExecutionPolicy::Allow
+                {
+                    return Ok(ApprovalPlan::Allow(Dispatched {
+                        script: None,
+                        mcp: None,
+                        computer: (computer != home).then_some(computer),
+                        effective_arguments: None,
+                        approved_http_origin: None,
+                    }));
+                }
+                // Outside Auto, a clean owner Schedule on a Local Computer set
+                // to Run directly runs silently under Standard and Minimal
+                // prompts alike, matching the main branch.
                 if approval_mode != neha::record::ApprovalMode::Auto
                     && policy == LocalExecutionPolicy::Allow
                 {
@@ -1478,17 +1494,17 @@ fn plan_approval_bound_with_taint(
             return Ok(ApprovalPlan::Allow(local_dispatched()));
         }
         // (b2) The owner's own scheduled Run follows three explicit modes:
-        // Auto review hands every mutation to the reviewer against the
-        // schedule prompt, and a declared-read-only script whose machine asks
-        // every time keeps its card too; outside Auto, a Local Computer set to
-        // Run directly runs the owner's clean schedule silently under Standard
-        // and Minimal prompts alike. Otherwise Standard and Minimal prompts
-        // reuse the owner's Allow rules and otherwise ask with a narrowed rule
-        // card that "Always allow" can keep. It never raises a FirstUseLocal
-        // or Review card, and never offers whole-machine lasting trust. A
-        // script the acting User never ran keeps its first-run confirmation
-        // here too: the manifest's read-only declaration vouches for the
-        // bytes, never for the User's consent to run this plugin.
+        // a Local Computer set to Run directly runs the owner's clean schedule
+        // silently in every mode; under Auto review the remaining mutations
+        // go to the reviewer against the schedule prompt, and a
+        // declared-read-only script whose machine asks every time keeps its
+        // card too. Otherwise Standard and Minimal prompts reuse the owner's
+        // Allow rules and otherwise ask with a narrowed rule card that
+        // "Always allow" can keep. It never raises a FirstUseLocal or Review
+        // card, and never offers whole-machine lasting trust. A script the
+        // acting User never ran keeps its first-run confirmation here too:
+        // the manifest's read-only declaration vouches for the bytes, never
+        // for the User's consent to run this plugin.
         if scheduled {
             if script_first_ask && !never_ask {
                 return Ok(local_card(
@@ -1502,6 +1518,12 @@ fn plan_approval_bound_with_taint(
                 // The read-only proof skips only the taint card (a read-only
                 // shell pipeline here). The machine's own `AskEvery` policy
                 // still asks before a declared-read-only script runs.
+                // A clean Schedule on a Local Computer set to Run directly
+                // also runs silently under Auto review, matching Standard and
+                // Minimal prompts.
+                if !external && policy == LocalExecutionPolicy::Allow {
+                    return Ok(ApprovalPlan::Allow(local_dispatched()));
+                }
                 if !tainted_mutation && !script_policy_asks {
                     return Ok(ApprovalPlan::Allow(local_dispatched()));
                 }
