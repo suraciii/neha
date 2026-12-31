@@ -515,6 +515,24 @@ describe("the Bot settings home", () => {
       );
     });
 
+    it("surfaces an active channel with a recorded error as temporarily interrupted", async () => {
+      vi.spyOn(api, "channels").mockResolvedValue({
+        enabled: true,
+        channels: [channel({ status: "active", last_error: "upstream_unreachable" })],
+      });
+      const view = renderPanel({
+        bot: { ...space.bot, primary: true },
+        channelsEnabled: true,
+        onOpenChannels: vi.fn(),
+      });
+
+      await waitFor(() =>
+        expect(view.container.querySelector('[data-bot-row="channels"]')?.textContent).toContain(
+          `${t("settings.channels.state.paused")} · WeChat`,
+        ),
+      );
+    });
+
     it("keeps an ordinary Bot quiet until a channel points to it", async () => {
       const read = vi.spyOn(api, "channels").mockResolvedValue({ enabled: true, channels: [] });
       const quiet = renderPanel({

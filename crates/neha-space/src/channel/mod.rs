@@ -64,6 +64,25 @@ pub const RATE_LIMIT_PAUSE_US: i64 = 60 * 1_000_000;
 /// The connection was ended by its User or a lifecycle cleanup.
 pub const STATUS_DISABLED: &str = "disabled";
 
+/// Error code persisted in `channel_connections.last_error` when the Space's
+/// master key or credential store cannot open the bot token.
+pub const ERROR_CREDENTIALS_UNAVAILABLE: &str = "credentials_unavailable";
+/// Error code persisted in `channel_connections.last_error` when the bot token
+/// was rejected, missing, or corrupt and requires re-authorization.
+pub const ERROR_STALE_TOKEN: &str = "stale_token";
+/// Error code persisted in `channel_connections.last_error` when outbound
+/// long-polling repeatedly fails against the external channel service.
+pub const ERROR_UPSTREAM_UNREACHABLE: &str = "upstream_unreachable";
+/// Error code persisted in `channel_connections.last_error` when the channel
+/// egress HTTP client cannot be built.
+pub const ERROR_EGRESS_UNAVAILABLE: &str = "egress_unavailable";
+/// Error code persisted in `channel_connections.last_error` when the channel
+/// protocol client cannot be initialized.
+pub const ERROR_CLIENT_FAILED: &str = "client_failed";
+/// Error code persisted in `channel_connections.last_error` when the upstream
+/// channel asks the connection to pause for rate limiting.
+pub const ERROR_RATE_LIMITED: &str = "rate_limited";
+
 /// Every channel timestamp is Unix microseconds, like the Space's other
 /// auxiliary tables.
 pub const PROACTIVE_WINDOW_US: i64 = 24 * 60 * 60 * 1_000_000;

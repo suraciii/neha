@@ -761,6 +761,31 @@ macro_rules! common_channel_methods {
         })
     }
 
+    fn update_channel_last_error(
+        &self,
+        id: Id,
+        generation: i64,
+        pod_id: String,
+        last_error: Option<String>,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async move {
+            self.fenced_aux_write_op(move |mut exec| {
+                Box::pin(async move {
+                    channel::update_channel_last_error(
+                        &mut exec,
+                        id,
+                        generation,
+                        &pod_id,
+                        last_error.as_deref(),
+                    )
+                    .await
+                })
+            })
+            .await
+            .map_err(StoreError::from)
+        })
+    }
+
 
     fn claim_channel_connection<'a>(
         &'a self,

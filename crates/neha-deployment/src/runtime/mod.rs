@@ -3014,11 +3014,68 @@ impl DeploymentRuntime {
         kek: Option<Arc<dyn neha_crypto::kek::KekProvider>>,
         channel_config: crate::channel::ChannelRuntimeConfig,
     ) -> Result<RunningHosting, HostingError> {
+        Self::start_postgres_mode_for_test(
+            neha_space::config::DeploymentMode::Cluster,
+            config,
+            listener,
+            role,
+            pool,
+            control,
+            host_key,
+            Some((gateway_secret, trusted_proxies)),
+            kek,
+            channel_config,
+        )
+        .await
+    }
+
+    /// Starts one Standalone PostgreSQL deployment with explicit optional KEK
+    /// and per-deployment channel configuration for integration tests.
+    #[cfg(all(feature = "postgres", any(test, feature = "test-support")))]
+    #[allow(clippy::too_many_arguments)]
+    pub async fn start_standalone_postgres_for_test_with_channels(
+        config: Config,
+        listener: TcpListener,
+        pool: sqlx::PgPool,
+        control: sqlx::PgPool,
+        host_key: [u8; 32],
+        kek: Option<Arc<dyn neha_crypto::kek::KekProvider>>,
+        channel_config: crate::channel::ChannelRuntimeConfig,
+    ) -> Result<RunningHosting, HostingError> {
+        Self::start_postgres_mode_for_test(
+            neha_space::config::DeploymentMode::Standalone,
+            config,
+            listener,
+            Role::All,
+            pool,
+            control,
+            host_key,
+            None,
+            kek,
+            channel_config,
+        )
+        .await
+    }
+
+    #[cfg(all(feature = "postgres", any(test, feature = "test-support")))]
+    #[allow(clippy::too_many_arguments)]
+    async fn start_postgres_mode_for_test(
+        deployment: neha_space::config::DeploymentMode,
+        config: Config,
+        listener: TcpListener,
+        role: Role,
+        pool: sqlx::PgPool,
+        control: sqlx::PgPool,
+        host_key: [u8; 32],
+        cluster_proxy: Option<(&str, &str)>,
+        kek: Option<Arc<dyn neha_crypto::kek::KekProvider>>,
+        channel_config: crate::channel::ChannelRuntimeConfig,
+    ) -> Result<RunningHosting, HostingError> {
         let pool_config = ComputePoolConfig::default();
         let workers =
             neha_space::config::WorkerPlan::from_parts(config.worker_config.clone(), false);
         let policy = DeploymentPolicy::resolve(
-            neha_space::config::DeploymentMode::Cluster,
+            deployment,
             config.multi_space,
             Some(&config.domain),
             workers.is_supervisor(),
@@ -3028,17 +3085,20 @@ impl DeploymentRuntime {
         .map_err(|error| HostingError::Message(error.to_string()))?;
         let origin = reqwest::Url::parse(&config.origin)
             .map_err(|error| HostingError::Message(format!("the deployment origin: {error}")))?;
-        validate_cluster_single_origin_origin(
-            neha_space::config::DeploymentMode::Cluster,
-            config.multi_space,
-            &origin,
-        )?;
+        if deployment.is_cluster() {
+            validate_cluster_single_origin_origin(deployment, config.multi_space, &origin)?;
+        }
         let addr = listener.local_addr()?;
         if role != Role::Host {
             Self::check_deployment_storage(&config.storage).await?;
         }
-        let proxy = ProxyConfig::cluster_for_test(gateway_secret, trusted_proxies)
-            .map_err(HostingError::Message)?;
+        let proxy = match cluster_proxy {
+            Some((gateway_secret, trusted_proxies)) => {
+                ProxyConfig::cluster_for_test(gateway_secret, trusted_proxies)
+                    .map_err(HostingError::Message)?
+            }
+            None => ProxyConfig::standalone_for_test(),
+        };
         let node = if role == Role::Host {
             None
         } else {
@@ -3083,7 +3143,11 @@ impl DeploymentRuntime {
             0
         };
         let timers = RuntimeTimers::FOR_TEST;
-        let placement = SpacePlacement::cluster(role, node);
+        let placement = if deployment.is_cluster() {
+            SpacePlacement::cluster(role, node)
+        } else {
+            SpacePlacement::in_process_with_node(node.expect("standalone node"))
+        };
         placement.set_cluster_test_pool(pool.clone(), control.clone());
         let hosting = Arc::new(Self {
             cp: Arc::new(ControlPlane::new(ControlPlaneInit {

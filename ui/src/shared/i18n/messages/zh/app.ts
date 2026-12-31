@@ -3198,6 +3198,14 @@ const app: Record<AppKey, string> = {
   "settings.channels.error.poll": "无法读取登录状态，请保持二维码打开后重试。",
   "settings.channels.error.save": "通道设置未保存，请重试。",
   "settings.channels.lastError": "上次错误：{message}",
+  "settings.channels.lastError.blocked":
+    "当前服务器网络或客户端配置阻止了通道连接，请检查服务器设置。",
+  "settings.channels.lastError.credentialsUnavailable":
+    "暂时无法读取通道凭证，请检查服务器密钥配置或稍后重试。",
+  "settings.channels.lastError.rateLimited": "{channel}暂时限制了连接频率，系统正在自动重试。",
+  "settings.channels.lastError.staleToken": "连接凭证已失效，请重新授权。",
+  "settings.channels.lastError.upstreamUnreachable":
+    "暂时无法连接{channel}服务，系统正在自动重试。",
   "settings.channels.load.error": "无法读取微信通道。",
   "settings.channels.loading": "正在读取通道状态…",
   "settings.channels.bothSmart": "微信和 Telegram 均已开启智能同步，离开后会同时收到主动推送。",

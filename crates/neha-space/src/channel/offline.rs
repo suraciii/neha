@@ -8,6 +8,7 @@
 //! tables and the sealed secret rows here, while a SQLite Space uses its
 //! ordinary Record handle, whose single-process writer needs no lease.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use neha::id::Id;
@@ -41,15 +42,19 @@ pub enum OfflineBackend {
         pool: PgPool,
         /// The Space whose auxiliary rows this opens.
         space: Id,
+        /// Standalone local Space root for read-only `secrets/master.key`
+        /// fallback when no `NEHA_KEK` is configured. Always `None` in Cluster
+        /// deployments so Pods never touch local disk.
+        local_root: Option<PathBuf>,
     },
 }
 
 /// One Space's channel state opened without a Space runtime or writer lease.
 pub struct OfflineSpace {
     inner: Inner,
-    /// The SQLite Space's home; a PostgreSQL Space needs no local directory,
-    /// so nothing in its path creates one.
-    home: Option<Home>,
+    /// Optional local Space root for read-only `secrets/master.key` lookup.
+    /// Never created or written by offline reads; always `None` in Cluster.
+    local_root: Option<PathBuf>,
     deployment: DeploymentMode,
     kek: Option<Arc<dyn KekProvider>>,
 }
@@ -110,7 +115,7 @@ impl OfflineSpace {
                     Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
                         return Ok(Self {
                             inner: Inner::Missing,
-                            home: Some(home),
+                            local_root: Some(home.root().to_path_buf()),
                             deployment,
                             kek,
                         });
@@ -138,17 +143,21 @@ impl OfflineSpace {
                 }
                 Ok(Self {
                     inner: Inner::Sqlite(store.backend()),
-                    home: Some(home),
+                    local_root: Some(home.root().to_path_buf()),
                     deployment,
                     kek,
                 })
             }
             #[cfg(feature = "postgres")]
-            OfflineBackend::Postgres { pool, space } => Ok(Self {
+            OfflineBackend::Postgres {
+                pool,
+                space,
+                local_root,
+            } => Ok(Self {
                 inner: Inner::Postgres(neha_record_sql::offline::PostgresOfflineChannel::new(
                     pool, space,
                 )),
-                home: None,
+                local_root,
                 deployment,
                 kek,
             }),
@@ -332,6 +341,35 @@ impl OfflineSpace {
         }
     }
 
+    /// Writes or clears `last_error` for an active connection of `generation`
+    /// while `pod_id` still owns its poller lease, without altering its status
+    /// or poller lease.
+    pub async fn set_last_error(
+        &self,
+        id: Id,
+        generation: i64,
+        pod_id: &str,
+        last_error: Option<&str>,
+    ) -> Result<bool, String> {
+        match &self.inner {
+            Inner::Missing => Ok(false),
+            Inner::Sqlite(store) => store
+                .update_channel_last_error(
+                    id,
+                    generation,
+                    pod_id.to_owned(),
+                    last_error.map(str::to_owned),
+                )
+                .await
+                .map_err(|error| error.to_string()),
+            #[cfg(feature = "postgres")]
+            Inner::Postgres(channel) => channel
+                .set_last_error(id, generation, pod_id, last_error)
+                .await
+                .map_err(|error| error.to_string()),
+        }
+    }
+
     /// Removes every connection of one Space-local User with its token and
     /// auxiliary rows, returning the identifiers it removed.
     pub async fn disable_user(&self, user: Id) -> Result<Vec<Id>, String> {
@@ -495,13 +533,13 @@ impl OfflineSpace {
         match &self.inner {
             Inner::Missing => Ok(None),
             Inner::Sqlite(store) => {
-                let Some(home) = self.home.as_ref() else {
+                let Some(local_root) = self.local_root.as_deref() else {
                     return Err(SecretsError::Store(
                         "a SQLite channel Space has no home".to_owned(),
                     ));
                 };
-                secrets::open_secret_read_only_with_kek(
-                    home,
+                secrets::open_secret_read_only_at(
+                    local_root,
                     Arc::clone(store),
                     name,
                     self.deployment,
@@ -516,33 +554,18 @@ impl OfflineSpace {
                     .sealed_secrets(name)
                     .await
                     .map_err(|error| SecretsError::Store(error.to_string()))?;
-                let sealed_master = sealed.master_key;
-                let sealed_secret = sealed.secret;
-                let key = match sealed_master {
-                    Some(sealed) => match secrets::open_enveloped_master_key_with_kek(
-                        &scope,
-                        &sealed,
-                        self.kek.as_deref(),
-                    )? {
-                        Some(key) => key,
-                        None => match self.home.as_ref() {
-                            Some(home) => secrets::existing_master_key(home)?
-                                .ok_or(SecretsError::MissingMasterKey)?,
-                            // A PostgreSQL Space opens without a home, so its
-                            // master key comes from the deployment KEK only.
-                            None => return Err(SecretsError::MissingMasterKey),
-                        },
-                    },
-                    None => match self.home.as_ref() {
-                        Some(home) => secrets::existing_master_key(home)?
-                            .ok_or(SecretsError::MissingMasterKey)?,
-                        None => return Err(SecretsError::MissingMasterKey),
-                    },
-                };
-                let Some(sealed) = sealed_secret else {
+                let Some(sealed_secret) = sealed.secret else {
                     return Ok(None);
                 };
-                secrets::open_auxiliary_secret(&scope, &key, name, &sealed).map(Some)
+                let key = secrets::resolve_read_only_master_key(
+                    self.deployment,
+                    &scope,
+                    sealed.master_key.as_deref(),
+                    self.kek.as_deref(),
+                    self.local_root.as_deref(),
+                )?
+                .ok_or(SecretsError::MissingMasterKey)?;
+                secrets::open_auxiliary_secret(&scope, &key, name, &sealed_secret).map(Some)
             }
         }
     }

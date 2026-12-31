@@ -3365,6 +3365,16 @@ const app = {
     "The login status could not be read. Keep the code open and try again.",
   "settings.channels.error.save": "The channel setting was not saved. Try again.",
   "settings.channels.lastError": "Last error: {message}",
+  "settings.channels.lastError.blocked":
+    "The channel connection is blocked by the current server network or client configuration.",
+  "settings.channels.lastError.credentialsUnavailable":
+    "Channel credentials could not be opened right now. Check server key configuration or try again later.",
+  "settings.channels.lastError.rateLimited":
+    "{channel} temporarily rate-limited this connection. Retrying automatically.",
+  "settings.channels.lastError.staleToken":
+    "This channel authorization expired. Reconnect to continue.",
+  "settings.channels.lastError.upstreamUnreachable":
+    "Could not reach {channel} right now. Retrying automatically.",
   "settings.channels.load.error": "The WeChat channel could not be read.",
   "settings.channels.loading": "Reading channel status…",
   "settings.channels.bothSmart":

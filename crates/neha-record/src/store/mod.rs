@@ -348,6 +348,17 @@ pub trait ChannelStore: Send + Sync {
         paused_until: Option<i64>,
     ) -> BoxFuture<'_, Result<bool, StoreError>>;
 
+    /// Writes or clears `last_error` for an active connection of `generation`
+    /// while `pod_id` still owns its poller lease, without altering its status
+    /// or poller lease.
+    fn update_channel_last_error(
+        &self,
+        id: Id,
+        generation: i64,
+        pod_id: String,
+        last_error: Option<String>,
+    ) -> BoxFuture<'_, Result<bool, StoreError>>;
+
     /// Changes one connection's target and/or sync mode without touching poll
     /// state.
     fn update_channel_settings(

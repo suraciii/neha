@@ -2214,6 +2214,76 @@ async fn channel_narrow_updates_respect_generation_and_track_inbound<F: Contract
         .unwrap();
     assert_eq!(stored.sync_cursor, "cursor-1");
     assert!(
+        !fixture
+            .store
+            .update_channel_last_error(
+                connection.id,
+                connection.token_generation,
+                "pod-b".to_owned(),
+                Some("upstream_unreachable".to_owned()),
+            )
+            .await
+            .unwrap(),
+        "a Pod that does not hold the poller lease cannot write last_error"
+    );
+    assert!(
+        fixture
+            .store
+            .update_channel_last_error(
+                connection.id,
+                connection.token_generation,
+                "pod-a".to_owned(),
+                Some("upstream_unreachable".to_owned()),
+            )
+            .await
+            .unwrap()
+    );
+    let with_error = fixture
+        .store
+        .channel_connection(connection.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(with_error.status, "active");
+    assert_eq!(
+        with_error.last_error.as_deref(),
+        Some("upstream_unreachable")
+    );
+    assert!(
+        fixture
+            .store
+            .update_channel_last_error(
+                connection.id,
+                connection.token_generation,
+                "pod-a".to_owned(),
+                None,
+            )
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        fixture
+            .store
+            .channel_connection(connection.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .last_error,
+        None
+    );
+    assert!(
+        !fixture
+            .store
+            .update_channel_last_error(
+                connection.id,
+                connection.token_generation + 1,
+                "pod-a".to_owned(),
+                Some("upstream_unreachable".to_owned()),
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
         fixture
             .store
             .update_channel_status(
@@ -2225,6 +2295,30 @@ async fn channel_narrow_updates_respect_generation_and_track_inbound<F: Contract
             )
             .await
             .unwrap()
+    );
+    // update_channel_last_error never overwrites non-active connections.
+    assert!(
+        !fixture
+            .store
+            .update_channel_last_error(
+                connection.id,
+                connection.token_generation,
+                "pod-a".to_owned(),
+                Some("upstream_unreachable".to_owned()),
+            )
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        fixture
+            .store
+            .channel_connection(connection.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .last_error
+            .as_deref(),
+        Some("testing")
     );
     assert!(
         !fixture

@@ -1093,6 +1093,29 @@ impl PostgresOfflineChannel {
         .await
     }
 
+    /// Writes or clears `last_error` for an active connection of `generation`
+    /// while `pod_id` still owns its poller lease, without altering its status
+    /// or poller lease.
+    pub async fn set_last_error(
+        &self,
+        id: Id,
+        generation: i64,
+        pod_id: &str,
+        last_error: Option<&str>,
+    ) -> Result<bool, StoreError> {
+        offline_channel_tx(&self.pool, self.space, async |tx| {
+            crate::store::channel::update_channel_last_error(
+                &mut tx.exec(),
+                id,
+                generation,
+                pod_id,
+                last_error,
+            )
+            .await
+        })
+        .await
+    }
+
     /// Removes every connection of one Space-local User with its auxiliary rows.
     pub async fn disable_user(&self, user: Id) -> Result<Vec<Id>, StoreError> {
         offline_channel_tx(&self.pool, self.space, async |tx| {

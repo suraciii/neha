@@ -639,6 +639,51 @@ describe("the WeChat channel section", () => {
     await waitFor(() =>
       expect(view.container.textContent).toContain("Last error: the token was rejected"),
     );
+    expect(view.container.textContent).toContain("Temporarily interrupted");
+    expect(view.container.textContent).not.toContain("Send “Hello” in WeChat ClawBot");
+  });
+
+  it("localizes known channel error codes and hides first-step guidance while interrupted", async () => {
+    vi.spyOn(api, "channels").mockResolvedValue({
+      enabled: true,
+      channels: [
+        connected({
+          status: "paused",
+          last_inbound_at: null,
+          proactive_window_active: false,
+          last_error: "credentials_unavailable",
+        }),
+        connected({
+          kind: "telegram",
+          status: "active",
+          last_error: "upstream_unreachable",
+        }),
+      ],
+    });
+    const view = renderSection();
+
+    await waitFor(() =>
+      expect(view.container.textContent).toContain(
+        "Channel credentials could not be opened right now. Check server key configuration or try again later.",
+      ),
+    );
+    expect(view.container.textContent).toContain(
+      "Could not reach Telegram right now. Retrying automatically.",
+    );
+    expect(view.container.textContent).not.toContain("Send “Hello” in WeChat ClawBot");
+    expect(view.getAllByText("Temporarily interrupted")).toHaveLength(2);
+  });
+
+  it("ignores whitespace-only last_error strings", async () => {
+    vi.spyOn(api, "channels").mockResolvedValue({
+      enabled: true,
+      channels: [connected({ status: "active", last_error: "   " })],
+    });
+    const view = renderSection();
+
+    await waitFor(() => expect(view.container.textContent).toContain("Connected"));
+    expect(view.container.textContent).not.toContain("Temporarily interrupted");
+    expect(view.container.textContent).not.toContain("Last error:");
   });
 
   it("keeps the newest read when an earlier section read resolves late", async () => {

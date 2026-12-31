@@ -365,6 +365,33 @@ pub async fn update_channel_status(
     Ok(exec.execute(q).await? > 0)
 }
 
+/// Writes or clears `last_error` for an active connection of `generation`
+/// while `pod_id` still owns its poller lease, without altering its status or
+/// poller lease.
+pub async fn update_channel_last_error(
+    exec: &mut DbExec<'_>,
+    id: Id,
+    generation: i64,
+    pod_id: &str,
+    last_error: Option<&str>,
+) -> Result<bool, StoreError> {
+    let mut q = exec.sql();
+    q.push("UPDATE channel_connections SET last_error = ")
+        .bind(last_error)
+        .push(", updated_at = ")
+        .now_micros()
+        .push(" WHERE ")
+        .where_space()
+        .push("id = ")
+        .bind(id)
+        .push(" AND token_generation = ")
+        .bind(generation)
+        .push(" AND poller_pod_id = ")
+        .bind(pod_id)
+        .push(" AND status = 'active'");
+    Ok(exec.execute(q).await? > 0)
+}
+
 /// Changes one connection's target and/or sync mode without touching poll
 /// state.
 pub async fn update_channel_settings(

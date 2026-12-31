@@ -141,7 +141,11 @@ async fn send_media_message(
         Err(ChannelError::StaleToken) => {
             server
                 .channels
-                .mark_reauthorization(connection.id, connection.token_generation, "stale token")
+                .mark_reauthorization(
+                    connection.id,
+                    connection.token_generation,
+                    crate::channel::ERROR_STALE_TOKEN,
+                )
                 .await;
             false
         }

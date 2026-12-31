@@ -2215,6 +2215,67 @@ impl Channels {
         true
     }
 
+    /// Mirrors a durable `last_error` change on an active connection into this
+    /// process's in-memory cache without issuing a second database write.
+    pub fn sync_last_error_in_memory(
+        &self,
+        connection: Id,
+        generation: i64,
+        last_error: Option<&str>,
+    ) {
+        if let Ok(mut state) = self.state.write()
+            && let Some(updated) = state.connections.get_mut(&connection)
+            && updated.token_generation == generation
+            && updated.status == ChannelStatus::Active
+        {
+            updated.last_error = last_error.map(str::to_owned);
+            updated.updated_at = now_micros();
+        }
+    }
+
+    /// Mirrors a durable `paused -> active` resume into this process's
+    /// in-memory cache without issuing a second database write.
+    pub fn sync_resumed_in_memory(&self, connection: Id, generation: i64) {
+        if let Ok(mut state) = self.state.write()
+            && let Some(updated) = state.connections.get_mut(&connection)
+            && updated.token_generation == generation
+            && updated.status == ChannelStatus::Paused
+        {
+            updated.status = ChannelStatus::Active;
+            updated.paused_until = None;
+            updated.last_error = None;
+            updated.updated_at = now_micros();
+        }
+    }
+
+    /// Mirrors a durable `reauth_required` transition into this process's
+    /// in-memory cache without issuing a second database write.
+    pub fn sync_reauthorization_in_memory(&self, connection: Id, generation: i64, reason: &str) {
+        if let Ok(mut state) = self.state.write()
+            && let Some(updated) = state.connections.get_mut(&connection)
+            && updated.token_generation == generation
+        {
+            updated.status = ChannelStatus::ReauthRequired;
+            updated.last_error = Some(reason.to_owned());
+            updated.paused_until = None;
+            updated.updated_at = now_micros();
+        }
+    }
+
+    /// Mirrors a durable `paused` transition into this process's in-memory
+    /// cache without issuing a second database write.
+    pub fn sync_paused_in_memory(&self, connection: Id, generation: i64, reason: &str, until: i64) {
+        if let Ok(mut state) = self.state.write()
+            && let Some(updated) = state.connections.get_mut(&connection)
+            && updated.token_generation == generation
+        {
+            updated.status = ChannelStatus::Paused;
+            updated.last_error = Some(reason.to_owned());
+            updated.paused_until = Some(until);
+            updated.updated_at = now_micros();
+        }
+    }
+
     fn forget_auth(&self, auth_id: Id) {
         if let Ok(mut state) = self.state.write() {
             state.pending.remove(&auth_id);
@@ -2326,6 +2387,10 @@ pub(crate) fn channel_error_for(kind: ChannelKind, error: ChannelError) -> ApiEr
 pub fn secret_error_kind(error: &SecretsError) -> &'static str {
     match error {
         SecretsError::NotFound => "missing",
+        SecretsError::MissingMasterKey => "missing_master_key",
+        SecretsError::Decrypt => "decrypt",
+        SecretsError::Kek(_) => "kek",
+        SecretsError::Config(_) => "config",
         SecretsError::Key | SecretsError::Encrypt | SecretsError::Corrupt => "unreadable",
         SecretsError::Io(_) => "io",
         _ => "store",
