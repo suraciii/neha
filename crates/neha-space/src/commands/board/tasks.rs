@@ -21,6 +21,7 @@ fn check_group_assignee(
     if !state
         .bot_container_role(group, assignee)
         .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
+        && !state.manages_space(assignee, account)
     {
         return Err("the assignee cannot post in the Group");
     }
@@ -37,9 +38,10 @@ fn assignable_bots(state: &State, container: Id, account: Id) -> Vec<(Id, &str)>
         .bots
         .values()
         .filter(|bot| {
-            state
+            (state
                 .bot_container_role(container, bot.id)
                 .is_some_and(|role| role.includes(GroupRole::Post))
+                || state.manages_space(bot.id, account))
                 && state.can_use_bot(bot.id, account).is_some()
         })
         .map(|bot| (bot.id, bot.name.as_str()))
@@ -588,6 +590,14 @@ async fn create_task(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
+        if let Some(origin) = bot_origin
+            && origin.require_unshared_target
+            && state.is_shared_container(group)
+        {
+            return Err(ApiError::forbidden(
+                neha_record::state::CROSS_CONTAINER_WRITE_APPROVAL_REQUIRED,
+            ));
+        }
         if let Some((source, _)) = source {
             state
                 .reads_group(source, account.id)
@@ -817,7 +827,9 @@ async fn create_task(
             tags,
             needs,
             state,
-            source_group: source.map(|(group, _)| group),
+            source_group: source
+                .map(|(group, _)| group)
+                .or_else(|| bot_origin.and_then(|origin| origin.source_chat)),
             source_message: source.map(|(_, message)| message),
             origin_message,
             external_taint,

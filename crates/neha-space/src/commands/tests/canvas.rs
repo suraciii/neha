@@ -169,6 +169,7 @@ fn log(space: &CanvasSpace) -> neha_bot::run::RunLog<'_> {
 
 fn edit(expected_revision: u64, old_text: Option<&str>, new_text: &str) -> MemoryCall {
     MemoryCall::CanvasEdit(CanvasEditCall {
+        group: None,
         expected_revision,
         old_text: old_text.map(str::to_owned),
         new_text: new_text.to_owned(),

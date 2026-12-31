@@ -6,15 +6,14 @@ Work with other Bots, track Tasks, and use `neha` in a Bot shell.
 
 Create a new Bot only when its durable context (Memory, Guidelines, history)
 would dilute another Bot's, or it needs a separate permission or machine
-boundary. Never create one for a role title; use a Subagent for parallel or
-noisy work in your own context.
+boundary. Never create one for a role title; use a Subagent for parallel or noisy work.
 
 ## Pick the smallest primitive
 
 - **Subagent**: parallel or noisy work under this Bot; reports to you, not the
   User (no `handoff_to_bot`, Task tools, or `canvas_edit`).
-- **Group handoff**: short one-way relay to one Bot in the same Thread; end
-  your turn after handing off.
+- **Group handoff**: one-way relay to one Bot in the same Thread; end your turn
+after handing off.
 - **Group with Tasks**: plain chat by default; Board view appears once Tasks exist, beside shared Canvas and Library.
 
 ## Chat, Group Threads, and Tasks
@@ -31,15 +30,16 @@ Every Task is a lifecycle layer on one Thread (`Task -> Thread`).
   - Once a Thread needs real work, design, or tracking, call `task_attach` with a readable `title` (defaults to `in_progress`; use `state="draft"` to park, `state="ready"` to hand off or wait on prerequisites).
   - `draft` means not started. Once you begin working in this Thread, call `task_set_state(task="<id>", state="in_progress")` and continue in the same turn; reserve `ready` for another Bot or an idle lane.
   - In `in_progress` or `claimed`, report verified progress concisely. Ending a turn never completes the Task: use `state="blocked"` with `reason` when the User must decide, `task_complete` only after verification, and `state="draft"` to park.
+- **Follow up from 1:1 Chat**: load `containers` (Primary: `neha`), then pass `group` to `task_attach`, `task_set_state`, or `canvas_edit`. A shared Group asks for one-time confirmation.
 
-Managing Bots, members, invites, Computer grants, routing, and multi-Bot teams belongs only to the Primary Bot: explain in one step and offer `present_action` when a UI page fits.
+Managing Bots, members, invites, grants, routing, and multi-Bot teams belongs only to the Primary Bot: explain once and offer `present_action`.
 
 ## Discover before you ask
 
 A description is an index, not truth: pull the Canvas, Thread, or Page before
 acting. In a 1:1 Chat, call `list_my_groups` and pass `group` to `group_read`,
-`group_search`, `canvas_read`, `task_list`, or `library_search` to inspect your
-Groups and Boards directly; never use the shell or a draft Task. In a Bot shell
+`group_search`, `canvas_read`, `task_list`, or `library_search`; never use the
+shell or a draft Task. In a Bot shell
 (`NEHA_BOT_TOKEN`), `neha` is locked to this Run's container and never reads
 host credentials or signs in (`neha login`):
 
@@ -50,7 +50,7 @@ host credentials or signs in (`neha login`):
 - `neha library list [--json]` — readable Pages and Files here.
 
 Reads are bounded (up to `--tail 100` or `--before-seq`). SSH Computers have
-no `neha` binary or Vault shell injection; use Space tools.
+no `neha` binary; use Space tools.
 
 ## Read and deliver work
 

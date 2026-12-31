@@ -723,6 +723,8 @@ async fn bot_file_download_follows_board_grants_not_global_bot_access() {
             run,
             acting: fixture.member_id,
             expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            space_id: String::new(),
+            hard_expires: None,
         });
     let client = crate::server::http_client().clone();
     let url = format!("{}/api/bot/files/{file_id}", fixture.running.url());
@@ -774,6 +776,8 @@ async fn bot_file_download_follows_board_grants_not_global_bot_access() {
             run: other_run,
             acting: fixture.member_id,
             expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            space_id: String::new(),
+            hard_expires: None,
         });
     let other_page_resp = client
         .post(format!(
@@ -803,6 +807,8 @@ async fn bot_file_download_follows_board_grants_not_global_bot_access() {
             run: owner_run,
             acting: fixture.owner_id,
             expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            space_id: String::new(),
+            hard_expires: None,
         });
     let owner_page_resp = client
         .post(format!(
@@ -845,6 +851,8 @@ async fn bot_file_download_follows_board_grants_not_global_bot_access() {
             run: subagent_run,
             acting: fixture.member_id,
             expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            space_id: String::new(),
+            hard_expires: None,
         });
     for active_token in [&token, &subagent_token] {
         let lib_resp = client
@@ -1169,6 +1177,8 @@ async fn member_leave_deletes_solo_board_and_its_pages_while_keeping_shared_boar
             run,
             acting: member_id,
             expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            space_id: String::new(),
+            hard_expires: None,
         });
         let url = format!("{}/api/bot/pages", running.url());
         let title = title.to_owned();

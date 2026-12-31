@@ -73,6 +73,256 @@ async fn handoff_to_bot(
     .map_err(|error| LoopError::Record(error.to_string()))
 }
 
+/// Resolves a structured Task write's target and live external taint.
+async fn resolve_task_write(
+    log: &RunLog<'_>,
+    group: Option<Id>,
+) -> Result<(neha_record::state::WritableTarget, bool), String> {
+    let state = log
+        .state()
+        .read()
+        .map_err(|_| "the Space state is locked".to_owned())?;
+    let run = state
+        .runs
+        .get(&log.run)
+        .ok_or_else(|| "the run is gone".to_owned())?;
+    let target = neha_record::state::resolve_writable_target_container(&state, run, group)
+        .map_err(str::to_owned)?;
+    Ok((
+        target,
+        neha_record::state::taint::run_external_tainted_hot(&state, log.run),
+    ))
+}
+
+/// Checks the one-time approval a cross-container Task write needs.
+///
+/// A shared target always needs a matching allowed card. A tainted solo target
+/// needs a matching card when one exists, while an Auto review Allow leaves no
+/// card; a missing shared card (for example a solo container turned shared
+/// after planning) fails closed.
+async fn verify_task_write_approval(
+    log: &RunLog<'_>,
+    action: Id,
+    tool: &str,
+    expected: &neha_loop::tools::TaskCall,
+    target: neha_record::state::WritableTarget,
+    external_taint: bool,
+) -> Result<bool, String> {
+    crate::commands::task_write_approval(
+        log.store(),
+        log.run,
+        action,
+        tool,
+        expected,
+        target.cross_container,
+        target.is_shared,
+        external_taint,
+    )
+    .await
+    .map_err(|error| error.to_string())
+}
+
+/// Runs one `task_attach` call, including its cross-container approval check
+/// and the clickable Task Card posted back into the source 1:1 Chat.
+#[allow(clippy::too_many_arguments)]
+async fn attach_task_from_bot(
+    plane: &CommandPlane,
+    log: &RunLog<'_>,
+    groups: &GroupLocks,
+    action: Id,
+    group: Option<Id>,
+    thread: Option<Id>,
+    title: Option<String>,
+    initial_state: Option<neha::record::TaskState>,
+    tags: Vec<String>,
+    needs: Vec<Id>,
+    assignee: Option<Id>,
+) -> Result<(Value, Vec<Id>), String> {
+    let (target, external_taint) = resolve_task_write(log, group).await?;
+    if !target.cross_container {
+        if let Some(requested_thread) = thread {
+            let current = {
+                let state = log
+                    .state()
+                    .read()
+                    .map_err(|_| "the Space state is locked".to_owned())?;
+                state.runs.get(&log.run).and_then(|run| run.thread_id)
+            };
+            if current != Some(requested_thread) {
+                return Err("In a Group or Board, task_attach attaches to the current Thread; omit `thread`.".to_owned());
+            }
+        }
+    } else if thread.is_none() {
+        return Err(
+            "In a 1:1 Chat, task_attach needs both `group` and `thread` (call `group_read` to list Threads)."
+                .to_owned(),
+        );
+    }
+    let current_call = neha_loop::tools::TaskCall::Attach {
+        group,
+        thread,
+        title: title.clone(),
+        state: initial_state,
+        tags: tags.clone(),
+        needs: needs.clone(),
+        assignee,
+    };
+    let approved_for_shared = verify_task_write_approval(
+        log,
+        action,
+        neha_loop::tools::TASK_ATTACH,
+        &current_call,
+        target,
+        external_taint,
+    )
+    .await?;
+    let card_title = if target.cross_container {
+        let preview = if title.is_none() {
+            match thread {
+                Some(thread) => log
+                    .store()
+                    .reader()
+                    .message_by_id(thread)
+                    .await
+                    .ok()
+                    .flatten()
+                    .filter(|message| message.chat == target.container)
+                    .map(|message| message.text)
+                    .unwrap_or_default(),
+                None => String::new(),
+            }
+        } else {
+            String::new()
+        };
+        Some(neha::record::fallback_task_card_title(
+            title.as_deref(),
+            &preview,
+        ))
+    } else {
+        None
+    };
+    let write = crate::commands::BoardWrite {
+        store: log.store(),
+        state: log.state(),
+        groups,
+        runs: log.runs(),
+        plane,
+    };
+    let run = crate::commands::BoardRun {
+        bot: log.bot,
+        run: log.run,
+        acting: log.acting,
+    };
+    let explicit_thread = target.cross_container.then_some(thread).flatten();
+    let source_chat = target.cross_container.then_some(log.chat);
+    let (mut value, queued) = crate::commands::attach_from_bot(
+        write,
+        run,
+        target.container,
+        action,
+        explicit_thread,
+        source_chat,
+        approved_for_shared,
+        title,
+        initial_state,
+        tags,
+        needs,
+        assignee,
+    )
+    .await
+    .map_err(|error| error.to_string())?;
+    if target.cross_container && value.get("existing").and_then(Value::as_bool) != Some(true) {
+        let task_id = value
+            .get("task")
+            .and_then(Value::as_str)
+            .and_then(|raw| raw.parse::<Id>().ok())
+            .ok_or_else(|| "task_attach result missing task id".to_owned())?;
+        let thread_id =
+            explicit_thread.ok_or_else(|| "task_attach result missing thread id".to_owned())?;
+        let final_state: neha::record::TaskState = value
+            .get("state")
+            .cloned()
+            .and_then(|raw| serde_json::from_value(raw).ok())
+            .unwrap_or(neha::record::TaskState::Ready);
+        let core = plane.core();
+        let card_message = super::self_containers::post_task_ref_card(
+            &core,
+            log,
+            b"cross-task-attach-card",
+            action,
+            task_id,
+            target.container,
+            thread_id,
+            card_title.unwrap_or_else(|| "Task".to_owned()),
+            final_state,
+        )
+        .await
+        .map_err(|error| error.to_string())?;
+        value["card_message"] = json!(card_message);
+    }
+    Ok((value, queued))
+}
+
+/// Runs one `task_set_state` call, including its cross-container approval check.
+#[allow(clippy::too_many_arguments)]
+async fn set_task_state_from_bot(
+    plane: &CommandPlane,
+    log: &RunLog<'_>,
+    groups: &GroupLocks,
+    action: Id,
+    group: Option<Id>,
+    task: Id,
+    state: neha::record::TaskState,
+    title: Option<String>,
+    assignee: Option<Id>,
+    reason: Option<String>,
+) -> Result<(Value, Vec<Id>), String> {
+    let (target, external_taint) = resolve_task_write(log, group).await?;
+    let current_call = neha_loop::tools::TaskCall::SetState {
+        group,
+        task,
+        state,
+        title: title.clone(),
+        assignee,
+        reason: reason.clone(),
+    };
+    let approved_for_shared = verify_task_write_approval(
+        log,
+        action,
+        neha_loop::tools::TASK_SET_STATE,
+        &current_call,
+        target,
+        external_taint,
+    )
+    .await?;
+    let write = crate::commands::BoardWrite {
+        store: log.store(),
+        state: log.state(),
+        groups,
+        runs: log.runs(),
+        plane,
+    };
+    let run = crate::commands::BoardRun {
+        bot: log.bot,
+        run: log.run,
+        acting: log.acting,
+    };
+    crate::commands::set_state_from_bot(
+        write,
+        run,
+        target.container,
+        action,
+        approved_for_shared,
+        task,
+        state,
+        title,
+        assignee,
+        reason,
+    )
+    .await
+    .map_err(|error| error.to_string())
+}
+
 impl neha_computer::ComputerRuntime for RedactingRuntime<'_> {
     fn execute(
         &self,
@@ -340,9 +590,91 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                                 Err(error) => Ok(ActionResult::failed(error.to_string())),
                             }
                         }
+                        neha_loop::tools::TaskCall::Attach {
+                            group,
+                            thread,
+                            title,
+                            state,
+                            tags,
+                            needs,
+                            assignee,
+                        } => {
+                            let Some(plane) = self.plane else {
+                                return Ok(ActionResult::failed(
+                                    "the Space has no command plane".to_owned(),
+                                ));
+                            };
+                            match attach_task_from_bot(
+                                plane,
+                                log,
+                                self.groups,
+                                action,
+                                group,
+                                thread,
+                                title,
+                                state,
+                                tags,
+                                needs,
+                                assignee,
+                            )
+                            .await
+                            {
+                                Ok((value, queued)) => {
+                                    if let Some(deps) = self.deps {
+                                        for bot in queued {
+                                            deps.plane.runs.enqueue_deps(deps, bot);
+                                        }
+                                    }
+                                    Ok(ActionResult::succeeded(ToolOutput::full(
+                                        serde_json::to_string(&value)
+                                            .unwrap_or_else(|_| "{}".to_owned()),
+                                    )))
+                                }
+                                Err(error) => Ok(ActionResult::failed(error)),
+                            }
+                        }
+                        neha_loop::tools::TaskCall::SetState {
+                            group,
+                            task,
+                            state,
+                            title,
+                            assignee,
+                            reason,
+                        } => {
+                            let Some(plane) = self.plane else {
+                                return Ok(ActionResult::failed(
+                                    "the Space has no command plane".to_owned(),
+                                ));
+                            };
+                            match set_task_state_from_bot(
+                                plane,
+                                log,
+                                self.groups,
+                                action,
+                                group,
+                                task,
+                                state,
+                                title,
+                                assignee,
+                                reason,
+                            )
+                            .await
+                            {
+                                Ok((value, queued)) => {
+                                    if let Some(deps) = self.deps {
+                                        for bot in queued {
+                                            deps.plane.runs.enqueue_deps(deps, bot);
+                                        }
+                                    }
+                                    Ok(ActionResult::succeeded(ToolOutput::full(
+                                        serde_json::to_string(&value)
+                                            .unwrap_or_else(|_| "{}".to_owned()),
+                                    )))
+                                }
+                                Err(error) => Ok(ActionResult::failed(error)),
+                            }
+                        }
                         neha_loop::tools::TaskCall::Create { .. }
-                        | neha_loop::tools::TaskCall::Attach { .. }
-                        | neha_loop::tools::TaskCall::SetState { .. }
                         | neha_loop::tools::TaskCall::Complete { .. }
                         | neha_loop::tools::TaskCall::Plan { .. } => {
                             let Some(plane) = self.plane else {
@@ -378,30 +710,6 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                                     )
                                     .await
                                 }
-                                neha_loop::tools::TaskCall::Attach {
-                                    title,
-                                    state,
-                                    tags,
-                                    needs,
-                                    assignee,
-                                } => {
-                                    crate::commands::attach_from_bot(
-                                        write, run, log.chat, title, state, tags, needs, assignee,
-                                    )
-                                    .await
-                                }
-                                neha_loop::tools::TaskCall::SetState {
-                                    task,
-                                    state,
-                                    title,
-                                    assignee,
-                                    reason,
-                                } => {
-                                    crate::commands::set_state_from_bot(
-                                        write, run, log.chat, task, state, title, assignee, reason,
-                                    )
-                                    .await
-                                }
                                 neha_loop::tools::TaskCall::Complete { task, summary } => {
                                     crate::commands::complete_from_bot(
                                         write, run, log.chat, task, summary,
@@ -415,7 +723,7 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                                     .await
                                 }
                                 _ => unreachable!(
-                                    "only the create/attach/set_state/plan calls reach this arm"
+                                    "only the create/complete/plan calls reach this arm"
                                 ),
                             };
                             match created {

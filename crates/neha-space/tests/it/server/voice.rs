@@ -4793,6 +4793,8 @@ async fn bot_audio_transcribe_supports_timestamps_billing_and_plain_fallback() {
         run: run_id,
         acting: owner,
         expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        space_id: String::new(),
+        hard_expires: None,
     });
 
     // User /api/voice/transcribe keeps its exact 2-field response by default,
@@ -4960,6 +4962,8 @@ async fn bot_audio_transcribe_supports_timestamps_billing_and_plain_fallback() {
         run: group_run,
         acting: member_id,
         expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        space_id: String::new(),
+        hard_expires: None,
     });
     let _ = command(
         &mut socket,
@@ -5057,6 +5061,8 @@ async fn auto_timestamp_transcription_prefers_whisper_and_falls_back_across_cand
         run: run_id,
         acting: owner,
         expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        space_id: String::new(),
+        hard_expires: None,
     });
 
     // Auto with timestamps=1 picks whisper-1 immediately without failing on gpt-4o-transcribe.
@@ -6333,6 +6339,8 @@ async fn auto_timestamp_transcription_advances_across_400_and_falls_back_to_plai
         run: run_id,
         acting: owner,
         expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        space_id: String::new(),
+        hard_expires: None,
     });
 
     let response = http_client()
@@ -6418,6 +6426,8 @@ async fn bot_audio_transcribe_does_not_leak_other_chat_context_terms() {
         run: run_id,
         acting: owner,
         expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        space_id: String::new(),
+        hard_expires: None,
     });
     let bot_response = http_client()
         .post(format!(

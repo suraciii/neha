@@ -15,6 +15,8 @@ fn bot_pull_token(running: &Running, bot: Id, container: Id, acting: Id) -> (Id,
         run,
         acting,
         expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        space_id: String::new(),
+        hard_expires: None,
     });
     (run, token)
 }
@@ -529,6 +531,8 @@ async fn a_revoked_bot_reads_none_of_the_pull_endpoints() {
         run,
         acting: owner_of(&running, bot),
         expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        space_id: String::new(),
+        hard_expires: None,
     });
     let absent = Id::new();
     for path in [
@@ -740,6 +744,47 @@ async fn a_bot_task_list_skips_a_task_without_its_hot_row() {
         .unwrap();
     assert_eq!(listed["total"], json!(2));
     assert_eq!(listed["tasks"].as_array().unwrap().len(), 2);
+
+    running.finish_run_for_test(run);
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_token_bound_to_another_space_is_unauthorized() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (bot, chat, _computer) = create_bot(&mut socket).await;
+    let owner = owner_of(&running, bot);
+    let run = running.queue_run_for_test(bot, chat, owner);
+    let foreign = running.issue_bot_token_for_test(neha_record::state::BotToken {
+        subagent: None,
+        bot,
+        chat,
+        run,
+        acting: owner,
+        space_id: "another-space".to_owned(),
+        hard_expires: None,
+        expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+    });
+    let response = pull(&running, &foreign, "/api/bot/threads").await;
+    assert_eq!(response.status(), reqwest::StatusCode::UNAUTHORIZED);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["message"], json!("the Bot run token is not valid"));
+
+    // A token the helper binds to this Space still reaches its own Chat check.
+    let local = running.issue_bot_token_for_test(neha_record::state::BotToken {
+        subagent: None,
+        bot,
+        chat,
+        run,
+        acting: owner,
+        space_id: String::new(),
+        hard_expires: None,
+        expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+    });
+    let response = pull(&running, &local, "/api/bot/threads").await;
+    assert_eq!(response.status(), reqwest::StatusCode::NOT_FOUND);
 
     running.finish_run_for_test(run);
     socket.close(None).await.unwrap();

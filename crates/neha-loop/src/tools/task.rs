@@ -130,6 +130,69 @@ pub(super) fn check_attach_state(state: TaskState) -> Result<TaskState, String> 
     }
 }
 
+/// Schema of `task_attach`.
+#[must_use]
+pub fn task_attach_spec() -> ToolSpec {
+    ToolSpec {
+        name: TASK_ATTACH.to_owned(),
+        description: "Track the current Group Thread in place as a Task (keeps replies and \
+                      files). Defaults to state=\"in_progress\" while working; pass \
+                      state=\"draft\" to park, or state=\"ready\" to hand off or wait on needs. \
+                      In a 1:1 Chat pass `group` and `thread`."
+            .to_owned(),
+        parameters: json!({
+            "type": "object",
+            "properties": {
+                "group": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Target Group or Board in a 1:1 Chat; omit in a Group or Board."
+                },
+                "thread": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Untracked Thread root in that target Group or Board, in a 1:1 Chat."
+                },
+                "title": task_title_schema(),
+                "state": task_attach_state_schema(),
+                "tags": {"type": "array", "items": {"type": "string"}},
+                "needs": {"type": "array", "items": {"type": "string"}},
+                "assignee": task_assignee_schema()
+            },
+            "additionalProperties": false
+        }),
+    }
+}
+
+/// Schema of `task_set_state`.
+#[must_use]
+pub fn task_set_state_spec() -> ToolSpec {
+    ToolSpec {
+        name: TASK_SET_STATE.to_owned(),
+        description: "Move a Task between \"draft\" (parked), \"in_progress\" (underway / \
+                      reopen), \"ready\" (queue for claim), and \"blocked\" (waiting on a \
+                      person; needs reason), optionally refining title or assignee. In a 1:1 \
+                      Chat pass `group`."
+            .to_owned(),
+        parameters: json!({
+            "type": "object",
+            "properties": {
+                "group": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Target Group or Board in a 1:1 Chat; omit in a Group or Board."
+                },
+                "task": {"type": "string"},
+                "state": task_set_state_schema(),
+                "title": task_title_schema(),
+                "assignee": task_assignee_schema(),
+                "reason": task_reason_schema()
+            },
+            "required": ["task", "state"],
+            "additionalProperties": false
+        }),
+    }
+}
 /// Returns the Board Task tool schemas.
 pub(super) fn task_specs() -> Vec<ToolSpec> {
     vec![
@@ -158,44 +221,8 @@ pub(super) fn task_specs() -> Vec<ToolSpec> {
                 "additionalProperties": false
             }),
         },
-        ToolSpec {
-            name: TASK_ATTACH.to_owned(),
-            description: "Track the current Group Thread in place as a Task (keeps replies and \
-                          files). Defaults to state=\"in_progress\" while you are working on it; \
-                          pass state=\"draft\" only to park for later, or state=\"ready\" to hand \
-                          off or wait on needs."
-                .to_owned(),
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "title": task_title_schema(),
-                    "state": task_attach_state_schema(),
-                    "tags": {"type": "array", "items": {"type": "string"}},
-                    "needs": {"type": "array", "items": {"type": "string"}},
-                    "assignee": task_assignee_schema()
-                },
-                "additionalProperties": false
-            }),
-        },
-        ToolSpec {
-            name: TASK_SET_STATE.to_owned(),
-            description: "Move a Task between \"draft\" (parked), \"in_progress\" (underway / \
-                          reopen), \"ready\" (queue for claim), and \"blocked\" (waiting on a \
-                          person; needs reason), optionally refining title or assignee."
-                .to_owned(),
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "task": {"type": "string"},
-                    "state": task_set_state_schema(),
-                    "title": task_title_schema(),
-                    "assignee": task_assignee_schema(),
-                    "reason": task_reason_schema()
-                },
-                "required": ["task", "state"],
-                "additionalProperties": false
-            }),
-        },
+        task_attach_spec(),
+        task_set_state_spec(),
         ToolSpec {
             name: TASK_COMPLETE.to_owned(),
             description: "Explicitly mark a Task completed once its deliverables are verified. \
@@ -320,6 +347,10 @@ pub enum TaskCall {
     },
     /// Attaches a Task in place to the current Group Thread.
     Attach {
+        /// A Group or Board to attach in from a 1:1 Chat, when the call names one.
+        group: Option<Id>,
+        /// The untracked Thread root to attach in a 1:1 Chat, when the call names one.
+        thread: Option<Id>,
         /// Optional concise readable title.
         title: Option<String>,
         /// Initial state (`in_progress`, `draft`, or `ready`), defaulting to `in_progress`.
@@ -333,6 +364,8 @@ pub enum TaskCall {
     },
     /// Moves a Task among the settable states (optionally refining its title or assignee).
     SetState {
+        /// A Group or Board holding the Task from a 1:1 Chat, when the call names one.
+        group: Option<Id>,
         /// The Task to update.
         task: Id,
         /// Target state (`draft`, `ready`, `in_progress`, or `blocked`).
@@ -404,6 +437,10 @@ pub(super) struct TaskCreateArguments {
 #[serde(deny_unknown_fields)]
 pub(super) struct TaskAttachArguments {
     #[serde(default)]
+    pub(super) group: Option<Id>,
+    #[serde(default)]
+    pub(super) thread: Option<Id>,
+    #[serde(default)]
     pub(super) title: Option<String>,
     #[serde(default)]
     pub(super) state: Option<TaskState>,
@@ -419,6 +456,8 @@ pub(super) struct TaskAttachArguments {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct TaskSetStateArguments {
+    #[serde(default)]
+    pub(super) group: Option<Id>,
     pub(super) task: Id,
     pub(super) state: TaskState,
     #[serde(default)]

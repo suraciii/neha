@@ -2415,6 +2415,8 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
                 run,
                 acting: member_local.id,
                 expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+                space_id: String::new(),
+                hard_expires: None,
             },
         );
         assert!(

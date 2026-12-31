@@ -1095,7 +1095,10 @@ impl SpaceServer {
         let space_id = space_id.unwrap_or_else(|| store.space_scope().to_owned());
         let runtime = SharedRuntime::default();
         let bot_runtime = Arc::new(Mutex::new(
-            neha_bot::runtime::RuntimeEphemeralState::with_clock(Arc::clone(&clock)),
+            neha_bot::runtime::RuntimeEphemeralState::with_clock_and_space(
+                Arc::clone(&clock),
+                space_id.clone(),
+            ),
         ));
         let local_process_managers =
             Arc::new(crate::commands::bot_ports::SpaceProcessManagers::default());

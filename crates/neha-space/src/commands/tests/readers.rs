@@ -1490,6 +1490,8 @@ async fn bot_file_download_contract(fixture: &Fixture) {
             run: private_run,
             acting: base.owner.account.id,
             expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            space_id: String::new(),
+            hard_expires: None,
         });
     let response = bot_file_get(fixture, &private_token, private_file).await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -1528,6 +1530,8 @@ async fn bot_file_download_contract(fixture: &Fixture) {
             run: group_run,
             acting: base.owner.account.id,
             expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            space_id: String::new(),
+            hard_expires: None,
         });
     let response = bot_file_get(fixture, &group_token, group_file).await;
     assert_eq!(response.status(), StatusCode::OK);

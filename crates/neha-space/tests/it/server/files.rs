@@ -1275,6 +1275,8 @@ async fn a_bot_run_token_only_reaches_its_own_chat() {
             run,
             acting,
             expires,
+            space_id: String::new(),
+            hard_expires: None,
         })
     };
     let bot_token = issued(
@@ -1471,6 +1473,8 @@ async fn user_and_bot_uploads_share_the_space_file_quota() {
         run,
         acting,
         expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        space_id: String::new(),
+        hard_expires: None,
     });
     let bot_refused = client
         .post(format!("{}/api/bot/files", running.url()))
@@ -1536,6 +1540,8 @@ async fn a_bot_page_save_posts_a_card_and_serves_current_html() {
             run,
             acting,
             expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            space_id: String::new(),
+            hard_expires: None,
         })
     };
     let client = crate::server::http_client().clone();
@@ -1698,6 +1704,8 @@ async fn a_stopped_run_cannot_save_a_page_after_the_bearer_check() {
         run,
         acting,
         expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        space_id: String::new(),
+        hard_expires: None,
     });
     let page_command = Id::new();
     let pause = neha_space::commands::test_support::pause_bot_page_save_for_test(page_command);
@@ -1762,6 +1770,8 @@ async fn a_bot_file_message_names_the_run_that_sent_it() {
             run,
             acting,
             expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            space_id: String::new(),
+            hard_expires: None,
         })
     };
     let client = crate::server::http_client().clone();
@@ -2305,6 +2315,8 @@ async fn a_subagent_run_token_can_read_files_but_never_writes_to_the_chat() {
             run,
             acting,
             expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            space_id: String::new(),
+            hard_expires: None,
         })
     };
     let client = crate::server::http_client().clone();
@@ -2526,6 +2538,8 @@ async fn chat_export_returns_markdown_for_owner_and_hides_other_users_chats() {
         run: bot_run,
         acting,
         expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        space_id: String::new(),
+        hard_expires: None,
     });
     let bot_exported = client
         .get(format!("{}/api/bot/export", running.url()))

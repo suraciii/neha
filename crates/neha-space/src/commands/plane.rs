@@ -557,6 +557,24 @@ impl CommandPlane {
         CommandContext::builder(self, connection)
     }
 
+    /// Returns the shared command core for work already running inside this
+    /// plane, such as a Run recording a Card, without synthesizing a dispatch
+    /// facade.
+    pub(crate) fn core(&self) -> crate::commands::Core<'_> {
+        crate::commands::Core {
+            store: &self.store,
+            state: &self.state,
+            locks: &self.locks,
+            config: &self.config,
+            identity: &self.identity,
+            runs: &self.runs,
+            expiry: self.expiry.clone(),
+            deployment: self.deployment,
+            space_id: &self.space_id,
+            automation: &self.automation,
+        }
+    }
+
     /// Returns the parsed Space identifier and Deployment Models seam, when
     /// this Space runs under a Control Plane that hosts Models.
     pub(crate) fn delegated_models(&self) -> Option<(Id, &Arc<dyn DelegatedModels>)> {

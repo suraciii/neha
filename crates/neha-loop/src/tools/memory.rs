@@ -203,6 +203,8 @@ pub struct LibrarySearchCall {
 /// What one `canvas_edit` call asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CanvasEditCall {
+    /// A Group or Board to edit from a 1:1 Chat, when the call names one.
+    pub group: Option<Id>,
     /// The Canvas revision the Model read.
     pub expected_revision: u64,
     /// The exact text to replace, when the edit changes one occurrence.
@@ -260,6 +262,45 @@ pub fn plan_output(entries: &[PlanEntry]) -> String {
         .count();
 
     format!("Plan updated: {done} of {} done.", entries.len())
+}
+
+/// Schema of `canvas_edit`.
+#[must_use]
+pub fn canvas_edit_spec() -> ToolSpec {
+    ToolSpec {
+        name: CANVAS_EDIT.to_owned(),
+        description: "Edit a Group's or Board's shared Markdown Canvas at the revision you \
+                      read; pass `group` in a 1:1 Chat. `old_text`/`new_text` replace one exact \
+                      match, or omit `old_text` to write the whole Canvas (empty clears). A \
+                      stale revision answers a conflict: read again."
+            .to_owned(),
+        parameters: json!({
+            "type": "object",
+            "properties": {
+                "group": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Target Group or Board in a 1:1 Chat; omit in a Group or Board."
+                },
+                "expected_revision": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "The revision you read; 0 writes the first Canvas."
+                },
+                "old_text": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Text that appears exactly once; omit to write the whole Canvas."
+                },
+                "new_text": {
+                    "type": "string",
+                    "description": "Its replacement, or the whole Canvas when `old_text` is absent; an empty string clears it."
+                }
+            },
+            "required": ["expected_revision", "new_text"],
+            "additionalProperties": false
+        }),
+    }
 }
 
 /// Returns the schemas of the record tools the loop answers itself.
@@ -516,36 +557,7 @@ pub(super) fn memory_specs() -> Vec<ToolSpec> {
                 "additionalProperties": false
             }),
         },
-        ToolSpec {
-            name: CANVAS_EDIT.to_owned(),
-            description: "Edit the current Group's shared Markdown Canvas with the revision \
-                          you read. `old_text` and `new_text` replace one exact occurrence; \
-                          without `old_text`, `new_text` is the whole Canvas (empty clears). \
-                          A stale revision answers a conflict: read again. No approval; the \
-                          result is data."
-                .to_owned(),
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "expected_revision": {
-                        "type": "integer",
-                        "minimum": 0,
-                        "description": "The revision you read; 0 writes the first Canvas."
-                    },
-                    "old_text": {
-                        "type": "string",
-                        "minLength": 1,
-                        "description": "Text that appears exactly once; omit to write the whole Canvas."
-                    },
-                    "new_text": {
-                        "type": "string",
-                        "description": "Its replacement, or the whole Canvas when `old_text` is absent; an empty string clears it."
-                    }
-                },
-                "required": ["expected_revision", "new_text"],
-                "additionalProperties": false
-            }),
-        },
+        canvas_edit_spec(),
         ToolSpec {
             name: LIBRARY_SEARCH.to_owned(),
             description: "Find Files and Pages in this Conversation or Board's Library by name \
@@ -956,6 +968,7 @@ pub(super) fn canvas_edit(arguments: &str) -> Result<MemoryCall, String> {
     }
 
     Ok(MemoryCall::CanvasEdit(CanvasEditCall {
+        group: arguments.group,
         expected_revision: arguments.expected_revision,
         old_text: arguments.old_text,
         new_text: arguments.new_text,
@@ -1076,6 +1089,8 @@ struct LibrarySearchArguments {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CanvasEditArguments {
+    #[serde(default)]
+    group: Option<Id>,
     expected_revision: u64,
     #[serde(default)]
     old_text: Option<String>,

@@ -40,7 +40,7 @@ pub(crate) use self::boards::{
 pub(super) use self::boards::{board_list, board_show};
 pub(crate) use self::bot_ops::{
     attach_from_bot, complete_from_bot, create_from_bot, list_from_bot, plan_from_bot,
-    set_state_from_bot, settle_from_bot,
+    set_state_from_bot, settle_from_bot, task_write_approval,
 };
 pub(crate) use self::delivery::{
     DeliveryDecision, claim_cascade_drafts, delivery_decision_locked,
@@ -169,4 +169,8 @@ pub(crate) struct BotTaskOrigin {
     /// The Conversation the creating Run was running in, used to scope
     /// forwarded `file_ids` strictly to that Conversation.
     pub(crate) source_chat: Option<Id>,
+    /// Whether the write must still find the target unshared under the
+    /// group lock: set for a cross-container `create_task` that entered
+    /// without a matching shared-container approval card.
+    pub(crate) require_unshared_target: bool,
 }
