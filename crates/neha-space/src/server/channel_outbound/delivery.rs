@@ -316,8 +316,8 @@ pub(crate) fn waiting_text_for(card: &WaitingCard, locale: ChannelLocale) -> Str
                 .map(|t| format!(" ({t})"))
                 .unwrap_or_default();
             let mut out = match (locale, label.is_empty()) {
-                (ChannelLocale::Zh, true) => format!("凭据请求{tag_suffix}"),
-                (ChannelLocale::Zh, false) => format!("凭据请求{tag_suffix}：{label}"),
+                (ChannelLocale::Zh, true) => format!("凭证请求{tag_suffix}"),
+                (ChannelLocale::Zh, false) => format!("凭证请求{tag_suffix}：{label}"),
                 (ChannelLocale::En, true) => format!("Credential request{tag_suffix}"),
                 (ChannelLocale::En, false) => format!("Credential request{tag_suffix}: {label}"),
             };
@@ -329,17 +329,21 @@ pub(crate) fn waiting_text_for(card: &WaitingCard, locale: ChannelLocale) -> Str
             }
             match (locale, tag.as_deref()) {
                 (ChannelLocale::Zh, Some(t)) => {
-                    out.push_str(&format!("\n请打开 Neha 客户端安全填写；回复 0 {t} 拒绝。"))
+                    out.push_str(&format!(
+                        "\n请打开 Neha 客户端安全填写，勿在此直接发送密码或验证码；回复 0 {t} 拒绝。"
+                    ))
                 }
                 (ChannelLocale::Zh, None) => {
-                    out.push_str("\n请打开 Neha 客户端安全填写；回复 0 拒绝。")
+                    out.push_str(
+                        "\n请打开 Neha 客户端安全填写，勿在此直接发送密码或验证码；回复 0 拒绝。",
+                    )
                 }
                 (ChannelLocale::En, Some(t)) => out.push_str(&format!(
-                    "\nEnter securely in the Neha client, or reply 0 {t} to decline."
+                    "\nEnter securely in the Neha client without replying with passwords or codes, or reply 0 {t} to decline."
                 )),
-                (ChannelLocale::En, None) => {
-                    out.push_str("\nEnter securely in the Neha client, or reply 0 to decline.")
-                }
+                (ChannelLocale::En, None) => out.push_str(
+                    "\nEnter securely in the Neha client without replying with passwords or codes, or reply 0 to decline.",
+                ),
             }
             out
         }
@@ -846,7 +850,7 @@ pub(crate) fn batch_waiting_text_for(cards: &[BatchCard], locale: ChannelLocale)
                 if *cross_bot {
                     match locale {
                         ChannelLocale::Zh => out.push_str(&format!(
-                            "[{source}] 凭据请求 ({tag}) 请在 Neha 客户端查看并填写"
+                            "[{source}] 凭证请求 ({tag}) 请在 Neha 客户端查看并填写"
                         )),
                         ChannelLocale::En => out.push_str(&format!(
                             "[{source}] Credential ({tag}) Open Neha to enter securely"
@@ -855,7 +859,7 @@ pub(crate) fn batch_waiting_text_for(cards: &[BatchCard], locale: ChannelLocale)
                 } else {
                     let label = short_field(label, BATCH_SUMMARY_LIMIT).unwrap_or_default();
                     match locale {
-                        ChannelLocale::Zh => out.push_str(&format!("[{source}] 凭据请求 ({tag})")),
+                        ChannelLocale::Zh => out.push_str(&format!("[{source}] 凭证请求 ({tag})")),
                         ChannelLocale::En => {
                             out.push_str(&format!("[{source}] Credential ({tag})"))
                         }
@@ -962,7 +966,7 @@ pub(crate) fn batch_waiting_text_for(cards: &[BatchCard], locale: ChannelLocale)
     for tag in credentials {
         match locale {
             ChannelLocale::Zh => {
-                guide.push(format!("凭据：请打开 Neha 客户端填写；回复 0 {tag} 拒绝"))
+                guide.push(format!("凭证：请打开 Neha 客户端填写；回复 0 {tag} 拒绝"))
             }
             ChannelLocale::En => guide.push(format!(
                 "Credential: enter in Neha, or reply 0 {tag} to decline"

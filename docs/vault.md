@@ -138,6 +138,8 @@ The Card shows the title, whether it connects to your Vault or is a one-off secu
 
 The fields come from the request's template or schema, and the form may prefill readable fields such as a site URL, host, or username. Focus starts on the first empty input so you can type straight away.
 
+For a multi-step login, the Bot asks for only the fields of the current step, one step at a time; after an authentication failure, it asks again with `replace: true` and a clear title so you update the existing entry.
+
 ### With a new entry
 
 Fill the fields. Password and API key fields mask what you type and offer an eye toggle for the current draft; a multiline secret field also offers loading from a local file; a one-time code field (`one_time_code`) stays visible while you type and hints OS OTP autofill while remaining sealed from the Bot and Record; a `plain_secret` field stays visible while you type so you can check a long number such as a government ID, then seals on submit. A request whose fields are all readable saves those values; the entry then holds no secret.
@@ -183,6 +185,8 @@ Saving an entry, or granting, changing, or replacing it, is your approval for de
 A Bot controlling a Computer screen or Local desktop app can also type a single-line secret field directly into a focused form field (`screen_act` with `type_secret`, or `app_act` with `type_secret` on a Local Computer), or fill one on a Hosted browser page through `browser_act` with `fill_secret` after a `browser_snapshot` (the page must be on HTTPS, or a non-card `http://` page after a one-time unencrypted-page Approval that pins the exact origin; payment cards stay HTTPS-only), without the plaintext ever entering the Bot's context, the Record, or action results. The Space resolves the secret from the Vault, sends it to the Computer daemon, records a `neha.vault.used` audit event, scrubs outputs, and the fill itself returns `"done"` without leaking length; a `screen_act` or `browser_act` batch result never contains the value or its length.
 
 The browser origin check protects against page drift: a page that navigates away, changes origin, or leaves the approved HTTPS or HTTP origin after `browser_snapshot` is refused before the field is filled. It is not a binding between a saved entry and its login URL; the Bot still chooses which saved entry and which control to fill, just as `screen_act` can type an entry into the focused field. A pre-existing saved entry used for a blind fill still asks for a one-time Approval Card naming the entry, field, and target control.
+
+If `browser_act` with `fill_secret` is refused because the page origin changed or a control is no longer valid, the Bot calls `browser_snapshot` to check the page and fills again directly from the existing Vault entry; it re-requests with `replace: true` and a clear title only when authentication truly failed.
 
 - If you submitted or granted that entry during the current Run (including one-off passwords or verification codes), the Bot types it directly without asking a second time.
 - If the Bot autofills a pre-existing saved entry from an earlier Run into a screen or app, Neha shows a one-time Approval Card (`Allow once` / `Deny`) naming the entry and field before typing.

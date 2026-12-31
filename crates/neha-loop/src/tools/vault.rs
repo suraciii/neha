@@ -172,17 +172,18 @@ pub(super) fn vault_specs() -> Vec<ToolSpec> {
     vec![
         ToolSpec {
             name: REQUEST_CREDENTIAL.to_owned(),
-            description: "Ask the acting User for a credential, contact details, or one-off \
-                          secure input. Use `contact` for plain contact info, another built-in \
-                          `template`, or custom `schema` (not both); `defaults` pre-fills public \
-                          fields; `ephemeral_only: true` is for one-time codes."
+            description: "Ask the User for a credential, contact details, or one-off \
+                          secure input. For multi-step login, ask only the current step's \
+                          fields; after an authentication failure, re-request with \
+                          `replace: true` and a clear `label`. Use `ephemeral_only: true` \
+                          for one-time codes."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "label": {
                         "type": "string",
-                        "description": "The card's title, which the User reads."
+                        "description": "The card's title the User reads; use a clear, specific title, especially when re-requesting after an authentication failure."
                     },
                     "purpose": {
                         "type": "string",
@@ -199,11 +200,11 @@ pub(super) fn vault_specs() -> Vec<ToolSpec> {
                     },
                     "replace": {
                         "type": "boolean",
-                        "description": "Replace an entry of this name instead of refusing the request."
+                        "description": "Set true to replace an existing entry of this name instead of refusing the request; required when re-requesting a login after an authentication failure, with a clear `label`."
                     },
                     "ephemeral_only": {
                         "type": "boolean",
-                        "description": "Collect a one-off answer for this Run only (such as an SMS/email OTP or single-step confirmation). Never saved to the Vault and never reuses an existing entry."
+                        "description": "Collect a one-off answer for this Run only (such as an SMS/email OTP or single-step confirmation). Never saved to the Vault and never reuses an existing entry; `name` may be omitted."
                     },
                     "template": {
                         "type": "string",
@@ -212,7 +213,7 @@ pub(super) fn vault_specs() -> Vec<ToolSpec> {
                     },
                     "schema": {
                         "type": "object",
-                        "description": "A custom entry's flat JSON Schema: object type, an ordered `fields` array, and required names.",
+                        "description": "A custom entry's flat JSON Schema: object type, an ordered `fields` array, and required names. Do not combine with a built-in `template` (omit `template` or use `custom`).",
                         "properties": {
                             "type": {
                                 "type": "string",
