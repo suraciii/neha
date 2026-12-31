@@ -10,9 +10,10 @@
     position: relative;
     display: flex;
     flex: none;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: var(--gap-cluster);
+    gap: var(--sp-1) var(--gap-cluster);
     min-height: calc(var(--h-ctl-lg) + var(--sp-1));
     padding: 0 var(--gutter-page);
     background: var(--bg);
@@ -47,8 +48,11 @@
   .group-reading__actions {
     display: flex;
     flex: none;
+    flex-wrap: wrap;
     align-items: center;
     gap: var(--gap-cluster);
+    max-width: 100%;
+    min-width: 0;
   }
 
   .group-reading__count {
@@ -102,6 +106,20 @@
   }
 
   .group-reading__choice--waiting .group-reading__count {
+    color: inherit;
+  }
+
+  .group-reading__choice--idle {
+    border: 1px solid var(--line-strong);
+    background: var(--bg);
+    color: var(--ink-2);
+  }
+
+  .group-reading__choice--idle:hover {
+    background: var(--ink-hover-soft);
+  }
+
+  .group-reading__choice--idle .group-reading__count {
     color: inherit;
   }
 
@@ -331,6 +349,10 @@
 
   .group-threads__work {
     color: var(--ink-2);
+  }
+
+  .group-threads__work--danger {
+    color: var(--danger);
   }
 
   .group-threads__coding {

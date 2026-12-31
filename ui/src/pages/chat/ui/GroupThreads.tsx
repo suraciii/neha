@@ -11,7 +11,13 @@ import type {
   User,
 } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
-import { WAITING_KIND_KEYS } from "@/shared/lib/domain";
+import {
+  deriveTaskLiveActivity,
+  groupThreadRunSignals,
+  isActiveTaskState,
+  type TaskLiveActivity,
+  WAITING_KIND_KEYS,
+} from "@/shared/lib/domain";
 import { dateTimeLabel, dayLabel, isToday, plainPreview, timeOfDay } from "@/shared/lib/format";
 import Avatar from "@/shared/ui/Avatar";
 import Banner from "@/shared/ui/Banner";
@@ -28,11 +34,13 @@ import {
 } from "../model/threadWork";
 import "./GroupThreads.css";
 
-export type DirectoryFilter = "all" | "waiting" | "working" | "unread" | "mine" | "draft";
+export type DirectoryFilter =
+  "all" | "waiting" | "not_running" | "working" | "unread" | "mine" | "draft";
 
 const FILTERS: readonly DirectoryFilter[] = [
   "all",
   "waiting",
+  "not_running",
   "working",
   "unread",
   "mine",
@@ -77,6 +85,12 @@ interface GroupThreadsProps {
   waitingByThread?: ReadonlyMap<string, ThreadWaiting>;
   // Running coding work in one Group topic, with its Bot.
   codingThread?: (threadId: string) => { running: number; bot: string | null } | null;
+  // Total running background processes per Thread (coding and non-coding).
+  runningProcessesByThread?: ReadonlyMap<string, number>;
+  // Whether `runningProcessesByThread` has settled for the current Group.
+  // When false, active Tasks without a confirmed waiting/running signal stay
+  // quiet instead of flashing "Not running".
+  processesReady?: boolean;
   // The Thread open beside this list on desktop, for the selected row.
   activeThreadId?: string | null;
   // The Thread the reader just returned from, so its row (or the nearest
@@ -130,6 +144,46 @@ export default function GroupThreads(props: GroupThreadsProps) {
   const waitingEntry = (threadId: string) => props.waitingByThread?.get(threadId);
   const isUnread = (threadId: string) => Boolean(props.unreadThreads?.[threadId]);
   const runningCoding = (threadId: string) => props.codingThread?.(threadId)?.running ?? 0;
+  const runningProcesses = (threadId: string) =>
+    Math.max(runningCoding(threadId), props.runningProcessesByThread?.get(threadId) ?? 0);
+  const runSignalsFor = (threadId: string, task: TaskView | null) => {
+    const ids = task && task.root_message !== threadId ? [threadId, task.root_message] : [threadId];
+    return groupThreadRunSignals(props.group, ids);
+  };
+  const liveActivity = (summary: ThreadSummary): TaskLiveActivity | null => {
+    const id = summary.thread.id;
+    const task = boundTask(id);
+    const runSignals = runSignalsFor(id, task);
+    const waiting = waitingEntry(id) !== undefined || runSignals.waiting;
+    const activeRun = (task !== null && task.active_run !== null) || runSignals.running;
+    const procs = runningProcesses(id);
+    if (!waiting && !activeRun && procs === 0 && props.processesReady === false) {
+      return null;
+    }
+    return deriveTaskLiveActivity({
+      waiting,
+      threadStatus: summary.status,
+      background: summary.background,
+      activeRun,
+      runningProcesses: procs,
+    });
+  };
+  const threadIsLive = (summary: ThreadSummary): boolean => {
+    const id = summary.thread.id;
+    const task = boundTask(id);
+    const runSignals = runSignalsFor(id, task);
+    const runWaiting = runSignals.waiting || summary.status === "waiting";
+    return (
+      threadHasLiveWork(summary, runningProcesses(id)) ||
+      (!runWaiting && ((task !== null && task.active_run !== null) || runSignals.running))
+    );
+  };
+  const isNotRunningTaskThread = (summary: ThreadSummary): boolean => {
+    const task = boundTask(summary.thread.id);
+    if (task === null || !isActiveTaskState(task.state)) return false;
+    const activity = liveActivity(summary);
+    return activity === "idle" || activity === "failed";
+  };
   const unreadCount = createMemo(() => Object.keys(props.unreadThreads ?? {}).length);
 
   const sortedThreads = createMemo(() => [...props.threads].sort(compareThreadsByLastMessage));
@@ -137,7 +191,8 @@ export default function GroupThreads(props: GroupThreadsProps) {
     const id = summary.thread.id;
     if (kind === "all") return true;
     if (kind === "waiting") return waitingEntry(id) !== undefined;
-    if (kind === "working") return threadHasLiveWork(summary, runningCoding(id));
+    if (kind === "not_running") return isNotRunningTaskThread(summary);
+    if (kind === "working") return threadIsLive(summary);
     if (kind === "unread") return isUnread(id);
     if (kind === "mine") {
       return summary.thread.participants.some((participant) => participant.id === props.accountId);
@@ -153,6 +208,8 @@ export default function GroupThreads(props: GroupThreadsProps) {
         return t("group.directory.all");
       case "waiting":
         return t("group.directory.waiting");
+      case "not_running":
+        return t("group.directory.notRunning");
       case "working":
         return t("group.directory.working");
       case "unread":
@@ -166,6 +223,12 @@ export default function GroupThreads(props: GroupThreadsProps) {
   const countFor = (kind: DirectoryFilter) =>
     sortedThreads().filter((summary) => matches(summary, kind)).length;
   const waitingCount = createMemo(() => countFor("waiting"));
+  const notRunningCount = createMemo(() => countFor("not_running"));
+  const sheetFilters = createMemo(() =>
+    FILTERS.filter(
+      (kind) => kind !== "not_running" || notRunningCount() > 0 || filter() === "not_running",
+    ),
+  );
 
   function clearFilter(): void {
     setFilter("all");
@@ -255,7 +318,7 @@ export default function GroupThreads(props: GroupThreadsProps) {
     const user = props.users.find((known) => known.id === author.id);
     return { kind: "user", name: user?.display_name ?? t("group.member") };
   };
-  const taskStateWord = (task: TaskView): string => {
+  const taskStateWord = (task: TaskView, activity: TaskLiveActivity | null): string => {
     switch (task.state) {
       case "draft":
       case "waiting":
@@ -263,7 +326,7 @@ export default function GroupThreads(props: GroupThreadsProps) {
         return t("boards.lane.todo");
       case "claimed":
       case "in_progress":
-        return t("boards.lane.doing");
+        return activity === "idle" ? t("boards.task.notRunning") : t("boards.lane.doing");
       case "blocked":
         return t("group.directory.taskBlocked");
       case "failed":
@@ -275,15 +338,22 @@ export default function GroupThreads(props: GroupThreadsProps) {
     }
   };
   const taskDanger = (task: TaskView) => task.state === "blocked" || task.state === "failed";
-  const taskSuppressDoing = (task: TaskView, live: boolean) =>
-    live && (task.state === "claimed" || task.state === "in_progress");
+  const taskSuppressDoing = (
+    task: TaskView,
+    live: boolean,
+    failedSignal: boolean,
+    activity: TaskLiveActivity | null,
+  ) => (live || failedSignal || activity === null) && isActiveTaskState(task.state);
 
   function accessibleRowLabel(summary: ThreadSummary): string {
     const id = summary.thread.id;
     const entry = waitingEntry(id);
     const task = boundTask(id);
-    const live = threadHasLiveWork(summary, runningCoding(id));
+    const live = threadIsLive(summary);
     const tone = threadBackgroundTone(summary);
+    const activity = liveActivity(summary);
+    const failedSignal =
+      !entry && !live && tone === null && activity === "failed" && task?.state !== "failed";
     const draft = (props.drafts?.[id] ?? "").trim();
     const last = threadLastMessage(summary);
     const parts = [
@@ -293,10 +363,11 @@ export default function GroupThreads(props: GroupThreadsProps) {
       !entry && live ? t("group.directory.working") : "",
       !entry && !live && tone === "waiting" ? t("chat.background.status.waiting") : "",
       !entry && !live && tone === "queued" ? t("chat.background.status.queued") : "",
+      failedSignal ? t("boards.task.failed") : "",
       !entry && task
-        ? taskSuppressDoing(task, live)
+        ? taskSuppressDoing(task, live, failedSignal, activity)
           ? t("group.directory.task")
-          : t("group.directory.taskState", { state: taskStateWord(task) })
+          : t("group.directory.taskState", { state: taskStateWord(task, activity) })
         : "",
       draft ? t("group.threads.draft") : "",
       runningCoding(id) > 0 ? t("chat.coding.count", { count: runningCoding(id) }) : "",
@@ -318,8 +389,9 @@ export default function GroupThreads(props: GroupThreadsProps) {
     const title = () => rowTitle(summary);
     const avatar = () => rowAvatar(summary);
     const coding = () => runningCoding(id());
-    const live = () => threadHasLiveWork(summary, coding());
+    const live = () => threadIsLive(summary);
     const tone = () => threadBackgroundTone(summary);
+    const activity = () => liveActivity(summary);
     const request = () => {
       const current = entry();
       if (current === undefined) return null;
@@ -330,6 +402,11 @@ export default function GroupThreads(props: GroupThreadsProps) {
       };
     };
     const signalTone = () => (live() ? "running" : tone());
+    const failedSignal = () =>
+      request() === null &&
+      signalTone() === null &&
+      activity() === "failed" &&
+      task()?.state !== "failed";
     const previewText = () => {
       const text = plainPreview(last().preview).trim();
       if (text) return text;
@@ -338,12 +415,15 @@ export default function GroupThreads(props: GroupThreadsProps) {
     const taskText = () => {
       const current = task();
       if (current === null) return "";
-      if (taskSuppressDoing(current, live())) return t("group.directory.task");
-      return t("group.directory.taskState", { state: taskStateWord(current) });
+      if (taskSuppressDoing(current, live(), failedSignal(), activity())) {
+        return t("group.directory.task");
+      }
+      return t("group.directory.taskState", { state: taskStateWord(current, activity()) });
     };
     const hasSignal = () =>
       request() !== null ||
       signalTone() !== null ||
+      failedSignal() ||
       coding() > 0 ||
       task() !== null ||
       draft() !== "";
@@ -424,6 +504,12 @@ export default function GroupThreads(props: GroupThreadsProps) {
                           </span>
                         )}
                       </Show>
+                      <Show when={failedSignal()}>
+                        <span class="group-threads__work group-threads__work--danger">
+                          <Icon name="alert" size="sm" />
+                          <span>{t("boards.task.failed")}</span>
+                        </span>
+                      </Show>
                       <Show when={coding() > 0}>
                         <span class="group-threads__coding">
                           <Icon name="coding" size="sm" />
@@ -502,6 +588,17 @@ export default function GroupThreads(props: GroupThreadsProps) {
                 <span class="group-reading__count">{waitingCount()}</span>
               </button>
             </Show>
+            <Show when={filter() === "all" && waitingCount() === 0 && notRunningCount() > 0}>
+              <button
+                type="button"
+                class="group-reading__choice group-reading__choice--idle"
+                aria-label={`${t("group.directory.notRunning")} ${notRunningCount()}`}
+                onClick={() => setFilter("not_running")}
+              >
+                <span>{t("group.directory.notRunning")}</span>
+                <span class="group-reading__count">{notRunningCount()}</span>
+              </button>
+            </Show>
             <button
               ref={(element) => {
                 filterTrigger = element;
@@ -568,7 +665,7 @@ export default function GroupThreads(props: GroupThreadsProps) {
           class="group-reading__sheet"
         >
           <div class="group-reading__options">
-            <For each={FILTERS}>
+            <For each={sheetFilters()}>
               {(kind) => (
                 <button
                   type="button"

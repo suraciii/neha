@@ -675,7 +675,19 @@ export function watchProcessChanges(
 // one Thread's) or one Computer's. A Board's processes belong to the Board's
 // container and carry the Task Thread in their thread field, so the same Chat
 // filter reads a Board Thread by naming both.
-export type ProcessListFilter = { chat: string; thread?: string | null } | { computer: string };
+export type ProcessListFilter =
+  { chat: string; thread?: string | null } | { computer: string } | { all: true };
+
+export function runningProcessCountsByThread(
+  items: readonly BackgroundProcessItem[],
+): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const item of items) {
+    if (item.status !== "running" || !item.thread) continue;
+    counts.set(item.thread, (counts.get(item.thread) ?? 0) + 1);
+  }
+  return counts;
+}
 
 export interface ProcessList {
   /** The sessions the Space last reported for the filter. */
@@ -686,6 +698,12 @@ export interface ProcessList {
   refresh: () => void;
   /** Whether the current filter has had at least one successful read. */
   loaded: Accessor<boolean>;
+  /**
+   * Whether live process data can be trusted for the current filter: true once
+   * the current filter has answered cleanly (without a subsequent denial) or
+   * when the Space does not offer background processes.
+   */
+  ready: Accessor<boolean>;
   /** Whether a first read or re-read is in flight. */
   loading: Accessor<boolean>;
   /**
@@ -697,12 +715,14 @@ export interface ProcessList {
 }
 
 function filterKey(filter: ProcessListFilter): string {
+  if ("all" in filter) return "all";
   return "computer" in filter
     ? `computer\0${filter.computer}`
     : `chat\0${filter.chat}\0${filter.thread ?? ""}`;
 }
 
 function listArguments(filter: ProcessListFilter) {
+  if ("all" in filter) return {};
   if ("computer" in filter) return { computer: filter.computer };
   return filter.thread ? { chat: filter.chat, thread: filter.thread } : { chat: filter.chat };
 }
@@ -758,8 +778,16 @@ export function createProcessList(
   const items = () => sessions.map((item) => item);
   const [revision, setRevision] = createSignal(0);
   const [loaded, setLoaded] = createSignal(false);
+  const [readyKey, setReadyKey] = createSignal<string | null>(null);
   const [loading, setLoading] = createSignal(false);
   const [failure, setFailure] = createSignal<"offline" | "denied" | null>(null);
+  const ready = (): boolean => {
+    const current = filter();
+    if (current === null) return false;
+    commands.connectionRevision?.();
+    if (!offersProcesses(commands)) return true;
+    return readyKey() === filterKey(current);
+  };
   let generation = 0;
   let listed: string | null = null;
   let pending: number | undefined;
@@ -791,6 +819,7 @@ export function createProcessList(
         listed = key;
         setSessions(reconcile([], processRowKey));
         setLoaded(false);
+        setReadyKey(null);
         setFailure(null);
       }
       if (current === null) {
@@ -803,6 +832,7 @@ export function createProcessList(
         setLoading(false);
         setSessions(reconcile([], processRowKey));
         setLoaded(false);
+        setReadyKey(null);
         setFailure(null);
         return;
       }
@@ -813,6 +843,7 @@ export function createProcessList(
           if (answer !== generation) return;
           setSessions(reconcile(sessionsOf(snapshot), processRowKey));
           setLoaded(true);
+          setReadyKey(key);
           setFailure(null);
           setLoading(false);
         })
@@ -824,6 +855,7 @@ export function createProcessList(
             // no stale title, Stop control, or conversation stays reachable.
             // `loaded` still records that this scope once answered readably.
             setSessions(reconcile([], processRowKey));
+            setReadyKey(null);
             setFailure("denied");
             return;
           }
@@ -862,6 +894,7 @@ export function createProcessList(
     running: () => runningProcesses(items()),
     refresh,
     loaded,
+    ready,
     loading,
     failure,
   };

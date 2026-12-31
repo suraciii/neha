@@ -91,4 +91,46 @@ describe("GroupBoardFilter", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(onApply).not.toHaveBeenCalled();
   });
+
+  it("shows the Not running chip on demand, retains it while open at count 0, and resets on clear", async () => {
+    const onApply = vi.fn();
+    const onClose = vi.fn();
+    render(() => (
+      <GroupBoardFilter
+        filter={noTaskFilter()}
+        tasks={[task("t1", { state: "in_progress" })]}
+        bots={[bot]}
+        notRunningCount={2}
+        onApply={onApply}
+        onClose={onClose}
+      />
+    ));
+    const screen = within(document.body);
+    await waitFor(() => expect(screen.getByRole("dialog")).toBeTruthy());
+    const chip = screen.getByRole("button", { name: "Not running · 2" });
+    flush(() => fireEvent.click(chip));
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "Apply filters" })));
+    expect(onApply).toHaveBeenCalledWith({ tags: [], assignee: null, notRunning: true });
+
+    cleanup();
+    onApply.mockClear();
+    render(() => (
+      <GroupBoardFilter
+        filter={{ tags: [], assignee: null, notRunning: true }}
+        tasks={[task("t1", { state: "in_progress" })]}
+        bots={[bot]}
+        notRunningCount={0}
+        onApply={onApply}
+        onClose={onClose}
+      />
+    ));
+    await waitFor(() => expect(screen.getByRole("dialog")).toBeTruthy());
+    const retained = screen.getByRole("button", { name: "Not running" });
+    retained.focus();
+    flush(() => fireEvent.click(retained));
+    // Chip stays mounted for the open sheet so keyboard focus does not drop.
+    expect(screen.getByRole("button", { name: "Not running" })).toBe(retained);
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "Apply filters" })));
+    expect(onApply).toHaveBeenCalledWith({ tags: [], assignee: null });
+  });
 });

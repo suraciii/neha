@@ -1,4 +1,4 @@
-import type { Bot, Group, Message, TaskState, TaskView } from "@/shared/api";
+import type { Bot, Group, Message, TaskState, TaskView, ThreadSummary } from "@/shared/api";
 import type { MessageKey } from "@/shared/i18n";
 
 export const TASK_STATES: TaskState[] = [
@@ -78,6 +78,115 @@ export function taskStateTone(state: TaskState): TaskStateTone {
   }
 }
 
+// Live execution state derived at read time for a Thread or Task (never
+// persisted). Priority matches the backend `LiveActivity` projection:
+// waiting > running > failed > idle.
+export type TaskLiveActivity = "waiting" | "running" | "failed" | "idle";
+
+export interface TaskLiveSignals {
+  waiting?: boolean;
+  threadStatus?: ThreadSummary["status"] | null;
+  background?: ThreadSummary["background"];
+  activeRun?: boolean;
+  runningProcesses?: number;
+}
+
+export interface TaskLiveInfo {
+  activity: TaskLiveActivity;
+  lastActivity?: string;
+}
+
+export interface ResolveTaskLiveOptions {
+  task: Pick<TaskView, "active_run">;
+  summary?: ThreadSummary;
+  waiting: boolean;
+  groupActiveRun?: boolean;
+  groupWaitingRun?: boolean;
+  runningProcesses: number;
+  liveSourcesReady: boolean;
+}
+
+export function groupThreadRunSignals(
+  group: Pick<Group, "active_runs"> | null | undefined,
+  threadIds: readonly string[],
+): { waiting: boolean; running: boolean } {
+  let waiting = false;
+  let running = false;
+  for (const run of group?.active_runs ?? []) {
+    if (!run.thread_id || !threadIds.includes(run.thread_id)) continue;
+    if (run.status === "waiting") waiting = true;
+    else if (run.status === "running" || run.status === "queued") running = true;
+  }
+  return { waiting, running };
+}
+
+export function isActiveTaskState(state: TaskState): boolean {
+  return state === "claimed" || state === "in_progress";
+}
+
+export function isLiveInfoNotRunning(
+  task: Pick<TaskView, "state">,
+  live: TaskLiveInfo | null,
+): boolean {
+  return (
+    isActiveTaskState(task.state) &&
+    live !== null &&
+    (live.activity === "idle" || live.activity === "failed")
+  );
+}
+
+export function resolveTaskLiveInfo(options: ResolveTaskLiveOptions): TaskLiveInfo | null {
+  const waiting = options.waiting || options.groupWaitingRun === true;
+  const activeRun = options.task.active_run !== null || options.groupActiveRun === true;
+  if (!waiting && !activeRun && options.runningProcesses === 0 && !options.liveSourcesReady) {
+    return null;
+  }
+  const activity = deriveTaskLiveActivity({
+    waiting,
+    threadStatus: options.summary?.status,
+    background: options.summary?.background,
+    activeRun,
+    runningProcesses: options.runningProcesses,
+  });
+  const lastActivity = options.summary?.thread.latest?.at ?? options.summary?.thread.last_activity;
+  return lastActivity ? { activity, lastActivity } : { activity };
+}
+
+export function deriveTaskLiveActivity(signals: TaskLiveSignals): TaskLiveActivity {
+  const background = signals.background ?? [];
+  if (
+    signals.waiting === true ||
+    signals.threadStatus === "waiting" ||
+    background.some((item) => item.status === "waiting")
+  ) {
+    return "waiting";
+  }
+  if (
+    signals.activeRun === true ||
+    signals.threadStatus === "working" ||
+    (signals.runningProcesses ?? 0) > 0 ||
+    background.some((item) => item.status === "running" || item.status === "queued")
+  ) {
+    return "running";
+  }
+  if (signals.threadStatus === "failed") {
+    return "failed";
+  }
+  return "idle";
+}
+
+export function isTaskUnattended(
+  task: Pick<TaskView, "state" | "active_run">,
+  signals: TaskLiveSignals = {},
+): boolean {
+  if (!isActiveTaskState(task.state)) return false;
+  const activity = deriveTaskLiveActivity({
+    ...signals,
+    activeRun: signals.activeRun ?? task.active_run !== null,
+  });
+  return activity === "idle" || activity === "failed";
+}
+
 // A Task narrowing is browser state only. Tags match any chosen label, and the
 // assignee narrows to one named Bot or to the unassigned Tasks; it reads
 // `assignee`, never the Bot that happens to be working the Task now.
@@ -85,6 +194,9 @@ export interface TaskFilter {
   tags: readonly string[];
   // `null` accepts every assignee; `""` accepts only unassigned Tasks.
   assignee: string | null;
+  // When true, keeps only active (`claimed` / `in_progress`) Tasks whose live
+  // execution is idle or failed (no active Run, running process, or request).
+  notRunning?: boolean;
 }
 
 export function noTaskFilter(): TaskFilter {
@@ -92,14 +204,25 @@ export function noTaskFilter(): TaskFilter {
 }
 
 export function taskFilterActive(filter: TaskFilter): boolean {
-  return filter.tags.length > 0 || filter.assignee !== null;
+  return filter.tags.length > 0 || filter.assignee !== null || filter.notRunning === true;
 }
 
-export function taskMatchesFilter(task: TaskView, filter: TaskFilter): boolean {
+export function taskFilterCount(filter: TaskFilter): number {
+  return (
+    filter.tags.length + (filter.assignee === null ? 0 : 1) + (filter.notRunning === true ? 1 : 0)
+  );
+}
+
+export function taskMatchesFilter(
+  task: TaskView,
+  filter: TaskFilter,
+  isNotRunning?: (task: TaskView) => boolean,
+): boolean {
   return (
     (filter.tags.length === 0 || filter.tags.some((tag) => task.tags.includes(tag))) &&
     (filter.assignee === null ||
-      (filter.assignee === "" ? task.assignee === null : task.assignee === filter.assignee))
+      (filter.assignee === "" ? task.assignee === null : task.assignee === filter.assignee)) &&
+    (filter.notRunning !== true || (isNotRunning ? isNotRunning(task) : isTaskUnattended(task)))
   );
 }
 

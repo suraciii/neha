@@ -177,4 +177,31 @@ describe("the board detail cache", () => {
     expect(fresh.epoch).not.toBe(token.epoch);
     expect(cache.commit("board1", fresh, draft("board1"))).toBe(true);
   });
+
+  it("preserves absent threadSummaries and shallow-clones present ones", () => {
+    const cache = createBoardDetailCache();
+    cache.save("board1", draft("board1"));
+    expect(cache.get("board1")?.threadSummaries).toBeUndefined();
+
+    const summary = {
+      thread: {
+        id: "m1",
+        chat: "board1",
+        author: { kind: "user" as const, id: "u1" },
+        preview: "Task",
+        created: "2026-01-01T00:00:00Z",
+        created_seq: "1",
+        reply_count: 0,
+        participants: [],
+        last_activity: "2026-01-01T00:00:00Z",
+        last_activity_seq: "1",
+      },
+      status: "idle" as const,
+    };
+    const source = { m1: summary };
+    cache.save("board1", draft("board1", { threadSummaries: source }));
+    const hit = cache.get("board1");
+    expect(hit?.threadSummaries).toEqual({ m1: summary });
+    expect(hit?.threadSummaries).not.toBe(source);
+  });
 });

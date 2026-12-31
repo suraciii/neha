@@ -2,7 +2,7 @@
 // back hydrates the Board header, Tasks, and decoration before a silent
 // revalidation refreshes them. Snapshots hold only plain JSON metadata: no
 // Blob, Object URL, DOM node, or persisted browser storage.
-import type { BoardView, FileSummary, TaskView } from "@/shared/api";
+import type { BoardView, FileSummary, TaskView, ThreadSummary } from "@/shared/api";
 
 export const MAX_CACHED_BOARDS = 12;
 
@@ -23,6 +23,7 @@ export interface BoardDetailSnapshot {
   files: Record<string, FileSummary>;
   threadHints: Record<string, ThreadHint>;
   replyCounts: Record<string, number>;
+  threadSummaries?: Record<string, ThreadSummary>;
   revalidatedAt: number;
   dirty: boolean;
   fetchSeq: number;
@@ -35,6 +36,7 @@ export interface BoardDetailSnapshotDraft {
   files: Readonly<Record<string, FileSummary>>;
   threadHints: Readonly<Record<string, ThreadHint>>;
   replyCounts: Readonly<Record<string, number>>;
+  threadSummaries?: Readonly<Record<string, ThreadSummary>>;
   dirty?: boolean;
 }
 
@@ -85,6 +87,7 @@ function cloneSnapshot(entry: BoardDetailSnapshot): BoardDetailSnapshot {
     files: { ...entry.files },
     threadHints: { ...entry.threadHints },
     replyCounts: { ...entry.replyCounts },
+    ...(entry.threadSummaries ? { threadSummaries: { ...entry.threadSummaries } } : {}),
   };
 }
 
@@ -119,6 +122,7 @@ export function createBoardDetailCache(
       files: { ...draft.files },
       threadHints: { ...draft.threadHints },
       replyCounts: { ...draft.replyCounts },
+      ...(draft.threadSummaries ? { threadSummaries: { ...draft.threadSummaries } } : {}),
       revalidatedAt: Date.now(),
       dirty: options.dirty,
       fetchSeq: options.fetchSeq,

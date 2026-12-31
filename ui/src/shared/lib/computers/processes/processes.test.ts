@@ -17,6 +17,7 @@ import {
   processDuration,
   processTitle,
   resolveCodingAgent,
+  runningProcessCountsByThread,
   runningProcesses,
   sessionsOf,
   shortCwd,
@@ -937,8 +938,49 @@ describe("process list state", () => {
     await settle();
     expect(h.list.items().map((row) => row.session_id)).toEqual(["new"]);
     expect(h.list.loaded()).toBe(true);
+    expect(h.list.ready()).toBe(true);
     expect(h.list.failure()).toBeNull();
     h.dispose();
+  });
+
+  it("tracks ready per filter key, on unsupported Spaces, and counts running processes by Thread", async () => {
+    const first = deferred();
+    const second = deferred();
+    let call = 0;
+    const h = setupProcessList(() => (call++ === 0 ? first.promise : second.promise), {
+      filter: { all: true },
+    });
+    // Before the first read completes, ready is false.
+    expect(h.list.ready()).toBe(false);
+    await settle();
+    expect(h.calls[0]?.args).toEqual({});
+    expect(h.list.ready()).toBe(false);
+
+    first.resolve({
+      sessions: [
+        item({ session_id: "s1", status: "running", thread: "t1" }),
+        item({ session_id: "s2", status: "running", thread: "t1" }),
+        item({ session_id: "s3", status: "exited", thread: "t1" }),
+        item({ session_id: "s4", status: "running", thread: undefined }),
+      ],
+    });
+    await settle();
+    expect(h.list.ready()).toBe(true);
+    expect(runningProcessCountsByThread(h.list.running())).toEqual(new Map([["t1", 2]]));
+
+    // Switching scope drops ready before the new read settles.
+    flush(() => h.setFilter({ chat: "c2" }));
+    expect(h.list.ready()).toBe(false);
+    await settle();
+    expect(h.list.ready()).toBe(false);
+    second.resolve({ sessions: [] });
+    await settle();
+    expect(h.list.ready()).toBe(true);
+    h.dispose();
+
+    const unsupported = setupProcessList(() => ({ sessions: [] }), { supported: false });
+    expect(unsupported.list.ready()).toBe(true);
+    unsupported.dispose();
   });
 });
 

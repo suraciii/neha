@@ -1,15 +1,21 @@
 import { createEffect, createMemo, createSignal, Loading, onCleanup, Show } from "solid-js";
-import type { BoardView, Group, TaskView } from "@/shared/api";
+import type { BoardView, Group, TaskView, ThreadSummary } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { createProcessList, runningProcessCountsByThread } from "@/shared/lib/computers";
 import {
   canPostGroup,
+  groupThreadRunSignals,
+  isLiveInfoNotRunning,
   noTaskFilter,
   planPlainGroupReady,
+  resolveTaskLiveInfo,
   type TaskFilter,
+  type TaskLiveInfo,
   type TaskPermissions,
   taskBotOwner,
   taskDisplayTitle,
   taskFilterActive,
+  taskFilterCount,
   taskMatchesFilter,
   taskPermissions,
   taskRequestEntries,
@@ -43,6 +49,10 @@ export default function AllTasksView(props: AllTasksViewProps) {
   const [tasks, setTasks] = createSignal<TaskView[]>([]);
   const [titles, setTitles] = createSignal<Record<string, string>>({});
   const [replyCounts, setReplyCounts] = createSignal<Record<string, number>>({});
+  const [threadSummaries, setThreadSummaries] = createSignal<Record<string, ThreadSummary>>({});
+  const [loadedThreadContainers, setLoadedThreadContainers] = createSignal<ReadonlySet<string>>(
+    new Set(),
+  );
   const [complete, setComplete] = createSignal(false);
   const [loading, setLoading] = createSignal(true);
   const [error, setError] = createSignal<string | null>(null);
@@ -66,16 +76,50 @@ export default function AllTasksView(props: AllTasksViewProps) {
     generation += 1;
   });
 
+  const processList = createProcessList(props.commands, () => ({ all: true }));
+  const runningProcessesByThread = createMemo(() =>
+    runningProcessCountsByThread(processList.running()),
+  );
   const requestEntries = createMemo(() => taskRequestEntries(props.attention(), tasks()));
   const dependentsByTask = createMemo(() => dependentCounts(tasks()));
   const targets = createMemo(() => overviewTargetBoards(props.boards, props.account));
   const writableGroups = createMemo(() =>
     props.groups.filter((known) => known.archived !== true && canPostGroup(known, props.account)),
   );
-  const activeFilterCount = () => filter().tags.length + (filter().assignee === null ? 0 : 1);
+  const activeFilterCount = () => taskFilterCount(filter());
   const filterActive = () => taskFilterActive(filter());
   const filterLabel = () => (filterActive() ? t("task.filter.active") : t("task.filter.entry"));
   const focusAfterFilterCleared = () => focusTaskFilterAfterClear(filterPanel, filterTrigger);
+
+  function taskSummaryOf(task: TaskView): ThreadSummary | undefined {
+    const map = threadSummaries();
+    return map[task.thread] ?? map[task.root_message];
+  }
+
+  function taskLiveOf(task: TaskView): TaskLiveInfo | null {
+    const summary = taskSummaryOf(task);
+    const group = containers().groups.get(task.group);
+    const runSignals = groupThreadRunSignals(group, [task.thread, task.root_message]);
+    return resolveTaskLiveInfo({
+      task,
+      summary,
+      waiting: (requestEntries()[task.task]?.length ?? 0) > 0,
+      groupActiveRun: runSignals.running,
+      groupWaitingRun: runSignals.waiting,
+      runningProcesses: Math.max(
+        runningProcessesByThread().get(task.thread) ?? 0,
+        runningProcessesByThread().get(task.root_message) ?? 0,
+      ),
+      liveSourcesReady:
+        loadedThreadContainers().has(task.group) && summary !== undefined && processList.ready(),
+    });
+  }
+
+  function isTaskNotRunning(task: TaskView): boolean {
+    return isLiveInfoNotRunning(task, taskLiveOf(task));
+  }
+
+  const notRunningCount = createMemo(() => tasks().filter(isTaskNotRunning).length);
 
   // A Task's source is resolved from the readable records the page holds; a
   // container neither list names stays unnamed rather than guessed.
@@ -221,29 +265,52 @@ export default function AllTasksView(props: AllTasksViewProps) {
             });
             if (!Array.isArray(answer)) {
               return {
+                container,
+                ok: false,
                 titles: {} as Record<string, string>,
                 replies: {} as Record<string, number>,
+                summaries: {} as Record<string, ThreadSummary>,
               };
             }
             const replies: Record<string, number> = {};
+            const summaries: Record<string, ThreadSummary> = {};
             for (const item of answer) {
               replies[item.thread.id] = item.thread.reply_count;
+              summaries[item.thread.id] = item;
             }
-            return { titles: taskTitlesFromThreads(answer), replies };
+            return {
+              container,
+              ok: true,
+              titles: taskTitlesFromThreads(answer),
+              replies,
+              summaries,
+            };
           } catch {
-            return { titles: {} as Record<string, string>, replies: {} as Record<string, number> };
+            return {
+              container,
+              ok: false,
+              titles: {} as Record<string, string>,
+              replies: {} as Record<string, number>,
+              summaries: {} as Record<string, ThreadSummary>,
+            };
           }
         }),
       );
       if (current !== generation) return;
       const merged: Record<string, string> = {};
       const mergedReplies: Record<string, number> = {};
+      const mergedSummaries: Record<string, ThreadSummary> = {};
+      const okContainers = new Set<string>();
       for (const chunk of chunks) {
         Object.assign(merged, chunk.titles);
         Object.assign(mergedReplies, chunk.replies);
+        Object.assign(mergedSummaries, chunk.summaries);
+        if (chunk.ok) okContainers.add(chunk.container);
       }
       setTitles(merged);
       setReplyCounts(mergedReplies);
+      setThreadSummaries(mergedSummaries);
+      setLoadedThreadContainers(okContainers);
     } catch (reason) {
       if (current !== generation) return;
       setError(messageFor(reason) || t("all.loadFailed"));
@@ -275,7 +342,9 @@ export default function AllTasksView(props: AllTasksViewProps) {
       // filter itself is never changed by opening or closing the card.
       outsideFilter: (taskId) =>
         taskFilterActive(filter()) &&
-        !tasks().some((known) => known.task === taskId && taskMatchesFilter(known, filter())),
+        !tasks().some(
+          (known) => known.task === taskId && taskMatchesFilter(known, filter(), isTaskNotRunning),
+        ),
       onClosed: (taskId) => setRestoreFocus(taskId),
     });
   }
@@ -347,6 +416,8 @@ export default function AllTasksView(props: AllTasksViewProps) {
         tasks={tasks()}
         bots={props.bots}
         filter={filter()}
+        notRunningCount={notRunningCount()}
+        isTaskNotRunning={isTaskNotRunning}
         open={filtersOpen()}
         onOpenChange={setFiltersOpen}
         onFilterChange={setFilter}
@@ -398,6 +469,7 @@ export default function AllTasksView(props: AllTasksViewProps) {
                 ) ?? false
               );
             }}
+            liveOf={taskLiveOf}
             sourceOf={sourceOf}
             emptyTitle={t("all.empty")}
             emptyDescription={t("all.empty.text")}

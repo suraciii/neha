@@ -11,7 +11,14 @@ import {
   untrack,
 } from "solid-js";
 import { runFailure } from "@/pages/chat/model/runs";
-import type { AttentionEntry, BotPicture, Group, Message, TaskView } from "@/shared/api";
+import type {
+  AttentionEntry,
+  BotPicture,
+  Group,
+  Message,
+  TaskView,
+  ThreadSummary,
+} from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { registerClientUpdateGuard } from "@/shared/lib/browser";
 import { cardSummary, createFoldController } from "@/shared/lib/chat";
@@ -21,16 +28,21 @@ import {
   type CodingScope,
   createProcessList,
   hostedWorkerState,
+  runningProcessCountsByThread,
 } from "@/shared/lib/computers";
 import {
   assignableBots,
   canManageGroup,
   canPostBoard,
   canPostGroup,
+  groupThreadRunSignals,
   groupWaitingForMe,
   inferThreadTaskTitle,
+  isLiveInfoNotRunning,
   noTaskFilter,
   planPlainGroupReady,
+  resolveTaskLiveInfo,
+  type TaskLiveInfo,
   taskBotOwner,
   taskFilterActive,
   taskPermissions,
@@ -1043,6 +1055,9 @@ export default function ChatView(props: ChatViewProps) {
   const boardFilterSummary = () => {
     const filter = boardFilter();
     const parts: string[] = [];
+    if (filter.notRunning === true) {
+      parts.push(t("task.filter.notRunning"));
+    }
     if (filter.assignee !== null) {
       if (filter.assignee === "") {
         parts.push(t("task.unassigned"));
@@ -1084,6 +1099,36 @@ export default function ChatView(props: ChatViewProps) {
   const processList = createProcessList(ports.workspace.commands, () => ({
     chat: ports.session.conversationId(),
   }));
+  const runningProcessesByThread = createMemo(() =>
+    runningProcessCountsByThread(processList.running()),
+  );
+  const summaryByThread = createMemo(() => {
+    const map = new Map<string, ThreadSummary>();
+    for (const item of summaries()) {
+      map.set(item.thread.id, item);
+    }
+    return map;
+  });
+  const groupTaskLiveOf = (task: TaskView): TaskLiveInfo | null => {
+    const summary = summaryByThread().get(task.thread) ?? summaryByThread().get(task.root_message);
+    const group = ports.team.group();
+    const runSignals = groupThreadRunSignals(group, [task.thread, task.root_message]);
+    return resolveTaskLiveInfo({
+      task,
+      summary,
+      waiting: (groupBoardRequestEntries()[task.task]?.length ?? 0) > 0,
+      groupActiveRun: runSignals.running,
+      groupWaitingRun: runSignals.waiting,
+      runningProcesses: Math.max(
+        runningProcessesByThread().get(task.thread) ?? 0,
+        runningProcessesByThread().get(task.root_message) ?? 0,
+      ),
+      liveSourcesReady: threadView().loaded && summary !== undefined && processList.ready(),
+    });
+  };
+  const groupNotRunningCount = createMemo(
+    () => tasks().filter((task) => isLiveInfoNotRunning(task, groupTaskLiveOf(task))).length,
+  );
   const codingOptions = createMemo(() =>
     codingDirectoryOptions({
       chat: ports.session.conversationId(),
@@ -2309,6 +2354,7 @@ export default function ChatView(props: ChatViewProps) {
                               run.thread_id === task.thread || run.thread_id === task.root_message,
                           )
                         }
+                        liveOf={groupTaskLiveOf}
                         onFilterChange={setBoardFilter}
                         onFilterCleared={() =>
                           queueMicrotask(() => {
@@ -2424,6 +2470,7 @@ export default function ChatView(props: ChatViewProps) {
                           tasks={tasks()}
                           bots={ports.team.bots() ?? []}
                           deletedBots={group().deleted_bots}
+                          notRunningCount={groupNotRunningCount()}
                           restoreFocus={() => boardFilterTrigger}
                           onApply={setBoardFilter}
                           onClose={() => setBoardFilterOpen(false)}
@@ -2469,6 +2516,8 @@ export default function ChatView(props: ChatViewProps) {
                     }}
                     waitingByThread={threadWaitingByThread()}
                     codingThread={codingThread}
+                    runningProcessesByThread={runningProcessesByThread()}
+                    processesReady={processList.ready()}
                     activeThreadId={threadId()}
                     restoreFocus={restoreThreadId()}
                     onFocusRestored={() => setRestoreThreadId(null)}

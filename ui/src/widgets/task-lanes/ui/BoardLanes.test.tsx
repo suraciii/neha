@@ -12,6 +12,7 @@ import { setLocale } from "@/shared/i18n";
 import {
   noTaskFilter,
   type TaskFilter,
+  type TaskLiveInfo,
   type TaskRequestItem,
   taskPermissions,
 } from "@/shared/lib/domain";
@@ -69,6 +70,9 @@ interface HarnessProps {
   groupReading?: boolean;
   barActions?: JSX.Element;
   filterInfo?: JSX.Element;
+  liveOf?: (task: TaskView) => TaskLiveInfo | null;
+  notRunningCount?: number;
+  isTaskNotRunning?: (task: TaskView) => boolean;
 }
 
 function Harness(props: HarnessProps) {
@@ -93,6 +97,8 @@ function Harness(props: HarnessProps) {
         tasks={rows()}
         bots={props.bots ?? []}
         filter={filter()}
+        notRunningCount={props.notRunningCount}
+        isTaskNotRunning={props.isTaskNotRunning}
         open={filtersOpen()}
         onOpenChange={setFiltersOpen}
         onFilterChange={setFilter}
@@ -111,6 +117,7 @@ function Harness(props: HarnessProps) {
           onFilterCleared={focusAfterFilterCleared}
           requestEntries={props.requestEntries}
           dependentsByTask={props.dependentsByTask}
+          liveOf={props.liveOf}
           sourceOf={props.sourceOf}
           attachmentOf={props.attachmentOf}
           emptyTitle={props.emptyTitle}
@@ -176,14 +183,14 @@ describe("BoardTaskLanes cards", () => {
       "Waiting for a reply",
     );
     expect(view.container.querySelector('[data-task="progress-1"]')?.textContent).toContain(
-      "Replied this round",
+      "Not running",
     );
     const projected = view.container.querySelector('[data-task="progress-approval"]')?.textContent;
     expect(projected).toContain("Waiting for your approval");
     expect(projected).toContain("Use the browser");
   });
 
-  it("shows the replied subline only for an in_progress Task without an active Run", async () => {
+  it("shows Not running only for an active Task without live execution", async () => {
     const view = render(() => (
       <Harness
         tasks={[
@@ -196,11 +203,88 @@ describe("BoardTaskLanes cards", () => {
       expect(view.container.querySelectorAll("button[data-task]")).toHaveLength(2),
     );
     expect(view.container.querySelector('[data-task="idle-progress"]')?.textContent).toContain(
-      "Replied this round",
+      "Not running",
     );
     expect(
       view.container.querySelector('[data-task="running-progress"]')?.textContent,
-    ).not.toContain("Replied this round");
+    ).not.toContain("Not running");
+  });
+
+  it("renders live idle/failed cues on doing cards and toggles the on-demand Not running filter", async () => {
+    const rows = [
+      task("idle-1", "in_progress"),
+      task("failed-1", "in_progress"),
+      task("bg-1", "in_progress"),
+      task("loading-1", "claimed"),
+      task("done-1", "completed"),
+    ];
+    const liveMap: Record<string, TaskLiveInfo | null> = {
+      "idle-1": { activity: "idle", lastActivity: "2026-01-01T09:30:00.000Z" },
+      "failed-1": { activity: "failed" },
+      "bg-1": { activity: "running" },
+      "loading-1": null,
+      "done-1": { activity: "idle" },
+    };
+    const isNotRunning = (row: TaskView) => {
+      const live = liveMap[row.task] ?? null;
+      return (
+        (row.state === "in_progress" || row.state === "claimed") &&
+        live !== null &&
+        (live.activity === "idle" || live.activity === "failed")
+      );
+    };
+    const view = render(() => (
+      <Harness
+        tasks={rows}
+        groupReading
+        filtersOpen
+        liveOf={(row) => liveMap[row.task] ?? null}
+        notRunningCount={2}
+        isTaskNotRunning={isNotRunning}
+      />
+    ));
+    await waitFor(() =>
+      expect(view.container.querySelectorAll("button[data-task]")).toHaveLength(5),
+    );
+    expect(view.container.querySelector('[data-task="idle-1"]')?.textContent).toContain(
+      "Not running ·",
+    );
+    expect(view.container.querySelector('[data-task="failed-1"]')?.textContent).toContain(
+      "Run failed",
+    );
+    expect(view.container.querySelector('[data-task="bg-1"]')?.textContent).not.toContain(
+      "Not running",
+    );
+    expect(view.container.querySelector('[data-task="loading-1"]')?.textContent).not.toContain(
+      "Not running",
+    );
+
+    const chip = view.getByRole("button", { name: "Not running · 2" });
+    flush(() => fireEvent.click(chip));
+    await waitFor(() =>
+      expect(
+        [...view.container.querySelectorAll<HTMLButtonElement>("button[data-task]")].map(
+          (card) => card.dataset.task,
+        ),
+      ).toEqual(["idle-1", "failed-1"]),
+    );
+
+    // Retaining the chip while open keeps focus in place if unchecked at count 0.
+    cleanup();
+    const zeroView = render(() => (
+      <Harness
+        tasks={[task("bg-1", "in_progress")]}
+        initialFilter={{ tags: [], assignee: null, notRunning: true }}
+        filtersOpen
+        liveOf={() => ({ activity: "running" })}
+        notRunningCount={0}
+        isTaskNotRunning={() => false}
+      />
+    ));
+    const retained = zeroView.getByRole("button", { name: "Not running" });
+    retained.focus();
+    flush(() => fireEvent.click(retained));
+    expect(zeroView.getByRole("button", { name: "Not running" })).toBe(retained);
   });
 
   it("orders ready before waiting, and own requests before failures and other blocks", async () => {

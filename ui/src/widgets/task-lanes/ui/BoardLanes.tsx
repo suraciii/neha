@@ -2,15 +2,19 @@ import type { JSX } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 import { BotAvatar } from "@/entities/bot";
 import type { Account, Bot, BotPicture, Commands, TaskView } from "@/shared/api";
-import { type MessageKey, t } from "@/shared/i18n";
+import { locale, type MessageKey, t } from "@/shared/i18n";
 import { botDisplayName } from "@/shared/lib/computers";
 import {
   BOARD_TASK_LANES,
   type BoardTaskLane,
   boardTaskLane,
+  isLiveInfoNotRunning,
+  isTaskUnattended,
+  noTaskFilter,
   openNeeds,
   sortBoardTasks,
   type TaskFilter,
+  type TaskLiveInfo,
   type TaskPermissions,
   type TaskRequestItem,
   taskDisplayTitle,
@@ -23,6 +27,7 @@ import {
   unknownNeeds,
   WAITING_KIND_KEYS,
 } from "@/shared/lib/domain";
+import { dayLabel, isToday, timeOfDay } from "@/shared/lib/format";
 import {
   createNarrowViewport,
   isContextMenuKey,
@@ -72,6 +77,10 @@ interface BoardTaskLanesProps {
   // Optional live active-Run check for Draft Tasks so a freshly started
   // alignment Run shows activity even before its first reply lands.
   activeDraftRunOf?: (task: TaskView) => boolean;
+  // Optional live execution-state projection per Task (`waiting | running |
+  // failed | idle` + last Thread activity). Returning `null` keeps the card
+  // quiet while live signals are still loading.
+  liveOf?: (task: TaskView) => TaskLiveInfo | null;
   // One reliable, already-authorized attachment hint; never a guess.
   attachmentOf?: (task: TaskView) => BoardTaskAttachment | null;
   // The All Tasks overview names each card's source instead of its labels; a
@@ -129,6 +138,11 @@ export interface BoardTaskFilterProps {
   bots: Bot[];
   deletedBots?: Array<{ bot: string; name: string }>;
   filter: TaskFilter;
+  // Active (`claimed` / `in_progress`) Tasks with idle or failed live activity.
+  notRunningCount?: number;
+  // Optional live predicate used for the visible-count summary when `notRunning`
+  // is active.
+  isTaskNotRunning?: (task: TaskView) => boolean;
   // The expanded panel, owned by the page that also owns the Filter toggle.
   open: boolean;
   onOpenChange: (open: boolean) => void;
@@ -219,9 +233,17 @@ function botNameOf(
 export function BoardTaskFilter(props: BoardTaskFilterProps) {
   let root: HTMLDivElement | undefined;
   let focusPanel = false;
+  const [retainNotRunning, setRetainNotRunning] = createSignal(false);
   const filtered = () => taskFilterActive(props.filter);
   const tags = createMemo(() => taskFilterTags(props.tasks));
   const assignees = createMemo(() => taskFilterAssignees(props.tasks));
+  createEffect(
+    () => [props.open, props.filter.notRunning === true] as const,
+    ([open, active]) => {
+      if (!open) setRetainNotRunning(false);
+      else if (active) setRetainNotRunning(true);
+    },
+  );
   const retainedAssignee = () => {
     const chosen = props.filter.assignee;
     return chosen !== null && chosen !== "" && !assignees().includes(chosen) ? chosen : null;
@@ -234,6 +256,9 @@ export function BoardTaskFilter(props: BoardTaskFilterProps) {
     botNameOf(id, props.bots, props.deletedBots) ?? t("boards.task.botUnavailable");
   const activeParts = () => {
     const parts: string[] = [];
+    if (props.filter.notRunning === true) {
+      parts.push(t("task.filter.notRunning"));
+    }
     const chosen = props.filter.assignee;
     if (chosen !== null) {
       parts.push(chosen === "" ? t("task.unassigned") : botOption(chosen));
@@ -243,7 +268,21 @@ export function BoardTaskFilter(props: BoardTaskFilterProps) {
   };
   const summary = () => activeParts().join(" · ");
   const visibleCount = () =>
-    props.tasks.filter((task) => taskMatchesFilter(task, props.filter)).length;
+    props.tasks.filter((task) => taskMatchesFilter(task, props.filter, props.isTaskNotRunning))
+      .length;
+  const showNotRunningChip = () =>
+    (props.notRunningCount ?? 0) > 0 || props.filter.notRunning === true || retainNotRunning();
+  const notRunningChipLabel = () => {
+    const count = props.notRunningCount ?? 0;
+    return count > 0 ? t("task.filter.notRunningCount", { count }) : t("task.filter.notRunning");
+  };
+
+  function toggleNotRunning() {
+    props.onFilterChange({
+      ...props.filter,
+      notRunning: props.filter.notRunning === true ? undefined : true,
+    });
+  }
 
   function toggleTag(tag: string) {
     const chosen = props.filter.tags;
@@ -261,7 +300,7 @@ export function BoardTaskFilter(props: BoardTaskFilterProps) {
   }
 
   function clearFilters() {
-    props.onFilterChange({ tags: [], assignee: null });
+    props.onFilterChange(noTaskFilter());
     props.onFilterCleared?.();
   }
 
@@ -297,6 +336,13 @@ export function BoardTaskFilter(props: BoardTaskFilterProps) {
               id="board-task-filter-panel"
               ref={(element) => props.panelRef?.(element)}
             >
+              <Show when={showNotRunningChip()}>
+                <fieldset class="board-lanes__tags" aria-label={t("task.filter.status")}>
+                  <FilterChip active={props.filter.notRunning === true} onClick={toggleNotRunning}>
+                    {notRunningChipLabel()}
+                  </FilterChip>
+                </fieldset>
+              </Show>
               <Show when={tags().length > 0}>
                 <fieldset class="board-lanes__tags" aria-label={t("task.filter.tags")}>
                   <FilterChip
@@ -531,15 +577,22 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
   const groupNarrow = () => groupReading() && stacked();
 
   createEffect(
-    () => `${props.filter.tags.join("\u0000")}\u0001${props.filter.assignee ?? ""}`,
+    () =>
+      `${props.filter.tags.join("\u0000")}\u0001${props.filter.assignee ?? ""}\u0002${props.filter.notRunning === true ? "1" : "0"}`,
     () => {
       setFolded({});
     },
   );
 
   const byTask = createMemo(() => tasksById(props.tasks));
+  function taskIsNotRunning(task: TaskView): boolean {
+    if (props.liveOf !== undefined) {
+      return isLiveInfoNotRunning(task, props.liveOf(task));
+    }
+    return isTaskUnattended(task, { waiting: requestCount(task) > 0 });
+  }
   const visible = createMemo(() =>
-    props.tasks.filter((task) => taskMatchesFilter(task, props.filter)),
+    props.tasks.filter((task) => taskMatchesFilter(task, props.filter, taskIsNotRunning)),
   );
 
   function itemsFor(task: TaskView): TaskRequestItem[] {
@@ -857,10 +910,35 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
           tone: "failed",
           icon: "alert",
         };
-      case "in_progress":
-        return task.active_run === null
-          ? { text: t("boards.task.replied"), tone: "in_progress", icon: null }
-          : null;
+      case "claimed":
+      case "in_progress": {
+        if (requestCount(task) > 0) return null;
+        const live =
+          props.liveOf !== undefined
+            ? props.liveOf(task)
+            : ({
+                activity: task.active_run !== null ? "running" : "idle",
+              } satisfies TaskLiveInfo);
+        if (live === null || live.activity === "running" || live.activity === "waiting") {
+          return null;
+        }
+        if (live.activity === "failed") {
+          return { text: t("boards.task.failed"), tone: "failed", icon: "alert" };
+        }
+        const timestamp = live.lastActivity;
+        let time = "";
+        if (timestamp) {
+          const date = new Date(timestamp);
+          if (!Number.isNaN(date.getTime())) {
+            time = isToday(date) ? timeOfDay(timestamp) : dayLabel(timestamp, locale());
+          }
+        }
+        return {
+          text: time ? t("boards.task.notRunningAt", { time }) : t("boards.task.notRunning"),
+          tone: "in_progress",
+          icon: null,
+        };
+      }
       default:
         return null;
     }
@@ -958,7 +1036,7 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
   }
 
   function clearFilters() {
-    props.onFilterChange({ tags: [], assignee: null });
+    props.onFilterChange(noTaskFilter());
     props.onFilterCleared?.();
   }
 
@@ -1197,7 +1275,7 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
     const reason = () => {
       const value = reasonFor(card.task);
       if (value === null) return null;
-      if (groupReading() && (value.tone === "in_progress" || value.tone === "ready")) {
+      if (groupReading() && value.tone === "ready") {
         return null;
       }
       return value;
