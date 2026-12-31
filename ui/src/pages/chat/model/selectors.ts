@@ -165,22 +165,14 @@ export interface FollowedRun {
   step: RunStep;
 }
 
-// A Subagent Run a Conversation still shows as live.
-const LIVE_SUBAGENT_STATUSES = new Set(["queued", "running", "waiting"]);
-
-function liveSubagentRank(status: string): number {
-  if (status === "waiting") return 2;
-  return status === "running" ? 1 : status === "queued" ? 0 : -1;
-}
-
 // The Run the Chat's Stop control ends.
 //
 // The followed Run is the target while it works or waits; a queued follow
 // targets the main-lane predecessor ahead of it. When the main Run already
-// ended or failed, a live Waiting Run or Subagent the Chat still holds is a
-// stop target in its own right, so the Stop control never disappears while
-// work remains. A Group only offers this reader's own Subagent, which the
-// record marks `can_stop`.
+// ended or failed, a live Waiting main Run the Chat still holds is a stop
+// target in its own right. Background work is stopped by the work row, which
+// stops this reader's own snapshot of it; a Group header never picks one
+// arbitrary background item from the whole Group.
 export function stopTargetRun(input: {
   chatId: string | null;
   activeChat: Chat | null;
@@ -215,20 +207,7 @@ export function stopTargetRun(input: {
     if (waiting !== null) return waiting;
     if (running !== null) return running;
   }
-  const conversation =
-    input.activeChat?.id === input.chatId
-      ? input.activeChat
-      : input.activeGroup?.id === input.chatId
-        ? input.activeGroup
-        : null;
-  let best: { run: string; rank: number } | null = null;
-  for (const item of conversation?.background ?? []) {
-    if (!LIVE_SUBAGENT_STATUSES.has(item.status)) continue;
-    if (grouped ? item.can_stop !== true : item.can_stop === false) continue;
-    const rank = liveSubagentRank(item.status);
-    if (best === null || rank > best.rank) best = { run: item.run, rank };
-  }
-  return best?.run ?? null;
+  return null;
 }
 
 export interface ChatSelectorInputs {

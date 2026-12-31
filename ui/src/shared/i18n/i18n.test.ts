@@ -552,8 +552,9 @@ describe("i18n", () => {
         expect(value, key).not.toContain("空间");
       }
       if (!outsideGroupChatKeys.has(key)) expect(value, key).not.toContain("群聊");
-      // A Subagent is 子智能体, the Operator is 部署管理员, and the Board is 看板.
-      expect(value, key).not.toMatch(/子任务|子代理|运维|候选名单/);
+      // Background work stays 后台处理 in the client; the internal term and
+      // the retired variants never reach a reader.
+      expect(value, key).not.toMatch(/子智能体|子任务|子代理|运维|候选名单/);
       // Take control / Control request uses 控制 rather than the retired 接管 wording.
       if (!appAccessIntroKeys.has(key)) expect(value, key).not.toContain("接管");
       // External coding agents are 智能体 rather than 该代理 (which collides with HTTP 代理).
@@ -572,6 +573,7 @@ describe("i18n", () => {
       expect(english[key], key).toMatch(/\bprivate chats?\b/i);
     }
     for (const [key, value] of Object.entries(english)) {
+      expect(withoutData(value), key).not.toMatch(/\bsubagents?\b/i);
       if (!telegramPrivateChatKeys.has(key)) {
         expect(value, key).not.toMatch(/\bprivate chats?\b/i);
       }

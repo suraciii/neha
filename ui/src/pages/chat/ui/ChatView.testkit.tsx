@@ -25,6 +25,7 @@ import type {
 import type { VoiceSessionCallbacks } from "@/shared/voice";
 import { botUsageOf, fileOf } from "@/test/builders";
 import type { ChatLocateRequest } from "../model/libraryOrigin";
+import type { BackgroundWorkItem } from "../model/workStop";
 import ChatView from "./ChatView";
 import { type ChatFlatProps, chatPortsFromFlat } from "./chat/chatPorts.testkit";
 
@@ -298,6 +299,12 @@ export interface Overrides {
   inFlightMode?: "steer" | "queue";
   busy?: boolean;
   canStop?: boolean;
+  background?: readonly BackgroundWorkItem[];
+  canStopWork?: boolean;
+  workStopping?: boolean;
+  workStopError?: "failed" | "partial" | null;
+  onStopWork?: () => void;
+  onRetryWorkStop?: () => void;
   stopping?: boolean;
   screenOpen?: boolean;
   onStop?: () => void;
@@ -404,6 +411,12 @@ export function view(overrides: Overrides = {}) {
     queue: null,
     busy: overrides.busy ?? false,
     canStop: overrides.canStop ?? false,
+    background: overrides.background,
+    canStopWork: overrides.canStopWork ?? false,
+    workStopping: overrides.workStopping ?? false,
+    workStopError: overrides.workStopError ?? null,
+    onStopWork: overrides.onStopWork,
+    onRetryWorkStop: overrides.onRetryWorkStop,
     stopping: overrides.stopping ?? false,
     onStop: overrides.onStop ?? (() => undefined),
     activity: overrides.activity ?? null,

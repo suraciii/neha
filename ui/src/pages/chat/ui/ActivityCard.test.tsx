@@ -1339,7 +1339,7 @@ describe("ActivityCard action stream", () => {
     ).toBeNull();
   });
 
-  it("renders all four Subagent states and opens the child Run without a focus action", () => {
+  it("renders all four background-work states and opens the child Run without a focus action", () => {
     const onOpenRun = vi.fn();
     const value = activity({
       subagents: [
@@ -1347,13 +1347,17 @@ describe("ActivityCard action stream", () => {
         subagent({ run: "sub-ok", title: "Builder", status: "succeeded" }),
         subagent({ run: "sub-bad", title: "Checker", status: "failed" }),
         subagent({ run: "sub-stop", title: "", status: "stopped" }),
+        subagent({ run: "sub-raw", title: "sub_0123456789", status: "running" }),
       ],
     });
     const { view } = renderCard(value, { expanded: true, onOpenRun });
     expect(cardText(view)).toContain(t("chat.activity.subagentRunning", { title: "Research" }));
     expect(cardText(view)).toContain(t("chat.activity.subagentSucceeded", { title: "Builder" }));
     expect(cardText(view)).toContain(t("chat.activity.subagentFailed", { title: "Checker" }));
-    expect(cardText(view)).toContain(t("chat.activity.subagentStopped", { title: "sub-stop" }));
+    expect(cardText(view)).toContain(t("chat.activity.subagentStoppedOnly"));
+    expect(cardText(view)).not.toContain("sub-stop");
+    expect(cardText(view)).not.toContain("sub_0123456789");
+    expect(cardText(view)).toContain(t("chat.activity.subagentRunningOnly"));
 
     const row = view.container.querySelector<HTMLButtonElement>('[data-subagent="sub-ok"]');
     fireEvent.click(row as HTMLButtonElement);

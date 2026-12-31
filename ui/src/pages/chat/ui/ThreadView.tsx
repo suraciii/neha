@@ -49,8 +49,14 @@ import { attentionId } from "../model/attention";
 import { canManageGroup, canPostGroup } from "../model/groupAuthority";
 import { mergeRefreshedMessages, messageFiles, prependEarlierMessages } from "../model/messages";
 import { maxSeq } from "../model/readState";
+import { stopSubagent } from "../model/runtime";
 import { threadForEntry } from "../model/threadWaiting";
-import { SubagentPanel } from "./chat/ChatHeader";
+import {
+  type BackgroundWorkItem,
+  canStopBackground,
+  createWorkStopController,
+  liveBackground,
+} from "../model/workStop";
 import CodingOverlays from "./chat/CodingOverlays";
 import Composer from "./chat/Composer";
 import { codingDirectoryOptions, codingMessageAction, createCodingState } from "./chat/coding";
@@ -85,6 +91,7 @@ type ThreadViewProps = {
   onTaskChanged: () => void;
   onClose: () => void;
   onOpenPage: (page: string) => void;
+  onRefreshThreads?: () => Promise<ThreadSummary[] | null>;
   // True when opened from the Group's Board view so the Back label reflects it.
   openedFromBoard?: boolean;
   onRestoreGroup?: () => Promise<string | null>;
@@ -189,6 +196,55 @@ export default function ThreadView(props: ThreadViewProps) {
     props.summaries.find((known) => known.thread.id === props.thread),
   );
   const background = () => summary()?.background ?? [];
+  const threadActiveMainRuns = createMemo(() => {
+    const viewer = view.workspace.account().id;
+    const owned = new Set<string>();
+    for (const message of messages()) {
+      if (message.author.kind !== "user" || message.author.id !== viewer) continue;
+      if (message.run) owned.add(message.run);
+      for (const run of message.runs ?? []) owned.add(run);
+    }
+    const runs: string[] = [];
+    const seen = new Set<string>();
+    for (const run of props.group.active_runs ?? []) {
+      if (run.thread_id !== props.thread) continue;
+      if (run.status !== "running" && run.status !== "waiting") {
+        continue;
+      }
+      if (!owned.has(run.run)) continue;
+      if (seen.has(run.run)) continue;
+      seen.add(run.run);
+      runs.push(run.run);
+    }
+    return runs;
+  });
+  async function refreshThreadBackground(): Promise<readonly BackgroundWorkItem[]> {
+    if (props.onRefreshThreads !== undefined) {
+      const list = await props.onRefreshThreads();
+      if (list === null) throw new Error("Thread background refresh failed");
+      return liveBackground(list.find((entry) => entry.thread.id === props.thread)?.background);
+    }
+    const answer = await view.workspace.commands.command("group_threads_list", {
+      group: props.group.id,
+    });
+    if (!Array.isArray(answer)) throw new Error("Thread background refresh failed");
+    return liveBackground(answer.find((entry) => entry.thread.id === props.thread)?.background);
+  }
+  const workStop = createWorkStopController({
+    stopSubagent: (subagent) => stopSubagent(view.workspace.commands, subagent),
+    scopeKey: () => `${props.group.id}/${props.thread}`,
+    background: () => summary()?.background,
+    mainRuns: threadActiveMainRuns,
+    stopMain: async (run) => {
+      try {
+        await view.workspace.commands.command("run_stop", { run });
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    refresh: refreshThreadBackground,
+  });
   const draft = () => view.session.threadDrafts()?.[props.thread] ?? fallbackDraft();
   const edits = () => view.session.threadDraftEdits()?.[props.thread] ?? fallbackEdits();
   function writeDraft(text: string, edited = false) {
@@ -611,7 +667,7 @@ export default function ThreadView(props: ThreadViewProps) {
   // Message belongs to this Thread without listing their Run ID).
   const threadRunIds = createMemo(() => {
     const ids = new Set(runIds());
-    for (const summary of props.group.active_runs) {
+    for (const summary of props.group.active_runs ?? []) {
       if (summary.thread_id === props.thread) {
         ids.add(summary.run);
       }
@@ -854,14 +910,14 @@ export default function ThreadView(props: ThreadViewProps) {
           case "question":
             return (
               questions[entry.question.question] !== undefined ||
-              threadForEntry(entry, group, all) === props.thread
+              threadForEntry(entry, group, all, props.summaries) === props.thread
             );
           case "approval":
             return approvals.some((card) => card.approval === entry.approval.approval);
           case "credential":
             return credentials.some((request) => request.request === entry.request.request);
           case "control_request":
-            return threadForEntry(entry, group, all) === props.thread;
+            return threadForEntry(entry, group, all, props.summaries) === props.thread;
           default:
             return false;
         }
@@ -1366,7 +1422,16 @@ export default function ThreadView(props: ThreadViewProps) {
       queue: () => null,
       submitting: () => busySubmitting() || !threadReady() || questionWait(),
       busy: () => summary()?.status === "working" || summary()?.status === "waiting",
-      canStop: () => false,
+      canStop: () => threadActiveMainRuns().length > 0,
+      background: () => summary()?.background,
+      canStopWork: () =>
+        threadActiveMainRuns().length > 0 || canStopBackground(summary()?.background, true),
+      workStopping: workStop.stopping,
+      workStopError: workStop.error,
+      onStopWork: () => void workStop.stop(),
+      onRetryWorkStop: () => void workStop.retry(),
+      stopping: workStop.stopping,
+      onStop: () => void workStop.stop(),
       activity: () => null,
       stopped: () => null,
       focus: () => null,
@@ -1410,6 +1475,9 @@ export default function ThreadView(props: ThreadViewProps) {
     },
     get codingAction() {
       return codingActionForThreadMessage;
+    },
+    get onWorkRowDismissed() {
+      return () => composer.focus();
     },
   };
 
@@ -1499,14 +1567,6 @@ export default function ThreadView(props: ThreadViewProps) {
               onOpen={processList.refresh}
               onChanged={processList.refresh}
             />
-            <Show when={background().length > 0}>
-              <SubagentPanel
-                items={background()}
-                commands={view.workspace.commands}
-                accountId={view.workspace.account().id}
-                conversationKey={() => `${props.group.id}/${props.thread}`}
-              />
-            </Show>
           </Show>
           <Show when={!compact() && canQuickTrackThread()}>
             <Button

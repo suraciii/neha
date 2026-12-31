@@ -13,6 +13,7 @@ import {
 } from "solid-js";
 import type { BotAvatarChatCue } from "@/entities/bot";
 import { canReadRun } from "@/pages/chat/model/runAccess";
+import { approvalNeedsMe, backgroundWorkTone } from "@/pages/chat/model/workStop";
 import type {
   AccountCreditSummary,
   Approval,
@@ -93,7 +94,16 @@ import {
   STATIC_SUGGESTION_KEYS,
   templateSuggestionsFrom,
 } from "./suggestions";
-import { JobStop, WaitJobline, WorkJobline, waitingOnUser } from "./TimelineJoblines";
+import {
+  ApprovalWaitJobline,
+  BackgroundWorkJobline,
+  JobStop,
+  StopOnlyJobline,
+  WaitJobline,
+  WorkJobline,
+  WorkStopAlert,
+  waitingOnUser,
+} from "./TimelineJoblines";
 import type { MessageTimelineController } from "./useMessageTimeline";
 import "./MessageTimeline.css";
 
@@ -171,6 +181,9 @@ export interface MessageTimelineView {
   waitingByThread?: ReadonlyMap<string, ThreadWaiting>;
   /** Optional one-shot vermilion cue for an eligible empty Primary Bot hero. */
   emptyAvatarCue?: BotAvatarChatCue | null;
+  // Called when the live work row disappears and the keyboard was left on
+  // the removed control; returns focus to the composer without clearing it.
+  onWorkRowDismissed?: () => void;
 }
 
 // What this stream instance can do: send through its own path, open a Page or
@@ -609,6 +622,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
         group: chat.team.group(),
         messages: chat.session.messages(),
         entries: chat.workspace.attentionEntries() ?? [],
+        summaries: props.view.threadSummaries,
       }),
   );
   // Only the Group's main Stream carries the outside-avatar reading layout.
@@ -1469,10 +1483,10 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     return { bot, readiness };
   };
 
-  // The single Chat's jobline: the one row above the composer that says what
-  // the work is and, when the Run can be stopped, offers Stop. A Group keeps
-  // its own header Stop and live strip.
-  const singleChat = () => !chat.team.group();
+  // The single Chat and a Group Thread share the one jobline above the
+  // composer. A Group's main stream keeps its own header Stop and live strip.
+  const singleChat = () => !chat.team.group() || props.view.thread !== undefined;
+  const isThread = () => props.view.thread !== undefined;
   const voiceJobline = () => props.view.voiceActive === true;
   // A Group's foot grows when content loads; scroll anchoring and a queued
   // programmatic scroll may move scrollTop without the reader leaving. Only a
@@ -1832,19 +1846,108 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     </div>
   );
 
+  const waitingApproval = createMemo(() => {
+    if (!singleChat()) return null;
+    const viewer = chat.workspace.account().id;
+    return props.status.waiting().find((card) => approvalNeedsMe(card, viewer)) ?? null;
+  });
+  const dockedWait = () =>
+    props.status.questionWaiting() ||
+    props.status.credentialWaiting() ||
+    props.status.controlRequest() !== null;
+  const oldVoiceWait = () => props.view.voiceActive === true && waitingOnUser(props.status);
+  const backgroundTone = () => backgroundWorkTone(chat.session.background());
+  const stopAvailable = () => chat.session.canStopWork() || chat.session.canStop();
+  const workStopError = () => chat.session.workStopError() ?? null;
   // Only work in progress stays above the composer while the reader scrolls.
   // A failure or stop belongs with the Messages, not the next draft.
-  const singleLive = () =>
-    singleChat() &&
-    (waitingOnUser(props.status) ||
-      liveActivities().length > 0 ||
-      (chat.session.conversationLoaded() && chat.session.canStop()));
-  // A failed main Run still leaves the stop for its background Subagents
-  // reachable; the failure itself stays with the Messages.
-  const liveShown = () =>
-    chat.session.conversationLoaded() &&
-    (!props.status.failed() || (singleChat() && chat.session.canStop())) &&
-    (chat.team.group() ? liveActivities().length > 0 : singleLive());
+  const liveShown = () => {
+    if (!chat.session.conversationLoaded()) return false;
+    if (!singleChat()) return liveActivities().length > 0;
+    if (oldVoiceWait()) return true;
+    if (waitingApproval() !== null) return true;
+    if (liveActivities().length > 0) return true;
+    if (chat.session.canStop() && !dockedWait()) return true;
+    if (dockedWait()) return stopAvailable();
+    return backgroundTone() !== null;
+  };
+  let hadLiveRow = false;
+  let liveHadFocus = false;
+  let dismissTimer: number | null = null;
+  function onLiveFocusIn(event: FocusEvent) {
+    const target = event.target;
+    liveHadFocus = target instanceof Node && (liveEl?.contains(target) ?? false);
+  }
+  function onLivePointerDown(event: PointerEvent) {
+    const target = event.target;
+    if (!(target instanceof Node) || !(liveEl?.contains(target) ?? false)) {
+      liveHadFocus = false;
+    }
+  }
+  if (typeof document !== "undefined") {
+    document.addEventListener("focusin", onLiveFocusIn);
+    document.addEventListener("pointerdown", onLivePointerDown);
+    onCleanup(() => {
+      document.removeEventListener("focusin", onLiveFocusIn);
+      document.removeEventListener("pointerdown", onLivePointerDown);
+    });
+  }
+  onCleanup(() => {
+    if (dismissTimer !== null) window.clearTimeout(dismissTimer);
+  });
+  createEffect(
+    () => liveShown(),
+    (shown) => {
+      if (shown) {
+        hadLiveRow = true;
+        if (dismissTimer !== null) {
+          window.clearTimeout(dismissTimer);
+          dismissTimer = null;
+        }
+        return;
+      }
+      if (!hadLiveRow) return;
+      hadLiveRow = false;
+      const wasFocused = liveHadFocus || (liveEl?.contains(document.activeElement) ?? false);
+      liveHadFocus = false;
+      if (!wasFocused) return;
+      if (dismissTimer !== null) window.clearTimeout(dismissTimer);
+      dismissTimer = window.setTimeout(() => {
+        dismissTimer = null;
+        if (liveShown()) return;
+        const active = document.activeElement;
+        if (active === null || active === document.body || !active.isConnected) {
+          props.view.onWorkRowDismissed?.();
+        }
+      }, 0);
+    },
+  );
+  function jumpToApproval(): void {
+    const card = waitingApproval();
+    if (card === null) return;
+    const id = card.approval;
+    const find = () =>
+      [...(streamEl?.querySelectorAll<HTMLElement>("[data-wait-card]") ?? [])].find(
+        (element) => element.dataset.waitCard === id,
+      ) ??
+      [...document.querySelectorAll<HTMLElement>("[data-wait-card]")].find(
+        (element) => element.dataset.waitCard === id,
+      ) ??
+      null;
+    const focus = (): boolean => {
+      const target = find();
+      if (target === null) return false;
+      target.scrollIntoView?.({ block: "center", inline: "nearest" });
+      target.focus({ preventScroll: true });
+      return true;
+    };
+    if (focus()) return;
+    const index = props.status.waiting().findIndex((entry) => entry.approval === id);
+    if (index !== -1) props.timeline.show(index);
+    queueMicrotask(() => {
+      if (!focus()) window.setTimeout(focus, 25);
+    });
+  }
   const returnsShown = () =>
     props.timeline.returnPoint() !== null ||
     props.timeline.showLatest() ||
@@ -1979,7 +2082,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
         </span>
       </Show>
       <Show when={liveShown()}>
-        <div class="chat__live" ref={(element) => (liveEl = element)}>
+        <div class="chat__live" data-chat-live ref={(element) => (liveEl = element)}>
           <Show
             when={singleChat()}
             fallback={
@@ -1988,27 +2091,64 @@ export default function MessageTimeline(props: MessageTimelineProps) {
               </For>
             }
           >
+            <Show when={workStopError()}>
+              {(error) => (
+                <WorkStopAlert error={error()} onRetry={() => chat.session.onRetryWorkStop()} />
+              )}
+            </Show>
             <Show
-              when={waitingOnUser(props.status)}
+              when={oldVoiceWait()}
               fallback={
                 <Show
-                  when={liveActivities().length > 0}
+                  when={waitingApproval() !== null}
                   fallback={
-                    <WorkJobline
-                      status={props.status}
-                      voiceActive={props.view.voiceActive}
-                      composerStop={props.view.composerStop}
-                    />
+                    <Show
+                      when={liveActivities().length > 0}
+                      fallback={
+                        <Show
+                          when={chat.session.canStop() && !dockedWait()}
+                          fallback={
+                            <Show
+                              when={dockedWait()}
+                              fallback={
+                                <Show when={backgroundTone()}>
+                                  {(tone) => (
+                                    <BackgroundWorkJobline tone={tone()} thread={isThread()} />
+                                  )}
+                                </Show>
+                              }
+                            >
+                              <Show when={stopAvailable()}>
+                                <StopOnlyJobline thread={isThread()} />
+                              </Show>
+                            </Show>
+                          }
+                        >
+                          <WorkJobline
+                            status={props.status}
+                            voiceActive={props.view.voiceActive}
+                            composerStop={props.view.composerStop}
+                            thread={isThread()}
+                          />
+                        </Show>
+                      }
+                    >
+                      <For each={liveActivities()} keyed={(entry) => entry.run}>
+                        {(entry) => (
+                          <div class="chat__jobline chat__jobline--activity">
+                            {activityRow(entry, false, true)}
+                            <JobStop
+                              status={props.status}
+                              composerStop={props.view.composerStop}
+                              thread={isThread()}
+                            />
+                          </div>
+                        )}
+                      </For>
+                    </Show>
                   }
                 >
-                  <For each={liveActivities()} keyed={(entry) => entry.run}>
-                    {(entry) => (
-                      <div class="chat__jobline chat__jobline--activity">
-                        {activityRow(entry, false, true)}
-                        <JobStop status={props.status} composerStop={props.view.composerStop} />
-                      </div>
-                    )}
-                  </For>
+                  <ApprovalWaitJobline thread={isThread()} onJump={jumpToApproval} />
                 </Show>
               }
             >
@@ -2016,6 +2156,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                 status={props.status}
                 voiceActive={props.view.voiceActive}
                 composerStop={props.view.composerStop}
+                thread={isThread()}
               />
             </Show>
           </Show>

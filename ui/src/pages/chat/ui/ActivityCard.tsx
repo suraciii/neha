@@ -50,6 +50,7 @@ import {
   quotaFailureOffersSupport,
   quotaSupportLabelKey,
 } from "@/shared/lib/errors";
+import { cleanWorkTitle } from "@/shared/lib/format";
 import { createNarrowViewport } from "@/shared/lib/interaction";
 import { createHistoryDialog } from "@/shared/lib/navigation";
 import { toolDisplayName, webActivityTarget, webSourcesOf } from "@/shared/lib/tools";
@@ -1326,15 +1327,28 @@ export default function ActivityCard(props: ActivityCardProps) {
   };
 
   const SubagentRow = (row: { node: SubagentActivity }) => {
-    const title = () => row.node.title.trim() || row.node.run;
+    const title = () => cleanWorkTitle(row.node.title);
     const status = () => row.node.status;
     const label = () => {
-      if (status() === "running") return t("chat.activity.subagentRunning", { title: title() });
-      if (status() === "succeeded") {
-        return t("chat.activity.subagentSucceeded", { title: title() });
+      const named = title();
+      if (status() === "running") {
+        return named
+          ? t("chat.activity.subagentRunning", { title: named })
+          : t("chat.activity.subagentRunningOnly");
       }
-      if (status() === "failed") return t("chat.activity.subagentFailed", { title: title() });
-      return t("chat.activity.subagentStopped", { title: title() });
+      if (status() === "succeeded") {
+        return named
+          ? t("chat.activity.subagentSucceeded", { title: named })
+          : t("chat.activity.subagentSucceededOnly");
+      }
+      if (status() === "failed") {
+        return named
+          ? t("chat.activity.subagentFailed", { title: named })
+          : t("chat.activity.subagentFailedOnly");
+      }
+      return named
+        ? t("chat.activity.subagentStopped", { title: named })
+        : t("chat.activity.subagentStoppedOnly");
     };
     const rowClass = () =>
       [

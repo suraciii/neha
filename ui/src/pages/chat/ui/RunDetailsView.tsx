@@ -42,6 +42,7 @@ import {
 import {
   byteSize,
   cacheHitPercent,
+  cleanWorkTitle,
   compactTokens,
   dateTimeLabel,
   dayLabel,
@@ -1007,7 +1008,7 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
     approvalGeneration += 1;
   });
 
-  const title = () => run()?.title?.trim() || t("runDetails.title");
+  const title = () => cleanWorkTitle(run()?.title) || t("runDetails.title");
 
   const actionMark = (status: ReturnType<typeof actionRowStatus>): RunMarkStatus => status;
 
@@ -1273,10 +1274,7 @@ export default function RunDetailsView(props: RunDetailsViewProps) {
                                   { count: child.action_count },
                                 )}
                               </span>
-                              <Show
-                                when={child.title?.trim()}
-                                fallback={<span class="run-details__subagent-id">{child.run}</span>}
-                              >
+                              <Show when={cleanWorkTitle(child.title)}>
                                 {(title) => (
                                   <span class="run-details__subagent-title">{title()}</span>
                                 )}

@@ -829,14 +829,14 @@ describe("SettingsSurface slice", () => {
     const label = await waitFor(() => dialog.getByText("Concurrency limits"));
     const trigger = label.closest("summary");
     if (!trigger) throw new Error("no concurrency summary");
-    expect(trigger.textContent).toContain("3 runs · 4 subagents · 3 automations");
+    expect(trigger.textContent).toContain("3 chats per Bot · 3 automations");
 
     flush(() => fireEvent.click(trigger));
     const change = await dialog.findByRole("button", { name: "Change" });
     await waitFor(() => expect(change).toHaveProperty("disabled", false));
     flush(() => fireEvent.click(change));
     const runs = await dialog.findByRole<HTMLInputElement>("spinbutton", {
-      name: "Max concurrent runs per Bot",
+      name: "Concurrent chats per Bot",
     });
     flush(() => fireEvent.input(runs, { target: { value: "2" } }));
     flush(() => fireEvent.click(dialog.getByRole("button", { name: "Save" })));
@@ -851,10 +851,8 @@ describe("SettingsSurface slice", () => {
         ),
       ).toBeTruthy(),
     );
-    expect(dialog.queryByRole("spinbutton", { name: "Max concurrent runs per Bot" })).toBeNull();
-    await waitFor(() =>
-      expect(trigger.textContent).toContain("2 runs · 4 subagents · 3 automations"),
-    );
+    expect(dialog.queryByRole("spinbutton", { name: "Concurrent chats per Bot" })).toBeNull();
+    await waitFor(() => expect(trigger.textContent).toContain("2 chats per Bot · 3 automations"));
   });
 
   it("keeps the concurrency editor and draft when the Space refuses the save", async () => {
@@ -874,15 +872,14 @@ describe("SettingsSurface slice", () => {
     await waitFor(() => expect(change).toHaveProperty("disabled", false));
     flush(() => fireEvent.click(change));
     const runs = await dialog.findByRole<HTMLInputElement>("spinbutton", {
-      name: "Max concurrent runs per Bot",
+      name: "Concurrent chats per Bot",
     });
     flush(() => fireEvent.input(runs, { target: { value: "6" } }));
     flush(() => fireEvent.click(dialog.getByRole("button", { name: "Save" })));
 
     await waitFor(() => expect(dialog.getByText(refusal)).toBeTruthy());
     expect(
-      dialog.getByRole<HTMLInputElement>("spinbutton", { name: "Max concurrent runs per Bot" })
-        .value,
+      dialog.getByRole<HTMLInputElement>("spinbutton", { name: "Concurrent chats per Bot" }).value,
     ).toBe("6");
     expect(space.spaceLimitsUpdates).toEqual([]);
   });
@@ -897,13 +894,13 @@ describe("SettingsSurface slice", () => {
     const change = await dialog.findByRole("button", { name: "Change" });
     await waitFor(() => expect(change).toHaveProperty("disabled", false));
     flush(() => fireEvent.click(change));
-    await dialog.findByRole("spinbutton", { name: "Max concurrent runs per Bot" });
+    await dialog.findByRole("spinbutton", { name: "Concurrent chats per Bot" });
 
     (document.activeElement as HTMLElement).blur();
     expect(document.activeElement).toBe(document.body);
     flush(() => fireEvent.keyDown(document, { key: "Escape" }));
     await waitFor(() =>
-      expect(dialog.queryByRole("spinbutton", { name: "Max concurrent runs per Bot" })).toBeNull(),
+      expect(dialog.queryByRole("spinbutton", { name: "Concurrent chats per Bot" })).toBeNull(),
     );
     expect(within(document.body).queryByRole("dialog")).toBeTruthy();
     await waitFor(() =>

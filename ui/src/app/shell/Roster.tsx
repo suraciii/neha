@@ -509,11 +509,8 @@ export default function Roster(props: RosterPorts) {
   }
 
   function backgroundLabel(chat: Chat | null): string {
-    const count = chat?.background?.length ?? 0;
-    if (count === 0) return "";
-    return t(count === 1 ? "chat.background.count.one" : "chat.background.count.other", {
-      count,
-    });
+    if ((chat?.background?.length ?? 0) === 0) return "";
+    return t("chat.working");
   }
 
   // What the row says under the Bot's name when no state applies: the latest

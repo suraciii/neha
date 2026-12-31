@@ -251,7 +251,7 @@ describe("App run activity", () => {
     flush(() => fireEvent.click(head));
     expect(head.getAttribute("aria-expanded")).toBe("true");
     expect(view.container.querySelector(".chat__live .activity__panel")).toBeTruthy();
-    expect(screen.queryByRole("dialog", { name: "Run details" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "Work details" })).toBeNull();
     expect(field.closest("[inert]")).toBeNull();
     expect(view.container.querySelector(".chat__head")).toBeTruthy();
     expect(field.value).toBe("My next question");
@@ -290,7 +290,7 @@ describe("App run activity", () => {
     const row = element<HTMLButtonElement>(view, '.activity__flow [data-action="act1"]');
     row.focus();
     flush(() => fireEvent.click(row));
-    const page = await waitFor(() => screen.getByRole("dialog", { name: "Run details" }));
+    const page = await waitFor(() => screen.getByRole("dialog", { name: "Work details" }));
     const sheet = await waitFor(() => screen.getByRole("dialog", { name: /check deploy config/ }));
     await waitFor(() => expect(sheet.textContent).toContain("deployed"));
     expect(page.textContent).not.toContain("deployed");

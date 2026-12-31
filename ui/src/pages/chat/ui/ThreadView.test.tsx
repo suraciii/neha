@@ -9,6 +9,7 @@ import type {
   Commands,
   FileSummary,
   Group,
+  GroupApproval,
   Message,
   QuestionView,
   RunActivity,
@@ -48,7 +49,9 @@ const root: Message = {
   seq: "t1",
   run: null,
 };
-const background = [{ subagent: "s1", title: "Research", status: "running" as const, run: "sub1" }];
+const background: NonNullable<ThreadSummary["background"]> = [
+  { subagent: "s1", title: "Research", status: "running", run: "sub1" },
+];
 
 function summary(thread: string, items = background): ThreadSummary {
   return {
@@ -75,17 +78,6 @@ function element<T extends Element>(container: HTMLElement, selector: string): T
   return found;
 }
 
-// The Subagent panel is portaled into the body, outside the rendered view.
-function panel(): HTMLElement | null {
-  return document.querySelector<HTMLElement>(".chat__background-panel");
-}
-
-function inPanel<T extends Element>(selector: string): T {
-  const found = panel()?.querySelector<T>(selector);
-  if (!found) throw new Error(`no ${selector} in the Subagent panel`);
-  return found;
-}
-
 function threadView(
   options: {
     account?: Account;
@@ -93,7 +85,7 @@ function threadView(
     activities?: RunActivity[];
     groupApprovals?: ChatFlatProps["groupApprovals"];
     attentionEntries?: ChatFlatProps["attentionEntries"];
-    background?: typeof background;
+    background?: NonNullable<ThreadSummary["background"]>;
     credentials?: VaultRequest[];
     processes?: CommandResultMap["background_process_list"]["sessions"];
     questions?: Record<string, QuestionView>;
@@ -122,6 +114,7 @@ function threadView(
     locateMessage?: () => { thread: string; message: string; seq: number } | null;
     onNoteThreads?: (messages: Message[]) => void;
     runThreadOf?: (run: string) => string | undefined;
+    onRefreshThreads?: () => Promise<ThreadSummary[] | null>;
   } = {},
 ) {
   const command = vi.fn(async (name: string, args?: Record<string, unknown>) => {
@@ -135,24 +128,11 @@ function threadView(
       if (options.holdRead) await options.holdRead;
       return { messages: options.messages ?? [root], has_more: false };
     }
-    if (name === "subagent_show") {
-      return {
-        subagent: args?.subagent,
-        title: "Research",
-        status: "running",
-        acting: "u1",
-        chat: "g1",
-        run: "sub1",
-        started_at: "2026-01-01T09:30:00.000Z",
-        steps: 3,
-        plan: 1,
-        can_stop: true,
-        output: "Thread output",
-        error: null,
-      };
-    }
     if (name === "subagent_stop") {
       return { subagent: args?.subagent, status: "cancelled", runs: ["sub1"] };
+    }
+    if (name === "run_stop") {
+      return { run: args?.run, status: "cancelled" };
     }
     if (name === "task_promote") {
       return {
@@ -258,6 +238,7 @@ function threadView(
         onTaskChanged={() => {}}
         onClose={() => {}}
         onOpenPage={() => {}}
+        onRefreshThreads={options.onRefreshThreads}
         focusRequest={options.focusRequest}
         locateMessage={options.locateMessage?.()}
         wide={options.wide}
@@ -284,53 +265,7 @@ afterEach(() => {
   flush(() => setLocale("en-US"));
 });
 
-describe("ThreadView Subagent panel", () => {
-  it("opens details and stops only the selected background Subagent", async () => {
-    const view = threadView();
-    await waitFor(() =>
-      expect(view.container.querySelector(".thread-view__head .chat__background")).not.toBeNull(),
-    );
-    flush(() =>
-      fireEvent.click(
-        element<HTMLButtonElement>(view.container, ".thread-view__head .chat__background"),
-      ),
-    );
-    fireEvent.click(inPanel<HTMLButtonElement>(".chat__agent-summary"));
-    await waitFor(() =>
-      expect(panel()?.querySelector(".chat__agent-detail")?.textContent).toContain("Thread output"),
-    );
-    await waitFor(() => expect(panel()?.querySelector(".chat__agent-stop")).not.toBeNull());
-    fireEvent.click(inPanel<HTMLButtonElement>(".chat__agent-stop"));
-    await waitFor(() =>
-      expect(view.command).toHaveBeenCalledWith("subagent_stop", { subagent: "s1" }),
-    );
-    expect(view.command).not.toHaveBeenCalledWith("run_stop", expect.anything());
-  });
-
-  it("keeps a non-acting reader on the summary and closes when the Thread changes", async () => {
-    const view = threadView({ account: { ...account, id: "u2" } });
-    await waitFor(() =>
-      expect(view.container.querySelector(".thread-view__head .chat__background")).not.toBeNull(),
-    );
-    const trigger = element<HTMLButtonElement>(
-      view.container,
-      ".thread-view__head .chat__background",
-    );
-    flush(() => fireEvent.click(trigger));
-    expect(panel()).not.toBeNull();
-    expect(panel()?.querySelector(".chat__agent-stop")).toBeNull();
-    fireEvent.click(inPanel<HTMLButtonElement>(".chat__agent-summary"));
-    await waitFor(() =>
-      expect(panel()?.querySelector(".chat__agent-heading")?.textContent).toContain("Research"),
-    );
-    expect(panel()?.querySelector(".chat__agent-detail")?.textContent).not.toContain(
-      "Thread output",
-    );
-
-    flush(() => view.setThread("t2"));
-    expect(panel()).toBeNull();
-  });
-
+describe("ThreadView work row and approvals", () => {
   it("keeps an answered Subagent Approval Card in its Thread after background clears", async () => {
     const view = threadView({
       background: [],
@@ -372,7 +307,7 @@ describe("ThreadView Subagent panel", () => {
     const toggle = view.container.querySelector<HTMLButtonElement>(".approval__toggle");
     if (!toggle) throw new Error("no Details toggle on settled Subagent approval");
     flush(() => fireEvent.click(toggle));
-    expect(view.container.textContent).toContain("From Subagent Research");
+    expect(view.container.textContent).toContain("For: Research");
   });
 
   it("keeps a live answered Subagent Approval Card anchored when background clears before reload", async () => {
@@ -730,6 +665,24 @@ describe("ThreadView question dock and editor", () => {
     );
   });
 
+  it("shows Stop alone beside a docked Question without a separator", async () => {
+    const view = threadView({
+      messages: [root, questionMessage],
+      questions: { q1: question },
+      background: [
+        { subagent: "s1", title: "Research", status: "running", run: "sub1", can_stop: true },
+      ],
+    });
+    const row = await waitFor(() => {
+      const found = view.container.querySelector<HTMLElement>('[data-jobline="stop"]');
+      if (!found) throw new Error("no stop-only jobline");
+      return found;
+    });
+    expect(within(row).getByRole("button", { name: "Stop your work in this thread" })).toBeTruthy();
+    expect(row.children).toHaveLength(1);
+    expect(row.firstElementChild?.tagName).toBe("BUTTON");
+  });
+
   it("offers the desktop beside/expanded toggle and reports its state", async () => {
     const onToggleWide = vi.fn();
     const view = threadView({ wide: false, onToggleWide });
@@ -740,6 +693,211 @@ describe("ThreadView question dock and editor", () => {
     expect(onToggleWide).toHaveBeenCalledTimes(1);
     expect(view.container.querySelector(".thread-view__close")).toBeTruthy();
   });
+});
+
+it("shows one work row for background work and stops the Thread snapshot only", async () => {
+  const view = threadView({
+    background: [
+      { subagent: "s1", title: "Research", status: "running", run: "sub1", can_stop: true },
+      { subagent: "s2", title: "Review", status: "queued", run: "sub2", can_stop: false },
+    ],
+  });
+  const row = await waitFor(() => element<HTMLElement>(view.container, ".chat__jobline--work"));
+  expect(row.textContent).toContain("Working…");
+  const stop = element<HTMLButtonElement>(row, ".chat__job-stop");
+  expect(stop.textContent).toContain("Stop");
+  expect(stop.getAttribute("aria-label")).toBe("Stop your work in this thread");
+  flush(() => fireEvent.click(stop));
+  await waitFor(() =>
+    expect(view.command).toHaveBeenCalledWith("subagent_stop", { subagent: "s1" }),
+  );
+  expect(view.command).not.toHaveBeenCalledWith("subagent_stop", { subagent: "s2" });
+  expect(view.command).not.toHaveBeenCalledWith("run_stop", expect.anything());
+});
+
+it("keeps the work row state without Stop when the reader cannot stop the work", async () => {
+  const view = threadView({
+    background: [
+      { subagent: "s1", title: "Research", status: "running", run: "sub1", can_stop: false },
+    ],
+  });
+  const row = await waitFor(() => element<HTMLElement>(view.container, ".chat__jobline--work"));
+  expect(row.textContent).toContain("Working…");
+  expect(row.querySelector(".chat__job-stop")).toBeNull();
+});
+
+it("stops the Thread main Run and then any snapshot background work left after its cascade", async () => {
+  const active = {
+    ...group,
+    active_runs: [{ run: "main-1", bot: "b1", thread_id: "t1", status: "running" as const }],
+  };
+  const refreshed = vi
+    .fn<() => Promise<ThreadSummary[]>>()
+    .mockResolvedValueOnce([
+      summary("t1", [
+        {
+          subagent: "s1",
+          title: "Research",
+          status: "running" as const,
+          run: "sub1",
+          can_stop: true,
+        },
+      ]),
+      summary("t2", []),
+    ])
+    .mockResolvedValueOnce([summary("t1", []), summary("t2", [])]);
+  const view = threadView({
+    group: active,
+    messages: [{ ...root, run: "main-1", runs: ["main-1"] }],
+    background: [
+      { subagent: "s1", title: "Research", status: "running", run: "sub1", can_stop: true },
+    ],
+    onRefreshThreads: refreshed,
+  });
+  const stop = await waitFor(() => element<HTMLButtonElement>(view.container, ".chat__job-stop"));
+  flush(() => fireEvent.click(stop));
+  await waitFor(() => expect(view.command).toHaveBeenCalledWith("run_stop", { run: "main-1" }));
+  await waitFor(() =>
+    expect(view.command).toHaveBeenCalledWith("subagent_stop", { subagent: "s1" }),
+  );
+  expect(refreshed).toHaveBeenCalled();
+});
+
+it("does not offer or attempt to stop another member's main Run in a shared Thread", async () => {
+  const otherMessage: Message = {
+    ...root,
+    id: "m-other",
+    author: { kind: "user", id: "u2" },
+    acting: "u2",
+    text: "Please work",
+    run: "main-other",
+    runs: ["main-other"],
+  };
+  const active = {
+    ...group,
+    active_runs: [{ run: "main-other", bot: "b1", thread_id: "t1", status: "running" as const }],
+  };
+  const passive = threadView({
+    group: active,
+    messages: [root, otherMessage],
+    background: [],
+    summaries: [summary("t1", []), summary("t2", [])],
+  });
+  await waitFor(() => expect(passive.getByRole("combobox")).toBeTruthy());
+  expect(
+    within(passive.container).queryByRole("button", { name: "Stop your work in this thread" }),
+  ).toBeNull();
+  expect(passive.container.querySelector('[data-jobline="work"]')).toBeNull();
+  expect(passive.command).not.toHaveBeenCalledWith("run_stop", expect.anything());
+
+  const view = threadView({
+    group: active,
+    messages: [root, otherMessage],
+    background: [
+      { subagent: "s1", title: "Research", status: "running", run: "sub1", can_stop: true },
+    ],
+    onRefreshThreads: async () => [summary("t1", []), summary("t2", [])],
+  });
+  const stop = await waitFor(() =>
+    within(view.container).getByRole<HTMLButtonElement>("button", {
+      name: "Stop your work in this thread",
+    }),
+  );
+  flush(() => fireEvent.click(stop));
+  await waitFor(() =>
+    expect(view.command).toHaveBeenCalledWith("subagent_stop", { subagent: "s1" }),
+  );
+  expect(view.command).not.toHaveBeenCalledWith("run_stop", expect.anything());
+  await waitFor(() => expect(within(view.container).queryByRole("alert")).toBeNull());
+});
+
+it("does not render a queued main Run as Working or offer its Stop", async () => {
+  const queuedMessage: Message = {
+    ...root,
+    run: "main-queued",
+    runs: ["main-queued"],
+  };
+  const workingSummary = { ...summary("t1", []), status: "working" as const };
+  const active = {
+    ...group,
+    active_runs: [{ run: "main-queued", bot: "b1", thread_id: "t1", status: "queued" as const }],
+  };
+  const view = threadView({
+    group: active,
+    messages: [queuedMessage],
+    background: [],
+    summaries: [workingSummary, summary("t2", [])],
+  });
+  await waitFor(() => expect(view.getByRole("combobox")).toBeTruthy());
+  expect(view.container.querySelector('[data-jobline="work"]')).toBeNull();
+  expect(
+    within(view.container).queryByRole("button", { name: "Stop your work in this thread" }),
+  ).toBeNull();
+});
+
+it("keeps a stop retryable when the Thread background refresh cannot confirm", async () => {
+  const current = summary("t1", [
+    { subagent: "s1", title: "Research", status: "running", run: "sub1", can_stop: true },
+  ]);
+  const refresh = vi
+    .fn<() => Promise<ThreadSummary[] | null>>()
+    .mockImplementationOnce(async () => {
+      current.background = [];
+      return null;
+    })
+    .mockResolvedValueOnce([current, summary("t2", [])]);
+  const view = threadView({
+    background: [
+      { subagent: "s1", title: "Research", status: "running", run: "sub1", can_stop: true },
+    ],
+    summaries: [current, summary("t2", [])],
+    onRefreshThreads: refresh,
+  });
+  const stop = await waitFor(() =>
+    within(view.container).getByRole<HTMLButtonElement>("button", {
+      name: "Stop your work in this thread",
+    }),
+  );
+  flush(() => fireEvent.click(stop));
+  const alert = await waitFor(() => within(view.container).getByRole("alert"));
+  expect(alert).toBeTruthy();
+  expect(view.command).toHaveBeenCalledWith("subagent_stop", { subagent: "s1" });
+
+  const retry = within(alert).getByRole<HTMLButtonElement>("button", { name: "Try again" });
+  flush(() => fireEvent.click(retry));
+  await waitFor(() => expect(within(view.container).queryByRole("alert")).toBeNull());
+  expect(view.command.mock.calls.filter(([name]) => name === "subagent_stop")).toHaveLength(1);
+});
+
+it("turns the work row into a gray approval jump and keeps the card reachable", async () => {
+  const pending: GroupApproval = {
+    approval: "a-wait",
+    run: "sub1",
+    bot: "b1",
+    chat: "g1",
+    thread: "t1",
+    subagent_title: "Research",
+    acting: "u1",
+    action: "act-wait",
+    step: 1,
+    tool: "shell",
+    summary: "shell: ls",
+    reason: "rule",
+    decided: null,
+  };
+  const view = threadView({
+    background: [
+      { subagent: "s1", title: "Research", status: "waiting", run: "sub1", can_stop: true },
+    ],
+    groupApprovals: [pending],
+  });
+  const jump = await waitFor(() =>
+    element<HTMLButtonElement>(view.container, ".chat__job-approval"),
+  );
+  expect(jump.textContent).toContain("Approval needed");
+  expect(view.container.querySelector(".chat__job-stop")).toBeTruthy();
+  flush(() => fireEvent.click(jump));
+  await waitFor(() => expect(document.activeElement?.closest("[data-wait-card]")).toBeTruthy());
 });
 
 describe("ThreadView background processes", () => {
@@ -1105,14 +1263,68 @@ describe("ThreadView active Run attribution via GroupRunSummary.thread_id", () =
       ],
     });
 
-    await waitFor(() => expect(view.container.textContent).toContain("Step 3"));
-    const reveal = view.queryByRole("button", { name: "View details" });
-    if (reveal) flush(() => fireEvent.click(reveal));
-    expect(view.container.textContent).toContain("cargo test thread-1");
+    await waitFor(() => expect(view.container.querySelector(".approval")).toBeTruthy());
     expect(view.container.textContent).toContain("Thread One Token");
-    expect(view.container.textContent).not.toContain("Step 9");
     expect(view.container.textContent).not.toContain("cargo check thread-2");
     expect(view.container.textContent).not.toContain("Thread Two Token");
+
+    // Activity rows for the Thread's own Run appear when no request replaces
+    // the work row, and still exclude the sibling Thread's Run.
+    const activityOnly = threadView({
+      group: groupWithActiveRuns,
+      background: [],
+      activities: [
+        {
+          run: "wake-t1",
+          bot: "b1",
+          step: 3,
+          actions: [
+            {
+              action: "a1",
+              step: 3,
+              tool: "shell",
+              server: null,
+              computer: null,
+              status: "running",
+              error: null,
+              image: null,
+              summary: "Inspecting Thread 1 logs",
+            } as RunActivity["actions"][number],
+          ],
+          plan: [],
+          files: [],
+          error: null,
+          usage: null,
+        },
+        {
+          run: "wake-t2",
+          bot: "b1",
+          step: 9,
+          actions: [
+            {
+              action: "a2",
+              step: 9,
+              tool: "shell",
+              server: null,
+              computer: null,
+              status: "running",
+              error: null,
+              image: null,
+              summary: "Inspecting Thread 2 logs",
+            } as RunActivity["actions"][number],
+          ],
+          plan: [],
+          files: [],
+          error: null,
+          usage: null,
+        },
+      ],
+    });
+    await waitFor(() => expect(activityOnly.container.textContent).toContain("Step 3"));
+    const liveCard = activityOnly.container.querySelector<HTMLElement>(".chat__live .activity");
+    expect(liveCard?.getAttribute("data-run")).toBe("wake-t1");
+    expect(activityOnly.container.querySelector('[data-run="wake-t2"]')).toBeNull();
+    expect(activityOnly.container.textContent).not.toContain("Step 9");
   });
 });
 
@@ -1281,7 +1493,11 @@ describe("ThreadView Task bar and archived Group", () => {
       return found;
     });
     flush(() => fireEvent.click(within(runningBar).getByRole("button", { name: "Mark complete" })));
-    await waitFor(() => expect(runningBar.textContent).toContain("This Task is still running"));
+    await waitFor(() =>
+      expect(runningBar.textContent).toContain(
+        "This task is still in progress. Marking it complete will stop work on it.",
+      ),
+    );
     expect(running.command).not.toHaveBeenCalledWith("task_complete", expect.anything());
     const confirm = within(runningBar).getByRole("button", { name: "Mark complete" });
     flush(() => fireEvent.click(confirm));

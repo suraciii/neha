@@ -47,7 +47,7 @@ import {
   isWindowsComputer,
 } from "@/shared/lib/computers";
 import { invalidArgumentReason } from "@/shared/lib/errors";
-import { escapeControls } from "@/shared/lib/format";
+import { cleanWorkTitle, escapeControls } from "@/shared/lib/format";
 import { selectElementText } from "@/shared/lib/interaction";
 import { toolDisplayName } from "@/shared/lib/tools";
 import Button from "@/shared/ui/Button";
@@ -810,7 +810,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
     hasDetails() ||
     appBody() !== "" ||
     hasReviewAttribution(props.approval) ||
-    Boolean(props.approval.subagent_title) ||
+    cleanWorkTitle(props.approval.subagent_title) !== "" ||
     otherCautions().length > 0 ||
     sharesData() ||
     externalHosts().length > 0 ||
@@ -1136,7 +1136,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
                         <Show when={detailText()}>{copyControl()}</Show>
                       </div>
                     </Show>
-                    <Show when={props.approval.subagent_title}>
+                    <Show when={cleanWorkTitle(props.approval.subagent_title)}>
                       {(title) => (
                         <p class="approval__source">
                           {t("approval.subagent", { title: escapeControls(title()) })}
@@ -1203,7 +1203,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
                 <Show when={server()}>
                   <p class="approval__source">{t("approval.server")}</p>
                 </Show>
-                <Show when={props.approval.subagent_title}>
+                <Show when={cleanWorkTitle(props.approval.subagent_title)}>
                   {(title) => (
                     <p class="approval__source">
                       {t("approval.subagent", { title: escapeControls(title()) })}

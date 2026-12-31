@@ -177,7 +177,6 @@ function view(
   shownBot: Bot = bot,
   options: {
     commands?: Commands;
-    background?: NonNullable<Chat["background"]>;
     screenOpen?: boolean;
     screenState?: ScreenState | null;
     status?: ChatStatus;
@@ -206,7 +205,6 @@ function view(
       commands={commands}
       conversationId="h1"
       messages={options.messages}
-      background={options.background}
       computers={options.computers}
       localComputerId={localComputerId}
       localAppControlEnabled={options.localAppControlEnabled}
@@ -1483,7 +1481,9 @@ describe("ComputerPanel activity and details", () => {
       const row = await waitFor(() =>
         element<HTMLButtonElement>(panel.container, "button.computer__ongoing"),
       );
-      expect(element(panel.container, ".computer__work-title").textContent).toBe("Last run");
+      expect(element(panel.container, ".computer__work-title").textContent).toBe(
+        "Most recent work",
+      );
       expect(element(row, ".computer__ongoing-title").textContent).toBe("Weekly report");
       expect(
         element<HTMLTimeElement>(row, ".computer__ongoing-sub time").getAttribute("datetime"),
@@ -1544,7 +1544,7 @@ describe("ComputerPanel activity and details", () => {
     }
   });
 
-  it("uses the last Run's status, short date, and failure reason when it names no title", async () => {
+  it("uses the last Run's status and short date without exposing a raw error", async () => {
     const started = "2026-06-18T12:00:00.000Z";
     vi.useFakeTimers({ toFake: ["Date"], now: new Date("2026-06-20T12:00:00.000Z") });
     try {
@@ -1565,7 +1565,35 @@ describe("ComputerPanel activity and details", () => {
         ),
       );
       expect(element(panel.container, ".computer__ongoing-sub").textContent).toBe(
-        `Chat · ${dayLabel(started, "en-US")} (${dateTimeLabel(started)}) · the Provider timed out`,
+        `Chat · ${dayLabel(started, "en-US")} (${dateTimeLabel(started)})`,
+      );
+      expect(panel.container.textContent).not.toContain("the Provider timed out");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("localizes a known failure and omits an untrusted background title", async () => {
+    const started = "2026-12-20T01:19:00.000Z";
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(started) });
+    try {
+      const panel = view({}, null, bot, {
+        commands: runCommands(
+          runListItem({
+            run: "r12",
+            origin: "subagent",
+            title: "Subagent",
+            status: "failed",
+            started_at: started,
+            error: "the Provider rejected the credential (HTTP 401): invalid API key",
+          }),
+        ),
+      });
+      const row = await waitFor(() => element<HTMLElement>(panel.container, ".computer__ongoing"));
+      expect(element(row, ".computer__ongoing-title").textContent).toBe("Failed");
+      expect(panel.container.textContent).not.toContain("Subagent");
+      expect(element(row, ".computer__ongoing-sub").textContent).toContain(
+        "The Provider rejected this Model's credential.",
       );
     } finally {
       vi.useRealTimers();
@@ -1618,7 +1646,7 @@ describe("ComputerPanel activity and details", () => {
     }
   });
 
-  it("names the last Run's origin, status, short time, and failure reason", async () => {
+  it("names the last Run's origin, status, and short time without a raw error", async () => {
     const command = vi.fn(async (name: string) => {
       if (name === "run_list") {
         return {
@@ -1645,7 +1673,7 @@ describe("ComputerPanel activity and details", () => {
       ),
     );
     const sub = panel.container.querySelector(".computer__ongoing-sub")?.textContent ?? "";
-    expect(sub).toContain("the Provider rejected the credential");
+    expect(sub).not.toContain("the Provider rejected the credential");
   });
 
   it("names a Group as the last Run's origin", async () => {
@@ -1812,134 +1840,7 @@ describe("ComputerPanel activity and details", () => {
   });
 });
 
-describe("ComputerPanel Subagents", () => {
-  it("lists active and recent work, expands details, and stops only active work", async () => {
-    const command = vi.fn(async (name: string, args?: { subagent?: string }) => {
-      if (name === "subagent_list") {
-        return {
-          subagents: [
-            { subagent: "s1", title: "Research", status: "running", runs: 1 },
-            { subagent: "s2", title: "Review", status: "succeeded", runs: 2 },
-          ],
-        };
-      }
-      if (name === "subagent_show") {
-        return {
-          subagent: args?.subagent,
-          title: "Research",
-          status: "running",
-          acting: "u1",
-          chat: "h1",
-          run: "sub1",
-          started_at: "2026-01-01T09:30:00.000Z",
-          steps: 5,
-          plan: 3,
-          can_stop: true,
-          output: "Panel output",
-          error: null,
-        };
-      }
-      if (name === "subagent_stop") {
-        return { subagent: args?.subagent, status: "cancelled", runs: ["sub1"] };
-      }
-      throw new Error(`unexpected command ${name}`);
-    });
-    const commands = { command } as unknown as Commands;
-    const panel = view({}, null, bot, {
-      commands,
-      background: [{ subagent: "s1", title: "Research", status: "running", run: "sub1" }],
-    });
-
-    await waitFor(() =>
-      expect(panel.container.querySelector(".computer__subagents")?.textContent).toContain(
-        "Review",
-      ),
-    );
-    expect(command).toHaveBeenCalledWith("subagent_list", { chat: "h1" });
-    fireEvent.click(
-      element<HTMLButtonElement>(panel.container, "[data-subagent='s1'] .chat__agent-summary"),
-    );
-    await waitFor(() =>
-      expect(
-        panel.container.querySelector("[data-subagent='s1'] .chat__agent-stop"),
-      ).not.toBeNull(),
-    );
-    expect(panel.container.querySelector("[data-subagent='s2'] .chat__agent-stop")).toBeNull();
-
-    fireEvent.click(
-      element<HTMLButtonElement>(panel.container, "[data-subagent='s1'] .chat__agent-summary"),
-    );
-    await waitFor(() =>
-      expect(panel.container.querySelector(".chat__agent-detail")?.textContent).toContain(
-        "Panel output",
-      ),
-    );
-    fireEvent.click(element<HTMLButtonElement>(panel.container, ".chat__agent-stop"));
-    await waitFor(() => expect(command).toHaveBeenCalledWith("subagent_stop", { subagent: "s1" }));
-    expect(command).not.toHaveBeenCalledWith("run_stop", expect.anything());
-  });
-
-  it("re-reads recent work when its background line ends", async () => {
-    let ended = false;
-    const command = vi.fn(async (name: string) => {
-      if (name === "subagent_list") {
-        return {
-          subagents: [
-            {
-              subagent: "s1",
-              title: "Research",
-              status: ended ? "succeeded" : "running",
-              runs: 1,
-              can_stop: !ended,
-            },
-          ],
-        };
-      }
-      if (name === "subagent_show") {
-        return {
-          subagent: "s1",
-          title: "Research",
-          status: "running",
-          acting: "u1",
-          chat: "h1",
-          run: "sub1",
-          steps: 1,
-          plan: 0,
-          can_stop: true,
-        };
-      }
-      throw new Error(`unexpected command ${name}`);
-    });
-    const [background, setBackground] = createSignal<NonNullable<Chat["background"]>>([
-      { subagent: "s1", title: "Research", status: "running", run: "sub1" },
-    ]);
-    const panel = render(() => (
-      <ComputerPanel
-        bot={bot}
-        computer={computer}
-        accountId="u1"
-        commands={{ command } as unknown as Commands}
-        conversationId="h1"
-        background={background()}
-        localComputerId={null}
-        status="idle"
-        activity={null}
-        onWatch={vi.fn()}
-      />
-    ));
-    await waitFor(() =>
-      expect(panel.container.querySelector(".computer__subagents")?.textContent).toContain(
-        "Research",
-      ),
-    );
-    ended = true;
-    setBackground([]);
-    await waitFor(() =>
-      expect(panel.container.querySelector(".computer__subagents")?.textContent).toContain(
-        "Succeeded",
-      ),
-    );
-  });
+describe("ComputerPanel recent work and Hosted Compute", () => {
   it("hides stale step and plan progress when the Chat is idle", () => {
     const commands = { command: vi.fn(async () => ({ subagents: [] })) } as unknown as Commands;
     const panel = render(() => (
@@ -1967,16 +1868,6 @@ describe("ComputerPanel Subagents", () => {
     expect(panel.container.querySelector(".computer__work")).toBeNull();
     expect(panel.container.querySelector(".computer__now")).toBeNull();
     expect(panel.container.querySelector(".computer__progress")).toBeNull();
-  });
-
-  it("offers no Stop to a reader without Subagent stop authority", async () => {
-    const panel = view({}, null, bot, {
-      background: [{ subagent: "s1", title: "Research", status: "running", run: "sub1" }],
-    });
-    await waitFor(() =>
-      expect(panel.container.querySelector(".computer__subagents")).not.toBeNull(),
-    );
-    expect(panel.container.querySelector(".chat__agent-stop")).toBeNull();
   });
 
   it("shows the Hosted Compute rate, the awake time, and an idle Stop", async () => {

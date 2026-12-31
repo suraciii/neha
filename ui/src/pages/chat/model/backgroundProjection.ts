@@ -162,7 +162,7 @@ export function createBackgroundProjection(deps: BackgroundDeps): BackgroundProj
       // A started event carries no title: keep the one its queued event or the
       // snapshot gave it instead of falling back to a bare "Subagent".
       const kept =
-        title ?? existing?.title ?? deps.registry.titleOf(run) ?? t("chat.subagent.label");
+        title ?? existing?.title ?? deps.registry.titleOf(run) ?? t("chat.work.untitled");
       const viewer = deps.accountId();
       const canStop =
         existing?.can_stop ?? (viewer !== undefined && event.acting === viewer ? true : undefined);

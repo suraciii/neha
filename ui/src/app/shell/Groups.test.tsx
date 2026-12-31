@@ -212,7 +212,8 @@ describe("GroupRow", () => {
         onOpen={() => undefined}
       />
     ));
-    expect(background.container.textContent).toContain("1 Subagent");
+    expect(background.container.textContent).toContain("Working");
+    expect(background.container.textContent).not.toContain("1 Subagent");
     expect(background.container.textContent).not.toContain("Latest reply");
     background.unmount();
 

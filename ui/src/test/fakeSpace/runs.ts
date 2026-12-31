@@ -64,6 +64,8 @@ export function runsState() {
     runItemDetails: {} as Record<string, RunItemDetailResult>,
     // The Runs the page stopped, in order.
     stoppedRuns: [] as string[],
+    // The Subagents the page stopped, in order.
+    stoppedSubagents: [] as string[],
     // A run_show answer can be held open, so a test can act while it is in flight.
     runHolds: {} as Record<
       string,
@@ -82,6 +84,7 @@ export function resetRuns(space: FakeSpace): void {
   space.runTraces = {};
   space.runItemDetails = {};
   space.stoppedRuns = [];
+  space.stoppedSubagents = [];
   space.runHolds = {};
 }
 

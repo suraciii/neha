@@ -118,7 +118,7 @@ describe("live policies in App", () => {
       if (!trigger) throw new Error("no concurrency summary");
       return trigger;
     });
-    expect(summary.textContent).toContain("3 runs · 4 subagents · 3 automations");
+    expect(summary.textContent).toContain("3 chats per Bot · 3 automations");
 
     space.spaceLimits = {
       ...space.spaceLimits,
@@ -135,8 +135,6 @@ describe("live policies in App", () => {
       max_concurrent_subagents: null,
       automations_concurrent: null,
     });
-    await waitFor(() =>
-      expect(summary.textContent).toContain("7 runs · 4 subagents · 3 automations"),
-    );
+    await waitFor(() => expect(summary.textContent).toContain("7 chats per Bot · 3 automations"));
   });
 });

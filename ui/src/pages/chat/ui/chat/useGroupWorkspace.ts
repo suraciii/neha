@@ -88,6 +88,7 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
       group: ports.team.group(),
       messages: ports.session.messages(),
       entries: ports.workspace.attentionEntries() ?? [],
+      summaries: summaries(),
     });
   });
   const waitingThreadIds = createMemo<ReadonlySet<string>>(() => {
@@ -200,7 +201,7 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
     summaryGeneration += 1;
     taskGeneration += 1;
   });
-  async function loadThreads(group: string) {
+  async function loadThreads(group: string): Promise<ThreadSummary[] | null> {
     const current = ++summaryGeneration;
     if (group !== untrack(summariesGroup)) {
       setSummariesGroup(group);
@@ -216,16 +217,18 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
       const answer = await ports.workspace.commands.command("group_threads_list", {
         group,
       });
-      if (current !== summaryGeneration) return;
+      if (current !== summaryGeneration) return null;
       const list = Array.isArray(answer) ? answer : [];
       setSummaries(list);
       ports.session.onGroupThreadsLoaded()?.(group, list);
       setSummariesLoaded(true);
       setSummariesLoading(false);
+      return list;
     } catch (reason) {
-      if (current !== summaryGeneration) return;
+      if (current !== summaryGeneration) return null;
       setSummariesError(messageFor(reason));
       setSummariesLoading(false);
+      return null;
     }
   }
 

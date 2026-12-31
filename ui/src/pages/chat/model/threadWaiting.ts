@@ -27,6 +27,9 @@ export interface ThreadWaitingInput {
   messages: readonly Message[];
   // The authoritative L1 entries; L2/L3 cards never mark a Thread waiting.
   entries: readonly AttentionEntry[];
+  // Loaded Thread summaries, including background Runs that can attribute an
+  // Approval whose active Run has already left `group.active_runs`.
+  summaries?: readonly ThreadSummary[];
 }
 
 // Everything the Group stream already knows when it places a waiting card:
@@ -57,7 +60,11 @@ function runThread(run: string | null, context: ApprovalThreadContext): string |
   const live = context.runThreadOf?.(run);
   if (typeof live === "string" && live !== "") return live;
   const active = context.group?.active_runs?.find((known) => known.run === run)?.thread_id;
-  return nonEmpty(active);
+  if (nonEmpty(active)) return nonEmpty(active);
+  for (const summary of context.summaries ?? []) {
+    if (summary.background?.some((item) => item.run === run)) return summary.thread.id;
+  }
+  return null;
 }
 
 // The one authoritative resolver for the Thread a waiting Approval belongs to:
@@ -131,6 +138,7 @@ export function threadForEntry(
   entry: AttentionEntry,
   group: Group,
   messages: readonly Message[],
+  summaries?: readonly ThreadSummary[],
 ): string | null {
   const rootOfMessage = new Map<string, string>();
   for (const message of messages) {
@@ -143,6 +151,11 @@ export function threadForEntry(
   for (const run of group.active_runs ?? []) {
     if (run.thread_id) runThreads.set(run.run, run.thread_id);
   }
+  for (const summary of summaries ?? []) {
+    for (const item of summary.background ?? []) {
+      if (!runThreads.has(item.run)) runThreads.set(item.run, summary.thread.id);
+    }
+  }
   switch (entry.kind) {
     case "question":
       return (
@@ -151,7 +164,7 @@ export function threadForEntry(
         entry.question.message
       );
     case "approval":
-      return resolveApprovalThread(entry.approval, { group, messages });
+      return resolveApprovalThread(entry.approval, { group, messages, summaries });
     case "credential":
       return entry.request.thread || runThreads.get(entry.request.run) || null;
     case "control_request":
@@ -161,7 +174,8 @@ export function threadForEntry(
 
 // Each Group topic whose L1 decision waits on this reader, keyed by root id.
 // Questions, Approvals, and credential requests all name a Message, a Thread,
-// or a Run; a Run maps to its Thread only through the Group's active run list.
+// or a Run; a Run maps through the Group's active run list, then the loaded
+// Thread summaries' background Runs.
 export function waitingByThread(input: ThreadWaitingInput): Map<string, ThreadWaiting> {
   const map = new Map<string, ThreadWaiting>();
   if (!input.group) return map;
@@ -169,7 +183,7 @@ export function waitingByThread(input: ThreadWaitingInput): Map<string, ThreadWa
     .filter((entry) => attentionEntryConversation(entry) === input.group!.id)
     .sort(compareWaitingEntries);
   for (const entry of entries) {
-    const thread = threadForEntry(entry, input.group, input.messages);
+    const thread = threadForEntry(entry, input.group, input.messages, input.summaries);
     let prompt = "";
     switch (entry.kind) {
       case "question": {

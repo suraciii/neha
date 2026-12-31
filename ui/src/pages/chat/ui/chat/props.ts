@@ -56,6 +56,7 @@ import type { GroupMembersRequest } from "../../model/groupView";
 import type { ChatLocateRequest } from "../../model/libraryOrigin";
 import type { ScreenState } from "../../model/screen";
 import type { DigestCardView } from "../../model/surface";
+import type { BackgroundWorkItem } from "../../model/workStop";
 import type { GroupAction } from "../GroupActionDialog";
 
 // The Chat page's view ports. ChatPage assembles these from its surface and
@@ -138,6 +139,18 @@ export interface ChatSessionPort {
   busy: Accessor<boolean>;
   // The working or waiting target can be stopped.
   canStop: Accessor<boolean>;
+  // The current Conversation's or Thread's active background work.
+  background: Accessor<readonly BackgroundWorkItem[] | undefined>;
+  // The work row may offer Stop for the current snapshot of work.
+  canStopWork: Accessor<boolean>;
+  // A work-row Stop is on its way to the Space.
+  workStopping: Accessor<boolean>;
+  // The last work-row Stop could not finish everything it locked.
+  workStopError: Accessor<"failed" | "partial" | null>;
+  // Stops the click-time snapshot of work in this Conversation or Thread.
+  onStopWork: () => void;
+  // Retries only failed targets that still remain stoppable.
+  onRetryWorkStop: () => void;
   // The followed Run's stop is on its way to the Space.
   stopping: Accessor<boolean>;
   // The followed Run's tool activity, while it has any.

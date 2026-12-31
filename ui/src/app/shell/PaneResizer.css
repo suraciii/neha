@@ -28,9 +28,7 @@
   /* The pane component owns this column's page geometry, which sits above the
      shell layer that positions the separator and the overlay. */
   .main--detail-dock > #bot-overview,
-  .main--detail-overlay > #bot-overview,
-  .main--detail-dock > .computer--group,
-  .main--detail-overlay > .computer--group {
+  .main--detail-overlay > #bot-overview {
     width: var(--panel-width, 320px);
   }
 }

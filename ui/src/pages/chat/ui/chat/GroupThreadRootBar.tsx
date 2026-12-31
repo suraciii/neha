@@ -13,6 +13,7 @@ import { plainPreview, timeOfDay } from "@/shared/lib/format";
 import Avatar from "@/shared/ui/Avatar";
 import Icon from "@/shared/ui/Icon";
 import type { ThreadWaiting } from "../../model/threadWaiting";
+import { threadHasLiveWork } from "../../model/threadWork";
 
 export type GroupAvatar =
   { kind: "bot"; name: string; picture?: BotPicture | null } | { kind: "user"; name: string };
@@ -63,7 +64,12 @@ export function GroupThreadRootBar(props: GroupThreadRootBarProps) {
   const runningCoding = () => liveCoding()?.running ?? 0;
   const isWaiting = () =>
     waiting() !== undefined || props.waitingThreadIds?.has(props.message.id) === true;
-  const isRunning = () => !isWaiting() && (summary()?.status === "working" || runningCoding() > 0);
+  const isRunning = () => {
+    if (isWaiting()) return false;
+    if (runningCoding() > 0) return true;
+    const current = summary();
+    return current !== undefined && threadHasLiveWork(current, runningCoding());
+  };
   const isFailed = () =>
     !isWaiting() &&
     !isRunning() &&

@@ -143,7 +143,7 @@ describe("the finished Run's action count and Automation mark", () => {
     expect(view.container.textContent).not.toContain("report.md");
     expect(space.frames.some(({ name }) => name === "run_trace")).toBe(false);
     fireEvent.click(entry);
-    const page = await screen.findByRole("dialog", { name: "Run details" });
+    const page = await screen.findByRole("dialog", { name: "Work details" });
     await waitFor(() => expect(page.textContent).toContain("Shell command"));
     expect(page.textContent).toContain("printf hi");
     expect(space.frames.some(({ name }) => name === "run_trace")).toBe(true);
@@ -174,8 +174,8 @@ describe("the finished Run's action count and Automation mark", () => {
     const entry = await view.findByRole("button", { name: "View process · 100 actions" });
     expect(entry.textContent).toBe("View process");
     fireEvent.click(entry);
-    const page = await screen.findByRole("dialog", { name: "Run details" });
-    await waitFor(() => expect(page.textContent).toContain("Run details"));
+    const page = await screen.findByRole("dialog", { name: "Work details" });
+    await waitFor(() => expect(page.textContent).toContain("Work details"));
     expect(page.querySelector(".chat__run-summary")).toBeNull();
   });
 
@@ -311,7 +311,7 @@ describe("the finished Run's action count and Automation mark", () => {
 
     const entry = await view.findByRole("button", { name: "View process · 3 actions" });
     fireEvent.click(entry);
-    const page = await screen.findByRole("dialog", { name: "Run details" });
+    const page = await screen.findByRole("dialog", { name: "Work details" });
     await waitFor(() => expect(page.textContent).toContain("curl -s https://example.com · exit 1"));
     expect(page.textContent).toContain("sleep 60");
     expect(page.textContent).toContain("Timed out");

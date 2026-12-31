@@ -415,7 +415,9 @@ export default function ChatView(props: ChatViewProps) {
     setThreadWide,
     setThreadFocusRequest,
     compactThread,
-    loadThreads,
+    loadThreads: (group) => {
+      void loadThreads(group);
+    },
     onCloseThread: () => {
       setThreadLocateRequest(null);
       setThreadWaitFocus(null);
@@ -1321,7 +1323,7 @@ export default function ChatView(props: ChatViewProps) {
       (conversationWaiting()?.entries ?? []).find(
         (entry) =>
           entry.kind === waiting.kind &&
-          threadForEntry(entry, group, ports.session.messages()) === thread,
+          threadForEntry(entry, group, ports.session.messages(), summaries()) === thread,
       ) ?? null
     );
   }
@@ -1400,7 +1402,7 @@ export default function ChatView(props: ChatViewProps) {
   // names its Thread; only replies and Thread-anchored Cards open a Thread.
   function jumpThreadOf(entry: AttentionEntry, group: Group): string | null {
     if (entry.kind === "question") {
-      const mapped = threadForEntry(entry, group, ports.session.messages());
+      const mapped = threadForEntry(entry, group, ports.session.messages(), summaries());
       if (mapped !== entry.question.message) return mapped;
       const message = ports.session.messages().find((known) => known.id === entry.question.message);
       return message?.thread_id && message.thread_id !== message.id ? message.thread_id : null;
@@ -1882,6 +1884,9 @@ export default function ChatView(props: ChatViewProps) {
     },
     get activities() {
       return ports.team.group() ? streamActivities() : ports.session.activities();
+    },
+    get onWorkRowDismissed() {
+      return () => composer.focus();
     },
   };
 
@@ -2548,6 +2553,7 @@ export default function ChatView(props: ChatViewProps) {
                       }
                     }}
                     onClose={closeThread}
+                    onRefreshThreads={() => loadThreads(group().id)}
                     onComposerErrorOwned={setThreadOwnsError}
                     onOpenPage={showPage}
                     openedFromBoard={openedThreadFromBoard()}

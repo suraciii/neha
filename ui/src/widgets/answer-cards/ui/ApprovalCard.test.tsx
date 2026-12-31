@@ -459,7 +459,7 @@ describe("ApprovalCard", () => {
       ["process_wake_external", "Background process wake using external content."],
       ["automation", "Automation run requires confirmation."],
       ["automation_external", "Automation run using external content."],
-      ["subagent", "Background subagent run requires confirmation."],
+      ["subagent", "Please confirm this action before work continues."],
       ["external_content", "Uses external content"],
     ] as const;
 
@@ -1830,9 +1830,17 @@ describe("ApprovalCard", () => {
     );
   });
 
-  it("names the Subagent that asks", () => {
+  it("names the purpose of the background work that asks", () => {
     const screen = card({ ...firstUse, subagent_title: "Research" });
-    expect(screen.getByText("From Subagent Research")).toBeTruthy();
+    expect(screen.getByText("For: Research")).toBeTruthy();
+  });
+
+  it("omits an untrustworthy background purpose instead of showing machinery", () => {
+    for (const title of ["", "Subagent", "sub_0123456789", "Retry", "第 3 次"]) {
+      const screen = card({ ...firstUse, subagent_title: title });
+      expect(screen.container.querySelector(".approval__source")).toBeNull();
+      screen.unmount();
+    }
   });
 
   it("names an SSH Home's machine, which the Chat header cannot stand in for", () => {

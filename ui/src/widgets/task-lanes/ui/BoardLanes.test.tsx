@@ -1364,7 +1364,9 @@ describe("BoardTaskLanes quick menu", () => {
     await waitFor(() => expect(document.querySelector('[role="alertdialog"]')).toBeTruthy());
     expect(calls).toHaveLength(1);
     const dialog = document.querySelector<HTMLElement>('[role="alertdialog"]');
-    expect(dialog?.textContent).toContain("This Task is still running");
+    expect(dialog?.textContent).toContain(
+      "This task is still in progress. Marking it complete will stop work on it.",
+    );
     if (!dialog) throw new Error("no complete confirmation dialog");
     const confirm = within(dialog).getByRole("button", { name: "Mark complete" });
     flush(() => fireEvent.click(confirm));
