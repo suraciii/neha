@@ -366,6 +366,9 @@ class ReleaseAndNightlyWorkflowTests(unittest.TestCase):
         self.release_promote = load_yaml(
             REPO_ROOT / ".github" / "workflows" / "release-promote.yml"
         )
+        self.distribute_cdn = load_yaml(
+            REPO_ROOT / ".github" / "workflows" / "distribute-cdn.yml"
+        )
         self.nightly = load_yaml(REPO_ROOT / ".github" / "workflows" / "nightly.yml")
 
     def test_release_promote_is_least_privilege_and_serialized_with_release(self) -> None:
@@ -376,7 +379,7 @@ class ReleaseAndNightlyWorkflowTests(unittest.TestCase):
         )
         self.assertIs(self.release_promote["concurrency"]["cancel-in-progress"], False)
         jobs = self.release_promote["jobs"]
-        self.assertEqual(set(jobs), {"promote"})
+        self.assertEqual(set(jobs), {"promote", "distribute-cdn"})
         perms = jobs["promote"].get("permissions") or {}
         self.assertNotIn("id-token", perms)
         self.assertNotIn("attestations", perms)
@@ -385,11 +388,33 @@ class ReleaseAndNightlyWorkflowTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.assertNotIn("NEHA_RELEASE_SIGNING_KEY", promote_text)
         self.assertNotIn("ANDROID_KEYSTORE", promote_text)
+        self.assertNotIn("secrets: inherit", promote_text)
         uses = [str(step.get("uses", "")) for step in jobs["promote"].get("steps", [])]
         self.assertFalse(
             any(u.startswith("Swatinem/rust-cache") for u in uses),
             "release-promote.yml must not use mutable rust-cache",
         )
+
+    def test_distribute_cdn_is_least_privilege_and_serialized(self) -> None:
+        self.assertEqual(self.distribute_cdn["concurrency"]["group"], "distribute-cdn")
+        self.assertIs(self.distribute_cdn["concurrency"]["cancel-in-progress"], False)
+        jobs = self.distribute_cdn["jobs"]
+        self.assertEqual(set(jobs), {"distribute"})
+        perms = jobs["distribute"].get("permissions") or {}
+        self.assertEqual(perms.get("contents"), "read")
+        self.assertNotIn("packages", perms)
+        self.assertNotIn("id-token", perms)
+        self.assertNotIn("attestations", perms)
+        cdn_text = (
+            REPO_ROOT / ".github" / "workflows" / "distribute-cdn.yml"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn("NEHA_RELEASE_SIGNING_KEY", cdn_text)
+        self.assertNotIn("ANDROID_KEYSTORE", cdn_text)
+        self.assertNotIn("DEPLOY_DISPATCH_TOKEN", cdn_text)
+        release_text = (
+            REPO_ROOT / ".github" / "workflows" / "release.yml"
+        ).read_text(encoding="utf-8")
+        self.assertNotIn("secrets: inherit", release_text)
 
     def test_release_promote_verifies_draft_asset_sizes_and_digests_against_manifest(self) -> None:
         steps = self.release_promote["jobs"]["promote"].get("steps", [])

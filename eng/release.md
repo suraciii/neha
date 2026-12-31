@@ -38,6 +38,25 @@ The release workflow validates the tag format, confirms the tagged commit is on 
 - Missing `NEHA_RELEASE_SIGNING_KEY` must fail the `publish` job, and the generated `manifest.json.sig` must verify against the compiled-in `OFFICIAL_RELEASE_PUBKEY` before upload.
 - Container jobs merge and smoke-test only the immutable `<version>` multi-architecture manifests. Channel tags (`:latest` and `:beta`) are promoted only after every platform asset and signature check passes. A Beta moves `:beta` only when no newer published Beta or Stable release exists; a Stable moves `:latest` only when it is the newest Stable release, and moves `:beta` only when no newer published Beta or Stable release exists.
 
+### Standalone CDN binary distribution (`distribute-cdn.yml`)
+
+GitHub Releases remain the immutable source of truth for all 23 signed release assets. When repository variable `NEHA_RELEASE_BASE_URL` (for example `https://dl.example.com/releases`) and the `RELEASE_R2_*` secrets (`RELEASE_R2_BUCKET`, `RELEASE_R2_ENDPOINT`, `RELEASE_R2_ACCESS_KEY_ID`, `RELEASE_R2_SECRET_ACCESS_KEY`) are configured:
+
+- **Compile-time injection:** `release.yml` injects `NEHA_RELEASE_BASE_URL` into Desktop packaging (`<base>/desktop` generic `electron-updater` feed), Android (`BuildConfig.RELEASE_BASE_URL`), and Rust binaries/containers (`neha::build_info::release_base_url()`, consumed by Local Computer updates, SSH upgrade, `neha downloads sync`, and Web client download links). Leaving `NEHA_RELEASE_BASE_URL` unset keeps all clients on GitHub Releases with zero changes.
+- **Decoupled verification and sync:** `.github/workflows/distribute-cdn.yml` runs automatically after `publish` in `release.yml` and after `promote` in `release-promote.yml` via `workflow_call`, and can also be triggered independently via `workflow_dispatch` to retry, backfill older releases, pre-stage a Draft (`update_latest=false`), or roll back CDN pointers (`force_latest=true`). It holds read-only repository permissions (no signing secrets), downloads all 23 assets from GitHub Releases, verifies `manifest.json.sig` against compiled-in `OFFICIAL_RELEASE_PUBKEY` and every file's SHA-256, then uploads in strict atomic order:
+  1. Immutable versioned assets (`download/v<version>/*` and `desktop/<installer/zip/blockmap>`) with `Cache-Control: public, max-age=31536000, immutable`.
+  2. Mutable channel pointers last (`latest/download/manifest.json`, `latest/download/manifest.json.sig`, `latest/download/android-latest.json`, `latest/stable.json`, `desktop/latest*.yml`, and Beta pointers when applicable) with `Cache-Control: no-cache`.
+- **Filename versioning rule:** Distributable installers and archives always carry their immutable version in the filename so CDN objects stay safely cacheable and `electron-updater` / Android / `neha downloads sync` never collide; extracted executables inside archives keep unversioned names (`neha`, `neha-relay`); external website links should resolve `latest/stable.json` (or redirect to the versioned asset).
+
+### Non-release binary downloads (Nightly / CI Artifacts)
+
+GitHub Actions Artifacts retain non-release Nightly and PR builds for 5 days (requiring an authenticated GitHub CLI session). Humans and agents can fetch and SHA-256-verify any platform bundle with:
+
+```bash
+just nightly-download linux          # or: windows, macos, android, all
+just nightly-download android --run-id <run-id> --out /tmp/neha-nightly --json
+```
+
 ### Progressive same-image rollout (`keep_draft=true` + `release-promote.yml`)
 
 When an operator wants to soak the exact immutable `ghcr.io/suraciii/*:<version>` container images before exposing the public GitHub Release and `:latest` channel tags:
@@ -110,6 +129,12 @@ For a severe blocking defect, yank the faulty release to stop new downloads and 
    ```
 
    Deployments pinned to an immutable version tag must redeploy that previous version explicitly.
-3. **Publish the hotfix**: cut `vYYYY.M.(N+1)` (skipping the faulty number) through the normal release flow. Do not reuse the yanked version or tag.
+3. **Move CDN channel pointers back (when CDN is enabled)**: re-point `/latest/` and `/desktop/latest*.yml` at the previous published Stable release without rebuilding:
+
+   ```bash
+   gh workflow run distribute-cdn.yml -f tag=v<previous-version> -f update_latest=true -f force_latest=true
+   ```
+
+4. **Publish the hotfix**: cut `vYYYY.M.(N+1)` (skipping the faulty number) through the normal release flow. Do not reuse the yanked version or tag.
 
 The container images never self-update, and rolling back a tag does not roll back a database migration. Restore from backup when data compatibility is in doubt.

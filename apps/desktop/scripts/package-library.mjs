@@ -87,6 +87,34 @@ export function flavorBuilderConfig(baseBuild, identity) {
 }
 
 /**
+ * Validates a release or Nightly HTTPS URL (no credentials, query, or fragment)
+ * and strips trailing slashes. Returns null when blank.
+ */
+function parseHttpsFeedUrl(raw, envName) {
+  const value = typeof raw === "string" ? raw.trim() : "";
+  if (value === "") return null;
+  let parsed;
+  try {
+    parsed = new URL(value);
+  } catch {
+    throw new Error(`${envName} is not a valid URL: ${value}`);
+  }
+  if (parsed.protocol !== "https:") {
+    throw new Error(`${envName} must use https: ${value}`);
+  }
+  if (
+    parsed.username ||
+    parsed.password ||
+    parsed.search ||
+    parsed.hash ||
+    /[?#]/.test(value)
+  ) {
+    throw new Error(`${envName} must not include credentials, query, or fragment: ${value}`);
+  }
+  return parsed.toString().replace(/\/+$/, "");
+}
+
+/**
  * Resolves the electron-builder config override for a Nightly build.
  *
  * Returns null when no overlay is needed (stable/beta builds, or Nightly
@@ -101,30 +129,8 @@ export function flavorBuilderConfig(baseBuild, identity) {
  */
 export function nightlyUpdateConfig(env = process.env, { platform = "win", signing = null } = {}) {
   if (releaseChannel(env) !== "nightly") return null;
-  const feedUrl =
-    typeof env.NEHA_NIGHTLY_FEED_URL === "string" ? env.NEHA_NIGHTLY_FEED_URL.trim() : "";
-  if (feedUrl === "") return null;
-  let parsedFeedUrl;
-  try {
-    parsedFeedUrl = new URL(feedUrl);
-  } catch {
-    throw new Error(`NEHA_NIGHTLY_FEED_URL is not a valid URL: ${feedUrl}`);
-  }
-  if (parsedFeedUrl.protocol !== "https:") {
-    throw new Error(`NEHA_NIGHTLY_FEED_URL must use https: ${feedUrl}`);
-  }
-  if (
-    parsedFeedUrl.username ||
-    parsedFeedUrl.password ||
-    parsedFeedUrl.search ||
-    parsedFeedUrl.hash ||
-    /[?#]/.test(feedUrl)
-  ) {
-    throw new Error(
-      `NEHA_NIGHTLY_FEED_URL must not include credentials, query, or fragment: ${feedUrl}`,
-    );
-  }
-  const normalizedFeedUrl = parsedFeedUrl.toString().replace(/\/+$/, "");
+  const normalizedFeedUrl = parseHttpsFeedUrl(env.NEHA_NIGHTLY_FEED_URL, "NEHA_NIGHTLY_FEED_URL");
+  if (normalizedFeedUrl === null) return null;
   if (platform === "darwin" && !(signing?.signed && signing?.notarize)) {
     return { publish: null };
   }
@@ -132,6 +138,37 @@ export function nightlyUpdateConfig(env = process.env, { platform = "win", signi
     publish: [{ provider: "generic", url: normalizedFeedUrl }],
     detectUpdateChannel: false,
   };
+}
+
+/**
+ * Resolves the electron-builder config override for a Stable or Beta release
+ * build when `NEHA_RELEASE_BASE_URL` points at a CDN mirror (for example
+ * `https://dl.example.com/releases`).
+ *
+ * Returns null when `NEHA_RELEASE_BASE_URL` is unset (preserving the default
+ * GitHub Releases provider from `package.json`) or on non-release channels.
+ * `detectUpdateChannel` is disabled so electron-builder always emits
+ * `latest.yml` / `latest-mac.yml` matching the 23-asset release contract; the
+ * CDN distributor publishes `latest*.yml` and `beta*.yml` pointers under
+ * `<NEHA_RELEASE_BASE_URL>/desktop`.
+ */
+export function releaseUpdateConfig(env = process.env) {
+  const channel = releaseChannel(env);
+  if (channel !== "stable" && channel !== "beta") return null;
+  const normalizedBase = parseHttpsFeedUrl(env.NEHA_RELEASE_BASE_URL, "NEHA_RELEASE_BASE_URL");
+  if (normalizedBase === null) return null;
+  return {
+    publish: [{ provider: "generic", url: `${normalizedBase}/desktop` }],
+    detectUpdateChannel: false,
+  };
+}
+
+/**
+ * Resolves the electron-builder publish overlay for the active desktop channel
+ * (Nightly R2 feed or Stable/Beta CDN generic feed), or null for default config.
+ */
+export function desktopUpdateConfig(env = process.env, options = {}) {
+  return nightlyUpdateConfig(env, options) ?? releaseUpdateConfig(env);
 }
 
 /**

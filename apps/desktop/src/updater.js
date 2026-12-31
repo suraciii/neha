@@ -353,10 +353,21 @@ function unsupportedMessage(reason, version = null) {
 }
 
 /**
- * The GitHub publish configuration this app packages with, or null.
+ * The official publish configuration this app packages with, preferring a
+ * packaged generic HTTPS `app-update.yml` (CDN or Nightly feed) and falling
+ * back to `package.json`'s GitHub provider.
+ * @param {unknown} [resourcesPath]
+ * @param {any} [filesystem]
+ * @param {any} [pathModule]
  * @returns {Record<string, any> | null}
  */
-function officialPublish() {
+function officialPublish(resourcesPath, filesystem, pathModule) {
+  if (filesystem && pathModule) {
+    const packaged = readNightlyFeedConfig(resourcesPath, filesystem, pathModule);
+    if (isNightlyFeedConfig(packaged)) {
+      return { provider: "generic", url: packaged.url };
+    }
+  }
   try {
     const publish = require("../package.json").build?.publish?.[0];
     return isPlainRecord(publish) ? publish : null;
@@ -538,7 +549,21 @@ function createUpdater(options) {
   // The packaged app's own publish configuration, read back after a check
   // that temporarily pointed electron-updater at a Space's proxy feed.
   /** @type {Record<string, any> | null} */
-  const officialFeed = officialPublish();
+  const officialFeed = officialPublish(
+    options.resourcesPath ?? process.resourcesPath,
+    fs,
+    path,
+  );
+  const genericReleaseFeed = !nightlyTrack && officialFeed?.provider === "generic";
+  /** @param {boolean} receiveBeta */
+  const applyChannelConfig = (receiveBeta) => {
+    if (!autoUpdater) return;
+    autoUpdater.allowPrerelease = nightlyTrack ? false : receiveBeta;
+    autoUpdater.allowDowngrade = false;
+    if (genericReleaseFeed) {
+      autoUpdater.channel = receiveBeta ? "beta" : "latest";
+    }
+  };
 
   /** @type {{ status: string, currentVersion: string, availableVersion: string | null, progress: number, dismissedVersion: string | null, receiveBeta: boolean, manual: boolean, error: unknown, releaseUrl: string, supported: boolean, reason: string | null, track: "nightly" | "release", nightlyRun: number | null }} */
   const state = {
@@ -973,8 +998,7 @@ function createUpdater(options) {
       // strict SemVer and forward-only ordering, then restore autoDownload and
       // start the normal background download ourselves.
       autoUpdater.autoDownload = false;
-      autoUpdater.allowPrerelease = nightlyTrack ? false : state.receiveBeta;
-      autoUpdater.allowDowngrade = false;
+      applyChannelConfig(state.receiveBeta);
       const result = await autoUpdater.checkForUpdates();
       // A check that finishes after the User starts an install must not take
       // the Installing state, the quit flags, or the installer transaction away.
@@ -1755,8 +1779,7 @@ function createUpdater(options) {
     }
     state.receiveBeta = next;
     if (autoUpdater) {
-      autoUpdater.allowPrerelease = nightlyTrack ? false : next;
-      autoUpdater.allowDowngrade = false;
+      applyChannelConfig(next);
       if (activeTask === null) autoUpdater.autoDownload = nightlyTrack ? true : !next;
     }
     if (!next && state.availableVersion && isPrereleaseVersion(state.availableVersion)) {
@@ -1837,8 +1860,7 @@ function createUpdater(options) {
   if (autoUpdater) {
     autoUpdater.autoDownload = nightlyTrack ? true : !state.receiveBeta;
     autoUpdater.autoInstallOnAppQuit = false;
-    autoUpdater.allowPrerelease = nightlyTrack ? false : state.receiveBeta;
-    autoUpdater.allowDowngrade = false;
+    applyChannelConfig(state.receiveBeta);
   }
 
   return {

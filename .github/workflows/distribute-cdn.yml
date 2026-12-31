@@ -1,0 +1,342 @@
+name: Distribute Release to CDN
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Existing Stable or Beta release tag (vYYYY.M.N or vYYYY.M.N-beta.K) to sync to CDN
+        required: true
+        type: string
+      update_latest:
+        description: Update mutable channel pointers (latest/stable.json, latest/download/*, desktop/latest*.yml)
+        required: false
+        default: true
+        type: boolean
+      force_latest:
+        description: Allow moving channel pointers to an older published release (emergency client rollback)
+        required: false
+        default: false
+        type: boolean
+  workflow_call:
+    inputs:
+      tag:
+        description: Existing Stable or Beta release tag (vYYYY.M.N or vYYYY.M.N-beta.K) to sync to CDN
+        required: true
+        type: string
+      update_latest:
+        description: Update mutable channel pointers after immutable assets upload
+        required: false
+        default: true
+        type: boolean
+      force_latest:
+        description: Allow moving channel pointers to an older published release
+        required: false
+        default: false
+        type: boolean
+    secrets:
+      RELEASE_R2_BUCKET:
+        required: false
+      RELEASE_R2_ENDPOINT:
+        required: false
+      RELEASE_R2_ACCESS_KEY_ID:
+        required: false
+      RELEASE_R2_SECRET_ACCESS_KEY:
+        required: false
+
+permissions:
+  contents: read
+
+concurrency:
+  # Serialize CDN uploads so channel pointers never race across overlapping runs.
+  group: distribute-cdn
+  cancel-in-progress: false
+
+jobs:
+  distribute:
+    name: Verify and sync release assets to CDN
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      actions: read
+    env:
+      CDN_CONFIGURED: ${{ vars.NEHA_RELEASE_BASE_URL != '' && secrets.RELEASE_R2_BUCKET != '' && secrets.RELEASE_R2_ENDPOINT != '' && secrets.RELEASE_R2_ACCESS_KEY_ID != '' && secrets.RELEASE_R2_SECRET_ACCESS_KEY != '' }}
+    steps:
+      - name: Skip cleanly when CDN secrets are not configured
+        if: env.CDN_CONFIGURED != 'true'
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          {
+            echo "## CDN distribution skipped: $INPUT_TAG"
+            echo ""
+            echo "Set repository variable \`NEHA_RELEASE_BASE_URL\` and secrets \`RELEASE_R2_BUCKET\`, \`RELEASE_R2_ENDPOINT\`, \`RELEASE_R2_ACCESS_KEY_ID\`, and \`RELEASE_R2_SECRET_ACCESS_KEY\` to enable CDN syncing."
+          } >> "$GITHUB_STEP_SUMMARY"
+          echo "CDN distribution not configured; skipping sync for $INPUT_TAG."
+
+      - name: Resolve and validate the release tag
+        if: env.CDN_CONFIGURED == 'true'
+        id: tag
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          python3 - "$INPUT_TAG" <<'PY'
+          import re
+          import sys
+
+          tag = sys.argv[1]
+          pattern = r"v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-beta\.(0|[1-9][0-9]*))?"
+          if re.fullmatch(pattern, tag) is None:
+              raise SystemExit(
+                  f"invalid release tag {tag!r}; use vYYYY.M.N or vYYYY.M.N-beta.K"
+              )
+          PY
+          echo "tag=$INPUT_TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Check out the tagged commit
+        if: env.CDN_CONFIGURED == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ steps.tag.outputs.tag }}
+          persist-credentials: false
+
+      - name: Record the validated commit
+        if: env.CDN_CONFIGURED == 'true'
+        id: commit
+        run: |
+          set -euo pipefail
+          sha="$(git rev-parse HEAD)"
+          echo "commit_sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "build_id=${sha:0:12}" >> "$GITHUB_OUTPUT"
+
+      - name: Verify the tagged commit is on main or its release branch and passed CI
+        if: env.CDN_CONFIGURED == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          COMMIT_SHA: ${{ steps.commit.outputs.commit_sha }}
+        run: |
+          set -euo pipefail
+          # Derive the matching release branch strictly from the already-validated
+          # tag before executing any Python code from the checked-out commit.
+          tag_version="${TAG#v}"
+          release_branch="release/${tag_version%%-beta.*}"
+          matched_branches=()
+          main_status="$(gh api "repos/$GH_REPO/compare/refs/heads/main...$COMMIT_SHA" --jq '.status')"
+          if [ "$main_status" = "identical" ] || [ "$main_status" = "behind" ]; then
+            matched_branches+=("main")
+          fi
+          release_status="not found"
+          if rel_out="$(gh api "repos/$GH_REPO/compare/refs/heads/${release_branch}...$COMMIT_SHA" --jq '.status' 2>"$RUNNER_TEMP/release-compare.err")"; then
+            release_status="$rel_out"
+            if [ "$release_status" = "identical" ] || [ "$release_status" = "behind" ]; then
+              matched_branches+=("$release_branch")
+            fi
+          elif ! grep -q "HTTP 404" "$RUNNER_TEMP/release-compare.err"; then
+            cat "$RUNNER_TEMP/release-compare.err" >&2
+            exit 1
+          fi
+          if [ "${#matched_branches[@]}" -eq 0 ]; then
+            echo "::error::Tag $TAG ($COMMIT_SHA) is not on main (status: $main_status) or $release_branch (status: $release_status)."
+            exit 1
+          fi
+          verified_branch=""
+          for candidate in "${matched_branches[@]}"; do
+            all_passed=true
+            for workflow in ci.yml cross-platform.yml; do
+              passed="$(gh run list --repo "$GH_REPO" --branch "$candidate" --workflow "$workflow" --commit "$COMMIT_SHA" \
+                --status completed --json conclusion,event \
+                --jq '[.[] | select(.conclusion == "success" and (.event == "push" or .event == "workflow_dispatch"))] | length')"
+              if [ "${passed:-0}" -lt 1 ]; then
+                all_passed=false
+                break
+              fi
+            done
+            if [ "$all_passed" = "true" ]; then
+              verified_branch="$candidate"
+              break
+            fi
+          done
+          if [ -z "$verified_branch" ]; then
+            echo "::error::Tag $TAG ($COMMIT_SHA) has no passing push/dispatch ci.yml and cross-platform.yml runs on any matching branch (${matched_branches[*]})."
+            exit 1
+          fi
+          echo "verified $TAG ($COMMIT_SHA) is on $verified_branch and passed ci.yml and cross-platform.yml"
+
+      - name: Validate the workspace version
+        if: env.CDN_CONFIGURED == 'true'
+        id: version
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+        run: |
+          set -euo pipefail
+          python3 scripts/android_release.py version \
+            --tag "$TAG" \
+            --cargo Cargo.toml \
+            --github-output "$GITHUB_OUTPUT"
+
+      - name: Validate GitHub Release state and channel flags
+        if: env.CDN_CONFIGURED == 'true'
+        id: channels
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+          PRERELEASE: ${{ steps.version.outputs.prerelease }}
+          UPDATE_LATEST: ${{ inputs.update_latest }}
+          FORCE_LATEST: ${{ inputs.force_latest }}
+        run: |
+          set -euo pipefail
+          gh release view "$TAG" --repo "$GH_REPO" \
+            --json isDraft,isPrerelease,assets > "$RUNNER_TEMP/neha-release.json"
+          python3 - "$RUNNER_TEMP/neha-release.json" "$TAG" "$PRERELEASE" "$UPDATE_LATEST" <<'PY'
+          import json
+          import sys
+
+          with open(sys.argv[1], encoding="utf-8") as source:
+              release = json.load(source)
+          tag, prerelease, update_latest = sys.argv[2:]
+          expected_prerelease = prerelease == "true"
+          if release["isPrerelease"] != expected_prerelease:
+              raise SystemExit(
+                  f"release {tag} isPrerelease={release['isPrerelease']}, but the tag is {prerelease}"
+              )
+          if update_latest == "true" and release["isDraft"]:
+              raise SystemExit(
+                  f"release {tag} is still a draft; set update_latest=false to pre-stage immutable assets or promote the release first"
+              )
+          PY
+
+          if [ "$UPDATE_LATEST" != "true" ]; then
+            promote_stable="false"
+            promote_beta="false"
+          elif [ "$FORCE_LATEST" = "true" ]; then
+            if [ "$PRERELEASE" = "true" ]; then
+              promote_stable="false"
+              promote_beta="true"
+            else
+              promote_stable="true"
+              promote_beta="false"
+            fi
+          else
+            released="$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+              --jq '.[] | select(.draft == false) | .tag_name')"
+            if [ "$PRERELEASE" = "true" ]; then
+              promote_beta="$(printf '%s\n' "$released" | python3 scripts/android_release.py latest --version "$VERSION" --include-prerelease)"
+              promote_stable="false"
+            else
+              promote_stable="$(printf '%s\n' "$released" | python3 scripts/android_release.py latest --version "$VERSION")"
+              promote_beta="$(printf '%s\n' "$released" | python3 scripts/android_release.py latest --version "$VERSION" --include-prerelease)"
+            fi
+          fi
+          echo "promote_stable=$promote_stable" >> "$GITHUB_OUTPUT"
+          echo "promote_beta=$promote_beta" >> "$GITHUB_OUTPUT"
+          echo "CDN channel flags for $TAG: promote_stable=$promote_stable promote_beta=$promote_beta"
+
+      - name: Build the release manifest verifier
+        if: env.CDN_CONFIGURED == 'true'
+        run: cargo build --locked --release -p neha-crypto --bin neha-release-manifest
+
+      - name: Download all 23 release assets and verify Ed25519 signature
+        if: env.CDN_CONFIGURED == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ steps.tag.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+          BUILD_ID: ${{ steps.commit.outputs.build_id }}
+        run: |
+          set -euo pipefail
+          bundle="$RUNNER_TEMP/release-bundle"
+          rm -rf "$bundle"
+          mkdir -p "$bundle"
+          gh release download "$TAG" --repo "$GH_REPO" --dir "$bundle"
+          # Verify Ed25519 signature against compiled-in OFFICIAL_RELEASE_PUBKEY
+          # before uploading any byte to CDN; no signing secret is mounted here.
+          target/release/neha-release-manifest verify \
+            "$bundle/manifest.json" \
+            "$bundle/manifest.json.sig"
+          python3 scripts/distribute_cdn.py verify \
+            --dir "$bundle" \
+            --version "$VERSION" \
+            --build-id "$BUILD_ID"
+
+      - name: Upload verified release bundle to S3/R2 CDN
+        if: env.CDN_CONFIGURED == 'true'
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+          BUILD_ID: ${{ steps.commit.outputs.build_id }}
+          GH_REPO: ${{ github.repository }}
+          NEHA_RELEASE_BASE_URL: ${{ vars.NEHA_RELEASE_BASE_URL }}
+          RELEASE_R2_BUCKET: ${{ secrets.RELEASE_R2_BUCKET }}
+          RELEASE_R2_ENDPOINT: ${{ secrets.RELEASE_R2_ENDPOINT }}
+          AWS_ACCESS_KEY_ID: ${{ secrets.RELEASE_R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.RELEASE_R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_EC2_METADATA_DISABLED: "true"
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          AWS_RESPONSE_CHECKSUM_VALIDATION: when_required
+          PROMOTE_STABLE: ${{ steps.channels.outputs.promote_stable }}
+          PROMOTE_BETA: ${{ steps.channels.outputs.promote_beta }}
+        run: |
+          set -euo pipefail
+          args=(
+            upload
+            --dir "$RUNNER_TEMP/release-bundle"
+            --tag "$TAG"
+            --version "$VERSION"
+            --build-id "$BUILD_ID"
+            --base-url "$NEHA_RELEASE_BASE_URL"
+            --bucket "$RELEASE_R2_BUCKET"
+            --endpoint "$RELEASE_R2_ENDPOINT"
+            --repo "$GH_REPO"
+          )
+          if [ "$PROMOTE_STABLE" = "true" ]; then
+            args+=(--promote-stable)
+          fi
+          if [ "$PROMOTE_BETA" = "true" ]; then
+            args+=(--promote-beta)
+          fi
+          python3 scripts/distribute_cdn.py "${args[@]}"
+
+      - name: Verify live CDN readback
+        if: env.CDN_CONFIGURED == 'true'
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+          NEHA_RELEASE_BASE_URL: ${{ vars.NEHA_RELEASE_BASE_URL }}
+          PROMOTE_STABLE: ${{ steps.channels.outputs.promote_stable }}
+        run: |
+          set -euo pipefail
+          base="${NEHA_RELEASE_BASE_URL%/}"
+          curl -fsSL --retry 3 --max-time 20 "${base}/download/${TAG}/manifest.json" \
+            | python3 -c "import json, sys; m=json.load(sys.stdin); assert m.get('version') == sys.argv[1], m" "$VERSION"
+          if [ "$PROMOTE_STABLE" = "true" ]; then
+            curl -fsSL --retry 3 --max-time 20 "${base}/latest/stable.json" \
+              | python3 -c "import json, sys; p=json.load(sys.stdin); assert p.get('version') == sys.argv[1], p" "$VERSION"
+          fi
+          echo "verified live CDN readback under ${base}"
+
+      - name: Summarize CDN distribution
+        if: env.CDN_CONFIGURED == 'true'
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          VERSION: ${{ steps.version.outputs.version }}
+          NEHA_RELEASE_BASE_URL: ${{ vars.NEHA_RELEASE_BASE_URL }}
+          PROMOTE_STABLE: ${{ steps.channels.outputs.promote_stable }}
+          PROMOTE_BETA: ${{ steps.channels.outputs.promote_beta }}
+        run: |
+          set -euo pipefail
+          base="${NEHA_RELEASE_BASE_URL%/}"
+          {
+            echo "## CDN distribution completed: $TAG"
+            echo ""
+            echo "- Immutable release URL: \`${base}/download/${TAG}/\`"
+            echo "- Desktop updater feed: \`${base}/desktop/\`"
+            echo "- Pointers updated: \`promote_stable=$PROMOTE_STABLE\`, \`promote_beta=$PROMOTE_BETA\`"
+          } >> "$GITHUB_STEP_SUMMARY"

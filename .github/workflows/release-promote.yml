@@ -31,6 +31,8 @@ jobs:
       contents: write
       packages: write
       actions: read
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
     steps:
       - name: Resolve and validate the release tag
         id: tag
@@ -464,3 +466,20 @@ jobs:
             echo "- Channel flags: \`latest=$LATEST\`, \`beta=$BETA\`"
             echo "- Deployment dispatch requested: \`$NOTIFY_DEPLOY\`"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  distribute-cdn:
+    name: Distribute release to CDN
+    needs: [promote]
+    if: vars.NEHA_RELEASE_BASE_URL != ''
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/distribute-cdn.yml
+    with:
+      tag: ${{ needs.promote.outputs.tag }}
+      update_latest: true
+    secrets:
+      RELEASE_R2_BUCKET: ${{ secrets.RELEASE_R2_BUCKET }}
+      RELEASE_R2_ENDPOINT: ${{ secrets.RELEASE_R2_ENDPOINT }}
+      RELEASE_R2_ACCESS_KEY_ID: ${{ secrets.RELEASE_R2_ACCESS_KEY_ID }}
+      RELEASE_R2_SECRET_ACCESS_KEY: ${{ secrets.RELEASE_R2_SECRET_ACCESS_KEY }}

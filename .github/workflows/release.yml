@@ -292,6 +292,7 @@ jobs:
       CARGO_INCREMENTAL: "0"
       NEHA_BUILD_ID: ${{ needs.validate.outputs.build_id }}
       NEHA_RELEASE_CHANNEL: ${{ needs.validate.outputs.prerelease == 'true' && 'beta' || 'stable' }}
+      NEHA_RELEASE_BASE_URL: ${{ vars.NEHA_RELEASE_BASE_URL }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -599,6 +600,7 @@ jobs:
       CARGO_INCREMENTAL: "0"
       NEHA_BUILD_ID: ${{ needs.validate.outputs.build_id }}
       NEHA_RELEASE_CHANNEL: ${{ needs.validate.outputs.prerelease == 'true' && 'beta' || 'stable' }}
+      NEHA_RELEASE_BASE_URL: ${{ vars.NEHA_RELEASE_BASE_URL }}
       VERSION: ${{ needs.validate.outputs.version }}
       TAG: ${{ needs.validate.outputs.tag }}
     steps:
@@ -932,6 +934,7 @@ jobs:
     env:
       NEHA_BUILD_ID: ${{ needs.validate.outputs.build_id }}
       NEHA_RELEASE_CHANNEL: ${{ needs.validate.outputs.prerelease == 'true' && 'beta' || 'stable' }}
+      NEHA_RELEASE_BASE_URL: ${{ vars.NEHA_RELEASE_BASE_URL }}
       VERSION: ${{ needs.validate.outputs.version }}
       TAG: ${{ needs.validate.outputs.tag }}
     steps:
@@ -1068,6 +1071,7 @@ jobs:
     env:
       NEHA_BUILD_ID: ${{ needs.validate.outputs.build_id }}
       NEHA_RELEASE_CHANNEL: ${{ needs.validate.outputs.prerelease == 'true' && 'beta' || 'stable' }}
+      NEHA_RELEASE_BASE_URL: ${{ vars.NEHA_RELEASE_BASE_URL }}
       VERSION: ${{ needs.validate.outputs.version }}
       TAG: ${{ needs.validate.outputs.tag }}
     steps:
@@ -1201,6 +1205,7 @@ jobs:
           PLATFORMS: linux/amd64
           NEHA_BUILD_ID: ${{ needs.validate.outputs.build_id }}
           NEHA_RELEASE_CHANNEL: ${{ needs.validate.outputs.prerelease == 'true' && 'beta' || 'stable' }}
+          NEHA_RELEASE_BASE_URL: ${{ vars.NEHA_RELEASE_BASE_URL }}
         with:
           files: deploy/docker-bake.hcl
           targets: space
@@ -1285,6 +1290,7 @@ jobs:
           PLATFORMS: linux/arm64
           NEHA_BUILD_ID: ${{ needs.validate.outputs.build_id }}
           NEHA_RELEASE_CHANNEL: ${{ needs.validate.outputs.prerelease == 'true' && 'beta' || 'stable' }}
+          NEHA_RELEASE_BASE_URL: ${{ vars.NEHA_RELEASE_BASE_URL }}
         with:
           files: deploy/docker-bake.hcl
           targets: space
@@ -1404,6 +1410,7 @@ jobs:
       NEHA_ANDROID_VERSION_NAME: ${{ needs.validate.outputs.version }}
       NEHA_ANDROID_VERSION_CODE: ${{ needs.validate.outputs.version_code }}
       NEHA_ANDROID_UPDATE_CHANNEL: ${{ needs.validate.outputs.prerelease == 'true' && 'beta' || 'stable' }}
+      NEHA_RELEASE_BASE_URL: ${{ vars.NEHA_RELEASE_BASE_URL }}
     steps:
       - name: Require Android release signing secrets
         env:
@@ -1824,3 +1831,20 @@ jobs:
             -f "client_payload[image_tag]=${VERSION}" \
             -F "client_payload[prerelease]=${PRERELEASE}" \
             -F "client_payload[latest]=${LATEST}"
+
+  distribute-cdn:
+    name: Distribute release to CDN
+    needs: [validate, publish]
+    if: needs.validate.outputs.keep_draft != 'true' && vars.NEHA_RELEASE_BASE_URL != ''
+    permissions:
+      contents: read
+      actions: read
+    uses: ./.github/workflows/distribute-cdn.yml
+    with:
+      tag: ${{ needs.validate.outputs.tag }}
+      update_latest: true
+    secrets:
+      RELEASE_R2_BUCKET: ${{ secrets.RELEASE_R2_BUCKET }}
+      RELEASE_R2_ENDPOINT: ${{ secrets.RELEASE_R2_ENDPOINT }}
+      RELEASE_R2_ACCESS_KEY_ID: ${{ secrets.RELEASE_R2_ACCESS_KEY_ID }}
+      RELEASE_R2_SECRET_ACCESS_KEY: ${{ secrets.RELEASE_R2_SECRET_ACCESS_KEY }}

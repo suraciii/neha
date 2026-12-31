@@ -58,10 +58,14 @@ final class AppUpdater {
     private static final int MAX_MANIFEST_BYTES = 16 * 1024;
     private static final int MAX_FEED_BYTES = 256 * 1024;
     private static final int MAX_REDIRECTS = 5;
+    private static final String RELEASE_BASE_URL =
+        BuildConfig.RELEASE_BASE_URL.replaceAll("/+$", "");
     private static final String MANIFEST_URL =
-        "https://github.com/suraciii/neha/releases/latest/download/android-latest.json";
+        RELEASE_BASE_URL + "/latest/download/android-latest.json";
+    private static final String BETA_POINTER_URL =
+        RELEASE_BASE_URL + "/latest/beta.json";
     private static final String BETA_FEED_URL =
-        "https://github.com/suraciii/neha/releases.atom";
+        RELEASE_BASE_URL + ".atom";
 
     private static WeakReference<AppUpdater> active = new WeakReference<>(null);
     private static final AtomicInteger NEXT_INSTALL_SESSION = new AtomicInteger();
@@ -532,7 +536,7 @@ final class AppUpdater {
             String newest = fetchBetaVersion();
             if (newest != null) {
                 UpdateManifest beta = fetchManifestAt(
-                    "https://github.com/suraciii/neha/releases/download/v" + newest + "/android-latest.json"
+                    RELEASE_BASE_URL + "/download/v" + newest + "/android-latest.json"
                 );
                 if (beta != null && newest.equals(beta.version())) return beta;
             }
@@ -543,14 +547,18 @@ final class AppUpdater {
     }
 
     /**
-     * The greatest published release named by the releases feed.
+     * The greatest published release named by the releases feed or CDN beta pointer.
      *
-     * <p>The feed lists every release, so scanning every title makes a late
-     * maintenance release or a re-ordered Beta entry harmless.
+     * <p>Tries the GitHub releases atom feed first; when absent (such as on a
+     * static CDN mirror), reads {@code latest/beta.json}.
      */
     private String fetchBetaVersion() throws IOException {
         String feed = fetchText(BETA_FEED_URL, MAX_FEED_BYTES);
-        return UpdateManifest.newestVersion(feed);
+        if (feed != null) {
+            return UpdateManifest.newestVersion(feed);
+        }
+        String pointer = fetchText(BETA_POINTER_URL, MAX_MANIFEST_BYTES);
+        return UpdateManifest.parseChannelPointerVersion(pointer);
     }
 
     private UpdateManifest fetchManifestAt(String address) throws IOException {
@@ -713,7 +721,7 @@ final class AppUpdater {
         File apk = new File(cacheDirectory, UpdatePolicy.apkName(manifest.version()));
         HttpURLConnection connection = null;
         try {
-            connection = openConnection(manifest.apkUrl(), true);
+            connection = openConnection(manifest.apkUrl(RELEASE_BASE_URL), true);
             downloadConnection = connection;
             long declared = connection.getContentLengthLong();
             if (declared >= 0 && declared != manifest.size()) throw new VerificationFailed();

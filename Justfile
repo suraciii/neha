@@ -85,6 +85,11 @@ release-cut version *args:
 release-notes version *args:
     @PYTHONDONTWRITEBYTECODE=1 python3 scripts/release_prep.py render-notes {{quote(version)}} {{args}}
 
+# Download non-release Nightly/CI installers or binaries from GitHub Actions Artifacts.
+[group('release')]
+nightly-download platform='linux' *args:
+    @PYTHONDONTWRITEBYTECODE=1 python3 scripts/download_nightly.py --platform {{quote(platform)}} {{args}}
+
 # --- Static and domain checks ---
 
 # Check formatting without modifying files.
@@ -333,10 +338,12 @@ check-ci-changes:
 check-local-dx:
     PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_local_dx.py
 
-# Verify release preflight and version-cut helpers.
+# Verify release preflight, version-cut, CDN distribution, and nightly download helpers.
 [group('check')]
 check-release-prep:
     PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_release_prep.py -v
+    PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_distribute_cdn.py -v
+    PYTHONDONTWRITEBYTECODE=1 python3 scripts/test_download_nightly.py -v
 
 # Check the N-1 generator's later-edit, stale-origin, and shallow cases.
 [group('check')]

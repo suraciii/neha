@@ -6,6 +6,7 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   cargoProfileDirectory,
+  desktopUpdateConfig,
   identityForFlavor,
   isPrerelease,
   nightlyUpdateConfig,
@@ -550,7 +551,7 @@ function main() {
   cleanAppDirectories(path.join(desktop, "dist"), options.arch, identity.id);
   const updateConfig = identity.isDev
     ? null
-    : nightlyUpdateConfig(process.env, { platform: "darwin", signing });
+    : desktopUpdateConfig(process.env, { platform: "darwin", signing });
   const updateManifest =
     !identity.isDev && !(updateConfig !== null && updateConfig.publish === null);
   const flavorConfig =
