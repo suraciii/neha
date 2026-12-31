@@ -343,8 +343,8 @@ export default function ChannelsSection(props: {
     return (
       weixin !== null &&
       telegram !== null &&
-      weixin.status === "active" &&
-      telegram.status === "active" &&
+      effectiveChannelStatus(weixin) === "active" &&
+      effectiveChannelStatus(telegram) === "active" &&
       syncModeOf(weixin) === "smart" &&
       syncModeOf(telegram) === "smart"
     );

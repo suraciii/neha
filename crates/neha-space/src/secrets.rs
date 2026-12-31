@@ -1000,10 +1000,7 @@ pub(crate) fn existing_master_key_at(
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(SecretsError::Io(error)),
     };
-    bytes
-        .try_into()
-        .map(Some)
-        .map_err(|_| SecretsError::Corrupt)
+    bytes.try_into().map(Some).map_err(|_| SecretsError::Key)
 }
 
 /// Resolves an existing Space master key without creating directories or
@@ -1487,7 +1484,7 @@ fn load_or_create_master_key(
 ) -> Result<[u8; KEY_BYTES], SecretsError> {
     if path.exists() {
         let bytes = fs::read(path)?;
-        return bytes.try_into().map_err(|_| SecretsError::Corrupt);
+        return bytes.try_into().map_err(|_| SecretsError::Key);
     }
 
     let mut key = [0_u8; KEY_BYTES];
@@ -2484,5 +2481,33 @@ mod tests {
             .unwrap(),
             None
         );
+    }
+
+    #[test]
+    fn malformed_or_truncated_master_key_returns_key_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let secrets_dir = dir.path().join("secrets");
+        std::fs::create_dir_all(&secrets_dir).unwrap();
+        let key_path = secrets_dir.join("master.key");
+
+        for bad_bytes in [&[][..], &[0x11_u8; 16][..]] {
+            std::fs::write(&key_path, bad_bytes).unwrap();
+            assert!(
+                matches!(
+                    super::existing_master_key_at(dir.path()),
+                    Err(SecretsError::Key)
+                ),
+                "existing_master_key_at should return SecretsError::Key for {} bytes",
+                bad_bytes.len()
+            );
+            assert!(
+                matches!(
+                    super::load_or_create_master_key(&key_path, super::SecretDurability::Fast),
+                    Err(SecretsError::Key)
+                ),
+                "load_or_create_master_key should return SecretsError::Key for {} bytes",
+                bad_bytes.len()
+            );
+        }
     }
 }

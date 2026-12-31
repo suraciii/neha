@@ -3694,6 +3694,142 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn reconcile_pauses_truncated_master_key_and_auto_recovers() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let store = HostStore::open(directory.path())
+            .await
+            .expect("the Host store");
+        let hosting = Hosting::for_test(
+            Config {
+                root: directory.path().to_path_buf(),
+                storage: Storage::Local,
+                domain: "localhost".to_owned(),
+                origin: "http://localhost".to_owned(),
+                external_origin: None,
+                ui: None,
+                multi_space: false,
+                worker_config: None,
+                mailer: None,
+            },
+            store,
+        );
+        let owner = hosting
+            .cp
+            .store()
+            .create_account("channel-owner@example.com", "Owner", "unused", true, 1)
+            .await
+            .expect("the Owner Account");
+        let space = hosting
+            .cp
+            .store()
+            .insert_space(
+                Id::new(),
+                "channel-truncated-key",
+                "Channel Space",
+                owner.id,
+            )
+            .await
+            .expect("a Space");
+        hosting
+            .cp
+            .spaces()
+            .activate_space(space.id)
+            .await
+            .expect("the Space is active");
+        let runtime = hosting
+            .open_runtime(&space.address)
+            .await
+            .expect("the Space opens");
+        let user = {
+            let state = neha_space::server::test_support::state(&runtime.server);
+            let state = state.read().expect("the Space state");
+            *state.users.keys().next().expect("the Space has a User")
+        };
+        let connection = Id::new();
+        let secret_name = neha_space::channel::secret_name_for("weixin", connection);
+        neha_space::server::test_support::secrets_for_test(&runtime.server)
+            .store_named_secret(&secret_name, b"wx-token-123")
+            .await
+            .expect("stored secret");
+        let now = super::now_micros();
+        runtime
+            .server
+            .store
+            .record()
+            .save_channel_connection(neha_record_sql::store::StoredChannelConnection {
+                id: connection,
+                user_id: user,
+                channel_kind: "weixin".to_owned(),
+                target_bot_id: None,
+                external_bot_id: "bot@im.bot".to_owned(),
+                external_user_id: "user@im.wechat".to_owned(),
+                base_url: "http://127.0.0.1:1".to_owned(),
+                sync_cursor: String::new(),
+                last_context_token: String::new(),
+                last_inbound_at: None,
+                sync_mode: "smart".to_owned(),
+                status: super::STATUS_ACTIVE.to_owned(),
+                token_generation: 1,
+                paused_until: None,
+                last_error: None,
+                poller_pod_id: None,
+                poller_lease_until: None,
+                created_at: now,
+                updated_at: now,
+            })
+            .await
+            .expect("saved connection");
+        drop(runtime);
+        hosting.stop_space_runtime(space.id).await;
+        let space_path = hosting.space_path(space.id);
+
+        // Truncate master.key to simulate a half-written or malformed key file.
+        let master_key_path = space_path.join("secrets/master.key");
+        let saved_master_key = std::fs::read(&master_key_path).expect("saved master key");
+        std::fs::write(&master_key_path, &saved_master_key[..16]).expect("truncated master key");
+
+        let mut manager = Manager::new(Arc::downgrade(&hosting));
+        manager.reconcile(&hosting).await.expect("first reconcile");
+        assert!(
+            manager.tasks.is_empty(),
+            "poller must not start with truncated master key"
+        );
+
+        let offline = hosting.offline_space(space.id).await.unwrap();
+        let row = offline.connection(connection).await.unwrap().unwrap();
+        assert_eq!(row.status, super::STATUS_PAUSED);
+        assert_eq!(
+            row.last_error.as_deref(),
+            Some(super::ERROR_CREDENTIALS_UNAVAILABLE)
+        );
+        assert!(row.paused_until.is_some());
+
+        // Restore master.key and expire pause: reconcile auto-recovers to active.
+        std::fs::write(&master_key_path, saved_master_key).expect("restored master key");
+        offline
+            .set_status(
+                connection,
+                1,
+                super::STATUS_PAUSED,
+                Some(super::ERROR_CREDENTIALS_UNAVAILABLE),
+                Some(1),
+            )
+            .await
+            .unwrap();
+        manager
+            .reconcile(&hosting)
+            .await
+            .expect("recovery reconcile");
+        let recovered = offline.connection(connection).await.unwrap().unwrap();
+        assert_eq!(recovered.status, super::STATUS_ACTIVE);
+        assert_eq!(recovered.last_error, None);
+        assert_eq!(recovered.paused_until, None);
+        assert!(manager.tasks.contains_key(&(space.id, connection)));
+
+        manager.stop_all().await;
+    }
+
+    #[tokio::test]
     async fn reconcile_marks_missing_token_secret_reauth_required() {
         let directory = tempfile::tempdir().expect("a temporary directory");
         let store = HostStore::open(directory.path())

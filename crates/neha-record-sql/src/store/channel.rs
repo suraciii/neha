@@ -338,7 +338,8 @@ pub async fn resume_channel_inbound(
     Ok(exec.execute(q).await? > 0)
 }
 
-/// Writes one connection's status only while its token generation is current.
+/// Writes one connection's status only while its token generation is current
+/// and the transition from its existing status is permitted.
 pub async fn update_channel_status(
     exec: &mut DbExec<'_>,
     id: Id,
@@ -362,6 +363,18 @@ pub async fn update_channel_status(
         .bind(id)
         .push(" AND token_generation = ")
         .bind(generation);
+    match status {
+        "paused" => {
+            q.push(" AND status IN ('active', 'paused')");
+        }
+        "reauth_required" => {
+            q.push(" AND status != 'disabled'");
+        }
+        "active" => {
+            q.push(" AND status = 'paused'");
+        }
+        _ => {}
+    }
     Ok(exec.execute(q).await? > 0)
 }
 

@@ -171,7 +171,7 @@ use super::{
 
 use super::channel::{
     ChannelCommand, ChannelName, bot_id_by_name_or_id, confirm_disconnect, qr_lifetime,
-    status_label, target_label,
+    status_label, target_label, write_status_to,
 };
 use super::chats::{
     action_hint, canvas_read_text, chat_list_row, chat_read_rows, group_read_rows,
@@ -3360,6 +3360,40 @@ fn channel_status_label_keeps_paused_apart_from_the_window() {
     let mut disconnected = channel_summary("disabled");
     disconnected.connected = false;
     assert_eq!(status_label(&disconnected), "disconnected");
+}
+
+#[test]
+fn channel_status_label_and_output_reflect_interrupted_active_connections() {
+    let mut interrupted = channel_summary("active");
+    interrupted.last_error = Some("  upstream_unreachable  ".to_owned());
+    assert_eq!(status_label(&interrupted), "paused");
+
+    let mut rendered = Vec::new();
+    write_status_to(&mut rendered, &interrupted).unwrap();
+    let text = String::from_utf8(rendered).unwrap();
+    assert!(text.contains("WeChat (ClawBot): paused\n"), "{text}");
+    assert!(
+        text.contains("  Last error: upstream_unreachable\n"),
+        "{text}"
+    );
+
+    // The underlying JSON wire payload keeps the raw status untouched.
+    let json = serde_json::to_value(&interrupted).unwrap();
+    assert_eq!(json["status"], "active");
+
+    // Whitespace-only last_error strings keep the connection connected and omit the error line.
+    let mut blank_error = channel_summary("active");
+    blank_error.last_error = Some("   \t ".to_owned());
+    assert_eq!(status_label(&blank_error), "connected");
+
+    let mut rendered_blank = Vec::new();
+    write_status_to(&mut rendered_blank, &blank_error).unwrap();
+    let blank_text = String::from_utf8(rendered_blank).unwrap();
+    assert!(
+        blank_text.contains("WeChat (ClawBot): connected\n"),
+        "{blank_text}"
+    );
+    assert!(!blank_text.contains("Last error:"), "{blank_text}");
 }
 
 #[test]
