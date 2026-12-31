@@ -32,21 +32,30 @@
      a note takes 4px under the title with no bottom margin. Other settings
      panes keep the generic rhythm above. */
 
-  .settings-section.settings-section--preferences {
+  .settings-section:is(.settings-section--preferences, .settings-section--labs) {
+    grid-template-columns: minmax(0, 1fr);
     row-gap: var(--gap-cluster);
   }
 
-  .settings-section--preferences > .settings-group + .settings-group {
+  .settings-section--preferences > .settings-group + .settings-group,
+  .settings-section--labs > .settings-group + .settings-group {
     margin-top: 0;
     padding-top: var(--gap-group);
+    border-top: 1px solid var(--line);
+  }
+
+  .settings-section--labs > .panel__note:first-of-type {
+    margin-bottom: var(--sp-2);
   }
 
   .settings-section--preferences .settings-group__title,
-  .settings-section--preferences .settings-group__note {
+  .settings-section--preferences .settings-group__note,
+  .settings-section--labs :is(.settings-group__title, .settings-group__note) {
     margin-bottom: 0;
   }
 
-  .settings-section--preferences .settings-group__title + .settings-group__note {
+  .settings-section--preferences .settings-group__title + .settings-group__note,
+  .settings-section--labs .settings-group__title + .settings-group__note {
     margin-top: var(--gap-detail);
   }
 
@@ -60,12 +69,23 @@
   /* A Space policy's confirmation belongs under its own row, not to the pane:
      it takes its own full-width line directly under that row. */
 
-  .settings-policies .switch-row__feedback {
+  .settings-policies .switch-row__feedback,
+  .settings-section--labs .switch-row__feedback {
     grid-column: 1 / -1;
     width: 100%;
+    min-width: 0;
   }
 
-  .settings-policies .switch-row__feedback .inline-confirm {
+  .settings-policies .switch-row__feedback .inline-confirm,
+  .settings-section--labs .inline-confirm {
+    margin-top: var(--sp-1);
+  }
+
+  .settings-section--labs .inline-confirm__hint {
+    text-wrap: balance;
+  }
+
+  .settings-section--labs .switch-row__feedback .banner {
     margin-top: var(--sp-1);
   }
 
@@ -131,8 +151,77 @@
   }
 
   @media (max-width: 900px) {
+    .settings-section--preferences .detail-row--inline:not(.switch-row) {
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center;
+      column-gap: var(--gap-cluster);
+    }
+
+    .settings-section--preferences .detail-row--inline:not(.switch-row) .detail-row__value {
+      justify-self: end;
+    }
+
+    .settings-section--preferences :is(.preferences-row--mode, .preferences-row--shortcut) {
+      grid-template-columns: minmax(0, 1fr);
+      row-gap: var(--gap-cluster);
+    }
+
+    .settings-section--preferences
+      :is(.preferences-row--mode, .preferences-row--shortcut)
+      .detail-row__value {
+      justify-self: stretch;
+    }
+
+    html:lang(en) .settings-section--preferences .preferences-row--appearance {
+      grid-template-columns: minmax(0, 1fr);
+      row-gap: var(--gap-cluster);
+    }
+
+    html:lang(en) .settings-section--preferences .preferences-row--appearance .detail-row__value {
+      justify-self: stretch;
+    }
+
+    .settings-section--preferences .segmented {
+      height: var(--h-ctl-lg);
+    }
+
+    .settings-section--preferences [data-preferences-anchor="reload"] .detail-row--inline {
+      grid-template-columns: minmax(0, 1fr) auto;
+      align-items: center;
+      column-gap: var(--sp-5);
+    }
+
     .settings-fold__summary {
       min-height: var(--h-ctl-lg);
+    }
+  }
+
+  @media (max-width: 360px) {
+    .settings-section--preferences :is(.preferences-row--appearance, .preferences-row--timezone) {
+      grid-template-columns: minmax(0, 1fr);
+      row-gap: var(--gap-cluster);
+    }
+
+    .settings-section--preferences
+      :is(.preferences-row--appearance, .preferences-row--timezone)
+      .detail-row__value {
+      justify-self: stretch;
+    }
+
+    .settings-section--preferences .segmented__item {
+      padding-inline: var(--sp-2);
+    }
+
+    .settings-section--preferences .preferences-row--timezone .time-zone-picker .combobox__trigger {
+      min-width: 0;
+    }
+
+    .settings-section--preferences [data-preferences-anchor="reload"] .detail-row--inline {
+      column-gap: var(--sp-3);
+    }
+
+    .settings-section--labs .inline-confirm__actions .btn {
+      padding-inline: var(--sp-2);
     }
   }
 

@@ -18,9 +18,13 @@ export default function DetailRow(props: {
   rel?: string;
   title?: string;
   children?: JSX.Element;
+  /** Optional full-width feedback row below the label and value columns. */
+  feedback?: JSX.Element;
 }) {
   const value = children(() => props.children);
   const hasValue = () => value.toArray().length > 0;
+  const feedback = children(() => props.feedback);
+  const hasFeedback = () => feedback.toArray().length > 0;
   const className = () =>
     ["detail-row", props.href ? "detail-row--link" : "", props.class ?? ""]
       .filter(Boolean)
@@ -43,6 +47,9 @@ export default function DetailRow(props: {
       </div>
       <Show when={hasValue()}>
         <div class="detail-row__value">{value()}</div>
+      </Show>
+      <Show when={hasFeedback()}>
+        <div class="detail-row__feedback">{feedback()}</div>
       </Show>
     </>
   );

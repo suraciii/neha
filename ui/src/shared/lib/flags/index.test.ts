@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { LabFlagView } from "@/shared/api";
 import {
+  hasLabsSection,
   isFeatureEnabled,
   knownLabs,
   LAB_COPY,
@@ -94,6 +95,7 @@ describe("feature flag helpers", () => {
         {
           title: "settings.labs.voiceLiveTalker.title",
           description: "settings.labs.voiceLiveTalker.description",
+          requires: "voice_realtime",
         },
       ],
       [
@@ -126,5 +128,47 @@ describe("feature flag helpers", () => {
       title: "settings.labs.interactiveWidgets.title",
       description: "settings.labs.interactiveWidgets.description",
     });
+  });
+
+  it("derives the Labs section visibility from visible Labs, Desktop companion, and read errors", () => {
+    const base = {
+      labs: [] as LabFlagView[],
+      soloLocal: false,
+      desktop: false,
+      companionSupported: false,
+      flagsStatus: "ready" as const,
+    };
+    expect(hasLabsSection(base)).toBe(false);
+    expect(
+      hasLabsSection({
+        ...base,
+        labs: [
+          {
+            key: "voice_realtime",
+            scope: "user",
+            enabled: false,
+            base_enabled: false,
+            can_edit: true,
+            locked_off: false,
+            reason: "default",
+          },
+        ],
+      }),
+    ).toBe(true);
+    const spaceLab: LabFlagView = {
+      key: "webhook_triggers",
+      scope: "space",
+      enabled: false,
+      base_enabled: false,
+      can_edit: true,
+      locked_off: false,
+      reason: "default",
+    };
+    expect(hasLabsSection({ ...base, labs: [spaceLab] })).toBe(true);
+    expect(hasLabsSection({ ...base, labs: [spaceLab], soloLocal: true })).toBe(true);
+    expect(hasLabsSection({ ...base, desktop: true, companionSupported: true })).toBe(true);
+    expect(hasLabsSection({ ...base, desktop: true, companionSupported: false })).toBe(false);
+    expect(hasLabsSection({ ...base, flagsStatus: "error" })).toBe(true);
+    expect(hasLabsSection({ ...base, flagsStatus: "error", copyMap: {} })).toBe(false);
   });
 });

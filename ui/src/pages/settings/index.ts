@@ -26,5 +26,9 @@ export {
 export type { SettingsState, SharedSettingsReads } from "./model/store";
 export { emptySettingsState } from "./model/store";
 export { mergeEntries } from "./model/vault";
+export {
+  type CompanionSettingsController,
+  createCompanionSettingsController,
+} from "./ui/settings/companionSettings";
 // The Settings dialog is a cold path: its model, views, and styles load on first open.
 export const SettingsPage = lazy(() => import("./ui/SettingsPage"));

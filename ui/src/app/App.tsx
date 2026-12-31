@@ -91,6 +91,7 @@ import {
   clearComputerDetailRequest,
   clearModelConfigRequest,
   clearPreferencesAnchorRequest,
+  createCompanionSettingsController,
   emptySettingsState,
   mergeEntries,
   requestComputerMcpDraft,
@@ -143,8 +144,8 @@ import {
 import { messageFor } from "@/shared/lib/errors";
 import {
   channelsEnabled,
-  knownLabs,
   LAB_COPY,
+  hasLabsSection as labsSectionVisible,
   tempChatLinksEnabled,
   webhookTriggersEnabled,
 } from "@/shared/lib/flags";
@@ -178,6 +179,7 @@ export default function App() {
   const [chatState, setChatState] = createStore<ChatState>(emptyChatState());
   const [settingsState, setSettingsState] = createStore<SettingsState>(emptySettingsState());
   const [shellState, setShellState] = createStore<ShellState>(emptyShellState());
+  const companionSettings = createCompanionSettingsController();
   // Writes one slice's fields. Solid 2's store setter takes an updater, so a
   // patch is assigned into the draft; the page slice owns the shape.
   function updateChat(patch: Partial<ChatState>) {
@@ -428,12 +430,16 @@ export default function App() {
     soloLocal,
     ready: () => session?.ready() ?? false,
     featureFlags: () => shellState.featureFlags,
-    flagsLoaded: () => shellState.flagsStatus !== "idle",
-    hasVisibleSpaceLabs: () =>
-      knownLabs(
-        shellState.labs.filter((lab) => lab.scope === "space"),
-        LAB_COPY,
-      ).length > 0,
+    flagsLoaded: () => shellState.flagsStatus !== "idle" && companionSettings.ready(),
+    hasLabsSection: () =>
+      labsSectionVisible({
+        labs: shellState.labs,
+        copyMap: LAB_COPY,
+        soloLocal: soloLocal(),
+        desktop: companionSettings.desktop(),
+        companionSupported: companionSettings.settings()?.supported === true,
+        flagsStatus: shellState.flagsStatus,
+      }),
     dismissUnrecordedOverlays: () => dismissUnrecordedOverlays(),
   });
   const {
@@ -2773,6 +2779,7 @@ export default function App() {
                                 flagsStatus={shellState.flagsStatus}
                                 onSetLab={(key, enabled) => recordFeed.setLabFlag(key, enabled)}
                                 onRetryFlags={() => recordFeed.loadFeatureFlags()}
+                                companion={companionSettings}
                               />
                             </Loading>
                           </Show>

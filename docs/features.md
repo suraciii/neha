@@ -36,14 +36,14 @@ Neha ships the following personal experimental features (off by default):
 Neha ships the following Space experimental features (off by default):
 
 - `bot_temp_chat_link` — 24-hour revocable text-only Temporary chat links for Bots on Hosted Deployments with a configured public origin.
-- `webhook_triggers` — Webhook triggers for Automations: authenticated requests from external apps and scripts start a saved Automation. A Space Owner or Admin enables it for the Space in **Settings → Preferences → Experimental features**.
+- `webhook_triggers` — Webhook triggers for Automations: authenticated requests from external apps and scripts start a saved Automation. A Space Owner or Admin enables it for the Space in **Settings → Experimental features**.
 
-When a build ships user-facing experimental features, **Settings → Preferences** groups them by who they affect:
+When a build ships user-facing experimental features, **Settings → Experimental features** groups them by who they affect:
 
-- **Personal experimental features** appear under **Experimental features** in **Settings → Preferences** when any are available. Each User toggles them for their own account.
-- On a multi-member or Hosted Space, **Space experimental features** follow the personal group at the bottom of the same page. The Space Owner and Admins can toggle them for every Member in the Space; other Members see the current state read-only.
-- In a single-person Local Space, both scopes fold into one **Experimental features** group in **Settings → Preferences**.
-- When no experimental features are registered, the experimental-feature groups stay hidden.
+- **Personal** experimental features appear in **Settings → Experimental features** when any are available. Each User toggles them for their own account.
+- On a multi-member or Hosted Space, **This Space** follows the personal group at the bottom of the same page. The Space Owner and Admins can toggle them for every Member in the Space; other Members see the current state read-only.
+- In a single-person Local Space, both scopes fold into one flat list in **Settings → Experimental features**.
+- When no experimental features are registered, the **Experimental features** row and page stay hidden.
 - When an Operator locks a feature off with `force_off`, the toggle is disabled and states why.
 
 ## CLI management

@@ -22,6 +22,7 @@ export type SettingsSection =
   | "space-usage"
   | "computers"
   | "space-computers"
+  | "labs"
   | "space-labs"
   | "vault"
   | "members"
@@ -30,8 +31,7 @@ export type SettingsSection =
   | "account";
 
 // The folded group a deep link inside Preferences lands on.
-export type PreferencesFocusAnchor =
-  "notifications" | "space-labs" | "labs" | "companion" | "concurrency";
+export type PreferencesFocusAnchor = "notifications" | "companion" | "concurrency";
 
 export function normalizeSettingsSection(value: unknown): SettingsSection | null {
   return value === "preferences" ||
@@ -42,6 +42,7 @@ export function normalizeSettingsSection(value: unknown): SettingsSection | null
     value === "space-usage" ||
     value === "computers" ||
     value === "space-computers" ||
+    value === "labs" ||
     value === "space-labs" ||
     value === "vault" ||
     value === "members" ||
@@ -65,7 +66,12 @@ export const SETTINGS_NAV_MAIN: readonly SettingsSection[] = [
   "vault",
 ];
 
-export const SETTINGS_NAV_GOVERNANCE: readonly SettingsSection[] = ["usage", "members", "account"];
+export const SETTINGS_NAV_GOVERNANCE: readonly SettingsSection[] = [
+  "usage",
+  "members",
+  "labs",
+  "account",
+];
 
 // The row an addressed section lands on. A legacy name still selects a real
 // page: the Workbench it used to be, or the Preferences group that absorbed it.
@@ -80,8 +86,9 @@ export function canonicalSettingsSection(section: SettingsSection): SettingsSect
     case "space-usage":
       return "usage";
     case "notifications":
-    case "space-labs":
       return "preferences";
+    case "space-labs":
+      return "labs";
     default:
       return section;
   }
@@ -94,7 +101,6 @@ const SOLO_LOCAL_FOLDED_SECTIONS: ReadonlySet<SettingsSection> = new Set([
   "members",
   "space-usage",
   "space-computers",
-  "space-labs",
 ]);
 
 // The one section authority shared by the route, the Settings model's reads,

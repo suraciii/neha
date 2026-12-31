@@ -63,6 +63,14 @@
     font-size: var(--text-md);
   }
 
+  /* Row-level feedback (a confirmation, error, or reset) takes a full-width
+     track under both columns instead of squeezing into the value column. */
+  .detail-row__feedback {
+    grid-column: 1 / -1;
+    min-width: 0;
+    width: 100%;
+  }
+
   .detail-row__yes {
     display: inline-flex;
     align-items: center;

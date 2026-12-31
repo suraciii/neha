@@ -9,12 +9,7 @@ import type {
   NotificationScope,
   SpaceLimitsView,
 } from "@/shared/api";
-import {
-  acceleratorFromKeyEvent,
-  type CompanionSettings,
-  formatAccelerator,
-  spacePageBridge,
-} from "@/shared/desktop";
+import { acceleratorFromKeyEvent, formatAccelerator } from "@/shared/desktop";
 import {
   dictationPolishEnabled,
   setDictationPolishEnabled,
@@ -33,7 +28,6 @@ import {
   t,
 } from "@/shared/i18n";
 import { resetAndReloadApp } from "@/shared/lib/browser";
-import { knownLabs, LAB_COPY, type LabCopyEntry } from "@/shared/lib/flags";
 import { setTheme, type ThemePreference, themePreference } from "@/shared/lib/interaction";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
@@ -47,8 +41,11 @@ import SwitchRow from "@/shared/ui/SwitchRow";
 import type { PreferencesFocusAnchor } from "../../model/route";
 import type { SpaceLimitsPatch, SpaceLimitsSaveResult } from "../../model/store";
 import ConcurrencyLimitsFold from "./ConcurrencyLimitsFold";
+import {
+  type CompanionSettingsController,
+  createCompanionSettingsController,
+} from "./companionSettings";
 import DevicePushSetting, { type DevicePushSettingController } from "./DevicePushSetting";
-import LabsGroup, { type LabsFlagsStatus } from "./LabsGroup";
 import SpaceNameEditor from "./SpaceNameEditor";
 import type { createNotificationsSectionState } from "./sectionState";
 import TimeZonePicker from "./TimeZonePicker";
@@ -102,13 +99,8 @@ export interface PreferencesSectionProps {
   canEditSpaceLimits?: boolean;
   onSetSpaceLimits?: (patch: SpaceLimitsPatch) => Promise<SpaceLimitsSaveResult>;
   labs?: readonly LabFlagView[];
-  flagsStatus?: LabsFlagsStatus;
-  labCopy?: Readonly<Record<string, LabCopyEntry>>;
-  onSetLab?: (key: string, enabled: boolean | null) => Promise<boolean>;
-  onRetryFlags?: () => Promise<void>;
-  /** Dialog-owned Labs disable confirmation so section switches disarm it. */
-  armedDisable?: () => string | null;
-  setArmedDisable?: (key: string | null) => void;
+  /** The desktop shell's companion settings, shared with the Labs page. */
+  companion?: CompanionSettingsController;
   /** The Space's name, shown beside the Owner's rename in a solo Local Space. */
   spaceName?: string | null;
   spaceNameDraft?: () => string | null;
@@ -145,8 +137,9 @@ export default function PreferencesSection(props: PreferencesSectionProps) {
   const [reloadFailed, setReloadFailed] = createSignal(false);
   const [polish, setPolish] = createSignal(dictationPolishEnabled());
   const [voiceMode, setVoiceMode] = createSignal<VoiceSessionMode>(voiceSessionMode());
-  const [companion, setCompanion] = createSignal<CompanionSettings | null>(null);
-  const [companionBusy, setCompanionBusy] = createSignal(false);
+  const companionController = props.companion ?? createCompanionSettingsController();
+  const companion = () => companionController.settings();
+  const companionBusy = () => companionController.busy();
   const [recordingShortcut, setRecordingShortcut] = createSignal(false);
   const [shortcutFeedback, setShortcutFeedback] = createSignal<MessageKey | null>(null);
   const {
@@ -165,24 +158,7 @@ export default function PreferencesSection(props: PreferencesSectionProps) {
         setConcurrencyOpen(false);
         setRecordingShortcut(false);
         setShortcutFeedback(null);
-        return;
       }
-      const bridge = spacePageBridge();
-      if (!bridge || typeof bridge.getCompanionSettings !== "function") return;
-      let active = true;
-      void bridge
-        .getCompanionSettings()
-        .then((settings) => {
-          if (active && settings) setCompanion(settings);
-        })
-        .catch(() => {});
-      const stop = bridge.onCompanionSettingsChanged?.((next) => {
-        if (active) setCompanion(next);
-      });
-      return () => {
-        active = false;
-        stop?.();
-      };
     },
   );
 
@@ -192,36 +168,13 @@ export default function PreferencesSection(props: PreferencesSectionProps) {
     shortcut?: string | null;
     resetShortcut?: boolean;
   }): Promise<boolean> {
-    const bridge = spacePageBridge();
-    if (!bridge || typeof bridge.setCompanionSettings !== "function" || companionBusy()) {
-      return false;
-    }
-    const previous = companion();
-    if (previous) {
-      const optimistic = { ...previous };
-      if (typeof patch.enabled === "boolean") optimistic.enabled = patch.enabled;
-      if (typeof patch.orbVisible === "boolean") optimistic.orbVisible = patch.orbVisible;
-      setCompanion(optimistic);
-    }
-    setCompanionBusy(true);
+    if (companionBusy()) return false;
     setShortcutFeedback(null);
-    try {
-      const res = await bridge.setCompanionSettings(patch);
-      if (res?.settings) {
-        setCompanion(res.settings);
-      } else if (!res?.ok && previous) {
-        setCompanion(previous);
-      }
-      if (!res?.ok && res?.code === "invalid_shortcut") {
-        setShortcutFeedback("settings.companion.shortcut.invalid");
-      }
-      return res?.ok === true;
-    } catch {
-      if (previous) setCompanion(previous);
-      return false;
-    } finally {
-      setCompanionBusy(false);
+    const result = await companionController.save(patch);
+    if (!result.ok && result.code === "invalid_shortcut") {
+      setShortcutFeedback("settings.companion.shortcut.invalid");
     }
+    return result.ok;
   }
 
   createEffect(
@@ -413,7 +366,10 @@ export default function PreferencesSection(props: PreferencesSectionProps) {
 
   function appearanceRow() {
     return (
-      <DetailRow label={t("settings.appearance.choices")} class="detail-row--inline">
+      <DetailRow
+        label={t("settings.appearance.choices")}
+        class="detail-row--inline preferences-row--appearance"
+      >
         <SegmentedControl<ThemePreference>
           label={t("settings.appearance.choices")}
           value={themePreference()}
@@ -430,7 +386,10 @@ export default function PreferencesSection(props: PreferencesSectionProps) {
 
   function languageRow() {
     return (
-      <DetailRow label={t("settings.preferences.language")} class="detail-row--inline">
+      <DetailRow
+        label={t("settings.preferences.language")}
+        class="detail-row--inline preferences-row--language"
+      >
         <Select
           inline
           size="sm"
@@ -458,7 +417,10 @@ export default function PreferencesSection(props: PreferencesSectionProps) {
 
   function timeZoneRow() {
     return (
-      <DetailRow label={t("settings.preferences.timeZone")} class="detail-row--inline">
+      <DetailRow
+        label={t("settings.preferences.timeZone")}
+        class="detail-row--inline preferences-row--timezone"
+      >
         <TimeZonePicker />
       </DetailRow>
     );
@@ -560,114 +522,6 @@ export default function PreferencesSection(props: PreferencesSectionProps) {
   const companionSupported = createMemo(() => desktop() && companion()?.supported === true);
   const companionEnabled = createMemo(() => companionSupported() && companion()?.enabled === true);
 
-  const desktopCompanionLab = createMemo((): LabFlagView | null => {
-    if (!companionSupported()) return null;
-    const enabled = companionEnabled();
-    return {
-      key: "desktop_companion",
-      scope: "user",
-      enabled,
-      base_enabled: false,
-      override_enabled: enabled ? true : undefined,
-      can_edit: true,
-      locked_off: false,
-      reason: enabled ? "labs_opt_in" : "default",
-    };
-  });
-
-  // In solo_local posture, Space-scoped Labs fold into Preferences alongside
-  // User-scoped Labs; everywhere else Preferences shows only User-scoped Labs.
-  // On supported desktop shells, append the device-local Desktop Companion lab.
-  const preferenceLabs = () => {
-    const all = props.labs ?? [];
-    const scoped = props.soloLocal ? all : all.filter((lab) => lab.scope === "user");
-    const localLab = desktopCompanionLab();
-    return localLab ? [...scoped, localLab] : scoped;
-  };
-
-  // Outside a solo Local Space, Space-scoped Labs keep their own explicitly
-  // labelled group directly below the personal list. Only Labs with registered
-  // copy are visible, matching the Settings dialog's own Space Labs gate.
-  const spaceLabs = createMemo(() => (props.labs ?? []).filter((lab) => lab.scope === "space"));
-  const visibleSpaceLabs = createMemo(() => knownLabs(spaceLabs(), props.labCopy ?? LAB_COPY));
-  const visiblePreferenceLabs = createMemo(() =>
-    knownLabs(preferenceLabs(), props.labCopy ?? LAB_COPY),
-  );
-
-  // Both Labs groups can be mounted together and share the dialog's one armed
-  // confirmation. Each group only recognizes a key from its own list; without
-  // that, the other group's disarm effect would clear the confirmation the
-  // moment the first group arms it.
-  const personalArmedDisable = () => {
-    const armed = props.armedDisable;
-    if (!armed) return undefined;
-    return () => {
-      const key = armed();
-      return key !== null && preferenceLabs().some((lab) => lab.key === key) ? key : null;
-    };
-  };
-  const spaceArmedDisable = () => {
-    const armed = props.armedDisable;
-    if (!armed) return undefined;
-    return () => {
-      const key = armed();
-      return key !== null && spaceLabs().some((lab) => lab.key === key) ? key : null;
-    };
-  };
-
-  function handleSetPreferenceLab(key: string, enabled: boolean | null): Promise<boolean> {
-    if (key === "desktop_companion") {
-      return saveCompanion({ enabled: enabled === true });
-    }
-    return props.onSetLab ? props.onSetLab(key, enabled) : Promise.resolve(false);
-  }
-
-  function labsGroup() {
-    // Keep all companion reactive reads inside JSX props so `groups` never
-    // tracks `companion()` and never remounts `appGroups()` on companion edits.
-    return (
-      <LabsGroup
-        title={t("settings.labs.title")}
-        note={props.soloLocal ? t("settings.labs.solo.note") : t("settings.labs.personal.note")}
-        labs={preferenceLabs()}
-        status={props.flagsStatus ?? "ready"}
-        busy={props.busy}
-        soloLocal={props.soloLocal ?? false}
-        memberCount={props.memberCount ?? 1}
-        copyMap={props.labCopy}
-        armedDisable={personalArmedDisable()}
-        setArmedDisable={props.setArmedDisable}
-        onSetLab={props.onSetLab || companionSupported() ? handleSetPreferenceLab : undefined}
-        onRetry={props.onRetryFlags}
-      />
-    );
-  }
-
-  function spaceLabsGroup() {
-    return (
-      <Show when={!props.soloLocal && visibleSpaceLabs().length > 0}>
-        <LabsGroup
-          title={t("settings.labs.space.title")}
-          note={
-            (props.memberCount ?? 1) > 1
-              ? t("settings.labs.space.note")
-              : t("settings.labs.space.singleNote")
-          }
-          labs={spaceLabs()}
-          status={props.flagsStatus ?? "ready"}
-          busy={props.busy}
-          soloLocal={props.soloLocal ?? false}
-          memberCount={props.memberCount ?? 1}
-          copyMap={props.labCopy}
-          armedDisable={spaceArmedDisable()}
-          setArmedDisable={props.setArmedDisable}
-          onSetLab={props.onSetLab}
-          onRetry={props.onRetryFlags}
-        />
-      </Show>
-    );
-  }
-
   const voiceRealtimeEnabled = () =>
     props.labs?.some((lab) => lab.key === "voice_realtime" && lab.enabled) ?? false;
 
@@ -680,7 +534,10 @@ export default function PreferencesSection(props: PreferencesSectionProps) {
         <p class="settings-group__note">{t("settings.voice.group.note")}</p>
         <div class="rows">
           <Show when={voiceRealtimeEnabled()}>
-            <DetailRow label={t("settings.voice.sessionMode")} class="detail-row--inline">
+            <DetailRow
+              label={t("settings.voice.sessionMode")}
+              class="detail-row--inline preferences-row--mode"
+            >
               <SegmentedControl<VoiceSessionMode>
                 label={t("settings.voice.sessionMode")}
                 value={voiceMode()}
@@ -725,6 +582,7 @@ export default function PreferencesSection(props: PreferencesSectionProps) {
   function reloadGroup() {
     return (
       <div class="settings-group" data-preferences-anchor="reload">
+        <h3 class="settings-group__title">{t("settings.preferences.cache.title")}</h3>
         <div class="rows">
           <DetailRow
             label={t("settings.preferences.reload.title")}
@@ -765,8 +623,6 @@ export default function PreferencesSection(props: PreferencesSectionProps) {
         {syncedGroup()}
         {spaceConcurrencyGroup()}
         {voiceGroup()}
-        {labsGroup()}
-        {spaceLabsGroup()}
         {reloadGroup()}
       </>
     );
@@ -807,7 +663,7 @@ export default function PreferencesSection(props: PreferencesSectionProps) {
                 <DetailRow
                   label={t("settings.companion.shortcut")}
                   note={t("settings.companion.shortcut.note")}
-                  class="detail-row--inline"
+                  class="detail-row--inline preferences-row--shortcut"
                 >
                   <div class="companion-shortcut-controls">
                     <span class="companion-shortcut-key">
@@ -876,8 +732,6 @@ export default function PreferencesSection(props: PreferencesSectionProps) {
         {syncedGroup()}
         {spaceConcurrencyGroup()}
         {voiceGroup()}
-        {labsGroup()}
-        {spaceLabsGroup()}
         {reloadGroup()}
       </>
     );
@@ -903,24 +757,13 @@ export default function PreferencesSection(props: PreferencesSectionProps) {
       target.scrollIntoView?.({ block: "start" });
       return true;
     }
-    const title =
-      anchor === "space-labs" ? t("settings.labs.space.title") : t("settings.labs.title");
-    const target = Array.from(section.querySelectorAll<HTMLElement>(".settings-policies")).find(
-      (group) => group.querySelector(".settings-group__title")?.textContent?.trim() === title,
-    );
-    if (!target) return false;
-    target.scrollIntoView?.({ block: "start" });
-    return true;
+    return false;
   }
 
   const anchorReady = (): boolean => {
     const anchor = props.focusAnchor ?? null;
     if (anchor === "concurrency") return props.spaceLimits != null;
     if (anchor === "companion") return companionEnabled();
-    if (anchor === "space-labs") return !props.soloLocal && visibleSpaceLabs().length > 0;
-    if (anchor === "labs") {
-      return visiblePreferenceLabs().length > 0 || (props.flagsStatus ?? "ready") === "error";
-    }
     return anchor !== null;
   };
 
@@ -934,10 +777,11 @@ export default function PreferencesSection(props: PreferencesSectionProps) {
     },
   );
 
-  // A deep link into the folded Notifications or Space Labs panes lands on its
-  // group inside Preferences. Only the pane scrolls; the route keeps history.
-  // Labs load asynchronously after a cold deep link, so wait until the target
-  // group is mounted and scroll at most once per visit to that anchor.
+  // A deep link into Notifications, the concurrency fold, or the desktop
+  // companion parameters lands on its group inside Preferences. Only the pane
+  // scrolls; the route keeps history. The companion group mounts after its
+  // settings arrive, so wait until the target group is mounted and scroll at
+  // most once per visit to that anchor.
   createEffect(
     () => ({
       shown: props.shown,

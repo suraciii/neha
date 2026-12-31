@@ -8,12 +8,12 @@ import LabsGroup from "./LabsGroup";
 
 const TEST_COPY: Readonly<Record<string, LabCopyEntry>> = {
   test_user_lab: {
-    title: "settings.labs.title",
-    description: "settings.labs.personal.note",
+    title: "settings.labs.voiceRealtime.title",
+    description: "settings.labs.voiceRealtime.description",
   },
   test_space_lab: {
-    title: "settings.section.space-labs",
-    description: "settings.labs.space.note",
+    title: "settings.labs.localAppControl.title",
+    description: "settings.labs.localAppControl.description",
   },
 };
 
@@ -44,7 +44,6 @@ describe("LabsGroup", () => {
       <LabsGroup
         title="Experimental features"
         labs={[makeLab({ key: "secret_unknown_key" })]}
-        status="ready"
         busy={false}
         soloLocal={false}
         memberCount={2}
@@ -55,19 +54,17 @@ describe("LabsGroup", () => {
     expect(unknownOnly.container.innerHTML).not.toContain("secret_unknown_key");
     unknownOnly.unmount();
 
-    // Production empty copy map stays completely invisible even on transient read errors.
-    const emptyProdError = render(() => (
+    const emptyCopy = render(() => (
       <LabsGroup
         title="Experimental features"
         labs={[]}
-        status="error"
         busy={false}
         soloLocal={false}
         memberCount={1}
         copyMap={{}}
       />
     ));
-    expect(emptyProdError.container.textContent).toBe("");
+    expect(emptyCopy.container.textContent).toBe("");
   });
 
   it("toggles User Labs and sends null (anti-tombstone) when disabling a default-off Lab", async () => {
@@ -84,7 +81,6 @@ describe("LabsGroup", () => {
       <LabsGroup
         title="Experimental features"
         labs={[lab()]}
-        status="ready"
         busy={false}
         soloLocal={false}
         memberCount={2}
@@ -130,7 +126,6 @@ describe("LabsGroup", () => {
       <LabsGroup
         title="Experimental features"
         labs={[lab()]}
-        status="ready"
         busy={false}
         soloLocal={false}
         memberCount={2}
@@ -169,7 +164,6 @@ describe("LabsGroup", () => {
             override_enabled: true,
           }),
         ]}
-        status="ready"
         busy={false}
         soloLocal={false}
         memberCount={3}
@@ -186,7 +180,7 @@ describe("LabsGroup", () => {
     expect(input.checked).toBe(true);
     expect(onSetLab).not.toHaveBeenCalled();
     expect(multi.container.textContent).toContain(
-      "Turning this off disables it for every Member in this Space.",
+      "Everyone in this Space will lose access to this feature.",
     );
 
     const confirm = Array.from(multi.container.querySelectorAll("button")).find(
@@ -210,7 +204,6 @@ describe("LabsGroup", () => {
             override_enabled: true,
           }),
         ]}
-        status="ready"
         busy={false}
         soloLocal={false}
         memberCount={1}
@@ -226,7 +219,7 @@ describe("LabsGroup", () => {
     expect(single.container.textContent).not.toContain("Turn off for everyone");
   });
 
-  it("renders read-only badges for non-admin Members and locked-off explanations by deployment posture", () => {
+  it("renders read-only status as plain text for non-admin Members and locked-off explanations by posture", () => {
     const memberView = render(() => (
       <LabsGroup
         labs={[
@@ -237,7 +230,6 @@ describe("LabsGroup", () => {
             can_edit: false,
           }),
         ]}
-        status="ready"
         busy={false}
         soloLocal={false}
         memberCount={2}
@@ -246,7 +238,10 @@ describe("LabsGroup", () => {
       />
     ));
     expect(memberView.container.querySelector('input[role="switch"]')).toBeNull();
-    expect(memberView.container.querySelector(".badge")?.textContent).toBe("On");
+    expect(memberView.container.querySelector('[class~="badge"]')).toBeNull();
+    expect(memberView.container.querySelector('[class~="switch-row__text"]')?.textContent).toBe(
+      "On",
+    );
     expect(memberView.container.textContent).toContain(
       "Only the Space Owner and Admins can change these.",
     );
@@ -254,8 +249,13 @@ describe("LabsGroup", () => {
 
     const localLocked = render(() => (
       <LabsGroup
-        labs={[makeLab({ locked_off: true })]}
-        status="ready"
+        labs={[
+          makeLab({
+            locked_off: true,
+            base_enabled: true,
+            override_enabled: false,
+          }),
+        ]}
         busy={false}
         soloLocal={true}
         memberCount={1}
@@ -267,13 +267,13 @@ describe("LabsGroup", () => {
       localLocked.container.querySelector<HTMLInputElement>('input[name="lab_test_user_lab"]')
         ?.disabled,
     ).toBe(true);
-    expect(localLocked.container.textContent).toContain("Disabled by local configuration.");
+    expect(localLocked.container.textContent).toContain("Disabled in local config.");
+    expect(localLocked.container.textContent).not.toContain("Reset to default");
     localLocked.unmount();
 
     const hostedLocked = render(() => (
       <LabsGroup
         labs={[makeLab({ locked_off: true })]}
-        status="ready"
         busy={false}
         soloLocal={false}
         memberCount={2}
@@ -281,22 +281,100 @@ describe("LabsGroup", () => {
         onSetLab={vi.fn(async () => true)}
       />
     ));
-    expect(hostedLocked.container.textContent).toContain("Disabled by deployment policy.");
+    expect(hostedLocked.container.textContent).toContain("Disabled on this deployment.");
   });
 
-  it("rolls back the switch and shows an inline error banner on save failure, and retries read errors", async () => {
+  it("renders the prerequisite three states and never writes downstream values", async () => {
+    const voiceRealtime = (enabled: boolean) =>
+      makeLab({
+        key: "voice_realtime",
+        enabled,
+        base_enabled: false,
+        override_enabled: enabled ? true : undefined,
+      });
+    const voiceLiveTalker = (enabled: boolean) =>
+      makeLab({
+        key: "voice_live_talker",
+        enabled,
+        base_enabled: false,
+        override_enabled: enabled ? true : undefined,
+      });
+
+    // 1. Prerequisite off and this Lab off: disabled with the enable-first hint.
+    const onSetOff = vi.fn(async () => true);
+    const locked = render(() => (
+      <LabsGroup
+        labs={[voiceRealtime(false), voiceLiveTalker(false)]}
+        busy={false}
+        soloLocal={false}
+        memberCount={1}
+        onSetLab={onSetOff}
+      />
+    ));
+    const disabledSwitch = locked.container.querySelector<HTMLInputElement>(
+      'input[name="lab_voice_live_talker"]',
+    )!;
+    expect(disabledSwitch.disabled).toBe(true);
+    expect(locked.container.textContent).toContain("Turn on Voice conversation first.");
+    fireEvent.click(disabledSwitch);
+    expect(onSetOff).not.toHaveBeenCalled();
+    locked.unmount();
+
+    // 2. Prerequisite off and this Lab on: still switchable off, with the
+    // inactive hint; closing it never clears the prerequisite override.
+    const onSetInactive = vi.fn(async () => true);
+    const inactive = render(() => (
+      <LabsGroup
+        labs={[voiceRealtime(false), voiceLiveTalker(true)]}
+        busy={false}
+        soloLocal={false}
+        memberCount={1}
+        onSetLab={onSetInactive}
+      />
+    ));
+    const inactiveSwitch = inactive.container.querySelector<HTMLInputElement>(
+      'input[name="lab_voice_live_talker"]',
+    )!;
+    expect(inactiveSwitch.disabled).toBe(false);
+    expect(inactive.container.textContent).toContain("Takes effect once Voice conversation is on.");
+    fireEvent.click(inactiveSwitch);
+    await waitFor(() => expect(onSetInactive).toHaveBeenCalledWith("voice_live_talker", null));
+    expect(onSetInactive).toHaveBeenCalledTimes(1);
+    inactive.unmount();
+
+    // 3. Prerequisite on: normal switchable state without a prerequisite hint.
+    const onSetActive = vi.fn(async () => true);
+    const active = render(() => (
+      <LabsGroup
+        labs={[voiceRealtime(true), voiceLiveTalker(false)]}
+        busy={false}
+        soloLocal={false}
+        memberCount={1}
+        onSetLab={onSetActive}
+      />
+    ));
+    const activeSwitch = active.container.querySelector<HTMLInputElement>(
+      'input[name="lab_voice_live_talker"]',
+    )!;
+    expect(activeSwitch.disabled).toBe(false);
+    expect(active.container.textContent).not.toContain("Turn on Voice conversation first.");
+    expect(active.container.textContent).not.toContain(
+      "Takes effect once Voice conversation is on.",
+    );
+    fireEvent.click(activeSwitch);
+    await waitFor(() => expect(onSetActive).toHaveBeenCalledWith("voice_live_talker", true));
+  });
+
+  it("rolls back the switch and shows a persistent inline error banner on save failure", async () => {
     const onSetLab = vi.fn(async () => false);
-    const onRetry = vi.fn(async () => {});
     const view = render(() => (
       <LabsGroup
         labs={[makeLab({ enabled: false })]}
-        status="error"
         busy={false}
         soloLocal={false}
         memberCount={2}
         copyMap={TEST_COPY}
         onSetLab={onSetLab}
-        onRetry={onRetry}
       />
     ));
 
@@ -304,18 +382,110 @@ describe("LabsGroup", () => {
       'input[name="lab_test_user_lab"]',
     )!;
     fireEvent.click(input);
-    await waitFor(() =>
-      expect(view.container.textContent).toContain(
-        "Could not save this setting. Please try again.",
-      ),
-    );
+    await waitFor(() => expect(view.container.textContent).toContain("Could not save. Try again."));
     expect(input.checked).toBe(false);
+    expect(view.getByRole("alert").textContent).toContain("Could not save. Try again.");
+  });
 
-    const retry = Array.from(view.container.querySelectorAll("button")).find(
-      (btn) => btn.textContent?.trim() === "Try again",
+  it("disarms a pending Space disable confirmation on permission downgrade and returns focus to the read-only pane", async () => {
+    const [lab, setLab] = createSignal(
+      makeLab({
+        key: "test_space_lab",
+        scope: "space",
+        enabled: true,
+        override_enabled: true,
+      }),
     );
-    expect(retry).toBeTruthy();
-    fireEvent.click(retry!);
-    expect(onRetry).toHaveBeenCalledOnce();
+    const view = render(() => (
+      <section class="settings__pane" tabindex={-1} aria-label="Experimental features">
+        <LabsGroup
+          labs={[lab()]}
+          busy={false}
+          soloLocal={false}
+          memberCount={2}
+          copyMap={TEST_COPY}
+          onSetLab={async () => true}
+        />
+      </section>
+    ));
+    const input = view.container.querySelector<HTMLInputElement>(
+      'input[name="lab_test_space_lab"]',
+    )!;
+    flush(() => fireEvent.click(input));
+    const confirm = await view.findByRole("button", { name: "Turn off for everyone" });
+    confirm.focus();
+    setLab({ ...lab(), can_edit: false });
+    await waitFor(() =>
+      expect(view.queryByRole("button", { name: "Turn off for everyone" })).toBeNull(),
+    );
+    const pane = view.container.querySelector<HTMLElement>('[aria-label="Experimental features"]')!;
+    await waitFor(() => expect(document.activeElement).toBe(pane));
+  });
+
+  it("disarms a pending Space disable confirmation when the Lab turns off remotely and returns focus to its switch", async () => {
+    const [lab, setLab] = createSignal(
+      makeLab({
+        key: "test_space_lab",
+        scope: "space",
+        enabled: true,
+        override_enabled: true,
+      }),
+    );
+    const view = render(() => (
+      <LabsGroup
+        labs={[lab()]}
+        busy={false}
+        soloLocal={false}
+        memberCount={2}
+        copyMap={TEST_COPY}
+        onSetLab={async () => true}
+      />
+    ));
+    const input = view.container.querySelector<HTMLInputElement>(
+      'input[name="lab_test_space_lab"]',
+    )!;
+    flush(() => fireEvent.click(input));
+    const confirm = await view.findByRole("button", { name: "Turn off for everyone" });
+    confirm.focus();
+    setLab({ ...lab(), enabled: false });
+    await waitFor(() =>
+      expect(view.queryByRole("button", { name: "Turn off for everyone" })).toBeNull(),
+    );
+    await waitFor(() => expect(document.activeElement).toBe(input));
+  });
+
+  it("resolves a prerequisite from the full Lab list across scopes", () => {
+    const crossScopeCopy: Readonly<Record<string, LabCopyEntry>> = {
+      test_user_lab: {
+        title: "settings.labs.voiceRealtime.title",
+        description: "settings.labs.voiceRealtime.description",
+      },
+      test_space_lab: {
+        title: "settings.labs.localAppControl.title",
+        description: "settings.labs.localAppControl.description",
+        requires: "test_user_lab",
+      },
+    };
+    const spaceLab = makeLab({
+      key: "test_space_lab",
+      scope: "space",
+      enabled: false,
+    });
+    const view = render(() => (
+      <LabsGroup
+        labs={[spaceLab]}
+        allLabs={[makeLab({ key: "test_user_lab", enabled: false }), spaceLab]}
+        busy={false}
+        soloLocal={false}
+        memberCount={2}
+        copyMap={crossScopeCopy}
+        onSetLab={async () => true}
+      />
+    ));
+    const input = view.container.querySelector<HTMLInputElement>(
+      'input[name="lab_test_space_lab"]',
+    )!;
+    expect(input.disabled).toBe(true);
+    expect(view.container.textContent).toContain("Turn on Voice conversation first.");
   });
 });

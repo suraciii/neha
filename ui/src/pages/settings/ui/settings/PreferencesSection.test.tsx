@@ -5,7 +5,6 @@ import type {
   BoardView,
   Bot,
   Group,
-  LabFlagView,
   NotificationScope,
   SpaceLimitEntry,
   SpaceLimitsView,
@@ -18,46 +17,12 @@ import {
   setLocalePreference,
   t,
 } from "@/shared/i18n";
-import type { LabCopyEntry } from "@/shared/lib/flags";
 import { setTimeZonePreference, timeZonePreference } from "@/shared/lib/format";
 import { setTheme } from "@/shared/lib/interaction";
 import type { SpaceLimitsPatch, SpaceLimitsSaveResult } from "../../model/store";
 import type { DevicePushSettingController, DevicePushState } from "./DevicePushSetting";
 import PreferencesSection, { type PreferencesFocusAnchor } from "./PreferencesSection";
 import { createNotificationsSectionState } from "./sectionState";
-
-const labCopy: Readonly<Record<string, LabCopyEntry>> = {
-  test_user_lab: {
-    title: "settings.labs.voiceRealtime.title",
-    description: "settings.labs.voiceRealtime.description",
-  },
-  test_space_lab: {
-    title: "settings.labs.localAppControl.title",
-    description: "settings.labs.localAppControl.description",
-  },
-};
-
-const userLab: LabFlagView = {
-  key: "test_user_lab",
-  scope: "user",
-  enabled: true,
-  base_enabled: false,
-  override_enabled: true,
-  can_edit: true,
-  locked_off: false,
-  reason: "labs_opt_in",
-};
-
-const spaceLab: LabFlagView = {
-  key: "test_space_lab",
-  scope: "space",
-  enabled: true,
-  base_enabled: false,
-  override_enabled: true,
-  can_edit: true,
-  locked_off: false,
-  reason: "labs_opt_in",
-};
 
 function pushController(state: DevicePushState): DevicePushSettingController {
   return {
@@ -470,6 +435,7 @@ describe("PreferencesSection", () => {
       "Notifications",
       "Synced across all devices",
       "Voice",
+      "Local cache",
     ]);
     expect(view.getByRole("switch", { name: "Space notifications" })).toBeTruthy();
     expect(deviceText(view)).toContain("Only this browser.");
@@ -581,85 +547,43 @@ describe("PreferencesSection", () => {
     expect(onNotificationMute).toHaveBeenCalledWith({ kind: "bot", bot: "b1" }, false);
   });
 
-  it("keeps personal Labs in Preferences and adds Space Labs only for known Space-scoped Labs", () => {
-    const view = renderSection({
-      memberCount: 2,
-      labs: [userLab, spaceLab],
-      labCopy,
-      onSetLab: async () => true,
-    });
-    expect(view.getByRole("heading", { name: "Experimental features" })).toBeTruthy();
-    expect(view.getByRole("switch", { name: "Real-time voice conversation" })).toBeTruthy();
-    expect(view.getByRole("heading", { name: "Space experimental features" })).toBeTruthy();
-    expect(view.getByRole("switch", { name: "Local app control" })).toBeTruthy();
-    view.unmount();
-
-    const unknown = renderSection({
-      memberCount: 2,
-      labs: [userLab, { ...spaceLab, key: "hidden_space_lab" }],
-      labCopy,
-      onSetLab: async () => true,
-    });
-    expect(unknown.queryByRole("heading", { name: "Space experimental features" })).toBeNull();
-    expect(unknown.baseElement.textContent).not.toContain("hidden_space_lab");
-  });
-
-  it("asks the multi-member Space before turning a Space Lab off and disarms the dialog state", async () => {
-    const [armed, setArmed] = createSignal<string | null>(null);
-    const onSetLab = vi.fn(async () => true);
-    const view = renderSection({
-      memberCount: 2,
-      labs: [spaceLab],
-      labCopy,
-      armedDisable: armed,
-      setArmedDisable: setArmed,
-      onSetLab,
-    });
-
-    const spaceSwitch = view.getByRole("switch", {
-      name: "Local app control",
-    }) as HTMLInputElement;
-    expect(spaceSwitch.checked).toBe(true);
-    flush(() => fireEvent.click(spaceSwitch));
-    expect(armed()).toBe("test_space_lab");
-    expect(onSetLab).not.toHaveBeenCalled();
-    expect(
-      view.getByText("Turning this off disables it for every Member in this Space."),
-    ).toBeTruthy();
-
-    flush(() => fireEvent.click(view.getByRole("button", { name: "Turn off for everyone" })));
-    await waitFor(() => expect(onSetLab).toHaveBeenCalledWith("test_space_lab", null));
-    await waitFor(() => expect(armed()).toBeNull());
-  });
-
-  it("shows a read-only Space Lab badge to a regular Member", () => {
-    const view = renderSection({
-      memberCount: 2,
-      labs: [{ ...spaceLab, can_edit: false }],
-      labCopy,
-      onSetLab: async () => true,
-    });
-    expect(view.getByRole("heading", { name: "Space experimental features" })).toBeTruthy();
-    expect(view.container.querySelector('input[name="lab_test_space_lab"]')).toBeNull();
-    expect(view.getByText("On")).toBeTruthy();
-    expect(view.getByText("Only the Space Owner and Admins can change these.")).toBeTruthy();
-  });
-
-  it("folds Space Labs into the one list in a solo Local Space", () => {
-    const view = renderSection({
-      soloLocal: true,
-      memberCount: 1,
-      labs: [userLab, spaceLab],
-      labCopy,
-      onSetLab: async () => true,
-    });
-    expect(view.getAllByRole("heading", { name: "Experimental features" })).toHaveLength(1);
-    expect(view.queryByRole("heading", { name: "Space experimental features" })).toBeNull();
-    expect(view.getByRole("switch", { name: "Real-time voice conversation" })).toBeTruthy();
-    expect(view.getByRole("switch", { name: "Local app control" })).toBeTruthy();
-    expect(
-      view.getByText("Try early capabilities in this Space. They may change or be removed."),
-    ).toBeTruthy();
+  it("keeps experimental features out of Preferences and shows the Local cache group at the bottom", () => {
+    const voiceLab = {
+      key: "voice_realtime",
+      scope: "user" as const,
+      enabled: true,
+      base_enabled: false,
+      override_enabled: true,
+      can_edit: true,
+      locked_off: false,
+      reason: "labs_opt_in" as const,
+    };
+    const spaceLab = {
+      key: "webhook_triggers",
+      scope: "space" as const,
+      enabled: true,
+      base_enabled: false,
+      override_enabled: true,
+      can_edit: true,
+      locked_off: false,
+      reason: "labs_opt_in" as const,
+    };
+    const view = renderSection({ memberCount: 2, labs: [voiceLab, spaceLab] });
+    expect(view.queryByRole("heading", { name: "Experimental features" })).toBeNull();
+    expect(view.queryByRole("heading", { name: "Personal" })).toBeNull();
+    expect(view.queryByRole("heading", { name: "This Space" })).toBeNull();
+    expect(view.container.querySelector('input[name^="lab_"]')).toBeNull();
+    const headings = Array.from(view.container.querySelectorAll(".settings-group__title")).map(
+      (heading) => heading.textContent?.trim(),
+    );
+    expect(headings.at(-1)).toBe("Local cache");
+    const cache = view.container.querySelector<HTMLElement>('[data-preferences-anchor="reload"]');
+    expect(cache?.querySelector("h3")?.textContent).toBe("Local cache");
+    expect(cache?.textContent).toContain("Reload app");
+    expect(cache?.textContent).toContain(
+      "Clear local cache and resync. Keeps your sign-in and chats.",
+    );
+    expect(within(cache as HTMLElement).getByRole("button", { name: "Reload" })).toBeTruthy();
   });
 
   it("scrolls to the folded group on a deep link without touching history", async () => {
@@ -693,8 +617,9 @@ describe("PreferencesSection", () => {
           onSpaceMuted={async () => true}
           devicePush={pushController("off")}
           memberCount={2}
-          labs={[userLab, spaceLab]}
-          labCopy={labCopy}
+          spaceLimits={limitsView()}
+          canEditSpaceLimits={true}
+          onSetSpaceLimits={async () => ({ ok: true, activeAboveLimit: false })}
           focusAnchor={anchor()}
         />
       ));
@@ -704,19 +629,8 @@ describe("PreferencesSection", () => {
       flush(() => setShown(true));
       await waitFor(() => expect(scrolled).toEqual(["notifications"]));
 
-      flush(() => setAnchor("space-labs"));
-      await waitFor(() =>
-        expect(scrolled).toEqual(["notifications", "Space experimental features"]),
-      );
-
-      flush(() => setAnchor("labs"));
-      await waitFor(() =>
-        expect(scrolled).toEqual([
-          "notifications",
-          "Space experimental features",
-          "Experimental features",
-        ]),
-      );
+      flush(() => setAnchor("concurrency"));
+      await waitFor(() => expect(scrolled).toEqual(["notifications", "concurrency"]));
 
       expect(pushState).not.toHaveBeenCalled();
       expect(replaceState).not.toHaveBeenCalled();
@@ -726,63 +640,16 @@ describe("PreferencesSection", () => {
     }
   });
 
-  it("scrolls to Space Labs once feature flags arrive after a cold deep link", async () => {
-    const scrolled: string[] = [];
-    const hadScroll = Object.getOwnPropertyDescriptor(Element.prototype, "scrollIntoView");
-    Object.defineProperty(Element.prototype, "scrollIntoView", {
-      configurable: true,
-      writable: true,
-      value: function scrollIntoView(this: Element) {
-        scrolled.push(this.querySelector(".settings-group__title")?.textContent?.trim() ?? "");
-      },
-    });
-    const [labs, setLabs] = createSignal<LabFlagView[]>([]);
-    try {
-      render(() => (
-        <PreferencesSection
-          shown={true}
-          inFlightMode="steer"
-          busy={false}
-          onInFlightMode={async () => true}
-          onNote={() => {}}
-          notificationsState={createNotificationsSectionState()}
-          spaceMuted={false}
-          onSpaceMuted={async () => true}
-          devicePush={pushController("off")}
-          memberCount={2}
-          labs={labs()}
-          labCopy={labCopy}
-          focusAnchor="space-labs"
-        />
-      ));
-      await Promise.resolve();
-      expect(scrolled).toEqual([]);
-
-      // Flags arrive asynchronously: the Space Labs group mounts and scrolls once.
-      flush(() => setLabs([userLab, spaceLab]));
-      await waitFor(() => expect(scrolled).toEqual(["Space experimental features"]));
-
-      // A subsequent flag refresh must not hijack the reader's scroll position.
-      flush(() => setLabs([userLab, { ...spaceLab, enabled: true }]));
-      await Promise.resolve();
-      await Promise.resolve();
-      expect(scrolled).toEqual(["Space experimental features"]);
-    } finally {
-      if (hadScroll) Object.defineProperty(Element.prototype, "scrollIntoView", hadScroll);
-      else Reflect.deleteProperty(Element.prototype, "scrollIntoView");
-    }
-  });
-
-  it("gates desktop companion behind the Labs toggle and reveals orb and shortcut controls once enabled", async () => {
+  it("keeps desktop companion parameters in Preferences once the Lab enables them", async () => {
     const saved: Array<Record<string, unknown>> = [];
     let current = {
       supported: true,
-      enabled: false,
+      enabled: true,
       orbVisible: true,
       shortcut: null as string | null,
       defaultShortcut: "Alt+Space",
       effectiveShortcut: "Alt+Space",
-      shortcutRegistered: false,
+      shortcutRegistered: true,
       shortcutError: null as "conflict" | null,
     };
     const previousDesktop = window.nehaDesktop;
@@ -796,13 +663,6 @@ describe("PreferencesSection", () => {
       getCompanionSettings: vi.fn(async () => current),
       setCompanionSettings: vi.fn(async (patch) => {
         saved.push(patch as Record<string, unknown>);
-        if (typeof patch.enabled === "boolean") {
-          current = {
-            ...current,
-            enabled: patch.enabled,
-            shortcutRegistered: patch.enabled,
-          };
-        }
         if (typeof patch.orbVisible === "boolean")
           current = { ...current, orbVisible: patch.orbVisible };
         if (typeof patch.shortcut === "string") {
@@ -818,33 +678,7 @@ describe("PreferencesSection", () => {
       onCompanionSettingsChanged: () => () => {},
     };
     try {
-      const view = render(() => (
-        <PreferencesSection
-          shown
-          inFlightMode="steer"
-          busy={false}
-          onInFlightMode={async () => true}
-          onNote={() => {}}
-          notificationsState={createNotificationsSectionState()}
-          spaceMuted={false}
-          onSpaceMuted={async () => true}
-          devicePush={pushController("off")}
-        />
-      ));
-      // Starts hidden behind the Experimental features switch.
-      const labToggle = await waitFor(() => {
-        const input = view.container.querySelector<HTMLInputElement>(
-          'input[name="lab_desktop_companion"]',
-        );
-        if (!input) throw new Error("missing desktop companion lab toggle");
-        return input;
-      });
-      expect(labToggle.checked).toBe(false);
-      expect(view.container.querySelector('[data-preferences-anchor="companion"]')).toBeNull();
-
-      // Turning the Lab on persists enabled: true and reveals the companion settings group.
-      fireEvent.click(labToggle);
-      await waitFor(() => expect(saved).toContainEqual({ enabled: true }));
+      const view = renderSection();
       await waitFor(() =>
         expect(
           view.container.querySelector('[data-preferences-anchor="companion"]'),
@@ -870,69 +704,6 @@ describe("PreferencesSection", () => {
       await waitFor(() =>
         expect(view.container.textContent).toContain("already used by another app"),
       );
-
-      // Turning the Lab back off hides the detail group and keeps the switch mounted.
-      fireEvent.click(labToggle);
-      await waitFor(() => expect(saved).toContainEqual({ enabled: false }));
-      await waitFor(() =>
-        expect(view.container.querySelector('[data-preferences-anchor="companion"]')).toBeNull(),
-      );
-      expect(view.container.querySelector('input[name="lab_desktop_companion"]')).toBe(labToggle);
-    } finally {
-      if (previousDesktop === undefined) delete window.nehaDesktop;
-      else window.nehaDesktop = previousDesktop;
-    }
-  });
-
-  it("shows a save error without remounting when toggling the desktop companion Lab fails", async () => {
-    const previousDesktop = window.nehaDesktop;
-    window.nehaDesktop = {
-      openSpaces: vi.fn(),
-      getSpaceLabel: vi.fn(async () => "This computer"),
-      hostedRoot: vi.fn(async () => null),
-      openYourSpaces: vi.fn(async () => ({ ok: true })),
-      onSpaceAttention: () => () => {},
-      getPreferences: vi.fn(async () => null),
-      getCompanionSettings: vi.fn(async () => ({
-        supported: true,
-        enabled: false,
-        orbVisible: true,
-        shortcut: null,
-        defaultShortcut: "Alt+Space",
-        effectiveShortcut: "Alt+Space",
-        shortcutRegistered: false,
-        shortcutError: null,
-      })),
-      setCompanionSettings: vi.fn(async () => ({ ok: false })),
-      onCompanionSettingsChanged: () => () => {},
-    };
-    try {
-      const view = render(() => (
-        <PreferencesSection
-          shown
-          inFlightMode="steer"
-          busy={false}
-          onInFlightMode={async () => true}
-          onNote={() => {}}
-          notificationsState={createNotificationsSectionState()}
-          spaceMuted={false}
-          onSpaceMuted={async () => true}
-          devicePush={pushController("off")}
-        />
-      ));
-      const labToggle = await waitFor(() => {
-        const input = view.container.querySelector<HTMLInputElement>(
-          'input[name="lab_desktop_companion"]',
-        );
-        if (!input) throw new Error("missing desktop companion lab toggle");
-        return input;
-      });
-      fireEvent.click(labToggle);
-      await waitFor(() =>
-        expect(view.container.textContent).toContain("Could not save this setting"),
-      );
-      expect(labToggle.checked).toBe(false);
-      expect(view.container.querySelector('input[name="lab_desktop_companion"]')).toBe(labToggle);
     } finally {
       if (previousDesktop === undefined) delete window.nehaDesktop;
       else window.nehaDesktop = previousDesktop;
@@ -944,8 +715,11 @@ describe("PreferencesSection", () => {
     const view = renderSection({ onReloadApp: reload });
 
     const group = view.container.querySelector<HTMLElement>('[data-preferences-anchor="reload"]');
+    expect(group?.querySelector("h3")?.textContent).toBe("Local cache");
     expect(group?.textContent).toContain("Reload app");
-    expect(group?.textContent).toContain("Clears local cache and resyncs data.");
+    expect(group?.textContent).toContain(
+      "Clear local cache and resync. Keeps your sign-in and chats.",
+    );
 
     const button = within(group!).getByRole("button", { name: "Reload" });
     fireEvent.click(button);

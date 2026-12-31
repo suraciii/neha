@@ -1,4 +1,5 @@
 import { cleanup, fireEvent, render } from "@solidjs/testing-library";
+import { Show } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import SwitchRow from "./SwitchRow";
 
@@ -33,5 +34,17 @@ describe("SwitchRow", () => {
     const view = render(() => <SwitchRow label="Tools" name="tools" checked={true} status="On" />);
     expect(view.container.querySelector('[role="switch"]')).toBeNull();
     expect(view.container.querySelector(".badge")?.textContent).toBe("On");
+  });
+
+  it("omits the feedback track when the children resolve to nothing", () => {
+    const view = render(() => (
+      <SwitchRow label="Tools" name="tools" checked={false} status="Off" onChange={() => {}}>
+        <Show when={false}>
+          <span>Hidden</span>
+        </Show>
+      </SwitchRow>
+    ));
+    expect(view.container.querySelector('[class~="switch-row__feedback"]')).toBeNull();
+    expect(view.container.querySelector('[class~="detail-row__feedback"]')).toBeNull();
   });
 });

@@ -18,8 +18,8 @@ Treat `GA` as the default. Propose a flag only when the feature meets one of the
 | --- | --- | --- | --- |
 | `GA` | The feature is end-to-end complete and low-risk. | On (no flag) | Everyone. |
 | `Wip` | The feature is unfinished and lands across multiple pull requests on `main`. | Off | Hidden from Users; enabled only by Deployment config or env. |
-| `Labs(User)` | The feature is complete end to end, carries real defect or environment-instability risk, and isolates per User. | Off | Opt-in per User in **Settings → Preferences → Experimental features** and CLI. |
-| `Labs(Space)` | Same risk bar as `Labs(User)`, and the capability inherently affects every Member in a Space. | Off | Opt-in by Space Owner or Admin; read-only for other Members. |
+| `Labs(User)` | The feature is complete end to end, carries real defect or environment-instability risk, and isolates per User. | Off | Opt-in per User in **Settings → Experimental features** and CLI. |
+| `Labs(Space)` | Same risk bar as `Labs(User)`, and the capability inherently affects every Member in a Space. | Off | Opt-in by Space Owner or Admin in **Settings → Experimental features**; read-only for other Members. |
 | `Ops` | Long-lived Deployment or external Chat channel policy controlled by the Operator. | Per flag | Controlled only by Deployment config or env; never shown as experimental. |
 
 ### `Labs` entry bar

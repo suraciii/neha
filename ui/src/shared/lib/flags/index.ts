@@ -8,7 +8,12 @@ import type { MessageKey } from "@/shared/i18n";
 export interface LabCopyEntry {
   title: MessageKey;
   description: MessageKey;
+  /** Optional prerequisite flag key that must be enabled for this one to work. */
+  requires?: string;
 }
+
+/** Whether the Space's feature-flag snapshot has loaded or failed. */
+export type LabsFlagsStatus = "idle" | "ready" | "error";
 
 /**
  * Production copy map for user-facing experimental features. Each Labs feature
@@ -23,6 +28,7 @@ export const LAB_COPY: Readonly<Record<string, LabCopyEntry>> = {
   voice_live_talker: {
     title: "settings.labs.voiceLiveTalker.title",
     description: "settings.labs.voiceLiveTalker.description",
+    requires: "voice_realtime",
   },
   local_app_control: {
     title: "settings.labs.localAppControl.title",
@@ -98,4 +104,27 @@ export function knownLabs<T>(
     }
   }
   return result;
+}
+
+/**
+ * The one rule for whether the Settings navigation and the Labs page exist:
+ * any visible User or Space Lab, the device-local Desktop companion Lab, or a
+ * failed flag read that offers Retry. A personal Local Space renders its
+ * visible User and Space Labs in one flat list, so both scopes count here.
+ */
+export function hasLabsSection(input: {
+  labs: readonly LabFlagView[];
+  copyMap?: Readonly<Record<string, LabCopyEntry>>;
+  /** Posture of the Space; a solo Local Space flattens both scopes into one list. */
+  soloLocal: boolean;
+  desktop: boolean;
+  companionSupported: boolean;
+  flagsStatus: LabsFlagsStatus;
+}): boolean {
+  const copy = input.copyMap ?? LAB_COPY;
+  const visibleLabs = knownLabs(input.labs, copy);
+  const hasDesktopLab =
+    input.desktop && input.companionSupported && Object.hasOwn(copy, "desktop_companion");
+  const hasErrorRetry = input.flagsStatus === "error" && Object.keys(copy).length > 0;
+  return visibleLabs.length > 0 || hasDesktopLab || hasErrorRetry;
 }
