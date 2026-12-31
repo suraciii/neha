@@ -4746,6 +4746,20 @@ describe("the single Primary Bot home styles", () => {
         /width\s*>\s*900px/,
       ),
     ).toBe("96px");
+    expect(
+      soloDecl(
+        ".roster--solo-primary .roster__row--primary .bav",
+        "--bav-ground",
+        /width\s*>\s*900px/,
+      ),
+    ).toBe("var(--sidebar)");
+    expect(
+      soloDecl(
+        ".roster--solo-primary .roster__row--primary .bav",
+        "--dot-cutout",
+        /width\s*>\s*900px/,
+      ),
+    ).toBe("var(--sidebar)");
     expect(soloDecl(".roster--solo-primary .roster__row--primary .bav", "--bav-dot")).toBe("12px");
     expect(soloDecl(".roster--solo-primary .roster__row--primary .bav__dot", "top")).toBe("auto");
     expect(soloDecl(".roster--solo-primary .roster__row--primary .bav__dot", "right")).toBe("10%");
@@ -4798,6 +4812,9 @@ describe("the single Primary Bot home styles", () => {
       soloDecl(".roster--solo-primary .roster__row--primary .roster__solo-status", "margin-top"),
     ).toBe("var(--sp-1)");
     expect(
+      soloDecl(".roster--solo-primary .roster__row--primary .roster__solo-status", "gap"),
+    ).toBe("var(--sp-2)");
+    expect(
       soloDecl(
         ".roster--solo-primary .roster__row--primary .roster__solo-status--waiting",
         "color",
@@ -4816,6 +4833,24 @@ describe("the single Primary Bot home styles", () => {
       ),
     ).toBe("40px");
     expect(
+      soloDecl(
+        ".roster--solo-primary .roster__row--primary .roster__solo-status--waiting",
+        "white-space",
+      ),
+    ).toBe("normal");
+    expect(
+      soloDecl(
+        ".roster--solo-primary .roster__row--primary .roster__solo-status--waiting",
+        "text-wrap",
+      ),
+    ).toBe("balance");
+    expect(
+      soloDecl(
+        ".roster--solo-primary .roster__row--primary .roster__solo-status--model",
+        "white-space",
+      ),
+    ).toBe("normal");
+    expect(
       soloDecl(".roster--solo-primary .roster__row--primary .roster__solo-status--unread", "color"),
     ).toBe("var(--ink-2)");
     expect(
@@ -4830,6 +4865,12 @@ describe("the single Primary Bot home styles", () => {
         "margin-left",
       ),
     ).toBe("var(--sp-2)");
+    expect(
+      soloDecl(
+        ".roster--solo-primary .roster__row--primary .roster__solo-status--idle .roster__time",
+        "display",
+      ),
+    ).toBe("inline-block");
     expect(
       soloDecl(
         ".roster--solo-primary .roster__row--primary .roster__solo-status--idle .roster__time",

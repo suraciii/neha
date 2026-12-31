@@ -999,7 +999,7 @@ export default function ChatView(props: ChatViewProps) {
         return;
       }
       ports.session.onComposerFocusHandled?.(state.request);
-      composer.focus();
+      if (!state.blocked) composer.focus(true);
     },
   );
   // A single Chat shows a known upload failure beside the draft it will retry,

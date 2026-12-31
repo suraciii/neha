@@ -238,14 +238,7 @@ export function createConversationRuntime(deps: ConversationDeps) {
           options.replace,
         );
       }
-      await selectChat(known);
-      if (
-        options.focusComposer === true &&
-        deps.activeConversation()?.id === known.id &&
-        deps.chat.conversationLoadState === "ready"
-      ) {
-        deps.requestComposerFocus(known.id);
-      }
+      await selectChat(known, undefined, undefined, { focusComposer: options.focusComposer });
       return;
     }
     try {
@@ -282,14 +275,7 @@ export function createConversationRuntime(deps: ConversationDeps) {
           options.replace,
         );
       }
-      await selectChat(chat);
-      if (
-        options.focusComposer === true &&
-        deps.activeConversation()?.id === chat.id &&
-        deps.chat.conversationLoadState === "ready"
-      ) {
-        deps.requestComposerFocus(chat.id);
-      }
+      await selectChat(chat, undefined, undefined, { focusComposer: options.focusComposer });
     } catch (reason) {
       // A Bot the Space no longer allows shows its refusal where the Chat would
       // have been; reading the Bot list again takes the row off the roster, so
@@ -1128,6 +1114,7 @@ export function createConversationRuntime(deps: ConversationDeps) {
     options: {
       recordHistory?: boolean;
       overlayHistoryMode?: "push" | "replace";
+      focusComposer?: boolean;
     } = {},
   ) {
     cancelPendingCloseBack();
@@ -1148,6 +1135,7 @@ export function createConversationRuntime(deps: ConversationDeps) {
       !deps.chat.conversationRefreshFailed
     ) {
       if (!groupTarget) beginOptimisticRead(conversation);
+      if (options.focusComposer === true) deps.requestComposerFocus(id);
       return;
     }
     let generation = -1;
@@ -1167,6 +1155,14 @@ export function createConversationRuntime(deps: ConversationDeps) {
       deps.resetGroupStreamVisible?.();
       deps.handOffChat(id);
       deps.epochs.bumpNavigation();
+      const navigation = deps.epochs.navigation();
+      const requestFocusIfCurrent = () => {
+        if (options.focusComposer !== true) return;
+        if (deps.epochs.session() !== session) return;
+        if (generation !== deps.epochs.run()) return;
+        if (navigation !== deps.epochs.navigation()) return;
+        deps.requestComposerFocus(id);
+      };
       const computerGeneration = deps.computerChangeGeneration();
       deps.dropFollowed();
       deps.clearActivities();
@@ -1276,6 +1272,7 @@ export function createConversationRuntime(deps: ConversationDeps) {
       deps.setFocusMessage(message ?? null);
       const optimisticallyRead = beginOptimisticRead(target);
       deps.finishInitialOpen();
+      if (hot) requestFocusIfCurrent();
       token = deps.cache.beginFetch(id, groupTarget ? "group" : "chat");
       activeToken = token;
       const requestConversation = hot ? target : conversation;
@@ -1349,6 +1346,7 @@ export function createConversationRuntime(deps: ConversationDeps) {
         conversationRefreshRetrying: false,
       });
       outcome = "ready";
+      requestFocusIfCurrent();
       const aux = await auxRead;
       if (deps.epochs.session() !== session) return;
       if (generation !== deps.epochs.run()) {
@@ -1480,7 +1478,11 @@ export function createConversationRuntime(deps: ConversationDeps) {
     chat: Chat,
     focus?: string | null,
     message?: string | null,
-    options?: { recordHistory?: boolean; overlayHistoryMode?: "push" | "replace" },
+    options?: {
+      recordHistory?: boolean;
+      overlayHistoryMode?: "push" | "replace";
+      focusComposer?: boolean;
+    },
   ) {
     return selectConversation(chat, focus, message, null, options);
   }

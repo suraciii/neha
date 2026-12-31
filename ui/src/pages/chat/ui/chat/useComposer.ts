@@ -1029,8 +1029,13 @@ export function createComposer(
     queueMicrotask(() => composer?.focus());
   }
 
-  function focus() {
-    composer?.focus();
+  function focus(atEnd = false) {
+    if (!composer?.isConnected) return;
+    composer.focus();
+    if (atEnd) {
+      const end = composer.value.length;
+      composer.setSelectionRange(end, end);
+    }
   }
 
   function attach() {

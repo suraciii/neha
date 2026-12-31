@@ -248,6 +248,8 @@ export interface ChatRuntimeDeps {
   setView: (view: ChatView) => void;
   settingsOpen: Accessor<boolean>;
   searchOpen: Accessor<boolean>;
+  // Another shell overlay (the Board request inbox) covers the Chat surface.
+  overlayOpen?: Accessor<boolean>;
   updateChat: (patch: Partial<ChatState>) => void;
   updateSettings: (patch: {
     managing?: boolean;
@@ -307,6 +309,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     record,
     settingsOpen,
     searchOpen,
+    overlayOpen,
     updateChat,
     updateSettings,
     updateShell,
@@ -820,8 +823,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   }
   createEffect(
     () => ({
-      key: `${view()}|${settingsOpen()}|${searchOpen()}`,
-      clearComposerFocus: view() !== "chats" || settingsOpen() || searchOpen(),
+      key: `${view()}|${settingsOpen()}|${searchOpen()}|${overlayOpen?.() === true}`,
+      clearComposerFocus:
+        view() !== "chats" || settingsOpen() || searchOpen() || overlayOpen?.() === true,
     }),
     (next, previous) => {
       if (previous === undefined || next.key === previous.key) return;
@@ -1341,7 +1345,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     focus: () => focus(),
     focusMessage: () => focusMessage(),
     requestComposerFocus: (chat) => {
-      if (view() !== "chats" || settingsOpen() || searchOpen()) return;
+      if (view() !== "chats" || settingsOpen() || searchOpen() || overlayOpen?.() === true) return;
       requestComposerFocus(chat);
     },
     clearComposerFocus,

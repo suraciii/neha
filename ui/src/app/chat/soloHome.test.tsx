@@ -4,7 +4,7 @@
 import { fireEvent, screen, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
-import type { BoardView, Group } from "@/shared/api";
+import { type BoardView, type Group, ProtocolError } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { space } from "@/test/fakeSpace";
 import { drain, mobile, record, renderApp, rosterRow, useView, type View } from "@/test/view";
@@ -227,6 +227,38 @@ describe("the single Primary Bot home in the shell", () => {
     await waitFor(() => expect(composer(view)).toBeTruthy());
     await drain();
     expect(document.activeElement).not.toBe(composer(view));
+  });
+
+  it("does not enter 1a while board_list is pending, then enters 1b when it answers", async () => {
+    history.replaceState(null, "");
+    mobile();
+    space.boards = [boardFixture()];
+    const release = space.holdCommand("board_list");
+    const view = renderApp();
+    await waitFor(() => expect(view.container.querySelector('[data-bot-row="b1"]')).toBeTruthy());
+    const aside = rosterAside(view);
+    expect(aside.classList.contains("roster--solo-primary")).toBe(false);
+    expect(aside.classList.contains("roster--solo-with-containers")).toBe(false);
+    expect(view.container.querySelector("[data-solo-entry]")).toBeNull();
+    release();
+    await waitFor(() =>
+      expect(aside.classList.contains("roster--solo-with-containers")).toBe(true),
+    );
+    expect(view.container.querySelector('[data-board-row="board1"]')).toBeTruthy();
+  });
+
+  it("does not fall back to 1a when board_list fails without cached Boards", async () => {
+    history.replaceState(null, "");
+    mobile();
+    space.boards = [boardFixture()];
+    space.refuse.board_list = new ProtocolError("unavailable", "Board list unavailable");
+    const view = renderApp();
+    await waitFor(() => expect(view.container.querySelector('[data-bot-row="b1"]')).toBeTruthy());
+    await drain();
+    const aside = rosterAside(view);
+    expect(aside.classList.contains("roster--solo-primary")).toBe(false);
+    expect(aside.classList.contains("roster--solo-with-containers")).toBe(false);
+    expect(view.container.querySelector("[data-solo-entry]")).toBeNull();
   });
 
   it("wires the model-not-ready dock to the real Models settings", async () => {

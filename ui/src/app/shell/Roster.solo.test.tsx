@@ -375,6 +375,29 @@ describe("the solo home's three states", () => {
     expect(aside(collapsed.view).classList.contains("roster--solo-primary")).toBe(false);
   });
 
+  it("does not enter solo when a retained unusable Chat or a Primary owned by someone else exists", () => {
+    const retained = mountSolo();
+    flush(() =>
+      retained.setState((draft) => {
+        draft.chats = [{ ...retained.space.chat, bot_usable: false }];
+      }),
+    );
+    expect(aside(retained.view).classList.contains("roster--solo-primary")).toBe(false);
+    expect(aside(retained.view).classList.contains("roster--solo-with-containers")).toBe(false);
+    expect(dockEntry(retained.view)).toBeNull();
+    cleanup();
+
+    const foreign = mountSolo();
+    flush(() =>
+      foreign.setState((draft) => {
+        draft.bots = [{ ...foreign.space.bot, primary: true, owner: "u2" }];
+      }),
+    );
+    expect(aside(foreign.view).classList.contains("roster--solo-primary")).toBe(false);
+    expect(aside(foreign.view).classList.contains("roster--solo-with-containers")).toBe(false);
+    expect(dockEntry(foreign.view)).toBeNull();
+  });
+
   it("uses desktop 1a without a dock, and keeps desktop 1b/2 on the v2 list", () => {
     const desktop = mountSolo({}, { mobile: false, width: 1024 });
     expect(aside(desktop.view).classList.contains("roster--solo-primary")).toBe(true);
@@ -420,6 +443,23 @@ describe("the solo stage's one status and the dock's send gate", () => {
     expect(spies.onChat).toHaveBeenCalledTimes(1);
     expect(spies.onChat).toHaveBeenCalledWith(space.chat, entry);
     expect(spies.onWrite).not.toHaveBeenCalled();
+  });
+
+  it("lets a real wait outrank a draft on the stage while the dock still echoes the draft", () => {
+    const fake = createFakeSpace();
+    const entry = approvalEntry(fake.space.chat);
+    const { view, spies } = mountSolo({
+      attention: [entry],
+      drafts: { h1: "Draft text" },
+      previews: { h1: null },
+    });
+    const status = soloStatus(view);
+    expect(status?.getAttribute("data-solo-state")).toBe("waiting");
+    expect(status?.textContent).toBe(t("chat.waiting"));
+    expect(dockEntry(view)?.textContent).toContain(t("roster.draftPrefix"));
+    expect(dockEntry(view)?.textContent).toContain("Draft text");
+    flush(() => fireEvent.click(dockEntry(view)!));
+    expect(spies.onWrite).toHaveBeenCalledTimes(1);
   });
 
   it.each([
