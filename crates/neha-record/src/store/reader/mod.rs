@@ -371,6 +371,17 @@ impl StoreReader {
             .message()
     }
 
+    /// Reads specific Messages by ID in one batched projection query.
+    pub async fn messages_by_ids(&self, ids: &[Id]) -> Result<Vec<MessageView>, StoreError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.backend
+            .projection_read(read::ReadRequest::MessagesByIds { ids: ids.to_vec() })
+            .await?
+            .messages()
+    }
+
     /// Reads one terminal Run from its projection row.
     ///
     /// Active Runs must come from Hot state: the projection cannot represent

@@ -125,19 +125,23 @@ describe("ActiveQueueRow", () => {
     botName?: string;
     uncertain?: boolean;
     position?: number;
-    ratio?: string;
+    activeWork?: BotActiveRunsResult | null;
+    busyElsewhere?: boolean;
   }) {
     const [queue] = createSignal({
       status: "queued" as const,
       position: options.position ?? 1,
+      ...(options.busyElsewhere === true ? { busyElsewhere: true } : {}),
     });
     const [activeWork] = createSignal(
-      activeResult({
-        executing_main: 3,
-        max_concurrent_runs_per_bot: 3,
-        queued_main: 2,
-        waiting_main: 1,
-      }),
+      options.activeWork === undefined
+        ? activeResult({
+            executing_main: 3,
+            max_concurrent_runs_per_bot: 3,
+            queued_main: 2,
+            waiting_main: 1,
+          })
+        : options.activeWork,
     );
     const onOpen = vi.fn();
     const rendered = render(() => (
@@ -173,6 +177,30 @@ describe("ActiveQueueRow", () => {
     expect(offline.getByRole("button", { name: "Offline" })).toBeTruthy();
   });
 
+  it("omits the ratio without busy capacity and keeps the queued word for a multi-Bot group", () => {
+    const partial = activeResult({ executing_main: 1, queued_main: 0, waiting_main: 0 });
+    const noData = renderRow({ multiBot: true, botName: "Neha Dev", activeWork: null });
+    expect(noData.getByRole("button", { name: "Neha Dev · Queued" })).toBeTruthy();
+    noData.unmount();
+    const partialMulti = renderRow({
+      multiBot: true,
+      botName: "Neha Dev",
+      activeWork: partial,
+    });
+    expect(partialMulti.getByRole("button", { name: "Neha Dev · Queued" })).toBeTruthy();
+    partialMulti.unmount();
+    const partialPrivate = renderRow({ botName: "Neha Dev", activeWork: partial });
+    expect(partialPrivate.getByRole("button", { name: "Queued" })).toBeTruthy();
+    partialPrivate.unmount();
+    const elsewhere = renderRow({
+      multiBot: true,
+      botName: "Neha Dev",
+      activeWork: partial,
+      busyElsewhere: true,
+    });
+    expect(elsewhere.getByRole("button", { name: "Neha Dev · Queued 1/3" })).toBeTruthy();
+  });
+
   it("keeps the Chinese queue copy", () => {
     flush(() => setLocale("zh-CN"));
     const privateRow = renderRow({ botName: "Neha Dev" });
@@ -186,6 +214,9 @@ describe("ActiveQueueRow", () => {
     ahead.unmount();
     const offline = renderRow({ uncertain: true });
     expect(offline.getByRole("button", { name: "已离线" })).toBeTruthy();
+    offline.unmount();
+    const noData = renderRow({ multiBot: true, botName: "Neha Dev", activeWork: null });
+    expect(noData.getByRole("button", { name: "Neha Dev · 排队" })).toBeTruthy();
   });
 });
 
@@ -290,6 +321,14 @@ describe("ActiveWorkList", () => {
     expect(view.activeWork.removeRun).toHaveBeenCalledWith(
       expect.objectContaining({ run: "r-q1" }),
     );
+  });
+
+  it("hides Stop for a Run the reader cannot stop", async () => {
+    const view = renderList();
+    fireEvent.click(view.getByRole("button", { name: "More actions · Release notes" }));
+    const menu = await waitFor(() => screen.getByRole("menu"));
+    expect(menu.textContent).toContain("Details");
+    expect(menu.textContent).not.toContain("Stop");
   });
 
   it("freezes mutations while offline and keeps only the read path", () => {

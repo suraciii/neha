@@ -1,5 +1,6 @@
 use super::super::*;
 use super::test_support::*;
+use neha::record::RunOrigin;
 use neha_record::state::{ModelView, RunStatus};
 
 fn empty_history_snapshot() -> neha_record_sql::store::read::HistorySnapshot {
@@ -7637,6 +7638,106 @@ mod read_details {
         assert_eq!(group_row["thread_id"], json!(group_run.message));
         assert_eq!(group_row["can_stop"], json!(true));
         assert_eq!(group_row["can_view_process"], json!(true));
+    }
+
+    #[tokio::test]
+    async fn bot_active_runs_reads_local_offline_from_the_link_table() {
+        let details = Details::open().await;
+        let local = Id::new();
+        let queued_automation = {
+            let mut run = run_view(None);
+            run.id = Id::new();
+            run.bot = details.bot;
+            run.chat = details.chat;
+            run.acting = details.owner.id;
+            run.origin = RunOrigin::Automation;
+            run.status = RunStatus::Queued;
+            run.seq = Seq::from_i64(12).unwrap();
+            run
+        };
+        let parked_running = {
+            let mut run = run_view(None);
+            run.id = Id::new();
+            run.bot = details.bot;
+            run.chat = details.chat;
+            run.acting = details.owner.id;
+            run.status = RunStatus::Running;
+            run.seq = Seq::from_i64(11).unwrap();
+            run
+        };
+        {
+            let mut state = details.space.plane.state.write().unwrap();
+            state.runs.remove(&details.run.id);
+            state.bots.get_mut(&details.bot).unwrap().computer = local;
+            state.computers.insert(
+                local,
+                neha_record::entities::recorded_computer(
+                    local,
+                    details.owner.id,
+                    "local".to_owned(),
+                    "/work".to_owned(),
+                    "pluto".to_owned(),
+                    neha::record::ComputerSharing::Shared,
+                    false,
+                    None,
+                    None,
+                    None,
+                )
+                .unwrap(),
+            );
+            assert!(
+                state.computers[&local].online,
+                "the recorded Computer view stays online; the link table decides"
+            );
+            state
+                .runs
+                .insert(queued_automation.id, queued_automation.clone());
+            state.runs.insert(parked_running.id, parked_running.clone());
+        }
+
+        let offline = details
+            .call(
+                &details.owner,
+                CommandCall::BotActiveRuns(BotActiveRuns { bot: details.bot }),
+            )
+            .await
+            .unwrap();
+        let offline_runs = offline["runs"].as_array().unwrap();
+        assert_eq!(offline_runs.len(), 2, "{offline}");
+        for row in offline_runs {
+            assert_eq!(row["queue_reason"], json!("computer_offline"), "{offline}");
+            assert_eq!(row["computer_name"], json!("pluto"), "{offline}");
+        }
+        assert_eq!(offline["executing_main"], json!(0), "{offline}");
+        assert_eq!(offline["queued_main"], json!(2), "{offline}");
+
+        let (frames, _incoming) = tokio::sync::mpsc::channel(1);
+        let _link = details.space.plane.links.connect(
+            local,
+            frames,
+            crate::computer_link::AccessCapabilities::UNSUPPORTED,
+        );
+        let online = details
+            .call(
+                &details.owner,
+                CommandCall::BotActiveRuns(BotActiveRuns { bot: details.bot }),
+            )
+            .await
+            .unwrap();
+        let online_runs = online["runs"].as_array().unwrap();
+        assert_eq!(online_runs.len(), 2, "{online}");
+        let reasons: Vec<&str> = online_runs
+            .iter()
+            .map(|row| row["queue_reason"].as_str().unwrap())
+            .collect();
+        assert!(reasons.contains(&"slot"), "{online}");
+        assert!(reasons.contains(&"prior_turn"), "{online}");
+        assert!(
+            online_runs
+                .iter()
+                .all(|row| row.get("computer_name").is_none()),
+            "{online}"
+        );
     }
 
     fn action(step: u32, tool: &str, arguments: Value, output: &str) -> ActionView {

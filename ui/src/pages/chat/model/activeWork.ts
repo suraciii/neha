@@ -30,13 +30,8 @@ export interface ActiveWorkController {
 
 export function activeGroupOf(run: RunListItem): ActiveGroup {
   if (run.status === "waiting") return "waiting";
-  if (
-    run.status === "queued" ||
-    run.queue_reason === "recovering" ||
-    run.queue_reason === "computer_offline"
-  ) {
-    return "queued";
-  }
+  if (run.queue_reason !== undefined && run.queue_reason !== null) return "queued";
+  if (run.status === "queued") return "queued";
   if (run.status === "running") return "running";
   return "queued";
 }

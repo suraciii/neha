@@ -317,11 +317,6 @@ export interface ChatSessionPort {
   onAllowAll: (approvals: Approval[]) => void;
   // Stops the working target. It answers no approval and sends no Message.
   onStop: () => void;
-  // Cancels the followed queued Run without stopping a working predecessor.
-  // Undefined while the reader may not cancel it (another Member's queued Run).
-  onCancelQueued?: () => void;
-  // Whether the reader may cancel the followed queued Run right now.
-  canCancelQueued?: Accessor<boolean>;
   // Saves the Model and thinking level of this Chat's Bot in place, from the
   // composer's value. Only the Bot's owner writes it.
   onBotModel?: (model: string | null, thinking: ThinkingLevel | null) => Promise<boolean>;

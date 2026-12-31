@@ -216,7 +216,6 @@ export default function ChatPage(props: ChatPageProps) {
     saveChatBotModel: onBotModel,
     stopRun,
     stopWork,
-    cancelQueuedRun,
     closeChat,
     changeGroupMember,
     changeGroupGrant,
@@ -1027,10 +1026,6 @@ export default function ChatPage(props: ChatPageProps) {
                   else void stopWork();
                 }
               },
-              onCancelQueued: () => {
-                if (!retiring() && !connectionUncertain()) void cancelQueuedRun();
-              },
-              canCancelQueued: () => !connectionUncertain() && queuedCancelTarget() !== null,
               onBotModel: (model, thinking) => {
                 const known = bot();
                 if (known === null) return Promise.resolve(false);

@@ -173,17 +173,24 @@ describe("ActivityTab recent work rows", () => {
         },
       ],
     };
-    const view = renderTab([run({ run: "r1", title: "Release notes" })], null, undefined, {
-      activeWork,
-      current: null,
-      onDrillChange,
-    });
+    const view = renderTab(
+      [run({ run: "r1", title: "Release notes" })],
+      null,
+      { active_main: 3, queued_main: 4, effective_limit: 3 },
+      {
+        activeWork,
+        current: null,
+        onDrillChange,
+      },
+    );
     const entry = await waitFor(() =>
       view.getByRole("button", {
         name: "Active · Waiting 1 · Running 3/3 · Queued 4",
       }),
     );
     expect(view.queryByRole("button", { name: "Activity" })).toBeNull();
+    expect(view.queryByText("Concurrency")).toBeNull();
+    expect(view.queryByText("3 / 3 (4 queued)")).toBeNull();
     flush(() => fireEvent.click(entry));
     await waitFor(() => expect(view.getByRole("button", { name: "Activity" })).toBeTruthy());
     expect(onDrillChange).toHaveBeenLastCalledWith(true);

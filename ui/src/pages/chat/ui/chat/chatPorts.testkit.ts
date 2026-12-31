@@ -263,8 +263,6 @@ export interface ChatFlatProps {
   onClearGroupMembersRequest?: () => void;
   // Stops the working target. It answers no approval and sends no Message.
   onStop: () => void;
-  // Cancels the followed queued Run without stopping a working predecessor.
-  onCancelQueued?: () => void;
   // Saves the Model and thinking level of this Chat's Bot in place, from the
   // composer's value. Only the Bot's owner writes it.
   onBotModel?: (model: string | null, thinking: ThinkingLevel | null) => Promise<boolean>;
@@ -631,7 +629,6 @@ export function chatPortsFromFlat(flat: Record<string, unknown>): ChatViewProps 
       onDeclineCredential: fn("onDeclineCredential"),
       onAllowAll: fn("onAllowAll"),
       onStop: fn("onStop"),
-      onCancelQueued: fn("onCancelQueued"),
       onBotModel: fn("onBotModel"),
       onRetryConversation: fn("onRetryConversation"),
       onRefreshConversation: fn("onRefreshConversation"),

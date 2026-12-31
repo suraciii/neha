@@ -282,7 +282,7 @@ export default function ActivityTab(props: ActivityTabProps) {
                 </span>
               </button>
             </Show>
-            <Show when={concurrency()}>
+            <Show when={!showEntry() && concurrency()}>
               {(current) => (
                 <Show when={current().active_main > 0 || current().queued_main > 0}>
                   <Row label={t("bot.activity.concurrency")}>

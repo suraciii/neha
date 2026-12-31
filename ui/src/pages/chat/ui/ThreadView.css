@@ -349,13 +349,6 @@
       background: CanvasText;
     }
   }
-
-  .thread-view__queue-error {
-    margin: 0 var(--gap-detail) var(--gap-cluster);
-    color: var(--danger);
-    font-size: var(--text-sm);
-    line-height: 1.4;
-  }
 }
 
 @layer pages {

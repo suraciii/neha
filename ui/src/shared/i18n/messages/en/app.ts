@@ -33,6 +33,7 @@ const app = {
   "active.place.chat": "Chat",
   "active.queue.ahead": "Queued · {count} ahead",
   "active.queue.group": "{name} · Queued {ratio}",
+  "active.queue.group_plain": "{name} · Queued",
   "active.queue.offline": "{computer} offline",
   "active.queue.prior": "Prior turn",
   "active.queue.private": "Queued · {ratio}",

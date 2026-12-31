@@ -31,12 +31,19 @@ export default function ActiveQueueRow(props: {
       };
     }
     const data = props.activeWork();
-    const ratio = data === null ? null : activeCounts(data).ratio;
+    const counts = data === null ? null : activeCounts(data);
+    const ratio =
+      counts !== null && (counts.busy || queue.busyElsewhere === true) && counts.limit > 0
+        ? counts.ratio
+        : null;
     const name = props.botName()?.trim() ?? "";
     if (props.multiBot() && name !== "") {
       return {
         icon: "clock" as const,
-        text: ratio === null ? name : t("active.queue.group", { name, ratio }),
+        text:
+          ratio === null
+            ? t("active.queue.group_plain", { name })
+            : t("active.queue.group", { name, ratio }),
       };
     }
     return {

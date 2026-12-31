@@ -68,6 +68,8 @@ describe("active work classification", () => {
   it("puts waiting, executing, and recovering or offline Runs in their groups", () => {
     expect(activeGroupOf(run({ status: "waiting" }))).toBe("waiting");
     expect(activeGroupOf(run({ status: "queued" }))).toBe("queued");
+    expect(activeGroupOf(run({ status: "running", queue_reason: "slot" }))).toBe("queued");
+    expect(activeGroupOf(run({ status: "running", queue_reason: "prior_turn" }))).toBe("queued");
     expect(activeGroupOf(run({ status: "running", queue_reason: "recovering" }))).toBe("queued");
     expect(activeGroupOf(run({ status: "running", queue_reason: "computer_offline" }))).toBe(
       "queued",
@@ -217,6 +219,7 @@ describe("active work classification", () => {
     expect(t("active.queue.group", { name: "Neha Dev", ratio: "3/3" })).toBe(
       "Neha Dev · Queued 3/3",
     );
+    expect(t("active.queue.group_plain", { name: "Neha Dev" })).toBe("Neha Dev · Queued");
     expect(t("active.queue.ahead", { count: 2 })).toBe("Queued · 2 ahead");
     expect(t("active.offline")).toBe("Offline");
     expect(t("active.count.waiting")).toBe("Waiting");
@@ -230,6 +233,7 @@ describe("active work classification", () => {
     flush(() => setLocale("zh-CN"));
     expect(t("active.queue.private", { ratio: "3/3" })).toBe("排队 · 3/3");
     expect(t("active.queue.group", { name: "Neha Dev", ratio: "3/3" })).toBe("Neha Dev · 排队 3/3");
+    expect(t("active.queue.group_plain", { name: "Neha Dev" })).toBe("Neha Dev · 排队");
     expect(t("active.queue.ahead", { count: 2 })).toBe("排队 · 前 2");
     expect(t("active.offline")).toBe("已离线");
     expect(t("active.count.waiting")).toBe("待处理");

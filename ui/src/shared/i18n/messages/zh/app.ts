@@ -33,6 +33,7 @@ const app: Record<AppKey, string> = {
   "active.place.chat": "私聊",
   "active.queue.ahead": "排队 · 前 {count}",
   "active.queue.group": "{name} · 排队 {ratio}",
+  "active.queue.group_plain": "{name} · 排队",
   "active.queue.offline": "{computer} 离线",
   "active.queue.prior": "前序未完",
   "active.queue.private": "排队 · {ratio}",

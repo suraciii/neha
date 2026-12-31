@@ -323,7 +323,6 @@ export interface Overrides {
   queue?: ChatViewProps["queue"];
   queuedOnly?: boolean;
   connectionUncertain?: boolean;
-  onCancelQueued?: () => void;
   activeWork?: BotActiveRunsResult | null;
   runEvents?: number;
   onOpenActiveWork?: ChatViewProps["onOpenActiveWork"];
@@ -443,7 +442,6 @@ export function view(overrides: Overrides = {}) {
     onRetryWorkStop: overrides.onRetryWorkStop,
     stopping: overrides.stopping ?? false,
     onStop: overrides.onStop ?? (() => undefined),
-    onCancelQueued: overrides.onCancelQueued,
     activeWork: overrides.activeWork ?? null,
     runEvents: overrides.runEvents ?? 0,
     onOpenActiveWork: overrides.onOpenActiveWork,

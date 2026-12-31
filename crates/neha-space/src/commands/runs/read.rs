@@ -1043,7 +1043,7 @@ async fn resolve_presentations(
         preview_by_thread.insert(snapshot.thread.id, snapshot.thread.preview.clone());
     }
 
-    let mut message_texts: HashMap<Id, String> = HashMap::new();
+    let mut message_ids = Vec::new();
     for run in runs {
         if run.subagent.is_some() || context.run_threads.contains_key(&run.id) {
             continue;
@@ -1059,13 +1059,21 @@ async fn resolve_presentations(
         if clean_title(task_title).is_some() || clean_title(automation_name).is_some() {
             continue;
         }
-        if let Some(message) = reader
-            .message_by_id(run.message)
+        message_ids.push(run.message);
+    }
+    message_ids.sort_unstable();
+    message_ids.dedup();
+    let messages = if message_ids.is_empty() {
+        Vec::new()
+    } else {
+        reader
+            .messages_by_ids(&message_ids)
             .await
             .map_err(store_error)?
-        {
-            message_texts.insert(run.message, message.text);
-        }
+    };
+    let mut message_texts: HashMap<Id, String> = HashMap::new();
+    for message in messages {
+        message_texts.insert(message.id, message.text);
     }
 
     let mut by_run = HashMap::new();
@@ -1200,16 +1208,15 @@ impl ActiveGroup {
 }
 
 fn active_group(run: &RunView, reason: Option<RunQueueReason>) -> ActiveGroup {
+    if reason.is_some() {
+        return ActiveGroup::Queued;
+    }
     match run.status {
         RunStatus::Waiting => ActiveGroup::Waiting,
-        RunStatus::Queued => ActiveGroup::Queued,
-        RunStatus::Running => match reason {
-            Some(RunQueueReason::Recovering | RunQueueReason::ComputerOffline) => {
-                ActiveGroup::Queued
-            }
-            _ => ActiveGroup::Running,
-        },
-        RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled => ActiveGroup::Queued,
+        RunStatus::Running => ActiveGroup::Running,
+        RunStatus::Queued | RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled => {
+            ActiveGroup::Queued
+        }
     }
 }
 
@@ -1218,7 +1225,11 @@ fn queue_reason_for(
     bot: Id,
     run: &RunView,
     executing: bool,
+    offline_local: &HashSet<Id>,
 ) -> Option<RunQueueReason> {
+    if executing {
+        return None;
+    }
     if run.status == RunStatus::Waiting {
         return None;
     }
@@ -1228,17 +1239,14 @@ fn queue_reason_for(
     let home = run
         .computer
         .or_else(|| state.bots.get(&bot).map(|view| view.computer));
-    let home_offline = home
-        .and_then(|computer| state.computers.get(&computer))
-        .is_some_and(|computer| computer.kind == "local" && !computer.online);
+    let home_offline = home.is_some_and(|computer| offline_local.contains(&computer));
     if home_offline
-        && !executing
         && (run.status == RunStatus::Running
             || (run.status == RunStatus::Queued && run.origin == RunOrigin::Automation))
     {
         return Some(RunQueueReason::ComputerOffline);
     }
-    if run.status != RunStatus::Queued {
+    if run.status != RunStatus::Queued && run.status != RunStatus::Running {
         return None;
     }
     let thread = if state.is_threaded_container(run.chat) {
@@ -1385,6 +1393,7 @@ fn plan_active_work(
     bot: Id,
     limit: u32,
     executing_ids: &HashSet<Id>,
+    offline_local: &HashSet<Id>,
 ) -> ActivePlan {
     let mut all: Vec<RunView> = state
         .runs
@@ -1411,7 +1420,7 @@ fn plan_active_work(
             }
             continue;
         }
-        let reason = queue_reason_for(state, bot, &run, executing);
+        let reason = queue_reason_for(state, bot, &run, executing, offline_local);
         let group = active_group(&run, reason);
         match group {
             ActiveGroup::Waiting => waiting_main = waiting_main.saturating_add(1),
@@ -1477,7 +1486,21 @@ pub(crate) async fn bot_active_runs(
             })
             .map(|run| run.id)
             .collect();
-        let plan = plan_active_work(state, account.id, bot, limit, &executing_ids);
+        let links = context.computers.links;
+        let offline_local: HashSet<Id> = state
+            .computers
+            .values()
+            .filter(|computer| computer.kind == "local" && !links.online(computer.id))
+            .map(|computer| computer.id)
+            .collect();
+        let plan = plan_active_work(
+            state,
+            account.id,
+            bot,
+            limit,
+            &executing_ids,
+            &offline_local,
+        );
         let mut items = Vec::with_capacity(plan.entries.len());
         for entry in &plan.entries {
             let run = &entry.run;
@@ -2265,8 +2288,8 @@ mod tests {
 
     use super::{
         ActiveGroup, RunQueueReason, RunStepKind, RunWaitingKind, State, current_step,
-        first_sentence, plan_active_work, resolve_run_title, trace_cwd_for, truncate_bytes,
-        waiting_info,
+        first_sentence, plan_active_work, queue_reason_for, resolve_run_title, trace_cwd_for,
+        truncate_bytes, waiting_info,
     };
 
     #[test]
@@ -2427,6 +2450,10 @@ mod tests {
         let mut offline = run_for(bot, chat, owner, RunStatus::Queued, 7);
         offline.origin = RunOrigin::Automation;
         offline.thread_id = Some(Id::new());
+        let online_computer = Id::new();
+        let mut parked = run_for(bot, chat, owner, RunStatus::Running, 9);
+        parked.thread_id = Some(Id::new());
+        parked.computer = Some(online_computer);
         let bot_computer = state.bots[&bot].computer;
         state.computers.insert(
             bot_computer,
@@ -2444,7 +2471,26 @@ mod tests {
             )
             .unwrap(),
         );
-        state.computers.get_mut(&bot_computer).unwrap().online = false;
+        state.computers.insert(
+            online_computer,
+            neha_record::entities::recorded_computer(
+                online_computer,
+                owner,
+                "local".to_owned(),
+                "/work".to_owned(),
+                "atlas".to_owned(),
+                neha::record::ComputerSharing::Shared,
+                false,
+                None,
+                None,
+                None,
+            )
+            .unwrap(),
+        );
+        assert!(
+            state.computers[&bot_computer].online,
+            "the recorded Computer view stays online; only the link table is authoritative"
+        );
         let mut recovering = run_for(bot, chat, owner, RunStatus::Running, 8);
         recovering.thread_id = Some(Id::new());
         state.recovered_runs.insert(recovering.id);
@@ -2457,6 +2503,7 @@ mod tests {
             &slot,
             &prior,
             &offline,
+            &parked,
             &recovering,
         ] {
             state.runs.insert(run.id, run.clone());
@@ -2464,15 +2511,28 @@ mod tests {
         let executing: HashSet<Id> = [running_one.id, running_two.id, opaque.id]
             .into_iter()
             .collect();
-        let plan = plan_active_work(&state, owner, bot, 3, &executing);
+        let offline_local: HashSet<Id> = [bot_computer].into_iter().collect();
+        let plan = plan_active_work(&state, owner, bot, 3, &executing, &offline_local);
 
         assert_eq!(
             plan.executing_main, 3,
             "waiting and queued do not occupy slots"
         );
         assert_eq!(plan.waiting_main, 1);
-        assert_eq!(plan.queued_main, 4, "slot, prior, offline, and recovering");
+        assert_eq!(
+            plan.queued_main, 5,
+            "slot, prior, offline, recovering, and the parked Running Run"
+        );
         assert_eq!(plan.opaque_busy_count, 1);
+        assert_eq!(
+            plan.entries
+                .iter()
+                .filter(|entry| entry.group == ActiveGroup::Running)
+                .count() as u32
+                + plan.opaque_busy_count,
+            plan.executing_main,
+            "the Running group plus opaque executing Runs equals executing_main"
+        );
         assert!(
             plan.busy_elsewhere,
             "three executing runs fill the limit of three"
@@ -2514,6 +2574,18 @@ mod tests {
                 .map(|entry| (entry.reason, entry.group)),
             Some((Some(RunQueueReason::Recovering), ActiveGroup::Queued))
         );
+        assert_eq!(
+            plan.entries
+                .iter()
+                .find(|entry| entry.run.id == parked.id)
+                .map(|entry| (entry.reason, entry.group)),
+            Some((Some(RunQueueReason::Slot), ActiveGroup::Queued))
+        );
+        assert_eq!(
+            queue_reason_for(&state, bot, &recovering, true, &offline_local),
+            None,
+            "an executing Run never doubles as queued"
+        );
         assert!(
             !plan.entries.iter().any(|entry| entry.run.id == opaque.id),
             "an unreadable executing Run is counted opaque, never listed"
@@ -2529,7 +2601,7 @@ mod tests {
         let running = run_for(bot, chat, owner, RunStatus::Running, 1);
         state.runs.insert(running.id, running.clone());
         let executing: HashSet<Id> = [running.id].into_iter().collect();
-        let plan = plan_active_work(&state, owner, bot, 3, &executing);
+        let plan = plan_active_work(&state, owner, bot, 3, &executing, &HashSet::new());
         assert_eq!(plan.executing_main, 1);
         assert!(!plan.busy_elsewhere);
         assert_eq!(plan.opaque_busy_count, 0);
