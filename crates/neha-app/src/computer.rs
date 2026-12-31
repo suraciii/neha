@@ -38,6 +38,7 @@ pub(crate) use neha_computer_daemon::daemon::{is_loopback_space_url, normalized_
 use anyhow::{Context as _, Result, bail};
 use neha::diagnostics::scrub_error;
 
+use crate::direct::DirectTargetExt as _;
 use neha_computer_daemon::signals;
 
 /// One write the desktop shell asks the CLI to apply to the pairing table.

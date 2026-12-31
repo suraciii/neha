@@ -32,6 +32,7 @@ doc = false
 
 [dependencies]
 base64.workspace = true
+neha = { path = "../neha" }
 neha-p2p = { path = "../neha-p2p" }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true

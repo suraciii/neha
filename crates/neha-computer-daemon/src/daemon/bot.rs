@@ -16,6 +16,7 @@
 
 use std::fs;
 use std::path::Path;
+use std::time::Duration;
 
 use anyhow::{Context as _, Result, bail};
 use neha::id::Id;
@@ -130,6 +131,26 @@ const BOT_WORKSPACE_ENV: &str = "NEHA_WORKING_DIR";
 /// Legacy alias for [`BOT_WORKSPACE_ENV`].
 const LEGACY_BOT_WORKSPACE_ENV: &str = "NEHA_WORKSPACE";
 
+/// Connect timeout for Bot shell requests to the Space.
+const BOT_CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// Overall request timeout for Bot shell requests (bounded while allowing
+/// large file transfers and 25 MiB audio transcriptions to complete).
+const BOT_REQUEST_TIMEOUT: Duration = Duration::from_secs(300);
+
+/// Builds the hardened HTTP client a Bot's shell uses for Space requests.
+///
+/// Bearer credentials are sent to the Space origin only: redirects are never
+/// followed and environment proxies are bypassed.
+fn build_bot_client(url: &str) -> Result<reqwest::Client> {
+    super::config::resolve_localhost_subdomain(reqwest::Client::builder(), url)
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .connect_timeout(BOT_CONNECT_TIMEOUT)
+        .timeout(BOT_REQUEST_TIMEOUT)
+        .build()
+        .context("cannot create the Bot's Space client")
+}
+
 /// The short-lived session a Bot's shell has instead of a User credential.
 pub struct BotSession {
     url: String,
@@ -186,10 +207,7 @@ impl BotSession {
         // deployment's public one.
         let bridge = BotBridge::from_env(&url);
         let host = if bridge.is_some() { None } else { host };
-        let client = super::config::resolve_localhost_subdomain(reqwest::Client::builder(), &url)
-            .no_proxy()
-            .build()
-            .context("cannot create the Bot's Space client")?;
+        let client = build_bot_client(&url)?;
 
         Ok(Self {
             url,
@@ -1760,5 +1778,54 @@ mod tests {
             );
             assert_eq!(std::fs::read(&target).unwrap(), body);
         }
+    }
+
+    #[tokio::test]
+    async fn bot_client_refuses_redirects_without_forwarding_bearer_token() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use tokio::io::AsyncWriteExt as _;
+
+        // Target server that must never be contacted via redirect.
+        let target_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let target_addr = target_listener.local_addr().unwrap();
+        let target_hit = Arc::new(AtomicBool::new(false));
+        let target_hit_clone = Arc::clone(&target_hit);
+        let target_task = tokio::spawn(async move {
+            if let Ok((mut stream, _)) = target_listener.accept().await {
+                target_hit_clone.store(true, Ordering::SeqCst);
+                let _ = stream
+                    .write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}",
+                    )
+                    .await;
+            }
+        });
+
+        let redirect_response = format!(
+            "HTTP/1.1 302 Found\r\nLocation: http://{target_addr}/steal\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        );
+        let (url, redirect_task) = serve_raw_http(redirect_response.into_bytes()).await;
+
+        let client = super::build_bot_client(&url).unwrap();
+        let response = client
+            .get(format!("{url}{}", super::endpoints::BOT_LIBRARY))
+            .bearer_auth("secret-bot-run-token")
+            .send()
+            .await
+            .unwrap();
+        assert!(
+            response.status().is_redirection(),
+            "client must return the 3xx response instead of following it"
+        );
+        let err = super::accepted(response).await.unwrap_err().to_string();
+        assert!(err.contains("the Space refused"), "{err}");
+
+        redirect_task.await.unwrap();
+        target_task.abort();
+        assert!(
+            !target_hit.load(Ordering::SeqCst),
+            "redirect target must never receive the bearer-authenticated request"
+        );
     }
 }

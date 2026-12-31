@@ -513,7 +513,8 @@ pub async fn review_call(
             .map(|meter| meter as &dyn neha_record::billing::UsageMeter),
     );
 
-    match tokio::time::timeout(timeout, call).await {
+    use neha::clock::ClockExt as _;
+    match deps.plane.clock().timeout(timeout, call).await {
         Ok(Ok(text)) => {
             let verdict = parse_verdict(&text);
             if HARD_ASK_OUTSIDE_TARGETS && !targets.is_empty() && verdict.allows() {

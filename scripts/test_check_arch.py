@@ -1817,7 +1817,7 @@ def write_domain_engine_fixture(root: Path) -> None:
         '[package.metadata.arch]\nlayer = "domain"\nengine = true\n'
         '[dependencies]\n'
         'neha = { path = "../neha" }\n'
-        'tokio = { version = "1", features = ["rt", "sync", "time"] }\n'
+        'tokio = { version = "1", features = ["rt", "sync"] }\n'
         '[dev-dependencies]\n'
         'tokio = { version = "1", features = ["macros", "rt-multi-thread", "sync", "time"] }\n',
     )
@@ -1842,7 +1842,7 @@ def write_domain_engine_fixture(root: Path) -> None:
         'neha-loop = { path = "../neha-loop" }\n'
         'neha-record = { path = "../neha-record" }\n'
         'neha-vault = { path = "../neha-vault" }\n'
-        'tokio = { version = "1", features = ["macros", "rt", "sync", "time"] }\n'
+        'tokio = { version = "1", features = ["macros", "rt", "sync"] }\n'
         '[dev-dependencies]\n'
         'tokio = { version = "1", features = ["macros", "rt-multi-thread", "test-util"] }\n',
     )
@@ -1981,7 +1981,7 @@ def test_domain_tokio_dependency_rules() -> None:
             '[package.metadata.arch]\nlayer = "domain"\nengine = true\n'
             '[dependencies]\n'
             'neha = { path = "../neha" }\n'
-            'tokio = { workspace = true, features = ["rt", "sync", "time"] }\n',
+            'tokio = { workspace = true, features = ["rt", "sync"] }\n',
         )
         problems = run_checks(root)
         joined = "\n".join(problems)
@@ -1999,7 +1999,7 @@ def test_domain_tokio_dependency_rules() -> None:
             '[features]\nleak = ["tokio/process"]\n'
             '[dependencies]\n'
             'neha = { path = "../neha" }\n'
-            'tokio = { version = "1", features = ["rt", "sync", "time"] }\n',
+            'tokio = { version = "1", features = ["rt", "sync"] }\n',
         )
         problems = run_checks(root)
         joined = "\n".join(problems)
@@ -2033,7 +2033,7 @@ def test_domain_tokio_dependency_rules() -> None:
                     "id": "neha-record-id",
                     "name": "neha-record",
                     "dependencies": [
-                        {"name": "tokio", "kind": None, "features": ["rt", "sync", "time"]},
+                        {"name": "tokio", "kind": None, "features": ["rt", "sync"]},
                         {"name": "third-party-async", "kind": None, "features": []},
                     ],
                     "features": {},
@@ -2113,6 +2113,7 @@ def test_domain_io_token_fence_allowlist_and_stale_ratchet() -> None:
         ("tokio::fs", 'let _ = tokio::fs::metadata("x");'),
         ("tokio::net", 'let _ = tokio::net::TcpStream::connect("x");'),
         ("tokio::process", 'let _ = tokio::process::Command::new("x");'),
+        ("tokio::time", "let _ = tokio::time::sleep(std::time::Duration::from_secs(1));"),
         ("SystemTime::now", "let _ = std::time::SystemTime::now();"),
         ("Instant::now", "let _ = std::time::Instant::now();"),
         ("Timestamp::now", "let _ = neha::time::Timestamp::now();"),
@@ -2181,8 +2182,8 @@ def test_domain_io_token_fence_allowlist_and_stale_ratchet() -> None:
 
         problems = run_checks(root, domain_io_allowlist=frozenset())
         joined = "\n".join(problems)
-        assert len(problems) == 12, problems
-        assert joined.count("crates/neha/src/production.rs:") == 9, joined
+        assert len(problems) == 13, problems
+        assert joined.count("crates/neha/src/production.rs:") == 10, joined
         assert joined.count("crates/neha/src/conditional.rs:") == 1, joined
         assert joined.count("crates/neha/src/grouped.rs:") == 2, joined
         for token, _ in token_snippets:

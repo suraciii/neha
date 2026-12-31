@@ -2073,6 +2073,7 @@ pub(super) fn usage_meter(
     };
     meter = meter
         .with_reservations(Arc::clone(&server.plane.quota_reservations))
+        .with_unsynced_deployment(Arc::clone(&server.plane.unsynced_deployment))
         .with_subject_resolver(server.plane.identity.subject_resolver());
     if let Some(worker) = server.plane.worker_runtime.as_ref() {
         meter = meter.with_billing_notifier(crate::workers::billing_notifier_weak(worker));
@@ -2117,6 +2118,7 @@ pub(super) fn realtime_usage_meter(
     .with_bot(bot, bot_name);
     meter = meter
         .with_reservations(Arc::clone(&server.plane.quota_reservations))
+        .with_unsynced_deployment(Arc::clone(&server.plane.unsynced_deployment))
         .with_subject_resolver(server.plane.identity.subject_resolver());
     if let Some(worker) = server.plane.worker_runtime.as_ref() {
         meter = meter.with_billing_notifier(crate::workers::billing_notifier_weak(worker));
@@ -3071,32 +3073,7 @@ fn sensitive_context_term(term: &str) -> bool {
     if lower.contains("://") || lower.contains('@') || lower.contains('=') {
         return true;
     }
-    if [
-        "sk-",
-        "sk-ant-",
-        "pk-",
-        "rk-",
-        "glpat-",
-        "hf_",
-        "shpat_",
-        "dop_v1_",
-        "ghp_",
-        "gho_",
-        "ghu_",
-        "ghs_",
-        "github_pat_",
-        "xoxb-",
-        "xoxp-",
-        "xoxa-",
-        "xoxr-",
-        "akia",
-        "asia",
-        "aiza",
-        "eyj",
-    ]
-    .iter()
-    .any(|prefix| lower.starts_with(prefix))
-    {
+    if neha::redact::has_credential_prefix(term) {
         return true;
     }
     if lower.len() >= 16 && lower.chars().all(|character| character.is_ascii_hexdigit()) {

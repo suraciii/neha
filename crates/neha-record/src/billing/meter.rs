@@ -14,8 +14,8 @@ use super::quota::read_quota_budgets_for_renewal;
 use super::{
     BillingNotifier, BoxMeterFuture, CallEstimate, DelegatedModels, DeploymentUsageDebit,
     QuotaCheckContext, QuotaRefusal, QuotaReservations, ReservationGuard, SubjectResolver,
-    UsageMeter, UsageRecordRow, calculate_call_billing, check_and_reserve_quota,
-    estimate_call_reservation_micro_usd, has_space_unsynced, mark_space_unsynced,
+    UnsyncedDeploymentFlag, UsageMeter, UsageRecordRow, calculate_call_billing,
+    check_and_reserve_quota, estimate_call_reservation_micro_usd,
     reconcile_unsynced_deployment_usage,
 };
 use crate::store::RecordBackend;
@@ -29,6 +29,7 @@ pub struct RunUsageMeter {
     subject_resolver: Option<Arc<dyn SubjectResolver>>,
     space_id: Option<Id>,
     reservations: Option<Arc<QuotaReservations>>,
+    unsynced_deployment: Option<Arc<UnsyncedDeploymentFlag>>,
     worker_runtime: Option<Weak<dyn BillingNotifier>>,
     acting_user_id: Id,
     bot_id: Option<Id>,
@@ -79,6 +80,7 @@ impl RunUsageMeter {
             subject_resolver: None,
             space_id,
             reservations: None,
+            unsynced_deployment: None,
             worker_runtime: None,
             acting_user_id,
             bot_id: Some(bot_id),
@@ -130,6 +132,7 @@ impl RunUsageMeter {
             subject_resolver: None,
             space_id,
             reservations: None,
+            unsynced_deployment: None,
             worker_runtime: None,
             acting_user_id,
             bot_id,
@@ -178,6 +181,7 @@ impl RunUsageMeter {
             subject_resolver: None,
             space_id,
             reservations: None,
+            unsynced_deployment: None,
             worker_runtime: None,
             acting_user_id: owner_user_id,
             bot_id: Some(bot_id),
@@ -200,6 +204,13 @@ impl RunUsageMeter {
     #[must_use]
     pub fn with_reservations(mut self, reservations: Arc<QuotaReservations>) -> Self {
         self.reservations = Some(reservations);
+        self
+    }
+
+    /// Attaches the Space runtime's per-Space deferred Deployment debit flag.
+    #[must_use]
+    pub fn with_unsynced_deployment(mut self, flag: Arc<UnsyncedDeploymentFlag>) -> Self {
+        self.unsynced_deployment = Some(flag);
         self
     }
 
@@ -254,6 +265,7 @@ impl RunUsageMeter {
             subject_resolver: self.subject_resolver.as_deref(),
             space_id: self.space_id,
             reservations: self.reservations.as_ref(),
+            unsynced_deployment: self.unsynced_deployment.as_deref(),
             worker_runtime: worker,
             scope: self.scope,
             model_name: &self.model_name,
@@ -294,6 +306,7 @@ impl RunUsageMeter {
             subject_resolver: self.subject_resolver.clone(),
             space_id: self.space_id,
             reservations: self.reservations.clone(),
+            unsynced_deployment: self.unsynced_deployment.clone(),
             worker_runtime: self.worker_runtime.clone(),
             acting_user_id: self.acting_user_id,
             bot_id: self.bot_id,
@@ -351,6 +364,7 @@ impl RunUsageMeter {
             subject_resolver: self.subject_resolver.clone(),
             space_id: self.space_id,
             reservations: self.reservations.clone(),
+            unsynced_deployment: self.unsynced_deployment.clone(),
             worker_runtime: self.worker_runtime.clone(),
             acting_user_id: self.acting_user_id,
             bot_id: self.bot_id,
@@ -396,6 +410,7 @@ impl RunUsageMeter {
             subject_resolver: None,
             space_id,
             reservations: None,
+            unsynced_deployment: None,
             worker_runtime: None,
             acting_user_id,
             bot_id: None,
@@ -442,6 +457,7 @@ impl RunUsageMeter {
             subject_resolver: None,
             space_id,
             reservations: None,
+            unsynced_deployment: None,
             worker_runtime: None,
             acting_user_id,
             bot_id: None,
@@ -488,6 +504,7 @@ impl RunUsageMeter {
             subject_resolver: None,
             space_id,
             reservations: None,
+            unsynced_deployment: None,
             worker_runtime: None,
             acting_user_id,
             bot_id: None,
@@ -740,7 +757,9 @@ impl RunUsageMeter {
                 Some(resolver) => match resolver.subject_for_user(self.acting_user_id).await {
                     Ok(subject) => subject,
                     Err(error) => {
-                        mark_space_unsynced(space_id);
+                        if let Some(flag) = &self.unsynced_deployment {
+                            flag.mark();
+                        }
                         if persisted && let Some(worker) = self.worker_runtime() {
                             worker.notify_owner_billing_change(self.acting_user_id);
                         }
@@ -779,7 +798,9 @@ impl RunUsageMeter {
                     if persisted
                         && let Err(error) = self.store.mark_deployment_usage_synced(row_id).await
                     {
-                        mark_space_unsynced(space_id);
+                        if let Some(flag) = &self.unsynced_deployment {
+                            flag.mark();
+                        }
                         tracing::warn!(
                             target: "neha::billing",
                             event = "billing.deployment_mark_synced_failed",
@@ -790,13 +811,18 @@ impl RunUsageMeter {
                         );
                     }
                     let worker = self.worker_runtime();
-                    if has_space_unsynced(space_id) {
+                    if self
+                        .unsynced_deployment
+                        .as_deref()
+                        .is_some_and(UnsyncedDeploymentFlag::is_marked)
+                    {
                         reconcile_unsynced_deployment_usage(
                             self.store.as_ref(),
                             delegated,
                             space_id,
                             self.subject_resolver.as_deref(),
                             worker.as_deref(),
+                            self.unsynced_deployment.as_deref(),
                         )
                         .await;
                     }
@@ -808,7 +834,9 @@ impl RunUsageMeter {
                     }
                 }
                 Err(error) => {
-                    mark_space_unsynced(space_id);
+                    if let Some(flag) = &self.unsynced_deployment {
+                        flag.mark();
+                    }
                     if persisted && let Some(worker) = self.worker_runtime() {
                         worker.notify_owner_billing_change(self.acting_user_id);
                     }

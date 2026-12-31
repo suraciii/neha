@@ -262,6 +262,50 @@ class DomainSchemaFallbackTest(unittest.TestCase):
             self.assertEqual(module.current_schema(), 46)
             self.assertEqual(module.schema_at("HEAD"), 46)
 
+    def test_host_schema_prefers_domain_and_falls_back_to_host_crate(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            root.mkdir()
+            subprocess.run(["git", "init", "-q", "-b", "main"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.name", "test"], cwd=root, check=True)
+            (root / "crates/neha/src").mkdir(parents=True)
+            (root / "crates/neha-host/src").mkdir(parents=True)
+            (root / "eng").mkdir()
+            shutil.copy(SCRIPT, root / "eng" / "chaos_baseline.py")
+
+            # Historical baseline commit: HOST_SCHEMA_VERSION lives in neha-host.
+            (root / "crates/neha/src/schema.rs").write_text(
+                "pub const SCHEMA_VERSION: i64 = 46;\n", encoding="utf-8"
+            )
+            (root / "crates/neha-host/src/lib.rs").write_text(
+                "pub const HOST_SCHEMA_VERSION: i64 = 23;\n", encoding="utf-8"
+            )
+            subprocess.run(["git", "add", "."], cwd=root, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "baseline"], cwd=root, check=True)
+            baseline = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=root, text=True
+            ).strip()
+
+            # Current checkout: HOST_SCHEMA_VERSION moved to neha::schema and is re-exported.
+            (root / "crates/neha/src/schema.rs").write_text(
+                "pub const SCHEMA_VERSION: i64 = 47;\n"
+                "pub const HOST_SCHEMA_VERSION: i64 = 24;\n",
+                encoding="utf-8",
+            )
+            (root / "crates/neha-host/src/lib.rs").write_text(
+                "pub use neha::schema::HOST_SCHEMA_VERSION;\n", encoding="utf-8"
+            )
+            subprocess.run(["git", "add", "."], cwd=root, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "move host schema"], cwd=root, check=True)
+
+            module = load_module(root)
+            self.assertEqual(module.current_host_schema(), 24)
+            self.assertEqual(module.host_schema_at("HEAD"), 24)
+            self.assertEqual(module.host_schema_at(baseline), 23)
+            module.write_lock(46, 23, baseline)
+            self.assertEqual(module.validate(), (46, 23, baseline))
+
 
 if __name__ == "__main__":
     unittest.main()

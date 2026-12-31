@@ -369,6 +369,8 @@ pub(crate) struct AssistDeps<'a> {
     pub(crate) expiry: &'a neha_bot::expiry::Expiry,
     /// Per-Space in-memory tracker for active in-flight Model call reservations.
     pub(crate) reservations: &'a Arc<neha_record::billing::QuotaReservations>,
+    /// Per-Space in-memory flag for deferred Deployment usage debits.
+    pub(crate) unsynced_deployment: &'a Arc<neha_record::billing::UnsyncedDeploymentFlag>,
     /// The Worker manager metered usage re-checks admission on, when this
     /// Space runs Workers.
     pub(crate) worker: Option<&'a Arc<crate::workers::WorkerRuntime>>,
@@ -519,6 +521,7 @@ impl Assist {
                 target.model.pricing.clone(),
             )
             .with_reservations(Arc::clone(deps.reservations))
+            .with_unsynced_deployment(Arc::clone(deps.unsynced_deployment))
             .with_subject_resolver(source.identity.subject_resolver());
             if kind.skips_when_low_budget() {
                 meter = meter.skipping_when_low_budget();
@@ -1616,6 +1619,7 @@ mod tests {
             deployment_plugins: None,
             deployment_flags: None,
             quota_reservations: Arc::new(neha_record::billing::QuotaReservations::default()),
+            unsynced_deployment: Arc::new(neha_record::billing::UnsyncedDeploymentFlag::new()),
             voice: Arc::new(crate::commands::plane::VoiceSessions::default()),
             browser_host: "neha-test.localhost".to_owned(),
             public_url: Some("http://neha-test.localhost:8080".to_owned()),

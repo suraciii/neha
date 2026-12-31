@@ -328,6 +328,7 @@ impl OpeningSpace {
             let store = self.server.store.record().clone();
             let subjects = self.server.plane.identity.subject_resolver();
             let worker_runtime = self.server.plane.worker_runtime.clone();
+            let unsynced = Arc::clone(&self.server.plane.unsynced_deployment);
             self.tasks.spawn(async move {
                 neha_record::billing::reconcile_unsynced_deployment_usage(
                     store.as_ref(),
@@ -337,6 +338,7 @@ impl OpeningSpace {
                     worker_runtime
                         .as_deref()
                         .map(|worker| worker as &dyn neha_record::billing::BillingNotifier),
+                    Some(unsynced.as_ref()),
                 )
                 .await;
             });

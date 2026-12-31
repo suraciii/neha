@@ -110,8 +110,8 @@ fn timeout_result(queued: bool) -> (&'static str, &'static str) {
 /// exhaustion permanent while allowing wake/queue timeouts to recover if the
 /// Worker later connects.
 fn deadline_bind_failure(
-    budget_deadline: Option<tokio::time::Instant>,
-    now: tokio::time::Instant,
+    budget_deadline: Option<std::time::Instant>,
+    now: std::time::Instant,
     message: &'static str,
 ) -> BindFailure {
     if budget_deadline.is_some_and(|budget| now >= budget) {
@@ -375,20 +375,23 @@ impl RemoteConnector {
         let drain_generation = worker.drain_generation(self.computer);
         let mut status_tick = tokio::time::interval(Duration::from_millis(100));
         status_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let mut window =
-            WaitWindow::new(tokio::time::Instant::now(), wake_timeout, self.pull_timeout)
-                .with_queue_limit(self.queue_limit());
+        let mut window = WaitWindow::new(
+            tokio::time::Instant::now().into_std(),
+            wake_timeout,
+            self.pull_timeout,
+        )
+        .with_queue_limit(self.queue_limit());
         let queued = worker.phase(self.computer) == WorkerPhase::Queued;
         window.observe(
             worker.pulling(self.computer),
             queued,
-            tokio::time::Instant::now(),
+            tokio::time::Instant::now().into_std(),
         );
         let budget_deadline = self.budget.map(|budget| {
             let remaining = budget
                 .as_microseconds()
                 .saturating_sub(neha::time::Timestamp::now().as_microseconds());
-            tokio::time::Instant::now() + Duration::from_micros(remaining.max(0) as u64)
+            tokio::time::Instant::now().into_std() + Duration::from_micros(remaining.max(0) as u64)
         });
         // A select guard is evaluated before its future is polled. Checking
         // the already-set values explicitly keeps a pre-set stop or Pod drain
@@ -442,21 +445,21 @@ impl RemoteConnector {
                             window.observe(
                                 worker.pulling(self.computer),
                                 worker.phase(self.computer) == WorkerPhase::Queued,
-                                tokio::time::Instant::now(),
+                                tokio::time::Instant::now().into_std(),
                             );
                         }
                         _ = status_tick.tick() => {
                             window.observe(
                                 worker.pulling(self.computer),
                                 worker.phase(self.computer) == WorkerPhase::Queued,
-                                tokio::time::Instant::now(),
+                                tokio::time::Instant::now().into_std(),
                             );
                             if let Some((outcome, message)) = self.stopped_or_inactive() {
                                 self.record(kind, outcome, started.elapsed().as_millis() as u64);
                                 return Err(BindFailure::permanent(message));
                             }
                         }
-                        _ = tokio::time::sleep_until(admission_deadline) => {
+                        _ = tokio::time::sleep_until(tokio::time::Instant::from_std(admission_deadline)) => {
                             // The pull or queue phase may have changed in this
                             // select turn. Re-read it before ending the wait;
                             // a just-finished pull gets its full attach window
@@ -464,12 +467,12 @@ impl RemoteConnector {
                             window.observe(
                                 worker.pulling(self.computer),
                                 worker.phase(self.computer) == WorkerPhase::Queued,
-                                tokio::time::Instant::now(),
+                                tokio::time::Instant::now().into_std(),
                             );
                             let extended = budget_deadline.map_or(window.deadline(), |budget| {
                                 budget.min(window.deadline())
                             });
-                            let now = tokio::time::Instant::now();
+                            let now = tokio::time::Instant::now().into_std();
                             if now < extended {
                                 continue;
                             }
@@ -485,9 +488,9 @@ impl RemoteConnector {
         window.observe(
             worker.pulling(self.computer),
             worker.phase(self.computer) == WorkerPhase::Queued,
-            tokio::time::Instant::now(),
+            tokio::time::Instant::now().into_std(),
         );
-        let now = tokio::time::Instant::now();
+        let now = tokio::time::Instant::now().into_std();
         let wait_deadline =
             budget_deadline.map_or(window.deadline(), |budget| budget.min(window.deadline()));
         if now >= wait_deadline {
@@ -562,7 +565,7 @@ impl RemoteConnector {
             window.observe(
                 worker.pulling(self.computer),
                 queued,
-                tokio::time::Instant::now(),
+                tokio::time::Instant::now().into_std(),
             );
             if let Some((detail, generation)) = worker.queue_rejected(self.computer)
                 && Some(generation) != queue_rejected_generation
@@ -584,7 +587,7 @@ impl RemoteConnector {
                 budget_deadline.map_or(window.deadline(), |budget| budget.min(window.deadline()));
             // A ready link and the deadline can become ready in the same
             // select turn; the deadline wins so a bind never exceeds its wait.
-            let now = tokio::time::Instant::now();
+            let now = tokio::time::Instant::now().into_std();
             if now >= deadline {
                 let (outcome, message) = timeout_result(window.is_queued());
                 self.record(kind, outcome, started.elapsed().as_millis() as u64);
@@ -658,17 +661,17 @@ impl RemoteConnector {
                 _ = start_failure.changed() => {}
                 _ = queue_rejected.changed() => {}
                 _ = status_tick.tick() => {}
-                _ = tokio::time::sleep_until(deadline) => {
+                _ = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {
                     // A pull or queue transition in the same select turn may
                     // have extended the window; re-read before timing out.
                     window.observe(
                         worker.pulling(self.computer),
                         worker.phase(self.computer) == WorkerPhase::Queued,
-                        tokio::time::Instant::now(),
+                        tokio::time::Instant::now().into_std(),
                     );
                     let extended = budget_deadline
                         .map_or(window.deadline(), |budget| budget.min(window.deadline()));
-                    let now = tokio::time::Instant::now();
+                    let now = tokio::time::Instant::now().into_std();
                     if now < extended {
                         continue;
                     }

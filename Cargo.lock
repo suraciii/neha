@@ -4158,6 +4158,7 @@ dependencies = [
  "base64 0.23.1",
  "jni 0.22.4",
  "ndk-context",
+ "neha",
  "neha-p2p",
  "serde",
  "serde_json",

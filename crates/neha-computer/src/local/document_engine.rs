@@ -1584,23 +1584,14 @@ fn apply_environment(command: &mut Command, env: Vec<(OsString, OsString)>) {
     command.envs(env);
 }
 
+#[cfg(windows)]
+const CREATE_SUSPENDED: u32 = 0x0000_0004;
+#[cfg(windows)]
+const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+
+#[cfg(unix)]
 fn kill_process_tree(pid: Option<u32>) {
-    #[cfg(unix)]
-    {
-        super::process::kill_tree(pid);
-    }
-    #[cfg(windows)]
-    {
-        if let Some(pid) = pid {
-            let _ = std::process::Command::new("taskkill")
-                .args(["/PID", &pid.to_string(), "/T", "/F"])
-                .output();
-        }
-    }
-    #[cfg(not(any(unix, windows)))]
-    {
-        let _ = pid;
-    }
+    super::process::kill_tree(pid);
 }
 
 fn prepare_command(command: &mut Command) {
@@ -1611,6 +1602,8 @@ fn prepare_command(command: &mut Command) {
         .kill_on_drop(true);
     #[cfg(unix)]
     command.process_group(0);
+    #[cfg(windows)]
+    command.creation_flags(CREATE_SUSPENDED | CREATE_NEW_PROCESS_GROUP);
 }
 
 #[derive(Debug)]
@@ -1623,18 +1616,40 @@ struct ProcessOutput {
 /// Kills the process tree if the operation future is dropped before the child
 /// is reaped. That covers client cancellation and every early return.
 ///
-/// `reaped` is shared with the wait future: once the direct child has been
-/// waited and reaped, its pid can be recycled even while a descendant still
-/// holds a pipe open, so dropping this guard must not signal the old pid.
+/// On Unix, `reaped` is shared with the wait future: once the direct child has
+/// been waited and reaped, its pid can be recycled even while a descendant
+/// still holds a pipe open, so dropping this guard must not signal the old pid.
+/// On Windows, the child is assigned suspended to a `JobObject` configured with
+/// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`, so dropping the guard terminates and
+/// closes the job non-blockingly without spawning `taskkill`.
 struct ChildGuard {
+    #[cfg(unix)]
     pid: Option<u32>,
+    #[cfg(windows)]
+    job: Option<neha_sandbox::win32::JobObject>,
     reaped: Arc<AtomicBool>,
 }
 
 impl ChildGuard {
+    #[cfg(unix)]
     fn new(pid: Option<u32>) -> Self {
         Self {
             pid,
+            reaped: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    #[cfg(windows)]
+    fn new(job: neha_sandbox::win32::JobObject) -> Self {
+        Self {
+            job: Some(job),
+            reaped: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    #[cfg(not(any(unix, windows)))]
+    fn new() -> Self {
+        Self {
             reaped: Arc::new(AtomicBool::new(false)),
         }
     }
@@ -1645,17 +1660,101 @@ impl ChildGuard {
 
     fn disarm(&mut self) {
         self.reaped.store(true, Ordering::SeqCst);
-        self.pid = None;
+        #[cfg(unix)]
+        {
+            self.pid = None;
+        }
+        #[cfg(windows)]
+        {
+            // Closing the job after normal child exit also reaps any stray
+            // descendant still inside it without signalling an unrelated pid.
+            if let Some(job) = self.job.take() {
+                job.close();
+            }
+        }
     }
 }
 
 impl Drop for ChildGuard {
     fn drop(&mut self) {
-        if let Some(pid) = self.pid.take()
-            && !self.reaped.load(Ordering::SeqCst)
+        #[cfg(unix)]
         {
-            kill_process_tree(Some(pid));
+            if let Some(pid) = self.pid.take()
+                && !self.reaped.load(Ordering::SeqCst)
+            {
+                kill_process_tree(Some(pid));
+            }
         }
+        #[cfg(windows)]
+        {
+            if let Some(job) = self.job.take() {
+                if !self.reaped.load(Ordering::SeqCst) {
+                    job.terminate();
+                }
+                job.close();
+            }
+        }
+    }
+}
+
+async fn spawn_guarded(
+    command: &mut Command,
+) -> Result<(tokio::process::Child, ChildGuard), EngineError> {
+    prepare_command(command);
+    #[cfg(windows)]
+    {
+        let job = neha_sandbox::win32::JobObject::create().ok_or_else(|| {
+            EngineError::Failed(
+                "cannot start the document engine: Windows could not create its process job"
+                    .to_owned(),
+            )
+        })?;
+        let mut child = command.spawn().map_err(|error| {
+            EngineError::Failed(format!("cannot start the document engine: {error}"))
+        })?;
+        let Some(pid) = child.id() else {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            return Err(EngineError::Failed(
+                "cannot start the document engine: Windows did not return a process id".to_owned(),
+            ));
+        };
+        #[allow(unsafe_code)]
+        let assigned = child.raw_handle().is_some_and(|handle| {
+            // SAFETY: `raw_handle` is the live child process handle and the
+            // child is suspended and has not been reaped.
+            unsafe { job.assign(handle) }
+        });
+        if !assigned {
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            return Err(EngineError::Failed(
+                "cannot start the document engine: Windows could not put it under its process job"
+                    .to_owned(),
+            ));
+        }
+        let guard = ChildGuard::new(job);
+        if !neha_sandbox::win32::JobObject::resume_suspended_child(pid) {
+            drop(guard);
+            let _ = child.start_kill();
+            let _ = child.wait().await;
+            return Err(EngineError::Failed(
+                "cannot start the document engine: Windows could not resume its process job child"
+                    .to_owned(),
+            ));
+        }
+        Ok((child, guard))
+    }
+    #[cfg(not(windows))]
+    {
+        let child = command.spawn().map_err(|error| {
+            EngineError::Failed(format!("cannot start the document engine: {error}"))
+        })?;
+        #[cfg(unix)]
+        let guard = ChildGuard::new(child.id());
+        #[cfg(not(unix))]
+        let guard = ChildGuard::new();
+        Ok((child, guard))
     }
 }
 
@@ -1696,12 +1795,7 @@ async fn run_process_bounded(
     deadline: Instant,
     stdout_limit: usize,
 ) -> Result<ProcessOutput, EngineError> {
-    prepare_command(&mut command);
-    let mut child = command.spawn().map_err(|error| {
-        EngineError::Failed(format!("cannot start the document engine: {error}"))
-    })?;
-    let pid = child.id();
-    let mut guard = ChildGuard::new(pid);
+    let (mut child, mut guard) = spawn_guarded(&mut command).await?;
     let reaped = guard.reaped_signal();
     let stdin = child.stdin.take();
     let stdout = child
@@ -1968,12 +2062,7 @@ async fn native_render(
         &mut command,
         native_environment(&profile, &engine.program_directory),
     );
-    prepare_command(&mut command);
-    let mut child = command.spawn().map_err(|error| {
-        EngineError::Failed(format!("cannot start the document engine: {error}"))
-    })?;
-    let pid = child.id();
-    let mut guard = ChildGuard::new(pid);
+    let (mut child, mut guard) = spawn_guarded(&mut command).await?;
     let mut stdin = child
         .stdin
         .take()

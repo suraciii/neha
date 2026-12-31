@@ -29,8 +29,8 @@ Checks deterministic invariants over `crates/` with zero Rust compilation:
    `information_schema.`; use `pg_catalog` with the existing privilege-aware
    schema helpers.
 7. Production code of every `domain` crate never touches filesystem,
-   environment, process, async I/O, or direct wall-clock tokens
-   (`std::fs`, `std::env`, `std::process`, `tokio::{fs,net,process}`,
+   environment, process, async I/O, or direct wall-clock/timer tokens
+   (`std::fs`, `std::env`, `std::process`, `tokio::{fs,net,process,time}`,
    `SystemTime::now`, `Instant::now`, `Timestamp::now`) outside a shrinking
    allowlist; the single `Timestamp::now` definition file (the clock seam) is
    exempt.
@@ -144,7 +144,7 @@ DOMAIN_PEER_ALLOWLIST: dict[str, frozenset[str]] = {
 # transitive `tokio` features stay inside this set; every other `domain` crate
 # keeps `tokio` in `[dev-dependencies]` only.
 ENGINE_TOKIO_ALLOWED_FEATURES: frozenset[str] = frozenset(
-    {"macros", "rt", "sync", "time"}
+    {"macros", "rt", "sync"}
 )
 
 # Production-code token fences for every `domain` crate. Comments, strings,
@@ -156,6 +156,7 @@ DOMAIN_IO_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("tokio::fs", re.compile(r"\btokio\s*::\s*fs\b")),
     ("tokio::net", re.compile(r"\btokio\s*::\s*net\b")),
     ("tokio::process", re.compile(r"\btokio\s*::\s*process\b")),
+    ("tokio::time", re.compile(r"\btokio\s*::\s*time\b")),
     ("SystemTime::now", re.compile(r"\bSystemTime\s*::\s*now\b")),
     ("Instant::now", re.compile(r"\bInstant\s*::\s*now\b")),
     ("Timestamp::now", re.compile(r"\bTimestamp\s*::\s*now\b")),

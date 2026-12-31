@@ -22,64 +22,7 @@ pub const BRIDGE_GATE_ENV: &str = "NEHA_BRIDGE_GATE";
 pub const MAX_BACKGROUND_PROCESSES_ENV: &str = "NEHA_MAX_BACKGROUND_PROCESSES";
 
 /// The stable self-hosted direct target saved for one Space.
-///
-/// This mirrors the wire shape of the CLI's direct target. It lives here
-/// rather than in the CLI because the pairing table belongs to this crate, and
-/// `neha-computer` must not link the P2P client; the CLI converts at the
-/// boundary.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DirectTarget {
-    /// The Space's endpoint id, base64url encoded.
-    pub endpoint_id: String,
-    /// Filtered LAN and Tailscale hints, `ip:port`.
-    #[serde(default)]
-    pub hints: Vec<String>,
-    /// The self-hosted relay origin, when one is used.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub relay_url: Option<String>,
-    /// The pinned relay CA SHA-256, lowercase hex.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ca_sha256: Option<String>,
-    /// The relay's QUIC address discovery port.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub qad_port: Option<u16>,
-    /// A bearer token for the relay; empty for a pure-LAN Space.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub relay_token: Option<String>,
-    /// The Host session cookie name, when the peer also signs in.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cookie_name: Option<String>,
-    /// The Space identity, when the peer is a Client.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub space_id: Option<String>,
-    /// The Space address, when the peer is a Client.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub space_address: Option<String>,
-    /// The Space display name, when the peer is a Client.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub space_name: Option<String>,
-}
-
-impl std::fmt::Debug for DirectTarget {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter
-            .debug_struct("DirectTarget")
-            .field("endpoint_id", &self.endpoint_id)
-            .field("hints", &self.hints.len())
-            .field("relay_url", &self.relay_url)
-            .field("ca_sha256", &self.ca_sha256.as_ref().map(|_| "<redacted>"))
-            .field("qad_port", &self.qad_port)
-            .field(
-                "relay_token",
-                &self.relay_token.as_ref().map(|_| "<redacted>"),
-            )
-            .field("cookie_name", &self.cookie_name)
-            .field("space_id", &self.space_id)
-            .field("space_address", &self.space_address)
-            .field("space_name", &self.space_name)
-            .finish()
-    }
-}
+pub use neha::direct::DirectTarget;
 
 /// The local loopback bridge that fronts one direct Space at runtime.
 ///

@@ -114,6 +114,8 @@ pub struct ComputeMeter {
     /// Direct weak reference to this Space's Worker manager, woken when
     /// admission-time debit replays may exhaust credit for running Computers.
     worker_runtime: OnceLock<Weak<crate::workers::WorkerRuntime>>,
+    /// Per-Space in-memory flag for deferred Deployment usage debits.
+    unsynced_deployment: Option<Arc<neha_record::billing::UnsyncedDeploymentFlag>>,
     fixed_policy: ComputePolicy,
     /// The last policy read from the Control Plane, retained across a failed
     /// read so a transient error never turns a paid slice into a Free one.
@@ -246,6 +248,7 @@ impl ComputeMeter {
             subjects: None,
             pricing,
             worker_runtime: OnceLock::new(),
+            unsynced_deployment: None,
             fixed_policy,
             last_policy: Mutex::new(None),
             settle_interval_micros: AtomicU64::new(
@@ -271,6 +274,18 @@ impl ComputeMeter {
     ) -> Arc<Self> {
         if let Some(inner) = Arc::get_mut(&mut self) {
             inner.subjects = Some(subjects);
+        }
+        self
+    }
+
+    /// Attaches the Space's per-Space deferred Deployment debit flag.
+    #[must_use]
+    pub fn with_unsynced_deployment(
+        mut self: Arc<Self>,
+        unsynced_deployment: Arc<neha_record::billing::UnsyncedDeploymentFlag>,
+    ) -> Arc<Self> {
+        if let Some(inner) = Arc::get_mut(&mut self) {
+            inner.unsynced_deployment = Some(unsynced_deployment);
         }
         self
     }
@@ -396,6 +411,7 @@ impl ComputeMeter {
             worker_runtime: worker
                 .as_deref()
                 .map(|worker| worker as &dyn neha_record::billing::BillingNotifier),
+            unsynced_deployment: self.unsynced_deployment.as_deref(),
             owner,
             acting_user: acting,
             now: Timestamp::now(),

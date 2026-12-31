@@ -7,19 +7,19 @@
 //!
 //! It owns no policy: which providers exist, which emails are acceptable, how
 //! an identity maps to an Account, and where the browser is sent afterwards all
-//! belong to the hosting routes that call it. The one piece of state it keeps
-//! is the process-wide signing-key cache keyed by `jwks_uri` (one hour, with
-//! one forced refresh when a token names an unknown key), which is why
-//! [`protocol::verify_id_token`] can keep one signature for every caller instead
-//! of threading a cache handle through the routes.
+//! belong to the hosting routes that call it. Each [`ExternalSignIn`] owns a
+//! bounded per-deployment signing-key cache (`JwksCache`, keyed by `jwks_uri`
+//! for one hour with one forced refresh when a token names an unknown key), so
+//! distinct Control Plane instances with different egress rules never share
+//! cached signing keys.
 
 mod protocol;
 
 pub use protocol::{
-    AuthorizeRequest, GitHubEndpoints, IdTokenRules, Identity, OidcEndpoints, ProtocolError,
-    TokenSet, authorize_url, build_client, discover, exchange_code, github_authorize_url,
-    github_exchange_code, github_primary_verified_email, github_user, pkce_pair, random_token,
-    verify_id_token,
+    AuthorizeRequest, GitHubEndpoints, IdTokenRules, Identity, JwksCache, OidcEndpoints,
+    ProtocolError, TokenSet, authorize_url, build_client, discover, exchange_code,
+    github_authorize_url, github_exchange_code, github_primary_verified_email, github_user,
+    pkce_pair, random_token, verify_id_token,
 };
 
 /// The transport one deployment's external sign-ins share.
@@ -29,6 +29,7 @@ pub use protocol::{
 pub struct ExternalSignIn {
     client: reqwest::Client,
     egress: neha_net::net::SecurityPolicy,
+    jwks: JwksCache,
 }
 
 impl ExternalSignIn {
@@ -52,7 +53,11 @@ impl ExternalSignIn {
                     .to_owned(),
             );
         };
-        Ok(Some(Self { client, egress }))
+        Ok(Some(Self {
+            client,
+            egress,
+            jwks: JwksCache::new(),
+        }))
     }
 
     /// The one client every provider request uses.
@@ -64,6 +69,11 @@ impl ExternalSignIn {
     /// checks that a resolved URL still needs.
     pub fn egress(&self) -> &neha_net::net::SecurityPolicy {
         &self.egress
+    }
+
+    /// The deployment-scoped bounded signing-key cache.
+    pub fn jwks(&self) -> &JwksCache {
+        &self.jwks
     }
 }
 

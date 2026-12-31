@@ -709,6 +709,7 @@ impl ControlPlane {
                 };
                 verify_id_token(
                     transport.client(),
+                    transport.jwks(),
                     &endpoints,
                     &id_token,
                     &rules,

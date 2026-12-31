@@ -69,7 +69,7 @@ pub use types::{
 };
 
 /// The Control Plane Host schema version this build writes.
-pub const HOST_SCHEMA_VERSION: i64 = 24;
+pub use neha::schema::HOST_SCHEMA_VERSION;
 
 /// The Control Plane Host schema version that introduced compute pools.
 ///

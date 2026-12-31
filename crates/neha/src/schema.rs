@@ -8,6 +8,13 @@ use thiserror::Error;
 /// The schema version this build writes.
 pub const SCHEMA_VERSION: i64 = 82;
 
+/// The Control Plane Host schema version this build writes.
+///
+/// Defined once in the domain kernel so `neha-host` and portable Space exports
+/// in `neha-space` stay single-source without coupling `neha-space` to
+/// `neha-host`.
+pub const HOST_SCHEMA_VERSION: i64 = 24;
+
 /// Space schema version that introduced `cluster_nodes.compute_pool` and pool isolation.
 ///
 /// Cluster pool routing is gated on this fixed baseline, not on

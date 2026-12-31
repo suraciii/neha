@@ -446,6 +446,7 @@ async fn serve_messages(
         resolved.model.pricing.clone(),
     )
     .with_reservations(Arc::clone(&server.plane.quota_reservations))
+    .with_unsynced_deployment(Arc::clone(&server.plane.unsynced_deployment))
     .with_subject_resolver(server.plane.identity.subject_resolver());
     if let Some(worker) = server.plane.worker_runtime.as_ref() {
         meter = meter.with_billing_notifier(crate::workers::billing_notifier_weak(worker));

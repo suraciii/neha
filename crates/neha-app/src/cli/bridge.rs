@@ -12,7 +12,7 @@ use anyhow::{Context as _, Result, bail};
 use clap::Args;
 
 use crate::client::write_private;
-use crate::direct::{self, DirectTarget};
+use crate::direct::{self, DirectTarget, DirectTargetExt as _};
 
 /// The internal bridge options.
 #[derive(Args)]
@@ -166,9 +166,8 @@ fn renewal_session_token(target: &DirectTarget, known: Option<&str>) -> Option<S
     let cli_token = crate::host::HostCredential::load()
         .ok()
         .and_then(|credential| {
-            (credential.direct.as_ref().map(DirectTarget::peer_origin)
-                == Some(target.peer_origin()))
-            .then_some(credential.token)
+            (credential.direct.as_ref().map(|d| d.peer_origin()) == Some(target.peer_origin()))
+                .then_some(credential.token)
         });
     choose_renewal_token(known, session_file.as_deref(), cli_token)
 }

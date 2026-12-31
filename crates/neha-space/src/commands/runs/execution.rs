@@ -813,6 +813,7 @@ fn build_run_usage_meter(
         pending.model.pricing.clone(),
     )
     .with_reservations(Arc::clone(&plane.quota_reservations))
+    .with_unsynced_deployment(Arc::clone(&plane.unsynced_deployment))
     .with_subject_resolver(plane.identity.subject_resolver())
     .with_shared_audience(is_group);
     if let Some(worker) = plane.worker_runtime.as_ref() {
@@ -1051,6 +1052,7 @@ pub(crate) async fn finish_run(
     // turn, and a Run without a summary or a trusted match changes nothing.
     if let Some(hints) = neha_bot::run::recall::recall_history_hints(
         store,
+        plane.clock().as_ref(),
         &pending,
         &history_snapshot,
         memory_window,

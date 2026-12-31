@@ -175,10 +175,9 @@ mod widget_sandbox;
 const SESSION_MAX_AGE_SECONDS: u64 = 400 * 24 * 60 * 60;
 /// The Host schema version recorded in one portable Space export's manifest.
 ///
-/// `neha-space` does not depend on `neha-host`; the deployment tests assert
-/// this stays equal to `neha_host::HOST_SCHEMA_VERSION` so a Host schema bump
-/// cannot silently drift from exported source metadata.
-pub const SPACE_EXPORT_HOST_SCHEMA_VERSION: i64 = 24;
+/// Sourced directly from [`neha::schema::HOST_SCHEMA_VERSION`] so a Host schema
+/// bump stays single-source without coupling `neha-space` to `neha-host`.
+pub const SPACE_EXPORT_HOST_SCHEMA_VERSION: i64 = neha::schema::HOST_SCHEMA_VERSION;
 /// Maximum concurrent subscription catch-up / lag-recovery DB reads per Space.
 pub(crate) const CATCHUP_RECOVERY_PERMITS: usize = 8;
 /// How many pairing attempts one User may have in a window.
