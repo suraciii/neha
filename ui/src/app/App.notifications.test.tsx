@@ -678,6 +678,8 @@ describe("the PWA notification prompt", () => {
     expect(
       screen.getByText("Notifications are on for this device. Only this browser."),
     ).toBeTruthy();
+    // The confirmed device skips a second GET /api/push when Settings opens.
+    expect(status).toHaveBeenCalledTimes(2);
     fireEvent.click(screen.getByRole("button", { name: "Close Settings" }));
     await chooseWorkspace(view, "Automations");
     await waitFor(() => expect(view.getByText("Weekly report")).toBeTruthy());
@@ -861,5 +863,40 @@ describe("the PWA notification prompt", () => {
     expect(alert.classList.contains("field__error")).toBe(true);
     expect(view.getByText(PWA_PROMPT_TITLE)).toBeTruthy();
     expect(view.getByRole("button", { name: "Enable notifications" })).toBeTruthy();
+  });
+
+  it("does not raise the PWA prompt when enabling from Settings fails after permission was granted", async () => {
+    pushEnvOverride.current = pushEnvironment({ standalone: true });
+    setStandalone(true);
+    installPushBrowser({
+      permission: "granted",
+      existing: null,
+      created: fakePushSubscription(),
+    });
+    vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", muted: false });
+    vi.spyOn(api, "subscribePush").mockRejectedValue(new Error("offline"));
+
+    const view = renderApp();
+    await waitFor(() => expect(space.asked).toContain("bot_list"));
+    await drain();
+    expect(view.queryByText(PWA_PROMPT_TITLE)).toBeNull();
+
+    await openSettingsSurface(view);
+    const toggle = await waitFor(() => {
+      const control = screen.getByRole("switch", {
+        name: "Push notifications on this device",
+      }) as HTMLInputElement;
+      expect(control.checked).toBe(false);
+      return control;
+    });
+
+    fireEvent.click(toggle);
+    await waitFor(() =>
+      expect(screen.getByRole("alert").textContent).toContain(
+        "The notification setting could not be changed.",
+      ),
+    );
+    await drain();
+    expect(view.queryByText(PWA_PROMPT_TITLE)).toBeNull();
   });
 });

@@ -1,5 +1,5 @@
 import type { Accessor } from "solid-js";
-import { createSignal } from "solid-js";
+import { createSignal, untrack } from "solid-js";
 import { api } from "@/shared/http";
 import { t } from "@/shared/i18n";
 import {
@@ -50,9 +50,11 @@ export function createDevicePushSetting(
   options: { sync?: PushSyncCoordinator } = {},
 ): DevicePushSettingController {
   const sync = options.sync ?? createPushSyncCoordinator();
-  const [state, setState] = createSignal<DevicePushState>("loading");
-  const [busy, setBusy] = createSignal(false);
-  const [error, setError] = createSignal<string | null>(null);
+  // The controller's state settles from async browser work and is reset from
+  // teardown cleanups, so its signals allow writes from owned scopes.
+  const [state, setState] = createSignal<DevicePushState>("loading", { ownedWrite: true });
+  const [busy, setBusy] = createSignal(false, { ownedWrite: true });
+  const [error, setError] = createSignal<string | null>(null, { ownedWrite: true });
   const support = () => pushCapability(currentPushEnvironment());
   // Signals stage their writes until the next flush; this synchronous token
   // keeps two presses in one tick from both prompting or clearing each other.
@@ -108,7 +110,14 @@ export function createDevicePushSetting(
       return;
     }
     try {
-      await api.pushStatus();
+      // Opening Settings right after this device enabled already holds the
+      // confirmed subscription: re-check the browser side without probing
+      // GET /api/push again. Forced reads (recheck, retry) still probe.
+      const confirmed =
+        !initOptions.force &&
+        untrack(() => state()) === "on" &&
+        Notification.permission === "granted";
+      if (!confirmed) await api.pushStatus();
       if (isStale()) return;
       if (Notification.permission === "denied") {
         setState("denied");
