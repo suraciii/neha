@@ -1292,10 +1292,10 @@ export default function ThreadView(props: ThreadViewProps) {
     boundTaskPermissions() !== null &&
     taskMenuActionCount({
       permissions: boundTaskPermissions(),
-      canOpen: true,
+      canOpen: false,
       canEdit: props.onEditTask !== undefined,
       hasSource: false,
-    }) >= 2;
+    }) >= 1;
   const threadMenuActions = () =>
     taskMenuAvailable() ||
     (compact() && canQuickTrackThread()) ||

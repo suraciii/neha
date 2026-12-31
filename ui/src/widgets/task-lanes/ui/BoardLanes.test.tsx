@@ -68,6 +68,7 @@ interface HarnessProps {
   onFocusRestored?: () => void;
   groupReading?: boolean;
   barActions?: JSX.Element;
+  filterInfo?: JSX.Element;
 }
 
 function Harness(props: HarnessProps) {
@@ -119,6 +120,7 @@ function Harness(props: HarnessProps) {
           onFocusRestored={props.onFocusRestored}
           groupReading={props.groupReading}
           barActions={props.barActions}
+          filterInfo={props.filterInfo}
         />
       </div>
     </div>
@@ -1549,6 +1551,130 @@ describe("BoardTaskLanes Group reading variant", () => {
     ];
     expect(attentionHeadings).toHaveLength(1);
     expect(attentionHeadings[0]?.getAttribute("aria-label")).toBe("Waiting on you 1");
+  });
+
+  it("keeps current-group bar actions reachable on an empty Group Board", async () => {
+    installNarrow();
+    mockWidth(700);
+    const view = render(() => (
+      <Harness
+        tasks={[]}
+        groupReading
+        barActions={
+          <button type="button" data-test-bar-action>
+            Filter
+          </button>
+        }
+      />
+    ));
+    await waitFor(() => expect(view.container.querySelector("[data-current]")).toBeTruthy());
+    const current = view.container.querySelector<HTMLElement>("[data-current]");
+    expect(current?.querySelector("[data-test-bar-action]")).toBeTruthy();
+    expect(current?.textContent).toContain("Tasks");
+    expect(view.container.textContent).toContain("No Tasks yet.");
+  });
+
+  it("keeps bar actions and a static Canceled label when only canceled tasks match the filter", async () => {
+    installNarrow();
+    mockWidth(700);
+    const view = render(() => (
+      <Harness
+        tasks={[
+          task("todo", "ready", { tags: ["active"] }),
+          task("gone", "canceled", { tags: ["archived"] }),
+        ]}
+        initialFilter={{ tags: ["archived"], assignee: null }}
+        groupReading
+        barActions={
+          <button type="button" data-test-bar-action>
+            Filter
+          </button>
+        }
+      />
+    ));
+    await waitFor(() => expect(view.container.querySelector("[data-current]")).toBeTruthy());
+    const current = view.container.querySelector<HTMLElement>("[data-current]");
+    expect(current?.querySelector("[data-test-bar-action]")).toBeTruthy();
+    expect(current?.textContent).toContain("Canceled");
+    expect(view.container.querySelector('[data-task="gone"]')).toBeTruthy();
+  });
+
+  it("keeps wide bar actions on an empty Board and never collapses a Group Board to sparse", async () => {
+    installWide();
+    mockWidth(900);
+    const empty = render(() => (
+      <Harness
+        tasks={[]}
+        groupReading
+        barActions={
+          <button type="button" data-test-bar-action>
+            Filter
+          </button>
+        }
+      />
+    ));
+    await waitFor(() => expect(empty.container.querySelector("[data-group-bar]")).toBeTruthy());
+    expect(empty.container.querySelector("[data-group-bar] [data-test-bar-action]")).toBeTruthy();
+    empty.unmount();
+
+    const single = render(() => <Harness tasks={[task("only", "ready")]} groupReading />);
+    await waitFor(() => expect(single.container.querySelector("[data-group-bar]")).toBeTruthy());
+    expect(single.container.querySelector("[class~='board-lanes--sparse']")).toBeNull();
+  });
+
+  it("renders the clearable filter summary under the Group Board bar", async () => {
+    installWide();
+    mockWidth(900);
+    const view = render(() => (
+      <Harness
+        tasks={groupTasks()}
+        groupReading
+        filterInfo={
+          <button type="button" data-test-filter-info>
+            design
+          </button>
+        }
+      />
+    ));
+    await waitFor(() => expect(view.container.querySelector("[data-group-bar]")).toBeTruthy());
+    expect(view.container.querySelector("[data-test-filter-info]")).toBeTruthy();
+  });
+
+  it("restores the Board scroll and finds a visible neighbour by thread id after a task leaves", async () => {
+    installNarrow();
+    mockWidth(700);
+    const [rows, setRows] = createSignal([
+      task("a", "ready"),
+      task("b", "ready"),
+      task("c", "ready"),
+    ]);
+    const [restore, setRestore] = createSignal<string | null>(null);
+    const view = render(() => <Harness tasks={rows()} groupReading restoreFocus={restore()} />);
+    await waitFor(() => expect(view.container.querySelectorAll("[data-task]")).toHaveLength(3));
+    const scroller = view.container.querySelector<HTMLElement>("[data-test-scroll]")!;
+    scroller.scrollTop = 180;
+    flush(() => fireEvent.click(view.container.querySelector('[data-task="b"]')!));
+    flush(() => setRows([task("a", "ready"), task("c", "ready")]));
+    flush(() => setRestore("m-b"));
+    await waitFor(() => expect(document.activeElement?.getAttribute("data-task")).toBe("a"));
+    expect(scroller.scrollTop).toBe(180);
+  });
+
+  it("skips a folded Canceled neighbour when restoring focus", async () => {
+    installNarrow();
+    mockWidth(700);
+    const [rows, setRows] = createSignal([
+      task("a", "ready"),
+      task("b", "ready"),
+      task("c", "canceled"),
+    ]);
+    const [restore, setRestore] = createSignal<string | null>(null);
+    const view = render(() => <Harness tasks={rows()} groupReading restoreFocus={restore()} />);
+    await waitFor(() => expect(view.container.querySelectorAll("[data-task]")).toHaveLength(3));
+    flush(() => fireEvent.click(view.container.querySelector('[data-task="b"]')!));
+    flush(() => setRows([task("a", "ready"), task("c", "canceled")]));
+    flush(() => setRestore("m-b"));
+    await waitFor(() => expect(document.activeElement?.getAttribute("data-task")).toBe("a"));
   });
 
   it("returns focus to the nearest visible neighbour when the returned Task changed group", async () => {

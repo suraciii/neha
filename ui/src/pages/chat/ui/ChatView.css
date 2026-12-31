@@ -200,7 +200,6 @@
     .group-thread-root__dot--waiting,
     .group-thread-root__dot--failed,
     .group-threads__dot--waiting,
-    .group-threads__dot--failed,
     .chat__offscreen-threads-dot--waiting {
       background: Highlight;
     }
@@ -479,6 +478,13 @@
     color: var(--ink);
   }
 
+  .group-reading__jump:focus-visible,
+  .group-reading__filter:focus-visible,
+  .group-threads__row:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+  }
+
   .group-reading__bar [data-group="direct"] {
     color: var(--warning);
   }
@@ -612,11 +618,11 @@
     position: relative;
     display: flex;
     align-items: center;
-    gap: var(--gap-cluster);
     width: 100%;
     min-width: 0;
     min-height: calc(var(--h-ctl-lg) + var(--sp-1));
-    padding: 0 var(--gutter-page);
+    margin: 0;
+    padding: 0;
     border: 0;
     border-radius: 0;
     background: var(--bg);
@@ -628,8 +634,32 @@
     text-align: start;
   }
 
-  .group-reading__heading--static {
-    cursor: default;
+  .group-reading__heading-button {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    width: 100%;
+    min-width: 0;
+    min-height: inherit;
+    padding: 0 var(--gutter-page);
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    text-align: start;
+    cursor: pointer;
+  }
+
+  @media (hover: hover) {
+    .group-reading__heading-button:hover {
+      color: var(--ink);
+    }
+  }
+
+  .group-reading__heading-button:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
   }
 
   .group-reading__heading::after {
@@ -863,9 +893,7 @@
   }
 
   .group-threads__waiting-action {
-    display: flex;
-    align-items: flex-start;
-    gap: 0;
+    display: block;
     min-width: 0;
     color: var(--warning);
     font-size: var(--text-md);
@@ -873,12 +901,12 @@
     line-height: round(nearest, 1em * var(--lh-cjk), var(--sp-1));
   }
 
-  .group-threads__waiting-action .group-threads__verb {
-    flex: none;
-  }
-
   .group-threads__waiting-action .group-threads__verb::after {
     content: " · ";
+  }
+
+  .group-threads__waiting-action--solo .group-threads__verb::after {
+    content: none;
   }
 
   .group-threads__waiting-action .group-threads__question {
@@ -1060,7 +1088,6 @@
   }
 
   .group-board-filter__tags legend {
-    margin-bottom: var(--gap-cluster);
     padding: 0;
     color: var(--ink-2);
     font-size: var(--text-md);
@@ -1078,7 +1105,7 @@
     display: grid;
     gap: var(--gap-cluster);
     min-width: 0;
-    margin-top: var(--gap-detail);
+    margin-top: var(--sp-1);
   }
 
   .group-board-filter__clear {
@@ -1138,6 +1165,16 @@
     .group-reading__heading::after,
     .group-reading__bar::after,
     .group-threads__list > li + li::before {
+      background: CanvasText;
+      forced-color-adjust: none;
+    }
+
+    .group-threads__row.is-selected {
+      outline: 1px solid Highlight;
+      outline-offset: -1px;
+    }
+
+    .chat--group .chat__group-composer::before {
       background: CanvasText;
       forced-color-adjust: none;
     }
@@ -5547,6 +5584,8 @@
     flex: none;
     width: min(calc(100% - 2 * var(--chat-gutter)), var(--chat-read));
     margin: 0 auto var(--sp-5);
+    padding-top: var(--sp-3);
+    border-top: 1px solid var(--line-soft);
   }
 
   .chat__group-composer--hidden {
@@ -5557,6 +5596,7 @@
     position: relative;
     flex: none;
     min-height: 0;
+    padding-top: var(--sp-3);
     background: var(--bg);
   }
 
@@ -5569,10 +5609,6 @@
     background: var(--line-soft);
     content: "";
     pointer-events: none;
-  }
-
-  .chat--group .chat__group-composer .composer {
-    margin-bottom: 0;
   }
 
   .thread-view__composer {
@@ -5602,21 +5638,6 @@
     box-shadow: none;
     color: var(--ink-2);
     font-size: var(--text-sm);
-  }
-
-  /* A waiting request this reader can only watch is a plain explanation, not
-     a raised decision card; the actionable Group approval keeps its card. */
-  .approval.approval--group-readonly {
-    padding: 0;
-    border-radius: 0;
-    background: transparent;
-    box-shadow: none;
-  }
-
-  @media (forced-colors: active) {
-    .approval.approval--group-readonly {
-      outline: none;
-    }
   }
 
   .thread-view__question-wait p {
@@ -7035,6 +7056,36 @@
     .coding-trace__meta .icon {
       width: 14px;
       height: 14px;
+    }
+  }
+
+  @supports not (line-height: round(nearest, 1em, 1px)) {
+    .group-reading__bar {
+      line-height: var(--lh-snug);
+    }
+
+    .group-reading__count,
+    .group-reading__filter,
+    .group-threads__preview,
+    .group-threads__time,
+    .group-threads__coding,
+    .group-threads__mark {
+      line-height: var(--lh-base);
+    }
+
+    .group-reading__heading {
+      line-height: var(--lh-snug);
+    }
+
+    .group-reading__fold,
+    .group-threads__row--compact .group-threads__preview,
+    .group-threads__latest,
+    .group-threads__why {
+      line-height: var(--lh-snug);
+    }
+
+    .group-threads__waiting-action {
+      line-height: var(--lh-cjk);
     }
   }
 }

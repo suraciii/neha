@@ -288,7 +288,7 @@ describe("Group Thread directory", () => {
     ]);
     const headings = [
       ...view.container.querySelectorAll<HTMLElement>(
-        "section[data-group] > button[aria-expanded]",
+        "section[data-group] h2 button[aria-expanded]",
       ),
     ];
     expect(headings.map((heading) => heading.getAttribute("aria-label"))).toEqual([
@@ -339,8 +339,10 @@ describe("Group Thread directory", () => {
     if (!jump) throw new Error("no jump control");
     expect(jump.getAttribute("aria-label")).toContain("Waiting on you");
     flush(() => fireEvent.click(jump));
-    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeTruthy());
-    const option = filterOptions().find((button) => button.textContent?.includes("New replies"));
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+    const option = [
+      ...document.querySelectorAll<HTMLButtonElement>('[role="menu"] button[role="menuitem"]'),
+    ].find((button) => button.textContent?.includes("New replies"));
     if (!option) throw new Error("missing unread jump option");
     flush(() => fireEvent.click(option));
     await waitFor(() =>
@@ -506,7 +508,10 @@ describe("Group Thread directory", () => {
     expect(runningRow?.textContent).toContain("2");
     expect(runningRow?.querySelector('[href="/sprite.svg#i-coding"]')).toBeTruthy();
     expect(runningRow?.innerHTML).not.toContain("thread-pulse");
-    expect(runningRow?.querySelector("[data-avatar-engine]")).toBeTruthy();
+    const runningAvatar = runningRow?.querySelector("[data-reading-avatar]");
+    expect(runningAvatar?.textContent).toBe("G");
+    expect(runningAvatar?.querySelector("[data-avatar-engine]")).toBeNull();
+    expect(runningRow?.textContent).toContain("Grace");
 
     const directRow = matching(view, "Direct root");
     expect(directRow?.textContent).toContain("Ship the release?");
@@ -552,7 +557,7 @@ describe("Group Thread directory", () => {
       tasks: [taskOf("tk-done", "done", "completed")],
     });
     const headings = [
-      ...en.container.querySelectorAll<HTMLElement>("section[data-group] > button[aria-expanded]"),
+      ...en.container.querySelectorAll<HTMLElement>("section[data-group] h2 button[aria-expanded]"),
     ];
     expect(headings.map((heading) => heading.getAttribute("aria-label"))).toEqual([
       "New replies 1 Collapse",
@@ -683,6 +688,185 @@ describe("Group Thread directory", () => {
     flush(() => setActiveGroup({ ...group, id: "g2", name: "Operations" }));
     expect(rowButtons(view)).toHaveLength(3);
     expect(view.container.querySelector("[data-reading-filter-info]")).toBeNull();
+  });
+
+  it("keeps Draft Tasks in To start, matching the Board", () => {
+    const result = groupReadingSections({
+      threads: [summary("draft", "Draft root", "u2", "idle")],
+      filter: "all",
+      taskOf: (thread) => (thread === "draft" ? taskOf("tk-draft", "draft", "draft") : null),
+    });
+    expect(
+      result.find((section) => section.key === "todo")?.items.map((item) => item.thread.id),
+    ).toEqual(["draft"]);
+  });
+
+  it("keeps zero-reply rows free of empty latest lines and shows waiting reasons when latest is omitted", () => {
+    const nullLatest = summary("quietNull", "Quiet null", "u1", "idle", { replies: 0 });
+    const omitted = summary("quietMissing", "Quiet missing", "u1", "idle", {
+      replies: 0,
+      latest: null,
+    });
+    const view = directory({
+      threads: [
+        { ...nullLatest, thread: { ...nullLatest.thread, latest: null } },
+        omitted,
+        summary("waitingMissing", "Waiting root", "u2", "idle", {
+          replies: 0,
+          latest: null,
+        }),
+      ],
+      tasks: [taskOf("tk-wait", "waitingMissing", "waiting")],
+      drafts: {},
+      waitingByThread: new Map(),
+    });
+    const quiet = matching(view, "Quiet null");
+    expect(quiet?.querySelector("[class~='group-threads__latest']")).toBeNull();
+    const missing = matching(view, "Quiet missing");
+    expect(missing?.querySelector("[class~='group-threads__latest']")).toBeNull();
+    const waiting = matching(view, "Waiting root");
+    expect(waiting?.textContent).toContain("Waiting for a prerequisite");
+    expect(waiting?.querySelector("[class~='group-threads__latest']")).toBeNull();
+  });
+
+  it("does not repeat failed words or show the wrong task state on failed rows", () => {
+    const view = directory({
+      threads: [
+        summary("failed", "Broken topic", "u2", "failed", { latest: null }),
+        summary("mixed", "Broken mixed", "u2", "failed", { latest: null }),
+        summary("taskFailed", "Broken task", "u2", "idle", { latest: null }),
+      ],
+      tasks: [
+        taskOf("tk-mixed", "mixed", "in_progress"),
+        taskOf("tk-failed", "taskFailed", "failed", { state_reason: "Failed" }),
+      ],
+      drafts: {},
+      waitingByThread: new Map(),
+    });
+    const failed = matching(view, "Broken topic");
+    expect(failed?.textContent?.match(/Failed/g)).toHaveLength(1);
+    expect(failed?.getAttribute("aria-label")?.match(/Failed/g)).toHaveLength(1);
+    const mixed = matching(view, "Broken mixed");
+    expect(mixed?.textContent?.match(/Failed/g)).toHaveLength(1);
+    expect(mixed?.textContent).not.toContain("In progress");
+    const taskFailed = matching(view, "Broken task");
+    expect(taskFailed?.textContent?.match(/Failed/g)).toHaveLength(1);
+    expect(taskFailed?.getAttribute("aria-label")?.match(/Failed/g)).toHaveLength(1);
+  });
+
+  it("shows an L1 action word once when the waiting prompt is empty", () => {
+    const view = directory({
+      threads: [summary("cred", "Credential topic", "u2", "idle", { replies: 0, latest: null })],
+      drafts: {},
+      waitingByThread: new Map([["cred", { prompt: "", bot: "b1", kind: "credential" as const }]]),
+    });
+    const row = matching(view, "Credential topic");
+    expect(row?.textContent?.match(/Credential needed/g)).toHaveLength(1);
+    expect(row?.querySelector("[class~='group-threads__question']")).toBeNull();
+    expect(row?.getAttribute("aria-label")?.match(/Credential needed/g)).toHaveLength(1);
+  });
+
+  it("draws the avatar of the reply's actual author", () => {
+    const view = directory({
+      threads: [
+        summary("botReply", "Bot topic", "u1", "idle", {
+          latest: { author: { kind: "bot", id: "b1" }, preview: "Bot reply" },
+        }),
+      ],
+      drafts: {},
+      waitingByThread: new Map(),
+      codingThread: (thread) => (thread === "botReply" ? { running: 1, bot: "b2" } : null),
+    });
+    const row = matching(view, "Bot topic");
+    const avatar = row?.querySelector("[data-reading-avatar]");
+    expect(avatar?.querySelector("[data-avatar-engine]")).toBeTruthy();
+    expect(row?.textContent).toContain("Scout");
+  });
+
+  it("labels every section with an existing h2 and keeps fold controls inside it", () => {
+    const view = directory({
+      threads: [
+        summary("direct", "Direct work", "u2", "idle"),
+        summary("unread", "Unread work", "u2", "idle"),
+        summary("recent", "Recent work", "u2", "idle"),
+      ],
+      drafts: {},
+      unreadThreads: { unread: unread("unread", "Unread work") },
+      waitingByThread: new Map([
+        ["direct", { prompt: "Ship the release?", bot: "b1", kind: "approval" as const }],
+      ]),
+    });
+    const sections = [...view.container.querySelectorAll<HTMLElement>("section[data-group]")];
+    expect(sections.length).toBeGreaterThan(1);
+    for (const section of sections) {
+      const id = section.getAttribute("aria-labelledby");
+      expect(id).toBeTruthy();
+      const heading = id ? view.container.querySelector<HTMLElement>(`[id="${id}"]`) : null;
+      expect(heading?.tagName).toBe("H2");
+      expect(heading?.closest("section")).toBe(section);
+    }
+    const fold = view.container.querySelector<HTMLButtonElement>(
+      'section[data-group="unread"] h2 button[aria-expanded]',
+    );
+    expect(fold?.closest("h2")?.getAttribute("id")).toBe(
+      view.container.querySelector('section[data-group="unread"]')?.getAttribute("aria-labelledby"),
+    );
+  });
+
+  it("uses an explicit Task title and ignores a canceled Task's title and state", () => {
+    const view = directory({
+      threads: [
+        summary("tracked", "Tracked root", "u2", "idle"),
+        summary("dropped", "Someone else's root", "u2", "idle"),
+      ],
+      tasks: [
+        taskOf("tk-tracked", "tracked", "draft", { title: "Ship login polish" }),
+        taskOf("tk-dropped", "dropped", "canceled", { title: "Dropped idea" }),
+      ],
+      drafts: {},
+      waitingByThread: new Map(),
+    });
+    const tracked = matching(view, "Ship login polish");
+    expect(tracked).toBeTruthy();
+    expect(tracked?.getAttribute("aria-label")).toContain("Draft");
+    const dropped = matching(view, "Someone else's root");
+    expect(dropped).toBeTruthy();
+    expect(dropped?.textContent).not.toContain("Dropped idea");
+    expect(dropped?.textContent).not.toContain("Canceled");
+    expect(dropped?.getAttribute("aria-label")).not.toContain("Canceled");
+  });
+
+  it("filters by Mine and New replies", async () => {
+    const view = directory({
+      threads: [
+        summary("mine", "Mine topic", "u1", "idle"),
+        summary("other", "Other topic", "u2", "idle"),
+      ],
+      drafts: {},
+      unreadThreads: { other: unread("other", "Other topic") },
+      waitingByThread: new Map(),
+    });
+    await chooseFilter(view, "Mine");
+    expect(rowIds(view)).toEqual(["mine"]);
+    await chooseFilter(view, "New replies");
+    expect(rowIds(view)).toEqual(["other"]);
+  });
+
+  it("hides the bar for a loaded empty Group but keeps it during a refresh failure", () => {
+    const empty = directory({ threads: [], drafts: {}, waitingByThread: new Map() });
+    expect(empty.queryByRole("button", { name: "Filter" })).toBeNull();
+    expect(empty.container.querySelector("[data-reading-bar]")).toBeNull();
+    expect(empty.container.textContent).toContain("No Threads yet.");
+
+    const failed = directory({
+      threads: [summary("t1", "Kickoff notes", "u2", "idle")],
+      drafts: {},
+      waitingByThread: new Map(),
+      error: "The Space cannot complete this request.",
+    });
+    expect(failed.queryByRole("button", { name: "Filter" })).toBeTruthy();
+    expect(failed.container.textContent).toContain("Kickoff notes");
+    expect(failed.container.textContent).toContain("The Space cannot complete this request.");
   });
 
   it("restores focus to the returned row or the nearest visible neighbour without moving scroll", async () => {

@@ -750,7 +750,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
       <MenuPanel
         anchor={moreMenuTrigger()}
         open={moreMenu()}
-        sheet={compactActions() && view.team.group() != null}
+        sheet={groupPhone() && view.team.group() != null}
         onClose={() => setMoreMenu(false)}
         align="end"
         minWidth={180}

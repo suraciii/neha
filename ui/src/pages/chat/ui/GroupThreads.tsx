@@ -28,13 +28,14 @@ import {
   WAITING_KIND_KEYS,
 } from "@/shared/lib/domain";
 import { dayLabel, isToday, plainPreview, timeOfDay } from "@/shared/lib/format";
-import { useReducedMotion } from "@/shared/lib/interaction";
+import { createMediaQuery, useReducedMotion } from "@/shared/lib/interaction";
 import Avatar from "@/shared/ui/Avatar";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import DialogShell from "@/shared/ui/DialogShell";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
+import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
 import type { ThreadWaiting } from "../model/threadWaiting";
 
 export type DirectoryFilter = "all" | "waiting" | "mine" | "draft" | "unread";
@@ -123,7 +124,7 @@ export function groupReadingSections(input: GroupReadingInput): GroupReadingSect
       state === "claimed"
     ) {
       key = "doing";
-    } else if (state === "waiting" || state === "ready") key = "todo";
+    } else if (state === "draft" || state === "waiting" || state === "ready") key = "todo";
     else if (state === "completed") key = "done";
     else key = "recent";
     buckets.get(key)?.push(summary);
@@ -226,11 +227,12 @@ export default function GroupThreads(props: GroupThreadsProps) {
   const [folded, setFolded] = createSignal<Record<string, boolean>>({});
   const [filterOpen, setFilterOpen] = createSignal(false);
   const [jumpOpen, setJumpOpen] = createSignal(false);
+  const [jumpAnchor, setJumpAnchor] = createSignal<HTMLButtonElement>();
   const [currentKey, setCurrentKey] = createSignal<GroupReadingKey | null>(null);
   const reducedMotion = useReducedMotion();
+  const groupPhone = createMediaQuery("(max-width: 900px)");
   let bodyEl: HTMLDivElement | undefined;
   let filterTrigger: HTMLButtonElement | undefined;
-  let jumpTrigger: HTMLButtonElement | undefined;
   let frame = 0;
   let stopListening: (() => void) | undefined;
   const sectionEls = new Map<GroupReadingKey, HTMLElement>();
@@ -506,35 +508,38 @@ export default function GroupThreads(props: GroupThreadsProps) {
   };
   const rowTitle = (summary: ThreadSummary) =>
     boundTask(summary.thread.id)?.title?.trim() || plainPreview(summary.thread.preview);
-  const waitingText = (summary: ThreadSummary) => {
-    const id = summary.thread.id;
-    const entry = waitingEntry(id);
-    const prompt = entry?.prompt?.trim();
+  const waitingPrompt = (summary: ThreadSummary): string => {
+    const entry = waitingEntry(summary.thread.id);
+    if (entry === undefined) return "";
+    const prompt = entry.prompt?.trim();
     if (prompt) return prompt;
-    if (entry === undefined) {
-      const task = boundTask(id);
-      if (task?.state === "blocked") {
-        return task.state_reason?.trim() || t("boards.task.blocked");
-      }
-    }
-    const preview = plainPreview(summary.thread.latest?.preview ?? "").trim();
-    return preview || (entry ? t(WAITING_KIND_KEYS[entry.kind]) : t("group.directory.waiting"));
+    return plainPreview(summary.thread.latest?.preview ?? "").trim();
   };
+  function attentionCopy(
+    summary: ThreadSummary,
+  ): { word: string; reason: string; failed: boolean } | null {
+    const task = boundTask(summary.thread.id);
+    if (task?.state === "failed") {
+      const word = t(taskStateLabelKey("failed"));
+      const reason = task.state_reason?.trim() || t("boards.task.failed");
+      return { word, reason: reason === word ? "" : reason, failed: true };
+    }
+    if (summary.status === "failed") {
+      return { word: t("chat.failed"), reason: "", failed: true };
+    }
+    if (task?.state === "blocked") {
+      const word = t(taskStateLabelKey("blocked"));
+      const reason = task.state_reason?.trim() || t("boards.task.blocked");
+      return { word, reason: reason === word ? "" : reason, failed: false };
+    }
+    return null;
+  }
   const authorName = (author: Author) =>
     author.kind === "bot"
       ? (props.bots.find((bot) => bot.id === author.id)?.name ?? t("group.member"))
       : (props.users.find((user) => user.id === author.id)?.display_name ?? t("group.member"));
   const rowAvatar = (summary: ThreadSummary): RowAvatar | null => {
-    const id = summary.thread.id;
-    const waitingBot = waitingEntry(id)?.bot;
-    const coding = props.codingThread?.(id) ?? null;
-    const codingBot = (coding?.running ?? 0) > 0 ? coding?.bot : null;
-    const author: Author | null =
-      waitingBot != null
-        ? { kind: "bot", id: waitingBot }
-        : codingBot != null
-          ? { kind: "bot", id: codingBot }
-          : (summary.thread.latest?.author ?? summary.thread.author);
+    const author: Author | null = summary.thread.latest?.author ?? summary.thread.author;
     if (!author) return null;
     if (author.kind === "bot") {
       const bot = props.bots.find((known) => known.id === author.id);
@@ -562,8 +567,9 @@ export default function GroupThreads(props: GroupThreadsProps) {
     const task = boundTask(id);
     const entry = waitingEntry(id);
     if (entry !== undefined) return t(WAITING_KIND_KEYS[entry.kind]);
+    const attention = attentionCopy(summary);
+    if (attention !== null) return attention.word;
     if (task) return t(taskStateLabelKey(task.state));
-    if (summary.status === "failed") return t("chat.failed");
     if (summary.status === "working") return t("chat.working");
     if (runningCoding(id) > 0) return t("boards.lane.doing");
     if (sectionKey === "attention") return t("boards.lane.attention");
@@ -590,19 +596,11 @@ export default function GroupThreads(props: GroupThreadsProps) {
     return t("group.reading.prerequisite");
   }
 
-  function failureReason(summary: ThreadSummary): string {
-    const task = boundTask(summary.thread.id);
-    if (task?.state === "failed") return task.state_reason?.trim() || t("boards.task.failed");
-    if (summary.status === "failed") return t("chat.failed");
-    if (task?.state === "blocked") return task.state_reason?.trim() || t("boards.task.blocked");
-    return "";
-  }
-
   function rowPrompt(summary: ThreadSummary, sectionKey: GroupReadingKey): string {
-    if (waitingEntry(summary.thread.id) !== undefined) return waitingText(summary);
+    if (waitingEntry(summary.thread.id) !== undefined) return waitingPrompt(summary);
     const task = boundTask(summary.thread.id);
     if (sectionKey === "attention" || task?.state === "failed" || task?.state === "blocked") {
-      return failureReason(summary);
+      return attentionCopy(summary)?.reason ?? "";
     }
     if (task?.state === "waiting") return waitingReason(summary);
     return "";
@@ -612,18 +610,24 @@ export default function GroupThreads(props: GroupThreadsProps) {
     const id = summary.thread.id;
     const direct = waitingEntry(id) !== undefined;
     const unread = isUnread(id) && !direct;
-    const filled = t("group.reading.accessibleRow", {
-      unread: unread ? t("group.threads.newReplies") : "",
-      state: rowStateWord(summary, sectionKey),
-      title: rowTitle(summary),
-      prompt: rowPrompt(summary, sectionKey),
-      replies: replyLabel(summary.thread.reply_count),
+    const parts = [
+      unread ? t("group.threads.newReplies") : "",
+      rowStateWord(summary, sectionKey),
+      rowTitle(summary),
+      rowPrompt(summary, sectionKey),
+      replyLabel(summary.thread.reply_count),
+    ].filter((part) => part !== "");
+    if (parts.length === 0) return "";
+    const marker = "\u0000";
+    const template = t("group.reading.accessibleRow", {
+      unread: marker,
+      state: marker,
+      title: marker,
+      prompt: marker,
+      replies: marker,
     });
-    return filled
-      .split(" · ")
-      .map((part) => part.trim())
-      .filter((part) => part !== "")
-      .join(" · ");
+    const separator = template.split(marker)[1] ?? " · ";
+    return parts.join(separator);
   }
 
   function Row(row: { summary: ThreadSummary; sectionKey: GroupReadingKey }) {
@@ -635,11 +639,12 @@ export default function GroupThreads(props: GroupThreadsProps) {
     const direct = () => entry() !== undefined;
     const unread = () => isUnread(id());
     const selected = () => props.activeThreadId === id();
-    const latest = () => summary.thread.latest;
+    const latest = () => summary.thread.latest ?? null;
     const draft = () => (props.drafts?.[id()] ?? "").trim();
     const title = () => rowTitle(summary);
     const avatar = () => rowAvatar(summary);
     const coding = () => props.codingThread?.(id())?.running ?? 0;
+    const attention = () => attentionCopy(summary);
     const failed = () =>
       summary.status === "failed" || task()?.state === "failed" || task()?.state === "blocked";
     const working = () =>
@@ -659,11 +664,7 @@ export default function GroupThreads(props: GroupThreadsProps) {
     const showWaiting = () => waitReason() !== "" && (sectionKey === "todo" || latest() === null);
     const showLatest = () => !compact() && !direct() && !showAttention() && !showWaiting();
     const hasLatestLine = () =>
-      latest() !== undefined ||
-      draft() !== "" ||
-      coding() > 0 ||
-      showDoneMark() ||
-      (showLatest() && (latest() !== undefined || draft() !== ""));
+      latest() !== null || draft() !== "" || coding() > 0 || showDoneMark();
     const actionLabel = () => {
       const current = entry();
       return current ? t(WAITING_KIND_KEYS[current.kind]) : "";
@@ -706,23 +707,25 @@ export default function GroupThreads(props: GroupThreadsProps) {
               <span class="group-threads__time">{rowTime(summary)}</span>
             </span>
             <Show when={!compact() && direct()}>
-              <span class="group-threads__waiting-action">
+              <span
+                class={`group-threads__waiting-action${waitingPrompt(summary) === "" ? " group-threads__waiting-action--solo" : ""}`}
+              >
                 <span class="group-threads__verb">{actionLabel()}</span>
-                <span class="group-threads__question">{waitingText(summary)}</span>
+                <Show when={waitingPrompt(summary)}>
+                  {(prompt) => <span class="group-threads__question">{prompt()}</span>}
+                </Show>
               </span>
             </Show>
             <Show when={!compact() && !direct() && showAttention()}>
-              <span class={`group-threads__why${failed() ? " group-threads__why--failed" : ""}`}>
+              <span
+                class={`group-threads__why${attention()?.failed === true || (attention() === null && failed()) ? " group-threads__why--failed" : ""}`}
+              >
                 <Icon name="alert" size="sm" />
                 <span class="group-threads__why-word">
-                  {t(
-                    taskStateLabelKey(
-                      task()?.state ?? (summary.status === "failed" ? "failed" : "blocked"),
-                    ),
-                  )}
+                  {attention()?.word ?? t("boards.lane.attention")}
                 </span>
-                <Show when={failureReason(summary)}>
-                  <span class="group-threads__why-text">{failureReason(summary)}</span>
+                <Show when={attention()?.reason}>
+                  {(reason) => <span class="group-threads__why-text">{reason()}</span>}
                 </Show>
               </span>
             </Show>
@@ -745,7 +748,11 @@ export default function GroupThreads(props: GroupThreadsProps) {
                           <>
                             <Show when={avatar()}>
                               {(face) => (
-                                <span class="group-threads__avatar" aria-hidden="true">
+                                <span
+                                  class="group-threads__avatar"
+                                  data-reading-avatar
+                                  aria-hidden="true"
+                                >
                                   <RowAvatarFace avatar={face()} />
                                 </span>
                               )}
@@ -791,7 +798,7 @@ export default function GroupThreads(props: GroupThreadsProps) {
       tabindex="-1"
       aria-label={t("group.threads.title", { name: props.group.name })}
     >
-      <Show when={!props.error && props.loaded}>
+      <Show when={props.loaded && (props.threads.length > 0 || filter() !== "all")}>
         <div class="group-reading__bar" data-reading-bar>
           <Show when={currentSection()} fallback={<span class="group-reading__bar-title" />}>
             {(section) => (
@@ -811,19 +818,17 @@ export default function GroupThreads(props: GroupThreadsProps) {
                 }
               >
                 <button
-                  ref={(element) => {
-                    jumpTrigger = element;
-                  }}
+                  ref={setJumpAnchor}
                   type="button"
                   class="group-reading__jump"
                   data-group={section().key}
-                  aria-haspopup="dialog"
+                  aria-haspopup="menu"
                   aria-expanded={jumpOpen() ? "true" : "false"}
                   aria-label={t("group.reading.jumpLabel", {
                     label: t(SECTION_LABEL[section().key]),
                     count: section().items.length,
                   })}
-                  onClick={() => setJumpOpen(true)}
+                  onClick={() => setJumpOpen((open) => !open)}
                 >
                   <SectionSymbol section={section().key} />
                   <span class="group-reading__label">{t(SECTION_LABEL[section().key])}</span>
@@ -854,6 +859,8 @@ export default function GroupThreads(props: GroupThreadsProps) {
             <button
               type="button"
               class="group-reading__filter-current"
+              aria-haspopup="dialog"
+              aria-expanded={filterOpen() ? "true" : "false"}
               onClick={() => setFilterOpen(true)}
             >
               <span>{filterLabel(filter())}</span>
@@ -896,9 +903,16 @@ export default function GroupThreads(props: GroupThreadsProps) {
             const section = () => sections().find((known) => known.key === key);
             const headingId = () => `group-reading-${instanceId}-${key}-heading`;
             const listId = () => `${headingId()}-list`;
-            const collapsible = () => index() > 0 && key !== "direct";
-            const isFolded = () => collapsible() && folded()[key] === true;
+            const isFolded = () => index() > 0 && folded()[key] === true;
             const count = () => section()?.items.length ?? 0;
+            const heading = () =>
+              t("group.reading.heading", {
+                label: t(SECTION_LABEL[key]),
+                count: count(),
+              });
+            const foldLabel = () =>
+              t(isFolded() ? "group.reading.expand" : "group.reading.collapse");
+            onCleanup(() => sectionEls.delete(key));
             return (
               <section
                 class="group-reading__section"
@@ -912,35 +926,20 @@ export default function GroupThreads(props: GroupThreadsProps) {
                   when={index() > 0}
                   fallback={
                     <h2 id={headingId()} class="sr-only">
-                      {t("group.reading.heading", {
-                        label: t(SECTION_LABEL[key]),
-                        count: count(),
-                      })}
+                      {heading()}
                     </h2>
                   }
                 >
-                  <Show
-                    when={collapsible()}
-                    fallback={
-                      <h2
-                        id={headingId()}
-                        class="group-reading__heading group-reading__heading--static"
-                        data-group={key}
-                      >
-                        <SectionSymbol section={key} />
-                        <span class="group-reading__label">{t(SECTION_LABEL[key])}</span>
-                        <span class="group-reading__count">{count()}</span>
-                      </h2>
-                    }
+                  <h2
+                    id={headingId()}
+                    class="group-reading__heading"
+                    data-group={key}
+                    aria-label={heading()}
                   >
                     <button
                       type="button"
-                      class="group-reading__heading"
-                      data-group={key}
-                      aria-label={`${t("group.reading.heading", {
-                        label: t(SECTION_LABEL[key]),
-                        count: count(),
-                      })} ${t(isFolded() ? "group.reading.expand" : "group.reading.collapse")}`}
+                      class="group-reading__heading-button"
+                      aria-label={`${heading()} ${foldLabel()}`}
                       aria-expanded={!isFolded() ? "true" : "false"}
                       aria-controls={isFolded() ? undefined : listId()}
                       onClick={() => toggleFold(key)}
@@ -948,16 +947,14 @@ export default function GroupThreads(props: GroupThreadsProps) {
                       <SectionSymbol section={key} />
                       <span class="group-reading__label">{t(SECTION_LABEL[key])}</span>
                       <span class="group-reading__count">{count()}</span>
-                      <span class="group-reading__fold">
-                        {t(isFolded() ? "group.reading.expand" : "group.reading.collapse")}
-                      </span>
+                      <span class="group-reading__fold">{foldLabel()}</span>
                       <Icon
                         name={isFolded() ? "chevron-down" : "chevron-up"}
                         size="sm"
                         class="group-reading__chev"
                       />
                     </button>
-                  </Show>
+                  </h2>
                 </Show>
                 <Show when={!isFolded()}>
                   <ul class="group-threads__list" id={listId()}>
@@ -1021,38 +1018,30 @@ export default function GroupThreads(props: GroupThreadsProps) {
         </DialogShell>
       </Show>
       <Show when={jumpOpen() && sections().length > 1}>
-        <DialogShell
-          title={t("group.reading.jump")}
-          closeLabel={t("common.close")}
-          size="sm"
+        <MenuPanel
+          anchor={jumpAnchor()}
+          open={jumpOpen()}
+          sheet={groupPhone()}
           onClose={() => setJumpOpen(false)}
-          restoreFocus={() => jumpTrigger}
-          class="group-reading__sheet"
+          align="start"
+          minWidth={200}
+          maxWidth={280}
+          label={t("group.reading.jump")}
         >
-          <div class="group-reading__options">
-            <For each={sections()}>
-              {(section) => (
-                <button
-                  type="button"
-                  class="group-reading__option"
-                  aria-current={currentSection()?.key === section.key ? "page" : undefined}
-                  onClick={() => jumpTo(section.key)}
-                >
-                  <span class="group-reading__option-mark" aria-hidden="true">
-                    <Show when={currentSection()?.key === section.key}>
-                      <Icon name="check" size="sm" />
-                    </Show>
-                  </span>
-                  <span class="group-reading__option-label" data-group={section.key}>
-                    <SectionSymbol section={section.key} />
-                    <span>{t(SECTION_LABEL[section.key])}</span>
-                  </span>
-                  <span class="group-reading__count">{section.items.length}</span>
-                </button>
-              )}
-            </For>
-          </div>
-        </DialogShell>
+          <For each={sections()}>
+            {(section) => (
+              <MenuItem
+                start={<SectionSymbol section={section.key} />}
+                label={t(SECTION_LABEL[section.key])}
+                count={section.items.length}
+                ariaCurrent={currentSection()?.key === section.key ? "page" : undefined}
+                iconEnd={currentSection()?.key === section.key ? "check" : undefined}
+                data-section-jump={section.key}
+                onSelect={() => jumpTo(section.key)}
+              />
+            )}
+          </For>
+        </MenuPanel>
       </Show>
     </section>
   );

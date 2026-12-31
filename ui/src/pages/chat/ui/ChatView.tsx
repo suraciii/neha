@@ -15,6 +15,7 @@ import { t } from "@/shared/i18n";
 import { registerClientUpdateGuard } from "@/shared/lib/browser";
 import { cardSummary, createFoldController } from "@/shared/lib/chat";
 import {
+  botDisplayName,
   type CodingEntry,
   type CodingScope,
   createProcessList,
@@ -27,6 +28,7 @@ import {
   canPostGroup,
   groupWaitingForMe,
   inferThreadTaskTitle,
+  noTaskFilter,
   planPlainGroupReady,
   taskBotOwner,
   taskFilterActive,
@@ -353,7 +355,7 @@ export default function ChatView(props: ChatViewProps) {
       threadUploadAbort = new AbortController();
     },
     openCanvas: () => openCanvas(),
-    closeThread: () => closeThread(),
+    closeThread: (restoreFocus?: boolean) => closeThread(restoreFocus),
     hasRecordedOverlay: (conversationId) => recordedOverlay(conversationId) !== null,
     restoreRecordedOverlay: (conversationId, retiring) =>
       restoreRecordedOverlay(conversationId, retiring),
@@ -414,8 +416,17 @@ export default function ChatView(props: ChatViewProps) {
     setThreadFocusRequest,
     compactThread,
     loadThreads,
-    onCloseThread: () => setThreadLocateRequest(null),
-    onThreadClosed: (thread) => setRestoreThreadId(thread),
+    onCloseThread: () => {
+      setThreadLocateRequest(null);
+      setThreadWaitFocus(null);
+    },
+    onThreadClosed: (thread) => {
+      if (groupView() === "threads" || groupView() === "board") {
+        setRestoreThreadId(thread);
+        return true;
+      }
+      return false;
+    },
     onRetiring: () => {
       threadUploadAbort.abort();
       threadUploadAbort = new AbortController();
@@ -968,7 +979,7 @@ export default function ChatView(props: ChatViewProps) {
     writeGroupViewPreference(ports.workspace.account().id, group.id, next);
     if (next === groupView()) return;
     setGroupView(next);
-    if (threadId() !== null) closeThread();
+    if (threadId() !== null) closeThread(false);
   }
 
   async function restoreArchivedGroup(): Promise<string | null> {
@@ -999,6 +1010,30 @@ export default function ChatView(props: ChatViewProps) {
     }
     return counts;
   });
+  const boardFilterSummary = () => {
+    const filter = boardFilter();
+    const parts: string[] = [];
+    if (filter.assignee !== null) {
+      if (filter.assignee === "") {
+        parts.push(t("task.unassigned"));
+      } else {
+        const bots = ports.team.bots() ?? [];
+        const bot = bots.find((known) => known.id === filter.assignee);
+        const deleted = ports.team
+          .group()
+          ?.deleted_bots?.find((known) => known.bot === filter.assignee);
+        parts.push(
+          bot
+            ? botDisplayName(bot, bots, [])
+            : deleted
+              ? t("group.botDeleted", { name: deleted.name })
+              : t("boards.task.botUnavailable"),
+        );
+      }
+    }
+    parts.push(...filter.tags);
+    return parts.join(" · ");
+  };
 
   const hasTrackTargetsFromChat = () =>
     !ports.team.group() &&
@@ -1277,6 +1312,19 @@ export default function ChatView(props: ChatViewProps) {
   const waitCardIds = createMemo(() =>
     (conversationWaiting()?.entries ?? []).map((entry) => attentionId(entry)),
   );
+  function waitingEntryForThread(thread: string): AttentionEntry | null {
+    const group = ports.team.group();
+    if (!group) return null;
+    const waiting = threadWaitingByThread().get(thread);
+    if (!waiting) return null;
+    return (
+      (conversationWaiting()?.entries ?? []).find(
+        (entry) =>
+          entry.kind === waiting.kind &&
+          threadForEntry(entry, group, ports.session.messages()) === thread,
+      ) ?? null
+    );
+  }
   const visibleWaitCards = createWaitCardVisibility({
     container: () =>
       chatSection?.querySelector<HTMLElement>(".chat__conversation .chat__stream") ?? undefined,
@@ -1397,7 +1445,7 @@ export default function ChatView(props: ChatViewProps) {
         seq: ++threadWaitFocusSerial,
       });
     } else if (threadId() !== null && compactThread()) {
-      closeThread();
+      closeThread(false);
     }
     if (thread === null && target.kind === "approval") {
       const index = status
@@ -1554,7 +1602,7 @@ export default function ChatView(props: ChatViewProps) {
   }
 
   function backToGroupComposer() {
-    closeThread();
+    closeThread(false);
     queueMicrotask(() => composer.focus());
   }
 
@@ -2170,11 +2218,51 @@ export default function ChatView(props: ChatViewProps) {
                         }
                         onOpen={(task) => {
                           setRestoreThreadId(null);
+                          const request = groupBoardRequestEntries()[task.task]?.[0];
+                          if (request) {
+                            setThreadWaitFocus({
+                              thread: task.thread,
+                              id: request.id,
+                              kind: request.kind,
+                              seq: ++threadWaitFocusSerial,
+                            });
+                          } else {
+                            setThreadWaitFocus(null);
+                          }
                           openThread(task.thread, false, true);
                         }}
                         restoreFocus={restoreTaskFocus()}
                         onFocusRestored={() => setRestoreThreadId(null)}
                         emptyTitle={t("group.reading.noTasks")}
+                        filterInfo={
+                          <Show when={taskFilterActive(boardFilter())}>
+                            <div class="board-lanes__filterinfo" data-board-filter-info>
+                              <button
+                                type="button"
+                                class="board-lanes__filterinfo-open"
+                                aria-haspopup="dialog"
+                                aria-expanded={boardFilterOpen() ? "true" : "false"}
+                                onClick={() => setBoardFilterOpen(true)}
+                              >
+                                <span>{boardFilterSummary()}</span>
+                                <Icon name="chevron-down" size="sm" />
+                              </button>
+                              <IconButton
+                                icon="x"
+                                size="lg"
+                                label={t("task.filter.clear")}
+                                onClick={() => {
+                                  setBoardFilter(noTaskFilter());
+                                  queueMicrotask(() => {
+                                    if (boardFilterTrigger?.isConnected) {
+                                      boardFilterTrigger.focus();
+                                    }
+                                  });
+                                }}
+                              />
+                            </div>
+                          </Show>
+                        }
                         barActions={
                           <>
                             <IconButton
@@ -2182,6 +2270,9 @@ export default function ChatView(props: ChatViewProps) {
                                 boardFilterTrigger = element;
                               }}
                               class="board-lanes__filter-button"
+                              data-filter-active={
+                                taskFilterActive(boardFilter()) ? "true" : undefined
+                              }
                               variant="ghost"
                               size="sm"
                               icon="filter"
@@ -2229,17 +2320,15 @@ export default function ChatView(props: ChatViewProps) {
                     </div>
                     <Show when={boardFilterOpen()}>
                       {(_open) => (
-                        <div class="group-board-filter-host">
-                          <GroupBoardFilter
-                            filter={boardFilter()}
-                            tasks={tasks()}
-                            bots={ports.team.bots() ?? []}
-                            deletedBots={group().deleted_bots}
-                            restoreFocus={boardFilterTrigger}
-                            onApply={setBoardFilter}
-                            onClose={() => setBoardFilterOpen(false)}
-                          />
-                        </div>
+                        <GroupBoardFilter
+                          filter={boardFilter()}
+                          tasks={tasks()}
+                          bots={ports.team.bots() ?? []}
+                          deletedBots={group().deleted_bots}
+                          restoreFocus={() => boardFilterTrigger}
+                          onApply={setBoardFilter}
+                          onClose={() => setBoardFilterOpen(false)}
+                        />
                       )}
                     </Show>
                   </section>
@@ -2266,6 +2355,17 @@ export default function ChatView(props: ChatViewProps) {
                     onRetry={() => void loadThreads(group().id)}
                     onOpen={(thread) => {
                       setRestoreThreadId(null);
+                      const entry = waitingEntryForThread(thread);
+                      if (entry) {
+                        setThreadWaitFocus({
+                          thread,
+                          id: attentionId(entry),
+                          kind: entry.kind,
+                          seq: ++threadWaitFocusSerial,
+                        });
+                      } else {
+                        setThreadWaitFocus(null);
+                      }
                       openThread(thread);
                     }}
                     waitingByThread={threadWaitingByThread()}

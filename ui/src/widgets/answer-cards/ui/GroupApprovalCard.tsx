@@ -658,7 +658,7 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
     >
       {(draft) => (
         <article
-          class="approval approval--group approval--draft"
+          class={`approval approval--group approval--draft${props.canAnswer === true ? "" : " approval--group-readonly"}`}
           aria-live="polite"
           data-approval={props.approval.approval}
           data-wait-card={props.approval.approval}

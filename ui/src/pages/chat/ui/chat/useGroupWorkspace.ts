@@ -39,7 +39,7 @@ export interface ChatGroupWorkspaceOptions {
   streamRoot: () => HTMLElement | undefined;
   resetThreadUpload: () => void;
   openCanvas: () => void;
-  closeThread: () => void;
+  closeThread: (restoreFocus?: boolean) => void;
   hasRecordedOverlay: (conversationId: string) => boolean;
   restoreRecordedOverlay: (conversationId: string, retiring: boolean) => void;
 }
@@ -191,8 +191,6 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
   const [boardFilterOpen, setBoardFilterOpen] = createSignal(false);
   const [restoringGroup, setRestoringGroup] = createSignal(false);
   const [restoreGroupError, setRestoreGroupError] = createSignal<string | null>(null);
-  let boardFilterTrigger: HTMLButtonElement | undefined;
-  let boardFilterPanel: HTMLDivElement | undefined;
   let appliedSavedGroupViewFor: string | null = null;
   let summaryGeneration = 0;
   // The Group the held Threads belong to, so another Group never inherits them.
@@ -383,7 +381,7 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
         untrack(openCanvas);
         return;
       }
-      if (asked.thread !== null) closeThread();
+      if (asked.thread !== null) closeThread(false);
       setGroupView(
         asked.asked.view === "threads"
           ? "threads"
@@ -397,8 +395,6 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
   return {
     boardFilter,
     boardFilterOpen,
-    boardFilterPanel: () => boardFilterPanel,
-    boardFilterTrigger: () => boardFilterTrigger,
     loadTasks,
     loadThreads,
     offscreenHasWaiting,
@@ -407,12 +403,6 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
     restoringGroup,
     setBoardFilter,
     setBoardFilterOpen,
-    setBoardFilterPanel: (element: HTMLDivElement | undefined) => {
-      boardFilterPanel = element;
-    },
-    setBoardFilterTrigger: (element: HTMLButtonElement | undefined) => {
-      boardFilterTrigger = element;
-    },
     setRestoreGroupError,
     setRestoringGroup,
     setTaskForm,

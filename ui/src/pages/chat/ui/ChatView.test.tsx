@@ -8953,6 +8953,18 @@ describe("Group Board reading surface", () => {
     flush(() => fireEvent.click(apply));
     await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
     expect(filterButton?.getAttribute("aria-label")).toBe("Filtered");
+    expect(filterButton?.getAttribute("data-filter-active")).toBe("true");
+    const filterInfo = await waitFor(() => {
+      const found = screen.container.querySelector<HTMLElement>("[data-board-filter-info]");
+      if (!found) throw new Error("no active filter row");
+      return found;
+    });
+    expect(filterInfo.textContent).toContain("design");
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "Clear filters" })));
+    await waitFor(() =>
+      expect(screen.container.querySelector("[data-board-filter-info]")).toBeNull(),
+    );
+    expect(filterButton?.getAttribute("aria-label")).toBe("Filter");
     const card = await waitFor(() => {
       const found = screen.container.querySelector<HTMLButtonElement>('[data-task="tk1"]');
       if (!found) throw new Error("no task card");
@@ -8967,5 +8979,212 @@ describe("Group Board reading surface", () => {
     flush(() => fireEvent.click(back));
     await waitFor(() => expect(screen.container.querySelector("#thread-pane")).toBeNull());
     await waitFor(() => expect(document.activeElement?.getAttribute("data-task")).toBe("tk1"));
+  });
+
+  function groupBoardCommands(
+    threads: ThreadSummary[],
+    tasks: TaskView[],
+    messages: Message[] = [],
+  ) {
+    return {
+      command: vi.fn(async (name: string) => {
+        if (name === "task_list") return tasks;
+        if (name === "group_threads_list") return threads;
+        if (name === "conversation_read") return { messages, has_more: false };
+        if (name === "background_process_list") return { sessions: [] };
+        if (name === "quota_status") return null;
+        if (name === "group_show") return testGroup();
+        return {};
+      }),
+    } as unknown as Commands;
+  }
+
+  function waitingApprovalEntry(approval: Approval): AttentionEntry {
+    const group = testGroup();
+    return {
+      kind: "approval",
+      approval,
+      conversation: group,
+      conversationId: group.id,
+      bot: approval.bot,
+      botName: "Scout",
+      detail: "Shell command",
+      waitingOn: "u1",
+    };
+  }
+
+  function boardTask(thread: string, state: TaskView["state"] = "in_progress"): TaskView {
+    return {
+      task: `tk-${thread}`,
+      group: "g1",
+      root_message: thread,
+      thread,
+      title: "Ship the launch",
+      owner: "u1",
+      assignee: "b1",
+      tags: [],
+      needs: [],
+      state,
+      active_run: null,
+      claimed_by: "b1",
+      created: "2026-01-01T09:00:00.000Z",
+      changed_seq: "1",
+    };
+  }
+
+  function threadSummary(thread: string, preview: string, root: Message): ThreadSummary {
+    return {
+      thread: {
+        id: thread,
+        chat: "g1",
+        author: root.author,
+        preview,
+        created: root.at,
+        created_seq: root.seq,
+        reply_count: 1,
+        participants: [root.author],
+        last_activity: root.at,
+        last_activity_seq: root.seq,
+      },
+      status: "idle",
+    };
+  }
+
+  it("closes an open Board Thread when switching views without stealing focus back to a list row", async () => {
+    const group = testGroup();
+    const root: Message = {
+      ...message("Ship the launch", "user", "2026-01-01T09:00:00.000Z", "m1"),
+      chat: "g1",
+    };
+    const thread = threadSummary("t1", "Ship the launch", root);
+    requestGroupView("g1", "board");
+    const screen = view({
+      conversationId: "g1",
+      group,
+      messages: [root],
+      commands: groupBoardCommands([thread], [boardTask("m1")], [root]),
+    });
+    const card = await waitFor(() => {
+      const found = screen.container.querySelector<HTMLButtonElement>('[data-task="tk-m1"]');
+      if (!found) throw new Error("no board task card");
+      return found;
+    });
+    flush(() => fireEvent.click(card));
+    await waitFor(() => expect(screen.container.querySelector("#thread-pane")).toBeTruthy());
+    const threadsSwitch = screen.getByRole("button", { name: /Threads/ });
+    flush(() => fireEvent.click(threadsSwitch));
+    await waitFor(() =>
+      expect(screen.container.querySelector("#group-threads-panel")).toBeTruthy(),
+    );
+    await waitFor(() => expect(screen.container.querySelector("#thread-pane")).toBeNull());
+    await waitFor(() =>
+      expect(screen.container.querySelector('[data-thread-id="t1"]')).toBeTruthy(),
+    );
+    await waitFor(() => expect(document.activeElement?.getAttribute("data-thread-id")).toBeNull());
+    expect(document.activeElement?.closest("#group-threads-panel")).toBeNull();
+  });
+
+  it("focuses a Board task's waiting approval card when opened from the Board", async () => {
+    const restoreScroll = mockScrollIntoView();
+    try {
+      const group = testGroup();
+      const root: Message = {
+        ...message("Ship the launch", "user", "2026-01-01T09:00:00.000Z", "m1"),
+        chat: "g1",
+      };
+      const approval: Approval = {
+        ...firstUse,
+        approval: "a-board",
+        chat: "g1",
+        thread: "m1",
+        acting: "u1",
+      };
+      const onDecide = vi.fn();
+      requestGroupView("g1", "board");
+      const screen = view({
+        conversationId: "g1",
+        group,
+        messages: [root],
+        commands: groupBoardCommands([], [boardTask("m1")], [root]),
+        groupApprovals: [approval],
+        attentionEntries: [waitingApprovalEntry(approval)],
+        onDecide,
+      });
+      const card = await waitFor(() => {
+        const found = screen.container.querySelector<HTMLButtonElement>('[data-task="tk-m1"]');
+        if (!found) throw new Error("no board task card");
+        return found;
+      });
+      flush(() => fireEvent.click(card));
+      await waitFor(() => expect(screen.container.querySelector("#thread-pane")).toBeTruthy());
+      await waitFor(() =>
+        expect(document.activeElement?.getAttribute("data-wait-card")).toBe("a-board"),
+      );
+      expect(document.activeElement?.closest("#thread-pane")).toBeTruthy();
+      expect(onDecide).not.toHaveBeenCalled();
+    } finally {
+      restoreScroll();
+    }
+  });
+
+  it("focuses a Thread directory L1 card, restores row focus on close, and leaves focus to the composer from the stub", async () => {
+    const restoreScroll = mockScrollIntoView();
+    try {
+      const group = testGroup();
+      const root: Message = {
+        ...message("Kickoff notes", "user", "2026-01-01T09:00:00.000Z", "m1"),
+        chat: "g1",
+      };
+      const thread = threadSummary("t1", "Kickoff notes", root);
+      const approval: Approval = {
+        ...firstUse,
+        approval: "a-thread",
+        chat: "g1",
+        thread: "t1",
+        acting: "u1",
+      };
+      const onDecide = vi.fn();
+      requestGroupView("g1", "threads");
+      const screen = view({
+        conversationId: "g1",
+        group,
+        messages: [root],
+        commands: groupBoardCommands([thread], [], [root]),
+        groupApprovals: [approval],
+        attentionEntries: [waitingApprovalEntry(approval)],
+        onDecide,
+      });
+      const row = await waitFor(() => {
+        const found = screen.container.querySelector<HTMLButtonElement>('[data-thread-id="t1"]');
+        if (!found) throw new Error("no thread row");
+        return found;
+      });
+      flush(() => fireEvent.click(row));
+      await waitFor(() => expect(screen.container.querySelector("#thread-pane")).toBeTruthy());
+      await waitFor(() =>
+        expect(document.activeElement?.getAttribute("data-wait-card")).toBe("a-thread"),
+      );
+      expect(document.activeElement?.closest("#thread-pane")).toBeTruthy();
+
+      flush(() => fireEvent.click(screen.getByRole("button", { name: "Close Thread" })));
+      await waitFor(() => expect(screen.container.querySelector("#thread-pane")).toBeNull());
+      await waitFor(() =>
+        expect(document.activeElement?.getAttribute("data-thread-id")).toBe("t1"),
+      );
+
+      flush(() => fireEvent.click(row));
+      await waitFor(() => expect(screen.container.querySelector("#thread-pane")).toBeTruthy());
+      const stub = screen.container.querySelector<HTMLButtonElement>("#group-composer-stub button");
+      if (!stub) throw new Error("no composer stub");
+      flush(() => fireEvent.click(stub));
+      await waitFor(() => expect(screen.container.querySelector("#thread-pane")).toBeNull());
+      await waitFor(() =>
+        expect(document.activeElement?.closest("[class~='composer']")).toBeTruthy(),
+      );
+      expect(document.activeElement?.getAttribute("data-thread-id")).toBeNull();
+      expect(onDecide).not.toHaveBeenCalled();
+    } finally {
+      restoreScroll();
+    }
   });
 });

@@ -1,4 +1,4 @@
-import { createMemo, createSignal, For, Show, untrack } from "solid-js";
+import { createMemo, createSignal, createUniqueId, For, Show, untrack } from "solid-js";
 import type { Bot, TaskView } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { botDisplayName } from "@/shared/lib/computers";
@@ -18,7 +18,7 @@ interface GroupBoardFilterProps {
   tasks: TaskView[];
   bots: Bot[];
   deletedBots?: Array<{ bot: string; name: string }>;
-  restoreFocus?: HTMLElement | null;
+  restoreFocus?: HTMLElement | null | (() => HTMLElement | undefined);
   onApply: (filter: TaskFilter) => void;
   onClose: () => void;
 }
@@ -26,6 +26,7 @@ interface GroupBoardFilterProps {
 // The Group Board's filter sheet. The sheet holds a draft choice and applies
 // it once, so closing without applying leaves the board exactly as it was.
 export default function GroupBoardFilter(props: GroupBoardFilterProps) {
+  const selectId = createUniqueId();
   const initial = untrack(() => props.filter);
   const [tags, setTags] = createSignal<string[]>([...initial.tags]);
   const [assignee, setAssignee] = createSignal<string | null>(initial.assignee);
@@ -74,14 +75,14 @@ export default function GroupBoardFilter(props: GroupBoardFilterProps) {
       closeLabel={t("common.close")}
       size="sm"
       onClose={props.onClose}
-      restoreFocus={() => props.restoreFocus ?? undefined}
+      restoreFocus={props.restoreFocus}
       class="group-board-filter"
     >
       <div class="group-board-filter__body">
         <div class="group-board-filter__field">
-          <span>{t("group.reading.assignedTo")}</span>
+          <label for={selectId}>{t("group.reading.assignedTo")}</label>
           <Select
-            ariaLabel={t("group.reading.assignedTo")}
+            id={selectId}
             value={assigneeValue()}
             onChange={(event) => chooseAssignee(event.currentTarget.value)}
           >

@@ -91,13 +91,15 @@
     background-color: var(--ink-hover-soft);
   }
 
-  .segmented--group .segmented__item[aria-pressed="true"] {
+  .segmented--group .segmented__item[aria-pressed="true"],
+  .segmented--group .segmented__item[aria-selected="true"] {
     background: transparent;
     color: var(--ink);
     font-weight: 600;
   }
 
-  .segmented--group .segmented__item[aria-pressed="true"]::before {
+  .segmented--group .segmented__item[aria-pressed="true"]::before,
+  .segmented--group .segmented__item[aria-selected="true"]::before {
     position: absolute;
     inset: 2px;
     z-index: -1;
@@ -107,9 +109,10 @@
     pointer-events: none;
   }
 
-  .segmented--group .segmented__item[aria-pressed="true"]::after {
+  .segmented--group .segmented__item[aria-pressed="true"]::after,
+  .segmented--group .segmented__item[aria-selected="true"]::after {
     position: absolute;
-    bottom: var(--sp-2);
+    bottom: var(--sp-1);
     left: 50%;
     width: var(--sp-4);
     height: 2px;
@@ -120,9 +123,10 @@
     transform: translateX(-50%);
   }
 
-  @media (width > 900px) {
-    .segmented--group .segmented__item[aria-pressed="true"]::after {
-      bottom: var(--sp-1);
+  @media (max-width: 900px) {
+    .segmented--group .segmented__item[aria-pressed="true"]::after,
+    .segmented--group .segmented__item[aria-selected="true"]::after {
+      bottom: var(--sp-2);
     }
   }
 
@@ -136,17 +140,20 @@
       background: Highlight;
     }
 
-    .segmented--group .segmented__item[aria-pressed="true"] {
+    .segmented--group .segmented__item[aria-pressed="true"],
+    .segmented--group .segmented__item[aria-selected="true"] {
       outline: 2px solid Highlight;
       outline-offset: -3px;
       text-decoration: underline;
     }
 
-    .segmented--group .segmented__item[aria-pressed="true"]::before {
+    .segmented--group .segmented__item[aria-pressed="true"]::before,
+    .segmented--group .segmented__item[aria-selected="true"]::before {
       background: Canvas;
     }
 
-    .segmented--group .segmented__item[aria-pressed="true"]::after {
+    .segmented--group .segmented__item[aria-pressed="true"]::after,
+    .segmented--group .segmented__item[aria-selected="true"]::after {
       background: Highlight;
     }
   }
