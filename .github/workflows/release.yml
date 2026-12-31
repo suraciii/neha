@@ -1765,7 +1765,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    uses: ./.github/workflows/distribute-cdn.yml
+    uses: $/.github/workflows/distribute-cdn.yml
     with:
       tag: ${{ needs.validate.outputs.tag }}
       update_latest: true

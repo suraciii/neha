@@ -1037,9 +1037,9 @@ async fn dialog_task(
                     if pong_received {
                         pong_deadline = None;
                     }
+                    let step = flush_pending_nonblocking(&events, &mut pending_events);
                     match result {
                         Ok(Step::Continue) => {
-                            let step = flush_pending_nonblocking(&events, &mut pending_events);
                             if !pending_events.is_empty() {
                                 // Backpressure pauses `reader.next()`, so a Pong
                                 // cannot be observed until the caller drains events.

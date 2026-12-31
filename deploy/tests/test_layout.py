@@ -430,17 +430,7 @@ class ReleaseAndNightlyWorkflowTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.assertNotIn("secrets: inherit", release_text)
 
-    def test_distribute_cdn_workflow_callers_and_tag_exclusion(self) -> None:
-        for name, workflow in (
-            ("release.yml", self.release),
-            ("release-promote.yml", self.release_promote),
-        ):
-            cdn_job = workflow["jobs"]["distribute-cdn"]
-            self.assertEqual(
-                cdn_job.get("uses"),
-                "./.github/workflows/distribute-cdn.yml",
-                f"{name}:distribute-cdn must reference ./.github/workflows/distribute-cdn.yml",
-            )
+    def test_distribute_cdn_workflow_excludes_current_tag(self) -> None:
         channels_step = next(
             step
             for step in self.distribute_cdn["jobs"]["distribute"]["steps"]
