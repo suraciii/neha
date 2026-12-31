@@ -22,20 +22,27 @@ use super::office_runtime::office_runtime_enabled;
 
 /// The machine user's home directory, from the environment the daemon runs in.
 pub fn machine_home() -> Option<PathBuf> {
+    machine_home_from(|key| std::env::var_os(key))
+}
+
+/// Resolves the machine user's home directory from an explicit environment lookup.
+pub(super) fn machine_home_from(
+    mut env: impl FnMut(&str) -> Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
     #[cfg(windows)]
     {
-        std::env::var_os("USERPROFILE")
+        env("USERPROFILE")
             .filter(|home| !home.is_empty())
             .map(PathBuf::from)
             .or_else(|| {
-                let drive = std::env::var_os("HOMEDRIVE")?;
-                let path = std::env::var_os("HOMEPATH")?;
+                let drive = env("HOMEDRIVE")?;
+                let path = env("HOMEPATH")?;
                 Some(PathBuf::from(drive).join(path))
             })
     }
     #[cfg(not(windows))]
     {
-        std::env::var_os("HOME")
+        env("HOME")
             .filter(|home| !home.is_empty())
             .map(PathBuf::from)
     }

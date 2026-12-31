@@ -122,6 +122,10 @@ pub struct SshPool {
     dial_timeout: Duration,
     /// How long a probe's steps after the handshake may take together.
     setup_timeout: Duration,
+    /// How long a timed-out remote command gets between `TERM` and `KILL`.
+    interrupt_grace: Duration,
+    /// How long one channel cleanup step after a timeout may take.
+    cleanup_timeout: Duration,
     /// Every Computer's cached connection, settings generation, and last
     /// status, under one lock.
     ///
@@ -406,7 +410,14 @@ impl Connection {
 impl SshPool {
     /// Builds an empty pool and starts its idle sweeper.
     pub fn new(secrets: Arc<dyn SshCredentialStore>, policy: SshEgress) -> Arc<Self> {
-        Self::with_timeouts(secrets, policy, DIAL_TIMEOUT, DIAL_TIMEOUT)
+        Self::with_timeouts(
+            secrets,
+            policy,
+            DIAL_TIMEOUT,
+            DIAL_TIMEOUT,
+            super::exec::DEFAULT_INTERRUPT_GRACE,
+            super::exec::DEFAULT_CLEANUP_TIMEOUT,
+        )
     }
 
     /// Builds a pool with the given limits; tests shorten them instead of
@@ -419,7 +430,35 @@ impl SshPool {
         dial_timeout: Duration,
         setup_timeout: Duration,
     ) -> Arc<Self> {
-        Self::with_timeouts(secrets, policy, dial_timeout, setup_timeout)
+        Self::with_timeouts(
+            secrets,
+            policy,
+            dial_timeout,
+            setup_timeout,
+            super::exec::DEFAULT_INTERRUPT_GRACE,
+            super::exec::DEFAULT_CLEANUP_TIMEOUT,
+        )
+    }
+
+    /// Builds a pool with explicit dial, setup, interrupt-grace, and cleanup
+    /// limits for unit tests.
+    #[cfg(test)]
+    pub(crate) fn with_all_timeouts_for_test(
+        secrets: Arc<dyn SshCredentialStore>,
+        policy: SshEgress,
+        dial_timeout: Duration,
+        setup_timeout: Duration,
+        interrupt_grace: Duration,
+        cleanup_timeout: Duration,
+    ) -> Arc<Self> {
+        Self::with_timeouts(
+            secrets,
+            policy,
+            dial_timeout,
+            setup_timeout,
+            interrupt_grace,
+            cleanup_timeout,
+        )
     }
 
     fn with_timeouts(
@@ -427,6 +466,8 @@ impl SshPool {
         policy: SshEgress,
         dial_timeout: Duration,
         setup_timeout: Duration,
+        interrupt_grace: Duration,
+        cleanup_timeout: Duration,
     ) -> Arc<Self> {
         let config = Arc::new(russh::client::Config {
             inactivity_timeout: Some(INACTIVITY_TIMEOUT),
@@ -444,6 +485,8 @@ impl SshPool {
             config,
             dial_timeout,
             setup_timeout,
+            interrupt_grace,
+            cleanup_timeout,
             state: Mutex::new(PoolState::default()),
             gates: Mutex::new(HashMap::new()),
             barriers: Mutex::new(HashMap::new()),
@@ -602,7 +645,17 @@ impl SshPool {
         }
         let deadline = tokio::time::Instant::now() + timeout;
         match tokio::time::timeout_at(deadline, self.acquire(target, generation)).await {
-            Ok(Ok(lease)) => super::exec::run(&lease, command, stdin, timeout, deadline).await,
+            Ok(Ok(lease)) => {
+                super::exec::run(
+                    &lease,
+                    command,
+                    stdin,
+                    timeout,
+                    deadline,
+                    self.exec_timeouts(),
+                )
+                .await
+            }
             Ok(Err(error)) => ActionResult::failed(error.message().to_owned()),
             Err(_) => {
                 let message = format!(
@@ -847,6 +900,14 @@ impl SshPool {
     /// How long one step after the handshake may take.
     pub(super) fn setup_timeout(&self) -> Duration {
         self.setup_timeout
+    }
+
+    /// Timeout bounds for interrupting and cleaning up an exec channel.
+    pub(super) fn exec_timeouts(&self) -> super::exec::ExecTimeouts {
+        super::exec::ExecTimeouts {
+            interrupt_grace: self.interrupt_grace,
+            cleanup_timeout: self.cleanup_timeout,
+        }
     }
 
     /// Takes one action's hold on a connected Computer.

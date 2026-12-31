@@ -22,6 +22,7 @@ test-support = [
 [dependencies]
 axum = { workspace = true, features = ["http1", "json", "tokio"], optional = true }
 neha = { path = "../neha", features = ["cluster"] }
+neha-net = { path = "../neha-net" }
 reqwest = { workspace = true, features = ["json", "query", "rustls"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
@@ -30,6 +31,7 @@ tracing.workspace = true
 
 [dev-dependencies]
 axum = { workspace = true, features = ["http1", "json", "tokio"] }
+neha = { path = "../neha", features = ["cluster", "test-support"] }
 socket2.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt", "rt-multi-thread", "sync", "test-util"] }
 

@@ -42,12 +42,7 @@ use crate::worker::CreateWorker;
 /// The Space's Supervisor client gives up after ten seconds, so the answer
 /// arrives before that cutoff. A clear that outlives the wait keeps running on
 /// the background task; the Space then follows `GET /reset` until it settles.
-/// Tests shorten the wait so they can observe the answer while the clear is
-/// still running.
-#[cfg(test)]
-const RESET_WAIT_TIMEOUT: Duration = Duration::from_millis(200);
-#[cfg(not(test))]
-const RESET_WAIT_TIMEOUT: Duration = Duration::from_secs(8);
+const DEFAULT_RESET_WAIT_TIMEOUT: Duration = Duration::from_secs(8);
 
 /// The body of `PUT /v1/local-space`.
 #[derive(Deserialize)]
@@ -62,6 +57,7 @@ struct RegisterSpaceRequest {
 pub struct AppState {
     supervisor: Arc<Supervisor>,
     token: String,
+    reset_wait_timeout: Duration,
 }
 
 impl AppState {
@@ -71,7 +67,16 @@ impl AppState {
         Self {
             supervisor,
             token: token.into(),
+            reset_wait_timeout: DEFAULT_RESET_WAIT_TIMEOUT,
         }
+    }
+
+    /// Overrides how long `POST /reset` waits before detaching and answering
+    /// `202 Accepted`.
+    #[must_use]
+    pub fn with_reset_wait_timeout(mut self, timeout: Duration) -> Self {
+        self.reset_wait_timeout = timeout;
+        self
     }
 
     /// Returns the Supervisor the handlers use.
@@ -323,7 +328,7 @@ async fn reset_worker(
         .start_reset_worker(&computer, space_id.as_deref(), epoch)
         .await?;
     let generation = started.generation;
-    match tokio::time::timeout(RESET_WAIT_TIMEOUT, started.completion).await {
+    match tokio::time::timeout(state.reset_wait_timeout, started.completion).await {
         Ok(Ok(result)) => result?,
         Ok(Err(error)) => {
             return Err(Error::Internal(format!(

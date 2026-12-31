@@ -561,7 +561,7 @@ async fn two_hosting_replicas_share_auth_and_cross_pod_control() {
         eprintln!("skipping PostgreSQL stateless Host test: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
-    let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();
+    let (pool, schema) = pg_test::test_pool_isolated(&database_url).await.unwrap();
     let control = pg_test::control_pool_from(&pool).await.unwrap();
     let mail = MailServer::start().await;
     let supervisor = Supervisor::start().await;
@@ -1002,15 +1002,7 @@ async fn cluster_single_origin_bootstraps_the_default_and_authenticates_owner_co
         eprintln!("skipping PostgreSQL SingleOrigin Host test: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
-    struct RestoreMetricsToken;
-    impl Drop for RestoreMetricsToken {
-        fn drop(&mut self) {
-            neha_space::metrics::restore_token_for_test();
-        }
-    }
-    let _metrics_token = RestoreMetricsToken;
-    neha_space::metrics::set_token_for_test(Some("cluster-single-metrics-token"));
-    let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();
+    let (pool, schema) = pg_test::test_pool_isolated(&database_url).await.unwrap();
     let control = pg_test::control_pool_from(&pool).await.unwrap();
 
     for origin in [
@@ -1059,6 +1051,8 @@ async fn cluster_single_origin_bootstraps_the_default_and_authenticates_owner_co
         Role::Host,
     )
     .await;
+    host.running
+        .set_metrics_token_for_test(Some("cluster-single-metrics-token"));
     let owner = Node::start_single(
         tempfile::tempdir().unwrap(),
         (*pool).clone(),
@@ -1066,6 +1060,9 @@ async fn cluster_single_origin_bootstraps_the_default_and_authenticates_owner_co
         Role::Space,
     )
     .await;
+    owner
+        .running
+        .set_metrics_token_for_test(Some("cluster-single-metrics-token"));
     let other_owner = Node::start_single(
         tempfile::tempdir().unwrap(),
         (*pool).clone(),
@@ -1448,7 +1445,7 @@ async fn cluster_cold_invitation_entry_retries_with_the_requested_space_name() {
     let Some(database_url) = neha_space::test_support::postgres::test_database_url() else {
         return;
     };
-    let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();
+    let (pool, schema) = pg_test::test_pool_isolated(&database_url).await.unwrap();
     let control = pg_test::control_pool_from(&pool).await.unwrap();
     let host = Node::start_single(
         tempfile::tempdir().unwrap(),
@@ -1602,7 +1599,7 @@ async fn cluster_cold_invitation_entry_waits_out_a_slow_owner_open() {
     let Some(database_url) = neha_space::test_support::postgres::test_database_url() else {
         return;
     };
-    let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();
+    let (pool, schema) = pg_test::test_pool_isolated(&database_url).await.unwrap();
     let control = pg_test::control_pool_from(&pool).await.unwrap();
     let host = Node::start_single(
         tempfile::tempdir().unwrap(),
@@ -1777,7 +1774,7 @@ async fn cluster_member_provision_pending_survives_a_lease_release_race() {
     let Some(database_url) = neha_space::test_support::postgres::test_database_url() else {
         return;
     };
-    let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();
+    let (pool, schema) = pg_test::test_pool_isolated(&database_url).await.unwrap();
     let admin = pg_test::test_admin_pool(&database_url, &schema)
         .await
         .unwrap();
@@ -2219,7 +2216,7 @@ async fn gateway_serves_real_single_origin_roles_before_and_after_setup() {
         eprintln!("skipping Gateway SingleOrigin role test: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
-    let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();
+    let (pool, schema) = pg_test::test_pool_isolated(&database_url).await.unwrap();
     let control = pg_test::control_pool_from(&pool).await.unwrap();
     let host_directory = tempfile::tempdir().unwrap();
     let host_ui = host_directory.path().join("ui");
@@ -2415,7 +2412,7 @@ async fn split_role_space_pod_shares_direct_invitation_capability_through_postgr
         );
         return;
     };
-    let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();
+    let (pool, schema) = pg_test::test_pool_isolated(&database_url).await.unwrap();
     let control = pg_test::control_pool_from(&pool).await.unwrap();
     let mail = MailServer::start().await;
 
@@ -2746,7 +2743,7 @@ async fn host_and_space_roles_keep_their_request_planes() {
     let Some(database_url) = neha_space::test_support::postgres::test_database_url() else {
         return;
     };
-    let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();
+    let (pool, schema) = pg_test::test_pool_isolated(&database_url).await.unwrap();
     let control = pg_test::control_pool_from(&pool).await.unwrap();
     let all = Node::start(
         tempfile::tempdir().unwrap(),
@@ -2867,7 +2864,7 @@ async fn host_role_completes_lifecycle_through_space_pods() {
         eprintln!("skipping Host lifecycle acceptance test: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
-    let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();
+    let (pool, schema) = pg_test::test_pool_isolated(&database_url).await.unwrap();
     let admin = pg_test::test_admin_pool(&database_url, &schema)
         .await
         .unwrap();
@@ -3511,7 +3508,7 @@ async fn durable_worker_cleanup_survives_host_restart_and_expired_queue_entries(
     let Some(database_url) = neha_space::test_support::postgres::test_database_url() else {
         return;
     };
-    let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();
+    let (pool, schema) = pg_test::test_pool_isolated(&database_url).await.unwrap();
     let admin = pg_test::test_admin_pool(&database_url, &schema)
         .await
         .unwrap();
@@ -3648,7 +3645,7 @@ async fn timed_out_unfreeze_compensates_with_a_durable_freeze() {
     let Some(database_url) = neha_space::test_support::postgres::test_database_url() else {
         return;
     };
-    let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();
+    let (pool, schema) = pg_test::test_pool_isolated(&database_url).await.unwrap();
     let admin = pg_test::test_admin_pool(&database_url, &schema)
         .await
         .unwrap();
@@ -3843,7 +3840,7 @@ async fn postgres_email_change_keeps_proofs_and_competing_owners_consistent() {
         eprintln!("skipping PostgreSQL email-change test: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
-    let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();
+    let (pool, schema) = pg_test::test_pool_isolated(&database_url).await.unwrap();
     let control = pg_test::control_pool_from(&pool).await.unwrap();
     let mail = MailServer::start().await;
     let node = Node::start(

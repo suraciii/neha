@@ -321,8 +321,8 @@ async fn ready(State(hosting): State<Arc<ControlPlane>>) -> Response {
     }
 }
 
-async fn hosting_metrics(headers: HeaderMap) -> Response {
-    let Some(expected) = neha_telemetry::metrics::token() else {
+async fn hosting_metrics(State(hosting): State<Arc<ControlPlane>>, headers: HeaderMap) -> Response {
+    let Some(expected) = hosting.metrics_token() else {
         return StatusCode::NOT_FOUND.into_response();
     };
     let supplied = neha_net::credentials::request_credential(&headers)

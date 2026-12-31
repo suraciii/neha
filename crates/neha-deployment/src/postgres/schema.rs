@@ -776,7 +776,7 @@ mod tests {
             .await
             .unwrap();
         let url = isolated.url().to_owned();
-        let (runtime, fresh_schema) = test_pool(&url).await.unwrap();
+        let (runtime, fresh_schema) = crate::postgres::test_pool_in_schema(&url).await.unwrap();
         let fresh_admin = test_admin_pool(&url, &fresh_schema).await.unwrap();
 
         let converged_schema = format!("neha_host_converge_{}", uuid::Uuid::new_v4().simple());

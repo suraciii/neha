@@ -155,7 +155,7 @@ pub fn office_runtime_enabled() -> bool {
 }
 
 /// The same decision for one environment value; only a trimmed `0` disables.
-fn office_runtime_enabled_for(value: Option<&OsStr>) -> bool {
+pub(super) fn office_runtime_enabled_for(value: Option<&OsStr>) -> bool {
     !value.is_some_and(|value| value.to_str().is_some_and(|value| value.trim() == "0"))
 }
 
@@ -169,10 +169,17 @@ fn office_runtime_enabled_for(value: Option<&OsStr>) -> bool {
 /// install everywhere at once.
 #[must_use]
 pub fn managed_office_python() -> Option<PathBuf> {
-    if !office_runtime_enabled() {
+    managed_office_python_from(|key| std::env::var_os(key))
+}
+
+/// Resolves the managed office interpreter using an explicit environment lookup.
+pub(super) fn managed_office_python_from(
+    mut env: impl FnMut(&str) -> Option<std::ffi::OsString>,
+) -> Option<PathBuf> {
+    if !office_runtime_enabled_for(env("NEHA_OFFICE_RUNTIME").as_deref()) {
         return None;
     }
-    office_python(&super::machine_home()?)
+    office_python(&super::toolchain_path::machine_home_from(env)?)
 }
 
 /// Reads the receipt only as a small regular file.
@@ -527,7 +534,6 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn managed_office_python_requires_the_switch_the_home_and_a_verified_receipt() {
-        let mut env = crate::test_env::EnvGuard::new();
         let (_fixture, home) = home_fixture();
         let office = home.join(OFFICE_RUNTIME_DIR);
         let interpreter = python(&office);
@@ -535,33 +541,38 @@ mod tests {
         executable(&interpreter);
         write_receipt(&home, &valid_receipt(PYTHON_REL_PATH));
 
-        env.set("HOME", home.to_str().unwrap());
-        env.remove("NEHA_OFFICE_RUNTIME");
+        let lookup = |home_val: Option<&str>, switch_val: Option<&str>| {
+            let home_val = home_val.map(std::ffi::OsString::from);
+            let switch_val = switch_val.map(std::ffi::OsString::from);
+            super::managed_office_python_from(move |key| match key {
+                "HOME" => home_val.clone(),
+                "NEHA_OFFICE_RUNTIME" => switch_val.clone(),
+                _ => None,
+            })
+        };
+
         assert_eq!(
-            super::managed_office_python(),
+            lookup(home.to_str(), None),
             Some(std::path::absolute(&interpreter).unwrap()),
             "an enabled runtime, a machine home, and a verified receipt report the interpreter"
         );
 
-        env.set("NEHA_OFFICE_RUNTIME", "0");
         assert_eq!(
-            super::managed_office_python(),
+            lookup(home.to_str(), Some("0")),
             None,
             "NEHA_OFFICE_RUNTIME=0 hides an installed runtime"
         );
-        env.remove("NEHA_OFFICE_RUNTIME");
 
         write_receipt(&home, "not-json");
         assert_eq!(
-            super::managed_office_python(),
+            lookup(home.to_str(), None),
             None,
             "a corrupt receipt reports no interpreter"
         );
         write_receipt(&home, &valid_receipt(PYTHON_REL_PATH));
 
-        env.remove("HOME");
         assert_eq!(
-            super::managed_office_python(),
+            lookup(None, None),
             None,
             "an unknown machine home reports no interpreter"
         );

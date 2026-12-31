@@ -423,13 +423,15 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[tokio::test]
     async fn an_extended_frame_records_the_display_shape_for_wayland_mapping() {
+        let registry = std::sync::Arc::new(super::super::CaptureShapeRegistry::new());
         let picture = neha_computer::picture::encode_picture(&[240; 12], 2, 2).unwrap();
         let mut frame = Vec::new();
         write_capture_frame(&mut frame, &picture, true).unwrap();
         let (mut child, output) = tokio::io::duplex(1024);
         child.write_all(&frame).await.unwrap();
         let scope = CaptureScope::X11(":watch-shape-test".to_owned());
-        let registration = CaptureRegistration::new(scope.clone());
+        let registration =
+            CaptureRegistration::in_registry(std::sync::Arc::clone(&registry), scope.clone());
         let mut capture =
             Capture::with_registration(tokio::io::sink(), output, registration.clone());
         let received = capture.next().await.unwrap();
@@ -439,7 +441,7 @@ mod tests {
         );
         assert_eq!((received.width, received.height), (2, 2));
         assert_eq!(
-            super::super::capture_shape_for(&scope),
+            registry.shape_for(&scope),
             Some(CaptureShape {
                 display: (2, 2),
                 frame: (2, 2),
@@ -447,13 +449,16 @@ mod tests {
         );
         // Dropping the capture (its task ending) retires its shape.
         drop(capture);
-        assert_eq!(super::super::capture_shape_for(&scope), None);
+        assert_eq!(registry.shape_for(&scope), None);
         registration.retire();
     }
 
     #[cfg(target_os = "linux")]
-    fn registered_watch(scope: CaptureScope) -> (LocalWatch, CaptureRegistration) {
-        let registration = CaptureRegistration::new(scope);
+    fn registered_watch(
+        registry: &std::sync::Arc<super::super::CaptureShapeRegistry>,
+        scope: CaptureScope,
+    ) -> (LocalWatch, CaptureRegistration) {
+        let registration = CaptureRegistration::in_registry(std::sync::Arc::clone(registry), scope);
         let (stream, _peer) = tokio::io::duplex(8);
         (
             LocalWatch {
@@ -468,12 +473,11 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn two_local_watches_on_different_displays_keep_and_retire_their_own_shapes() {
-        let _shape_lock = super::super::CAPTURE_SHAPE_TEST_LOCK.lock().unwrap();
-        super::super::clear_direct_capture_shape();
+        let registry = std::sync::Arc::new(super::super::CaptureShapeRegistry::new());
         let scope_a = CaptureScope::X11(":display-a".to_owned());
         let scope_b = CaptureScope::X11(":display-b".to_owned());
-        let (watch_a, registration_a) = registered_watch(scope_a.clone());
-        let (watch_b, registration_b) = registered_watch(scope_b.clone());
+        let (watch_a, registration_a) = registered_watch(&registry, scope_a.clone());
+        let (watch_b, registration_b) = registered_watch(&registry, scope_b.clone());
         let shape_a = CaptureShape {
             display: (1920, 1080),
             frame: neha_computer::picture::fit(1920, 1080),
@@ -485,34 +489,34 @@ mod tests {
         registration_a.note(shape_a);
         registration_b.note(shape_b);
         assert_eq!(
-            super::super::capture_shape_for(&scope_a),
+            registry.shape_for(&scope_a),
             Some(shape_a),
             "display A's watch records only A's shape"
         );
         assert_eq!(
-            super::super::capture_shape_for(&scope_b),
+            registry.shape_for(&scope_b),
             Some(shape_b),
             "display B's watch records only B's shape"
         );
         assert_eq!(
-            super::super::wayland_capture_shape(),
+            registry.wayland_shape(),
             None,
             "X11 watches never fill the Wayland pointer-mapping scope"
         );
 
         drop(watch_a);
         assert_eq!(
-            super::super::capture_shape_for(&scope_a),
+            registry.shape_for(&scope_a),
             None,
             "dropping the watch retires its captured shape"
         );
         assert_eq!(
-            super::super::capture_shape_for(&scope_b),
+            registry.shape_for(&scope_b),
             Some(shape_b),
             "another display's watch is untouched"
         );
         drop(watch_b);
-        assert_eq!(super::super::capture_shape_for(&scope_b), None);
+        assert_eq!(registry.shape_for(&scope_b), None);
         // Retiring again (capture task or watch) is idempotent.
         registration_a.retire();
         registration_b.retire();
@@ -521,10 +525,10 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn conflicting_captures_on_one_display_fail_closed_until_one_retires() {
-        let _shape_lock = super::super::CAPTURE_SHAPE_TEST_LOCK.lock().unwrap();
+        let registry = std::sync::Arc::new(super::super::CaptureShapeRegistry::new());
         let scope = CaptureScope::X11(":display-conflict".to_owned());
-        let (watch_a, registration_a) = registered_watch(scope.clone());
-        let (watch_b, registration_b) = registered_watch(scope.clone());
+        let (watch_a, registration_a) = registered_watch(&registry, scope.clone());
+        let (watch_b, registration_b) = registered_watch(&registry, scope.clone());
         let shape_a = CaptureShape {
             display: (1920, 1080),
             frame: neha_computer::picture::fit(1920, 1080),
@@ -536,35 +540,34 @@ mod tests {
         registration_a.note(shape_a);
         registration_b.note(shape_b);
         assert_eq!(
-            super::super::capture_shape_for(&scope),
+            registry.shape_for(&scope),
             None,
             "conflicting shapes for one display fail closed instead of last-writer poisoning"
         );
         drop(watch_a);
         assert_eq!(
-            super::super::capture_shape_for(&scope),
+            registry.shape_for(&scope),
             Some(shape_b),
             "after one watch retires, the surviving watch defines the shape"
         );
         drop(watch_b);
-        assert_eq!(super::super::capture_shape_for(&scope), None);
+        assert_eq!(registry.shape_for(&scope), None);
     }
 
     #[cfg(target_os = "linux")]
     #[test]
     fn a_wayland_watch_registers_and_retires_the_portal_scope_shape() {
-        let _shape_lock = super::super::CAPTURE_SHAPE_TEST_LOCK.lock().unwrap();
-        super::super::clear_direct_capture_shape();
-        let (watch, registration) = registered_watch(CaptureScope::Wayland);
+        let registry = std::sync::Arc::new(super::super::CaptureShapeRegistry::new());
+        let (watch, registration) = registered_watch(&registry, CaptureScope::Wayland);
         let shape = CaptureShape {
             display: (1920, 1080),
             frame: neha_computer::picture::fit(1920, 1080),
         };
         registration.note(shape);
-        assert_eq!(super::super::wayland_capture_shape(), Some(shape));
+        assert_eq!(registry.wayland_shape(), Some(shape));
         drop(watch);
         assert_eq!(
-            super::super::wayland_capture_shape(),
+            registry.wayland_shape(),
             None,
             "dropping the Wayland watch retires the portal mapping shape"
         );
@@ -573,8 +576,7 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn a_direct_capture_never_conflicts_with_a_resized_watch_and_is_not_reused_after_drop() {
-        let _shape_lock = super::super::CAPTURE_SHAPE_TEST_LOCK.lock().unwrap();
-        super::super::clear_direct_capture_shape();
+        let registry = std::sync::Arc::new(super::super::CaptureShapeRegistry::new());
         let old = CaptureShape {
             display: (1920, 1080),
             frame: neha_computer::picture::fit(1920, 1080),
@@ -583,31 +585,29 @@ mod tests {
             display: (1280, 800),
             frame: neha_computer::picture::fit(1280, 800),
         };
-        super::super::note_direct_capture_shape(old);
-        assert_eq!(super::super::wayland_capture_shape(), Some(old));
+        registry.note_direct(old);
+        assert_eq!(registry.wayland_shape(), Some(old));
 
         // The display resizes and the viewer watch captures the new shape.
         // The direct capture must not produce a permanent conflict.
-        let (watch, registration) = registered_watch(CaptureScope::Wayland);
+        let (watch, registration) = registered_watch(&registry, CaptureScope::Wayland);
         registration.note(resized);
-        assert_eq!(super::super::wayland_capture_shape(), Some(resized));
+        assert_eq!(registry.wayland_shape(), Some(resized));
 
         // Dropping the watch must fail closed (the old direct shape from
         // before the watch is gone), not resurrect the stale 1920x1080 shape.
         drop(watch);
         assert_eq!(
-            super::super::wayland_capture_shape(),
+            registry.wayland_shape(),
             None,
             "stale direct capture must not satisfy mapping after the watch drops"
         );
-        super::super::clear_direct_capture_shape();
     }
 
     #[cfg(target_os = "linux")]
     #[test]
     fn direct_and_watch_conflicts_use_the_watch_and_recover_cleanly() {
-        let _shape_lock = super::super::CAPTURE_SHAPE_TEST_LOCK.lock().unwrap();
-        super::super::clear_direct_capture_shape();
+        let registry = std::sync::Arc::new(super::super::CaptureShapeRegistry::new());
         let shape_a = CaptureShape {
             display: (1920, 1080),
             frame: neha_computer::picture::fit(1920, 1080),
@@ -620,64 +620,62 @@ mod tests {
             display: (1600, 900),
             frame: neha_computer::picture::fit(1600, 900),
         };
-        super::super::note_direct_capture_shape(shape_a);
-        let (watch, registration) = registered_watch(CaptureScope::Wayland);
+        registry.note_direct(shape_a);
+        let (watch, registration) = registered_watch(&registry, CaptureScope::Wayland);
         registration.note(shape_b);
         assert_eq!(
-            super::super::wayland_capture_shape(),
+            registry.wayland_shape(),
             Some(shape_b),
             "the active watch is authoritative over a conflicting direct capture"
         );
 
         // A direct capture while the watch is active updates only the direct
         // slot and still does not conflict with the watch.
-        super::super::note_direct_capture_shape(shape_c);
-        assert_eq!(super::super::wayland_capture_shape(), Some(shape_b));
+        registry.note_direct(shape_c);
+        assert_eq!(registry.wayland_shape(), Some(shape_b));
         // A later watch frame retires that direct capture too.
         registration.note(shape_b);
         drop(watch);
-        assert_eq!(super::super::wayland_capture_shape(), None);
+        assert_eq!(registry.wayland_shape(), None);
 
         // A fresh direct capture after the watch is gone is valid, and the
         // latest direct capture replaces the older one.
-        super::super::note_direct_capture_shape(shape_a);
-        assert_eq!(super::super::wayland_capture_shape(), Some(shape_a));
-        super::super::note_direct_capture_shape(shape_c);
+        registry.note_direct(shape_a);
+        assert_eq!(registry.wayland_shape(), Some(shape_a));
+        registry.note_direct(shape_c);
         assert_eq!(
-            super::super::wayland_capture_shape(),
+            registry.wayland_shape(),
             Some(shape_c),
             "latest direct capture replaces the old direct slot"
         );
-        super::super::clear_direct_capture_shape();
+        registry.clear_direct();
 
         // A direct capture made after the last watch frame remains fresh
         // when that watch drops later.
-        let (watch, registration) = registered_watch(CaptureScope::Wayland);
+        let (watch, registration) = registered_watch(&registry, CaptureScope::Wayland);
         registration.note(shape_b);
-        super::super::note_direct_capture_shape(shape_a);
+        registry.note_direct(shape_a);
         drop(watch);
         assert_eq!(
-            super::super::wayland_capture_shape(),
+            registry.wayland_shape(),
             Some(shape_a),
             "a direct capture newer than the watch frame is valid after drop"
         );
-        super::super::clear_direct_capture_shape();
     }
 
     #[cfg(target_os = "linux")]
     #[test]
     fn direct_only_captures_fail_closed_when_no_capture_has_happened() {
-        let _shape_lock = super::super::CAPTURE_SHAPE_TEST_LOCK.lock().unwrap();
-        super::super::clear_direct_capture_shape();
-        assert_eq!(super::super::wayland_capture_shape(), None);
+        let registry = std::sync::Arc::new(super::super::CaptureShapeRegistry::new());
+        assert_eq!(registry.wayland_shape(), None);
         let shape = CaptureShape {
             display: (1920, 1080),
             frame: neha_computer::picture::fit(1920, 1080),
         };
-        super::super::note_direct_capture_shape(shape);
-        assert_eq!(super::super::wayland_capture_shape(), Some(shape));
-        super::super::clear_direct_capture_shape();
-        assert_eq!(super::super::wayland_capture_shape(), None);
+        registry.note_direct(shape);
+        assert_eq!(registry.wayland_shape(), Some(shape));
+        registry.clear_direct();
+        assert_eq!(registry.wayland_shape(), None);
     }
 
     #[cfg(target_os = "linux")]

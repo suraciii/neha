@@ -1730,7 +1730,7 @@ async fn postgres_fresh_baseline_matches_full_convergence() {
     let Some(url) = crate::postgres::test_database_url() else {
         return;
     };
-    let (runtime, fresh_schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let (runtime, fresh_schema) = crate::postgres::test_pool_in_schema(&url).await.unwrap();
     let fresh_admin = crate::postgres::test_admin_pool(&url, &fresh_schema)
         .await
         .unwrap();

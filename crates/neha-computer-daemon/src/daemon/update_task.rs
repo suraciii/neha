@@ -38,6 +38,7 @@ pub(super) struct Outbound {
     queue: mpsc::Sender<(String, usize)>,
     bytes: Arc<AtomicUsize>,
     flush: mpsc::UnboundedSender<oneshot::Sender<()>>,
+    write_timeout: Duration,
 }
 
 impl Outbound {
@@ -45,11 +46,13 @@ impl Outbound {
         queue: mpsc::Sender<(String, usize)>,
         bytes: Arc<AtomicUsize>,
         flush: mpsc::UnboundedSender<oneshot::Sender<()>>,
+        write_timeout: Duration,
     ) -> Self {
         Self {
             queue,
             bytes,
             flush,
+            write_timeout,
         }
     }
 
@@ -76,7 +79,7 @@ impl Outbound {
     /// Asks the writer to send everything queued before the process is
     /// replaced, bounded by the channel's write timeout.
     async fn flush(&self) -> bool {
-        flush_answers(&self.flush).await
+        flush_answers(&self.flush, self.write_timeout).await
     }
 }
 
@@ -622,7 +625,12 @@ mod tests {
         let (queue, receiver) = mpsc::channel(16);
         let (flush, _) = mpsc::unbounded_channel();
         (
-            Outbound::new(queue, Arc::new(AtomicUsize::new(0)), flush),
+            Outbound::new(
+                queue,
+                Arc::new(AtomicUsize::new(0)),
+                flush,
+                crate::daemon::ChannelTimings::default().write_timeout,
+            ),
             receiver,
         )
     }

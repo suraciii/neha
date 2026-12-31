@@ -319,7 +319,17 @@ impl SshRuntime {
         // connection saturated by other actions must not let this one start
         // past the deadline the Run promised.
         match tokio::time::timeout_at(deadline, self.lease()).await {
-            Ok(Ok(lease)) => super::exec::run(&lease, command, stdin, self.timeout, deadline).await,
+            Ok(Ok(lease)) => {
+                super::exec::run(
+                    &lease,
+                    command,
+                    stdin,
+                    self.timeout,
+                    deadline,
+                    self.pool.exec_timeouts(),
+                )
+                .await
+            }
             Ok(Err(error)) => ActionResult::failed(error.message().to_owned()),
             Err(_) => timed_out(format!(
                 "the command did not start within {}s",

@@ -62,10 +62,10 @@ const IMAGE_PULL_FAILURE_COOLDOWN: Duration = Duration::from_secs(30);
 /// reported as started. The window now lasts a second and polls the container
 /// throughout, so an exit during it is seen at once and the container is
 /// removed instead of becoming an orphan.
-const EGRESS_GUARD_GRACE: Duration = Duration::from_millis(if cfg!(test) { 20 } else { 1_000 });
+pub const DEFAULT_EGRESS_GUARD_GRACE: Duration = Duration::from_secs(1);
 
-/// How often [`Supervisor::verify_egress_guard`] samples the starting Worker.
-const EGRESS_GUARD_POLL: Duration = Duration::from_millis(if cfg!(test) { 1 } else { 100 });
+/// How often `Supervisor::verify_egress_guard` samples the starting Worker.
+pub const DEFAULT_EGRESS_GUARD_POLL: Duration = Duration::from_millis(100);
 
 /// How often the Supervisor reconciles its active Worker set with Docker.
 pub(crate) const ACTIVE_RECONCILE_INTERVAL: Duration = Duration::from_secs(10);
@@ -426,6 +426,8 @@ impl Locks {
 pub struct Supervisor {
     docker: Arc<dyn Docker>,
     settings: Settings,
+    egress_guard_grace: Duration,
+    egress_guard_poll: Duration,
     locks: Locks,
     resets: Mutex<HashMap<ComputerKey, ResetEntry>>,
     /// Archive and restore generations observed by this process.
@@ -499,6 +501,8 @@ impl Supervisor {
         Self {
             docker,
             settings,
+            egress_guard_grace: DEFAULT_EGRESS_GUARD_GRACE,
+            egress_guard_poll: DEFAULT_EGRESS_GUARD_POLL,
             locks: Locks::default(),
             resets: Mutex::new(HashMap::new()),
             transfers: Mutex::new(TransferTable::default()),
@@ -518,6 +522,14 @@ impl Supervisor {
             #[cfg(all(test, unix))]
             finish_gate: Mutex::new(None),
         }
+    }
+
+    /// Overrides the startup egress-guard grace window and poll interval.
+    #[must_use]
+    pub fn with_egress_guard_timings(mut self, grace: Duration, poll: Duration) -> Self {
+        self.egress_guard_grace = grace;
+        self.egress_guard_poll = poll;
+        self
     }
 
     #[cfg(all(test, unix))]
@@ -1413,13 +1425,13 @@ impl Supervisor {
         // exits later than one sample would notice; polling sees that exit
         // while the Supervisor still owns the start, and the failure path
         // removes the container. A Worker still running at the deadline passed.
-        let deadline = tokio::time::Instant::now() + EGRESS_GUARD_GRACE;
+        let deadline = tokio::time::Instant::now() + self.egress_guard_grace;
         loop {
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             if remaining.is_zero() {
                 return Ok(());
             }
-            tokio::time::sleep(EGRESS_GUARD_POLL.min(remaining)).await;
+            tokio::time::sleep(self.egress_guard_poll.min(remaining)).await;
             let Some(info) = self.find_worker_info(computer, space_id).await? else {
                 return Err(Error::Docker(
                     "the Worker egress guard removed the container".to_owned(),
@@ -4224,31 +4236,34 @@ mod tests {
         max_active: Option<usize>,
         max_queue: Option<usize>,
     ) -> Arc<Supervisor> {
-        Arc::new(Supervisor::new(
-            fake,
-            Settings {
-                mode: RuntimeMode::Standalone,
-                image: IMAGE.to_owned(),
-                worker_bin: None,
-                image_allowlist: neha::cluster::WorkerImageAllowlist::default(),
-                pull_missing: false,
-                storage: StorageBackend::HostBind {
-                    host_data_dir: PathBuf::from("/tmp/neha-test-host-data"),
-                    workspaces_dir: PathBuf::from("/workspaces"),
-                    spaces_dir: PathBuf::from("/spaces"),
+        Arc::new(
+            Supervisor::new(
+                fake,
+                Settings {
+                    mode: RuntimeMode::Standalone,
+                    image: IMAGE.to_owned(),
+                    worker_bin: None,
+                    image_allowlist: neha::cluster::WorkerImageAllowlist::default(),
+                    pull_missing: false,
+                    storage: StorageBackend::HostBind {
+                        host_data_dir: PathBuf::from("/tmp/neha-test-host-data"),
+                        workspaces_dir: PathBuf::from("/workspaces"),
+                        spaces_dir: PathBuf::from("/spaces"),
+                    },
+                    network: "neha-workers".to_owned(),
+                    egress: Some(EgressMode::Auto),
+                    extra_hosts: Vec::new(),
+                    bridge_port: 0,
+                    space_url: Some("http://space:7337".to_owned()),
+                    public_host: None,
+                    resources: crate::config::Resources::default(),
+                    max_active,
+                    max_queue,
                 },
-                network: "neha-workers".to_owned(),
-                egress: Some(EgressMode::Auto),
-                extra_hosts: Vec::new(),
-                bridge_port: 0,
-                space_url: Some("http://space:7337".to_owned()),
-                public_host: None,
-                resources: crate::config::Resources::default(),
-                max_active,
-                max_queue,
-            },
-            Arc::new(RwLock::new(None)),
-        ))
+                Arc::new(RwLock::new(None)),
+            )
+            .with_egress_guard_timings(Duration::from_millis(20), Duration::from_millis(1)),
+        )
     }
 
     /// Waits until a pull reaches a state, letting the spawned task run.
@@ -5384,10 +5399,10 @@ mod tests {
         fake.seed_worker(COMPUTER, false, "image-sha");
         let supervisor = supervisor(Arc::clone(&fake), true);
         let gate = fake.gate_create();
-        let app = crate::http::router(Arc::new(crate::http::AppState::new(
-            Arc::clone(&supervisor),
-            "supervisor-secret",
-        )));
+        let app = crate::http::router(Arc::new(
+            crate::http::AppState::new(Arc::clone(&supervisor), "supervisor-secret")
+                .with_reset_wait_timeout(Duration::from_millis(200)),
+        ));
         let request = HttpRequest::builder()
             .method(Method::POST)
             .uri(format!("/v1/workers/{COMPUTER}/reset"))
@@ -6441,31 +6456,34 @@ mod tests {
             }
 
             fn injected_supervisor(&self, worker_bin: WorkerBin) -> Arc<Supervisor> {
-                Arc::new(Supervisor::new(
-                    Arc::clone(&self.fake) as Arc<dyn Docker>,
-                    Settings {
-                        mode: RuntimeMode::Standalone,
-                        image: IMAGE.to_owned(),
-                        worker_bin: Some(worker_bin),
-                        image_allowlist: "worker:".parse().unwrap(),
-                        pull_missing: false,
-                        storage: StorageBackend::HostBind {
-                            host_data_dir: self.host_data.path().to_path_buf(),
-                            workspaces_dir: self.workspaces.path().to_path_buf(),
-                            spaces_dir: self.spaces.path().to_path_buf(),
+                Arc::new(
+                    Supervisor::new(
+                        Arc::clone(&self.fake) as Arc<dyn Docker>,
+                        Settings {
+                            mode: RuntimeMode::Standalone,
+                            image: IMAGE.to_owned(),
+                            worker_bin: Some(worker_bin),
+                            image_allowlist: "worker:".parse().unwrap(),
+                            pull_missing: false,
+                            storage: StorageBackend::HostBind {
+                                host_data_dir: self.host_data.path().to_path_buf(),
+                                workspaces_dir: self.workspaces.path().to_path_buf(),
+                                spaces_dir: self.spaces.path().to_path_buf(),
+                            },
+                            network: "neha-workers".to_owned(),
+                            egress: Some(EgressMode::Auto),
+                            extra_hosts: Vec::new(),
+                            bridge_port: 0,
+                            space_url: Some("http://space:7337".to_owned()),
+                            public_host: Some("neha.example.com".to_owned()),
+                            resources: Resources::default(),
+                            max_active: None,
+                            max_queue: None,
                         },
-                        network: "neha-workers".to_owned(),
-                        egress: Some(EgressMode::Auto),
-                        extra_hosts: Vec::new(),
-                        bridge_port: 0,
-                        space_url: Some("http://space:7337".to_owned()),
-                        public_host: Some("neha.example.com".to_owned()),
-                        resources: Resources::default(),
-                        max_active: None,
-                        max_queue: None,
-                    },
-                    Arc::new(RwLock::new(None)),
-                ))
+                        Arc::new(RwLock::new(None)),
+                    )
+                    .with_egress_guard_timings(Duration::from_millis(20), Duration::from_millis(1)),
+                )
             }
 
             fn seed_legacy_guarded_worker(&self, running: bool) {
@@ -6520,60 +6538,66 @@ mod tests {
                 max_active: Option<usize>,
                 max_queue: Option<usize>,
             ) -> Arc<Supervisor> {
-                Arc::new(Supervisor::new(
-                    Arc::clone(&self.fake) as Arc<dyn Docker>,
-                    Settings {
-                        mode: RuntimeMode::Standalone,
-                        image: IMAGE.to_owned(),
-                        worker_bin: None,
-                        image_allowlist: "worker:".parse().unwrap(),
-                        pull_missing,
-                        storage: StorageBackend::HostBind {
-                            host_data_dir: self.host_data.path().to_path_buf(),
-                            workspaces_dir: self.workspaces.path().to_path_buf(),
-                            spaces_dir: self.spaces.path().to_path_buf(),
+                Arc::new(
+                    Supervisor::new(
+                        Arc::clone(&self.fake) as Arc<dyn Docker>,
+                        Settings {
+                            mode: RuntimeMode::Standalone,
+                            image: IMAGE.to_owned(),
+                            worker_bin: None,
+                            image_allowlist: "worker:".parse().unwrap(),
+                            pull_missing,
+                            storage: StorageBackend::HostBind {
+                                host_data_dir: self.host_data.path().to_path_buf(),
+                                workspaces_dir: self.workspaces.path().to_path_buf(),
+                                spaces_dir: self.spaces.path().to_path_buf(),
+                            },
+                            network: network.to_owned(),
+                            egress: Some(egress),
+                            extra_hosts: Vec::new(),
+                            bridge_port: 0,
+                            space_url: Some("http://space:7337".to_owned()),
+                            public_host: public_host.map(str::to_owned),
+                            resources: Resources::default(),
+                            max_active,
+                            max_queue,
                         },
-                        network: network.to_owned(),
-                        egress: Some(egress),
-                        extra_hosts: Vec::new(),
-                        bridge_port: 0,
-                        space_url: Some("http://space:7337".to_owned()),
-                        public_host: public_host.map(str::to_owned),
-                        resources: Resources::default(),
-                        max_active,
-                        max_queue,
-                    },
-                    Arc::new(RwLock::new(None)),
-                ))
+                        Arc::new(RwLock::new(None)),
+                    )
+                    .with_egress_guard_timings(Duration::from_millis(20), Duration::from_millis(1)),
+                )
             }
 
             fn volume_supervisor(&self) -> Arc<Supervisor> {
-                Arc::new(Supervisor::new(
-                    Arc::clone(&self.fake) as Arc<dyn Docker>,
-                    Settings {
-                        mode: RuntimeMode::Standalone,
-                        image: IMAGE.to_owned(),
-                        worker_bin: None,
-                        image_allowlist: "worker:".parse().unwrap(),
-                        pull_missing: false,
-                        storage: StorageBackend::SharedVolumeSubpath {
-                            workspaces_volume: Some("neha-workspaces".to_owned()),
-                            spaces_volume: Some("neha-spaces".to_owned()),
-                            workspaces_dir: self.workspaces.path().to_path_buf(),
-                            spaces_dir: self.spaces.path().to_path_buf(),
+                Arc::new(
+                    Supervisor::new(
+                        Arc::clone(&self.fake) as Arc<dyn Docker>,
+                        Settings {
+                            mode: RuntimeMode::Standalone,
+                            image: IMAGE.to_owned(),
+                            worker_bin: None,
+                            image_allowlist: "worker:".parse().unwrap(),
+                            pull_missing: false,
+                            storage: StorageBackend::SharedVolumeSubpath {
+                                workspaces_volume: Some("neha-workspaces".to_owned()),
+                                spaces_volume: Some("neha-spaces".to_owned()),
+                                workspaces_dir: self.workspaces.path().to_path_buf(),
+                                spaces_dir: self.spaces.path().to_path_buf(),
+                            },
+                            network: "neha-workers".to_owned(),
+                            egress: Some(EgressMode::Auto),
+                            extra_hosts: Vec::new(),
+                            bridge_port: 0,
+                            space_url: Some("http://space:7337".to_owned()),
+                            public_host: Some("neha.example.com".to_owned()),
+                            resources: Resources::default(),
+                            max_active: None,
+                            max_queue: None,
                         },
-                        network: "neha-workers".to_owned(),
-                        egress: Some(EgressMode::Auto),
-                        extra_hosts: Vec::new(),
-                        bridge_port: 0,
-                        space_url: Some("http://space:7337".to_owned()),
-                        public_host: Some("neha.example.com".to_owned()),
-                        resources: Resources::default(),
-                        max_active: None,
-                        max_queue: None,
-                    },
-                    Arc::new(RwLock::new(None)),
-                ))
+                        Arc::new(RwLock::new(None)),
+                    )
+                    .with_egress_guard_timings(Duration::from_millis(20), Duration::from_millis(1)),
+                )
             }
 
             fn bind_worker_info(

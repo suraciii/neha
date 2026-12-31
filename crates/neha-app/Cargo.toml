@@ -93,6 +93,7 @@ url.workspace = true
 [dev-dependencies]
 data-encoding.workspace = true
 hmac.workspace = true
+neha = { path = "../neha", features = ["test-support"] }
 neha-supervisor-client = { path = "../neha-supervisor-client", features = ["test-support"] }
 proptest.workspace = true
 sha1.workspace = true

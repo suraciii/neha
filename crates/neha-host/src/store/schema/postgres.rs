@@ -779,3 +779,15 @@ pub async fn host_v20_schema_present(connection: &mut PgConnection) -> Result<bo
     .map_err(|error| SchemaError::Database(error.to_string()))?;
     Ok(valid_indexes == 3)
 }
+
+/// Folds the Host PostgreSQL and shared schema definitions into a compile-time
+/// template fingerprint so any Host DDL, index, or grant change invalidates
+/// cached test template databases automatically.
+#[cfg(feature = "test-support")]
+#[doc(hidden)]
+#[must_use]
+pub const fn host_store_schema_template_fingerprint(mut hash: u64) -> u64 {
+    hash = neha_sql::postgres::fnv1a_64_step(hash, include_bytes!("../schema.rs"));
+    hash = neha_sql::postgres::fnv1a_64_step(hash, include_bytes!("postgres.rs"));
+    hash
+}

@@ -6,9 +6,10 @@
 //! types live in `reset.rs`; the runtime and its phases stay in `workers.rs`.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use neha::blob::{ArchivePart, ArchiveParts};
+use neha::clock::Clock;
 use neha::cluster::{
     ArchiveRequest, CAPACITY_EXHAUSTED_CODE, CAPACITY_PRESSURE_HEADER, CapacityPressure,
     CapacitySnapshot, CreateWorkerRequest, ResetAcceptedResponse, ResetState, ResetStatusResponse,
@@ -17,10 +18,11 @@ use neha::cluster::{
 };
 use neha::diagnostics::scrub_error;
 use neha::id::Id;
+use neha_net::clock::SystemClock;
 
 use crate::config::{
     ConnectRetryPolicy, CreateOutcome, DEFAULT_IMAGE_PULL_RETRY, IMAGE_PULL_RETRY_MAX,
-    RESET_POLL_BASE, RESET_POLL_MAX, RESET_TIMEOUT, SUPERVISOR_ATTEMPTS, SUPERVISOR_RETRY_BASE,
+    RESET_POLL_BASE, RESET_POLL_MAX, SUPERVISOR_ATTEMPTS, SUPERVISOR_RETRY_BASE,
     SUPERVISOR_RETRY_MAX, StartError, StartOutcome, WorkerConfig,
 };
 use crate::reset::{
@@ -48,29 +50,22 @@ pub struct SupervisorClient {
     public_host: Option<String>,
     image: Option<String>,
     reset_lost_window: Duration,
+    reset_timeout: Duration,
     reset_running_timeout: Duration,
     connect_retry: ConnectRetryPolicy,
+    clock: Arc<dyn Clock>,
 }
 
 /// Reads the bounded Retry-After wait from a Supervisor answer.
 ///
-/// Production follows RFC 9110 integer delay-seconds; test builds also accept
-/// fractional seconds so a fake Supervisor can exercise a sub-second retry window.
+/// Follows RFC 9110 integer delay-seconds.
 fn retry_after_duration(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
     let value = headers
         .get(reqwest::header::RETRY_AFTER)?
         .to_str()
         .ok()?
         .trim();
-    #[cfg(any(test, feature = "test-support"))]
-    {
-        let seconds = value.parse::<f64>().ok()?;
-        Duration::try_from_secs_f64(seconds).ok()
-    }
-    #[cfg(not(any(test, feature = "test-support")))]
-    {
-        value.parse::<u64>().ok().map(Duration::from_secs)
-    }
+    value.parse::<u64>().ok().map(Duration::from_secs)
 }
 
 /// Transport error produced before any HTTP status arrives from the Supervisor.
@@ -134,9 +129,18 @@ impl SupervisorClient {
             public_host: config.public_host.clone(),
             image: config.image.clone(),
             reset_lost_window: config.reset_lost_window,
+            reset_timeout: config.reset_timeout,
             reset_running_timeout: config.reset_running_timeout,
             connect_retry: config.connect_retry,
+            clock: Arc::new(SystemClock),
         })
+    }
+
+    /// Replaces the clock used for retry sleeps and reset polling deadlines.
+    #[must_use]
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.clock = clock;
+        self
     }
 
     /// Returns the shared pool for hosting structure tests.
@@ -438,7 +442,7 @@ impl SupervisorClient {
     }
 
     pub async fn poll_reset(&self, computer: Id, tracking: &mut ResetTracking) -> ResetPoll {
-        let now = tokio::time::Instant::now();
+        let now = self.clock.monotonic_now();
         let status = match self.reset_status(computer).await {
             Ok(status) => status,
             // A tracked reset whose Worker disappeared cannot be confirmed by
@@ -580,12 +584,13 @@ impl SupervisorClient {
 
     /// Whether a reset that already reported `running` has outlived its total
     /// limit.
-    fn running_reset_expired(&self, tracking: &ResetTracking, now: tokio::time::Instant) -> bool {
-        tracking.saw_running && now.duration_since(tracking.started) >= self.reset_running_timeout
+    fn running_reset_expired(&self, tracking: &ResetTracking, now: Instant) -> bool {
+        tracking.saw_running
+            && now.saturating_duration_since(tracking.started) >= self.reset_running_timeout
     }
 
     /// Keeps polling a reset unless its running limit has elapsed.
-    fn pending_reset_poll(&self, tracking: &ResetTracking, now: tokio::time::Instant) -> ResetPoll {
+    fn pending_reset_poll(&self, tracking: &ResetTracking, now: Instant) -> ResetPoll {
         if self.running_reset_expired(tracking, now) {
             ResetPoll::Failed(ResetError::Definitive(
                 "the Supervisor reset did not finish; reset again".to_owned(),
@@ -604,7 +609,7 @@ impl SupervisorClient {
         if let Some(space_id) = &self.space_id {
             request = request.query(&[("space_id", space_id)]);
         }
-        let connect_deadline = tokio::time::Instant::now() + self.connect_retry.budget;
+        let connect_deadline = self.clock.monotonic_now() + self.connect_retry.budget;
         let mut maybe_accepted = false;
         let mut delay = SUPERVISOR_RETRY_BASE;
         for attempt in 1..=SUPERVISOR_ATTEMPTS {
@@ -628,7 +633,7 @@ impl SupervisorClient {
                 if let Some(retry_after) = retry_after_duration(response.headers()) {
                     wait = wait.max(retry_after.min(Duration::from_secs(5)));
                 }
-                tokio::time::sleep(wait).await;
+                self.clock.sleep(wait).await;
                 delay = (delay * 2).min(SUPERVISOR_RETRY_MAX);
                 continue;
             }
@@ -917,13 +922,17 @@ impl SupervisorClient {
                 ResetPoll::Invalid(error) => return Err(error),
                 ResetPoll::Pending | ResetPoll::Unavailable => {}
             }
-            let remaining = RESET_TIMEOUT.saturating_sub(tracking.started.elapsed());
+            let elapsed = self
+                .clock
+                .monotonic_now()
+                .saturating_duration_since(tracking.started);
+            let remaining = self.reset_timeout.saturating_sub(elapsed);
             if remaining.is_zero() {
                 return Err(ResetError::Unknown(
                     "the Supervisor reset did not finish; retry the reset".to_owned(),
                 ));
             }
-            tokio::time::sleep(delay.min(remaining)).await;
+            self.clock.sleep(delay.min(remaining)).await;
             delay = (delay * 2).min(RESET_POLL_MAX);
         }
     }
@@ -938,7 +947,7 @@ impl SupervisorClient {
                 ));
             }
         };
-        let mut tracking = ResetTracking::new(before);
+        let mut tracking = ResetTracking::new_at(before, self.clock.monotonic_now());
         match self.post_reset(computer, epoch).await {
             ResetPostOutcome::Accepted(target) => tracking.target = Some(target),
             ResetPostOutcome::Rejected(error) => return Err(error),
@@ -988,7 +997,7 @@ impl SupervisorClient {
         &self,
         operation: &str,
         request: &reqwest::RequestBuilder,
-        connect_deadline: tokio::time::Instant,
+        connect_deadline: Instant,
     ) -> Result<reqwest::Response, TransportError> {
         let mut delay = self.connect_retry.base;
         let mut attempt: usize = 0;
@@ -1001,7 +1010,7 @@ impl SupervisorClient {
                 Ok(response) => return Ok(response),
                 Err(error) if error.is_connect() => {
                     let remaining =
-                        connect_deadline.saturating_duration_since(tokio::time::Instant::now());
+                        connect_deadline.saturating_duration_since(self.clock.monotonic_now());
                     if remaining.is_zero() {
                         return Err(TransportError::Http(error));
                     }
@@ -1010,7 +1019,7 @@ impl SupervisorClient {
                         attempt,
                         "the Supervisor connection was refused; retrying"
                     );
-                    tokio::time::sleep(delay.min(remaining)).await;
+                    self.clock.sleep(delay.min(remaining)).await;
                     delay = delay.saturating_mul(2).min(self.connect_retry.max_delay);
                 }
                 Err(error) => return Err(TransportError::Http(error)),
@@ -1036,7 +1045,7 @@ impl SupervisorClient {
         operation: &str,
         request: reqwest::RequestBuilder,
     ) -> Result<SupervisorReply, String> {
-        let connect_deadline = tokio::time::Instant::now() + self.connect_retry.budget;
+        let connect_deadline = self.clock.monotonic_now() + self.connect_retry.budget;
         let mut delay = SUPERVISOR_RETRY_BASE;
         for attempt in 1..=SUPERVISOR_ATTEMPTS {
             let response = match self
@@ -1093,7 +1102,7 @@ impl SupervisorClient {
             if let Some(retry_after) = retry_after {
                 wait = wait.max(retry_after.min(Duration::from_secs(5)));
             }
-            tokio::time::sleep(wait).await;
+            self.clock.sleep(wait).await;
             delay = (delay * 2).min(SUPERVISOR_RETRY_MAX);
         }
         unreachable!("the retry loop returns on its final attempt")

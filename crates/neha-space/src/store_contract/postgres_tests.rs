@@ -10,9 +10,6 @@ use neha_record_sql::store::postgres::PostgresStore;
 
 use super::*;
 
-static PG_CONTRACT_LOCK: std::sync::LazyLock<Arc<tokio::sync::Mutex<()>>> =
-    std::sync::LazyLock::new(|| Arc::new(tokio::sync::Mutex::new(())));
-
 struct PostgresFixture;
 
 impl PostgresFixture {
@@ -56,7 +53,6 @@ impl ContractFixture for PostgresFixture {
         let shared =
             std::env::var("NEHA_TEST_DATABASE_SHARED_SCHEMA").is_ok_and(|value| value == "1");
         let (pool, _schema) = if shared {
-            let _open_lock = PG_CONTRACT_LOCK.lock().await;
             test_pool_shared(&url).await.unwrap()
         } else {
             test_pool_shared_space(&url).await.unwrap()

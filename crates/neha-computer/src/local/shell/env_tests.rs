@@ -207,6 +207,8 @@ mod path_tests {
 
     #[tokio::test]
     async fn a_local_shell_preserves_host_terminal_env_strips_neha_vars_and_sets_workspace() {
+        use std::ffi::OsString;
+
         // Unique variable names: non-NEHA dev/proxy vars must survive, while
         // every `NEHA_*` (any ASCII case) from the daemon's environment must be
         // stripped and replaced only by `NEHA_WORKING_DIR` + `io.env`.
@@ -214,44 +216,88 @@ mod path_tests {
         const HOST_DEV_VAR: &str = "CARGO_REGISTRIES_NEHA_LOCAL_TEST";
         const STRIP_UPPER: &str = "NEHA_MASTER_KEY_LOCAL_TEST";
         const STRIP_LOWER: &str = "neha_provider_key_local_test";
-        let mut env = crate::test_env::EnvGuard::lock_async().await;
-        env.set(HOST_PROXY_VAR, "http://127.0.0.1:7890");
-        env.set(HOST_DEV_VAR, "custom-registry");
-        env.set(STRIP_UPPER, "daemon-master-secret");
-        env.set(STRIP_LOWER, "daemon-lower-secret");
         let host_home = std::env::var("HOME").ok().filter(|value| !value.is_empty());
 
         let fixture = tempfile::tempdir().unwrap();
         let bot_dir = fixture.path().join("workspace/bot-1");
         std::fs::create_dir_all(&bot_dir).unwrap();
-        let runtime = LocalRuntime::machine(&bot_dir).unwrap().with_env(vec![
+        let io_env = vec![
             ("NEHA_BOT_TOKEN".to_owned(), "run-bot-token".to_owned()),
             ("CUSTOM_IO_VAR".to_owned(), "from-io-env".to_owned()),
             (
                 "NEHA_WORKING_DIR".to_owned(),
                 "/shadowed-caller-workspace".to_owned(),
             ),
-        ]);
+        ];
+        let runtime = LocalRuntime::machine(&bot_dir)
+            .unwrap()
+            .with_env(io_env.clone());
 
         let command = format!(
             "printf 'HOME=%s\\nWS=%s\\nPROXY=%s\\nDEV=%s\\nUPPER=%s\\nLOWER=%s\\nTOKEN=%s\\nIO=%s\\n' \
              \"$HOME\" \"$NEHA_WORKING_DIR\" \"${HOST_PROXY_VAR}\" \"${HOST_DEV_VAR}\" \
              \"${STRIP_UPPER}\" \"${STRIP_LOWER}\" \"$NEHA_BOT_TOKEN\" \"$CUSTOM_IO_VAR\""
         );
-        let shell_result = runtime.shell(&command).await;
+        // Seed synthetic host vars directly on the child Command and pass their
+        // keys through `configure_shell_command_with_env` so the test exercises
+        // real `/bin/sh` execution without mutating the test process's env.
+        let mut synthetic_host = std::collections::HashMap::<String, String>::new();
+        synthetic_host.insert(
+            HOST_PROXY_VAR.to_owned(),
+            "http://127.0.0.1:7890".to_owned(),
+        );
+        synthetic_host.insert(HOST_DEV_VAR.to_owned(), "custom-registry".to_owned());
+        synthetic_host.insert(STRIP_UPPER.to_owned(), "daemon-master-secret".to_owned());
+        synthetic_host.insert(STRIP_LOWER.to_owned(), "daemon-lower-secret".to_owned());
+        if let Some(home) = &host_home {
+            synthetic_host.insert("HOME".to_owned(), home.clone());
+        }
+        if let Ok(path) = std::env::var("PATH") {
+            synthetic_host.insert("PATH".to_owned(), path);
+        }
+        let host_keys: Vec<OsString> = synthetic_host.keys().map(OsString::from).collect();
+
+        let mut local_cmd = tokio::process::Command::new("/bin/sh");
+        local_cmd
+            .env(HOST_PROXY_VAR, "http://127.0.0.1:7890")
+            .env(HOST_DEV_VAR, "custom-registry")
+            .env(STRIP_UPPER, "daemon-master-secret")
+            .env(STRIP_LOWER, "daemon-lower-secret");
+        let mut local_cmd = runtime.configure_shell_command_with_env(
+            local_cmd,
+            &io_env,
+            |key| synthetic_host.get(key).map(OsString::from),
+            host_keys.clone(),
+        );
+        local_cmd.arg("-c").arg(&command).current_dir(&bot_dir);
+        let local_output = local_cmd.output().await.unwrap();
+        assert!(local_output.status.success(), "{local_output:?}");
+        let out = String::from_utf8_lossy(&local_output.stdout).into_owned();
+
         // A Managed runtime still clears env and isolates HOME to its
         // workspace.
         let managed_dir = fixture.path().join("managed");
         let managed = LocalRuntime::new(&managed_dir).unwrap();
-        let managed_result = managed.shell(&command).await;
-        drop(env);
-
-        assert_eq!(
-            shell_result.status,
-            crate::action::ActionStatus::Succeeded,
-            "{shell_result:?}"
+        let mut managed_cmd = tokio::process::Command::new("/bin/sh");
+        managed_cmd
+            .env(HOST_PROXY_VAR, "http://127.0.0.1:7890")
+            .env(HOST_DEV_VAR, "custom-registry")
+            .env(STRIP_UPPER, "daemon-master-secret")
+            .env(STRIP_LOWER, "daemon-lower-secret");
+        let mut managed_cmd = managed.configure_shell_command_with_env(
+            managed_cmd,
+            &[],
+            |key| synthetic_host.get(key).map(OsString::from),
+            host_keys,
         );
-        let out = &shell_result.output.shell.as_ref().unwrap().stdout;
+        managed_cmd
+            .arg("-c")
+            .arg(&command)
+            .current_dir(&managed_dir);
+        let managed_output = managed_cmd.output().await.unwrap();
+        assert!(managed_output.status.success(), "{managed_output:?}");
+        let managed_out = String::from_utf8_lossy(&managed_output.stdout).into_owned();
+
         if let Some(expected_home) = &host_home {
             assert!(
                 out.contains(&format!("HOME={expected_home}\n")),
@@ -292,12 +338,6 @@ mod path_tests {
             "a Local shell must inject io.env entries: {out}"
         );
 
-        assert_eq!(
-            managed_result.status,
-            crate::action::ActionStatus::Succeeded,
-            "{managed_result:?}"
-        );
-        let managed_out = &managed_result.output.shell.as_ref().unwrap().stdout;
         assert!(
             managed_out.contains(&format!("HOME={}\n", managed.workspace().display())),
             "managed runtime keeps HOME pinned to workspace: {managed_out}"
@@ -648,9 +688,16 @@ mod machine_office_env_tests {
     fn environment(
         runtime: &LocalRuntime,
         entries: &[(String, String)],
+        host_env: &std::collections::HashMap<String, String>,
     ) -> Vec<(OsString, Option<OsString>)> {
+        let keys: Vec<OsString> = host_env.keys().map(OsString::from).collect();
         runtime
-            .configure_shell_command(Command::new("/bin/sh"), entries)
+            .configure_shell_command_with_env(
+                Command::new("/bin/sh"),
+                entries,
+                |key| host_env.get(key).map(OsString::from),
+                keys,
+            )
             .as_std()
             .get_envs()
             .map(|(name, value)| (name.to_os_string(), value.map(OsStr::to_os_string)))
@@ -669,7 +716,7 @@ mod machine_office_env_tests {
 
     #[test]
     fn a_machine_shell_exports_the_verified_office_python_without_touching_path() {
-        let mut env = crate::test_env::EnvGuard::new();
+        let mut host_env = std::collections::HashMap::new();
         let fixture = tempfile::tempdir().unwrap();
         let home = fixture.path().join("home");
         let bot_dir = fixture.path().join("workspace/bot-1");
@@ -679,9 +726,11 @@ mod machine_office_env_tests {
         std::fs::create_dir_all(home.join(".neha/runtime/bin")).unwrap();
         let expected = verified_office_runtime(&home);
 
-        env.set("HOME", home.to_str().unwrap());
-        env.remove("NEHA_OFFICE_RUNTIME");
-        env.set("NEHA_OFFICE_PYTHON", "/host/forged/python");
+        host_env.insert("HOME".to_owned(), home.to_str().unwrap().to_owned());
+        host_env.insert(
+            "NEHA_OFFICE_PYTHON".to_owned(),
+            "/host/forged/python".to_owned(),
+        );
 
         let runtime = LocalRuntime::machine(&bot_dir).unwrap();
         let caller = [
@@ -696,7 +745,7 @@ mod machine_office_env_tests {
             ("NEHA_BOT_TOKEN".to_owned(), "run-bot-token".to_owned()),
             ("CUSTOM_IO_VAR".to_owned(), "from-io-env".to_owned()),
         ];
-        let shell = environment(&runtime, &caller);
+        let shell = environment(&runtime, &caller, &host_env);
 
         assert_eq!(
             value_of(&shell, "NEHA_OFFICE_PYTHON"),
@@ -738,12 +787,15 @@ mod machine_office_env_tests {
 
     #[test]
     fn a_machine_shell_drops_office_python_when_disabled_or_unverified() {
-        let mut env = crate::test_env::EnvGuard::new();
+        let mut host_env = std::collections::HashMap::new();
         let fixture = tempfile::tempdir().unwrap();
         let bot_dir = fixture.path().join("workspace/bot-1");
         std::fs::create_dir_all(&bot_dir).unwrap();
         let runtime = LocalRuntime::machine(&bot_dir).unwrap();
-        env.set("NEHA_OFFICE_PYTHON", "/host/forged/python");
+        host_env.insert(
+            "NEHA_OFFICE_PYTHON".to_owned(),
+            "/host/forged/python".to_owned(),
+        );
         let caller = [(
             "NEHA_OFFICE_PYTHON".to_owned(),
             "/caller/forged/python".to_owned(),
@@ -751,20 +803,29 @@ mod machine_office_env_tests {
 
         let disabled_home = fixture.path().join("disabled-home");
         verified_office_runtime(&disabled_home);
-        env.set("HOME", disabled_home.to_str().unwrap());
-        env.set("NEHA_OFFICE_RUNTIME", "0");
+        host_env.insert(
+            "HOME".to_owned(),
+            disabled_home.to_str().unwrap().to_owned(),
+        );
+        host_env.insert("NEHA_OFFICE_RUNTIME".to_owned(), "0".to_owned());
         assert_eq!(
-            value_of(&environment(&runtime, &caller), "NEHA_OFFICE_PYTHON"),
+            value_of(
+                &environment(&runtime, &caller, &host_env),
+                "NEHA_OFFICE_PYTHON"
+            ),
             None,
             "NEHA_OFFICE_RUNTIME=0 must not export the interpreter or keep a forged value"
         );
-        env.remove("NEHA_OFFICE_RUNTIME");
+        host_env.remove("NEHA_OFFICE_RUNTIME");
 
         let missing_home = fixture.path().join("missing-home");
         executable(&missing_home.join(".neha/runtime/office/bin/python"));
-        env.set("HOME", missing_home.to_str().unwrap());
+        host_env.insert("HOME".to_owned(), missing_home.to_str().unwrap().to_owned());
         assert_eq!(
-            value_of(&environment(&runtime, &caller), "NEHA_OFFICE_PYTHON"),
+            value_of(
+                &environment(&runtime, &caller, &host_env),
+                "NEHA_OFFICE_PYTHON"
+            ),
             None,
             "a missing receipt must not export the interpreter"
         );
@@ -776,9 +837,12 @@ mod machine_office_env_tests {
             "not-json",
         )
         .unwrap();
-        env.set("HOME", corrupt_home.to_str().unwrap());
+        host_env.insert("HOME".to_owned(), corrupt_home.to_str().unwrap().to_owned());
         assert_eq!(
-            value_of(&environment(&runtime, &caller), "NEHA_OFFICE_PYTHON"),
+            value_of(
+                &environment(&runtime, &caller, &host_env),
+                "NEHA_OFFICE_PYTHON"
+            ),
             None,
             "a corrupt receipt must not export the interpreter"
         );
@@ -787,16 +851,25 @@ mod machine_office_env_tests {
         executable(&escaping_home.join(".neha/runtime/outside/python"));
         std::fs::create_dir_all(escaping_home.join(".neha/runtime/office")).unwrap();
         write_receipt(&escaping_home, "../outside/python");
-        env.set("HOME", escaping_home.to_str().unwrap());
+        host_env.insert(
+            "HOME".to_owned(),
+            escaping_home.to_str().unwrap().to_owned(),
+        );
         assert_eq!(
-            value_of(&environment(&runtime, &caller), "NEHA_OFFICE_PYTHON"),
+            value_of(
+                &environment(&runtime, &caller, &host_env),
+                "NEHA_OFFICE_PYTHON"
+            ),
             None,
             "a receipt escaping its office root must not export the interpreter"
         );
 
-        env.remove("HOME");
+        host_env.remove("HOME");
         assert_eq!(
-            value_of(&environment(&runtime, &caller), "NEHA_OFFICE_PYTHON"),
+            value_of(
+                &environment(&runtime, &caller, &host_env),
+                "NEHA_OFFICE_PYTHON"
+            ),
             None,
             "an unknown machine home must not export the interpreter"
         );
@@ -885,9 +958,16 @@ mod container_shell_tests {
     fn environment(
         runtime: &LocalRuntime,
         entries: &[(String, String)],
+        host_env: &std::collections::HashMap<String, String>,
     ) -> Vec<(OsString, Option<OsString>)> {
+        let keys: Vec<OsString> = host_env.keys().map(OsString::from).collect();
         runtime
-            .configure_shell_command(Command::new("/bin/sh"), entries)
+            .configure_shell_command_with_env(
+                Command::new("/bin/sh"),
+                entries,
+                |key| host_env.get(key).map(OsString::from),
+                keys,
+            )
             .as_std()
             .get_envs()
             .map(|(name, value)| (name.to_os_string(), value.map(OsStr::to_os_string)))
@@ -906,20 +986,19 @@ mod container_shell_tests {
 
     #[test]
     fn container_shell_inherits_the_worker_environment_and_the_image_office_python() {
-        let mut env = crate::test_env::EnvGuard::new();
-        env.remove("NEHA_OFFICE_PYTHON");
+        let mut host_env = std::collections::HashMap::new();
         for (key, value) in INHERITED {
-            env.set(key, value);
+            host_env.insert(key.to_owned(), value.to_owned());
         }
         for (key, value) in PROXIES {
-            env.set(key, value);
+            host_env.insert(key.to_owned(), value.to_owned());
         }
-        env.set(SECRET, "daemon-master-secret");
-        env.set(LOWER_SECRET, "daemon-lower-secret");
-        env.set(HOST_ONLY, "http://127.0.0.1:7890");
+        host_env.insert(SECRET.to_owned(), "daemon-master-secret".to_owned());
+        host_env.insert(LOWER_SECRET.to_owned(), "daemon-lower-secret".to_owned());
+        host_env.insert(HOST_ONLY.to_owned(), "http://127.0.0.1:7890".to_owned());
         let fixture = tempfile::tempdir().expect("a temporary workspace");
         let runtime = LocalRuntime::worker(fixture.path()).expect("a worker runtime");
-        let shell = environment(&runtime, &[]);
+        let shell = environment(&runtime, &[], &host_env);
 
         for (key, value) in INHERITED {
             assert_eq!(
@@ -967,7 +1046,7 @@ mod container_shell_tests {
             "NEHA_OFFICE_PYTHON".to_owned(),
             "/caller/forged/python".to_owned(),
         )];
-        let shell = environment(&runtime, &forged);
+        let shell = environment(&runtime, &forged, &host_env);
         assert_eq!(
             value_of(&shell, "NEHA_OFFICE_PYTHON"),
             expected_office_python(),
@@ -983,22 +1062,28 @@ mod container_shell_tests {
             std::fs::set_permissions(&image_python, std::fs::Permissions::from_mode(0o755))
                 .expect("an executable image interpreter");
         }
-        env.set("NEHA_OFFICE_PYTHON", image_python.to_str().unwrap());
-        let shell = environment(&runtime, &[]);
+        host_env.insert(
+            "NEHA_OFFICE_PYTHON".to_owned(),
+            image_python.to_str().unwrap().to_owned(),
+        );
+        let shell = environment(&runtime, &[], &host_env);
         assert_eq!(
             value_of(&shell, "NEHA_OFFICE_PYTHON"),
             Some(image_python.as_os_str()),
             "the image's own NEHA_OFFICE_PYTHON wins when it names an executable file"
         );
-        let shell = environment(&runtime, &forged);
+        let shell = environment(&runtime, &forged, &host_env);
         assert_eq!(
             value_of(&shell, "NEHA_OFFICE_PYTHON"),
             Some(image_python.as_os_str()),
             "a caller entry cannot replace the image-named interpreter"
         );
         // A missing image path falls back to the fixed interpreter.
-        env.set("NEHA_OFFICE_PYTHON", "/missing/office/python");
-        let shell = environment(&runtime, &[]);
+        host_env.insert(
+            "NEHA_OFFICE_PYTHON".to_owned(),
+            "/missing/office/python".to_owned(),
+        );
+        let shell = environment(&runtime, &[], &host_env);
         assert_eq!(
             value_of(&shell, "NEHA_OFFICE_PYTHON"),
             expected_office_python(),
@@ -1009,10 +1094,14 @@ mod container_shell_tests {
         // gets a UTF-8 locale instead of the daemon's C locale.
         for missing in [None, Some("")] {
             match missing {
-                Some(value) => env.set("LANG", value),
-                None => env.remove("LANG"),
+                Some(value) => {
+                    host_env.insert("LANG".to_owned(), value.to_owned());
+                }
+                None => {
+                    host_env.remove("LANG");
+                }
             }
-            let shell = environment(&runtime, &[]);
+            let shell = environment(&runtime, &[], &host_env);
             assert_eq!(
                 value_of(&shell, "LANG"),
                 Some(OsStr::new("C.UTF-8")),
@@ -1023,19 +1112,19 @@ mod container_shell_tests {
 
     #[test]
     fn a_non_container_workspace_shell_does_not_inherit_the_proxy_environment() {
-        let mut env = crate::test_env::EnvGuard::new();
+        let mut host_env = std::collections::HashMap::new();
         for (key, value) in PROXIES {
-            env.set(key, value);
+            host_env.insert(key.to_owned(), value.to_owned());
         }
-        env.set(SECRET, "daemon-master-secret");
-        env.set(HOST_ONLY, "http://127.0.0.1:7890");
+        host_env.insert(SECRET.to_owned(), "daemon-master-secret".to_owned());
+        host_env.insert(HOST_ONLY.to_owned(), "http://127.0.0.1:7890".to_owned());
         let fixture = tempfile::tempdir().expect("a temporary workspace");
         let runtime = LocalRuntime::new(fixture.path()).expect("a workspace runtime");
         let forged = [(
             "NEHA_OFFICE_PYTHON".to_owned(),
             "/caller/forged/python".to_owned(),
         )];
-        let shell = environment(&runtime, &forged);
+        let shell = environment(&runtime, &forged, &host_env);
 
         for (key, _) in PROXIES {
             assert_eq!(
@@ -1074,7 +1163,7 @@ mod container_shell_tests {
         let mut hosted_like =
             LocalRuntime::new(fixture.path().join("hosted-ws")).expect("a hosted-like runtime");
         hosted_like.hosted = Some(PathBuf::from("/nonexistent/bwrap"));
-        let hosted_shell = environment(&hosted_like, &forged);
+        let hosted_shell = environment(&hosted_like, &forged, &host_env);
         assert_eq!(
             value_of(&hosted_shell, "NEHA_OFFICE_PYTHON"),
             None,
@@ -1091,13 +1180,10 @@ mod container_shell_tests {
             ("PNPM_HOME", "/workspace/.local"),
             ("MPLCONFIGDIR", "/workspace/.cache/matplotlib"),
         ];
-        let mut env = crate::test_env::EnvGuard::new();
-        for (key, _) in DEFAULTS {
-            env.remove(key);
-        }
+        let mut host_env = std::collections::HashMap::new();
         let fixture = tempfile::tempdir().expect("a temporary workspace");
         let runtime = LocalRuntime::worker(fixture.path()).expect("a worker runtime");
-        let shell = environment(&runtime, &[]);
+        let shell = environment(&runtime, &[], &host_env);
         for (key, expected) in DEFAULTS {
             assert_eq!(
                 value_of(&shell, key),
@@ -1107,10 +1193,10 @@ mod container_shell_tests {
         }
 
         // The image's explicit values win, and an empty value is not one.
-        env.set("UV_CACHE_DIR", "/image/uv-cache");
-        env.set("NPM_CONFIG_PREFIX", "/image/npm");
-        env.set("PNPM_HOME", "");
-        let shell = environment(&runtime, &[]);
+        host_env.insert("UV_CACHE_DIR".to_owned(), "/image/uv-cache".to_owned());
+        host_env.insert("NPM_CONFIG_PREFIX".to_owned(), "/image/npm".to_owned());
+        host_env.insert("PNPM_HOME".to_owned(), String::new());
+        let shell = environment(&runtime, &[], &host_env);
         assert_eq!(
             value_of(&shell, "UV_CACHE_DIR"),
             Some(OsStr::new("/image/uv-cache"))
@@ -1127,7 +1213,7 @@ mod container_shell_tests {
 
         // A Local managed shell is not a container and receives no defaults.
         let local = LocalRuntime::new(fixture.path().join("managed")).expect("a managed runtime");
-        let shell = environment(&local, &[]);
+        let shell = environment(&local, &[], &host_env);
         for (key, _) in DEFAULTS {
             assert_eq!(
                 value_of(&shell, key),

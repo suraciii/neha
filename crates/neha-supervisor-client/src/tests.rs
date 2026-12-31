@@ -565,6 +565,8 @@ async fn a_reused_generation_from_an_accepted_post_confirms_the_reset() {
 
 #[tokio::test]
 async fn a_retryable_reset_post_is_accepted_after_retry_after() {
+    use neha::clock::{Clock, ManualClock};
+
     let computer = Id::new();
     let attempts = Arc::new(AtomicUsize::new(0));
     let posted = Arc::clone(&attempts);
@@ -578,7 +580,7 @@ async fn a_retryable_reset_post_is_accepted_after_retry_after() {
                     if posted.fetch_add(1, Ordering::SeqCst) == 0 {
                         (
                             axum::http::StatusCode::SERVICE_UNAVAILABLE,
-                            [(axum::http::header::RETRY_AFTER, "0")],
+                            [(axum::http::header::RETRY_AFTER, "2")],
                             Json(json!({"error": "not ready"})),
                         )
                             .into_response()
@@ -607,15 +609,29 @@ async fn a_retryable_reset_post_is_accepted_after_retry_after() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(axum::serve(listener, app).into_future());
+    let clock = Arc::new(ManualClock::default());
     let config = WorkerConfig::for_test(
         format!("http://{address}"),
         "secret",
         false,
         Duration::from_secs(1),
     );
-    let client = SupervisorClient::new(&config).unwrap();
+    let client = SupervisorClient::new(&config)
+        .unwrap()
+        .with_clock(Arc::clone(&clock) as Arc<dyn Clock>);
 
-    client.reset(computer, 0).await.unwrap();
+    let task = tokio::spawn(async move { client.reset(computer, 0).await });
+    clock.wait_for_registrations(1).await;
+    assert_eq!(attempts.load(Ordering::SeqCst), 1);
+    clock.advance(Duration::from_secs(1));
+    tokio::task::yield_now().await;
+    assert_eq!(
+        attempts.load(Ordering::SeqCst),
+        1,
+        "client must honor RFC 9110 integer Retry-After seconds before retrying"
+    );
+    clock.advance(Duration::from_secs(1));
+    task.await.unwrap().unwrap();
     assert_eq!(attempts.load(Ordering::SeqCst), 2);
 }
 
@@ -744,8 +760,10 @@ async fn a_newer_running_generation_keeps_the_reset_protected() {
     ));
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_brief_read_failure_does_not_release_a_long_running_reset() {
+    use neha::clock::{Clock, ManualClock};
+
     let computer = Id::new();
     let reads = Arc::new(AtomicUsize::new(0));
     let read_count = Arc::clone(&reads);
@@ -778,6 +796,7 @@ async fn a_brief_read_failure_does_not_release_a_long_running_reset() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(axum::serve(listener, app).into_future());
+    let clock = Arc::new(ManualClock::default());
     let config = WorkerConfig::for_test(
         format!("http://{address}"),
         "secret",
@@ -785,27 +804,29 @@ async fn a_brief_read_failure_does_not_release_a_long_running_reset() {
         Duration::from_secs(1),
     )
     .with_reset_lost_window(Duration::from_millis(50));
-    let client = SupervisorClient::new(&config).unwrap();
+    let client = SupervisorClient::new(&config)
+        .unwrap()
+        .with_clock(Arc::clone(&clock) as Arc<dyn Clock>);
     let mut tracking = ResetTracking {
         target: Some(1),
-        ..ResetTracking::new(0)
+        ..ResetTracking::new_at(0, clock.monotonic_now())
     };
 
     assert!(matches!(
         client.poll_reset(computer, &mut tracking).await,
         ResetPoll::Pending
     ));
-    tokio::time::advance(Duration::from_millis(100)).await;
+    clock.advance(Duration::from_millis(100));
     assert!(matches!(
         client.poll_reset(computer, &mut tracking).await,
         ResetPoll::Unavailable
     ));
-    tokio::time::advance(Duration::from_millis(100)).await;
+    clock.advance(Duration::from_millis(100));
     assert!(matches!(
         client.poll_reset(computer, &mut tracking).await,
         ResetPoll::Pending
     ));
-    tokio::time::advance(Duration::from_millis(100)).await;
+    clock.advance(Duration::from_millis(100));
     assert!(matches!(
         client.poll_reset(computer, &mut tracking).await,
         ResetPoll::Complete
@@ -814,6 +835,8 @@ async fn a_brief_read_failure_does_not_release_a_long_running_reset() {
 
 #[tokio::test]
 async fn persistent_unreadable_reset_state_is_released_as_lost() {
+    use neha::clock::{Clock, ManualClock};
+
     let computer = Id::new();
     let app = Router::new().route(
         "/v1/workers/{computer}/reset",
@@ -827,6 +850,7 @@ async fn persistent_unreadable_reset_state_is_released_as_lost() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(axum::serve(listener, app).into_future());
+    let clock = Arc::new(ManualClock::default());
     let config = WorkerConfig::for_test(
         format!("http://{address}"),
         "secret",
@@ -834,26 +858,42 @@ async fn persistent_unreadable_reset_state_is_released_as_lost() {
         Duration::from_secs(1),
     )
     .with_reset_lost_window(Duration::from_millis(50));
-    let client = SupervisorClient::new(&config).unwrap();
+    let client = SupervisorClient::new(&config)
+        .unwrap()
+        .with_clock(Arc::clone(&clock) as Arc<dyn Clock>);
+    let started = clock.monotonic_now();
+    clock.advance(Duration::from_millis(60));
     let mut tracking = ResetTracking {
         before: 0,
         target: Some(1),
-        started: tokio::time::Instant::now() - Duration::from_millis(60),
-        unreadable_since: Some(tokio::time::Instant::now() - Duration::from_millis(60)),
+        started,
+        unreadable_since: Some(started),
         none_since: None,
         not_found_since: None,
         saw_running: false,
     };
 
+    let task = tokio::spawn({
+        let clock = Arc::clone(&clock);
+        async move {
+            for i in 1..=3 {
+                clock.wait_for_registrations(i).await;
+                clock.advance(Duration::from_secs(1));
+            }
+        }
+    });
     assert!(matches!(
         client.poll_reset(computer, &mut tracking).await,
         ResetPoll::Failed(ResetError::Definitive(message))
             if message.contains("lost the reset")
     ));
+    task.await.unwrap();
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_running_reset_fails_at_its_total_limit_but_tolerates_unavailable_reads_before_it() {
+    use neha::clock::{Clock, ManualClock};
+
     let computer = Id::new();
     let reads = Arc::new(AtomicUsize::new(0));
     let read_count = Arc::clone(&reads);
@@ -880,6 +920,7 @@ async fn a_running_reset_fails_at_its_total_limit_but_tolerates_unavailable_read
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(axum::serve(listener, app).into_future());
+    let clock = Arc::new(ManualClock::default());
     let config = WorkerConfig::for_test(
         format!("http://{address}"),
         "secret",
@@ -888,10 +929,12 @@ async fn a_running_reset_fails_at_its_total_limit_but_tolerates_unavailable_read
     )
     .with_reset_lost_window(Duration::from_millis(50))
     .with_reset_running_timeout(Duration::from_millis(100));
-    let client = SupervisorClient::new(&config).unwrap();
+    let client = SupervisorClient::new(&config)
+        .unwrap()
+        .with_clock(Arc::clone(&clock) as Arc<dyn Clock>);
     let mut tracking = ResetTracking {
         target: Some(1),
-        ..ResetTracking::new(0)
+        ..ResetTracking::new_at(0, clock.monotonic_now())
     };
 
     assert!(matches!(
@@ -900,13 +943,13 @@ async fn a_running_reset_fails_at_its_total_limit_but_tolerates_unavailable_read
     ));
     // Past the short lost window but still inside the running limit, an
     // unreadable Supervisor does not release a reset that was seen running.
-    tokio::time::advance(Duration::from_millis(60)).await;
+    clock.advance(Duration::from_millis(60));
     assert!(matches!(
         client.poll_reset(computer, &mut tracking).await,
         ResetPoll::Unavailable
     ));
     // At the total running limit the reset can no longer make progress.
-    tokio::time::advance(Duration::from_millis(50)).await;
+    clock.advance(Duration::from_millis(50));
     assert!(matches!(
         client.poll_reset(computer, &mut tracking).await,
         ResetPoll::Failed(ResetError::Definitive(message))
@@ -914,8 +957,10 @@ async fn a_running_reset_fails_at_its_total_limit_but_tolerates_unavailable_read
     ));
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn consecutive_not_found_after_running_fails_after_the_lost_window() {
+    use neha::clock::{Clock, ManualClock};
+
     let computer = Id::new();
     let reads = Arc::new(AtomicUsize::new(0));
     let read_count = Arc::clone(&reads);
@@ -942,6 +987,7 @@ async fn consecutive_not_found_after_running_fails_after_the_lost_window() {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     tokio::spawn(axum::serve(listener, app).into_future());
+    let clock = Arc::new(ManualClock::default());
     let config = WorkerConfig::for_test(
         format!("http://{address}"),
         "secret",
@@ -949,10 +995,12 @@ async fn consecutive_not_found_after_running_fails_after_the_lost_window() {
         Duration::from_secs(1),
     )
     .with_reset_lost_window(Duration::from_millis(50));
-    let client = SupervisorClient::new(&config).unwrap();
+    let client = SupervisorClient::new(&config)
+        .unwrap()
+        .with_clock(Arc::clone(&clock) as Arc<dyn Clock>);
     let mut tracking = ResetTracking {
         target: Some(1),
-        ..ResetTracking::new(0)
+        ..ResetTracking::new_at(0, clock.monotonic_now())
     };
 
     assert!(matches!(
@@ -965,7 +1013,7 @@ async fn consecutive_not_found_after_running_fails_after_the_lost_window() {
         ResetPoll::Unavailable
     ));
     // A running read in between resets the consecutive not-found window.
-    tokio::time::advance(Duration::from_millis(20)).await;
+    clock.advance(Duration::from_millis(20));
     assert!(matches!(
         client.poll_reset(computer, &mut tracking).await,
         ResetPoll::Pending
@@ -974,7 +1022,7 @@ async fn consecutive_not_found_after_running_fails_after_the_lost_window() {
         client.poll_reset(computer, &mut tracking).await,
         ResetPoll::Unavailable
     ));
-    tokio::time::advance(Duration::from_millis(60)).await;
+    clock.advance(Duration::from_millis(60));
     assert!(matches!(
         client.poll_reset(computer, &mut tracking).await,
         ResetPoll::Failed(ResetError::Definitive(message))
@@ -1218,7 +1266,8 @@ async fn a_temporary_reset_status_failure_is_retried() {
         false,
         Duration::from_secs(1),
     )
-    .with_reset_lost_window(Duration::from_secs(1));
+    .with_reset_lost_window(Duration::from_secs(1))
+    .with_reset_timeout(Duration::from_secs(1));
     let client = SupervisorClient::new(&config).unwrap();
 
     client.reset(computer, 0).await.unwrap();

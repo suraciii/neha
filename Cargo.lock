@@ -3866,6 +3866,7 @@ dependencies = [
  "neha",
  "neha-computer",
  "neha-crypto",
+ "neha-net",
  "neha-sandbox",
  "opentelemetry",
  "opentelemetry_sdk",
@@ -4378,6 +4379,7 @@ version = "2026.12.4"
 dependencies = [
  "axum",
  "neha",
+ "neha-net",
  "reqwest",
  "serde",
  "serde_json",

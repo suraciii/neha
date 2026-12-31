@@ -33,13 +33,13 @@ pub enum ResetStatusError {
 pub struct ResetTracking {
     pub before: u64,
     pub target: Option<u64>,
-    pub started: tokio::time::Instant,
-    pub unreadable_since: Option<tokio::time::Instant>,
-    pub none_since: Option<tokio::time::Instant>,
+    pub started: std::time::Instant,
+    pub unreadable_since: Option<std::time::Instant>,
+    pub none_since: Option<std::time::Instant>,
     /// When a `not found` status started being continuously returned after
     /// `saw_running`. A reset the Supervisor no longer knows about fails after
     /// the short lost window instead of waiting for the whole running limit.
-    pub not_found_since: Option<tokio::time::Instant>,
+    pub not_found_since: Option<std::time::Instant>,
     pub saw_running: bool,
 }
 
@@ -47,10 +47,17 @@ impl ResetTracking {
     /// Starts polling state for a Worker reset observed at `before`.
     #[must_use]
     pub fn new(before: u64) -> Self {
+        Self::new_at(before, std::time::Instant::now())
+    }
+
+    /// Starts polling state for a Worker reset observed at `before` with an
+    /// explicit monotonic start instant (for clock-injected callers and tests).
+    #[must_use]
+    pub fn new_at(before: u64, started: std::time::Instant) -> Self {
         Self {
             before,
             target: None,
-            started: tokio::time::Instant::now(),
+            started,
             unreadable_since: None,
             none_since: None,
             not_found_since: None,

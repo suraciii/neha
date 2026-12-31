@@ -129,12 +129,54 @@ pub async fn verify_schema_versions(pool: &PgPool) -> Result<(), PostgresError> 
     Ok(())
 }
 
-/// Creates an isolated Space + Host schema and runtime pool for tests.
+/// Compile-time fingerprint of the joint Space + Host PostgreSQL schema
+/// definitions so any schema change invalidates cached template databases
+/// automatically.
 #[cfg(any(test, feature = "test-support"))]
-pub async fn test_pool(url: &str) -> Result<(Arc<PgPool>, String), PostgresError> {
+const fn host_schema_template_fingerprint() -> u64 {
+    let hash = neha_record_sql::postgres::space_schema_template_fingerprint();
+    let hash = neha_host::store::schema::postgres::host_store_schema_template_fingerprint(hash);
+    neha_sql::postgres::fnv1a_64_step(hash, include_bytes!("schema.rs"))
+}
+
+/// Creates a fresh isolated Space + Host schema inside the base database
+/// (always running full fresh-baseline DDL without cloning a template DB).
+#[cfg(any(test, feature = "test-support"))]
+pub async fn test_pool_in_schema(url: &str) -> Result<(Arc<PgPool>, String), PostgresError> {
     neha_record_sql::postgres::test_pool_with(url, |connection| {
         Box::pin(schema::initialize_connection(connection))
     })
+    .await
+}
+
+/// Creates an isolated Space + Host fixture cloned from a pre-initialized
+/// template database (falling back to [`test_pool_in_schema`] when the role
+/// lacks `CREATEDB`, when role env overrides are set, or when the build schema
+/// version is overridden).
+#[cfg(any(test, feature = "test-support"))]
+pub async fn test_pool(url: &str) -> Result<(Arc<PgPool>, String), PostgresError> {
+    if neha_record_sql::schema::build_schema_version() != neha_record_sql::schema::SCHEMA_VERSION {
+        return test_pool_in_schema(url).await;
+    }
+    let prefix = format!(
+        "neha_tpl_host_v{}_{}",
+        neha_record_sql::schema::SCHEMA_VERSION,
+        neha_host::HOST_SCHEMA_VERSION
+    );
+    neha_sql::postgres::test_pool_from_template_with::<_, PostgresError>(
+        url,
+        &prefix,
+        host_schema_template_fingerprint(),
+        &["neha_schema", "host_schema"],
+        &["events"],
+        |connection| {
+            Box::pin(async move {
+                schema::initialize_connection(connection)
+                    .await
+                    .map_err(PostgresError::from)
+            })
+        },
+    )
     .await
 }
 
@@ -229,16 +271,22 @@ impl IsolatedTestDatabase {
                 url: url.to_owned(),
             });
         };
-        let db_name = format!("neha_test_db_{}", uuid::Uuid::new_v4().simple());
+        let db_name = format!(
+            "{}{}",
+            neha_sql::postgres::TEST_TEMPLATE_DB_PREFIX,
+            uuid::Uuid::new_v4().simple()
+        );
         // Serialize `CREATE DATABASE` against `template1` across parallel test
         // processes so two concurrent database creations never collide.
-        sqlx::query("SELECT pg_advisory_lock(734_220_099)")
+        sqlx::query("SELECT pg_advisory_lock($1)")
+            .bind(neha_sql::postgres::TEST_DB_CREATE_LOCK_KEY)
             .execute(&mut admin)
             .await?;
         let create_result = sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {db_name}")))
             .execute(&mut admin)
             .await;
-        let _ = sqlx::query("SELECT pg_advisory_unlock(734_220_099)")
+        let _ = sqlx::query("SELECT pg_advisory_unlock($1)")
+            .bind(neha_sql::postgres::TEST_DB_CREATE_LOCK_KEY)
             .execute(&mut admin)
             .await;
         admin.close().await?;
@@ -282,30 +330,10 @@ impl IsolatedTestDatabase {
     }
 
     pub(crate) async fn drop_database(self) -> Result<(), PostgresError> {
-        use sqlx::Connection as _;
-
         let Some(db_name) = self.db_name else {
             return Ok(());
         };
-        assert!(
-            db_name.starts_with("neha_test_db_")
-                && db_name
-                    .bytes()
-                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'),
-            "refusing to drop non-test database {db_name:?}"
-        );
-        let options = self
-            .admin_url
-            .parse::<sqlx::postgres::PgConnectOptions>()?
-            .statement_cache_capacity(0);
-        let mut admin = sqlx::postgres::PgConnection::connect_with(&options).await?;
-        sqlx::query(sqlx::AssertSqlSafe(format!(
-            "DROP DATABASE IF EXISTS {db_name} WITH (FORCE)"
-        )))
-        .execute(&mut admin)
-        .await?;
-        admin.close().await?;
-        Ok(())
+        Ok(neha_sql::postgres::drop_test_database(&self.admin_url, &db_name).await?)
     }
 }
 

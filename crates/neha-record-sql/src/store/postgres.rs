@@ -3789,6 +3789,7 @@ mod tests {
         let admin = crate::postgres::test_admin_pool(&url, &schema)
             .await
             .unwrap();
+        let active_schema = crate::postgres::test_schema_name(&schema);
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "DO $neha$ BEGIN \
                PERFORM pg_advisory_xact_lock(734_220_005); \
@@ -3803,10 +3804,10 @@ mod tests {
                  ALTER ROLE neha_migrate_reader LOGIN PASSWORD 'neha_migrate' NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE; \
                END IF; \
              END $neha$;\n\
-             GRANT USAGE ON SCHEMA {schema} TO neha_gateway, neha_migrate_reader;\n\
-             GRANT SELECT ON {schema}.cluster_nodes, {schema}.space_leases TO neha_gateway;\n\
-             GRANT SELECT ON {schema}.space_cursors, {schema}.space_leases, \
-                {schema}.space_master_keys, {schema}.space_next_wakeups \
+             GRANT USAGE ON SCHEMA {active_schema} TO neha_gateway, neha_migrate_reader;\n\
+             GRANT SELECT ON {active_schema}.cluster_nodes, {active_schema}.space_leases TO neha_gateway;\n\
+             GRANT SELECT ON {active_schema}.space_cursors, {active_schema}.space_leases, \
+                {active_schema}.space_master_keys, {active_schema}.space_next_wakeups \
                 TO neha_migrate_reader;"
         )))
         .execute(&admin)
@@ -3818,7 +3819,7 @@ mod tests {
         ] {
             let granted: bool = sqlx::query_scalar("SELECT has_table_privilege($1, $2, 'SELECT')")
                 .bind(role)
-                .bind(format!("{schema}.{table}"))
+                .bind(format!("{active_schema}.{table}"))
                 .fetch_one(&*pool)
                 .await
                 .unwrap();

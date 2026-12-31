@@ -295,21 +295,6 @@ const RESTART_MIN: Duration = Duration::from_secs(1);
 /// The longest wait before restarting one Space in a multi-Space daemon.
 const RESTART_MAX: Duration = Duration::from_secs(60);
 
-/// Returns the first restart delay for a multi-Space daemon.
-///
-/// This crate's unit tests scale the production delay down so a restart is
-/// observed without waiting; the exponential schedule itself is unchanged.
-fn restart_min() -> Duration {
-    #[cfg(test)]
-    {
-        RESTART_MIN / 100
-    }
-    #[cfg(not(test))]
-    {
-        RESTART_MIN
-    }
-}
-
 /// Waits until the shared stop channel asks this Space's daemon to end.
 async fn wait_for_stop(stopped: &mut tokio::sync::watch::Receiver<bool>) {
     if *stopped.borrow_and_update() {
@@ -344,7 +329,7 @@ async fn serve_space_with_restarts(
     work: Arc<daemon::WorkTracker>,
 ) -> Result<()> {
     let attempt_stopped = stopped.clone();
-    serve_with_restarts(stopped, move || {
+    serve_with_restarts(stopped, Arc::new(neha_net::clock::SystemClock), move || {
         let mut config = config.clone();
         if let Some(directory) = &pairing_directory
             && let Ok(pairings) = Pairings::load_from(&pairing::config_path_in(directory))
@@ -470,13 +455,14 @@ fn check_workspace_candidate(
 /// recoverable failure or panic.
 async fn serve_with_restarts<F, Fut>(
     mut stopped: tokio::sync::watch::Receiver<bool>,
+    clock: Arc<dyn neha::clock::Clock>,
     mut serve: F,
 ) -> Result<()>
 where
     F: FnMut() -> Fut,
     Fut: std::future::Future<Output = Result<()>> + Send + 'static,
 {
-    let mut retry = restart_min();
+    let mut retry = RESTART_MIN;
     loop {
         if *stopped.borrow_and_update() {
             return Ok(());
@@ -517,7 +503,7 @@ where
         let mut stop = stopped.clone();
         tokio::select! {
             () = wait_for_stop(&mut stop) => return Ok(()),
-            () = tokio::time::sleep(retry) => {}
+            () = clock.sleep(retry) => {}
         }
         retry = (retry * 2).min(RESTART_MAX);
     }
@@ -1259,17 +1245,21 @@ mod tests {
     /// credential, by contrast, is not restarted.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_multi_space_daemon_restarts_a_failed_space_without_disturbing_the_other() {
+        use neha::clock::{Clock as _, ManualClock};
+
         let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
         let attempts = Arc::new(AtomicUsize::new(0));
         let serving = Arc::new(Notify::new());
         let other_serving = Arc::new(Notify::new());
+        let clock = Arc::new(ManualClock::default());
 
         let failing = {
             let attempts = Arc::clone(&attempts);
             let serving = Arc::clone(&serving);
             let stop_rx = stop_rx.clone();
+            let clock = Arc::clone(&clock) as Arc<dyn neha::clock::Clock>;
             tokio::spawn(async move {
-                serve_with_restarts(stop_rx.clone(), move || {
+                serve_with_restarts(stop_rx.clone(), clock, move || {
                     let attempt = attempts.fetch_add(1, Ordering::SeqCst);
                     let serving = Arc::clone(&serving);
                     let mut stopped = stop_rx.clone();
@@ -1291,8 +1281,9 @@ mod tests {
         let healthy = {
             let other_serving = Arc::clone(&other_serving);
             let stop_rx = stop_rx.clone();
+            let healthy_clock = Arc::new(ManualClock::default()) as Arc<dyn neha::clock::Clock>;
             tokio::spawn(async move {
-                serve_with_restarts(stop_rx.clone(), move || {
+                serve_with_restarts(stop_rx.clone(), healthy_clock, move || {
                     let other_serving = Arc::clone(&other_serving);
                     let mut stopped = stop_rx.clone();
                     async move {
@@ -1308,6 +1299,27 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), other_serving.notified())
             .await
             .expect("the healthy Space keeps serving");
+
+        // Attempt 0 panics -> first backoff is RESTART_MIN (1s).
+        tokio::time::timeout(Duration::from_secs(5), clock.wait_for_registrations(1))
+            .await
+            .expect("the panicked Space arms its first restart backoff");
+        assert_eq!(
+            clock.next_monotonic_deadline(),
+            Some(clock.monotonic_now() + RESTART_MIN)
+        );
+        clock.advance(RESTART_MIN);
+
+        // Attempt 1 exits recoverably -> second backoff doubles to 2s.
+        tokio::time::timeout(Duration::from_secs(5), clock.wait_for_registrations(2))
+            .await
+            .expect("the failed Space arms its doubled restart backoff");
+        assert_eq!(
+            clock.next_monotonic_deadline(),
+            Some(clock.monotonic_now() + RESTART_MIN * 2)
+        );
+        clock.advance(RESTART_MIN * 2);
+
         tokio::time::timeout(Duration::from_secs(5), serving.notified())
             .await
             .expect("the failed Space is restarted and serves again");
@@ -1343,22 +1355,28 @@ mod tests {
         let (_stop, stop_rx) = tokio::sync::watch::channel(false);
         let attempts = Arc::new(AtomicUsize::new(0));
         let attempts_in = Arc::clone(&attempts);
-        let error = serve_with_restarts(stop_rx, move || {
-            attempts_in.fetch_add(1, Ordering::SeqCst);
-            async move {
-                let response = tungstenite::http::Response::builder()
-                    .status(401)
-                    .body(None)
-                    .unwrap();
-                Err(anyhow::Error::new(tungstenite::Error::Http(Box::new(
-                    response,
-                ))))
-            }
-        })
+        let clock = Arc::new(neha::clock::ManualClock::default());
+        let error = serve_with_restarts(
+            stop_rx,
+            Arc::clone(&clock) as Arc<dyn neha::clock::Clock>,
+            move || {
+                attempts_in.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    let response = tungstenite::http::Response::builder()
+                        .status(401)
+                        .body(None)
+                        .unwrap();
+                    Err(anyhow::Error::new(tungstenite::Error::Http(Box::new(
+                        response,
+                    ))))
+                }
+            },
+        )
         .await
         .expect_err("a dead credential ends the Space");
         assert!(refused_credential(&error), "{error:#}");
         assert_eq!(attempts.load(Ordering::SeqCst), 1, "a 401 is not restarted");
+        assert_eq!(clock.registrations(), 0, "a 401 never arms a backoff sleep");
     }
 
     #[test]

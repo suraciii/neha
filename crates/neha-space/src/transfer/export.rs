@@ -3925,6 +3925,10 @@ mod tests {
             assert_eq!(summary.manifest.meta.last_seq, 4);
             assert_eq!(summary.manifest.meta.projection_seq, 4);
             admin.close().await;
+            pool.close().await;
+            neha_record_sql::postgres::drop_test_schema(&url, &schema)
+                .await
+                .unwrap();
         }
     }
 }

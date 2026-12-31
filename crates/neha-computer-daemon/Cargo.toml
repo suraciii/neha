@@ -29,6 +29,7 @@ neha = { path = "../neha" }
 # module; nothing else in this crate needs the crypto crate.
 neha-computer = { path = "../neha-computer" }
 neha-crypto = { path = "../neha-crypto" }
+neha-net = { path = "../neha-net" }
 # The Windows screen driver contains its child driver in a Job Object.
 neha-sandbox = { path = "../neha-sandbox" }
 opentelemetry.workspace = true
@@ -80,6 +81,7 @@ sysinfo.workspace = true
 
 [dev-dependencies]
 base64.workspace = true
+neha = { path = "../neha", features = ["test-support"] }
 neha-computer = { path = "../neha-computer", features = ["test-support"] }
 tokio = { workspace = true, features = ["macros", "process", "rt-multi-thread", "test-util"] }
 

@@ -75,6 +75,15 @@ def test_detects_unkeyed_mutable_test_statics() -> None:
             static BY_REQUEST: PauseMap<Id> = PauseMap::new();
             """,
         )
+        write(
+            root,
+            "crates/demo/tests/it/main.rs",
+            """
+            static IT_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+            static IT_BY_ID: std::sync::Mutex<std::collections::HashMap<u64, bool>> =
+                std::sync::Mutex::new(std::collections::HashMap::new());
+            """,
+        )
         problems = check_test_hygiene.check_unkeyed_test_statics(root, frozenset())
         joined = "\n".join(problems)
         for name in (
@@ -88,9 +97,10 @@ def test_detects_unkeyed_mutable_test_statics() -> None:
             "INNER_COUNTER",
             "FILE_LOCK",
             "UNIT_PAUSE",
+            "IT_LOCK",
         ):
             assert f"`{name}:" in joined, f"missing {name} in:\n{joined}"
-        assert len(problems) == 10, problems
+        assert len(problems) == 11, problems
 
 
 def test_exempts_safe_statics_and_non_test_globals() -> None:
@@ -344,16 +354,22 @@ def test_shrinking_allowlists_pass_matching_and_reject_stale_entries() -> None:
 def test_cli_entry_passes_on_clean_repo_and_fails_on_violation() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
-        write(root, "crates/demo/src/lib.rs", "pub fn clean() {}\n")
+        write(
+            root,
+            "crates/demo/src/lib.rs",
+            """
+            #[cfg(not(test))]
+            const BAD_SPLIT: Duration = Duration::from_secs(1);
+            """,
+        )
         ok = subprocess.run(
             [sys.executable, str(CHECKER), "--root", str(root)],
             capture_output=True,
             text=True,
             check=False,
         )
-        # Empty synthetic repo has no allowlist matches, so passing default
-        # allowlists fails on stale entries; verify `--root` wiring catches that.
         assert ok.returncode == 1
+        assert "production test-cfg split `BAD_SPLIT`" in ok.stdout
         assert "stale UNKEYED_TEST_STATIC_ALLOWLIST entry" in ok.stdout
 
     # Running against the real workspace root must pass cleanly.

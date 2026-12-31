@@ -961,7 +961,9 @@ for line in sys.stdin:
 
     fn load_host(directory: &Path) -> McpHost {
         let script = write_script(directory);
-        McpHost::from_config(directory, fake_config(directory, &script))
+        let host = McpHost::from_config(directory, fake_config(directory, &script));
+        assert_eq!(host.cancel_grace(), Duration::from_secs(3));
+        host.with_cancel_grace(Duration::from_millis(250))
     }
 
     #[allow(unsafe_code)]

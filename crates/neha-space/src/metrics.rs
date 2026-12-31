@@ -11,10 +11,6 @@
 pub use neha_telemetry::metrics::{
     Metrics, ToolFailureStatus, token, token_problem, uptime_seconds,
 };
-#[cfg(any(test, feature = "test-support"))]
-pub use neha_telemetry::metrics::{
-    disable_token_for_test, restore_token_for_test, set_token_for_test,
-};
 #[doc(hidden)]
 pub use neha_telemetry::metrics::{observe_recorded_events, terminal_run_status};
 

@@ -4835,14 +4835,6 @@ fn compacted_summaries(messages: &[serde_json::Value]) -> Vec<Option<&serde_json
         .collect()
 }
 
-/// Restores the metrics token when a test ends, including on panic.
-struct MetricsToken;
-impl Drop for MetricsToken {
-    fn drop(&mut self) {
-        neha_space::metrics::set_token_for_test(None);
-    }
-}
-
 /// Reads one `neha_http_requests_total` series value from the scrape text.
 fn counter_value(body: &str, method: &str, route: &str, status_class: &str) -> u64 {
     for line in body.lines() {

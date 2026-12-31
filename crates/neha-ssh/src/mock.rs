@@ -238,9 +238,6 @@ pub mod test_support {
         }
     }
 
-    /// Next server-wide mock command id.
-    static NEXT_COMMAND_ID: AtomicU64 = AtomicU64::new(1);
-
     /// Running mock commands keyed by server-wide command id.
     ///
     /// `closing` shares one lock with registration: once the server drops, a
@@ -254,18 +251,22 @@ pub mod test_support {
     #[derive(Default)]
     struct CommandRegistryInner {
         closing: bool,
+        next_command_id: u64,
         commands: HashMap<u64, Arc<CommandState>>,
     }
 
     impl CommandRegistry {
-        /// Registers one command unless the server is already closing.
-        fn register(&self, id: u64, state: Arc<CommandState>) -> bool {
+        /// Allocates a server-wide command id and registers one command unless
+        /// the server is already closing.
+        fn register(&self, state: Arc<CommandState>) -> Option<u64> {
             let mut inner = self.inner.lock().unwrap_or_else(|error| error.into_inner());
             if inner.closing {
-                return false;
+                return None;
             }
+            inner.next_command_id += 1;
+            let id = inner.next_command_id;
             inner.commands.insert(id, state);
-            true
+            Some(id)
         }
 
         /// Removes one finished or cancelled command.
@@ -652,12 +653,11 @@ pub mod test_support {
                 });
                 return Ok(());
             }
-            let command_id = NEXT_COMMAND_ID.fetch_add(1, Ordering::Relaxed);
             let state = Arc::new(CommandState::default());
-            if !self.commands.register(command_id, Arc::clone(&state)) {
+            let Some(command_id) = self.commands.register(Arc::clone(&state)) else {
                 session.channel_failure(channel_id)?;
                 return Ok(());
-            }
+            };
             self.command_ids.insert(channel_id, command_id);
             session.channel_success(channel_id)?;
             let root = self.root.clone();

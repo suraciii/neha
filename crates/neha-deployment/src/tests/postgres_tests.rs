@@ -114,6 +114,7 @@ async fn drop_v24_host_objects(admin: &sqlx::PgPool) {
 /// Grants the test runtime role the new Host schema 16, 20, and 21 tables, as the
 /// deploy Job's `grant_runtime_role` does once `NEHA_PG_RUNTIME_ROLE` is set.
 async fn grant_v16_host_tables_to_runtime(admin: &sqlx::PgPool, schema: &str) {
+    let schema = neha_sql::postgres::test_schema_name(schema);
     for table in [
         "host_plugin_settings",
         "host_mcp_oauth_clients",

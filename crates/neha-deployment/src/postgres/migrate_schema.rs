@@ -1561,16 +1561,10 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_v39_expand_and_contract_drop_retired_tables_and_advance_versions() {
-        let Some(base_url) = test_database_url() else {
+        let Some(url) = test_database_url() else {
             eprintln!("skipping PostgreSQL schema rollout: NEHA_TEST_DATABASE_URL is not set");
             return;
         };
-        // An isolated database eliminates cross-test VirtualXactLock waits
-        // during `CREATE INDEX CONCURRENTLY`.
-        let isolated = crate::postgres::IsolatedTestDatabase::create(&base_url)
-            .await
-            .unwrap();
-        let url = isolated.url().to_owned();
         let (runtime, schema) = test_pool(&url).await.unwrap();
         let admin = test_admin_pool(&url, &schema).await.unwrap();
         let mut connection = admin.acquire().await.unwrap();
@@ -2327,7 +2321,6 @@ mod tests {
         admin.close().await;
         runtime.close().await;
         drop_test_schema(&url, &schema).await.unwrap();
-        isolated.drop_database().await.unwrap();
     }
 
     #[tokio::test]
@@ -4101,16 +4094,12 @@ mod tests {
 
     #[tokio::test]
     async fn postgres_migrate_schema_builds_concurrent_indexes_and_recovers_invalid() {
-        let Some(base_url) = test_database_url() else {
+        let Some(url) = test_database_url() else {
             eprintln!(
                 "skipping PostgreSQL concurrent-index migrate-schema test: NEHA_TEST_DATABASE_URL is not set"
             );
             return;
         };
-        let isolated = crate::postgres::IsolatedTestDatabase::create(&base_url)
-            .await
-            .unwrap();
-        let url = isolated.url().to_owned();
         let (runtime, schema) = test_pool(&url).await.unwrap();
         let admin = test_admin_pool(&url, &schema).await.unwrap();
         let space = neha::id::Id::new();
@@ -4295,7 +4284,6 @@ mod tests {
         admin.close().await;
         runtime.close().await;
         drop_test_schema(&url, &schema).await.unwrap();
-        isolated.drop_database().await.unwrap();
     }
 
     #[tokio::test]
@@ -4890,12 +4878,8 @@ mod tests {
             return;
         };
 
-        let isolated = crate::postgres::IsolatedTestDatabase::create(&url)
-            .await
-            .unwrap();
-        let iso_url = isolated.url().to_owned();
-        let (runtime, schema) = test_pool(&iso_url).await.unwrap();
-        let admin = test_admin_pool(&iso_url, &schema).await.unwrap();
+        let (runtime, schema) = test_pool(&url).await.unwrap();
+        let admin = test_admin_pool(&url, &schema).await.unwrap();
         let mut conn = admin.acquire().await.unwrap();
 
         // 1. Simulate a Space 68 / Host 19 deployment with real runs, usage
@@ -5268,8 +5252,7 @@ mod tests {
         drop(conn);
         admin.close().await;
         runtime.close().await;
-        drop_test_schema(&iso_url, &schema).await.unwrap();
-        isolated.drop_database().await.unwrap();
+        drop_test_schema(&url, &schema).await.unwrap();
     }
 
     #[tokio::test]
@@ -5282,12 +5265,8 @@ mod tests {
             return;
         };
 
-        let isolated = crate::postgres::IsolatedTestDatabase::create(&url)
-            .await
-            .unwrap();
-        let iso_url = isolated.url().to_owned();
-        let (runtime, schema) = test_pool(&iso_url).await.unwrap();
-        let admin = test_admin_pool(&iso_url, &schema).await.unwrap();
+        let (runtime, schema) = test_pool(&url).await.unwrap();
+        let admin = test_admin_pool(&url, &schema).await.unwrap();
         let mut conn = admin.acquire().await.unwrap();
 
         let space = Id::new();
@@ -5467,8 +5446,7 @@ mod tests {
         drop(conn);
         admin.close().await;
         runtime.close().await;
-        drop_test_schema(&iso_url, &schema).await.unwrap();
-        isolated.drop_database().await.unwrap();
+        drop_test_schema(&url, &schema).await.unwrap();
     }
 
     #[tokio::test]
@@ -5478,12 +5456,8 @@ mod tests {
         let Some(url) = test_database_url() else {
             return;
         };
-        let isolated = crate::postgres::IsolatedTestDatabase::create(&url)
-            .await
-            .unwrap();
-        let iso_url = isolated.url().to_owned();
-        let (runtime, schema) = test_pool(&iso_url).await.unwrap();
-        let admin = test_admin_pool(&iso_url, &schema).await.unwrap();
+        let (runtime, schema) = test_pool(&url).await.unwrap();
+        let admin = test_admin_pool(&url, &schema).await.unwrap();
         let mut conn = admin.acquire().await.unwrap();
 
         // Roll the Host schema back to v19 (no Account-credit tables or account_id columns).
@@ -5782,8 +5756,7 @@ mod tests {
         drop(conn);
         admin.close().await;
         runtime.close().await;
-        drop_test_schema(&iso_url, &schema).await.unwrap();
-        isolated.drop_database().await.unwrap();
+        drop_test_schema(&url, &schema).await.unwrap();
     }
 
     #[tokio::test]
@@ -5793,12 +5766,8 @@ mod tests {
         let Some(url) = test_database_url() else {
             return;
         };
-        let isolated = crate::postgres::IsolatedTestDatabase::create(&url)
-            .await
-            .unwrap();
-        let iso_url = isolated.url().to_owned();
-        let (runtime, schema) = test_pool(&iso_url).await.unwrap();
-        let admin = test_admin_pool(&iso_url, &schema).await.unwrap();
+        let (runtime, schema) = test_pool(&url).await.unwrap();
+        let admin = test_admin_pool(&url, &schema).await.unwrap();
         let mut conn = admin.acquire().await.unwrap();
 
         // Roll the Host schema back to v20 (no Push Relay tables or indexes).
@@ -5966,23 +5935,18 @@ mod tests {
         drop(conn);
         admin.close().await;
         runtime.close().await;
-        drop_test_schema(&iso_url, &schema).await.unwrap();
-        isolated.drop_database().await.unwrap();
+        drop_test_schema(&url, &schema).await.unwrap();
     }
 
     #[tokio::test]
     async fn host_v21_requires_offline_to_install_catalog_credits_per_usd() {
         use super::run_migrate_schema_on_connection_with_role;
 
-        let Some(base_url) = test_database_url() else {
+        let Some(url) = test_database_url() else {
             return;
         };
-        let isolated = crate::postgres::IsolatedTestDatabase::create(&base_url)
-            .await
-            .unwrap();
-        let iso_url = isolated.url().to_owned();
-        let (runtime, schema) = test_pool(&iso_url).await.unwrap();
-        let admin = test_admin_pool(&iso_url, &schema).await.unwrap();
+        let (runtime, schema) = test_pool(&url).await.unwrap();
+        let admin = test_admin_pool(&url, &schema).await.unwrap();
         let mut conn = admin.acquire().await.unwrap();
 
         sqlx::query(
@@ -6056,23 +6020,18 @@ mod tests {
         drop(conn);
         admin.close().await;
         runtime.close().await;
-        drop_test_schema(&iso_url, &schema).await.unwrap();
-        isolated.drop_database().await.unwrap();
+        drop_test_schema(&url, &schema).await.unwrap();
     }
 
     #[tokio::test]
     async fn host_v23_to_v24_expand_and_contract_install_session_indexes() {
         use super::run_migrate_schema_on_connection_with_role;
 
-        let Some(base_url) = test_database_url() else {
+        let Some(url) = test_database_url() else {
             return;
         };
-        let isolated = crate::postgres::IsolatedTestDatabase::create(&base_url)
-            .await
-            .unwrap();
-        let iso_url = isolated.url().to_owned();
-        let (runtime, schema) = test_pool(&iso_url).await.unwrap();
-        let admin = test_admin_pool(&iso_url, &schema).await.unwrap();
+        let (runtime, schema) = test_pool(&url).await.unwrap();
+        let admin = test_admin_pool(&url, &schema).await.unwrap();
         let mut conn = admin.acquire().await.unwrap();
 
         sqlx::query(
@@ -6167,8 +6126,7 @@ mod tests {
         drop(conn);
         admin.close().await;
         runtime.close().await;
-        drop_test_schema(&iso_url, &schema).await.unwrap();
-        isolated.drop_database().await.unwrap();
+        drop_test_schema(&url, &schema).await.unwrap();
     }
 
     #[tokio::test]
