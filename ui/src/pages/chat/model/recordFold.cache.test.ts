@@ -752,4 +752,57 @@ describe("the record fold's conversation cache patches", () => {
     expect(threadCache.getThread("g1", "t1")).toBeUndefined();
     expect(threadCache.getGroup("g1")).toBeDefined();
   });
+
+  it("evicts cached Board Threads only when the Board is deleted or the reader loses access", () => {
+    const { threadCache, host } = setup();
+    const saveBoardThread = (board: string) => {
+      threadCache.saveThread(board, "root", {
+        messages: [message("root", board)],
+        hasEarlierMessages: false,
+        olderCursor: null,
+      });
+    };
+
+    saveBoardThread("board1");
+    handleRecordEvent(
+      host,
+      event("neha.board.grant_revoked", {
+        board: "board1",
+        principal: { kind: "user", id: "u2" },
+      }),
+    );
+    expect(threadCache.getThread("board1", "root")).toBeDefined();
+
+    handleRecordEvent(
+      host,
+      event("neha.board.grant_revoked", {
+        board: "board1",
+        principal: { kind: "bot", id: "b1" },
+      }),
+    );
+    expect(threadCache.getThread("board1", "root")).toBeDefined();
+
+    handleRecordEvent(
+      host,
+      event("neha.board.grant_revoked", {
+        board: "board1",
+        principal: { kind: "user", id: "u1" },
+      }),
+    );
+    expect(threadCache.getThread("board1", "root")).toBeUndefined();
+
+    saveBoardThread("board1");
+    handleRecordEvent(
+      host,
+      event("neha.board.grant_revoked", {
+        board: "board1",
+        principal: { kind: "everyone" },
+      }),
+    );
+    expect(threadCache.getThread("board1", "root")).toBeUndefined();
+
+    saveBoardThread("board1");
+    handleRecordEvent(host, event("neha.board.deleted", { board: "board1" }));
+    expect(threadCache.getThread("board1", "root")).toBeUndefined();
+  });
 });
