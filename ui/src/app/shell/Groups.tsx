@@ -37,6 +37,9 @@ interface GroupRowProps {
   users: User[];
   active: boolean;
   status: ChatStatus;
+  // Offline or disconnected long enough that background work must not claim
+  // live progress.
+  connectionUncertain?: boolean;
   progress?: PlanProgress;
   preview?: Preview;
   relevantPreview?: RelevantPreview;
@@ -96,6 +99,7 @@ export function GroupRow(props: GroupRowProps) {
     return "";
   };
   const backgroundLabel = () => {
+    if (props.connectionUncertain === true) return "";
     if ((props.group.background?.length ?? 0) === 0) return "";
     return t("chat.working");
   };

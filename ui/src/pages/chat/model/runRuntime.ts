@@ -862,7 +862,6 @@ export function createRunRuntime(deps: RunDeps) {
       if (generation === deps.epochs.run()) {
         if (runAlreadySettled(reason)) {
           const chatId = deps.registry.chatOf(run) ?? deps.activeId() ?? undefined;
-          const seeded = chatId !== undefined && deps.registry.isSeeded(chatId);
           forgetRunAttention(deps.setChatState, run, cascade);
           if (isFollowing(run)) {
             finishFollowing(
@@ -876,7 +875,7 @@ export function createRunRuntime(deps: RunDeps) {
             deps.forgetPlan(run);
           }
           deps.queueRefresh();
-          if (!seeded) deps.queueCalibrate();
+          deps.queueCalibrate();
           return true;
         }
         deps.updateShell({ error: reason });

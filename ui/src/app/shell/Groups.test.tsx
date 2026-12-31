@@ -54,6 +54,44 @@ describe("GroupRow", () => {
     shared.unmount();
   });
 
+  it("hides background work while the connection is uncertain", () => {
+    const working = {
+      ...group,
+      background: [{ subagent: "s1", title: "Research", status: "running", run: "sub1" }],
+    } as Group;
+    const visible = render(() => (
+      <GroupRow
+        group={working}
+        account={account}
+        bots={[]}
+        users={[]}
+        active={false}
+        status="idle"
+        unread={false}
+        waiting={null}
+        onOpen={() => undefined}
+      />
+    ));
+    expect(visible.container.textContent).toContain(t("chat.working"));
+    visible.unmount();
+
+    const uncertain = render(() => (
+      <GroupRow
+        group={working}
+        account={account}
+        bots={[]}
+        users={[]}
+        active={false}
+        status="idle"
+        connectionUncertain
+        unread={false}
+        waiting={null}
+        onOpen={() => undefined}
+      />
+    ));
+    expect(uncertain.container.textContent).not.toContain(t("chat.working"));
+  });
+
   it("localizes an anchored failure preview in Chinese without rewriting prose", () => {
     setLocale("zh-CN");
     const failed = renderRow(undefined, {

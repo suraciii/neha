@@ -604,12 +604,12 @@ export function reconcileChatRuns(
       if (authoritative.has(run)) continue;
       if (options.preserveSiblings === true && authoritative.size > 0) {
         // While the Chat waits, another waiting or running sibling is not
-        // named by `active_run`; while it works, a queued successor waits
-        // behind the followed Run. Only an older working Run can be proven
-        // stale by the Space naming a different Run to follow.
+        // named by `active_run`. Once the Space says the Chat works, it has
+        // no waiting Run at all, so only a queued successor may remain beside
+        // the followed Run; stale waiting/running Runs are retired.
         const step = runs?.active[run];
         if (serverStatus === "waiting") continue;
-        if (serverStatus === "working" && step !== "running") continue;
+        if (serverStatus === "working" && step === "queued") continue;
       }
       retired.push(run);
       delete draft.waits[run];

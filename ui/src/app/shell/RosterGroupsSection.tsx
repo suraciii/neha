@@ -105,6 +105,7 @@ export default function RosterGroupsSection(props: RosterGroupsSectionProps) {
               <div class="roster__item" data-group-item={group.id}>
                 <GroupRow
                   group={group}
+                  connectionUncertain={props.data.connectionUncertain?.() === true}
                   collapsed={props.chrome.collapsed()}
                   account={props.chrome.account()}
                   soloLocal={props.data.soloLocal()}

@@ -2231,6 +2231,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
 
   async function verifyShellWork(chat: Chat, generation: number, session: number) {
     if (connectionUncertain()) return;
+    if (chat.bot_usable === false) return;
     const knownBeforeRead = new Set(Object.keys(chatState.runs[chat.id]?.active ?? {}));
     if (knownBeforeRead.size === 0) return;
     try {

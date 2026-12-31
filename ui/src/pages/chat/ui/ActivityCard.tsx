@@ -927,12 +927,29 @@ export default function ActivityCard(props: ActivityCardProps) {
   };
   const activeMs = () => props.activity.activeMs ?? 0;
   const [now, setNow] = createSignal(Date.now());
+  let pausedFor = 0;
+  let pausedAt: number | null = null;
+  let lastStart: number | null = null;
   createEffect(
-    () => (working() ? startedMs() : null),
+    () => (working() && !props.paused ? startedMs() : null),
     (start) => {
-      if (start === null) return;
-      setNow(Date.now());
-      const timer = setInterval(() => setNow(Date.now()), 1000);
+      if (start === null) {
+        const pausedWorking = untrack(() => working() && props.paused === true);
+        if (pausedAt === null && pausedWorking) pausedAt = Date.now();
+        else if (!untrack(working)) pausedAt = null;
+        return;
+      }
+      if (lastStart !== start) {
+        pausedFor = 0;
+        pausedAt = null;
+        lastStart = start;
+      }
+      if (pausedAt !== null) {
+        pausedFor += Math.max(0, Date.now() - pausedAt);
+        pausedAt = null;
+      }
+      setNow(Date.now() - pausedFor);
+      const timer = setInterval(() => setNow(Date.now() - pausedFor), 1000);
       return () => clearInterval(timer);
     },
   );

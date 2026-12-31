@@ -245,6 +245,12 @@ describe("working indicator reconciliation", () => {
           c3: { active: { r3: "running" }, last: null },
           g1: { active: { gr1: "running" }, last: null },
         },
+        waits: {
+          r1: { reason: "control" },
+          r2: { reason: "control" },
+          r3: { reason: "control" },
+          gr1: { reason: "control" },
+        },
       },
     });
 
@@ -257,6 +263,10 @@ describe("working indicator reconciliation", () => {
       expect(Object.keys(chatState.runs.g1?.active ?? {})).toEqual([]);
     });
 
+    expect(chatState.waits.r1).toBeUndefined();
+    expect(chatState.waits.r2).toBeUndefined();
+    expect(chatState.waits.r3).toBeUndefined();
+    expect(chatState.waits.gr1).toBeUndefined();
     expect(chatState.runs.c3?.last).toBe("failed");
     expect(value.chatStates().c1).toBe("idle");
     expect(value.chatStates().c2).toBe("idle");
@@ -300,6 +310,37 @@ describe("working indicator reconciliation", () => {
     flush();
     expect(Object.keys(chatState.runs.c1?.active ?? {})).toEqual([]);
     expect(value.chatStates().c1).toBe("idle");
+  });
+
+  it("retires a stale waiting Run and its wait when a working list names another active Run", async () => {
+    const working = chat("c1", { bot: "b1", status: "working", active_run: "runB" });
+    const command = commandOf({
+      chat_list: [working],
+      group_list: [],
+      attention_list: { items: [] },
+    });
+    const { value, chatState, handlers } = runtimeWith(command, {
+      state: {
+        chats: [chat("c1", { bot: "b1" })],
+        runs: { c1: { active: { runA: "waiting" }, last: null } },
+        waits: {
+          runA: {
+            reason: "control_request",
+            text: "Look",
+            request: "t1",
+            answer: null,
+          },
+        },
+      },
+    });
+
+    await value.startFollowing();
+    handlers().onSnapshot?.([], "1", false);
+    await settle(() => expect(Object.keys(chatState.runs.c1?.active ?? {})).toEqual(["runB"]));
+    expect(chatState.runs.c1?.active).toEqual({ runB: "running" });
+    expect(chatState.runs.c1?.active.runA).toBeUndefined();
+    expect(chatState.waits.runA).toBeUndefined();
+    expect(value.chatStates().c1).toBe("working");
   });
 
   it("keeps a Run that started while the list read was in flight", async () => {
@@ -569,18 +610,16 @@ describe("offline degradation", () => {
 });
 
 describe("empty Work jobline verification", () => {
-  it("checks once after nine seconds and recycles a finished Run", async () => {
+  it("checks once after eight seconds and recycles a finished Run", async () => {
     const stale = chat("c1", {
       bot: "b1",
       status: "working",
       active_run: "r1",
-      bot_usable: false,
     });
     const idle = chat("c1", {
       bot: "b1",
       status: "idle",
       active_run: null,
-      bot_usable: false,
     });
     let botShows = 0;
     const command = commandOf({
@@ -596,6 +635,7 @@ describe("empty Work jobline verification", () => {
       state: {
         chats: [stale],
         activeChat: stale,
+        conversationLoaded: true,
         runs: { c1: { active: { r1: "running" }, last: null } },
       },
     });
@@ -618,7 +658,6 @@ describe("empty Work jobline verification", () => {
       bot: "b1",
       status: "working",
       active_run: "r1",
-      bot_usable: false,
     });
     let botShows = 0;
     const command = commandOf({
@@ -650,6 +689,7 @@ describe("empty Work jobline verification", () => {
       state: {
         chats: [live],
         activeChat: live,
+        conversationLoaded: true,
         runs: { c1: { active: { r1: "running" }, last: null } },
       },
     });

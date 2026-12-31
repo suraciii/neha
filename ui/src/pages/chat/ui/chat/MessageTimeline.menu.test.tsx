@@ -16,7 +16,7 @@ import type {
   User,
   VaultRequest,
 } from "@/shared/api";
-import { setLocale } from "@/shared/i18n";
+import { setLocale, t } from "@/shared/i18n";
 import { closeShortcutLayer } from "@/shared/lib/interaction";
 import { speakText, stopSpeak, stopVoiceSession } from "@/shared/voice";
 import { stubClipboard, stubMatchMedia } from "@/test/browserEnv";
@@ -98,6 +98,8 @@ interface TimelineOptions {
   onSend?: ChatFlatProps["onSend"];
   unreadThreads?: ChatFlatProps["unreadThreads"];
   busy?: boolean;
+  background?: ChatFlatProps["background"];
+  connectionUncertain?: boolean;
   botUsable?: boolean;
   onOpenPage?: (page: string) => void;
   primary?: boolean;
@@ -211,6 +213,8 @@ function renderTimeline(options: TimelineOptions) {
       inFlightMode: "steer" as const,
       queue: null,
       busy: options.busy ?? false,
+      background: options.background,
+      connectionUncertain: options.connectionUncertain,
       canStop: false,
       stopping: false,
       activity: null,
@@ -2217,6 +2221,18 @@ describe("Group main-stream approval Thread attribution", () => {
     await waitFor(() =>
       expect(insideThread.getByRole("button", { name: "Allow all" })).toBeTruthy(),
     );
+  });
+
+  it("hides a background-only work row while the connection is uncertain", () => {
+    const background = [
+      { subagent: "s1", title: "Research", status: "running" as const, run: "sub1" },
+    ];
+    const visible = renderTimeline({ messages: [], background, connectionUncertain: false });
+    expect(visible.container.textContent).toContain(t("chat.work.ongoing"));
+    visible.unmount();
+
+    const uncertain = renderTimeline({ messages: [], background, connectionUncertain: true });
+    expect(uncertain.container.textContent).not.toContain(t("chat.work.ongoing"));
   });
 
   it("keeps Allow all for background approvals that share one Thread summary", async () => {

@@ -592,6 +592,7 @@ export function createChatSelectors({
   // to run one quiet authoritative check after the shell has sat unexplained.
   const shellWorkJobline = (): boolean => {
     if (uncertain()) return false;
+    if (!chatState.conversationLoaded) return false;
     const current = activeConversation();
     if (current === null || isGroup(current)) return false;
     if (chatState.runs[current.id] === undefined) return false;
