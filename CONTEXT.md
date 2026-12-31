@@ -288,7 +288,7 @@ One thing a Bot does outside its own loop: a command, file, or screen operation 
 _Avoid_: call, command, tool call
 
 **Record operation**:
-A call on the built-in loop's memory, history (`search_history`, `read_history`), Group- or Board-context, `plan`, `present_card`, `present_action`, Vault, `handoff_to_bot`, or `task_*` tools. It reaches no Computer or MCP server, asks no Approval, and no Approval rule covers it.
+A call on the built-in loop's memory, history (`search_history`, `read_history`), Group- or Board-context, `plan`, `present_card`, `present_action`, `schedule_wake`, Vault, `handoff_to_bot`, or `task_*` tools. It reaches no Computer or MCP server, asks no Approval, and no Approval rule covers it.
 _Avoid_: internal action, loop action
 
 **Approval**:
@@ -492,7 +492,7 @@ A Card a Bot shows with `present_action`: one action bar whose button only opens
 _Avoid_: deep link, button card, navigation card
 
 **Task**:
-Work state bound 1:1 to a Board or Group Thread Root: a state (`draft`, `waiting`, `ready`, `claimed`, `blocked`, `completed`, `failed`, or `canceled`), an optional readable title, an owner, an optional assignee Bot, and optional tags and dependencies. The Thread is the work log. A `draft` Task sits in Backlog for parked ideas or interactive shaping and is never auto-claimed or auto-completed until moved to `ready`. Promoting or attaching a Group Thread Root makes that Root a Task in place (preserving its replies and Files) or seeds a linked Task on a standalone Board; a Task in place must name an assignee Bot. A Task tracks work that runs in parallel, hands off, or waits.
+Work state bound 1:1 to a Board or Group Thread Root: a state (`draft`, `waiting`, `ready`, `claimed`, `in_progress`, `blocked`, `completed`, `failed`, or `canceled`), an optional readable title, an owner, an optional assignee Bot, and optional tags and dependencies. The Thread is the work log. A `draft` Task sits in Backlog for parked ideas or interactive shaping and is never auto-claimed or auto-completed until moved to `ready`. Promoting or attaching a Group Thread Root makes that Root a Task in place (preserving its replies and Files) or seeds a linked Task on a standalone Board; a Task in place must name an assignee Bot. A Task tracks work that runs in parallel, hands off, or waits.
 _Avoid_: ticket, issue, work item, job
 
 **Handoff**:

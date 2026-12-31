@@ -45,7 +45,6 @@ A Bot acts on a Hosted Computer, a Local Computer the User controls, or a reacha
 ## Gaps
 
 - Multiple displays are not specified: a Screen shows one.
-- Wayland capture takes one portal screenshot per frame instead of a PipeWire stream.
 - Local Wayland control has no process isolation: input goes to the focused window, so Neha cannot exclude its own. Portal permission is the boundary; control stays read-only until the owner accepts.
 - Working-directory save/restore and Bot-deletion cleanup are not implemented.
 - Physical acceptance for Local app control, Wayland, and Windows/macOS Screen input is pending; noVNC needs Docker.

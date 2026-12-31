@@ -29,7 +29,6 @@ Messaging is the floor of Neha: one calm place where a User talks with a teammat
 
 ## Gaps
 
-- Native Android push delivery is not yet implemented.
 - Group Page sharing controls and cursor-based pagination for older Search results are not yet implemented.
 
 ## User stories

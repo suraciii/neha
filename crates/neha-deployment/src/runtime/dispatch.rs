@@ -113,11 +113,10 @@ impl DeploymentRuntime {
                     if !host.is_some_and(|host| same_authority(&peer_origin, host, "https")) {
                         return StatusCode::FORBIDDEN.into_response();
                     }
-                    let origin = request
-                        .headers()
-                        .get(ORIGIN)
-                        .and_then(|value| value.to_str().ok())
-                        .map(str::to_owned);
+                    let origin = match neha_net::single_origin(request.headers()) {
+                        Ok(origin) => origin.map(str::to_owned),
+                        Err(_) => return StatusCode::FORBIDDEN.into_response(),
+                    };
                     if let Some(origin) = &origin
                         && !origin
                             .trim_end_matches('/')

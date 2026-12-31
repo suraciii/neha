@@ -203,7 +203,7 @@ def write_lock(schema: int, host: int, rev: str) -> None:
     tmp.replace(path)
 
 
-def validate() -> tuple[int, int, str]:
+def validate(*, fetch: bool = True) -> tuple[int, int, str]:
     current = current_schema()
     schema, host, rev = load_lock()
     expected = current - 1
@@ -212,6 +212,14 @@ def validate() -> tuple[int, int, str]:
             f"{LOCK_PATH} pins schema {schema}, but the checkout is schema {current}; "
             f"N-1 is {expected}. Run `just chaos-baseline` after committing the schema bump."
         )
+    if not fetch and run_git("cat-file", "-e", f"{rev}^{{commit}}").returncode != 0:
+        current_host = current_host_schema()
+        if not current_host - 2 <= host <= current_host:
+            raise BaselineError(
+                f"{LOCK_PATH} pins Host schema {host}, outside the supported range "
+                f"{current_host - 2}..{current_host}; run `just chaos-baseline`."
+            )
+        return schema, host, rev
     actual = schema_at(rev)
     if actual != schema:
         raise BaselineError(
@@ -283,8 +291,8 @@ def find_baseline(current: int) -> str:
     )
 
 
-def check() -> None:
-    schema, host, rev = validate()
+def check(*, fetch: bool = True) -> None:
+    schema, host, rev = validate(fetch=fetch)
     print(f"chaos baseline: Space schema {schema}, Host schema {host} at {rev}")
 
 
@@ -309,10 +317,21 @@ def update() -> None:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("check", "rev", "update"))
+    parser.add_argument(
+        "--no-fetch",
+        action="store_true",
+        help="Skip fetching a missing baseline commit on a shallow clone (check only)",
+    )
     args = parser.parse_args()
-    commands = {"check": check, "rev": print_rev, "update": update}
+    if args.no_fetch and args.command != "check":
+        parser.error("--no-fetch is only supported with `check`")
     try:
-        commands[args.command]()
+        if args.command == "check":
+            check(fetch=not args.no_fetch)
+        elif args.command == "rev":
+            print_rev()
+        else:
+            update()
     except BaselineError as error:
         print(f"chaos baseline: {error}", file=sys.stderr)
         return 1

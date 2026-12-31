@@ -106,6 +106,19 @@ def test_cross_stack_contract_files_enable_consumers() -> None:
         "desktop",
     }
 
+    for path in ("ui/pnpm-workspace.yaml", "ui/patches/example.patch"):
+        assert active(classify_paths([path])) == {"docs", "ui", "deploy"}, path
+
+    assert active(
+        classify_paths(["crates/neha-computer-daemon/tests/fixtures/desktop-control-events.jsonl"])
+    ) == {
+        "docs",
+        "rust",
+        "platform",
+        "platform_runtime",
+        "desktop",
+    }
+
     for path in (
         "apps/android/android/app/src/main/java/ai/neha/android/MainActivity.java",
         "apps/android/android/app/src/main/java/ai/neha/android/VoiceCallSignal.java",
@@ -271,14 +284,20 @@ def test_shells_deploy_and_auxiliary_workflows_stay_scoped() -> None:
         "docs",
         "deploy",
     }
-    assert active(classify_paths([".github/workflows/nightly.yml"])) == {"docs", "workflows"}
-    assert active(classify_paths([".github/workflows/release-promote.yml"])) == {
+    for wf in (
+        ".github/workflows/nightly.yml",
+        ".github/workflows/release.yml",
+        ".github/workflows/release-promote.yml",
+        ".github/workflows/distribute-cdn.yml",
+    ):
+        assert active(classify_paths([wf])) == {"docs", "workflows", "deploy"}, wf
+    assert active(classify_paths([".github/workflows/stable-canary.yml"])) == {
         "docs",
         "workflows",
     }
-    assert active(classify_paths([".github/workflows/distribute-cdn.yml"])) == {
+    assert active(classify_paths(["scripts/verify_release_draft.py"])) == {
         "docs",
-        "workflows",
+        "deploy",
     }
     assert active(classify_paths(["scripts/e2e/smoke.mjs"])) == {
         "docs",
@@ -369,7 +388,6 @@ def test_ci_infrastructure_and_unknown_paths_fail_closed() -> None:
                 "scripts/test_local_dx.py",
                 "scripts/test_release_prep.py",
                 "scripts/test_verify_release_draft.py",
-                "scripts/verify_release_draft.py",
             ]
         )
     ) == {"docs"}

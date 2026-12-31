@@ -8,14 +8,15 @@ const { CHANNELS } = require("../ipc-channels");
  * @param {import("./runtime").IpcRuntime} runtime
  */
 function registerComputerIpc(runtime) {
-  const { ctx, ipcMain, session, selection, localComputerId, messageOf } = runtime;
+  const { ctx, ipcMain, session, selection, localComputerId, messageOf, spaceKeyForMainFrame } =
+    runtime;
 
   // One-click pairing never takes a URL: the Space is the sender's own view.
   // The native dialog inside `connectLocalComputer` is the consent gate, so no
   // renderer can pair this machine without one. Only the one-use code crosses
   // back; the token and polling secret stay in the main process.
   ipcMain.handle(CHANNELS.localComputerConnect, async (/** @type {IpcInvokeEvent} */ event) => {
-    const key = ctx.keyOf(event.sender);
+    const key = spaceKeyForMainFrame(event);
     if (key === null) return { ok: false, message: "this page is not a Space" };
     return ctx.connectLocalComputer(key);
   });
@@ -25,7 +26,7 @@ function registerComputerIpc(runtime) {
   // Computer record; for the Local Space, it buys a ticket with the session
   // cookie so retry needs no pairing code or command line.
   ipcMain.handle(CHANNELS.localComputerRetry, async (/** @type {IpcInvokeEvent} */ event) => {
-    const key = ctx.keyOf(event.sender);
+    const key = spaceKeyForMainFrame(event);
     if (key === null) {
       return { ok: false, message: "This page is not a Space." };
     }
@@ -52,7 +53,7 @@ function registerComputerIpc(runtime) {
     if (!cookie) return { ok: false, message: "Sign in to the Local Space first." };
     // The lookups above cross an await: the view can leave the Local Space and
     // the shell can follow a new origin while the request is in flight.
-    if (ctx.keyOf(event.sender) !== selection.LOCAL_KEY || ctx.localOrigin !== origin) {
+    if (spaceKeyForMainFrame(event) !== selection.LOCAL_KEY || ctx.localOrigin !== origin) {
       return { ok: false, message: "This page is no longer the Local Space." };
     }
     return ctx.retryLocalComputer(origin, cookie);
@@ -62,7 +63,7 @@ function registerComputerIpc(runtime) {
   // online: a pairing record on disk is not connectivity. Only that page may
   // ask, and the answer never carries the token or the Computer id.
   ipcMain.handle(CHANNELS.localComputerStatus, (/** @type {IpcInvokeEvent} */ event) => {
-    if (ctx.keyOf(event.sender) !== selection.LOCAL_KEY) return null;
+    if (spaceKeyForMainFrame(event) !== selection.LOCAL_KEY) return null;
     return ctx.localComputerStatusForPage();
   });
 
@@ -72,7 +73,7 @@ function registerComputerIpc(runtime) {
   ipcMain.handle(
     CHANNELS.localComputerId,
     (/** @type {IpcInvokeEvent} */ event, /** @type {unknown} */ candidateId) => {
-      const key = ctx.keyOf(event.sender);
+      const key = spaceKeyForMainFrame(event);
       if (key === null) return null;
       const spaceUrl = ctx.spaceOriginFor(key);
       if (spaceUrl === null) return null;

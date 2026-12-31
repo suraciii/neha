@@ -49,10 +49,21 @@ function pair(home, key, name, workspace) {
   fs.writeFileSync(file, JSON.stringify({ version: 2, spaces }, null, 2), { mode: 0o600 });
 }
 
+function fromSender(webContents, senderFrame = webContents.mainFrame) {
+  return { sender: webContents, senderFrame };
+}
+
 function seedSpace(main, key) {
   const sent = [];
   let closes = 0;
+  const mainFrame = {
+    url: `${key}/`,
+    processId: 1,
+    routingId: 1,
+    isDestroyed: () => false,
+  };
   const webContents = {
+    mainFrame,
     isDestroyed: () => false,
     send: (...args) => sent.push(args),
     close: () => {
@@ -77,7 +88,14 @@ function seedSpace(main, key) {
 
 function seedLocalSpace(main, origin) {
   const sent = [];
+  const mainFrame = {
+    url: `${origin}/`,
+    processId: 2,
+    routingId: 1,
+    isDestroyed: () => false,
+  };
   const webContents = {
+    mainFrame,
     isDestroyed: () => false,
     send: (...args) => sent.push(args),
     close: () => {},
@@ -632,9 +650,7 @@ test("an explicit Add replaces a pairing record the Space has dropped", async (t
 
   // The old daemon is still alive when the User explicitly adds the Space
   // again: the repair must stop it without cancelling its own request.
-  const connecting = main.ipc.get("desktop:local-computer-connect")({
-    sender: acme.webContents,
-  });
+  const connecting = main.ipc.get("desktop:local-computer-connect")(fromSender(acme.webContents));
   await until(
     () => controllerState(main, ACME, "generation") === 1,
     "the live daemon is asked to stop before the new pairing",
@@ -744,9 +760,7 @@ test("the native consent dialog gates pairing and no renderer URL is accepted", 
   const { webContents } = seedSpace(main, ACME);
   registerIpc(main);
 
-  const cancelled = await main.ipc.get("desktop:local-computer-connect")({
-    sender: webContents,
-  });
+  const cancelled = await main.ipc.get("desktop:local-computer-connect")(fromSender(webContents));
   assert.equal(cancelled.ok, false);
   assert.equal(cancelled.cancelled, true);
   assert.equal(main.dialogs.length, 1);
@@ -757,9 +771,7 @@ test("the native consent dialog gates pairing and no renderer URL is accepted", 
   assert.equal(spawned.calls.length, 0);
 
   main.setDialogResponse(1);
-  const accepted = await main.ipc.get("desktop:local-computer-connect")({
-    sender: webContents,
-  });
+  const accepted = await main.ipc.get("desktop:local-computer-connect")(fromSender(webContents));
   assert.equal(accepted.ok, false, "the refused start request reports its failure");
   assert.equal(fetches.length, 1);
   assert.equal(fetches[0].url, "https://acme.example.com/api/computers/pair");
@@ -785,9 +797,7 @@ test("a pairing refuses an unavailable Workspace before creating its directory",
   registerIpc(main);
   const workspaceDir = path.join(main.home, "workspaces", "acme-example-com-c737c17900f285ac");
 
-  const result = await main.ipc.get("desktop:local-computer-connect")({
-    sender: acme.webContents,
-  });
+  const result = await main.ipc.get("desktop:local-computer-connect")(fromSender(acme.webContents));
   assert.equal(result.ok, false);
   assert.equal(fetches.length, 0, "the pairing request never leaves this computer");
   assert.equal(
@@ -800,9 +810,9 @@ test("a pairing refuses an unavailable Workspace before creating its directory",
   // A conflicting Workspace is refused before the directory is created too.
   main.ctx.workspaceMountProblem = () => null;
   main.ctx.workspaceConflict = () => true;
-  const conflicted = await main.ipc.get("desktop:local-computer-connect")({
-    sender: acme.webContents,
-  });
+  const conflicted = await main.ipc.get("desktop:local-computer-connect")(
+    fromSender(acme.webContents),
+  );
   assert.equal(conflicted.ok, false);
   assert.equal(fetches.length, 0);
   assert.equal(fs.existsSync(workspaceDir), false);
@@ -846,10 +856,10 @@ test("the sender chooses the Space, and the code is approved for that one only",
 
   const [acmeResult, studioResult] = await Promise.all([
     main.ipc.get("desktop:local-computer-connect")(
-      { sender: acme.webContents },
+      fromSender(acme.webContents),
       "https://evil.example.com",
     ),
-    main.ipc.get("desktop:local-computer-connect")({ sender: studio.webContents }),
+    main.ipc.get("desktop:local-computer-connect")(fromSender(studio.webContents)),
   ]);
   assert.equal(acmeResult.ok, true, JSON.stringify(acmeResult));
   assert.equal(studioResult.ok, true, JSON.stringify(studioResult));
@@ -1312,9 +1322,7 @@ test("the Local Space retry starts this machine's Local Computer without a pairi
     return true;
   };
 
-  const result = await main.ipc.get("desktop:local-computer-retry")({
-    sender: local.webContents,
-  });
+  const result = await main.ipc.get("desktop:local-computer-retry")(fromSender(local.webContents));
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.equal(counts.tickets, 1, "the explicit retry asks for a fresh ticket");
   assert.equal(counts.pairs, 1, "…and rebuilds the pairing");
@@ -1360,23 +1368,35 @@ test("the Local Space retry refuses a page without its signed-in session", async
   assert.equal(unknownPage.ok, false);
   assert.match(unknownPage.message, /not a Space/);
 
-  const unpairedHosted = await retry({ sender: acme.webContents });
+  // Subframes and navigated wrong-origin frames are refused on all 4 computer IPCs.
+  const localSubframe = { ...local.webContents.mainFrame, routingId: 99 };
+  const localForeignFrame = { ...local.webContents.mainFrame, url: "https://evil.example/" };
+  for (const badEvent of [
+    fromSender(local.webContents, null),
+    fromSender(local.webContents, localSubframe),
+    fromSender(local.webContents, localForeignFrame),
+  ]) {
+    assert.equal((await main.ipc.get("desktop:local-computer-connect")(badEvent)).ok, false);
+    assert.equal((await retry(badEvent)).ok, false);
+    assert.equal(await main.ipc.get("desktop:local-computer-status")(badEvent), null);
+    assert.equal(await main.ipc.get("desktop:local-computer-id")(badEvent), null);
+  }
+
+  const unpairedHosted = await retry(fromSender(acme.webContents));
   assert.equal(unpairedHosted.ok, false);
   assert.equal(unpairedHosted.needsRePair, true);
   assert.match(unpairedHosted.message, /not paired/i);
 
   // The harness cookie store holds no `neha_host`: the page is not signed in.
-  const signedOut = await retry({ sender: local.webContents });
+  const signedOut = await retry(fromSender(local.webContents));
   assert.equal(signedOut.ok, false);
   assert.match(signedOut.message, /sign in/i);
   assert.equal(
-    await main.ipc.get("desktop:local-computer-status")({ sender: acme.webContents }),
+    await main.ipc.get("desktop:local-computer-status")(fromSender(acme.webContents)),
     null,
     "a Hosted Space page may not read this machine's own Computer status",
   );
-  const status = await main.ipc.get("desktop:local-computer-status")({
-    sender: local.webContents,
-  });
+  const status = await main.ipc.get("desktop:local-computer-status")(fromSender(local.webContents));
   assert.equal(status.paired, false);
   assert.equal(status.online, false);
   assert.equal(status.message, null);
@@ -1393,7 +1413,7 @@ test("a Hosted Space retry restarts an existing paired daemon and asks to re-pai
   registerIpc(main);
   const retry = main.ipc.get("desktop:local-computer-retry");
 
-  const started = await retry({ sender: acme.webContents });
+  const started = await retry(fromSender(acme.webContents));
   assert.equal(started.ok, true);
   assert.equal(spawned.calls.length, 1);
   assert.deepEqual(spawned.calls[0].args.slice(1, 3), ["computer", "run"]);
@@ -1409,7 +1429,7 @@ test("a Hosted Space retry restarts an existing paired daemon and asks to re-pai
 
   // A Space rejection stops automatic reconnect and tells the page to re-pair.
   await publishConnectFailure(spawned.children[0], "credential");
-  const rejected = await retry({ sender: acme.webContents });
+  const rejected = await retry(fromSender(acme.webContents));
   assert.equal(rejected.ok, false);
   assert.equal(rejected.needsRePair, true);
   assert.match(rejected.message, /refused/i);
@@ -1434,9 +1454,7 @@ test("a failed Local Space retry sends the page a reason with no path or secret"
   registerIpc(main);
   stubTicketPipeline(main);
 
-  const result = await main.ipc.get("desktop:local-computer-retry")({
-    sender: local.webContents,
-  });
+  const result = await main.ipc.get("desktop:local-computer-retry")(fromSender(local.webContents));
   assert.equal(result.ok, false);
   assert.match(result.message, /could not start/);
   for (const secret of [main.home, "session-token", "cookie", "ticket"]) {
@@ -1476,9 +1494,7 @@ test("an explicit retry reuses a saved pairing and only restarts the daemon", as
   // The daemon is gone by the time the User asks from the page.
   spawned.children[0].emit("close", 0, null);
   await flush();
-  const result = await main.ipc.get("desktop:local-computer-retry")({
-    sender: local.webContents,
-  });
+  const result = await main.ipc.get("desktop:local-computer-retry")(fromSender(local.webContents));
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.equal(counts.tickets, 0, "a saved pairing that was not refused is reused");
   assert.equal(counts.pairs, 0);
@@ -1545,13 +1561,13 @@ test("a retry after a silent spawn restarts the live daemon", async (t) => {
   const counts = stubTicketPipeline(main);
   const retry = main.ipc.get("desktop:local-computer-retry");
 
-  const first = await retry({ sender: local.webContents });
+  const first = await retry(fromSender(local.webContents));
   assert.equal(first.ok, true, JSON.stringify(first));
   assert.equal(spawned.calls.length, 1);
 
   // The daemon spawned but never reported Connected. Pressing Reconnect again
   // must not be an empty success: it restarts the daemon with a new wait.
-  const second = retry({ sender: local.webContents });
+  const second = retry(fromSender(local.webContents));
   await flush();
   spawned.children[0].emit("close", 0, null);
   const result = await second;
@@ -1601,9 +1617,7 @@ test("a rejected credential waits for the User to repair the pairing", async (t)
   await flush();
   assert.equal(spawned.calls.length, 1);
 
-  const cached = await main.ipc.get("desktop:local-computer-status")({
-    sender: local.webContents,
-  });
+  const cached = await main.ipc.get("desktop:local-computer-status")(fromSender(local.webContents));
   assert.equal(cached.paired, true);
   assert.equal(cached.online, false);
   assert.match(
@@ -1613,18 +1627,16 @@ test("a rejected credential waits for the User to repair the pairing", async (t)
   );
 
   // Only the explicit Local Space connect repairs the rejected pairing.
-  const retried = await main.ipc.get("desktop:local-computer-retry")({
-    sender: local.webContents,
-  });
+  const retried = await main.ipc.get("desktop:local-computer-retry")(fromSender(local.webContents));
   assert.equal(retried.ok, true, JSON.stringify(retried));
   assert.equal(counts.tickets, 1);
   assert.equal(counts.pairs, 1);
   assert.equal(controllerState(main, "local", "credentialRejected"), false);
 
   // The daemon's own connected report, not its spawn, turns the page online.
-  const started = await main.ipc.get("desktop:local-computer-status")({
-    sender: local.webContents,
-  });
+  const started = await main.ipc.get("desktop:local-computer-status")(
+    fromSender(local.webContents),
+  );
   assert.equal(started.online, false);
   assert.equal(
     local.sent.some(
@@ -1643,9 +1655,7 @@ test("a rejected credential waits for the User to repair the pairing", async (t)
     true,
     "the daemon's own report shows Connected",
   );
-  const online = await main.ipc.get("desktop:local-computer-status")({
-    sender: local.webContents,
-  });
+  const online = await main.ipc.get("desktop:local-computer-status")(fromSender(local.webContents));
   assert.equal(online.online, true);
   assert.equal(online.message, null);
 });
@@ -1674,7 +1684,7 @@ test("the Local Space retry ignores the saved local preference and the menu offe
     "the native menu has no manual Start, Stop, or Connect",
   );
 
-  const started = await retry({ sender: local.webContents });
+  const started = await retry(fromSender(local.webContents));
   assert.notEqual(
     started.message,
     "This computer was stopped from the menu. Start it there.",
@@ -1697,6 +1707,9 @@ test("the Local Space retry re-checks the page after reading its session", async
       main.ctx.localOrigin = nextOrigin;
     },
     () => {
+      local.webContents.mainFrame.url = "https://evil.example/";
+    },
+    () => {
       main.ctx.spaces.delete("local");
     },
   ];
@@ -1705,11 +1718,17 @@ test("the Local Space retry re-checks the page after reading its session", async
     return [{ name: "neha_host", value: "session-token" }];
   };
 
-  const moved = await retry({ sender: local.webContents });
+  const moved = await retry(fromSender(local.webContents));
   assert.equal(moved.ok, false);
   assert.match(moved.message, /no longer the Local Space/);
 
-  const gone = await retry({ sender: local.webContents });
+  main.ctx.localOrigin = origin;
+  const navigated = await retry(fromSender(local.webContents));
+  assert.equal(navigated.ok, false);
+  assert.match(navigated.message, /no longer the Local Space/);
+
+  local.webContents.mainFrame.url = `${origin}/`;
+  const gone = await retry(fromSender(local.webContents));
   assert.equal(gone.ok, false);
   assert.equal(spawned.calls.length, 0);
 });
@@ -1805,9 +1824,7 @@ test("a dialog answered after Remove cannot spawn or write a pairing", async (t)
   main.ctx.showLauncher = async () => {};
   registerIpc(main);
 
-  const connecting = main.ipc.get("desktop:local-computer-connect")({
-    sender: acme.webContents,
-  });
+  const connecting = main.ipc.get("desktop:local-computer-connect")(fromSender(acme.webContents));
   await until(() => main.dialogs.length === 1, "the consent dialog opened");
   const removed = await main.ctx.removeSpace(ACME);
   assert.equal(removed.ok, true);
@@ -1853,7 +1870,7 @@ test("a failed daemon start keeps the approved pairing and retries the same Comp
   main.ctx.COMPUTER_RESTART_MAX_MS = 100;
   registerIpc(main);
 
-  const result = await main.ipc.get("desktop:local-computer-connect")({ sender: acme.webContents });
+  const result = await main.ipc.get("desktop:local-computer-connect")(fromSender(acme.webContents));
   assert.equal(result.ok, true);
   await until(
     () =>
@@ -1949,7 +1966,7 @@ test("a Stop during the daemon start keeps the committed pairing without an auto
   const acme = seedSpace(main, ACME);
   registerIpc(main);
 
-  const result = await main.ipc.get("desktop:local-computer-connect")({ sender: acme.webContents });
+  const result = await main.ipc.get("desktop:local-computer-connect")(fromSender(acme.webContents));
   assert.equal(result.ok, true);
   await until(
     () =>
@@ -2041,7 +2058,7 @@ test("a repair that cannot save the Space rolls back before the commit point", a
   };
   const daemonCalls = spawned.calls.length;
 
-  const result = await main.ipc.get("desktop:local-computer-connect")({ sender: acme.webContents });
+  const result = await main.ipc.get("desktop:local-computer-connect")(fromSender(acme.webContents));
   assert.equal(result.ok, true);
   await until(
     () =>
@@ -2514,9 +2531,7 @@ test("a newly paired daemon that exits before connecting emits failed and later 
   const acme = seedSpace(main, ACME);
   registerIpc(main);
 
-  const result = await main.ipc.get("desktop:local-computer-connect")({
-    sender: acme.webContents,
-  });
+  const result = await main.ipc.get("desktop:local-computer-connect")(fromSender(acme.webContents));
   assert.equal(result.ok, true, JSON.stringify(result));
   await waitSpawned(spawned, 1, "pairing started the first daemon");
 

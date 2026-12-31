@@ -306,6 +306,65 @@ class DomainSchemaFallbackTest(unittest.TestCase):
             module.write_lock(46, 23, baseline)
             self.assertEqual(module.validate(), (46, 23, baseline))
 
+    def test_no_fetch_checks_local_rev_and_handles_offline_shallow_clone(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            root.mkdir()
+            subprocess.run(["git", "init", "-q", "-b", "main"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.email", "test@example.com"], cwd=root, check=True)
+            subprocess.run(["git", "config", "user.name", "test"], cwd=root, check=True)
+            (root / "crates/neha/src").mkdir(parents=True)
+            (root / "eng").mkdir()
+            shutil.copy(SCRIPT, root / "eng" / "chaos_baseline.py")
+
+            (root / "crates/neha/src/schema.rs").write_text(
+                "pub const SCHEMA_VERSION: i64 = 46;\n"
+                "pub const HOST_SCHEMA_VERSION: i64 = 23;\n",
+                encoding="utf-8",
+            )
+            subprocess.run(["git", "add", "."], cwd=root, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "schema 46"], cwd=root, check=True)
+            baseline = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"], cwd=root, text=True
+            ).strip()
+
+            (root / "crates/neha/src/schema.rs").write_text(
+                "pub const SCHEMA_VERSION: i64 = 47;\n"
+                "pub const HOST_SCHEMA_VERSION: i64 = 24;\n",
+                encoding="utf-8",
+            )
+            module = load_module(root)
+            module.write_lock(46, 23, baseline)
+            subprocess.run(["git", "add", "."], cwd=root, check=True)
+            subprocess.run(["git", "commit", "-q", "-m", "schema 47"], cwd=root, check=True)
+
+            # With full local history, --no-fetch verifies schema_at(rev) and host_schema_at(rev).
+            self.assertEqual(module.validate(fetch=False), (46, 23, baseline))
+            module.write_lock(46, 24, baseline)
+            with self.assertRaisesRegex(module.BaselineError, "has Host schema 23"):
+                module.validate(fetch=False)
+            module.write_lock(46, 23, baseline)
+
+            # On a shallow clone with no reachable remote, --no-fetch still checks
+            # schema == current - 1 without failing on the missing rev.
+            shallow = Path(tmp) / "shallow"
+            subprocess.run(
+                ["git", "clone", "-q", "--depth=1", f"file://{root}", str(shallow)],
+                check=True,
+            )
+            subprocess.run(["git", "remote", "remove", "origin"], cwd=shallow, check=True)
+            shallow_module = load_module(shallow)
+            self.assertEqual(shallow_module.validate(fetch=False), (46, 23, baseline))
+
+            # Schema drift is still caught offline without fetching.
+            (shallow / "crates/neha/src/schema.rs").write_text(
+                "pub const SCHEMA_VERSION: i64 = 48;\n"
+                "pub const HOST_SCHEMA_VERSION: i64 = 24;\n",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(shallow_module.BaselineError, "N-1 is 47"):
+                shallow_module.validate(fetch=False)
+
 
 if __name__ == "__main__":
     unittest.main()

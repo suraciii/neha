@@ -24,7 +24,7 @@ Installing Neha on a laptop lets someone start chatting on their computer with o
 
 ## Gaps
 
-- Saved **Spaces** lists belong to one computer; another device adds its Spaces again.
+- Local Spaces, standalone Spaces, and separate Deployments are saved per computer; another device adds them again (signed-in Hosted Deployment catalogs sync).
 
 ## User stories
 

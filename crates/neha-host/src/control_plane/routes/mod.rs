@@ -17,7 +17,7 @@ use std::sync::Arc;
 
 use axum::Router;
 use axum::extract::State;
-use axum::http::header::{CONTENT_TYPE, ORIGIN, SET_COOKIE};
+use axum::http::header::{CONTENT_TYPE, SET_COOKIE};
 use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Json, Response};
 use axum::routing::{any, delete, get, patch, post, put};
@@ -402,11 +402,9 @@ pub fn require_admin_origin(
     headers: &HeaderMap,
     hosting: &ControlPlane,
 ) -> Result<(), HostApiError> {
-    let Some(origin) = single_origin(headers)? else {
-        return Err(HostApiError::forbidden(
-            "the request did not come from this deployment",
-        ));
-    };
+    let origin = neha_net::single_origin(headers)
+        .map_err(|_| HostApiError::forbidden("the request did not come from this deployment"))?
+        .ok_or_else(|| HostApiError::forbidden("the request did not come from this deployment"))?;
     let Some(resolved) = hosting.request_origin(headers) else {
         return Err(HostApiError::forbidden(
             "the request did not come from this deployment",
@@ -421,7 +419,9 @@ pub fn require_admin_origin(
 }
 
 pub fn require_origin(headers: &HeaderMap, hosting: &ControlPlane) -> Result<(), HostApiError> {
-    let Some(origin) = single_origin(headers)? else {
+    let Some(origin) = neha_net::single_origin(headers)
+        .map_err(|_| HostApiError::forbidden("the request did not come from this deployment"))?
+    else {
         return Ok(());
     };
     // The Host decides which origin this request should have come from; a
@@ -438,28 +438,6 @@ pub fn require_origin(headers: &HeaderMap, hosting: &ControlPlane) -> Result<(),
     Err(HostApiError::forbidden(
         "the request did not come from this deployment",
     ))
-}
-
-/// Reads the one `Origin` header a request carries, if any.
-///
-/// A malformed or repeated `Origin` is never treated as absent: failing closed
-/// keeps a proxy from smuggling an unreadable value past the check.
-fn single_origin(headers: &HeaderMap) -> Result<Option<&str>, HostApiError> {
-    let mut origins = headers.get_all(ORIGIN).iter();
-    let Some(first) = origins.next() else {
-        return Ok(None);
-    };
-    let Ok(origin) = first.to_str() else {
-        return Err(HostApiError::forbidden(
-            "the request did not come from this deployment",
-        ));
-    };
-    if origins.next().is_some() {
-        return Err(HostApiError::forbidden(
-            "the request did not come from this deployment",
-        ));
-    }
-    Ok(Some(origin))
 }
 
 /// Reads the language an Account email should be written in.

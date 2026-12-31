@@ -97,20 +97,12 @@ impl PushRelayBackend for RelayPushBackend {
     type Caller = String;
 
     fn check_origin(&self, headers: &HeaderMap) -> Result<(), PushRelayError> {
-        let mut origins = headers.get_all(axum::http::header::ORIGIN).iter();
-        let Some(first) = origins.next() else {
+        let Some(origin) = neha_net::single_origin(headers).map_err(|_| {
+            PushRelayError::forbidden("the request did not come from this deployment")
+        })?
+        else {
             return Ok(());
         };
-        let Ok(origin) = first.to_str() else {
-            return Err(PushRelayError::forbidden(
-                "the request did not come from this deployment",
-            ));
-        };
-        if origins.next().is_some() {
-            return Err(PushRelayError::forbidden(
-                "the request did not come from this deployment",
-            ));
-        }
         if origin.trim_end_matches('/') == self.origin {
             Ok(())
         } else {

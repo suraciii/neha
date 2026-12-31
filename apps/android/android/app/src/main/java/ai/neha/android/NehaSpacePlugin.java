@@ -1,6 +1,7 @@
 package ai.neha.android;
 
 import android.Manifest;
+import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
@@ -1357,8 +1358,9 @@ public class NehaSpacePlugin extends Plugin {
             case "javascript":
                 return null;
             default:
-                // mailto:, tel:, market:, intent: and every other scheme belong
-                // to the system, not to this WebView.
+                // Non-web schemes never load in this WebView; openExternal
+                // hands off only allowlisted schemes (mailto:, tel:) and
+                // refuses intent:, file:, content:, neha:, market:, etc.
                 openExternal(url);
                 return true;
         }
@@ -1764,8 +1766,22 @@ public class NehaSpacePlugin extends Plugin {
     }
 
     private void openExternal(Uri url) {
+        MainActivity activity = shell();
+        if (activity != null) {
+            activity.openExternal(url);
+            return;
+        }
+        if (url == null || !ExternalUriPolicy.isAllowed(url.toString())) {
+            return;
+        }
+        Activity host = getActivity();
+        if (host == null) return;
+        Intent intent = new Intent(Intent.ACTION_VIEW, url);
+        intent.addCategory(Intent.CATEGORY_BROWSABLE);
+        intent.setComponent(null);
+        intent.setSelector(null);
         try {
-            getActivity().startActivity(new Intent(Intent.ACTION_VIEW, url));
+            host.startActivity(intent);
         } catch (ActivityNotFoundException | SecurityException ignored) {
             // No app accepts the address; staying put is the safe answer.
         }

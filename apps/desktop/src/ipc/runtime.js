@@ -182,6 +182,20 @@ function createIpcRuntime({ ctx, electron, lib }) {
   }
 
   /**
+   * The Space key owned by `event`'s main frame, or null when the event has no
+   * live main frame, comes from a subframe, or has navigated away from that
+   * Space's origin.
+   * @param {IpcInvokeEvent} event
+   */
+  function spaceKeyForMainFrame(event) {
+    const key = ctx.keyOf(event.sender);
+    if (key === null) return null;
+    if (!isMainFrameSender(event)) return null;
+    if (!senderFrameBelongsToSpace(event, key)) return null;
+    return key;
+  }
+
+  /**
    * Whether a Space page may open the native folder picker now: its own main
    * frame is on the Space's origin, the window shows that Space and is visible
    * (not hidden to the tray or Dock), and this machine can pick a folder for it
@@ -702,6 +716,7 @@ function createIpcRuntime({ ctx, electron, lib }) {
     senderFrameBelongsToSpace,
     showSpaceNotification,
     spaceExportFileName,
+    spaceKeyForMainFrame,
     workspaceMountProblem,
     writeDownload,
   };

@@ -368,9 +368,18 @@ class DeploymentLayoutTests(unittest.TestCase):
         install = stages["ui-build"].index("pnpm install --frozen-lockfile")
         self.assertIn("COPY ui/patches ./patches", stages["ui-build"][:install])
 
-        # k8s/supervisor.Dockerfile tracks the same Rust toolchain.
+        # k8s/supervisor.Dockerfile and relay/Dockerfile track the same Rust toolchain,
+        # and relay/Dockerfile drops privileges to UID/GID 10001.
         k8s_supervisor = (ROOT / "k8s" / "supervisor.Dockerfile").read_text(encoding="utf-8")
         self.assertIn(f"FROM rust:{toolchain}-bookworm AS rust-build", k8s_supervisor)
+
+        p2p_relay = (ROOT / "relay" / "Dockerfile").read_text(encoding="utf-8")
+        p2p_relay_stages = dockerfile_stages(p2p_relay)
+        self.assertEqual(
+            p2p_relay_stages["build"].splitlines()[0],
+            f"FROM rust:{toolchain}-bookworm AS build",
+        )
+        self.assertIn("USER 10001:10001", p2p_relay_stages["relay"])
 
 
 class ReleaseAndNightlyWorkflowTests(unittest.TestCase):

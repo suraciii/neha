@@ -27,6 +27,12 @@ from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
 
+_SCRIPTS_DIR = Path(__file__).resolve().parent
+if str(_SCRIPTS_DIR) not in sys.path:
+    sys.path.insert(0, str(_SCRIPTS_DIR))
+
+from verify_release_draft import expected_assets, required_manifest_artifacts
+
 
 IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable"
 MUTABLE_CACHE_CONTROL = "no-cache"
@@ -56,49 +62,12 @@ def parse_base_url(raw: str) -> tuple[str, str]:
 
 def expected_release_assets(version: str) -> tuple[str, ...]:
     """Exact 23-asset contract produced by `.github/workflows/release.yml`."""
-    return (
-        f"Neha-Setup-{version}.exe",
-        f"Neha-Setup-{version}.exe.blockmap",
-        "latest.yml",
-        f"Neha-{version}-mac-arm64.dmg",
-        f"Neha-{version}-mac-arm64.zip",
-        f"Neha-{version}-mac-arm64.zip.blockmap",
-        "latest-mac.yml",
-        f"Neha-{version}-release.apk",
-        "android-latest.json",
-        f"neha-v{version}-linux-x86_64.tar.gz",
-        f"neha-v{version}-linux-x86_64.tar.gz.sha256",
-        f"neha-v{version}-linux-aarch64.tar.gz",
-        f"neha-v{version}-linux-aarch64.tar.gz.sha256",
-        f"neha-v{version}-darwin-arm64.tar.gz",
-        f"neha-v{version}-darwin-arm64.tar.gz.sha256",
-        f"neha-v{version}-windows-x86_64.tar.gz",
-        f"neha-v{version}-windows-x86_64.tar.gz.sha256",
-        f"neha-relay-v{version}-linux-x86_64.tar.gz",
-        f"neha-relay-v{version}-linux-x86_64.tar.gz.sha256",
-        f"neha-relay-v{version}-linux-aarch64.tar.gz",
-        f"neha-relay-v{version}-linux-aarch64.tar.gz.sha256",
-        "manifest.json",
-        "manifest.json.sig",
-    )
+    return tuple(sorted(expected_assets(version)))
 
 
 def manifest_artifact_filenames(version: str) -> dict[str, str]:
     """Map every signed `manifest.json` artifact key to its release filename."""
-    return {
-        "x86_64-unknown-linux-gnu/cli": f"neha-v{version}-linux-x86_64.tar.gz",
-        "aarch64-unknown-linux-gnu/cli": f"neha-v{version}-linux-aarch64.tar.gz",
-        "aarch64-apple-darwin/cli": f"neha-v{version}-darwin-arm64.tar.gz",
-        "x86_64-pc-windows-msvc/cli": f"neha-v{version}-windows-x86_64.tar.gz",
-        "desktop/latest.yml": "latest.yml",
-        f"desktop/Neha-Setup-{version}.exe": f"Neha-Setup-{version}.exe",
-        f"desktop/Neha-Setup-{version}.exe.blockmap": f"Neha-Setup-{version}.exe.blockmap",
-        "desktop/latest-mac.yml": "latest-mac.yml",
-        f"desktop/Neha-{version}-mac-arm64.zip": f"Neha-{version}-mac-arm64.zip",
-        f"desktop/Neha-{version}-mac-arm64.zip.blockmap": f"Neha-{version}-mac-arm64.zip.blockmap",
-        "client/macos-arm64": f"Neha-{version}-mac-arm64.dmg",
-        "client/android": f"Neha-{version}-release.apk",
-    }
+    return required_manifest_artifacts(version)
 
 
 def desktop_immutable_assets(version: str) -> tuple[str, ...]:
