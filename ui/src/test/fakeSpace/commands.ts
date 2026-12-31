@@ -605,6 +605,7 @@ export class FakeCommands {
       case "run_list":
       case "run_trace":
       case "run_item_detail":
+      case "run_context":
         return runsCommand(ctx, name, args);
       case "mcp_tools":
       case "mcp_app_call":

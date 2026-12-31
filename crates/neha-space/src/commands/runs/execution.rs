@@ -1576,25 +1576,9 @@ pub(crate) fn offer_subagent_tools(
         offered.mcp.remove_containers_group();
         offered.screens = neha_bot::run::ScreenOffer::NONE;
         offered.interactive_widgets = false;
-        offered.tools.retain(|tool| match tool.name.as_str() {
-            neha_loop::tools::ASK_USER
-            | neha_loop::tools::HANDOFF_TO_BOT
-            | neha_loop::tools::REQUEST_CONTROL
-            | neha_loop::tools::PRESENT_CARD
-            | neha_loop::tools::PRESENT_WIDGET
-            | neha_loop::tools::REMEMBER
-            | neha_loop::tools::FORGET
-            | neha_loop::tools::SCHEDULE_WAKE
-            | neha_loop::tools::REQUEST_CREDENTIAL
-            | neha_loop::tools::CANVAS_EDIT => false,
-            name => {
-                !neha_loop::tools::is_screen(name)
-                    && !neha_loop::tools::is_automation(name)
-                    && !neha_loop::tools::is_space_management(name)
-                    && !neha_loop::tools::is_self_container(name)
-                    && !neha_loop::tools::is_task(name)
-            }
-        });
+        offered
+            .tools
+            .retain(|tool| neha_loop::tools::offered_to_subagent(&tool.name));
     } else if origin != neha::record::RunOrigin::ProcessEvent {
         offered.tools.extend(neha_loop::tools::subagent_specs());
     }

@@ -127,6 +127,10 @@ export function runsCommand(ctx: FakeContext, name: string, args: unknown): unkn
       if (!answer) throw refuseCommand("not_found", "no such Run item");
       return answer satisfies CommandResultMap["run_item_detail"];
     }
+    case "run_context": {
+      const asked = args as { run: string };
+      return { run: asked.run } satisfies CommandResultMap["run_context"];
+    }
   }
   throw new Error(`the fake Space cannot answer ${name}`);
 }

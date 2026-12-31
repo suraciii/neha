@@ -1751,6 +1751,10 @@ run: string, } } | { "name": "run_usage", "args": {
 /**
  * The run.
  */
+run: string, } } | { "name": "run_context", "args": {
+/**
+ * The run.
+ */
 run: string, } } | { "name": "run_stop", "args": {
 /**
  * The run.
@@ -3957,6 +3961,56 @@ archived?: boolean,
  * Whether this entity can be opened directly. Absent means yes.
  */
 navigable?: boolean, };
+
+/**
+ * The current context window composition of one Run.
+ *
+ * The four parts are read-only estimates scaled onto the measured input
+ * tokens of the last Step with usage, so they always sum to `used`.
+ */
+export type RunContextBreakdown = {
+/**
+ * The Step whose input usage measured the current context.
+ */
+step: number,
+/**
+ * The measured input tokens of that Step.
+ */
+used: number,
+/**
+ * The Model's context limit in tokens.
+ */
+limit: number,
+/**
+ * Fixed instructions and tools, scaled to `used`.
+ */
+fixed: number,
+/**
+ * Memory entries, scaled to `used`.
+ */
+memory: number,
+/**
+ * Conversation and attachments, scaled to `used`.
+ */
+conversation: number,
+/**
+ * Action results from earlier Steps, scaled to `used`.
+ */
+actions: number, };
+
+/**
+ * The answer to `run_context`.
+ */
+export type RunContextResult = {
+/**
+ * The Run.
+ */
+run: string,
+/**
+ * The current context composition, when the Run has measured input usage
+ * and a deterministically resolvable Model limit.
+ */
+context?: RunContextBreakdown, };
 
 /**
  * A successful creation can be followed by a separate instructions write.

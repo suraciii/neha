@@ -225,6 +225,7 @@ const ARGUMENT_COMMAND_NAMES = [
   "run_list",
   "run_trace",
   "run_item_detail",
+  "run_context",
   "run_stop",
   "subagent_list",
   "subagent_show",

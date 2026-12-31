@@ -8,6 +8,7 @@
 //! [`neha_bot::run::redaction`] and [`neha_bot::run::drafts`].
 
 mod computer;
+mod context;
 mod execution;
 mod mcp;
 mod read;
@@ -17,6 +18,7 @@ mod summary;
 
 // The surface this module offered before its split: `crate::commands` and the
 // command tests import these through `runs`.
+pub(crate) use self::context::run_context;
 pub(crate) use self::execution::{finish_quiet_run, finish_run, offered_tools};
 #[cfg(test)]
 pub(crate) use self::mcp::{

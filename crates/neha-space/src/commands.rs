@@ -253,7 +253,8 @@ use crate::commands::runs::{content_carries_vault, scrubbed_app_card, serialized
 #[cfg(test)]
 use crate::commands::runs::{distinct_forms, percent_encoded, redaction_spans};
 use crate::commands::runs::{
-    fill_run_summaries, run_item_detail, run_list, run_show, run_stop, run_trace, run_usage,
+    fill_run_summaries, run_context, run_item_detail, run_list, run_show, run_stop, run_trace,
+    run_usage,
 };
 #[cfg(test)]
 use crate::commands::runs::{history_messages, system_prompt, system_prompt_with_memories};
@@ -571,6 +572,7 @@ pub(crate) fn dispatch_class(command: &CommandCall) -> DispatchClass {
         | CommandCall::Search { .. }
         | CommandCall::RunShow { .. }
         | CommandCall::RunUsage { .. }
+        | CommandCall::RunContext { .. }
         | CommandCall::RunList { .. }
         | CommandCall::RunTrace { .. }
         | CommandCall::RunItemDetail { .. }

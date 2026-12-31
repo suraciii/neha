@@ -311,6 +311,25 @@ pub const NAMES: [&str; 101] = [
     DOCUMENT_NAMES[2],
 ];
 
+/// Whether a built-in tool stays offered to a Subagent Run.
+///
+/// A Subagent gets ordinary work tools without the ones that address the
+/// User, hold the desktop, govern the Bot, or schedule self-wakes.
+#[must_use]
+pub fn offered_to_subagent(name: &str) -> bool {
+    match name {
+        ASK_USER | HANDOFF_TO_BOT | REQUEST_CONTROL | PRESENT_CARD | PRESENT_WIDGET | REMEMBER
+        | FORGET | SCHEDULE_WAKE | REQUEST_CREDENTIAL | CANVAS_EDIT => false,
+        _ => {
+            !is_screen(name)
+                && !is_automation(name)
+                && !is_space_management(name)
+                && !is_self_container(name)
+                && !is_task(name)
+        }
+    }
+}
+
 /// Whether a built-in name is a Board Task operation.
 pub fn is_task(name: &str) -> bool {
     matches!(

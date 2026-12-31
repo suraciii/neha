@@ -293,6 +293,7 @@ impl RouteCommand for CommandCall {
             | CommandCall::RunStop { .. }
             | CommandCall::RunShow { .. }
             | CommandCall::RunUsage { .. }
+            | CommandCall::RunContext { .. }
             | CommandCall::RunList(_)
             | CommandCall::RunTrace(_)
             | CommandCall::RunItemDetail(_) => Routed::Runs(self),
