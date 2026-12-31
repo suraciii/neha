@@ -2686,7 +2686,16 @@ pub async fn execute_run<R: RunActionRuntime>(
     {
         LongRunCheckpoint::Subagent
     } else if pending.origin == RunOrigin::Automation {
-        LongRunCheckpoint::NoBackground
+        let can_background = state.read().is_ok_and(|state| {
+            state.runs.get(&pending.run).is_some_and(|run| {
+                state.local_trust_tier(run) == neha_record::state::LocalTrustTier::OwnerSchedule
+            })
+        });
+        if can_background {
+            LongRunCheckpoint::Interactive
+        } else {
+            LongRunCheckpoint::NoBackground
+        }
     } else {
         LongRunCheckpoint::Interactive
     };

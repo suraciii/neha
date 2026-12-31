@@ -17,6 +17,8 @@ use std::time::Duration;
 struct RecordingStore {
     events: std::sync::Mutex<Vec<Event>>,
     results: std::sync::Mutex<Vec<Value>>,
+    background_processes:
+        std::sync::Mutex<Vec<neha_record::store::background::BackgroundProcessRow>>,
     next_seq: std::sync::atomic::AtomicI64,
 }
 
@@ -25,6 +27,7 @@ impl RecordingStore {
         Self {
             events: std::sync::Mutex::new(Vec::new()),
             results: std::sync::Mutex::new(Vec::new()),
+            background_processes: std::sync::Mutex::new(Vec::new()),
             next_seq: std::sync::atomic::AtomicI64::new(1000),
         }
     }
@@ -90,6 +93,22 @@ impl AutomationAppend for RecordingStore {
                 false,
             ))
         })
+    }
+
+    fn automation_background_processes(
+        &self,
+        bot: Id,
+    ) -> BoxFuture<'_, Result<Vec<neha_record::store::background::BackgroundProcessRow>, StoreError>>
+    {
+        let rows: Vec<_> = self
+            .background_processes
+            .lock()
+            .expect("background processes")
+            .iter()
+            .filter(|row| row.bot_id == bot)
+            .cloned()
+            .collect();
+        Box::pin(async move { Ok(rows) })
     }
 }
 
@@ -1792,5 +1811,115 @@ async fn automation_admission_reads_hot_space_limits_and_operator_ceilings() {
     assert!(matches!(
         ops.admission(&work, false, None, false).await.unwrap(),
         Admission::Skip(AutomationSkipReason::Throttled, None)
+    ));
+}
+
+#[tokio::test]
+async fn automation_admission_treats_surviving_background_process_as_active() {
+    use neha_record::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
+
+    let harness = AutomationHarness::new();
+    let work = harness.insert_work(daily("09:00"));
+    let origin_run = Id::new();
+    let mut run = run_view(
+        work.work,
+        harness.bot,
+        harness.chat,
+        harness.user,
+        RunStatus::Succeeded,
+    );
+    run.id = origin_run;
+    run.seq = Seq::from_i64(1).unwrap();
+    harness.state.write().unwrap().runs.insert(origin_run, run);
+
+    let mut row = BackgroundProcessRow {
+        computer_id: Id::new(),
+        session_id: "bg-audit-1".to_owned(),
+        bot_id: harness.bot,
+        chat_id: harness.chat,
+        thread_id: None,
+        origin_message_id: Id::new(),
+        origin_run_id: Some(origin_run),
+        externally_tainted: false,
+        acting_user_id: harness.user,
+        owner_key: "owner".to_owned(),
+        label: "Main audit".to_owned(),
+        command_summary: "agy --mode plan".to_owned(),
+        cwd: "/repo".to_owned(),
+        pty: false,
+        notify_on_exit: true,
+        watch_id: None,
+        watch_idle_secs: None,
+        watch_max_secs: None,
+        consecutive_auto_wakes: 0,
+        status: BackgroundProcessStatus::Running,
+        exit_code: None,
+        created_at: 1,
+        updated_at: 1,
+        exited_at: None,
+        expires_at: None,
+        agent_tool: Some("agy".to_owned()),
+        agent_session_id: None,
+        conversation_snapshot: None,
+    };
+    harness
+        .store
+        .background_processes
+        .lock()
+        .unwrap()
+        .push(row.clone());
+
+    let ops = harness.ops();
+    assert!(matches!(
+        ops.admission(&work, true, None, false).await.unwrap(),
+        Admission::Skip(AutomationSkipReason::Active, None)
+    ));
+
+    // Once the background process exits, an active ProcessEvent wake Run
+    // derived from the same Automation still prevents an overlapping tick.
+    row.status = BackgroundProcessStatus::Exited;
+    row.exit_code = Some(0);
+    harness.store.background_processes.lock().unwrap()[0] = row;
+
+    let wake_run_id = Id::new();
+    let mut wake_run = run_view(
+        work.work,
+        harness.bot,
+        harness.chat,
+        harness.user,
+        RunStatus::Running,
+    );
+    wake_run.id = wake_run_id;
+    wake_run.origin = RunOrigin::ProcessEvent;
+    wake_run.automation = None;
+    wake_run.origin_automation = Some(work.work);
+    wake_run.seq = Seq::from_i64(2).unwrap();
+    harness
+        .state
+        .write()
+        .unwrap()
+        .runs
+        .insert(wake_run_id, wake_run);
+    assert!(
+        matches!(
+            ops.admission(&work, true, None, false).await.unwrap(),
+            Admission::Skip(AutomationSkipReason::Active, None)
+        ),
+        "an active ProcessEvent wake Run with origin_automation must prevent overlap"
+    );
+
+    // Once both the background process and its wake Run finish, the next tick
+    // is admitted normally.
+    harness
+        .state
+        .write()
+        .unwrap()
+        .runs
+        .get_mut(&wake_run_id)
+        .unwrap()
+        .status = RunStatus::Succeeded;
+    assert!(matches!(
+        ops.admission(&work, true, None, false).await.unwrap(),
+        Admission::Ready
     ));
 }

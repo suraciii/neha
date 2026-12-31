@@ -1,11 +1,15 @@
 import { createSignal, onSettled, Show, untrack } from "solid-js";
-import type { Group } from "@/shared/api";
+import type { Commands, Group } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import DialogShell from "@/shared/ui/DialogShell";
 import { Field, Input } from "@/shared/ui/Field";
+import { ContainerAutomations } from "@/widgets/container-automations";
 
 interface GroupSettingsSheetProps {
   group: Group;
+  commands?: Commands;
+  // Opens the Space Automations view when the Group has Automations attached.
+  onOpenAutomations?: () => void;
   // Saves the name and the description; an empty description clears it. A
   // refusal comes back in the reader's words and keeps the sheet open.
   onSave: (name: string, description: string) => Promise<string | null>;
@@ -87,6 +91,15 @@ export default function GroupSettingsSheet(props: GroupSettingsSheetProps) {
           <p class="field__error" role="alert">
             {said()}
           </p>
+        )}
+      </Show>
+      <Show when={props.onOpenAutomations}>
+        {(openAutomations) => (
+          <ContainerAutomations
+            containerId={props.group.id}
+            commands={props.commands}
+            onManage={openAutomations()}
+          />
         )}
       </Show>
     </DialogShell>

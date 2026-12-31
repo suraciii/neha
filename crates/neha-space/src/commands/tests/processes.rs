@@ -882,6 +882,244 @@ async fn a_stopped_process_exit_wake_reports_a_user_stop() {
     assert_eq!(kept.status, BackgroundProcessStatus::Exited);
 }
 
+/// A 1:1 Chat clean Schedule Automation starts its background process without
+/// a stored anchor Message in `messages`; its exit wake must still queue a
+/// ProcessEvent Run that preserves OwnerSchedule trust.
+#[tokio::test(flavor = "multi_thread")]
+async fn chat_schedule_automation_background_process_wakes_without_stored_anchor_message() {
+    let fixture = Fixture::open().await;
+    let work = Id::new();
+    let origin_run = Id::new();
+    let run_command = Id::new();
+    let synthetic_message = Id::new();
+    // `fixture.member` owns `fixture.computer`, `fixture.bot_member`, and
+    // `fixture.chat_member`, forming a clean solo owner environment.
+    fixture
+        .space
+        .record(
+            Id::new(),
+            "chat-automation-bg-wake",
+            vec![
+                EventDraft::new(
+                    EventKind::AutomationAdded,
+                    Author::Bot(fixture.bot_member),
+                    json!({
+                        "work": work,
+                        "bot": fixture.bot_member,
+                        "conversation": fixture.chat_member,
+                        "creator": fixture.member,
+                        "name": "Nightly check",
+                        "prompt": "Check origin/main",
+                        "trigger": {
+                            "kind": "schedule",
+                            "every_seconds": 3600,
+                        },
+                        "time_zone": "UTC",
+                    }),
+                )
+                .acting(fixture.member),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(fixture.bot_member),
+                    json!({
+                        "run": origin_run,
+                        "chat": fixture.chat_member,
+                        "bot": fixture.bot_member,
+                        "command": run_command,
+                        "message": synthetic_message,
+                        "allow_silent": true,
+                        "origin": "automation",
+                        "automation": work,
+                        "automation_instruction": "Check origin/main",
+                    }),
+                )
+                .acting(fixture.member),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(fixture.bot_member),
+                    json!({
+                        "run": origin_run,
+                        "chat": fixture.chat_member,
+                        "bot": fixture.bot_member,
+                        "command": run_command,
+                        "message": synthetic_message,
+                    }),
+                )
+                .acting(fixture.member),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let mut process = row(
+        fixture.computer,
+        fixture.bot_member,
+        fixture.chat_member,
+        fixture.member,
+        "auto-1",
+        "nightly audit",
+    );
+    process.origin_message_id = synthetic_message;
+    process.origin_run_id = Some(origin_run);
+    fixture
+        .space
+        .plane
+        .store
+        .processes()
+        .insert_background_process(process.clone())
+        .await
+        .unwrap();
+    fixture.space.plane.process_sessions().opened_background(
+        fixture.computer,
+        fixture.bot_member,
+        &process.owner_key,
+        "auto-1",
+        Some(std::sync::Arc::new(LaunchSecrets::default())),
+    );
+
+    let scope = neha_bot::process_events::EventScope::from_deps(fixture.space.deps());
+    neha_bot::process_events::handle(
+        &scope,
+        fixture.computer,
+        neha_bot::process_events::PendingEvent::Ended(neha_computer::SessionEnded {
+            bot: fixture.bot_member.to_string(),
+            run: origin_run.to_string(),
+            session: "auto-1".to_owned(),
+            owner_key: Some(process.owner_key.clone()),
+            exit_code: Some(0),
+            signal: None,
+            stop_reason: None,
+            snapshot: Some("audit complete\n".to_owned()),
+        }),
+    )
+    .await;
+
+    let input = wake_input(&fixture.space, "auto-1").expect(
+        "1:1 Chat Schedule Automation exit wake must queue without a stored anchor Message",
+    );
+    assert!(input.contains("audit complete"), "{input}");
+
+    let wake_run_id = {
+        let state = fixture.space.state.read().unwrap();
+        let wake_run = state
+            .runs
+            .values()
+            .find(|run| run.origin == neha::record::RunOrigin::ProcessEvent)
+            .expect("a ProcessEvent wake Run must be started");
+        assert_eq!(
+            state.local_trust_tier(wake_run),
+            neha_record::state::LocalTrustTier::OwnerSchedule,
+            "a clean 1:1 Chat Schedule Automation wake must preserve OwnerSchedule trust"
+        );
+        wake_run.id
+    };
+
+    // A 2nd-hop background process started from the first ProcessEvent wake
+    // Run inherits the same synthetic anchor message and must also wake with
+    // OwnerSchedule trust.
+    let mut second = row(
+        fixture.computer,
+        fixture.bot_member,
+        fixture.chat_member,
+        fixture.member,
+        "auto-2",
+        "nightly follow-up",
+    );
+    second.origin_message_id = synthetic_message;
+    second.origin_run_id = Some(wake_run_id);
+    fixture
+        .space
+        .plane
+        .store
+        .processes()
+        .insert_background_process(second.clone())
+        .await
+        .unwrap();
+    fixture.space.plane.process_sessions().opened_background(
+        fixture.computer,
+        fixture.bot_member,
+        &second.owner_key,
+        "auto-2",
+        Some(std::sync::Arc::new(LaunchSecrets::default())),
+    );
+    neha_bot::process_events::handle(
+        &scope,
+        fixture.computer,
+        neha_bot::process_events::PendingEvent::Ended(neha_computer::SessionEnded {
+            bot: fixture.bot_member.to_string(),
+            run: wake_run_id.to_string(),
+            session: "auto-2".to_owned(),
+            owner_key: Some(second.owner_key.clone()),
+            exit_code: Some(0),
+            signal: None,
+            stop_reason: None,
+            snapshot: Some("follow-up complete\n".to_owned()),
+        }),
+    )
+    .await;
+    let second_input = wake_input(&fixture.space, "auto-2")
+        .expect("2nd-hop 1:1 Chat Schedule Automation wake must queue");
+    assert!(
+        second_input.contains("follow-up complete"),
+        "{second_input}"
+    );
+    {
+        let state = fixture.space.state.read().unwrap();
+        let second_wake = state
+            .runs
+            .values()
+            .find(|run| {
+                run.origin == neha::record::RunOrigin::ProcessEvent && run.id != wake_run_id
+            })
+            .expect("second ProcessEvent wake Run must be started");
+        assert_eq!(
+            state.local_trust_tier(second_wake),
+            neha_record::state::LocalTrustTier::OwnerSchedule,
+            "2nd-hop clean Schedule Automation wake must preserve OwnerSchedule trust"
+        );
+    }
+
+    // A missing-anchor row without a verified Automation origin_run_id must
+    // still fail closed and queue no wake.
+    let mut forged = row(
+        fixture.computer,
+        fixture.bot_member,
+        fixture.chat_member,
+        fixture.member,
+        "auto-forged",
+        "forged wake",
+    );
+    forged.origin_message_id = Id::new();
+    forged.origin_run_id = None;
+    fixture
+        .space
+        .plane
+        .store
+        .processes()
+        .insert_background_process(forged.clone())
+        .await
+        .unwrap();
+    neha_bot::process_events::handle(
+        &scope,
+        fixture.computer,
+        neha_bot::process_events::PendingEvent::Ended(neha_computer::SessionEnded {
+            bot: fixture.bot_member.to_string(),
+            run: Id::new().to_string(),
+            session: "auto-forged".to_owned(),
+            owner_key: Some(forged.owner_key.clone()),
+            exit_code: Some(0),
+            signal: None,
+            stop_reason: None,
+            snapshot: Some("should not wake\n".to_owned()),
+        }),
+    )
+    .await;
+    assert!(
+        wake_input(&fixture.space, "auto-forged").is_none(),
+        "a missing-anchor row without verified Automation origin must not wake"
+    );
+}
+
 /// A stop that removes the session from the Computer before `ProcessEnded`
 /// arrives still wakes as a user stop when calibration records the end.
 #[tokio::test(flavor = "multi_thread")]

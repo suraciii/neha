@@ -270,24 +270,63 @@ enum PlannedMemoryWrite {
     Unchanged { output: String },
 }
 
-/// Refusal returned when a non-User Run attempts to mutate long-term Memory.
+/// Refusal returned when a non-User Run attempts to mutate long-term Memory
+/// without clean owner-trusted standing.
 pub(crate) const NON_USER_RUN_MEMORY_REFUSAL: &str = "the memory write changed nothing: memory \
-    can only be updated in a Run started by a User message; mention anything worth remembering in \
-    your reply so the User can decide";
+    can only be updated in a Run started by a User message (or clean, untainted owner-trusted \
+    notes); mention anything worth remembering in your reply so the User can decide";
 
-/// Returns whether a Run with `origin` may write or remove Memory entries
-/// through memory tools (`remember` / `forget`) or silent compaction flushes.
+/// Refusal returned when a non-User Run attempts to add or forget a Guideline
+/// (`MemoryKind::Rule`).
+pub(crate) const NON_USER_RUN_RULE_MEMORY_REFUSAL: &str = "the memory write changed nothing: \
+    guidelines can only be changed in a Run started by a User message; save working facts as a \
+    note or mention guideline changes in your reply so the User can decide";
+
+/// Returns whether a Run with `origin` may write or remove Guideline (`Rule`)
+/// Memory entries or run silent compaction memory flushes.
 ///
-/// Only User-initiated Runs may mutate long-term memory; background wakes,
-/// automations, subagents, and Board task runs report durable suggestions in
-/// their reply instead of altering memory silently.
+/// Guidelines and silent compaction flushes stay strictly User-initiated so
+/// unattended or delegated Runs never rewrite standing behavioral rules.
 #[must_use]
 pub const fn origin_may_mutate_memory(origin: RunOrigin) -> bool {
     matches!(origin, RunOrigin::User)
 }
 
+/// Returns whether `run` may write or forget Bot working Notes (`MemoryKind::Note`).
+///
+/// User-initiated Runs always pass (subject to external-taint auto-review in
+/// the loop). Non-User Runs may update Notes only when they are non-Subagent,
+/// non-quiet, free of external taint, and hold owner-trusted standing
+/// (`OwnerWatched` or `OwnerSchedule`) — letting clean Schedule Automations,
+/// Board Tasks, and ProcessEvent wakes keep working notes without external
+/// state files while blocking Watchers, Webhooks, Subagents, and externally
+/// tainted runs from altering durable memory.
+#[must_use]
+pub fn run_may_mutate_note(
+    state: &State,
+    run: &neha_record::state::RunView,
+    external_taint: bool,
+) -> bool {
+    if origin_may_mutate_memory(run.origin) {
+        return true;
+    }
+    if external_taint
+        || run.external_taint == Some(true)
+        || run.quiet
+        || run.subagent.is_some()
+        || matches!(run.origin, RunOrigin::Subagent)
+    {
+        return false;
+    }
+    matches!(
+        state.local_trust_tier(run),
+        neha_record::state::LocalTrustTier::OwnerWatched
+            | neha_record::state::LocalTrustTier::OwnerSchedule
+    )
+}
+
 /// Plans one memory tool call against Hot `state` and SQL-fetched `entries`
-/// for `bot`.
+/// for `bot`, using the Run's recorded external taint state.
 pub fn plan_memory_with_entries(
     state: &State,
     entries: &[MemoryView],
@@ -297,22 +336,63 @@ pub fn plan_memory_with_entries(
     run: Id,
     request: &MemoryCall,
 ) -> MemoryWrite {
+    let external_taint = state
+        .runs
+        .get(&run)
+        .is_some_and(|run_view| run_view.external_taint == Some(true));
+    plan_memory_with_entries_for_taint(
+        state,
+        entries,
+        bot,
+        acting,
+        chat,
+        run,
+        request,
+        external_taint,
+    )
+}
+
+/// Plans one memory tool call against Hot `state` and SQL-fetched `entries`
+/// for `bot`, enforcing the live `external_taint` flag from the running loop.
+#[allow(clippy::too_many_arguments)]
+pub fn plan_memory_with_entries_for_taint(
+    state: &State,
+    entries: &[MemoryView],
+    bot: Id,
+    acting: Id,
+    chat: Id,
+    run: Id,
+    request: &MemoryCall,
+    external_taint: bool,
+) -> MemoryWrite {
     let Some(bot_view) = state.bots.get(&bot) else {
         return MemoryWrite::Nothing("the Bot is gone".to_owned());
     };
+    let mut forget_notes_only = false;
     // `Recorder::memory` verifies `run` is present in `state.runs` before
     // calling here; standalone planner unit tests may pass a synthetic `run`
-    // without a `RunQueued` event, so `.is_some_and` enforces the gate for
+    // without a `RunQueued` event, so `.is_some()` enforces the gate for
     // every recorded Run while keeping those unit fixtures focused.
-    if matches!(
-        request,
-        MemoryCall::Remember { .. } | MemoryCall::Forget { .. }
-    ) && state
-        .runs
-        .get(&run)
-        .is_some_and(|run_view| !origin_may_mutate_memory(run_view.origin))
-    {
-        return MemoryWrite::Nothing(NON_USER_RUN_MEMORY_REFUSAL.to_owned());
+    if let Some(run_view) = state.runs.get(&run) {
+        match request {
+            MemoryCall::Remember { kind, .. } => {
+                if *kind == MemoryKind::Rule && !origin_may_mutate_memory(run_view.origin) {
+                    return MemoryWrite::Nothing(NON_USER_RUN_RULE_MEMORY_REFUSAL.to_owned());
+                }
+                if *kind == MemoryKind::Note
+                    && !run_may_mutate_note(state, run_view, external_taint)
+                {
+                    return MemoryWrite::Nothing(NON_USER_RUN_MEMORY_REFUSAL.to_owned());
+                }
+            }
+            MemoryCall::Forget { .. } if !origin_may_mutate_memory(run_view.origin) => {
+                if !run_may_mutate_note(state, run_view, external_taint) {
+                    return MemoryWrite::Nothing(NON_USER_RUN_MEMORY_REFUSAL.to_owned());
+                }
+                forget_notes_only = true;
+            }
+            _ => {}
+        }
     }
     let owner = bot_view.owner;
     match request {
@@ -333,6 +413,7 @@ pub fn plan_memory_with_entries(
             chat,
             ids,
             text.as_deref(),
+            forget_notes_only,
         ),
         MemoryCall::List => MemoryWrite::Nothing(list_memories_output_with_entries(
             state, entries, bot, acting, chat, owner,
@@ -745,6 +826,7 @@ fn plan_forget_with_entries(
     chat: Id,
     ids: &[Id],
     text: Option<&str>,
+    notes_only: bool,
 ) -> MemoryWrite {
     let mut targets: Vec<&MemoryView> = Vec::new();
     let mut seen = std::collections::HashSet::new();
@@ -759,6 +841,9 @@ fn plan_forget_with_entries(
         };
         if entry.superseded {
             continue;
+        }
+        if notes_only && entry.kind == MemoryKind::Rule {
+            return MemoryWrite::Nothing(NON_USER_RUN_RULE_MEMORY_REFUSAL.to_owned());
         }
         if !may_touch_memory(entry, state, acting, chat, owner) {
             return MemoryWrite::Nothing(format!(
@@ -775,6 +860,9 @@ fn plan_forget_with_entries(
             .iter()
             .filter(|entry| entry.bot == bot && !entry.superseded && !state.memory_orphaned(entry))
         {
+            if notes_only && entry.kind == MemoryKind::Rule {
+                continue;
+            }
             if entry.text.trim() == text
                 && state.reads_memory(entry, acting)
                 && may_touch_memory(entry, state, acting, chat, owner)
@@ -1020,145 +1108,371 @@ mod tests {
     }
 
     #[test]
-    fn only_user_initiated_runs_may_mutate_memory_through_tools() {
+    fn memory_mutation_gate_separates_rules_and_clean_owner_trusted_notes() {
         use neha::record::RunOrigin;
         use neha_loop::tools::MemoryCall;
 
         use super::{
-            NON_USER_RUN_MEMORY_REFUSAL, origin_may_mutate_memory, plan_memory_with_entries,
+            NON_USER_RUN_MEMORY_REFUSAL, NON_USER_RUN_RULE_MEMORY_REFUSAL,
+            origin_may_mutate_memory, plan_memory_with_entries, plan_memory_with_entries_for_taint,
         };
 
         let (mut state, owner, bot, chat, _) = owner_chat_state();
-        let existing_id = Id::new();
-        let existing = MemoryView {
-            memory: existing_id,
-            bot,
-            kind: MemoryKind::Note,
-            scope: MemoryScope::Owner,
-            scope_id: None,
-            author: bot,
-            author_bot: true,
-            acting: owner,
-            source: Id::new(),
-            source_kind: MemorySourceKind::Run,
-            text: "Build uses cargo.".to_owned(),
-            superseded: false,
-            superseded_by: None,
-            at: Timestamp::UNIX_EPOCH,
-            seq: Seq::from_i64(5).unwrap(),
-        };
-
-        let cases = [
-            (RunOrigin::User, true),
-            (RunOrigin::ProcessEvent, false),
-            (RunOrigin::Automation, false),
-            (RunOrigin::Subagent, false),
-            (RunOrigin::SubagentDelivery, false),
-            (RunOrigin::BoardTask, false),
+        let existing_note_id = Id::new();
+        let existing_rule_id = Id::new();
+        let existing_entries = vec![
+            MemoryView {
+                memory: existing_note_id,
+                bot,
+                kind: MemoryKind::Note,
+                scope: MemoryScope::Owner,
+                scope_id: None,
+                author: bot,
+                author_bot: true,
+                acting: owner,
+                source: Id::new(),
+                source_kind: MemorySourceKind::Run,
+                text: "Build uses cargo.".to_owned(),
+                superseded: false,
+                superseded_by: None,
+                at: Timestamp::UNIX_EPOCH,
+                seq: Seq::from_i64(5).unwrap(),
+            },
+            MemoryView {
+                memory: existing_rule_id,
+                bot,
+                kind: MemoryKind::Rule,
+                scope: MemoryScope::Owner,
+                scope_id: None,
+                author: owner,
+                author_bot: false,
+                acting: owner,
+                source: Id::new(),
+                source_kind: MemorySourceKind::Run,
+                text: "Keep answers brief.".to_owned(),
+                superseded: false,
+                superseded_by: None,
+                at: Timestamp::UNIX_EPOCH,
+                seq: Seq::from_i64(6).unwrap(),
+            },
         ];
 
-        for (index, (origin, allowed)) in cases.into_iter().enumerate() {
-            let expected = match origin {
-                RunOrigin::User => true,
-                RunOrigin::ProcessEvent
-                | RunOrigin::Automation
-                | RunOrigin::Subagent
-                | RunOrigin::SubagentDelivery
-                | RunOrigin::BoardTask => false,
-            };
-            assert_eq!(allowed, expected, "{origin:?}");
-            assert_eq!(origin_may_mutate_memory(origin), allowed, "{origin:?}");
+        // Register a clean owner Schedule Automation and a Watcher Automation.
+        let schedule_work = Id::new();
+        let watcher_work = Id::new();
+        state
+            .apply(&Event {
+                seq: Seq::from_i64(7).unwrap(),
+                kind: EventKind::AutomationAdded,
+                version: KIND_VERSION,
+                at: Timestamp::UNIX_EPOCH,
+                author: Author::Bot(bot),
+                acting: Some(owner),
+                command: Some(Id::new()),
+                data: json!({
+                    "work": schedule_work,
+                    "bot": bot,
+                    "conversation": chat,
+                    "creator": owner,
+                    "name": "Main audit",
+                    "prompt": "Check origin/main",
+                    "trigger": { "kind": "schedule", "every_seconds": 3600 },
+                    "time_zone": "UTC",
+                }),
+            })
+            .unwrap();
+        state
+            .apply(&Event {
+                seq: Seq::from_i64(8).unwrap(),
+                kind: EventKind::AutomationAdded,
+                version: KIND_VERSION,
+                at: Timestamp::UNIX_EPOCH,
+                author: Author::Bot(bot),
+                acting: Some(owner),
+                command: Some(Id::new()),
+                data: json!({
+                    "work": watcher_work,
+                    "bot": bot,
+                    "conversation": chat,
+                    "creator": owner,
+                    "name": "Watch disk",
+                    "prompt": "Report disk",
+                    "trigger": { "kind": "watch", "command": "df -h", "every_seconds": 900 },
+                    "time_zone": "UTC",
+                }),
+            })
+            .unwrap();
+
+        let cases: &[(&str, RunOrigin, serde_json::Value, bool, bool, bool)] = &[
+            ("user", RunOrigin::User, json!({}), true, true, false),
+            (
+                "board-task-clean",
+                RunOrigin::BoardTask,
+                json!({}),
+                false,
+                true,
+                false,
+            ),
+            (
+                "board-task-tainted",
+                RunOrigin::BoardTask,
+                json!({}),
+                false,
+                false,
+                true,
+            ),
+            (
+                "schedule-clean",
+                RunOrigin::Automation,
+                json!({ "automation": schedule_work }),
+                false,
+                true,
+                false,
+            ),
+            (
+                "schedule-tainted",
+                RunOrigin::Automation,
+                json!({ "automation": schedule_work }),
+                false,
+                false,
+                true,
+            ),
+            (
+                "watcher",
+                RunOrigin::Automation,
+                json!({ "automation": watcher_work }),
+                false,
+                false,
+                false,
+            ),
+            (
+                "process-event-schedule-clean",
+                RunOrigin::ProcessEvent,
+                json!({ "origin_automation": schedule_work, "external_taint": false }),
+                false,
+                true,
+                false,
+            ),
+            (
+                "process-event-unattended",
+                RunOrigin::ProcessEvent,
+                json!({}),
+                false,
+                false,
+                false,
+            ),
+            (
+                "subagent",
+                RunOrigin::Subagent,
+                json!({ "subagent": Id::new(), "subagent_title": "Child" }),
+                false,
+                false,
+                false,
+            ),
+            (
+                "subagent-delivery-unattended",
+                RunOrigin::SubagentDelivery,
+                json!({}),
+                false,
+                false,
+                false,
+            ),
+        ];
+
+        for (index, &(label, origin, ref extra, rule_allowed, note_allowed, live_taint)) in
+            cases.iter().enumerate()
+        {
+            assert_eq!(origin_may_mutate_memory(origin), rule_allowed, "{label}");
             let run = Id::new();
+            let mut data = json!({
+                "run": run,
+                "chat": chat,
+                "bot": bot,
+                "command": Id::new(),
+                "message": Id::new(),
+                "origin": origin,
+            });
+            if let (Some(target), Some(patch)) = (data.as_object_mut(), extra.as_object()) {
+                for (k, v) in patch {
+                    target.insert(k.clone(), v.clone());
+                }
+            }
             state
                 .apply(&Event {
-                    seq: Seq::from_i64(10 + index as i64).unwrap(),
+                    seq: Seq::from_i64(20 + index as i64).unwrap(),
                     kind: EventKind::RunQueued,
                     version: KIND_VERSION,
                     at: Timestamp::UNIX_EPOCH,
                     author: Author::User(owner),
                     acting: Some(owner),
                     command: Some(Id::new()),
-                    data: json!({
-                        "run": run,
-                        "chat": chat,
-                        "bot": bot,
-                        "command": Id::new(),
-                        "message": Id::new(),
-                        "origin": origin,
-                    }),
+                    data,
                 })
                 .unwrap();
 
-            for kind in [MemoryKind::Rule, MemoryKind::Note] {
-                let write = plan_memory_with_entries(
-                    state.hot(),
-                    std::slice::from_ref(&existing),
-                    bot,
-                    owner,
-                    chat,
-                    run,
-                    &MemoryCall::Remember {
-                        kind,
-                        scope: None,
-                        text: format!("entry for {origin:?} {kind:?}"),
-                        replaces: Vec::new(),
-                    },
+            // Remember Rule: strictly User only.
+            let rule_write = plan_memory_with_entries_for_taint(
+                state.hot(),
+                &existing_entries,
+                bot,
+                owner,
+                chat,
+                run,
+                &MemoryCall::Remember {
+                    kind: MemoryKind::Rule,
+                    scope: None,
+                    text: format!("rule for {label}"),
+                    replaces: Vec::new(),
+                },
+                live_taint,
+            );
+            if rule_allowed {
+                assert!(
+                    matches!(rule_write, MemoryWrite::Add { .. }),
+                    "{label} Rule should succeed"
                 );
-                if allowed {
-                    assert!(
-                        matches!(write, MemoryWrite::Add { .. }),
-                        "{origin:?} {kind:?} should succeed"
-                    );
-                } else {
-                    match write {
-                        MemoryWrite::Nothing(message) => {
-                            assert_eq!(
-                                message, NON_USER_RUN_MEMORY_REFUSAL,
-                                "{origin:?} {kind:?} must return the non-User refusal"
-                            );
-                        }
-                        MemoryWrite::Add { .. } | MemoryWrite::Remove { .. } => {
-                            panic!("{origin:?} {kind:?} must be refused");
-                        }
+            } else {
+                match rule_write {
+                    MemoryWrite::Nothing(message) => {
+                        assert_eq!(
+                            message, NON_USER_RUN_RULE_MEMORY_REFUSAL,
+                            "{label} Rule must return the non-User rule refusal"
+                        );
+                    }
+                    MemoryWrite::Add { .. } | MemoryWrite::Remove { .. } => {
+                        panic!("{label} Rule must be refused")
                     }
                 }
             }
 
-            let forget = plan_memory_with_entries(
+            // Remember Note: allowed for User and clean OwnerWatched/OwnerSchedule.
+            let note_write = plan_memory_with_entries_for_taint(
                 state.hot(),
-                std::slice::from_ref(&existing),
+                &existing_entries,
+                bot,
+                owner,
+                chat,
+                run,
+                &MemoryCall::Remember {
+                    kind: MemoryKind::Note,
+                    scope: None,
+                    text: format!("note for {label}"),
+                    replaces: Vec::new(),
+                },
+                live_taint,
+            );
+            if note_allowed {
+                assert!(
+                    matches!(note_write, MemoryWrite::Add { .. }),
+                    "{label} Note should succeed"
+                );
+            } else {
+                match note_write {
+                    MemoryWrite::Nothing(message) => {
+                        assert_eq!(
+                            message, NON_USER_RUN_MEMORY_REFUSAL,
+                            "{label} Note must return the non-User refusal"
+                        );
+                    }
+                    MemoryWrite::Add { .. } | MemoryWrite::Remove { .. } => {
+                        panic!("{label} Note must be refused")
+                    }
+                }
+            }
+
+            // Forget Note follows note_allowed.
+            let forget_note = plan_memory_with_entries_for_taint(
+                state.hot(),
+                &existing_entries,
                 bot,
                 owner,
                 chat,
                 run,
                 &MemoryCall::Forget {
-                    ids: vec![existing_id],
+                    ids: vec![existing_note_id],
                     text: None,
                 },
+                live_taint,
             );
-            if allowed {
+            if note_allowed {
                 assert!(
-                    matches!(forget, MemoryWrite::Remove { .. }),
-                    "{origin:?} forget should succeed"
+                    matches!(forget_note, MemoryWrite::Remove { .. }),
+                    "{label} forget Note should succeed"
                 );
             } else {
-                match forget {
-                    MemoryWrite::Nothing(message) => {
-                        assert_eq!(
-                            message, NON_USER_RUN_MEMORY_REFUSAL,
-                            "{origin:?} forget must return the non-User refusal"
-                        );
-                    }
-                    MemoryWrite::Add { .. } | MemoryWrite::Remove { .. } => {
-                        panic!("{origin:?} forget must be refused");
-                    }
-                }
+                assert!(
+                    matches!(forget_note, MemoryWrite::Nothing(ref m) if m == NON_USER_RUN_MEMORY_REFUSAL),
+                    "{label} forget Note must be refused"
+                );
+            }
+
+            // Forget Rule is strictly User only even when note_allowed is true,
+            // whether addressed by id or by text, and Note may never replace a Rule.
+            let forget_rule = plan_memory_with_entries_for_taint(
+                state.hot(),
+                &existing_entries,
+                bot,
+                owner,
+                chat,
+                run,
+                &MemoryCall::Forget {
+                    ids: vec![existing_rule_id],
+                    text: None,
+                },
+                live_taint,
+            );
+            if rule_allowed {
+                assert!(
+                    matches!(forget_rule, MemoryWrite::Remove { .. }),
+                    "{label} forget Rule should succeed"
+                );
+            } else {
+                assert!(
+                    matches!(forget_rule, MemoryWrite::Nothing(_)),
+                    "{label} forget Rule must be refused"
+                );
+                let forget_rule_by_text = plan_memory_with_entries_for_taint(
+                    state.hot(),
+                    &existing_entries,
+                    bot,
+                    owner,
+                    chat,
+                    run,
+                    &MemoryCall::Forget {
+                        ids: Vec::new(),
+                        text: Some("Keep answers brief.".to_owned()),
+                    },
+                    live_taint,
+                );
+                assert!(
+                    matches!(forget_rule_by_text, MemoryWrite::Nothing(_)),
+                    "{label} forget Rule by text must not remove Guidelines"
+                );
+                let replace_rule_with_note = plan_memory_with_entries_for_taint(
+                    state.hot(),
+                    &existing_entries,
+                    bot,
+                    owner,
+                    chat,
+                    run,
+                    &MemoryCall::Remember {
+                        kind: MemoryKind::Note,
+                        scope: None,
+                        text: "override attempt".to_owned(),
+                        replaces: vec![existing_rule_id],
+                    },
+                    live_taint,
+                );
+                assert!(
+                    matches!(replace_rule_with_note, MemoryWrite::Nothing(_)),
+                    "{label} Note write must never replace an existing Rule"
+                );
             }
 
             // Reading memories stays allowed regardless of RunOrigin.
             let list = plan_memory_with_entries(
                 state.hot(),
-                std::slice::from_ref(&existing),
+                &existing_entries,
                 bot,
                 owner,
                 chat,
@@ -1169,11 +1483,11 @@ mod tests {
                 MemoryWrite::Nothing(output) => {
                     assert!(
                         output.contains("Build uses cargo."),
-                        "{origin:?} list_memories stays readable: {output}"
+                        "{label} list_memories stays readable: {output}"
                     );
                 }
                 MemoryWrite::Add { .. } | MemoryWrite::Remove { .. } => {
-                    panic!("{origin:?} list_memories returned unexpected write");
+                    panic!("{label} list_memories returned unexpected write");
                 }
             }
         }
