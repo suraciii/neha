@@ -64,7 +64,8 @@ impl HostStore {
 
     /// Takes the cross-process maintenance lease for one compute pool.
     ///
-    /// The default pool keeps the existing `(734_220_099, hashtext(schema))`
+    /// The default pool keeps the existing
+    /// ([`neha_sql::advisory_locks::HOST_MAINTENANCE_LOCK`], `hashtext(schema)`)
     /// lock key, so Pods of the previous release and this one stay mutually
     /// exclusive on the default pool. Every other pool adds its name to the
     /// hash input, so distinct pools run their maintenance concurrently.

@@ -793,13 +793,13 @@ impl SpaceServer {
     #[cfg(feature = "test-support")]
     #[doc(hidden)]
     pub async fn open_with(options: SpaceOptions) -> Result<Self, ServerError> {
-        Self::open_with_inner(options).await
+        Box::pin(Self::open_with_inner(options)).await
     }
 
     /// The one constructor every open path goes through.
     #[cfg(not(feature = "test-support"))]
     pub(crate) async fn open_with(options: SpaceOptions) -> Result<Self, ServerError> {
-        Self::open_with_inner(options).await
+        Box::pin(Self::open_with_inner(options)).await
     }
 
     async fn open_with_inner(options: SpaceOptions) -> Result<Self, ServerError> {

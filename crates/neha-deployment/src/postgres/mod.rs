@@ -208,7 +208,7 @@ pub async fn test_pool_shared_host(url: &str) -> Result<(Arc<PgPool>, String), P
     neha_record_sql::postgres::test_pool_shared_schema_with(
         url,
         &schema,
-        734_220_007,
+        neha_sql::advisory_locks::TEST_SHARED_HOST_SCHEMA_LOCK,
         &[
             ("neha_schema", neha_record_sql::schema::SCHEMA_VERSION),
             ("host_schema", neha_host::HOST_SCHEMA_VERSION),

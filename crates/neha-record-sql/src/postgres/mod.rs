@@ -491,7 +491,7 @@ pub async fn test_pool_shared_space(url: &str) -> Result<(Arc<PgPool>, String), 
     test_pool_shared_schema_with(
         url,
         &schema,
-        734_220_006,
+        neha_sql::advisory_locks::TEST_SHARED_SPACE_SCHEMA_LOCK,
         &[("neha_schema", crate::schema::SCHEMA_VERSION)],
         &["events"],
         |connection| Box::pin(async move { schema::initialize_connection(connection).await }),

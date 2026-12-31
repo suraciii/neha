@@ -1089,13 +1089,19 @@ mod tests {
         .unwrap()
     }
 
+    async fn open_test_space_store(home: &Home, space: Id) -> Store {
+        Store::open_with_options(
+            home,
+            Some(&space.to_string()),
+            neha_record_sql::store::SqliteOpenOptions::fast_for_test(),
+        )
+        .await
+        .unwrap()
+    }
+
     async fn seed_space(root: &Path, id: Id) -> Seed {
         let home = Home::open(root).unwrap();
-        let store = Arc::new(
-            Store::open_with_space(&home, Some(&id.to_string()))
-                .await
-                .unwrap(),
-        );
+        let store = Arc::new(open_test_space_store(&home, id).await);
         let account = Id::new();
         let db = sqlx::SqlitePool::connect(&format!("sqlite://{}", home.db_path().display()))
             .await
@@ -1194,9 +1200,7 @@ mod tests {
     /// through the explicit offline helper and certifies the cursor marker.
     async fn materialize_sqlite_projections(root: &Path, space: Id) {
         let home = Home::open(root).unwrap();
-        let store = Store::open_with_space(&home, Some(&space.to_string()))
-            .await
-            .unwrap();
+        let store = open_test_space_store(&home, space).await;
         store.close().await.unwrap();
         let mut connection = open_sqlite_rw(&home.db_path()).await;
         let mut transaction = sqlx::Connection::begin(&mut connection).await.unwrap();
@@ -1255,9 +1259,7 @@ mod tests {
 
     async fn append_rich_migration_corpus(seed: &Seed) -> i64 {
         let home = Home::open(&seed.root).unwrap();
-        let store = Store::open_with_space(&home, Some(&seed.space.to_string()))
-            .await
-            .unwrap();
+        let store = open_test_space_store(&home, seed.space).await;
         let owner = seed.account;
         let computer = Id::new();
         let bot = Id::new();
@@ -1487,9 +1489,7 @@ mod tests {
 
     async fn append_event_facts_corpus(seed: &Seed) -> EventFactsSeed {
         let home = Home::open(&seed.root).unwrap();
-        let store = Store::open_with_space(&home, Some(&seed.space.to_string()))
-            .await
-            .unwrap();
+        let store = open_test_space_store(&home, seed.space).await;
         let owner = seed.account;
         let computer = Id::new();
         let bot = Id::new();
@@ -1743,9 +1743,7 @@ mod tests {
 
     async fn seed_automation(seed: &Seed) -> Timestamp {
         let home = Home::open(&seed.root).unwrap();
-        let store = Store::open_with_space(&home, Some(&seed.space.to_string()))
-            .await
-            .unwrap();
+        let store = open_test_space_store(&home, seed.space).await;
         let computer = Id::new();
         let bot = Id::new();
         let chat = Id::new();
@@ -1812,9 +1810,7 @@ mod tests {
 
     async fn seed_overdue_automation_run(seed: &Seed, scheduled_at: Timestamp) {
         let home = Home::open(&seed.root).unwrap();
-        let store = Store::open_with_space(&home, Some(&seed.space.to_string()))
-            .await
-            .unwrap();
+        let store = open_test_space_store(&home, seed.space).await;
         let computer = Id::new();
         let bot = Id::new();
         let chat = Id::new();
@@ -1914,7 +1910,7 @@ mod tests {
         pool: Option<&str>,
         credit: Option<u64>,
     ) -> HostSeed {
-        let host = HostStore::open(root).await.unwrap();
+        let host = HostStore::open_fast_for_test(root).await.unwrap();
         let owner = host
             .create_account(
                 email,
@@ -2057,14 +2053,15 @@ mod tests {
                 .await
                 .unwrap();
                 if !reader_ready {
-                    sqlx::raw_sql(
-                        "DO $$ BEGIN PERFORM pg_advisory_xact_lock(734_220_004); \
+                    let reader_lock = neha_sql::advisory_locks::TEST_MIGRATE_READER_ROLE_LOCK;
+                    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                        "DO $$ BEGIN PERFORM pg_advisory_xact_lock({reader_lock}); \
                          IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'neha_migrate_reader') THEN \
                          CREATE ROLE neha_migrate_reader LOGIN PASSWORD 'neha_migrate' NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE; \
                          END IF; \
                          ALTER ROLE neha_migrate_reader LOGIN PASSWORD 'neha_migrate' NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE; \
-                         END $$",
-                    )
+                         END $$"
+                    )))
                     .execute(&mut connection)
                     .await
                     .unwrap();
@@ -2076,13 +2073,14 @@ mod tests {
                 .await
                 .unwrap();
                 if !runtime_ready {
-                    sqlx::raw_sql(
-                        "DO $$ BEGIN PERFORM pg_advisory_xact_lock(734_220_003); \
+                    let runtime_lock = neha_sql::advisory_locks::TEST_RUNTIME_ROLE_LOCK;
+                    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                        "DO $$ BEGIN PERFORM pg_advisory_xact_lock({runtime_lock}); \
                          IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'neha_runtime') THEN \
                          CREATE ROLE neha_runtime LOGIN PASSWORD 'neha_runtime'; \
                          END IF; \
-                         END $$",
-                    )
+                         END $$"
+                    )))
                     .execute(&mut connection)
                     .await
                     .unwrap();
@@ -2105,14 +2103,33 @@ mod tests {
 
     impl TestTarget {
         async fn fresh(url: &str) -> Self {
-            Self::create(url, false).await
+            Self::create_fresh(url).await
         }
 
         async fn initialized(url: &str) -> Self {
-            Self::create(url, true).await
+            Self::create_initialized(url).await
         }
 
-        async fn create(url: &str, initialized: bool) -> Self {
+        fn build_urls(url: &str, schema_or_db: &str) -> (String, String, String) {
+            let active_schema = neha_sql::postgres::test_schema_name(schema_or_db);
+            let mut admin_url = reqwest::Url::parse(url).unwrap();
+            if schema_or_db.starts_with(neha_sql::postgres::TEST_TEMPLATE_DB_PREFIX) {
+                admin_url.set_path(&format!("/{schema_or_db}"));
+            }
+            admin_url
+                .query_pairs_mut()
+                .append_pair("options", &format!("-c search_path={active_schema},public"));
+            let owner_url = admin_url.to_string();
+            let mut runtime_url = admin_url.clone();
+            runtime_url.set_username("neha_runtime").unwrap();
+            runtime_url.set_password(Some("neha_runtime")).unwrap();
+            let mut catalog_url = admin_url.clone();
+            catalog_url.set_username("neha_migrate_reader").unwrap();
+            catalog_url.set_password(Some("neha_migrate")).unwrap();
+            (owner_url, runtime_url.to_string(), catalog_url.to_string())
+        }
+
+        async fn create_fresh(url: &str) -> Self {
             ensure_pg_fixtures(url).await;
             let schema = format!("neha_test_migrate_{}", Uuid::new_v4().simple());
             let mut connection = PgConnection::connect(url).await.unwrap();
@@ -2135,23 +2152,10 @@ mod tests {
             .await
             .unwrap();
             connection.close().await.unwrap();
-            let mut admin_url = reqwest::Url::parse(url).unwrap();
-            admin_url
-                .query_pairs_mut()
-                .append_pair("options", &format!("-c search_path={schema},public"));
-            let owner_url = admin_url.to_string();
-            let mut runtime_url = admin_url.clone();
-            runtime_url.set_username("neha_runtime").unwrap();
-            runtime_url.set_password(Some("neha_runtime")).unwrap();
-            let mut catalog_url = admin_url.clone();
-            catalog_url.set_username("neha_migrate_reader").unwrap();
-            catalog_url.set_password(Some("neha_migrate")).unwrap();
+            let (owner_url, runtime_url, catalog_url) = Self::build_urls(url, &schema);
             let admin = crate::postgres::test_admin_pool(url, &schema)
                 .await
                 .unwrap();
-            if initialized {
-                crate::postgres::initialize(&admin).await.unwrap();
-            }
             let runtime = postgres::build_pool(runtime_url.as_str(), None)
                 .await
                 .unwrap();
@@ -2162,8 +2166,46 @@ mod tests {
                 base: url.to_owned(),
                 schema,
                 owner_url,
-                runtime_url: runtime_url.to_string(),
-                catalog_url: catalog_url.to_string(),
+                runtime_url,
+                catalog_url,
+                admin,
+                runtime,
+                catalog,
+            }
+        }
+
+        async fn create_initialized(url: &str) -> Self {
+            ensure_pg_fixtures(url).await;
+            let (runtime_pool, schema) = crate::postgres::test_pool(url).await.unwrap();
+            let (owner_url, runtime_url, catalog_url) = Self::build_urls(url, &schema);
+            let admin = crate::postgres::test_admin_pool(url, &schema)
+                .await
+                .unwrap();
+            // If an earlier non-migration test populated the template database
+            // before `neha_migrate_reader` existed, install the catalog role's
+            // schema/table grants and RLS policies on this clone.
+            let reader_ready: bool = sqlx::query_scalar(
+                "SELECT pg_catalog.has_schema_privilege('neha_migrate_reader', current_schema(), 'USAGE')",
+            )
+            .fetch_one(&admin)
+            .await
+            .unwrap();
+            if !reader_ready {
+                let mut connection = admin.acquire().await.unwrap();
+                neha_record_sql::postgres::schema::ensure_migrate_reader(&mut connection)
+                    .await
+                    .unwrap();
+            }
+            let runtime = Arc::try_unwrap(runtime_pool).unwrap_or_else(|arc| (*arc).clone());
+            let catalog = postgres::build_pool(catalog_url.as_str(), None)
+                .await
+                .unwrap();
+            Self {
+                base: url.to_owned(),
+                schema,
+                owner_url,
+                runtime_url,
+                catalog_url,
                 admin,
                 runtime,
                 catalog,
@@ -3201,7 +3243,7 @@ mod tests {
         };
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().join("deployment");
-        let host = HostStore::open(&root).await.unwrap();
+        let host = HostStore::open_fast_for_test(&root).await.unwrap();
         let owner = host
             .create_account(
                 "owner@example.com",
@@ -3571,7 +3613,7 @@ mod tests {
 
         let directory = tempfile::tempdir().unwrap();
         let root = directory.path().join("deployment");
-        let host = HostStore::open(&root).await.unwrap();
+        let host = HostStore::open_fast_for_test(&root).await.unwrap();
         let account = host
             .create_account("totp@example.com", "TOTP", "hash", false, 1)
             .await
@@ -4337,9 +4379,7 @@ mod tests {
         let memory_removed_seq = append_rich_migration_corpus(&usage_seed).await;
         materialize_sqlite_projections(&usage_seed.root, usage_seed.space).await;
         let home = Home::open(&usage_seed.root).unwrap();
-        let store = Store::open_with_space(&home, Some(&usage_seed.space.to_string()))
-            .await
-            .unwrap();
+        let store = open_test_space_store(&home, usage_seed.space).await;
         let bot: Id = {
             let mut db = open_sqlite_rw(&home.db_path()).await;
             let raw: String = sqlx::query_scalar("SELECT bot_id FROM bots LIMIT 1")
@@ -4621,11 +4661,7 @@ mod tests {
         let pruned_root = pruned_dir.path().join("pruned-home");
         let pruned_space = Id::new();
         let pruned_home = Home::open(&pruned_root).unwrap();
-        let store = Arc::new(
-            Store::open_with_space(&pruned_home, Some(&pruned_space.to_string()))
-                .await
-                .unwrap(),
-        );
+        let store = Arc::new(open_test_space_store(&pruned_home, pruned_space).await);
         let projected = store.open_projected().await.unwrap();
         let owner = Id::new();
         let computer = Id::new();
@@ -5260,9 +5296,7 @@ mod tests {
         let database = seed.root.join("db").join(neha_space::SPACE_DATABASE_FILE);
         let (bot, source_started_at): (Id, i64) = {
             let home = Home::open(&seed.root).unwrap();
-            let store = Store::open_with_space(&home, Some(&seed.space.to_string()))
-                .await
-                .unwrap();
+            let store = open_test_space_store(&home, seed.space).await;
             let mut db = open_sqlite_rw(&database).await;
             let (bot_raw, started_at): (String, Option<i64>) =
                 sqlx::query_as("SELECT bot_id, started_at FROM runs LIMIT 1")

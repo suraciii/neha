@@ -3736,6 +3736,7 @@ dependencies = [
  "neha-relay",
  "neha-space",
  "neha-space-api",
+ "neha-sql",
  "neha-supervisor-client",
  "neha-supervisor-docker",
  "proptest",

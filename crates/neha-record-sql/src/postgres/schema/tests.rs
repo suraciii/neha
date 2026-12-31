@@ -2189,7 +2189,8 @@ async fn postgres_cross_space_scan_contract_for_non_superuser_owner() {
     // A NOSUPERUSER owner cannot create extensions; make the test
     // independent of which parallel test initializes the test database.
     let mut extension_tx = superuser.begin().await.unwrap();
-    sqlx::query("SELECT pg_advisory_xact_lock(734_220_008)")
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(neha_sql::advisory_locks::SEARCH_EXTENSIONS_LOCK)
         .execute(&mut *extension_tx)
         .await
         .unwrap();

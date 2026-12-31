@@ -204,55 +204,93 @@ pub async fn set_space_config(conn: &mut PgConnection, space_id: Uuid) -> Result
     Ok(())
 }
 
-fn pg_lock_args(key: LockKey<'_>) -> (&'static str, Option<String>) {
+#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
+enum PgLockBind<'a> {
+    Key1(i64),
+    Key2Schema(i32),
+    Key2SchemaPool(i32, &'a str),
+    Key2Hash(i32, &'a str),
+    HashText(String),
+    HashTextExtended(&'a str),
+    HostCapacity,
+}
+
+fn pg_lock_bind(key: LockKey<'_>) -> PgLockBind<'_> {
+    use crate::advisory_locks as locks;
+
     match key {
-        LockKey::HostDeviceLogin => ("734_220_010", None),
-        LockKey::HostOperatorClaim => (
-            "734_220_011, hashtext(COALESCE(current_schema(), ''))",
-            None,
-        ),
-        LockKey::HostMaintenance => (
-            "734_220_099, hashtext(COALESCE(current_schema(), ''))",
-            None,
-        ),
-        LockKey::HostPoolMaintenance(pool) => (
-            "734_220_099, hashtext(COALESCE(current_schema(), '') || ':' || $1)",
-            Some(pool.to_owned()),
-        ),
-        LockKey::PushRelayMaintenance => (
-            "734_220_113, hashtext(COALESCE(current_schema(), ''))",
-            None,
-        ),
+        LockKey::HostDeviceLogin => PgLockBind::Key1(locks::HOST_DEVICE_LOGIN_LOCK),
+        LockKey::HostOperatorClaim => PgLockBind::Key2Schema(locks::HOST_OPERATOR_CLAIM_LOCK),
+        LockKey::HostMaintenance => PgLockBind::Key2Schema(locks::HOST_MAINTENANCE_LOCK),
+        LockKey::HostPoolMaintenance(pool) => {
+            PgLockBind::Key2SchemaPool(locks::HOST_MAINTENANCE_LOCK, pool)
+        }
+        LockKey::PushRelayMaintenance => PgLockBind::Key2Schema(locks::PUSH_RELAY_MAINTENANCE_LOCK),
         LockKey::HostSpaceTransfer(space_id) => {
-            ("734_220_104, hashtext($1)", Some(space_id.to_owned()))
+            PgLockBind::Key2Hash(locks::SPACE_TRANSFER_LOCK, space_id)
         }
         LockKey::SpaceOwnerCreate(space_id) => {
-            ("734_220_105, hashtext($1)", Some(space_id.to_owned()))
+            PgLockBind::Key2Hash(locks::SPACE_FIRST_OWNER_LOCK, space_id)
         }
-        LockKey::SpacePairing(space_id) => {
-            ("hashtext($1)", Some(format!("neha:pairing:{space_id}")))
-        }
-        LockKey::HostEmail(email) => ("hashtextextended($1, 0)", Some(email.to_owned())),
-        LockKey::HostCapacity => ("hashtext('neha:host-capacity')", None),
-        LockKey::HostSpaceDirectory(space_id) => {
-            ("hashtextextended($1, 0)", Some(space_id.to_owned()))
-        }
-        LockKey::HostPlugins => ("734_220_112", None),
-        LockKey::HostPushRelayGc => (
-            "734_220_114, hashtext(COALESCE(current_schema(), ''))",
-            None,
-        ),
+        LockKey::SpacePairing(space_id) => PgLockBind::HashText(format!("neha:pairing:{space_id}")),
+        LockKey::HostEmail(email) => PgLockBind::HashTextExtended(email),
+        LockKey::HostCapacity => PgLockBind::HostCapacity,
+        LockKey::HostSpaceDirectory(space_id) => PgLockBind::HashTextExtended(space_id),
+        LockKey::HostPlugins => PgLockBind::Key1(locks::HOST_PLUGINS_LOCK),
+        LockKey::HostPushRelayGc => PgLockBind::Key2Schema(locks::PUSH_RELAY_GC_LOCK),
     }
 }
 
 pub(super) async fn lock_pg(conn: &mut PgConnection, key: LockKey<'_>) -> Result<(), sqlx::Error> {
-    let (args, param) = pg_lock_args(key);
-    let sql = format!("SELECT pg_advisory_xact_lock({args})");
-    let mut query = sqlx::query(sqlx::AssertSqlSafe(sql));
-    if let Some(param) = param {
-        query = query.bind(param);
+    match pg_lock_bind(key) {
+        PgLockBind::Key1(id) => {
+            sqlx::query("SELECT pg_advisory_xact_lock($1)")
+                .bind(id)
+                .execute(conn)
+                .await?;
+        }
+        PgLockBind::Key2Schema(id) => {
+            sqlx::query(
+                "SELECT pg_advisory_xact_lock($1, hashtext(COALESCE(current_schema(), '')))",
+            )
+            .bind(id)
+            .execute(conn)
+            .await?;
+        }
+        PgLockBind::Key2SchemaPool(id, pool) => {
+            sqlx::query(
+                "SELECT pg_advisory_xact_lock($1, hashtext(COALESCE(current_schema(), '') || ':' || $2))",
+            )
+            .bind(id)
+            .bind(pool)
+            .execute(conn)
+            .await?;
+        }
+        PgLockBind::Key2Hash(id, value) => {
+            sqlx::query("SELECT pg_advisory_xact_lock($1, hashtext($2))")
+                .bind(id)
+                .bind(value)
+                .execute(conn)
+                .await?;
+        }
+        PgLockBind::HashText(value) => {
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtext($1))")
+                .bind(value)
+                .execute(conn)
+                .await?;
+        }
+        PgLockBind::HashTextExtended(value) => {
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, 0))")
+                .bind(value)
+                .execute(conn)
+                .await?;
+        }
+        PgLockBind::HostCapacity => {
+            sqlx::query("SELECT pg_advisory_xact_lock(hashtext('neha:host-capacity'))")
+                .execute(conn)
+                .await?;
+        }
     }
-    query.execute(conn).await?;
     Ok(())
 }
 
@@ -260,13 +298,55 @@ pub(super) async fn try_lock_pg(
     conn: &mut PgConnection,
     key: LockKey<'_>,
 ) -> Result<bool, sqlx::Error> {
-    let (args, param) = pg_lock_args(key);
-    let sql = format!("SELECT pg_try_advisory_xact_lock({args})");
-    let mut query = sqlx::query_scalar(sqlx::AssertSqlSafe(sql));
-    if let Some(param) = param {
-        query = query.bind(param);
+    match pg_lock_bind(key) {
+        PgLockBind::Key1(id) => {
+            sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1)")
+                .bind(id)
+                .fetch_one(conn)
+                .await
+        }
+        PgLockBind::Key2Schema(id) => {
+            sqlx::query_scalar(
+                "SELECT pg_try_advisory_xact_lock($1, hashtext(COALESCE(current_schema(), '')))",
+            )
+            .bind(id)
+            .fetch_one(conn)
+            .await
+        }
+        PgLockBind::Key2SchemaPool(id, pool) => {
+            sqlx::query_scalar(
+                "SELECT pg_try_advisory_xact_lock($1, hashtext(COALESCE(current_schema(), '') || ':' || $2))",
+            )
+            .bind(id)
+            .bind(pool)
+            .fetch_one(conn)
+            .await
+        }
+        PgLockBind::Key2Hash(id, value) => {
+            sqlx::query_scalar("SELECT pg_try_advisory_xact_lock($1, hashtext($2))")
+                .bind(id)
+                .bind(value)
+                .fetch_one(conn)
+                .await
+        }
+        PgLockBind::HashText(value) => {
+            sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtext($1))")
+                .bind(value)
+                .fetch_one(conn)
+                .await
+        }
+        PgLockBind::HashTextExtended(value) => {
+            sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtextextended($1, 0))")
+                .bind(value)
+                .fetch_one(conn)
+                .await
+        }
+        PgLockBind::HostCapacity => {
+            sqlx::query_scalar("SELECT pg_try_advisory_xact_lock(hashtext('neha:host-capacity'))")
+                .fetch_one(conn)
+                .await
+        }
     }
-    query.fetch_one(conn).await
 }
 
 pub(super) fn build_pg_query<'q>(
@@ -336,7 +416,7 @@ mod tests {
         }
         let mut seen = BTreeSet::new();
         for key in all {
-            let sig = pg_lock_args(key);
+            let sig = pg_lock_bind(key);
             // Note: HostEmail and HostSpaceDirectory share `hashtextextended($1, 0)`
             // over disjoint key domains (emails vs UUID space ids); every static
             // numeric/namespace key must be strictly unique.

@@ -1154,9 +1154,10 @@ pub async fn push_relay_contract(store: &HostStore) {
     if let Some(control_pool) = store.control_pool() {
         let mut held = control_pool.begin().await.expect("GC lock transaction");
         let locked: bool = sqlx::query_scalar(
-            "SELECT pg_try_advisory_xact_lock(734_220_114, \
+            "SELECT pg_try_advisory_xact_lock($1, \
              hashtext(COALESCE(current_schema(), '')))",
         )
+        .bind(neha_sql::advisory_locks::PUSH_RELAY_GC_LOCK)
         .fetch_one(&mut *held)
         .await
         .expect("hold the Push Relay GC lock");

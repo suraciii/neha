@@ -31,7 +31,7 @@ const RENEW_TIMEOUT: Duration = Duration::from_secs(2);
 /// How long one Pod registration may wait for PostgreSQL before failing.
 const REGISTER_TIMEOUT: Duration = Duration::from_secs(5);
 /// The transaction-scoped advisory lock that elects one wakeup scanner.
-pub const WAKE_SCANNER_LOCK: i32 = 734_220_004;
+pub use neha_sql::advisory_locks::WAKE_SCANNER_LOCK;
 
 /// One running Pod's membership and heartbeat.
 pub struct ClusterNode {

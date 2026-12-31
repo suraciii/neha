@@ -63,15 +63,16 @@ pub async fn acquire_init_lock(connection: &mut PgConnection) -> Result<(), Sche
     // Keep the legacy 1-arg advisory lock on `public` so mixed N/N-1 processes
     // remain mutually exclusive; scope non-public schemas by name so isolated
     // test schemas initialize concurrently.
-    sqlx::query(
+    let lock = neha_sql::advisory_locks::SCHEMA_INIT_LOCK;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
         "DO $$ BEGIN \
            IF current_schema() = 'public' THEN \
-             PERFORM pg_advisory_xact_lock(734_220_001); \
+             PERFORM pg_advisory_xact_lock({lock}); \
            ELSE \
-             PERFORM pg_advisory_xact_lock(734_220_001, hashtext(COALESCE(current_schema(), ''))); \
+             PERFORM pg_advisory_xact_lock({lock}, hashtext(COALESCE(current_schema(), ''))); \
            END IF; \
-         END $$",
-    )
+         END $$"
+    )))
     .execute(&mut *connection)
     .await
     .map_err(crate::schema::schema_database)?;
@@ -80,7 +81,7 @@ pub async fn acquire_init_lock(connection: &mut PgConnection) -> Result<(), Sche
 
 /// Session-level advisory lock key serializing `migrate-schema` and all
 /// post-commit `CREATE/DROP INDEX CONCURRENTLY` work on one schema.
-pub const CONCURRENT_INDEX_SESSION_LOCK_KEY: i64 = 734_220_002;
+pub use neha_sql::advisory_locks::CONCURRENT_INDEX_SESSION_LOCK_KEY;
 
 /// Handle for a held session-level PostgreSQL advisory lock.
 #[derive(Debug, Clone)]

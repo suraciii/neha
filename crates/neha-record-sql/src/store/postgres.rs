@@ -3790,9 +3790,10 @@ mod tests {
             .await
             .unwrap();
         let active_schema = crate::postgres::test_schema_name(&schema);
+        let gateway_role_lock = neha_sql::advisory_locks::TEST_GATEWAY_ROLE_LOCK;
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
             "DO $neha$ BEGIN \
-               PERFORM pg_advisory_xact_lock(734_220_005); \
+               PERFORM pg_advisory_xact_lock({gateway_role_lock}); \
                IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'neha_gateway') THEN \
                  CREATE ROLE neha_gateway LOGIN PASSWORD 'neha_gateway' NOSUPERUSER NOBYPASSRLS; \
                ELSE \
@@ -7156,9 +7157,14 @@ mod runtime_read_tests {
         assert!(snapshot.message(boundary_msg).is_some());
         assert!(snapshot.message(live_msg).is_some());
 
-        // Forced plans prove both Automation partial indexes are chosen on PG.
+        // Forced plans prove both Automation partial indexes satisfy `ORDER BY seq`
+        // directly on PG regardless of shared-schema table statistics.
         let mut tx = ScopedPgTx::begin_read(&pool, space).await.unwrap();
         sqlx::query("SET LOCAL enable_seqscan = off")
+            .execute(tx.conn_mut())
+            .await
+            .unwrap();
+        sqlx::query("SET LOCAL enable_sort = off")
             .execute(tx.conn_mut())
             .await
             .unwrap();

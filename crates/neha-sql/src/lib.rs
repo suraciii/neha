@@ -10,6 +10,7 @@
 //! for PostgreSQL pools, scoped transactions, and the shared PostgreSQL
 //! primitives; `test-support` exposes the generic test-schema helpers.
 
+pub mod advisory_locks;
 pub mod db;
 
 #[cfg(feature = "postgres")]

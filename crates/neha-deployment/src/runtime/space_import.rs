@@ -349,13 +349,13 @@ pub(in crate::runtime) async fn import_sqlite_target(
     tokio::fs::create_dir_all(&spaces_root)
         .await
         .map_err(|_| ImportError::internal())?;
-    neha_space::transfer::import_sqlite_archive(
+    Box::pin(neha_space::transfer::import_sqlite_archive(
         &target.space_path,
         archive,
         space_id,
         owner_subject,
         owner_display_name,
-    )
+    ))
     .await
     .map(|_| ())
     .map_err(transfer_import_error)
@@ -400,7 +400,7 @@ pub(super) async fn import_space(
     query: Result<Query<ImportSpaceQuery>, QueryRejection>,
     body: Body,
 ) -> Response {
-    match import_space_inner(hosting, headers, authed, query, body).await {
+    match Box::pin(import_space_inner(hosting, headers, authed, query, body)).await {
         Ok(imported) => (StatusCode::OK, Json(imported)).into_response(),
         Err(error) => error.into_response(),
     }
@@ -497,15 +497,14 @@ async fn import_space_inner(
     let mut cleanup_guard = ImportCleanupGuard::new(Arc::clone(&hosting), space_id, target.clone());
     let subject = hosting.cp.subject(space_id, owner.id);
     let reader = BodyReader::new(body);
-    if let Err(error) = target
-        .import(&hosting, reader, space_id, &subject, &owner.display_name)
-        .await
+    if let Err(error) =
+        Box::pin(target.import(&hosting, reader, space_id, &subject, &owner.display_name)).await
     {
-        let cleaned = cleanup_guard.cleanup_inline().await;
+        let cleaned = Box::pin(cleanup_guard.cleanup_inline()).await;
         return Err(error.after_cleanup(cleaned));
     }
-    if let Err(error) = activate_imported_space(&hosting, &space).await {
-        let cleaned = cleanup_guard.cleanup_inline().await;
+    if let Err(error) = Box::pin(activate_imported_space(&hosting, &space)).await {
+        let cleaned = Box::pin(cleanup_guard.cleanup_inline()).await;
         return Err(error.after_cleanup(cleaned));
     }
     cleanup_guard.disarm_success();

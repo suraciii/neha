@@ -483,6 +483,57 @@ def test_detects_dropped_watch_sends_and_exempts_safe_uses() -> None:
         ], findings
 
 
+def test_detects_raw_advisory_lock_literals_and_exempts_registry_and_comments() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        write(
+            root,
+            "crates/neha-sql/src/advisory_locks.rs",
+            """
+            pub const SCHEMA_INIT_LOCK: i64 = 734_220_001;
+            pub const AUTH_RATE_LIMIT_LOCK: i32 = 734220100;
+            """,
+        )
+        write(
+            root,
+            "crates/demo/src/lib.rs",
+            """
+            // Comments mentioning 734_220_008 or 734220008 are exempt.
+            /// Doc comments mentioning 734_220_099 are also exempt.
+            /* Block comments /* nested 734_220_005 */ 734220100 are exempt. */
+            const BAD_CODE: i64 = 734_220_008;
+            const BAD_COMPACT: i32 = 734220008;
+            const BAD_SUFFIX: i32 = 734_220_002_i32;
+            const BAD_SQL: &str = "SELECT pg_advisory_xact_lock(734_220_005)";
+            const BAD_RAW_SQL: &str = r#"SELECT 1 FROM pg_locks WHERE classid = 734220100"#;
+            """,
+        )
+        write(
+            root,
+            "crates/demo/tests/it/main.rs",
+            """
+            fn test_lock() {
+                let _ = "DO $$ BEGIN PERFORM pg_advisory_xact_lock(734_220_004); END $$";
+                let _ = 734220013i64;
+            }
+            """,
+        )
+        findings = check_test_hygiene.find_raw_advisory_lock_literals(root)
+        assert findings == [
+            ("crates/demo/src/lib.rs", 5, "734_220_008"),
+            ("crates/demo/src/lib.rs", 6, "734220008"),
+            ("crates/demo/src/lib.rs", 7, "734_220_002_i32"),
+            ("crates/demo/src/lib.rs", 8, "734_220_005"),
+            ("crates/demo/src/lib.rs", 9, "734220100"),
+            ("crates/demo/tests/it/main.rs", 3, "734_220_004"),
+            ("crates/demo/tests/it/main.rs", 4, "734220013i64"),
+        ], findings
+
+        problems = check_test_hygiene.run_checks(root, frozenset(), frozenset())
+        assert len(problems) == 7, problems
+        assert all("advisory_locks.rs" in p for p in problems), problems
+
+
 def main() -> int:
     tests = (
         test_detects_unkeyed_mutable_test_statics,
@@ -491,6 +542,7 @@ def main() -> int:
         test_exempts_benign_cfg_not_test_stubs_reexports_and_test_files,
         test_shrinking_allowlists_pass_matching_and_reject_stale_entries,
         test_detects_dropped_watch_sends_and_exempts_safe_uses,
+        test_detects_raw_advisory_lock_literals_and_exempts_registry_and_comments,
         test_cli_entry_passes_on_clean_repo_and_fails_on_violation,
     )
     for test in tests:
