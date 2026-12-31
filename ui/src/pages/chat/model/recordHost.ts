@@ -23,6 +23,7 @@ import type { ChatView, RecordPort } from "./runtime";
 import type { RuntimeEpochs } from "./runtimeEpochs";
 import type { RunUsage } from "./runUsage";
 import type { AttentionIdentities, ChatState, SpacePolicyState } from "./store";
+import type { ThreadCache } from "./threadCache";
 import type { VaultRefreshResult, VaultRuntime } from "./vaultRuntime";
 
 export interface RecordHost {
@@ -64,6 +65,8 @@ export interface RecordHost {
   retention: LiveRetention;
   // The snapshots of inactive Conversations the record patches and invalidates.
   cache?: ConversationCache;
+  // The snapshots of Group Threads, Group workspace lists, and Board Task Threads.
+  threadCache?: ThreadCache;
   // Moves the Computer change generation so cached Computer snapshots drop.
   noteComputerChanged?(): void;
   run: RunRuntime;

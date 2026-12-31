@@ -57,6 +57,7 @@ import type { ChatLocateRequest } from "../../model/libraryOrigin";
 import type { ScreenState } from "../../model/screen";
 import type { ConversationLoadState } from "../../model/store";
 import type { DigestCardView } from "../../model/surface";
+import type { ThreadCache } from "../../model/threadCache";
 import type { BackgroundWorkItem } from "../../model/workStop";
 import type { GroupAction } from "../GroupActionDialog";
 
@@ -73,6 +74,9 @@ export interface ChatSessionPort {
   // The Conversation this mounted view belongs to. The timeline resets its
   // landing and follow state when this identity changes.
   conversationId: Accessor<string>;
+  // The runtime-owned snapshots of visited Group Threads and Group workspace
+  // lists. Absent in isolated view tests that do not exercise the cache.
+  threadCache?: ThreadCache;
   // The visual load state of the open Conversation: loading, failed (with its
   // retry), or ready. Only `ready` may render the empty Chat welcome.
   conversationLoadState: Accessor<ConversationLoadState>;

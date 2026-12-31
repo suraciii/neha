@@ -184,6 +184,51 @@ describe("the runtime's resumed subscription", () => {
     expect(readComputers).not.toHaveBeenCalled();
     expect(command).not.toHaveBeenCalledWith("notification_list");
   });
+
+  it("marks cached Thread snapshots gapped on a non-resumed snapshot", async () => {
+    const { value, handlers, record } = runtime();
+    await value.startFollowing();
+    value.threadCache.saveThread("g1", "t1", {
+      messages: [
+        {
+          id: "t1",
+          chat: "g1",
+          author: { kind: "user", id: "u1" },
+          acting: "u1",
+          text: "Thread root",
+          at: "2026-01-01T00:00:00.000Z",
+          seq: "1",
+          run: null,
+          file: null,
+        },
+      ],
+      hasEarlierMessages: false,
+      olderCursor: null,
+    });
+
+    handlers().onSnapshot?.([], "snap", false);
+    await Promise.resolve();
+    record().handleRecordEvent(
+      event(
+        "neha.message.added",
+        {
+          chat: "g1",
+          message: "r1",
+          text: "Thread reply after gap",
+          reply_to: "t1",
+          run: null,
+          runs: [],
+          mentions: [],
+          all_bots: false,
+        },
+        "5",
+      ),
+    );
+    const cached = value.threadCache.getThread("g1", "t1");
+    expect(cached?.gapped).toBe(true);
+    expect(cached?.dirty).toBe(true);
+    expect(cached?.messages.map((entry) => entry.id)).toEqual(["t1"]);
+  });
 });
 
 describe("the runtime's record-driven list refreshes", () => {

@@ -31,7 +31,7 @@ import {
   taskStateLabelKey,
   taskStateTone,
 } from "@/shared/lib/domain";
-import { messageFor } from "@/shared/lib/errors";
+import { messageFor, ProtocolError } from "@/shared/lib/errors";
 import { plainPreview, timeOfDay } from "@/shared/lib/format";
 import { createMediaQuery } from "@/shared/lib/interaction";
 import { compareSeq } from "@/shared/lib/primitives";
@@ -50,6 +50,7 @@ import { canManageGroup, canPostGroup } from "../model/groupAuthority";
 import { mergeRefreshedMessages, messageFiles, prependEarlierMessages } from "../model/messages";
 import { maxSeq } from "../model/readState";
 import { stopSubagent } from "../model/runtime";
+import type { ThreadCache } from "../model/threadCache";
 import { threadForEntry } from "../model/threadWaiting";
 import {
   type BackgroundWorkItem,
@@ -84,6 +85,8 @@ import "./ThreadView.css";
 type ThreadViewProps = {
   group: Group;
   thread: string;
+  // The runtime-owned Thread snapshots; absent in isolated view tests.
+  threadCache?: ThreadCache;
   summaries: ThreadSummary[];
   tasks: TaskView[];
   titles?: Record<string, string>;
@@ -136,17 +139,32 @@ type ThreadViewProps = {
 
 type TaskStateTransition = NonNullable<TaskView["state_history"]>[number];
 
+function isAccessLost(reason: unknown): boolean {
+  if (reason instanceof ProtocolError) {
+    return reason.code === "forbidden" || reason.code === "not_found";
+  }
+  if (typeof reason === "object" && reason !== null) {
+    const value = reason as { code?: unknown; status?: unknown };
+    if (value.code === "forbidden" || value.code === "not_found") return true;
+    if (value.status === 403 || value.status === 404) return true;
+  }
+  return false;
+}
+
 // One Group Thread, opened from Stream, Threads, or a new Thread send. It uses
 // the Chat's own timeline and composer so Files, Pages, Apps, Cards, Approvals,
 // Questions, identities, and Handoffs keep the same rendering and authority.
 export default function ThreadView(props: ThreadViewProps) {
   const view = useChatView();
-  const [messages, setMessages] = createSignal<Message[]>([]);
-  const [hasEarlier, setHasEarlier] = createSignal(false);
-  const [olderCursor, setOlderCursor] = createSignal<string | null>(null);
+  const initialCached = untrack(() => props.threadCache?.getThread(props.group.id, props.thread));
+  const [messages, setMessages] = createSignal<Message[]>(initialCached?.messages ?? []);
+  const [hasEarlier, setHasEarlier] = createSignal(initialCached?.hasEarlierMessages ?? false);
+  const [olderCursor, setOlderCursor] = createSignal<string | null>(
+    initialCached?.olderCursor ?? null,
+  );
   const [loadingEarlier, setLoadingEarlier] = createSignal(false);
-  const [loading, setLoading] = createSignal(true);
-  const [loaded, setLoaded] = createSignal(false);
+  const [loading, setLoading] = createSignal(initialCached === undefined);
+  const [loaded, setLoaded] = createSignal(initialCached !== undefined);
   const [error, setError] = createSignal<string | null>(null);
   const [fallbackDraft, setFallbackDraft] = createSignal("");
   const [fallbackEdits, setFallbackEdits] = createSignal(0);
@@ -169,6 +187,7 @@ export default function ThreadView(props: ThreadViewProps) {
   let generation = 0;
   let visitGeneration = 0;
   let disposed = false;
+  let loadingInFlight = false;
   let reloadPending = false;
   let historyKey = "";
   let historyGeneration = 0;
@@ -476,9 +495,14 @@ export default function ThreadView(props: ThreadViewProps) {
     thread: string,
     conversation = props.group.id,
     commands = view.workspace.commands,
+    options: { hot?: boolean } = {},
   ) {
     const current = ++generation;
-    setLoading(true);
+    const hot = options.hot === true;
+    const cache = untrack(() => props.threadCache);
+    const token = cache?.beginThreadFetch(conversation, thread);
+    loadingInFlight = true;
+    if (!hot) setLoading(true);
     setError(null);
     try {
       const answer = await commands.command("conversation_read", {
@@ -491,14 +515,37 @@ export default function ThreadView(props: ThreadViewProps) {
       const next = mergeRefreshedMessages(untrack(messages), page.messages, page.has_more);
       view.session.onNoteThreads()?.(next);
       setMessages(next);
+      let nextHasEarlier = untrack(hasEarlier);
+      let nextOlderCursor = untrack(olderCursor);
       if (next.length === page.messages.length) {
-        setHasEarlier(page.has_more);
-        setOlderCursor(page.older_cursor ?? null);
+        nextHasEarlier = page.has_more;
+        nextOlderCursor = page.older_cursor ?? null;
+        setHasEarlier(nextHasEarlier);
+        setOlderCursor(nextOlderCursor);
       }
       setLoaded(true);
+      if (cache && token) {
+        cache.commitThread(conversation, thread, token, {
+          messages: next,
+          hasEarlierMessages: nextHasEarlier,
+          olderCursor: nextOlderCursor,
+        });
+      }
       settleLoad();
     } catch (reason) {
       if (current !== generation) return;
+      if (isAccessLost(reason)) {
+        cache?.evictThread(conversation, thread);
+        reloadPending = false;
+        setMessages([]);
+        setHasEarlier(false);
+        setOlderCursor(null);
+        setLoaded(false);
+        setError(messageFor(reason));
+        settleLoad();
+        return;
+      }
+      if (hot) cache?.markThreadDirty(conversation, thread);
       setError(messageFor(reason));
       settleLoad();
     }
@@ -532,6 +579,7 @@ export default function ThreadView(props: ThreadViewProps) {
   }
 
   function settleLoad() {
+    loadingInFlight = false;
     setLoading(false);
     if (!reloadPending) return;
     reloadPending = false;
@@ -560,11 +608,22 @@ export default function ThreadView(props: ThreadViewProps) {
           return seq !== "0" ? seq : null;
         }),
       );
-      setMessages([]);
-      setHasEarlier(false);
-      setOlderCursor(null);
+      const cached = untrack(() => props.threadCache?.getThread(group, thread));
+      if (cached) {
+        setMessages(cached.messages);
+        setHasEarlier(cached.hasEarlierMessages);
+        setOlderCursor(cached.olderCursor);
+        setLoaded(true);
+        setLoading(false);
+        untrack(() => view.session.onNoteThreads()?.(cached.messages));
+      } else {
+        setMessages([]);
+        setHasEarlier(false);
+        setOlderCursor(null);
+        setLoaded(false);
+        setLoading(true);
+      }
       setLoadingEarlier(false);
-      setLoaded(false);
       setTaskBusy(false);
       setTaskActionError(null);
       setArmedCancelTask(false);
@@ -579,6 +638,7 @@ export default function ThreadView(props: ThreadViewProps) {
         thread,
         group,
         untrack(() => view.workspace.commands),
+        { hot: cached !== undefined },
       );
     },
   );
@@ -639,7 +699,7 @@ export default function ThreadView(props: ThreadViewProps) {
     () => `${view.session.messages().at(-1)?.id ?? ""}\0${view.session.groupMessageVersion() ?? 0}`,
     (signal, previous) => {
       if (previous === undefined || signal === previous) return;
-      if (untrack(loading)) {
+      if (untrack(loading) || loadingInFlight) {
         reloadPending = true;
         return;
       }
@@ -650,6 +710,7 @@ export default function ThreadView(props: ThreadViewProps) {
   onCleanup(() => {
     generation += 1;
     visitGeneration += 1;
+    loadingInFlight = false;
     disposed = true;
   });
 

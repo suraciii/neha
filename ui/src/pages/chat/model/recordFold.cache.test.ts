@@ -5,6 +5,7 @@ import { type ConversationSnapshotDraft, createConversationCache } from "./conve
 import { handleRecordEvent } from "./recordFold";
 import type { RecordHost } from "./recordHost";
 import { type ChatState, emptyChatState } from "./store";
+import { createThreadCache, type ThreadSnapshotDraft } from "./threadCache";
 
 function chat(id: string, bot: string): Chat {
   return { id, owner: "u1", bot, status: "idle", active_run: null, plan: null } as unknown as Chat;
@@ -82,8 +83,12 @@ function event(
   } as unknown as RecordEvent;
 }
 
-function setup(overrides: Partial<ChatState> = {}) {
+function setup(
+  overrides: Partial<ChatState> = {},
+  options: { isBoardConversation?: (id: string) => boolean } = {},
+) {
   const cache = createConversationCache();
+  const threadCache = createThreadCache();
   const runs = new Map<string, string>([["r1", "h1"]]);
   const chatState: ChatState = {
     ...emptyChatState(),
@@ -134,7 +139,7 @@ function setup(overrides: Partial<ChatState> = {}) {
     readsConversation: () => false,
     isGroupStreamVisible: () => true,
     isSoloOwnerContainer: () => false,
-    isBoardConversation: () => false,
+    isBoardConversation: options.isBoardConversation ?? (() => false),
     isGroupConversation: (id: string) => chatState.groups.some((known) => known.id === id),
     botOfChat: () => null,
     record: () => ({ loadWorkspace: vi.fn(async () => {}) }),
@@ -162,6 +167,7 @@ function setup(overrides: Partial<ChatState> = {}) {
       withCards: (_chat: string, messages: Message[]) => messages,
     },
     cache,
+    threadCache,
     noteComputerChanged,
     run: {
       keepsRun: () => true,
@@ -262,7 +268,7 @@ function setup(overrides: Partial<ChatState> = {}) {
     refreshApprovalPreferences: vi.fn(),
     refreshFeatureFlags: vi.fn(),
   } as unknown as RecordHost;
-  return { cache, host, chatState, active, noteComputerChanged, updateChat };
+  return { cache, threadCache, host, chatState, active, noteComputerChanged, updateChat };
 }
 
 describe("the record fold's conversation cache patches", () => {
@@ -574,5 +580,176 @@ describe("the record fold's conversation cache patches", () => {
     const { host, noteComputerChanged } = setup();
     handleRecordEvent(host, event("neha.computer.updated", { computer: "p1", name: "Desk" }));
     expect(noteComputerChanged).toHaveBeenCalled();
+  });
+
+  it("appends a live Message to a cached Thread once and stops after a gap", () => {
+    const { threadCache, host } = setup();
+    const root = message("t1", "g1", "1");
+    threadCache.saveThread("g1", "t1", {
+      messages: [root],
+      hasEarlierMessages: false,
+      olderCursor: null,
+    } satisfies ThreadSnapshotDraft);
+    const reply = {
+      chat: "g1",
+      message: "r1",
+      text: "Thread reply",
+      run: null,
+      runs: [],
+      mentions: [],
+      all_bots: false,
+      reply_to: "t1",
+    };
+    handleRecordEvent(host, event("neha.message.added", reply));
+    expect(threadCache.getThread("g1", "t1")?.messages.map((entry) => entry.id)).toEqual([
+      "t1",
+      "r1",
+    ]);
+    expect(threadCache.getThread("g1", "t1")?.dirty).toBe(true);
+
+    handleRecordEvent(host, event("neha.message.added", reply));
+    expect(threadCache.getThread("g1", "t1")?.messages.map((entry) => entry.id)).toEqual([
+      "t1",
+      "r1",
+    ]);
+
+    threadCache.markAllGapped();
+    handleRecordEvent(
+      host,
+      event("neha.message.added", {
+        ...reply,
+        message: "r2",
+        text: "After gap",
+      }),
+    );
+    expect(threadCache.getThread("g1", "t1")?.messages.map((entry) => entry.id)).toEqual([
+      "t1",
+      "r1",
+    ]);
+    expect(threadCache.getThread("g1", "t1")?.gapped).toBe(true);
+  });
+
+  it("appends a live Board Thread Message through the Board content branch", () => {
+    const { threadCache, host } = setup({}, { isBoardConversation: (id) => id === "board1" });
+    threadCache.saveThread("board1", "root", {
+      messages: [message("root", "board1", "1")],
+      hasEarlierMessages: false,
+      olderCursor: null,
+    });
+    handleRecordEvent(
+      host,
+      event("neha.message.added", {
+        chat: "board1",
+        message: "r1",
+        text: "Board thread reply",
+        run: null,
+        runs: [],
+        mentions: [],
+        all_bots: false,
+        reply_to: "root",
+      }),
+    );
+    expect(threadCache.getThread("board1", "root")?.messages.map((entry) => entry.id)).toEqual([
+      "root",
+      "r1",
+    ]);
+  });
+
+  it("evicts cached Group workspaces and Threads on deletion, self removal, and revocation", () => {
+    const { threadCache, host } = setup();
+    const saveAll = () => {
+      threadCache.saveGroup("g1", { summaries: [], tasks: [] });
+      threadCache.saveThread("g1", "t1", {
+        messages: [message("t1", "g1")],
+        hasEarlierMessages: false,
+        olderCursor: null,
+      });
+      threadCache.saveGroup("g2", { summaries: [], tasks: [] });
+      threadCache.saveThread("g2", "t1", {
+        messages: [message("t1", "g2")],
+        hasEarlierMessages: false,
+        olderCursor: null,
+      });
+    };
+
+    saveAll();
+    const token = threadCache.beginThreadFetch("g1", "t2");
+    handleRecordEvent(host, event("neha.group.deleted", { group: "g1", members: ["u1"] }));
+    expect(threadCache.getGroup("g1")).toBeUndefined();
+    expect(threadCache.getThread("g1", "t1")).toBeUndefined();
+    expect(
+      threadCache.commitThread("g1", "t2", token, {
+        messages: [],
+        hasEarlierMessages: false,
+        olderCursor: null,
+      }),
+    ).toBe(false);
+    expect(threadCache.getGroup("g2")).toBeDefined();
+    expect(threadCache.getThread("g2", "t1")).toBeDefined();
+
+    saveAll();
+    handleRecordEvent(
+      host,
+      event("neha.group.member_removed", {
+        group: "g1",
+        member: { kind: "user", id: "u1" },
+        removed_by: "u1",
+      }),
+    );
+    expect(threadCache.getGroup("g1")).toBeUndefined();
+    expect(threadCache.getThread("g1", "t1")).toBeUndefined();
+
+    saveAll();
+    handleRecordEvent(
+      host,
+      event("neha.group.grant_revoked", {
+        group: "g1",
+        principal: { kind: "user", id: "u1" },
+      }),
+    );
+    expect(threadCache.getGroup("g1")).toBeUndefined();
+    expect(threadCache.getThread("g1", "t1")).toBeUndefined();
+
+    // The reader still owns g1, so revoking everyone keeps it readable but
+    // marks the cached Group dirty.
+    saveAll();
+    handleRecordEvent(
+      host,
+      event("neha.group.grant_revoked", {
+        group: "g1",
+        principal: { kind: "everyone" },
+      }),
+    );
+    expect(threadCache.getGroup("g1")?.dirty).toBe(true);
+
+    saveAll();
+    handleRecordEvent(
+      host,
+      event("neha.group.grant_revoked", {
+        group: "g2",
+        principal: { kind: "everyone" },
+      }),
+    );
+    expect(threadCache.getGroup("g2")).toBeUndefined();
+    expect(threadCache.getThread("g2", "t1")).toBeUndefined();
+
+    saveAll();
+    threadCache.saveThread("h1", "t1", {
+      messages: [message("t1", "h1")],
+      hasEarlierMessages: false,
+      olderCursor: null,
+    });
+    handleRecordEvent(
+      host,
+      event("neha.bot.deleted", { bot: "b1", deleted_by: "u1", groups: ["g1"] }),
+    );
+    expect(threadCache.getThread("h1", "t1")).toBeUndefined();
+    expect(threadCache.getThread("g1", "t1")).toBeUndefined();
+    expect(threadCache.getGroup("g1")).toBeUndefined();
+
+    saveAll();
+    handleRecordEvent(host, event("neha.board.deleted", { board: "g1" }));
+    expect(threadCache.getThread("g1", "t1")).toBeUndefined();
+    expect(threadCache.getGroup("g1")).toBeDefined();
   });
 });

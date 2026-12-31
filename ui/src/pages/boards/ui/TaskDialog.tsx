@@ -1616,6 +1616,7 @@ export default function TaskDialog(props: TaskDialogProps) {
                     kind={kind()}
                     containerId={target.container}
                     task={current()}
+                    threadCache={props.threadCache}
                     account={props.account}
                     users={props.users}
                     bots={props.bots}
