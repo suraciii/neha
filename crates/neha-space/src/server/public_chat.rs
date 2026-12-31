@@ -527,6 +527,8 @@ async fn serve_messages(
             native_web_search: None,
             on_text_delta: Some(on_delta),
             on_text_restart: Some(on_restart),
+            on_rate_limit: None,
+            on_first_stream_delta: None,
         };
         let outcome = run_temp_chat_model_call(
             &task_abort,

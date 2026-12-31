@@ -1711,7 +1711,10 @@ pub(super) async fn fail_queued_run_retrying(
         )
         .await
         {
-            Ok(()) => return true,
+            Ok(()) => {
+                deps.plane.runs.note_subagent_settled(run.id);
+                return true;
+            }
             Err(error) => {
                 deps.plane.host.store_error("fail_queued_run");
                 tracing::error!(
@@ -2586,6 +2589,7 @@ impl PumpTurn<'_> {
                 return PumpFlow::Continue;
             }
         }
+        let mut max_subagents = None;
         if lane.is_main() {
             let (thread_busy, max_main) = deps
                 .plane
@@ -2641,7 +2645,12 @@ impl PumpTurn<'_> {
                     return PumpFlow::Continue;
                 }
             };
-            let at_limit = if let Ok(state) = deps.plane.state.read() {
+            let (at_limit, max_subagents_now) = if let Ok(state) = deps.plane.state.read() {
+                let max_subagents = deps
+                    .plane
+                    .automation
+                    .effective_limits(&state)
+                    .max_concurrent_subagents as usize;
                 let active = candidates
                     .iter()
                     .filter(|entry| {
@@ -2653,15 +2662,17 @@ impl PumpTurn<'_> {
                         })
                     })
                     .count();
-                active
-                    >= deps
-                        .plane
-                        .automation
-                        .effective_limits(&state)
-                        .max_concurrent_subagents as usize
+                (active >= max_subagents, max_subagents)
             } else {
-                false
+                (
+                    false,
+                    deps.plane
+                        .automation
+                        .resolved_base_limits()
+                        .max_concurrent_subagents as usize,
+                )
             };
+            max_subagents = Some(max_subagents_now);
             if at_limit {
                 // Another lane won the last slot while this one waited for
                 // admit. Keep this Run queued; the next child end wakes the
@@ -2814,12 +2825,40 @@ impl PumpTurn<'_> {
             }
             return PumpFlow::Continue;
         }
+        let dispatch_attempt = if lane.is_main() {
+            DispatchAttempt::Proceed
+        } else {
+            deps.plane.runs.try_begin_subagent_dispatch(
+                run.id,
+                &pending.provider.id.to_string(),
+                &pending.model.name,
+                max_subagents.unwrap_or(neha::config::DEFAULT_MAX_CONCURRENT_SUBAGENTS as usize),
+            )
+        };
+        if let DispatchAttempt::Wait { generation, until } = dispatch_attempt {
+            drop(commit);
+            drop(revoking);
+            drop(admit);
+            drop(pending);
+            if !deps
+                .plane
+                .runs
+                .wait_subagent_dispatch(self.stop, generation, until)
+                .await
+            {
+                return PumpFlow::Return;
+            }
+            return PumpFlow::Continue;
+        }
         // The drain gate makes this check and the execution count atomic with
         // `begin_drain`: no Run starts after it returns.
         let Some(_drain_work) = deps.plane.runs.begin_work() else {
             drop(commit);
             drop(revoking);
             drop(admit);
+            if !lane.is_main() {
+                deps.plane.runs.release_unstarted_subagent_dispatch(run.id);
+            }
             return PumpFlow::Continue;
         };
         // The cancellation channel exists before `RunStarted` is recorded, so
@@ -2844,6 +2883,9 @@ impl PumpTurn<'_> {
                 drop(commit);
                 drop(revoking);
                 drop(admit);
+                if !lane.is_main() {
+                    deps.plane.runs.note_subagent_settled(run.id);
+                }
                 if lane.is_main() {
                     settle_main_lane(deps, bot, run.chat, run.thread_id).await;
                 }
@@ -2855,6 +2897,9 @@ impl PumpTurn<'_> {
                 drop(commit);
                 drop(revoking);
                 drop(admit);
+                if !lane.is_main() {
+                    deps.plane.runs.release_unstarted_subagent_dispatch(run.id);
+                }
                 return PumpFlow::Park;
             }
             Ok(StartRunOutcome::Started(active_run)) => active_run,
@@ -2869,6 +2914,9 @@ impl PumpTurn<'_> {
                 drop(commit);
                 drop(revoking);
                 drop(admit);
+                if !lane.is_main() {
+                    deps.plane.runs.release_unstarted_subagent_dispatch(run.id);
+                }
                 if pumping_stopped(deps, self.stop) {
                     return PumpFlow::Return;
                 }
@@ -2963,6 +3011,9 @@ impl PumpTurn<'_> {
         let deps = self.deps;
         let bot = self.bot;
         let lane = self.lane;
+        if !lane.is_main() {
+            deps.plane.runs.note_subagent_settled(run.id);
+        }
         match outcome {
             Ok(crate::run::Finished::Completed(_)) => {
                 log_run_finish(deps, run, started_at, run_span);

@@ -140,6 +140,8 @@ pub struct RunQueue {
     /// Instance-scoped delivery reconciliation completion counter for tests.
     #[cfg(any(test, feature = "test-support"))]
     pub(super) reconcile_finished: AtomicU64,
+    /// Process-local Subagent warmup gates and provider rate-limit quotas.
+    pub(super) dispatch: SubagentDispatch,
 }
 
 #[cfg(any(test, feature = "test-support"))]
@@ -307,6 +309,7 @@ impl RunQueue {
             reconcile_passes: AtomicU64::new(0),
             #[cfg(any(test, feature = "test-support"))]
             reconcile_finished: AtomicU64::new(0),
+            dispatch: SubagentDispatch::new(),
         }
     }
 

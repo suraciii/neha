@@ -606,6 +606,7 @@ async fn read_responses_stream(
     let mut completed = false;
     let mut incomplete: Option<String> = None;
     let mut output: Option<Vec<Value>> = None;
+    let mut stream_delta_seen = false;
 
     while let Some(event) = events.next().await {
         let event = event.map_err(super::stream_transport_error)?;
@@ -672,6 +673,23 @@ async fn read_responses_stream(
             activities.observe(response);
         }
         let kind = event.kind.as_deref().unwrap_or(sse_event);
+        if !stream_delta_seen {
+            let has_delta = event
+                .delta
+                .as_deref()
+                .is_some_and(|delta| !delta.is_empty())
+                || (kind == "response.output_item.added"
+                    && event
+                        .item
+                        .as_ref()
+                        .and_then(|item| item.get("type"))
+                        .and_then(Value::as_str)
+                        .is_some_and(|kind| kind == "function_call" || kind == "custom_tool_call"));
+            if has_delta {
+                stream_delta_seen = true;
+                request.emit_first_stream_delta();
+            }
+        }
         match kind {
             "response.output_text.delta" => {
                 if let Some(delta) = event.delta {

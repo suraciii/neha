@@ -35,6 +35,34 @@ async fn wait_for_child(running: &Running, chat: Id) -> Id {
     panic!("no Subagent Run appeared");
 }
 
+/// Waits until one sibling is running and the other is still queued, and
+/// returns `(leader, follower)`.
+async fn wait_for_leader_and_queued_follower(running: &Running, children: &[Id]) -> (Id, Id) {
+    for _ in 0..500 {
+        {
+            let state = running.test_fields().state.read().unwrap();
+            let running_pos = children.iter().position(|child| {
+                state
+                    .runs
+                    .get(child)
+                    .is_some_and(|run| run.status == neha::record::RunStatus::Running)
+            });
+            if let Some(pos) = running_pos {
+                let other = 1 - pos;
+                if state
+                    .runs
+                    .get(&children[other])
+                    .is_some_and(|run| run.status == neha::record::RunStatus::Queued)
+                {
+                    return (children[pos], children[other]);
+                }
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("no leader started with its follower still queued");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_subagent_runs_beside_the_chat_and_never_writes_to_it() {
     let (_dir, running, invite) = running().await;
@@ -1184,6 +1212,322 @@ async fn an_ordinary_parent_still_stops_its_own_subagent_with_the_tool() {
     let shown = command(&mut socket, Id::new(), CommandCall::RunShow { run: child }).await;
     assert_eq!(shown["status"], json!("cancelled"));
 
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_single_subagent_starts_without_waiting_for_the_warmup_gate() {
+    let (_dir, running, invite) = running().await;
+    // A single Subagent is its own Leader: it must start at once, not after
+    // the 30s warmup timeout or launch cadence.
+    running.set_subagent_warmup_timeout_for_test(std::time::Duration::from_secs(30));
+    running.set_subagent_launch_interval_for_test(std::time::Duration::from_secs(30));
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, _parent_gates, child_gates, _recorded) = subagent_gated_provider(
+        vec![
+            tool(
+                neha_loop::tools::SUBAGENT_SPAWN,
+                json!({"title": "Research", "prompt": "Find X"}),
+            ),
+            text("the parent acknowledged"),
+        ],
+        vec![hold("the child found 42")],
+    )
+    .await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    let (_bot, chat, _computer) = create_bot(&mut socket).await;
+
+    let parent = run_of(&submit(&mut socket, chat, "Research X in the background.", None).await);
+    let child = wait_for_child(&running, chat).await;
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        wait_status(&mut socket, child, "running"),
+    )
+    .await
+    .expect("a single Subagent starts without waiting for the warmup gate");
+    assert_eq!(
+        wait_run(&mut socket, parent).await["status"],
+        "succeeded",
+        "the parent finishes while its child runs"
+    );
+
+    child_gates[0].open();
+    wait_status(&mut socket, child, "succeeded").await;
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_held_leader_releases_followers_when_the_warmup_timeout_elapses() {
+    let (_dir, running, invite) = running().await;
+    running.set_subagent_warmup_timeout_for_test(std::time::Duration::from_millis(300));
+    running.set_subagent_launch_interval_for_test(std::time::Duration::from_millis(10));
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, _parent_gates, child_gates, _recorded) = subagent_gated_provider(
+        vec![
+            tools(&[
+                (
+                    neha_loop::tools::SUBAGENT_SPAWN,
+                    json!({"title": "A", "prompt": "Find A"}),
+                ),
+                (
+                    neha_loop::tools::SUBAGENT_SPAWN,
+                    json!({"title": "B", "prompt": "Find B"}),
+                ),
+            ]),
+            text("the parent acknowledged"),
+        ],
+        vec![hold("leader finished"), text("follower finished")],
+    )
+    .await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    let (_bot, chat, _computer) = create_bot(&mut socket).await;
+
+    let parent = run_of(&submit(&mut socket, chat, "Research A and B.", None).await);
+    let children = wait_for_children(&running, chat, 2).await;
+    let (leader, follower) = wait_for_leader_and_queued_follower(&running, &children).await;
+    wait_status(&mut socket, leader, "running").await;
+
+    // The Leader streams nothing while held, so the 300ms warmup timeout opens
+    // the gate and the follower completes while the Leader is still running.
+    tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        wait_status(&mut socket, follower, "succeeded"),
+    )
+    .await
+    .expect("the warmup timeout releases the follower while the leader is held");
+    assert_eq!(
+        show_run(&mut socket, leader).await["status"],
+        json!("running"),
+        "the timeout opens the gate before the Leader finishes"
+    );
+    assert_eq!(wait_run(&mut socket, parent).await["status"], "succeeded");
+
+    child_gates[0].open();
+    wait_status(&mut socket, leader, "succeeded").await;
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn throttled_parallel_subagents_all_complete_after_the_provider_quota_shrinks() {
+    let (_dir, running, invite) = running().await;
+    running.set_subagent_warmup_timeout_for_test(std::time::Duration::ZERO);
+    running.set_subagent_launch_interval_for_test(std::time::Duration::ZERO);
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, _parent_gates, child_gates, _recorded) = subagent_gated_provider(
+        vec![
+            tools(&[
+                (
+                    neha_loop::tools::SUBAGENT_SPAWN,
+                    json!({"title": "A", "prompt": "Find A"}),
+                ),
+                (
+                    neha_loop::tools::SUBAGENT_SPAWN,
+                    json!({"title": "B", "prompt": "Find B"}),
+                ),
+            ]),
+            text("the parent acknowledged"),
+        ],
+        vec![hold("first child finished"), text("second child finished")],
+    )
+    .await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    let provider = {
+        let state = running.test_fields().state.read().unwrap();
+        *state
+            .providers
+            .keys()
+            .next()
+            .expect("the test Provider was added")
+    };
+    running.set_subagent_provider_quota_for_test(provider, 1);
+    let (_bot, chat, _computer) = create_bot(&mut socket).await;
+
+    let parent = run_of(&submit(&mut socket, chat, "Research A and B.", None).await);
+    let children = wait_for_children(&running, chat, 2).await;
+    let (leader, follower) = wait_for_leader_and_queued_follower(&running, &children).await;
+    wait_status(&mut socket, leader, "running").await;
+
+    child_gates[0].open();
+    wait_status(&mut socket, leader, "succeeded").await;
+    wait_status(&mut socket, follower, "succeeded").await;
+    assert_eq!(wait_run(&mut socket, parent).await["status"], "succeeded");
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+/// Waits until one of `children` succeeds and returns it.
+async fn wait_for_one_child_succeeded(running: &Running, children: &[Id]) -> Id {
+    for _ in 0..500 {
+        let hot: Vec<_> = {
+            let state = running.test_fields().state.read().unwrap();
+            children
+                .iter()
+                .map(|child| state.runs.get(child).map(|run| run.status))
+                .collect()
+        };
+        for (child, status) in children.iter().zip(hot) {
+            let status = match status {
+                Some(status) => Some(status),
+                None => running
+                    .test_fields()
+                    .store
+                    .reader()
+                    .run_by_id(*child)
+                    .await
+                    .unwrap()
+                    .map(|run| run.status),
+            };
+            if status == Some(neha::record::RunStatus::Succeeded) {
+                return *child;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    panic!("no child finished while the other was held");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tool_call_only_leader_opens_the_warmup_gate_without_waiting_for_the_timeout() {
+    let (_dir, running, invite) = running().await;
+    // The 30s timeout cannot open the gate in this test: only the Leader's
+    // tool-call-only first stream delta (or its step completion) can.
+    running.set_subagent_warmup_timeout_for_test(std::time::Duration::from_secs(30));
+    running.set_subagent_launch_interval_for_test(std::time::Duration::ZERO);
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, _parent_gates, child_gates, _recorded) = subagent_gated_provider(
+        vec![
+            tools(&[
+                (
+                    neha_loop::tools::SUBAGENT_SPAWN,
+                    json!({"title": "A", "prompt": "Find A"}),
+                ),
+                (
+                    neha_loop::tools::SUBAGENT_SPAWN,
+                    json!({"title": "B", "prompt": "Find B"}),
+                ),
+            ]),
+            text("the parent acknowledged"),
+        ],
+        vec![
+            tool(
+                neha_loop::tools::SUBAGENT_SPAWN,
+                json!({"title": "Nested", "prompt": "Find nested"}),
+            ),
+            hold("held child turn"),
+            text("child finished"),
+        ],
+    )
+    .await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    let (_bot, chat, _computer) = create_bot(&mut socket).await;
+
+    let parent = run_of(&submit(&mut socket, chat, "Research A and B.", None).await);
+    let children = wait_for_children(&running, chat, 2).await;
+    let finished = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        wait_for_one_child_succeeded(&running, &children),
+    )
+    .await
+    .expect("a tool-call-only Leader step opens the warmup gate without the 30s timeout");
+    let held = children
+        .iter()
+        .copied()
+        .find(|child| *child != finished)
+        .expect("one sibling stays held");
+
+    child_gates[0].open();
+    wait_status(&mut socket, finished, "succeeded").await;
+    wait_status(&mut socket, held, "succeeded").await;
+    assert_eq!(wait_run(&mut socket, parent).await["status"], "succeeded");
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_real_429_shrinks_the_provider_quota_and_subagents_still_complete() {
+    let (_dir, running, invite) =
+        running_with_config("[limits]\nmax_concurrent_subagents = 2\n").await;
+    running.set_subagent_launch_interval_for_test(std::time::Duration::ZERO);
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, parent_gates, child_gates, recorded) = subagent_gated_provider(
+        vec![
+            tool(
+                neha_loop::tools::SUBAGENT_SPAWN,
+                json!({"title": "A", "prompt": "Find A"}),
+            ),
+            hold_tool(
+                neha_loop::tools::SUBAGENT_SPAWN,
+                json!({"title": "B", "prompt": "Find B"}),
+            ),
+            text("the parent acknowledged"),
+        ],
+        vec![
+            rate_limited(),
+            hold("first child finished"),
+            text("second child finished"),
+        ],
+    )
+    .await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    let provider = {
+        let state = running.test_fields().state.read().unwrap();
+        *state
+            .providers
+            .keys()
+            .next()
+            .expect("the test Provider was added")
+    };
+    let (_bot, chat, _computer) = create_bot(&mut socket).await;
+
+    let parent = run_of(&submit(&mut socket, chat, "Research A and B.", None).await);
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let child_requests = recorded
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|body| is_subagent_request(body))
+                .count();
+            if child_requests >= 2 {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the first child received the 429 and started its retried held request");
+    assert_eq!(
+        running.subagent_provider_quota_for_test(provider, 2),
+        Some(1),
+        "the real HTTP 429 shrinks the (space, provider) quota from 2 to 1"
+    );
+
+    // Let the parent spawn the second Subagent while the first is held: the
+    // second child stays queued under the shrunk quota, then completes after
+    // the first releases its slot.
+    parent_gates[0].open();
+    let children = wait_for_children(&running, chat, 2).await;
+    let first = children[0];
+    let second = children[1];
+    wait_status(&mut socket, first, "running").await;
+    assert_eq!(
+        show_run(&mut socket, second).await["status"],
+        json!("queued"),
+        "the second Subagent waits for the shrunk Provider quota"
+    );
+
+    child_gates[0].open();
+    wait_status(&mut socket, first, "succeeded").await;
+    wait_status(&mut socket, second, "succeeded").await;
+    assert_eq!(wait_run(&mut socket, parent).await["status"], "succeeded");
     provider_task.abort();
     socket.close(None).await.unwrap();
     running.shutdown().await;

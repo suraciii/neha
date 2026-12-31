@@ -2090,6 +2090,7 @@ async fn background_compaction_inner(
         budget: None,
         meter: job.meter.clone(),
         cache_key: job.cache_key.clone(),
+        on_rate_limit: None,
         overflow_attempted: false,
     };
     // A scope-only Run log lets the silent note turn reuse the exact prompt,
@@ -2552,6 +2553,28 @@ pub async fn execute_run<R: RunActionRuntime>(
     let protocol = provider_protocol(&pending.provider)?;
     let provider_id = pending.provider.id.to_string();
     let cache_key = cache_key_for_run(state, pending.run);
+    if pending.subagent.is_some() {
+        runs.track_subagent_provider(pending.run, &provider_id);
+    }
+    let on_rate_limit: Option<Arc<dyn Fn() + Send + Sync>> = pending.subagent.map(|_| {
+        let runs = Arc::clone(&deps.plane.runs);
+        let state = deps.plane.state.clone();
+        let automation = Arc::clone(&deps.plane.automation);
+        let provider = provider_id.clone();
+        Arc::new(move || {
+            let cap = state
+                .read()
+                .ok()
+                .map(|state| automation.effective_limits(&state).max_concurrent_subagents as usize)
+                .unwrap_or(neha::config::DEFAULT_MAX_CONCURRENT_SUBAGENTS as usize);
+            runs.note_provider_rate_limit(&provider, cap);
+        }) as Arc<dyn Fn() + Send + Sync>
+    });
+    let on_first_stream_delta: Option<Arc<dyn Fn() + Send + Sync>> = pending.subagent.map(|_| {
+        let runs = Arc::clone(&deps.plane.runs);
+        let run = pending.run;
+        Arc::new(move || runs.note_subagent_first_delta(run)) as Arc<dyn Fn() + Send + Sync>
+    });
     let cancel_flag = cancel.clone();
     // Only the stop aborts an in-flight Provider request promptly. The Run's
     // wall-clock and Action budgets stay on the attempt-boundary guard, so a
@@ -2616,6 +2639,8 @@ pub async fn execute_run<R: RunActionRuntime>(
         abort: Some(&abort),
         abort_watch: Some(cancel.watch()),
         visible_text_seen: Some(Arc::clone(&visible_text_seen)),
+        on_rate_limit: on_rate_limit.clone(),
+        on_first_stream_delta: on_first_stream_delta.clone(),
         meter: step_meter,
     };
     let space_model = PortedModel {
@@ -2627,6 +2652,9 @@ pub async fn execute_run<R: RunActionRuntime>(
         .with_cache_key(cache_key);
     if let Some(meter) = compaction_meter {
         compactor = compactor.with_usage_meter(meter);
+    }
+    if let Some(on_rate_limit) = &on_rate_limit {
+        compactor = compactor.with_rate_limit_sink(Arc::clone(on_rate_limit));
     }
     // A resumed Run rebuilds its taint from the record, so a restart cannot
     // launder a Run that already read untrusted text.

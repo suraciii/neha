@@ -1065,6 +1065,8 @@ mod tests {
             native_web_search: None,
             on_text_delta: None,
             on_text_restart: None,
+            on_rate_limit: None,
+            on_first_stream_delta: None,
         }
     }
 

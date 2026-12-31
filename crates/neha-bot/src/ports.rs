@@ -678,6 +678,14 @@ pub struct PrivateModelCall<'a> {
     /// attempt. Used by Pre-Text Steer preemption to avoid interrupting an
     /// attempt that has already begun emitting reply text.
     pub visible_text_seen: Option<Arc<AtomicBool>>,
+    /// Called for each Provider attempt that answered HTTP 429, before the
+    /// client retries or returns the failure. Subagent calls use it to shrink
+    /// their `(space, provider)` dispatch quota.
+    pub on_rate_limit: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Called once per Provider attempt when the first streaming content
+    /// delta (text, thinking, or tool call) arrives. Subagent calls use it to
+    /// open the Leader warmup gate without waiting for visible text.
+    pub on_first_stream_delta: Option<Arc<dyn Fn() + Send + Sync>>,
     /// The usage meter that gates and bills the call.
     pub meter: Option<Arc<dyn UsageMeter>>,
 }

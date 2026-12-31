@@ -1573,7 +1573,9 @@ impl BotModelPort for BareModelClient {
             .with_provider_scope(call.provider_scope)
             .with_reads_images(call.reads_images)
             .with_vendor(call.vendor)
-            .with_cache_key(call.cache_key.clone());
+            .with_cache_key(call.cache_key.clone())
+            .with_rate_limit_sink(call.on_rate_limit.clone())
+            .with_first_stream_delta_sink(call.on_first_stream_delta.clone());
             if let Some(guard) = call.budget {
                 model = model.with_budget_guard(guard);
             }
@@ -1598,7 +1600,13 @@ impl BotModelPort for BareModelClient {
                         restart_flag.store(false, std::sync::atomic::Ordering::Release);
                     })));
             }
-            neha_loop::Model::complete(&model, request).await
+            let outcome = neha_loop::Model::complete(&model, request).await;
+            if outcome.is_ok()
+                && let Some(sink) = &call.on_first_stream_delta
+            {
+                sink();
+            }
+            outcome
         })
     }
 
@@ -2205,7 +2213,9 @@ impl BotModelPort for PlaneModel {
             .with_provider_scope(call.provider_scope)
             .with_reads_images(call.reads_images)
             .with_vendor(call.vendor)
-            .with_cache_key(call.cache_key.clone());
+            .with_cache_key(call.cache_key.clone())
+            .with_rate_limit_sink(call.on_rate_limit.clone())
+            .with_first_stream_delta_sink(call.on_first_stream_delta.clone());
             if let Some(guard) = call.budget {
                 model = model.with_budget_guard(guard);
             }
@@ -2272,7 +2282,13 @@ impl BotModelPort for PlaneModel {
                 }
                 (None, None) => request,
             };
-            neha_loop::Model::complete(&model, request).await
+            let outcome = neha_loop::Model::complete(&model, request).await;
+            if outcome.is_ok()
+                && let Some(sink) = &call.on_first_stream_delta
+            {
+                sink();
+            }
+            outcome
         })
     }
 
@@ -2347,6 +2363,8 @@ impl BotModelPort for PlaneModel {
                 native_web_search: None,
                 on_text_delta: None,
                 on_text_restart: None,
+                on_rate_limit: None,
+                on_first_stream_delta: None,
             };
             let started = std::time::Instant::now();
             match self

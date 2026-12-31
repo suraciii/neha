@@ -89,9 +89,9 @@ use crate::next_frame;
 pub(crate) use crate::support::model::{
     Gate, ScriptedReply, failing_provider, fake_provider, gated_protocol_provider, gated_provider,
     gated_provider_with_script, hold, hold_stream_error, hold_tool, hold_tools, huge_provider,
-    protocol_provider, raw_tool, recording_provider, scripted_provider,
-    scripted_provider_recording, sse, subagent_gated_provider, subagent_gated_provider_with_script,
-    text, tool, tool_with_id, tools, truncated_tool,
+    is_subagent_request, protocol_provider, rate_limited, raw_tool, recording_provider,
+    scripted_provider, scripted_provider_recording, sse, subagent_gated_provider,
+    subagent_gated_provider_with_script, text, tool, tool_with_id, tools, truncated_tool,
 };
 pub(crate) use crate::support::ws::{
     Socket, open_silent_socket, open_socket_with, open_socket_with_zone, send_view,

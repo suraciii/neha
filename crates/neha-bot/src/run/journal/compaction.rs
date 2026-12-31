@@ -293,6 +293,8 @@ pub struct Compactor<'a> {
     /// The Run's own cache-affinity key, so a flush reads the same warm
     /// prefix the Run's steps do.
     pub cache_key: Option<String>,
+    /// Called for each Provider attempt that answered HTTP 429.
+    pub on_rate_limit: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Whether this Run already attempted its `ContextTooLong` overflow
     /// recovery, the passive compaction a Provider's refusal asks for.
     ///
@@ -330,6 +332,7 @@ impl<'a> Compactor<'a> {
             budget: None,
             meter: None,
             cache_key: None,
+            on_rate_limit: None,
             overflow_attempted: false,
         }
     }
@@ -355,6 +358,13 @@ impl<'a> Compactor<'a> {
     #[must_use]
     pub fn with_cache_key(mut self, cache_key: Option<String>) -> Self {
         self.cache_key = cache_key;
+        self
+    }
+
+    /// Reports Provider 429s to the caller's dispatch quota.
+    #[must_use]
+    pub fn with_rate_limit_sink(mut self, sink: Arc<dyn Fn() + Send + Sync>) -> Self {
+        self.on_rate_limit = Some(sink);
         self
     }
 
@@ -420,6 +430,8 @@ impl<'a> Compactor<'a> {
             abort: None,
             abort_watch: None,
             visible_text_seen: None,
+            on_rate_limit: self.on_rate_limit.clone(),
+            on_first_stream_delta: None,
             meter: self.meter.clone(),
         };
         let result = self.model_port.complete(&call, request).await;
@@ -2345,6 +2357,7 @@ mod tests {
             budget: None,
             meter: None,
             cache_key: Some("neha:cache".to_owned()),
+            on_rate_limit: None,
             overflow_attempted: false,
         }
     }

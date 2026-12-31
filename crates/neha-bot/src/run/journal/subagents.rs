@@ -178,20 +178,31 @@ impl RunRecorder<'_, '_> {
         let data =
             serde_json::to_value(data).map_err(|error| LoopError::Record(error.to_string()))?;
         let answer = json!({"subagent": subagent, "status": "queued"}).to_string();
-        let recorded = self
+        let answer_draft = self.subagent_answer_draft(step, &call.call, &answer)?;
+        self.log
+            .deps
+            .plane
+            .runs
+            .note_subagent_batch(child_run, parent, self.log.bot, step);
+        let recorded = match self
             .log
             .append_subagent(
                 parent,
                 None,
-                vec![
-                    self.log.bot_draft(EventKind::RunQueued, data),
-                    self.subagent_answer_draft(step, &call.call, &answer)?,
-                ],
+                vec![self.log.bot_draft(EventKind::RunQueued, data), answer_draft],
             )
-            .await?;
+            .await
+        {
+            Ok(recorded) => recorded,
+            Err(error) => {
+                self.log.deps.plane.runs.forget_subagent_batch(child_run);
+                return Err(error);
+            }
+        };
         if !recorded {
             // The claim moved while the drafts were built. The tool call is
             // answered with a refusal instead of starting an orphan lane.
+            self.log.deps.plane.runs.forget_subagent_batch(child_run);
             return Ok(ToolOutput::full(NO_TASK_CLAIM.to_owned()));
         }
         self.log
@@ -432,20 +443,31 @@ impl RunRecorder<'_, '_> {
         let data =
             serde_json::to_value(data).map_err(|error| LoopError::Record(error.to_string()))?;
         let answer = json!({"subagent": subagent, "status": "queued"}).to_string();
-        let recorded = self
+        let answer_draft = self.subagent_answer_draft(step, &call.call, &answer)?;
+        self.log
+            .deps
+            .plane
+            .runs
+            .note_subagent_batch(child_run, parent, self.log.bot, step);
+        let recorded = match self
             .log
             .append_subagent(
                 parent,
                 Some(subagent),
-                vec![
-                    self.log.bot_draft(EventKind::RunQueued, data),
-                    self.subagent_answer_draft(step, &call.call, &answer)?,
-                ],
+                vec![self.log.bot_draft(EventKind::RunQueued, data), answer_draft],
             )
-            .await?;
+            .await
+        {
+            Ok(recorded) => recorded,
+            Err(error) => {
+                self.log.deps.plane.runs.forget_subagent_batch(child_run);
+                return Err(error);
+            }
+        };
         if !recorded {
             // The claim moved while the drafts were built. The tool call is
             // answered with a refusal instead of starting an orphan lane.
+            self.log.deps.plane.runs.forget_subagent_batch(child_run);
             return Ok(ToolOutput::full(NO_TASK_CLAIM.to_owned()));
         }
         self.log
@@ -611,6 +633,7 @@ impl RunRecorder<'_, '_> {
         // lane until it ends on its own.
         for run in runs {
             self.log.runs().cancel_run(run);
+            self.log.runs().note_subagent_settled(run);
             self.log.runs().release_first_use_for_run(run);
         }
         self.log

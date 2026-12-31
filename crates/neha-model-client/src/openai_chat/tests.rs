@@ -71,6 +71,33 @@ async fn streams_a_reply_that_begins_with_a_byte_order_mark() {
 }
 
 #[tokio::test]
+async fn a_tool_call_only_stream_reports_its_first_stream_delta_once() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let server = ScriptedModelServer::start(vec![ScriptedReply::tool(
+        "shell",
+        serde_json::json!({"command": "ls"}),
+    )])
+    .await;
+    let client = ModelClient::fast_retry().unwrap();
+    let seen = Arc::new(AtomicUsize::new(0));
+    let seen_by_sink = Arc::clone(&seen);
+    let mut request = request(server.base_url(), "sk-test");
+    request.on_first_stream_delta = Some(Arc::new(move || {
+        seen_by_sink.fetch_add(1, Ordering::SeqCst);
+    }));
+
+    let reply = client.chat(request).await.unwrap();
+
+    assert_eq!(reply.tool_calls.len(), 1);
+    assert_eq!(
+        seen.load(Ordering::SeqCst),
+        1,
+        "a tool-call-only stream reports the first stream delta once"
+    );
+}
+
+#[tokio::test]
 async fn streams_both_reasoning_fields_with_reasoning_content_taking_precedence() {
     let stream = sse_data_done(&[
         serde_json::json!({"choices": [{"delta": {

@@ -4098,6 +4098,7 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
             budget: None,
             meter: None,
             cache_key: None,
+            on_rate_limit: None,
             overflow_attempted: false,
         },
         trusted_mcp: neha_bot::run::TrustedMcp::default(),
