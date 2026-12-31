@@ -23,6 +23,7 @@ import type {
   VaultRequest,
 } from "@/shared/api";
 import { clearQuotaDismissals, clearStoredDrafts } from "@/shared/lib/browser";
+import { EntityRefProvider, type EntityRefResolver } from "@/shared/ui/Markdown";
 import type { VoiceSessionCallbacks } from "@/shared/voice";
 import { botUsageOf, fileOf } from "@/test/builders";
 import type { ChatLocateRequest } from "../model/libraryOrigin";
@@ -351,6 +352,7 @@ export interface Overrides {
   sidebarOpen?: boolean;
   retiring?: boolean;
   skippedTemplatePlugins?: readonly string[];
+  entityResolver?: EntityRefResolver;
 }
 
 export type ChatViewProps = ChatFlatProps;
@@ -578,7 +580,12 @@ export function view(overrides: Overrides = {}) {
     onSend,
     onGroupAction: overrides.onGroupAction,
   };
-  const Harness = () => <ChatView {...chatPortsFromFlat(flat)} />;
+  const viewNode = () => <ChatView {...chatPortsFromFlat(flat)} />;
+  const resolver = overrides.entityResolver;
+  if (resolver !== undefined) {
+    return render(() => <EntityRefProvider value={resolver}>{viewNode()}</EntityRefProvider>);
+  }
+  const Harness = () => viewNode();
   return render(() => <Harness />);
 }
 

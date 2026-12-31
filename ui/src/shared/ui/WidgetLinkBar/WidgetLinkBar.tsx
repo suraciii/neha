@@ -39,7 +39,11 @@ export default function WidgetLinkBar(props: WidgetLinkBarProps): JSX.Element {
               <div class="widget-link-bar__copy">
                 <span class="widget-link-bar__label">{props.labels.title}</span>
                 <Show when={display() !== ""}>
-                  <p class="widget-link-bar__text widget-link-bar__mono">
+                  <p
+                    class={`widget-link-bar__text${
+                      pending().kind === "external" ? " widget-link-bar__mono" : ""
+                    }`}
+                  >
                     {escapeControls(display())}
                   </p>
                 </Show>

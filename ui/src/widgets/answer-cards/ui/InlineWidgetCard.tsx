@@ -113,8 +113,8 @@ export default function InlineWidgetCard(props: InlineWidgetCardProps) {
 
   const linkController = createWidgetLinkController({
     resolver: () => entityResolver,
-    beforeResolve: () => {
-      if (expanded()) closeExpanded();
+    beforeOpen: () => {
+      if (expanded()) setExpanded(false);
     },
   });
   const linkEntityLabel = () => {

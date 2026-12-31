@@ -162,20 +162,23 @@ fn sanitize_public_page_html(html: &str) -> String {
         } else {
             out.push_str(&html[index..tag_end]);
         }
+        let self_closing = tag_end >= 2 && bytes.get(tag_end - 2) == Some(&b'/');
         index = tag_end;
         let lower = name.to_ascii_lowercase();
-        if matches!(
-            lower.as_str(),
-            "script"
-                | "style"
-                | "textarea"
-                | "title"
-                | "xmp"
-                | "iframe"
-                | "noembed"
-                | "noframes"
-                | "plaintext"
-        ) {
+        if !self_closing
+            && matches!(
+                lower.as_str(),
+                "script"
+                    | "style"
+                    | "textarea"
+                    | "title"
+                    | "xmp"
+                    | "iframe"
+                    | "noembed"
+                    | "noframes"
+                    | "plaintext"
+            )
+        {
             if let Some(close) = find_closing_tag(html, index, &lower) {
                 out.push_str(&html[index..close]);
                 index = close;
@@ -296,6 +299,14 @@ fn rewrite_anchor_tag(tag: &str) -> String {
         let strip = link_attr
             && value_range.is_some_and(|(start, end)| is_neha_link_value(&tag[start..end]));
         if !strip {
+            if separator.is_empty()
+                && out
+                    .chars()
+                    .last()
+                    .is_none_or(|character| !character.is_ascii_whitespace())
+            {
+                out.push(' ');
+            }
             out.push_str(separator);
             out.push_str(&tag[attr_start..index]);
         }
@@ -1506,7 +1517,7 @@ mod tests {
     #[test]
     fn public_snapshot_strips_neha_links_from_html_and_svg_anchors_and_keeps_text() {
         let html = format!(
-            r#"<p>Open <a href="neha:thread/{ID_A}">Design review</a>, <a href='neha:task/{ID_B}'>Ship it</a>, <a href=neha:page/{ID_A}>Plan</a>, <a HREF = "NEHA:bot/{ID_B}">Bot</a> and <a href="https://example.com/docs">Docs</a>.</p>
+            r#"<p>Open <a href="neha:thread/{ID_A}">Design review</a>, <a href='neha:task/{ID_B}'>Ship it</a>, <a href=neha:page/{ID_A}>Plan</a>, <a HREF = "NEHA:bot/{ID_B}">Bot</a>, <a href="neha:thread/{ID_A}"class="tight">Tight</a> and <a href="https://example.com/docs">Docs</a>.</p>
 <svg viewBox="0 0 10 10"><a href="neha:file/{ID_A}"><text>File</text></a><a xlink:href='neha:board/{ID_B}'><rect/></a><a title="a > b" href="neha:group/{ID_A}"/></svg>"#
         );
         let sanitized =
@@ -1521,6 +1532,10 @@ mod tests {
         assert!(sanitized.contains("<a>Ship it</a>"), "{sanitized}");
         assert!(sanitized.contains("<a>Plan</a>"), "{sanitized}");
         assert!(sanitized.contains("<a>Bot</a>"), "{sanitized}");
+        assert!(
+            sanitized.contains(r#"<a class="tight">Tight</a>"#),
+            "{sanitized}"
+        );
         assert!(
             sanitized.contains("<a><text>File</text></a>"),
             "{sanitized}"
@@ -1545,5 +1560,17 @@ mod tests {
     fn public_snapshot_leaves_non_utf8_bytes_unchanged() {
         let bytes = [0xff, b'<', b'a'];
         assert_eq!(public_page_snapshot_bytes(&bytes), bytes);
+    }
+
+    #[test]
+    fn public_snapshot_does_not_treat_a_self_closing_svg_title_as_raw_text() {
+        let html = format!(
+            r#"<svg><title/><a href="neha:thread/{ID_A}">After title</a></svg><p>Tail</p>"#
+        );
+        let sanitized = sanitize_public_page_html(&html);
+        assert!(!sanitized.contains("neha:"), "{sanitized}");
+        assert!(!sanitized.contains(ID_A), "{sanitized}");
+        assert!(sanitized.contains("<a>After title</a>"), "{sanitized}");
+        assert!(sanitized.contains("<p>Tail</p>"), "{sanitized}");
     }
 }

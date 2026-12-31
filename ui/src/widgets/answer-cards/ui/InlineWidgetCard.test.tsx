@@ -339,6 +339,9 @@ describe("InlineWidgetCard", () => {
     expect(link.getAttribute("target")).toBe("_blank");
     expect(link.getAttribute("rel")).toBe("noopener noreferrer");
     expect(view.container.textContent).toContain("https://example.com/report");
+    expect(
+      view.getByText("https://example.com/report").classList.contains("widget-link-bar__mono"),
+    ).toBe(true);
 
     flush(() => fireEvent.click(link));
     expect(view.queryByRole("link", { name: "Open link" })).toBeNull();
@@ -573,12 +576,15 @@ describe("InlineWidgetCard", () => {
       const frame = (await waitFor(() =>
         view.getByTitle("Compound Interest"),
       )) as HTMLIFrameElement;
+      flush(() => fireEvent.click(view.getByRole("button", { name: "Expand" })));
+      expect(view.getByRole("dialog", { name: "Compound Interest" })).toBeTruthy();
       const frameWindow = frame.contentWindow;
       if (!frameWindow) throw new Error("frame contentWindow missing");
       const postMessage = vi.spyOn(frameWindow, "postMessage");
 
       flush(() => dispatchOpenLink(frame, `neha:page/${ENTITY_ID}`));
       await waitFor(() => expect(view.getByText("This link isn't available")).toBeTruthy());
+      expect(view.getByRole("dialog", { name: "Compound Interest" })).toBeTruthy();
       expect(open).not.toHaveBeenCalled();
       expect(postMessage).not.toHaveBeenCalled();
       expect(view.container.textContent).not.toContain("neha:");
@@ -631,6 +637,7 @@ describe("InlineWidgetCard", () => {
       expect(resolve).not.toHaveBeenCalled();
       expect(view.container.textContent).toContain("Thread");
       expect(view.container.textContent).not.toContain("neha:");
+      expect(view.getByText("Thread").classList.contains("widget-link-bar__mono")).toBe(false);
       flush(() => fireEvent.click(confirm));
       await waitFor(() =>
         expect(opened).toEqual([

@@ -61,7 +61,11 @@ interface PageViewerProps {
   // its keyboard and scroll, and the viewer reads the Page again when the
   // record reports a change, so the two stay in step.
   docked?: boolean;
-  onClose: () => void;
+  // Whether another Page opened from a link swaps this viewer in place
+  // (ChatView and the shell's stray viewer). Independent library overlays pass
+  // false so their own viewer closes before the target opens.
+  switchPageInPlace?: boolean;
+  onClose: () => void | Promise<void>;
 }
 
 type ShareKind = PageAccess["kind"];
@@ -134,10 +138,11 @@ export default function PageViewer(props: PageViewerProps) {
   const [presenting, setPresenting] = createSignal(false);
   const linkController = createWidgetLinkController({
     resolver: () => entityResolver,
-    beforeResolve: () => {
-      if (presenting()) exitPresenting();
+    beforeOpen: async (entity) => {
+      if (presenting()) setPresenting(false);
+      if (entity.kind === "page" && props.switchPageInPlace !== false) return;
+      await props.onClose();
     },
-    beforeOpen: () => props.onClose(),
   });
   const linkEntityLabel = () => {
     const current = linkController.pending();

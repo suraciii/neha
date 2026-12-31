@@ -10,11 +10,13 @@ import type {
   Group,
   Message,
   Model,
+  ResolvedEntity,
   RunActivity,
 } from "@/shared/api";
 import { ProtocolError } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import type { BackgroundProcessItem } from "@/shared/lib/computers";
+import type { EntityRefResolver } from "@/shared/ui/Markdown";
 import { fileOf, pageOf } from "@/test/builders";
 import { clearPageOpenRequest, pageOpenRequest, requestPageOpen } from "../model/pageOpen";
 import {
@@ -148,6 +150,57 @@ describe("a Page another surface asked for", () => {
       expect(screen.container.querySelector(".page-viewer__head h1")?.textContent).toBe("Page pg2"),
     );
     history.replaceState({}, "");
+  });
+
+  it("keeps a compact Page link on its target Page without stepping history back", async () => {
+    const pageA = "0190a5b0-1234-7abc-8def-1234567890ab";
+    const pageB = "01a2badf-226b-7770-9c89-89afef9eaf16";
+    const descriptor = Object.getOwnPropertyDescriptor(navigator, "userActivation");
+    Object.defineProperty(navigator, "userActivation", {
+      configurable: true,
+      value: { isActive: true },
+    });
+    history.replaceState({ chat: "h1" }, "");
+    requestPageOpen("h1", pageA);
+    const opened: ResolvedEntity[] = [];
+    const resolver: EntityRefResolver = {
+      lookup: () => ({ status: "loading" }),
+      resolve: vi.fn(async (id, kind) => ({ id, kind, title: `Page ${id}`, navigable: true })),
+      open: (entity) => {
+        opened.push(entity);
+        if (entity.kind === "page") requestPageOpen("h1", entity.id);
+      },
+    };
+    const screen = view({ commands: pageCommands(), mobile: true, entityResolver: resolver });
+    const viewer = () => screen.container.querySelector("[data-page-viewer]");
+    try {
+      await waitFor(() => expect(viewer()?.getAttribute("data-page-viewer")).toBe(pageA));
+      const frame = (await waitFor(() => element(screen.container, "iframe"))) as HTMLIFrameElement;
+      flush(() =>
+        window.dispatchEvent(
+          new MessageEvent("message", {
+            source: frame.contentWindow,
+            origin: "null",
+            data: { neha: "page-open-link", url: `neha:page/${pageB}` },
+          }),
+        ),
+      );
+      await waitFor(() => expect(viewer()?.getAttribute("data-page-viewer")).toBe(pageB));
+      await settle();
+      expect(viewer()?.getAttribute("data-page-viewer")).toBe(pageB);
+      expect(opened).toEqual([
+        { id: pageB, kind: "page", title: `Page ${pageB}`, navigable: true },
+      ]);
+      expect((history.state as { nehaOverlay?: { page?: string } } | null)?.nehaOverlay?.page).toBe(
+        pageB,
+      );
+      expect(screen.container.querySelectorAll("[data-page-viewer]")).toHaveLength(1);
+      expect(pageOpenRequest()).toBeNull();
+    } finally {
+      if (descriptor) Object.defineProperty(navigator, "userActivation", descriptor);
+      else Reflect.deleteProperty(navigator, "userActivation");
+      history.replaceState({}, "");
+    }
   });
 
   it("drops a request that waited too long for its conversation", async () => {

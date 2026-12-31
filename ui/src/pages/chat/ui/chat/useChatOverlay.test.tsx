@@ -4,7 +4,10 @@ import type { GroupAction } from "../GroupActionDialog";
 import { chatPortsFromFlat } from "./chatPorts.testkit";
 import { useChatOverlay } from "./useChatOverlay";
 
-function mountOverlay(onThreadClosed?: (thread: string) => boolean | undefined) {
+function mountOverlay(
+  onThreadClosed?: (thread: string) => boolean | undefined,
+  options: { compactThread?: () => boolean } = {},
+) {
   const [threadId, setThreadId] = createSignal<string | null>(null);
   const [retiring, setRetiring] = createSignal(false);
   const [membersOpen, setMembersOpen] = createSignal(false);
@@ -41,7 +44,7 @@ function mountOverlay(onThreadClosed?: (thread: string) => boolean | undefined) 
       setOpenedThreadFromBoard,
       setThreadWide,
       setThreadFocusRequest,
-      compactThread: () => false,
+      compactThread: options.compactThread ?? (() => false),
       loadThreads: calls.loadThreads,
       onCloseThread: calls.onCloseThread,
       onThreadClosed: calls.onThreadClosed,
@@ -134,6 +137,30 @@ describe("useChatOverlay closeThread focus return", () => {
       expect(calls.onThreadClosed).toHaveBeenCalledWith("t1");
       expect(triggerFocus).not.toHaveBeenCalled();
       expect(document.activeElement).toBe(other);
+    } finally {
+      dispose();
+    }
+  });
+});
+
+describe("useChatOverlay closePage history handoff", () => {
+  it("resolves closePage after popstate so the next Thread is not dropped", async () => {
+    history.replaceState({ chat: "g1" }, "");
+    const { overlay, dispose, threadId } = mountOverlay(() => false, {
+      compactThread: () => true,
+    });
+    try {
+      flush(() => overlay.showPage("pg1"));
+      expect(overlay.openPage()).toBe("pg1");
+      expect((history.state as { nehaOverlay?: { page?: string } } | null)?.nehaOverlay?.page).toBe(
+        "pg1",
+      );
+      const closing = overlay.closePage();
+      expect(closing).toBeInstanceOf(Promise);
+      await closing;
+      expect(overlay.openPage()).toBeNull();
+      flush(() => overlay.openThread("t1"));
+      expect(threadId()).toBe("t1");
     } finally {
       dispose();
     }

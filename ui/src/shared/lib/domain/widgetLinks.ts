@@ -18,10 +18,8 @@ export type WidgetLinkPending =
 
 export interface WidgetLinkControllerOptions {
   resolver: () => WidgetLinkResolver | null;
-  /** Runs before an entity lookup, after a confirmed gesture. */
-  beforeResolve?: () => void;
-  /** Runs right before the resolved entity opens. */
-  beforeOpen?: () => void;
+  /** Runs after a successful resolve and right before the entity opens. */
+  beforeOpen?: (entity: ResolvedEntity) => void | Promise<void>;
   /** Override for tests; defaults to the browser's transient activation. */
   hasUserActivation?: () => boolean;
 }
@@ -50,15 +48,11 @@ export function createWidgetLinkController(
   const [unavailable, setUnavailable] = createSignal(false);
   const hasActivation = options.hasUserActivation ?? defaultHasUserActivation;
   let sequence = 0;
+  let disposed = false;
 
   async function runEntity(target: EntityLinkTarget, seq: number): Promise<void> {
     setUnavailable(false);
     setPending(null);
-    try {
-      options.beforeResolve?.();
-    } catch {
-      // Closing a host surface must not block an otherwise valid link.
-    }
     const resolver = options.resolver();
     let entity: ResolvedEntity | null = null;
     if (resolver !== null) {
@@ -73,20 +67,27 @@ export function createWidgetLinkController(
         entity = resolution.status === "resolved" ? resolution.entity : null;
       }
     }
-    if (seq !== sequence) return;
+    if (disposed || seq !== sequence) return;
     if (resolver === null || entity === null || entity.navigable === false) {
       setUnavailable(true);
       return;
     }
     try {
-      options.beforeOpen?.();
+      await options.beforeOpen?.(entity);
+    } catch {
+      if (!disposed) setUnavailable(true);
+      return;
+    }
+    if (seq !== sequence) return;
+    try {
       resolver.open(entity);
     } catch {
-      setUnavailable(true);
+      if (!disposed) setUnavailable(true);
     }
   }
 
   function handleLink(raw: unknown): void {
+    if (disposed) return;
     const classified = classifyWidgetLink(raw);
     if (classified.kind === "ignored") return;
     const seq = ++sequence;
@@ -103,6 +104,7 @@ export function createWidgetLinkController(
   }
 
   function confirmEntity(): void {
+    if (disposed) return;
     const current = pending();
     if (current === null || current.kind !== "entity") return;
     const seq = ++sequence;
@@ -120,7 +122,7 @@ export function createWidgetLinkController(
   }
 
   function dispose(): void {
-    sequence += 1;
+    disposed = true;
   }
 
   return {

@@ -719,6 +719,10 @@ describe("PageViewer host bridge", () => {
       kind: "thread" | "task" | "group" | "board" | "page" | "file" | "bot",
     ) => Promise<ResolvedEntity | null>,
     opened: ResolvedEntity[],
+    options: {
+      onClose?: () => void | Promise<void>;
+      switchPageInPlace?: boolean;
+    } = {},
   ) {
     const shown = page();
     const commands = {
@@ -729,7 +733,7 @@ describe("PageViewer host bridge", () => {
       resolve: vi.fn(answer),
       open: (entity) => opened.push(entity),
     };
-    const onClose = vi.fn();
+    const onClose = vi.fn(options.onClose ?? (() => {}));
     const view = render(() => (
       <EntityRefProvider value={resolver}>
         <PageViewer
@@ -740,6 +744,7 @@ describe("PageViewer host bridge", () => {
           groups={[group()]}
           boards={[board()]}
           pageEvents={0}
+          switchPageInPlace={options.switchPageInPlace}
           onClose={onClose}
         />
       </EntityRefProvider>
@@ -808,6 +813,143 @@ describe("PageViewer host bridge", () => {
       await waitFor(() => expect(h.view.getByText("This link isn't available")).toBeTruthy());
       expect(opened).toEqual([]);
       expect(h.onClose).not.toHaveBeenCalled();
+    } finally {
+      restoreActivation();
+    }
+  });
+
+  it("swaps a Page link in place without closing the viewer", async () => {
+    const restoreActivation = withUserActivation(true);
+    try {
+      const opened: ResolvedEntity[] = [];
+      const h = bridgeView(
+        async (id, kind) => ({ id, kind, title: "Other page", navigable: true }),
+        opened,
+      );
+      const frame = await waitFor(() => element<HTMLIFrameElement>(h.view.container, "iframe"));
+      flush(() =>
+        dispatchFromFrame(frame, {
+          neha: "page-open-link",
+          url: `neha:page/${ENTITY_ID}`,
+        }),
+      );
+      await waitFor(() =>
+        expect(opened).toEqual([
+          { id: ENTITY_ID, kind: "page", title: "Other page", navigable: true },
+        ]),
+      );
+      expect(h.onClose).not.toHaveBeenCalled();
+      expect(h.view.queryByText("This link isn't available")).toBeNull();
+    } finally {
+      restoreActivation();
+    }
+  });
+
+  it("waits for an async host close before opening a non-Page entity", async () => {
+    const restoreActivation = withUserActivation(true);
+    try {
+      let finishClose!: () => void;
+      const closing = new Promise<void>((resolve) => {
+        finishClose = resolve;
+      });
+      const opened: ResolvedEntity[] = [];
+      const h = bridgeView(
+        async (id, kind) => ({ id, kind, title: "Topic title", navigable: true }),
+        opened,
+        { onClose: () => closing },
+      );
+      const frame = await waitFor(() => element<HTMLIFrameElement>(h.view.container, "iframe"));
+      flush(() =>
+        dispatchFromFrame(frame, {
+          neha: "page-open-link",
+          url: `neha:thread/${ENTITY_ID}`,
+        }),
+      );
+      await waitFor(() => expect(h.onClose).toHaveBeenCalledTimes(1));
+      expect(opened).toEqual([]);
+      finishClose();
+      await waitFor(() =>
+        expect(opened).toEqual([
+          { id: ENTITY_ID, kind: "thread", title: "Topic title", navigable: true },
+        ]),
+      );
+    } finally {
+      restoreActivation();
+    }
+  });
+
+  it("closes an independent overlay before opening another Page", async () => {
+    const restoreActivation = withUserActivation(true);
+    try {
+      let finishClose!: () => void;
+      const closing = new Promise<void>((resolve) => {
+        finishClose = resolve;
+      });
+      const opened: ResolvedEntity[] = [];
+      const h = bridgeView(
+        async (id, kind) => ({ id, kind, title: "Other page", navigable: true }),
+        opened,
+        { onClose: () => closing, switchPageInPlace: false },
+      );
+      const frame = await waitFor(() => element<HTMLIFrameElement>(h.view.container, "iframe"));
+      flush(() =>
+        dispatchFromFrame(frame, {
+          neha: "page-open-link",
+          url: `neha:page/${ENTITY_ID}`,
+        }),
+      );
+      await waitFor(() => expect(h.onClose).toHaveBeenCalledTimes(1));
+      expect(opened).toEqual([]);
+      finishClose();
+      await waitFor(() =>
+        expect(opened).toEqual([
+          { id: ENTITY_ID, kind: "page", title: "Other page", navigable: true },
+        ]),
+      );
+    } finally {
+      restoreActivation();
+    }
+  });
+
+  it("keeps presentation for an unavailable link and exits it directly before a successful open", async () => {
+    const restoreActivation = withUserActivation(true);
+    try {
+      const opened: ResolvedEntity[] = [];
+      const h = bridgeView(
+        async (id, kind) =>
+          id === ENTITY_ID && kind === "page"
+            ? null
+            : { id, kind, title: "Topic title", navigable: true },
+        opened,
+      );
+      const frame = await waitFor(() => element<HTMLIFrameElement>(h.view.container, "iframe"));
+      flush(() => fireEvent.click(h.view.getByRole("button", { name: "Fullscreen" })));
+      const dialog = () => h.view.container.querySelector("[role='dialog']");
+      expect(dialog()?.classList.contains("page-viewer--presenting")).toBe(true);
+
+      flush(() =>
+        dispatchFromFrame(frame, {
+          neha: "page-open-link",
+          url: `neha:page/${ENTITY_ID}`,
+        }),
+      );
+      await waitFor(() => expect(h.view.getByText("This link isn't available")).toBeTruthy());
+      expect(dialog()?.classList.contains("page-viewer--presenting")).toBe(true);
+      expect(h.onClose).not.toHaveBeenCalled();
+
+      flush(() =>
+        dispatchFromFrame(frame, {
+          neha: "page-open-link",
+          url: `neha:thread/${ENTITY_ID}`,
+        }),
+      );
+      await waitFor(() =>
+        expect(opened).toEqual([
+          { id: ENTITY_ID, kind: "thread", title: "Topic title", navigable: true },
+        ]),
+      );
+      expect(dialog()?.classList.contains("page-viewer--presenting")).toBe(false);
+      expect(h.onClose).toHaveBeenCalledTimes(1);
     } finally {
       restoreActivation();
     }

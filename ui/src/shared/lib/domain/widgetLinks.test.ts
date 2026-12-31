@@ -79,13 +79,14 @@ describe("createWidgetLinkController", () => {
       };
       const controller = createWidgetLinkController({
         resolver: () => resolver,
-        beforeResolve: () => order.push("beforeResolve"),
-        beforeOpen: () => order.push("beforeOpen"),
+        beforeOpen: (resolved) => {
+          order.push(`beforeOpen:${resolved.kind}`);
+        },
         hasUserActivation: () => true,
       });
       controller.handleLink(`neha:${kind}/${ID}`);
       await ticks();
-      expect(order, kind).toEqual(["beforeResolve", "resolve", "beforeOpen", "open"]);
+      expect(order, kind).toEqual(["resolve", `beforeOpen:${kind}`, "open"]);
       expect(resolver.resolve, kind).toHaveBeenCalledWith(ID, kind);
       expect(opened, kind).toEqual([entity(kind)]);
       expect(controller.pending(), kind).toBeNull();
@@ -167,6 +168,32 @@ describe("createWidgetLinkController", () => {
     finishFirst(entity("thread"));
     await ticks();
     expect(opened).toHaveLength(1);
+  });
+
+  it("waits for an async beforeOpen and still opens after the host disposes during it", async () => {
+    let finishBeforeOpen!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      finishBeforeOpen = resolve;
+    });
+    const opened: ResolvedEntity[] = [];
+    const controller = createWidgetLinkController({
+      resolver: () => ({
+        resolve: async (id, kind) => entity(kind, id),
+        open: (resolved) => opened.push(resolved),
+      }),
+      beforeOpen: () => gate,
+      hasUserActivation: () => true,
+    });
+    controller.handleLink(`neha:thread/${ID}`);
+    await ticks();
+    expect(opened).toEqual([]);
+    // The host closes its own viewer while beforeOpen waits; the close
+    // unmounts the host and disposes the controller, but this navigation must
+    // still finish once the close settles.
+    controller.dispose();
+    finishBeforeOpen();
+    await ticks();
+    expect(opened).toEqual([entity("thread")]);
   });
 
   it("shows external links behind confirmation, ignores unsafe protocols, and resets cleanly", () => {

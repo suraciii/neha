@@ -207,6 +207,7 @@ html,body{margin:0;padding:0;height:100%;overflow:hidden;background:transparent}
 
     function interceptAnchor(event) {
       if (!event || event.defaultPrevented) return;
+      if (event.type === "auxclick" && event.button !== 1) return;
       var anchor = anchorFromEvent(event);
       if (!anchor) return;
       var href = rawHref(anchor);
@@ -548,6 +549,7 @@ pub(crate) const STANDALONE_NEHA_SHIM: &str = r##"(function () {
   }
   function interceptAnchor(event) {
     if (!event || event.defaultPrevented) return;
+    if (event.type === "auxclick" && event.button !== 1) return;
     var anchor = anchorFromEvent(event);
     if (!anchor) return;
     var href = rawHref(anchor);
@@ -557,7 +559,7 @@ pub(crate) const STANDALONE_NEHA_SHIM: &str = r##"(function () {
       return;
     }
     if (!embedded) {
-      if (href.slice(0, 5).toLowerCase() === "neha:") event.preventDefault();
+      if (href.trim().slice(0, 5).toLowerCase() === "neha:") event.preventDefault();
       return;
     }
     event.preventDefault();
@@ -1198,6 +1200,10 @@ mod tests {
         );
         assert!(WIDGET_SANDBOX_PAGE.contains("event.defaultPrevented"));
         assert!(WIDGET_SANDBOX_PAGE.contains("event.isTrusted !== true"));
+        assert!(
+            WIDGET_SANDBOX_PAGE
+                .contains(r#"if (event.type === "auxclick" && event.button !== 1) return;"#)
+        );
         assert!(WIDGET_SANDBOX_PAGE.contains(r#"getAttribute("href")"#));
         assert!(WIDGET_SANDBOX_PAGE.contains("getAttributeNS(XLINK_NS"));
         assert!(WIDGET_SANDBOX_PAGE.contains("navigator.userActivation"));
@@ -1213,8 +1219,13 @@ mod tests {
         assert!(STANDALONE_NEHA_SHIM.contains("window.parent !== window"));
         assert!(STANDALONE_NEHA_SHIM.contains("event.defaultPrevented"));
         assert!(STANDALONE_NEHA_SHIM.contains("event.isTrusted !== true"));
+        assert!(
+            STANDALONE_NEHA_SHIM
+                .contains(r#"if (event.type === "auxclick" && event.button !== 1) return;"#)
+        );
         assert!(STANDALONE_NEHA_SHIM.contains("neha://"));
         assert!(STANDALONE_NEHA_SHIM.contains("navigator.userActivation"));
+        assert!(STANDALONE_NEHA_SHIM.contains("href.trim().slice(0, 5)"));
         assert!(!STANDALONE_NEHA_SHIM.contains("\".html\""));
         assert!(!STANDALONE_NEHA_SHIM.contains("\".svg\""));
     }

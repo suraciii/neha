@@ -637,16 +637,24 @@ describe("createEntityRefStore", () => {
     store.dispose();
   });
 
-  it("resolve returns null for missing, failed, invalidated, and disposed lookups", async () => {
+  it("resolve returns null for missing and failed lookups, requeues on invalidate, and settles dispose as null", async () => {
     const missingId = uuid(1);
     const failedId = uuid(2);
     const cancelledId = uuid(3);
+    const disposedId = uuid(4);
+    const fresh = resolved(cancelledId, "thread", "Fresh topic");
     const { store } = makeStore({
       handler: (args) => {
         if (args.items.some((item) => item.id === failedId)) {
           return Promise.reject(new Error("entity_resolve failed"));
         }
-        return { resolved: [] };
+        return {
+          resolved: args.items.flatMap((item) => {
+            if (item.id === cancelledId) return [fresh];
+            if (item.id === disposedId) return [resolved(disposedId, "page", "Page")];
+            return [];
+          }),
+        };
       },
     });
 
@@ -658,11 +666,12 @@ describe("createEntityRefStore", () => {
     await settle();
     await expect(failed).resolves.toBeNull();
 
-    const cancelled = store.resolve(cancelledId, "thread");
+    const requeued = store.resolve(cancelledId, "thread");
     store.invalidate();
-    await expect(cancelled).resolves.toBeNull();
+    await settle();
+    await expect(requeued).resolves.toEqual(fresh);
 
-    const disposed = store.resolve(cancelledId, "thread");
+    const disposed = store.resolve(disposedId, "page");
     store.dispose();
     await expect(disposed).resolves.toBeNull();
   });

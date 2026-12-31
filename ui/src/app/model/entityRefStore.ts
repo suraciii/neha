@@ -118,6 +118,12 @@ interface QueuedQuery {
   kind?: EntityRefKind;
 }
 
+interface WaiterGroup {
+  id: string;
+  kind?: EntityRefKind;
+  waiters: Array<(entity: ResolvedEntity | null) => void>;
+}
+
 function queryKey(id: string, kind?: EntityRefKind): string {
   return kind === undefined ? id : `${kind}:${id}`;
 }
@@ -138,7 +144,7 @@ export function createEntityRefStore(deps: EntityRefStoreDeps): EntityRefStore {
   let cache = new Map<string, CacheEntry>();
   let pending = new Map<string, QueuedQuery>();
   let inFlight = new Map<string, QueuedQuery>();
-  let waiters = new Map<string, Array<(entity: ResolvedEntity | null) => void>>();
+  let waiters = new Map<string, WaiterGroup>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let generation = 0;
   let disposed = false;
@@ -155,24 +161,29 @@ export function createEntityRefStore(deps: EntityRefStoreDeps): EntityRefStore {
     writeCache(key, { status: "missing" }, ttl);
   }
 
-  function addWaiter(key: string, waiter: (entity: ResolvedEntity | null) => void): void {
-    const list = waiters.get(key);
-    if (list === undefined) waiters.set(key, [waiter]);
-    else list.push(waiter);
+  function addWaiter(
+    key: string,
+    id: string,
+    kind: EntityRefKind | undefined,
+    waiter: (entity: ResolvedEntity | null) => void,
+  ): void {
+    const group = waiters.get(key);
+    if (group === undefined) waiters.set(key, { id, kind, waiters: [waiter] });
+    else group.waiters.push(waiter);
   }
 
   function settleWaiters(key: string, entity: ResolvedEntity | null): void {
-    const list = waiters.get(key);
-    if (list === undefined) return;
+    const group = waiters.get(key);
+    if (group === undefined) return;
     waiters.delete(key);
-    for (const waiter of list) waiter(entity);
+    for (const waiter of group.waiters) waiter(entity);
   }
 
   function settleAllWaiters(): void {
     const all = [...waiters.values()];
     waiters = new Map();
-    for (const list of all) {
-      for (const waiter of list) waiter(null);
+    for (const group of all) {
+      for (const waiter of group.waiters) waiter(null);
     }
   }
 
@@ -418,7 +429,7 @@ export function createEntityRefStore(deps: EntityRefStoreDeps): EntityRefStore {
       return Promise.resolve(cached.status === "resolved" ? cached.entity : null);
     }
     return new Promise<ResolvedEntity | null>((done) => {
-      addWaiter(key, done);
+      addWaiter(key, id, kind, done);
       if (pending.has(key) || inFlight.has(key)) return;
       pending.set(key, { key, id, kind });
       scheduleFlush();
@@ -430,8 +441,11 @@ export function createEntityRefStore(deps: EntityRefStoreDeps): EntityRefStore {
   }
 
   function invalidate(): void {
+    if (disposed) {
+      settleAllWaiters();
+      return;
+    }
     generation += 1;
-    settleAllWaiters();
     cache = new Map();
     pending = new Map();
     inFlight = new Map();
@@ -439,6 +453,10 @@ export function createEntityRefStore(deps: EntityRefStoreDeps): EntityRefStore {
       clearTimeout(timer);
       timer = undefined;
     }
+    for (const [key, group] of waiters) {
+      pending.set(key, { key, id: group.id, kind: group.kind });
+    }
+    if (pending.size > 0) scheduleFlush();
     bumpVersion();
   }
 

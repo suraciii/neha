@@ -297,8 +297,35 @@ export function useChatOverlay(ports: ChatViewProps, options: ChatOverlayOptions
     openOverlay({ kind: "page", page, ...(thread ? { thread } : {}) });
   }
 
-  function closePage() {
+  function waitForPopState(): Promise<void> {
+    return new Promise<void>((resolve) => {
+      const done = () => {
+        window.removeEventListener("popstate", done);
+        resolve();
+      };
+      window.addEventListener("popstate", done);
+    });
+  }
+
+  function closePage(): void | Promise<void> {
+    if (openPage() === null) return;
+    if (overlayClosing) {
+      return waitForPopState().then(() => closePage());
+    }
+    const at = overlayClosers.lastIndexOf(closePageLayer);
+    const recorded = recordedOverlay(ports.session.conversationId());
+    const stepsHistory =
+      at !== -1 &&
+      at === overlayStack.length - 1 &&
+      recorded !== null &&
+      sameOverlay(recorded, currentOverlay);
+    if (!stepsHistory) {
+      closeOverlay(closePageLayer);
+      return;
+    }
+    const closed = waitForPopState();
     closeOverlay(closePageLayer);
+    return closed;
   }
 
   function openMembers() {
