@@ -2994,7 +2994,7 @@ async fn upgrades_a_v81_database_to_v82_with_application_policy_columns() {
         .unwrap();
 }
 
-/// Per-release PostgreSQL upgrade fixture: an authentic schema 80 or 81 Space
+/// Per-release PostgreSQL upgrade fixture: an authentic schema 81 or 82 Space
 /// (the supported rolling window) upgrades through the rollout object chain,
 /// then opens and hydrates Hot `State` from its canonical tables at `last_seq`
 /// without replaying events.
@@ -3008,7 +3008,7 @@ async fn postgres_per_release_upgrades_open_and_hydrate() {
     let Some(url) = crate::postgres::test_database_url() else {
         return;
     };
-    for release in [80_i64, 81_i64] {
+    for release in [81_i64, 82_i64] {
         let (runtime, schema) = crate::postgres::test_pool(&url).await.unwrap();
         let admin = crate::postgres::test_admin_pool(&url, &schema)
             .await
@@ -3138,6 +3138,9 @@ async fn postgres_per_release_upgrades_open_and_hydrate() {
             statements.push(
                 "ALTER TABLE computers DROP COLUMN IF EXISTS require_foreground_consent".to_owned(),
             );
+        }
+        if release < neha::schema::DEFERRED_WAKES_SCHEMA_VERSION {
+            statements.push("DROP TABLE IF EXISTS deferred_wakes".to_owned());
         }
         for statement in statements {
             sqlx::query(sqlx::AssertSqlSafe(statement))

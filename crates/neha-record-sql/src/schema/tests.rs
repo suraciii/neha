@@ -3703,7 +3703,7 @@ async fn a_per_release_sqlite_source_upgrades_opens_and_hydrates() {
             json!({"display_name": "Owner", "is_admin": true}),
         )
     };
-    for release in [79_i64, 80_i64, 81_i64] {
+    for release in [79_i64, 80_i64, 81_i64, 82_i64] {
         let directory = tempfile::tempdir().unwrap();
         let db_path = directory.path().join("space.db");
         let store = std::sync::Arc::new(Store::open_fast_for_test(&db_path).await.unwrap());
