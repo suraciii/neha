@@ -2,6 +2,7 @@
 // queries, timers, lifted keysyms, error and intent wording, and the picture to
 // display-pixel mapping. Nothing here touches reactive state, so every screen
 // submodule reads the same authoritative values.
+import type { ScreenErrorCode } from "@/generated/space";
 import type { Computer, ScreenIntent } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import { quotaFailureOf } from "@/shared/lib/errors";
@@ -116,13 +117,15 @@ const DESKTOP_FAILED_FAILURE: ScreenFailure = {
   restartable: true,
 };
 
-const SCREEN_FAILURES: Readonly<Record<string, ScreenFailure>> = {
-  // A dropped connection or a failed/refused desktop start: retrying is useful,
-  // and a repeated failure can be a stuck Hosted Computer.
+// Exhaustive mapping for every error code the Space can emit over the Screen
+// WebSocket. Adding a new `ScreenErrorCode` variant in Rust without adding UI
+// copy here is a TypeScript compile error.
+const SCREEN_FAILURES: Readonly<Record<ScreenErrorCode, ScreenFailure>> = {
+  // A dropped connection or a failed desktop start: retrying is useful, and a
+  // repeated failure can be a stuck Hosted Computer.
   screen_disconnected: DISCONNECTED_FAILURE,
   not_started: DESKTOP_FAILED_FAILURE,
   desktop_failed: DESKTOP_FAILED_FAILURE,
-  refused: DESKTOP_FAILED_FAILURE,
   // The Computer itself is busy or offline: retrying later can work, but a
   // restart is not the answer.
   offline: {
@@ -220,11 +223,21 @@ const SCREEN_FAILURES: Readonly<Record<string, ScreenFailure>> = {
   },
 };
 
+function screenFailureFor(code: string | null | undefined): ScreenFailure | undefined {
+  if (typeof code !== "string" || code === "") return undefined;
+  if (Object.hasOwn(SCREEN_FAILURES, code)) {
+    return SCREEN_FAILURES[code as ScreenErrorCode];
+  }
+  // Client-synthesized refusal code when the WebSocket handshake itself fails.
+  if (code === "refused") return DESKTOP_FAILED_FAILURE;
+  return undefined;
+}
+
 // The error codes that only report a local operation on an already live
 // screen; the connection stays up and a later disconnect must not inherit
 // them. Every other code (including a code this client does not know) names
 // why the Screen connection ended.
-const LIVE_LOCAL_ERROR_CODES = new Set([
+const LIVE_LOCAL_ERROR_CODES: ReadonlySet<ScreenErrorCode> = new Set<ScreenErrorCode>([
   "invalid_input",
   "input_rejected",
   "text_unsupported",
@@ -235,7 +248,9 @@ const LIVE_LOCAL_ERROR_CODES = new Set([
 ]);
 
 export function isConnectionScreenErrorCode(code: string | null | undefined): boolean {
-  return typeof code === "string" && code !== "" && !LIVE_LOCAL_ERROR_CODES.has(code);
+  return (
+    typeof code === "string" && code !== "" && !LIVE_LOCAL_ERROR_CODES.has(code as ScreenErrorCode)
+  );
 }
 
 // A draining Hosted Computer explains its refusal in its own record even when
@@ -276,7 +291,7 @@ export function classifyScreenFailure(
   detail?: string | null,
   computer?: Pick<Computer, "draining_reason"> | null,
 ): ScreenFailure {
-  const explicit = typeof code === "string" && code !== "" ? SCREEN_FAILURES[code] : undefined;
+  const explicit = screenFailureFor(code);
   const draining = drainingFailure(computer);
   if (draining !== null && (explicit === undefined || explicit.retryable)) {
     return draining;
@@ -294,7 +309,7 @@ export function classifyScreenFailure(
 // code, or with a code this client does not know, shows the safe generic
 // sentence instead of echoing the Space's raw message.
 export function errorText(_message: string, code?: string): string {
-  const known = typeof code === "string" ? SCREEN_FAILURES[code] : undefined;
+  const known = screenFailureFor(code);
   return t(known?.key ?? "screen.note.failed");
 }
 

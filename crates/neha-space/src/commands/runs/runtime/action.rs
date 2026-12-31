@@ -86,7 +86,7 @@ fn user_active_refusal(result: &neha_computer::ActionResult) -> bool {
     result
         .error
         .as_deref()
-        .is_some_and(|error| error.starts_with("USER_ACTIVE") || error.contains("USER_ACTIVE:"))
+        .is_some_and(neha::computer::is_user_active_error)
 }
 
 /// Removes password-manager and credential-application records from a

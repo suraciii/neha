@@ -5396,6 +5396,9 @@ error?: string, };
 /** The protocol version this client states in its hello frame. */
 export const PROTOCOL_VERSION = 52;
 
+/** Stable error token emitted when a native desktop-app action yields to User activity. */
+export const USER_ACTIVE_ERROR_CODE = "USER_ACTIVE";
+
 /**
  * What the Computer was doing when it last reported one application window.
  */

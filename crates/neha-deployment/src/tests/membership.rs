@@ -1667,7 +1667,10 @@ async fn leaving_a_disabled_space_defers_cleanup_without_starting_it() {
     assert_eq!(left.status(), StatusCode::SERVICE_UNAVAILABLE);
     assert_eq!(
         left.json::<Value>().await.expect("the deferred cleanup"),
-        json!({"code": "cleanup_pending", "message": "你已离开，清理将在后台完成"})
+        json!({
+            "code": "cleanup_pending",
+            "message": "you have left this Space; cleanup will finish in the background",
+        })
     );
     assert_eq!(*worker_calls.lock().unwrap(), calls_before);
     assert!(

@@ -14,10 +14,10 @@ useView();
 function preview(overrides: Partial<WindowPreviewView> = {}): WindowPreviewView {
   return {
     id: "w1",
-    appName: "Notes",
-    windowTitle: "Inbox",
+    app_name: "Notes",
+    window_title: "Inbox",
     state: "observing",
-    updatedAt: "2026-01-01T00:00:00.000Z",
+    updated_at: "2026-01-01T00:00:00.000Z",
     ...overrides,
   };
 }
@@ -45,10 +45,10 @@ describe("window previews in the Chat surface", () => {
     emitWindowPreviewsChanged("r1", [
       preview({
         id: "w2",
-        appName: "Safari",
-        windowTitle: "Docs",
+        app_name: "Safari",
+        window_title: "Docs",
         state: "acted",
-        updatedAt: "2026-01-01T00:00:05.000Z",
+        updated_at: "2026-01-01T00:00:05.000Z",
       }),
     ]);
     await waitFor(() =>
@@ -68,10 +68,10 @@ describe("window previews in the Chat surface", () => {
     emitWindowPreviewsChanged("r1", [
       preview({
         id: "w2",
-        appName: "Safari",
-        windowTitle: "Docs (updated)",
+        app_name: "Safari",
+        window_title: "Docs (updated)",
         state: "acted",
-        updatedAt: "2026-01-01T00:00:09.000Z",
+        updated_at: "2026-01-01T00:00:09.000Z",
       }),
     ]);
     await waitFor(() =>

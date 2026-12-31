@@ -44,11 +44,13 @@ pub enum ErrorCode {
     Quota,
     /// The sign-in challenge expired or was spent; the client signs in again.
     ChallengeExpired,
+    /// The Deployment's MCP domain allowlist refuses the remote MCP server's host.
+    McpDomainNotAllowed,
 }
 
 impl ErrorCode {
     /// Every code the command surface can return.
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::InvalidArgument,
         Self::Unauthorized,
         Self::Forbidden,
@@ -64,6 +66,7 @@ impl ErrorCode {
         Self::RedactionUnavailable,
         Self::Quota,
         Self::ChallengeExpired,
+        Self::McpDomainNotAllowed,
     ];
 
     /// Returns the wire slug.
@@ -85,6 +88,7 @@ impl ErrorCode {
             Self::RedactionUnavailable => "redaction_unavailable",
             Self::Quota => "quota",
             Self::ChallengeExpired => "challenge_expired",
+            Self::McpDomainNotAllowed => "mcp_domain_not_allowed",
         }
     }
 }
@@ -99,7 +103,7 @@ impl fmt::Display for ErrorCode {
 mod tests {
     use super::ErrorCode;
 
-    const GOLDEN: [&str; 15] = [
+    const GOLDEN: [&str; 16] = [
         "invalid_argument",
         "unauthorized",
         "forbidden",
@@ -115,6 +119,7 @@ mod tests {
         "redaction_unavailable",
         "quota",
         "challenge_expired",
+        "mcp_domain_not_allowed",
     ];
 
     #[test]

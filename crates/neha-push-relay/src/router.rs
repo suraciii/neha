@@ -168,18 +168,26 @@ where
     B: PushRelayBackend,
 {
     let app = Arc::new(PushRelayApp { runtime, backend });
+    let base = neha::routing::PUSH_RELAY_PATH;
+    let route = |subroute: &str| format!("{base}{subroute}");
     axum::Router::new()
-        .route("/api/push-relay/channels", post(create_channel::<B>))
         .route(
-            "/api/push-relay/channels/{channel_id}",
+            &route(neha::routing::push_relay::CHANNELS),
+            post(create_channel::<B>),
+        )
+        .route(
+            &route(neha::routing::push_relay::CHANNELS_BY_CHANNEL_ID),
             delete(delete_channel::<B>),
         )
-        .route("/api/push-relay/push/{channel_id}", post(accept_push::<B>))
-        .route("/api/push-relay/stream", post(stream::<B>))
-        .route("/api/push-relay/poll", post(poll::<B>))
-        .route("/api/push-relay/ack", post(ack::<B>))
-        .route("/api/push-relay", any(not_found))
-        .route("/api/push-relay/{*rest}", any(not_found))
+        .route(
+            &route(neha::routing::push_relay::PUSH_BY_CHANNEL_ID),
+            post(accept_push::<B>),
+        )
+        .route(&route(neha::routing::push_relay::STREAM), post(stream::<B>))
+        .route(&route(neha::routing::push_relay::POLL), post(poll::<B>))
+        .route(&route(neha::routing::push_relay::ACK), post(ack::<B>))
+        .route(base, any(not_found))
+        .route(&route("/{*rest}"), any(not_found))
         .layer(axum::middleware::from_fn(default_no_store))
         .layer(Extension(app))
 }

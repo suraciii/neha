@@ -23,7 +23,7 @@ import type {
   WebSource,
   WindowPreviewView,
 } from "@/shared/api";
-import { windowPreviewUrl } from "@/shared/api";
+import { isUserActiveError, windowPreviewUrl } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import {
   computerDisplayName,
@@ -409,14 +409,14 @@ function actionSummary(action: ToolAction): string | null {
 }
 
 // USER_ACTIVE is a cooperative yield, not a failed action. Match only the
-// daemon's stable token; a localized sentence or an arbitrary tool error must
-// keep the ordinary failure presentation.
+// daemon's stable token (shared from Rust via `neha-wire`); a localized
+// sentence or an arbitrary tool error keeps the ordinary failure presentation.
 function isUserActiveAction(action: ToolAction | undefined): boolean {
   return (
     action?.tool === "app_act" &&
     action.server == null &&
     action.status === "failed" &&
-    /\bUSER_ACTIVE(?::|$|\s)/.test(action.error ?? "")
+    isUserActiveError(action.error)
   );
 }
 
@@ -478,8 +478,8 @@ function openWindowPreview(opening: WindowPreviewOpening): void {
 }
 
 function windowPreviewName(preview: WindowPreviewView): string {
-  const title = preview.windowTitle?.trim();
-  return title ? `${preview.appName} · ${title}` : preview.appName;
+  const title = preview.window_title?.trim();
+  return title ? `${preview.app_name} · ${title}` : preview.app_name;
 }
 
 function WindowPreviewCard(props: { run: string; preview: WindowPreviewView }) {
@@ -488,7 +488,7 @@ function WindowPreviewCard(props: { run: string; preview: WindowPreviewView }) {
     () => ({
       run: props.run,
       preview: props.preview,
-      key: `${props.preview.id ?? ""}:${props.preview.updatedAt}`,
+      key: `${props.preview.id ?? ""}:${props.preview.updated_at}`,
     }),
     ({ run, preview }) => {
       setFailed(false);
@@ -497,8 +497,8 @@ function WindowPreviewCard(props: { run: string; preview: WindowPreviewView }) {
         currentWindowPreview.run === run &&
         preview.id &&
         currentWindowPreview.preview.id === preview.id &&
-        (currentWindowPreview.preview.updatedAt !== preview.updatedAt ||
-          currentWindowPreview.preview.windowTitle !== preview.windowTitle)
+        (currentWindowPreview.preview.updated_at !== preview.updated_at ||
+          currentWindowPreview.preview.window_title !== preview.window_title)
       ) {
         publishWindowPreview({
           ...currentWindowPreview,
@@ -513,7 +513,7 @@ function WindowPreviewCard(props: { run: string; preview: WindowPreviewView }) {
     <Show
       when={pictured()}
       fallback={
-        <div class="activity__preview-chip" data-window-preview-chip={props.preview.appName}>
+        <div class="activity__preview-chip" data-window-preview-chip={props.preview.app_name}>
           <span>{name()}</span>
         </div>
       }
@@ -533,7 +533,7 @@ function WindowPreviewCard(props: { run: string; preview: WindowPreviewView }) {
       >
         <img
           class="activity__preview-image"
-          src={windowPreviewUrl(props.run, props.preview.id ?? "", props.preview.updatedAt)}
+          src={windowPreviewUrl(props.run, props.preview.id ?? "", props.preview.updated_at)}
           alt=""
           decoding="async"
           draggable={false}
@@ -572,7 +572,7 @@ export function WindowPreviewLightbox() {
         return (
           <FileLightbox
             id={null}
-            src={windowPreviewUrl(item().run, item().preview.id ?? "", item().preview.updatedAt)}
+            src={windowPreviewUrl(item().run, item().preview.id ?? "", item().preview.updated_at)}
             name={windowPreviewName(item().preview)}
             restoreFocus={() => (trigger?.isConnected ? trigger : undefined)}
             onClose={dialog.close}
@@ -824,7 +824,7 @@ export default function ActivityCard(props: ActivityCardProps) {
   const userActiveLabel = (): string => {
     const action = userActiveAction();
     if (!action) return "";
-    const previewApp = latestWindowPreview()?.appName;
+    const previewApp = latestWindowPreview()?.app_name;
     const app = previewApp?.trim() || userActiveSummaryApp(action) || t("chat.activity.thisApp");
     return t("chat.activity.userActive", { app });
   };
@@ -1146,7 +1146,7 @@ export default function ActivityCard(props: ActivityCardProps) {
       const action = first();
       if (!action) return "";
       if (userActive()) {
-        const previewApp = latestWindowPreview()?.appName;
+        const previewApp = latestWindowPreview()?.app_name;
         const app =
           previewApp?.trim() || userActiveSummaryApp(action) || t("chat.activity.thisApp");
         return t("chat.activity.userActive", { app });

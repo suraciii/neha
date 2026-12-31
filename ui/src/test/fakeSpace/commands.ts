@@ -1374,7 +1374,9 @@ export class FakeCommands {
           })),
           plan: known.plan ?? [],
           waiting: space.waiting[requested] ?? null,
-          window_previews: (space.windowPreviews[requested] ?? []).map(windowPreviewWire),
+          window_previews: (space.windowPreviews[requested] ?? []).map((preview) => ({
+            ...preview,
+          })),
         } satisfies CommandResultMap["run_show"];
       }
       case "run_usage": {
@@ -1601,16 +1603,6 @@ export function emitComputerChanged(computer: string): void {
   emitComputerChangedFor(defaultRuntime, computer);
 }
 
-function windowPreviewWire(preview: WindowPreviewView) {
-  return {
-    id: preview.id,
-    app_name: preview.appName,
-    window_title: preview.windowTitle,
-    state: preview.state,
-    updated_at: preview.updatedAt,
-  };
-}
-
 function emitWindowPreviewsChangedFor(
   runtime: FakeSpaceRuntime,
   run: string,
@@ -1620,7 +1612,6 @@ function emitWindowPreviewsChangedFor(
   const current = runtime.harness.currentCommands.current as FakeCommands | null;
   current?.onWindowPreviewsChanged?.(run, previews);
 }
-
 // The ephemeral notice the real Space sends outside the record stream.
 export function emitWindowPreviewsChanged(run: string, previews: WindowPreviewView[]): void {
   emitWindowPreviewsChangedFor(defaultRuntime, run, previews);

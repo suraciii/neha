@@ -849,15 +849,15 @@ fn check_package_allowed_mcp_domains_exempts_only_aligned_unchanged_servers() {
     let cross_source =
         check_package_allowed_mcp_domains(&allowed, std::slice::from_ref(&unchanged), &old, false)
             .expect_err("cross-source replacement must be checked against allowed_mcp_domains");
-    assert_eq!(cross_source.code(), ErrorCode::Forbidden);
+    assert_eq!(cross_source.code(), ErrorCode::McpDomainNotAllowed);
 
     // URL change on an existing server is refused.
     let changed = check_package_allowed_mcp_domains(&allowed, &[changed_url], &old, true)
         .expect_err("URL change to disallowed domain must be refused");
-    assert_eq!(changed.code(), ErrorCode::Forbidden);
+    assert_eq!(changed.code(), ErrorCode::McpDomainNotAllowed);
 
     // Adding a second disallowed server alongside an existing unchanged one is refused.
     let added = check_package_allowed_mcp_domains(&allowed, &[unchanged, newly_added], &old, true)
         .expect_err("newly added disallowed server must be refused");
-    assert_eq!(added.code(), ErrorCode::Forbidden);
+    assert_eq!(added.code(), ErrorCode::McpDomainNotAllowed);
 }

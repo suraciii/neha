@@ -617,10 +617,10 @@ describe("record subscription", () => {
     expect(onWindowPreviewsChanged).toHaveBeenNthCalledWith(1, "r1", [
       {
         id: "w1",
-        appName: "Notes",
-        windowTitle: "Inbox",
+        app_name: "Notes",
+        window_title: "Inbox",
         state: "acted",
-        updatedAt: "2026-01-01T00:00:00.000Z",
+        updated_at: "2026-01-01T00:00:00.000Z",
       },
     ]);
     expect(onWindowPreviewsChanged).toHaveBeenNthCalledWith(2, "r1", []);

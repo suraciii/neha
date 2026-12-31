@@ -199,3 +199,12 @@ export const spaceEndpoints = {
   widgetsByFileIdContent: (fileId: string) => `/api/widgets/${encodeURIComponent(fileId)}/content`,
   widgetsByMessageIdPromote: (messageId: string) => `/api/widgets/${encodeURIComponent(messageId)}/promote`,
 } as const;
+
+export const pushRelayEndpoints = {
+  channels: "/channels",
+  channelsByChannelId: (channelId: string) => `/channels/${encodeURIComponent(channelId)}`,
+  pushByChannelId: (channelId: string) => `/push/${encodeURIComponent(channelId)}`,
+  stream: "/stream",
+  poll: "/poll",
+  ack: "/ack",
+} as const;

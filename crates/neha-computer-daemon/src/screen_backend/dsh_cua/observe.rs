@@ -1022,7 +1022,7 @@ fn activity_refusal(windows: &[String], external: bool) -> NativeError {
         format!("window(s) {}", windows.join(", "))
     };
     NativeError::refused(
-        "USER_ACTIVE",
+        neha::computer::USER_ACTIVE_ERROR_CODE,
         format!(
             "{actor} interacted with {named} since your last observation; call app_observe again before acting"
         ),

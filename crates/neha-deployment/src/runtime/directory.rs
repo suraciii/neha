@@ -1086,12 +1086,12 @@ fn directory_error(error: impl Into<HostingError>) -> SpaceDirectoryError {
         HostingError::Host(super::HostError::Invalid(message)) => {
             SpaceDirectoryError::invalid(message)
         }
-        HostingError::CleanupPending => {
-            SpaceDirectoryError::cleanup_pending("你已离开，清理将在后台完成")
-        }
-        HostingError::MemberRemovalCleanupPending => {
-            SpaceDirectoryError::cleanup_pending("成员已移除，清理将在后台完成")
-        }
+        HostingError::CleanupPending => SpaceDirectoryError::cleanup_pending(
+            "you have left this Space; cleanup will finish in the background",
+        ),
+        HostingError::MemberRemovalCleanupPending => SpaceDirectoryError::cleanup_pending(
+            "the member was removed; cleanup will finish in the background",
+        ),
         HostingError::DirectoryUnavailable => {
             SpaceDirectoryError::unavailable("the Space directory is unavailable; try again")
         }

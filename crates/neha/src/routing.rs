@@ -159,6 +159,31 @@ pub fn is_host_api_path(path: &str) -> bool {
 /// The canonical base path of the Host Push Relay API.
 pub const PUSH_RELAY_PATH: &str = "/api/push-relay";
 
+/// Pass every Push Relay sub-route (relative to [`PUSH_RELAY_PATH`]) to a consumer.
+///
+/// The Push Relay server (`neha-push-relay`) mounts each path under
+/// [`PUSH_RELAY_PATH`], and `neha-wire` emits the same sub-routes for clients
+/// (such as Android `Endpoints.PushRelay`) that already hold a normalized relay
+/// base URL.
+#[macro_export]
+macro_rules! with_push_relay_endpoints {
+    ($consumer:ident) => {
+        $consumer! {
+            CHANNELS => "/channels";
+            CHANNELS_BY_CHANNEL_ID, channels_by_channel_id(channel_id) => "/channels/{channel_id}";
+            PUSH_BY_CHANNEL_ID, push_by_channel_id(channel_id) => "/push/{channel_id}";
+            STREAM => "/stream";
+            POLL => "/poll";
+            ACK => "/ack";
+        }
+    };
+}
+
+/// Push Relay sub-route constants and builders relative to [`PUSH_RELAY_PATH`].
+pub mod push_relay {
+    crate::with_push_relay_endpoints!(define_api_endpoints);
+}
+
 /// Returns whether `path` targets the Host Push Relay API
 /// (`/api/push-relay` or `/api/push-relay/*`).
 ///

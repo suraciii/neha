@@ -159,10 +159,10 @@ describe("window previews", () => {
       { app_name: "Bad date", state: "observing", updated_at: "not-a-date" },
     ];
     expect(windowPreviewsOf(raw)).toEqual([
-      { appName: "Maps", state: "observing", updatedAt: "2026-01-01T00:00:07.000Z" },
-      { appName: "Calendar", state: "observing", updatedAt: "2026-01-01T00:00:06.000Z" },
-      { appName: "Mail", state: "acted", updatedAt: "2026-01-01T00:00:05.000Z" },
-      { appName: "Safari", state: "observing", updatedAt: "2026-01-01T00:00:04.000Z" },
+      { app_name: "Maps", state: "observing", updated_at: "2026-01-01T00:00:07.000Z" },
+      { app_name: "Calendar", state: "observing", updated_at: "2026-01-01T00:00:06.000Z" },
+      { app_name: "Mail", state: "acted", updated_at: "2026-01-01T00:00:05.000Z" },
+      { app_name: "Safari", state: "observing", updated_at: "2026-01-01T00:00:04.000Z" },
     ]);
     expect(windowPreviewsOf({ nope: true })).toEqual([]);
   });

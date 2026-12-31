@@ -41,6 +41,36 @@ pub const MAX_WRITE_BYTES: usize = 64 * 1024;
 /// its wait bound is distinct from the process session's longer bound.
 pub const MAX_WAIT: Duration = Duration::from_secs(25);
 
+/// Stable error token emitted when a native desktop-app action yields because
+/// the User interacted with the target window since the last observation.
+///
+/// Shared across the Computer daemon, the Space runtime, and the web client
+/// (exported via `neha-wire`) so cooperative-yield detection stays one contract.
+pub const USER_ACTIVE_ERROR_CODE: &str = "USER_ACTIVE";
+
+/// Returns whether a failed `app_act` error string carries [`USER_ACTIVE_ERROR_CODE`]
+/// as a standalone token (at start or word boundary, followed by `:`, end, or whitespace).
+#[must_use]
+pub fn is_user_active_error(error: &str) -> bool {
+    let token = USER_ACTIVE_ERROR_CODE;
+    let bytes = error.as_bytes();
+    let mut offset = 0;
+    while let Some(pos) = error[offset..].find(token) {
+        let start = offset + pos;
+        let end = start + token.len();
+        let before_ok = start == 0 || {
+            let prev = bytes[start - 1];
+            !(prev.is_ascii_alphanumeric() || prev == b'_')
+        };
+        let after_ok = end == bytes.len() || bytes[end] == b':' || bytes[end].is_ascii_whitespace();
+        if before_ok && after_ok {
+            return true;
+        }
+        offset = end;
+    }
+    false
+}
+
 /// The most characters one `type` or `type_secret` action types into a screen.
 ///
 /// The Vault's blind typing and the loop's own screen action share this bound,
@@ -4594,5 +4624,23 @@ mod tests {
             31,
             "2026.12.2"
         ));
+    }
+
+    #[test]
+    fn user_active_error_matches_only_standalone_token() {
+        assert!(super::is_user_active_error("USER_ACTIVE"));
+        assert!(super::is_user_active_error(
+            "USER_ACTIVE: the User is typing"
+        ));
+        assert!(super::is_user_active_error(
+            "Completed 1/2 actions; action 2 (left_click) failed: USER_ACTIVE: hands on keyboard"
+        ));
+        assert!(!super::is_user_active_error(
+            "NOT_USER_ACTIVE: unrelated error"
+        ));
+        assert!(!super::is_user_active_error(
+            "USER_ACTIVE_OTHER: unrelated error"
+        ));
+        assert!(!super::is_user_active_error("ordinary failure"));
     }
 }

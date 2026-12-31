@@ -278,4 +278,15 @@ const spaceEndpoints = Object.freeze({
   widgetsByMessageIdPromote: (messageId) => `/api/widgets/${encodeURIComponent(messageId)}/promote`,
 });
 
-module.exports = Object.freeze({ hostEndpoints, spaceEndpoints });
+const pushRelayEndpoints = Object.freeze({
+  channels: "/channels",
+  /** @param {string} channelId */
+  channelsByChannelId: (channelId) => `/channels/${encodeURIComponent(channelId)}`,
+  /** @param {string} channelId */
+  pushByChannelId: (channelId) => `/push/${encodeURIComponent(channelId)}`,
+  stream: "/stream",
+  poll: "/poll",
+  ack: "/ack",
+});
+
+module.exports = Object.freeze({ hostEndpoints, spaceEndpoints, pushRelayEndpoints });

@@ -28,17 +28,17 @@ document.addEventListener("keydown", (event) => {
 const previews: WindowPreviewView[] = [
   {
     id: "w1",
-    appName: "Notes",
-    windowTitle: "Release notes",
+    app_name: "Notes",
+    window_title: "Release notes",
     state: "observing",
-    updatedAt: "2026-01-01T00:00:03.000Z",
+    updated_at: "2026-01-01T00:00:03.000Z",
   },
   {
     id: "w2",
-    appName: "Chrome",
-    windowTitle: "Inbox — Work",
+    app_name: "Chrome",
+    window_title: "Inbox — Work",
     state: "acted",
-    updatedAt: "2026-01-01T00:00:02.000Z",
+    updated_at: "2026-01-01T00:00:02.000Z",
   },
 ];
 
@@ -46,10 +46,10 @@ const singlePreview: WindowPreviewView[] = [previews[0]];
 
 const chipPreviews: WindowPreviewView[] = [
   {
-    appName: "Finder",
-    windowTitle: "Downloads",
+    app_name: "Finder",
+    window_title: "Downloads",
     state: "observing",
-    updatedAt: "2026-01-01T00:00:01.000Z",
+    updated_at: "2026-01-01T00:00:01.000Z",
   },
 ];
 
