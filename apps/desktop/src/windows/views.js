@@ -514,17 +514,16 @@ function createWindowViews({ ctx, electron, lib, state, permissions, errors, con
     const previousKey = entry.key;
     const wasActive = ctx.activeKey === previousKey;
     // A Space that settles to the origin it really serves keeps the Local
-    // Computer controller it already had, under the Space's new key.
-    const controller = ctx.computerControllers.get(entry.key);
-    if (controller) {
-      ctx.computerControllers.delete(entry.key);
-      controller.key = nextKey;
-      ctx.computerControllers.set(nextKey, controller);
+    // Computer controller and resident Space entry it already had, under the
+    // Space's new key.
+    ctx.rekeyController?.(previousKey, nextKey);
+    const rekeyed = ctx.rekeySpace
+      ? ctx.rekeySpace(previousKey, nextKey, url)
+      : api.rekeySpace?.(previousKey, nextKey, url);
+    if (!rekeyed) {
+      entry.key = nextKey;
+      entry.url = url;
     }
-    ctx.spaces.delete(entry.key);
-    entry.key = nextKey;
-    entry.url = url;
-    ctx.spaces.set(nextKey, entry);
     if (wasActive) state.settleActiveKey(previousKey, nextKey);
     ctx.installMenu();
     ctx.applyWindowTitle();

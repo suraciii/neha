@@ -326,7 +326,7 @@ function createWindowSpaces({ ctx, electron, lib, state, api }) {
           ...(handoffCustomDomain ? { customDomain: true } : {}),
         });
         if (stamped !== ctx.model) ctx.writeModel(stamped);
-      } else if (!options.bootstrapProbed && (!entry || !entry.online)) {
+      } else if (!options.bootstrapProbed && !entry?.online) {
         const savedEntry = ctx.model.remotes.find(
           (/** @type {{ url: string }} */ remote) => selection.originKey(remote.url) === key,
         );
@@ -546,6 +546,24 @@ function createWindowSpaces({ ctx, electron, lib, state, api }) {
     return true;
   }
 
+  /**
+   * Moves a resident Space entry to its settled origin key.
+   * @param {string} fromKey
+   * @param {string} toKey
+   * @param {string} [url]
+   */
+  function rekeySpace(fromKey, toKey, url) {
+    const entry = ctx.spaces.get(fromKey);
+    if (!entry) return null;
+    if (fromKey !== toKey) {
+      ctx.spaces.delete(fromKey);
+      entry.key = toKey;
+      ctx.spaces.set(toKey, entry);
+    }
+    if (url !== undefined) entry.url = url;
+    return entry;
+  }
+
   /** Tells every trusted list that its rows changed. */
   function refreshSpaceLists() {
     ctx.refreshPicker();
@@ -648,6 +666,7 @@ function createWindowSpaces({ ctx, electron, lib, state, api }) {
     openRoot,
     openRootHandoff,
     refreshSpaceLists,
+    rekeySpace,
     reloadActiveView,
     returnToRootSpace,
     returnToRootSpaceAt,

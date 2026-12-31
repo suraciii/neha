@@ -410,7 +410,7 @@ function createPagePreviewPoller(options = {}) {
       redirect: "error",
       signal,
     });
-    if (!response || !response.ok) {
+    if (!response?.ok) {
       throw new Error(`the Page content was refused (${response?.status ?? "no response"})`);
     }
     const html = await withAbort(response.text(), signal);
@@ -422,7 +422,7 @@ function createPagePreviewPoller(options = {}) {
     try {
       const preview = await withAbort(preparePreviewSession(session), signal);
       hidden = /** @type {(options: any) => any} */ (makeWindow)(windowOptions(preview));
-      if (!hidden || !hidden.webContents) {
+      if (!hidden?.webContents) {
         throw new Error("the Page preview window is unavailable");
       }
       const contents = hidden.webContents;
@@ -511,7 +511,7 @@ function createPagePreviewPoller(options = {}) {
       redirect: "error",
       signal,
     });
-    if (!response || !response.ok) {
+    if (!response?.ok) {
       throw new Error(`the Page preview upload was refused (${response?.status ?? "no response"})`);
     }
   }
@@ -552,7 +552,7 @@ function createPagePreviewPoller(options = {}) {
             signal: deadline.signal,
           },
         );
-        if (!response || !response.ok) return false;
+        if (!response?.ok) return false;
         body = await response.json();
       } catch (error) {
         if (deadline.signal.aborted) return false;

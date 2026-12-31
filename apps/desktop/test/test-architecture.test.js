@@ -72,8 +72,8 @@ const SHELL_CONTEXT_OWNERS = {
   desktopLog: "main.js",
   desktopUpdater: "lifecycle.js",
   detectedMachineName: "main.js",
-  driverTask: "computer.js",
-  driverTasksRunning: "computer.js",
+  driverTask: "computer/",
+  driverTasksRunning: "computer/",
   errorTarget: "windows/",
   errorView: "windows/",
   lastCatalogSync: "space-store.js",
@@ -88,8 +88,8 @@ const SHELL_CONTEXT_OWNERS = {
   localUrl: "local-space.js",
   mainWindow: "windows/",
   model: "space-store.js",
-  officeTask: "computer.js",
-  officeTasksRunning: "computer.js",
+  officeTask: "computer/",
+  officeTasksRunning: "computer/",
   pairingSessions: "main.js",
   pickerAnchor: "windows/",
   pickerGeneration: "windows/",
@@ -666,6 +666,24 @@ test("every ShellContext write has exactly one owning module", () => {
     const target = path.join(DESKTOP_ROOT, "src", owner.replace(/\/$/, ""));
     assert.equal(fs.existsSync(target), true, `owner ${owner} must exist`);
   }
+
+  // `ctx.computerControllers` is owned by the Computer controller registry: no
+  // other domain module (such as `windows/views.js`) may mutate the Map
+  // directly instead of calling domain methods like `rekeyController`.
+  const controllerMapMutators = entries
+    .filter(
+      ({ file, code }) =>
+        file.startsWith("src/") &&
+        /(?<![A-Za-z0-9_$.])ctx\s*\.\s*computerControllers\s*(?:\?\.|\.)\s*(?:set|delete|clear)\s*\(/.test(
+          code,
+        ),
+    )
+    .map(({ file }) => file);
+  assert.deepEqual(
+    controllerMapMutators,
+    ["src/computer/controllers.js"],
+    "only src/computer/controllers.js may mutate ctx.computerControllers",
+  );
 });
 
 test("ShellContext ownership gate rejects cross-file writes, undeclared fields, and ambiguous owner directories", () => {

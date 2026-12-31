@@ -11,7 +11,7 @@
     "test": "node --test test/*.test.js",
     "package:win": "node scripts/package-windows.mjs",
     "package:mac": "node scripts/package-mac.mjs",
-    "check": "biome check . && node scripts/generate-preload.mjs --check && tsc --noEmit",
+    "check": "biome check --error-on-warnings . && node scripts/generate-preload.mjs --check && tsc --noEmit",
     "channels": "node scripts/generate-preload.mjs"
   },
   "devDependencies": {

@@ -648,7 +648,7 @@ function createDirect({ ctx, electron, lib }) {
     const remote = ctx.model.remotes.find(
       (/** @type {{ url: string }} */ entry) => selection.originKey(entry.url) === key,
     );
-    if (!remote || !remote.direct) return null;
+    if (!remote?.direct) return null;
     return remote.direct;
   }
 
