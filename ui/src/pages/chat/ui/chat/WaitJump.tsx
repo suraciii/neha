@@ -11,7 +11,7 @@ export interface WaitJumpSummary {
   kind: WaitingKind;
 }
 
-const WAITING_ICONS: Record<WaitingKind, IconName> = {
+export const WAITING_ICONS: Record<WaitingKind, IconName> = {
   question: "message",
   approval: "shield",
   credential: "key",
