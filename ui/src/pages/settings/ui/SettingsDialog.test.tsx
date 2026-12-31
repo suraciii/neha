@@ -2270,9 +2270,9 @@ describe("SettingsDialog Permissions shell", () => {
   it("opens the tool rules as its own wide page and returns to Permissions", () => {
     const view = renderDialog("approvals");
 
-    flush(() => fireEvent.click(button(view.baseElement, "Manage rules")));
+    flush(() => fireEvent.click(button(view.baseElement, "View and manage")));
     expect(view.baseElement.querySelector(".settings__heading")?.textContent).toBe(
-      "Approval rules",
+      "Saved permissions",
     );
     expect(view.baseElement.querySelector(".approvals-tools")).toBeTruthy();
     expect(view.baseElement.querySelector(".settings__page-title")).toBeNull();
@@ -2283,6 +2283,79 @@ describe("SettingsDialog Permissions shell", () => {
       "Approvals",
     );
     expect(view.baseElement.querySelector(".settings__page-title")?.textContent).toBe("Approvals");
+  });
+
+  it("keeps the rule draft and returns to the hosted-only form from Computers", async () => {
+    const localComputer = {
+      ...computer,
+      id: "p1",
+      kind: "local",
+      name: "Pluto",
+      working_dir: "/home/ada",
+    } satisfies Computer;
+    const localBot = {
+      ...bot,
+      id: "b2",
+      name: "Local",
+      computer: "p1",
+      chat: "chat2",
+    } satisfies Bot;
+    const view = renderDialog("approvals", {
+      state: {
+        computers: [computer, localComputer],
+        bots: [bot, localBot],
+      },
+    });
+    flush(() => fireEvent.click(button(view.baseElement, "View and manage")));
+    flush(() => fireEvent.click(button(view.baseElement, "Add file or command rule")));
+    const input = within(view.baseElement).getByRole("textbox", {
+      name: "Path prefix",
+    }) as HTMLInputElement;
+    flush(() => fireEvent.input(input, { target: { value: "/photos/" } }));
+
+    flush(() =>
+      fireEvent.click(within(view.baseElement).getByRole("button", { name: "Bot: Local" })),
+    );
+    await waitFor(() =>
+      expect(within(document.body).getAllByRole("menuitemradio").length).toBeGreaterThan(0),
+    );
+    flush(() =>
+      fireEvent.click(within(document.body).getByRole("menuitemradio", { name: "Nova" })),
+    );
+    expect(within(view.baseElement).getByRole("button", { name: "Bot: Nova" })).toBeTruthy();
+
+    flush(() =>
+      fireEvent.click(
+        within(view.baseElement).getByRole("button", { name: "Go to computer settings" }),
+      ),
+    );
+    expect(within(view.baseElement).getByRole("region", { name: "Computers" })).toBeTruthy();
+    flush(() =>
+      fireEvent.click(within(view.baseElement).getByRole("button", { name: "Back to Approvals" })),
+    );
+    expect(within(view.baseElement).getByRole("region", { name: "Approvals" })).toBeTruthy();
+    expect(within(view.baseElement).getByRole("button", { name: "Bot: Nova" })).toBeTruthy();
+    const returned = within(view.baseElement).getByRole("button", {
+      name: "Go to computer settings",
+    });
+    await waitFor(() => expect(document.activeElement).toBe(returned));
+
+    flush(() =>
+      fireEvent.click(within(view.baseElement).getByRole("button", { name: "Bot: Nova" })),
+    );
+    await waitFor(() =>
+      expect(within(document.body).getAllByRole("menuitemradio").length).toBeGreaterThan(0),
+    );
+    flush(() =>
+      fireEvent.click(within(document.body).getByRole("menuitemradio", { name: "Local" })),
+    );
+    expect(
+      (
+        within(view.baseElement).getByRole("textbox", {
+          name: "Path prefix",
+        }) as HTMLInputElement
+      ).value,
+    ).toBe("/photos/");
   });
 
   it("pins the wide Permissions title only after the page scrolls", () => {

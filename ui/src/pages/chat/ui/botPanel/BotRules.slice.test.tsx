@@ -148,18 +148,20 @@ describe("BotPanel Rules slice", () => {
     await page.selectPageBot(space.bot);
     const section = await waitFor(() => view.getByRole("region", { name: "Approval rules" }));
 
-    expect(within(section).getByText("Search · search")).toBeTruthy();
-    expect(within(section).getByText("Reports · search")).toBeTruthy();
+    expect(within(section).getByText("Ask first · Search · search")).toBeTruthy();
+    expect(within(section).getByText("Ask first · Reports · search")).toBeTruthy();
     const removeSearch = within(section).getByRole("button", {
-      name: 'Remove the rule for tool "search" on server "Search"',
+      name: "Remove permission for Scout: Ask first · Search · search",
     });
     const removeReports = within(section).getByRole("button", {
-      name: 'Remove the rule for tool "search" on server "Reports"',
+      name: "Remove permission for Scout: Ask first · Reports · search",
     });
     expect(removeSearch).toBeTruthy();
     expect(removeReports).toBeTruthy();
 
     flush(() => fireEvent.click(removeReports));
+    expect(space.ruleRemoves).toEqual([]);
+    flush(() => fireEvent.click(within(section).getByRole("button", { name: "Remove" })));
     await waitFor(() => expect(space.ruleRemoves).toEqual(["rule2"]));
   });
 });

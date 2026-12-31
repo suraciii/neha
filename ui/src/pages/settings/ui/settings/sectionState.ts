@@ -5,6 +5,7 @@ import type {
   CreatedSpaceInvitation,
   DepartureImpact,
   Model,
+  Rule,
   SpaceInvitationKind,
   SshAuthKind,
   SshProbeResult,
@@ -261,13 +262,79 @@ export function createLabsSectionState() {
   return { armedDisable, setArmedDisable };
 }
 
+// The add-rule form's draft lives at the dialog's lifetime so opening the
+// Computers directory from the subpage and coming back keeps the selection
+// and the typed prefix.
+export interface ToolsFormState {
+  open: () => boolean;
+  setOpen: (open: boolean) => void;
+  botId: () => string;
+  setBotId: (id: string) => void;
+  computerId: () => string;
+  setComputerId: (id: string) => void;
+  action: () => string;
+  setAction: (action: string) => void;
+  effect: () => Rule["effect"];
+  setEffect: (effect: Rule["effect"]) => void;
+  commandPrefix: () => string;
+  setCommandPrefix: (value: string) => void;
+  pathPrefix: () => string;
+  setPathPrefix: (value: string) => void;
+  touched: () => boolean;
+  setTouched: (touched: boolean) => void;
+  reset: () => void;
+}
+
+export function createToolsFormState(): ToolsFormState {
+  const [open, setOpen] = createSignal(false);
+  const [botId, setBotId] = createSignal("");
+  const [computerId, setComputerId] = createSignal("");
+  const [action, setAction] = createSignal("read_file");
+  const [effect, setEffect] = createSignal<Rule["effect"]>("ask");
+  const [commandPrefix, setCommandPrefix] = createSignal("");
+  const [pathPrefix, setPathPrefix] = createSignal("");
+  const [touched, setTouched] = createSignal(false);
+  function reset() {
+    setOpen(false);
+    setBotId("");
+    setComputerId("");
+    setAction("read_file");
+    setEffect("ask");
+    setCommandPrefix("");
+    setPathPrefix("");
+    setTouched(false);
+  }
+  return {
+    open,
+    setOpen,
+    botId,
+    setBotId,
+    computerId,
+    setComputerId,
+    action,
+    setAction,
+    effect,
+    setEffect,
+    commandPrefix,
+    setCommandPrefix,
+    pathPrefix,
+    setPathPrefix,
+    touched,
+    setTouched,
+    reset,
+  };
+}
+
 // The permissions page owns one subpage (tool rules) and the drafts that a
 // Back, Escape, Close, or a section switch must not throw away. Both live at
 // the dialog's lifetime because a phone's Back unmounts the pane.
 export function createApprovalsSectionState() {
   const [toolsOpen, setToolsOpen] = createSignal(false);
+  const toolsForm = createToolsFormState();
   // A typed exception rule, or a tool rule the User has started filling in.
   const [dirty, setDirty] = createSignal(false);
+  // The typed tool-rule draft names its own discard question.
+  const [ruleDirty, setRuleDirty] = createSignal(false);
   // A page write is on its way: Back waits instead of leaving the page.
   const [saving, setSaving] = createSignal(false);
   // A choice sheet, a confirmation, or another layer above the page owns the
@@ -278,15 +345,20 @@ export function createApprovalsSectionState() {
   const [discardToken, setDiscardToken] = createSignal(0);
   function discardDrafts() {
     setDirty(false);
+    setRuleDirty(false);
     setSaving(false);
     setLayerOpen(false);
+    toolsForm.reset();
     setDiscardToken((count) => count + 1);
   }
   return {
     toolsOpen,
     setToolsOpen,
+    toolsForm,
     dirty,
     setDirty,
+    ruleDirty,
+    setRuleDirty,
     saving,
     setSaving,
     layerOpen,

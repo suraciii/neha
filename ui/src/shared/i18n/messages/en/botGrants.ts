@@ -15,9 +15,7 @@ const botGrants = {
   "botGrants.remove.failed": "The Computer Grant could not be removed.",
   "botGrants.rules.saved.gone": "Target Computer removed · not in effect",
   "botGrants.rules.saved.goneComputer": "Removed Computer",
-  "botGrants.rules.saved.revoked": "Computer access revoked · not in effect",
   "botGrants.rules.saved.sshUnbound": "No SSH Computer named · not in effect",
-  "botGrants.rules.saved.unpaired": "Target Computer not paired · not in effect",
   "botGrants.section": "Granted computers",
   "botGrants.ssh": "SSH",
 } as const;

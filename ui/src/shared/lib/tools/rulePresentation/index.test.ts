@@ -158,6 +158,7 @@ describe("presentRuleItem", () => {
       computer(),
       computer({ id: "c2", name: "My MacBook" }),
       computer({ id: "c3", name: "Build Box", kind: "ssh" }),
+      computer({ id: "c4", name: "Hosted", kind: "hosted" }),
     ],
     users: [user(), user({ id: "u2", display_name: "Grace", role: "admin" })],
     accountId: "u1",
@@ -171,17 +172,26 @@ describe("presentRuleItem", () => {
 
   it("names a full tool rule without the old every-action line", () => {
     const shown = present([rule({ tool: "automation_create" })]);
-    expect(shown.label).toBe("Create automation");
-    expect(shown.label).not.toContain("Every");
+    expect(shown.title).toBe("Create automation");
+    expect(shown.title).not.toContain("Every");
+    expect(shown.prefix).toBeNull();
+    expect(shown.scope).toBeNull();
+    expect(shown.removeLabel).toBe("Remove permission for Scout: Allow · Create automation");
   });
 
-  it("joins scopes with the tool, server, or skill name", () => {
-    expect(present([rule({ tool: "shell", command_prefix: "git" })]).label).toBe(
-      "Shell command · git",
-    );
-    expect(present([rule({ tool: "write_file", path_prefix: "/data" })]).label).toBe(
-      "Write file · /data",
-    );
+  it("returns the pure operation title and its prefix separately", () => {
+    const shell = present([rule({ tool: "shell", command_prefix: "git" })]);
+    expect(shell.title).toBe("Run commands");
+    expect(shell.prefix).toBe("git");
+    expect(shell.scope).toMatchObject({
+      kind: "local",
+      id: "c1",
+      name: "Workstation",
+      label: "Workstation",
+    });
+    const write = present([rule({ tool: "write_file", path_prefix: "/data" })]);
+    expect(write.title).toBe("Write files");
+    expect(write.prefix).toBe("/data");
     expect(
       present([
         rule({
@@ -189,8 +199,12 @@ describe("presentRuleItem", () => {
           server: "s1",
           server_name: "Gmail",
         }),
-      ]).label,
-    ).toBe("Gmail · send_email");
+      ]),
+    ).toMatchObject({
+      title: "Gmail · send_email",
+      prefix: null,
+      scope: null,
+    });
     expect(
       present([
         rule({
@@ -199,29 +213,57 @@ describe("presentRuleItem", () => {
           skill_name: "Weekly report",
           script: "report.sh",
         }),
-      ]).label,
-    ).toBe("Weekly report · report.sh");
+      ]),
+    ).toMatchObject({
+      title: "Weekly report · report.sh",
+      prefix: null,
+      scope: null,
+    });
   });
 
-  it("names the screen and app families", () => {
-    expect(present([rule({ tool: "screenshot", screen: true })]).label).toBe("Screen control");
-    expect(present([rule({ tool: "app_click", app_computer: "c1" })]).label).toBe("App control");
+  it("names the screen and app families with their explicit Computer scope", () => {
+    expect(present([rule({ tool: "screenshot", screen: true })])).toMatchObject({
+      title: "Screen control",
+      prefix: null,
+      scope: {
+        kind: "local",
+        id: "c1",
+        name: "Workstation",
+        label: "Workstation · Local computer",
+      },
+    });
+    expect(present([rule({ tool: "app_click", app_computer: "c1" })])).toMatchObject({
+      title: "App control",
+      prefix: null,
+      scope: {
+        kind: "local",
+        id: "c1",
+        name: "Workstation",
+        label: "Workstation · Local computer",
+      },
+    });
+    expect(present([rule({ tool: "app_click", app_computer: "c3" })])).toMatchObject({
+      scope: { kind: "ssh", name: "Build Box", label: "Build Box · SSH computer" },
+    });
+    expect(present([rule({ tool: "screenshot", screen: true, computer: "c4" })])).toMatchObject({
+      scope: { kind: "hosted", label: "Hosted computer" },
+    });
   });
 
-  it("notes only a non-Home Computer, and never for MCP tools", () => {
-    expect(present([rule({ tool: "shell", computer: "c1" })]).label).toBe("Shell command");
-    expect(present([rule({ tool: "shell", computer: "c2" })]).label).toBe(
-      "Shell command · My MacBook",
-    );
-    expect(present([rule({ tool: "left_click", computer: "c2" })]).label).toBe(
-      "Left click · My MacBook",
-    );
-    expect(present([rule({ tool: "shell", computer: "c2" })], { computers: [] }).label).toBe(
-      "Shell command",
-    );
-    expect(present([rule({ tool: "shell", computer: "c9" })]).label).toBe(
-      "Shell command · Removed Computer",
-    );
+  it("uses the Computer target for every rule kind and never guesses from a title", () => {
+    expect(present([rule({ tool: "shell", computer: "c2" })])).toMatchObject({
+      title: "Run commands",
+      scope: { kind: "local", name: "My MacBook", label: "My MacBook" },
+    });
+    expect(present([rule({ tool: "left_click", computer: "c2" })])).toMatchObject({
+      title: "Left click",
+      scope: { kind: "local", name: "My MacBook", label: "My MacBook · Local computer" },
+    });
+    expect(present([rule({ tool: "shell", computer: "c2" })], { computers: [] }).scope).toBeNull();
+    expect(present([rule({ tool: "shell", computer: "c9" })])).toMatchObject({
+      title: "Run commands",
+      scope: { kind: "gone", label: "Removed Computer" },
+    });
     expect(
       present([
         rule({
@@ -230,9 +272,12 @@ describe("presentRuleItem", () => {
           server_name: "Gmail",
           computer: "c2",
         }),
-      ]).label,
-    ).toBe("Gmail · send_email");
-    expect(present([rule({ tool: "space_create_bot", computer: "c2" })]).label).toBe("Create Bot");
+      ]).scope,
+    ).toBeNull();
+    expect(present([rule({ tool: "space_create_bot", computer: "c2" })])).toMatchObject({
+      title: "Create Bot",
+      scope: null,
+    });
   });
 
   it("names the maker only when another account made the rule", () => {
@@ -247,9 +292,12 @@ describe("presentRuleItem", () => {
         rule({ tool: "left_click", screen: true }),
         rule({ rule: "r2", tool: "double_click", screen: true }),
       ]),
-    ).toMatchObject({ removeLabel: "Remove the rules for Screen control" });
+    ).toMatchObject({
+      removeLabel:
+        "Remove permission for Scout: Allow · Screen control · Workstation · Local computer",
+    });
     expect(present([rule({ tool: "app_click", app_computer: "c1" })]).removeLabel).toBe(
-      "Remove the rules for App control",
+      "Remove permission for Scout: Allow · App control · Workstation · Local computer",
     );
     expect(
       present([
@@ -259,7 +307,7 @@ describe("presentRuleItem", () => {
           server_name: "Gmail",
         }),
       ]).removeLabel,
-    ).toBe('Remove the rule for tool "send_email" on server "Gmail"');
+    ).toBe("Remove permission for Scout: Allow · Gmail · send_email");
     expect(
       present([
         rule({
@@ -269,16 +317,22 @@ describe("presentRuleItem", () => {
           script: "report.sh",
         }),
       ]).removeLabel,
-    ).toBe('Remove the rule for script "report.sh" in skill "Weekly report"');
+    ).toBe("Remove permission for Scout: Allow · Weekly report · report.sh");
     expect(
       present([rule({ tool: "shell", command_prefix: "git", computer: "c2" })]).removeLabel,
-    ).toBe("Remove the rule for Shell command · git · My MacBook");
+    ).toBe("Remove permission for Scout: Allow · Run commands git · My MacBook");
   });
 
   it("speaks the reader's language", () => {
     flush(() => setLocale("zh-CN"));
-    expect(present([rule({ tool: "screenshot", screen: true })]).label).toBe("屏幕控制");
-    expect(present([rule({ tool: "app_click", app_computer: "c1" })]).label).toBe("应用控制");
-    expect(present([rule({ tool: "shell", command_prefix: "git" })]).label).toBe("终端命令 · git");
+    expect(present([rule({ tool: "screenshot", screen: true })])).toMatchObject({
+      title: "屏幕控制",
+      scope: { label: "Workstation · 本地电脑" },
+    });
+    expect(present([rule({ tool: "app_click", app_computer: "c1" })]).title).toBe("应用控制");
+    expect(present([rule({ tool: "shell", command_prefix: "git" })])).toMatchObject({
+      title: "运行命令",
+      prefix: "git",
+    });
   });
 });
