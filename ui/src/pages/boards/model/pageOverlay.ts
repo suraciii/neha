@@ -45,15 +45,21 @@ export function createBoardPageOverlay(boardId: () => string) {
     }
   }
 
-  function close() {
+  function close(): void | Promise<void> {
     const board = lastBoard || untrack(boardId);
     if (untrack(openPage) === null) return;
     setOpenPage(null);
     restoreFocus();
     if (pushed && recordedPage(board) !== null) {
       pushed = false;
-      history.back();
-      return;
+      return new Promise<void>((resolve) => {
+        const done = () => {
+          window.removeEventListener("popstate", done);
+          resolve();
+        };
+        window.addEventListener("popstate", done);
+        history.back();
+      });
     }
     pushed = false;
     if (recordedPage(board) !== null) {

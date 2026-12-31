@@ -1,6 +1,7 @@
-import { createEffect, createMemo, createSignal, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, onCleanup, Show } from "solid-js";
 import type { Card, PromoteWidgetResult, SendOutcome } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { createWidgetLinkController, ENTITY_KIND_LABEL_KEYS } from "@/shared/lib/domain";
 import { byteSize, escapeControls } from "@/shared/lib/format";
 import { openShortcutLayer, type ResolvedTheme, resolvedTheme } from "@/shared/lib/interaction";
 import { ClientDownloadTooLarge, downloadClientFile } from "@/shared/lib/navigation";
@@ -8,6 +9,8 @@ import Button from "@/shared/ui/Button";
 import CardPlaceholder from "@/shared/ui/CardPlaceholder";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
+import { useEntityRefResolver } from "@/shared/ui/Markdown";
+import WidgetLinkBar from "@/shared/ui/WidgetLinkBar";
 import {
   assembleExportHtml,
   type LoadedWidgetAssets,
@@ -24,7 +27,6 @@ import {
   MAX_WIDGET_COPY_CHARS,
   MAX_WIDGET_DOWNLOAD_BYTES,
   safeWidgetDownloadMeta,
-  safeWidgetExternalUrl,
   widgetCardReference,
   widgetExportFilename,
 } from "../model/widgetCardReference";
@@ -62,6 +64,7 @@ interface PendingDownload {
 
 export default function InlineWidgetCard(props: InlineWidgetCardProps) {
   const parsed = createMemo(() => widgetCardReference(props.card));
+  const entityResolver = useEntityRefResolver();
 
   const [active, setActive] = createSignal(false);
   const [expanded, setExpanded] = createSignal(false);
@@ -78,7 +81,6 @@ export default function InlineWidgetCard(props: InlineWidgetCardProps) {
   const [proposedText, setProposedText] = createSignal<string | null>(null);
   const [sendingProposal, setSendingProposal] = createSignal(false);
   const [proposalError, setProposalError] = createSignal(false);
-  const [pendingLink, setPendingLink] = createSignal<string | null>(null);
   const [pendingDownload, setPendingDownload] = createSignal<PendingDownload | null>(null);
 
   const [promoting, setPromoting] = createSignal(false);
@@ -108,6 +110,18 @@ export default function InlineWidgetCard(props: InlineWidgetCardProps) {
     setExpanded(false);
     queueMicrotask(() => expandButtonRef?.focus());
   }
+
+  const linkController = createWidgetLinkController({
+    resolver: () => entityResolver,
+    beforeOpen: () => {
+      if (expanded()) setExpanded(false);
+    },
+  });
+  const linkEntityLabel = () => {
+    const current = linkController.pending();
+    return current?.kind === "entity" ? t(ENTITY_KIND_LABEL_KEYS[current.target.kind]) : null;
+  };
+  onCleanup(() => linkController.dispose());
 
   function activate(pinned = false) {
     claimWidgetSlot(
@@ -349,10 +363,7 @@ export default function InlineWidgetCard(props: InlineWidgetCardProps) {
         break;
       }
       case "open-link": {
-        const safe = safeWidgetExternalUrl(payload.url);
-        if (safe !== null) {
-          setPendingLink(safe);
-        }
+        linkController.handleLink(payload.url);
         break;
       }
       case "runtime-error": {
@@ -431,6 +442,7 @@ export default function InlineWidgetCard(props: InlineWidgetCardProps) {
 
   function handleReload() {
     frameMounted = false;
+    linkController.reset();
     setNavigated(false);
     setRuntimeError(false);
     setReloadSeq((seq) => seq + 1);
@@ -640,33 +652,25 @@ export default function InlineWidgetCard(props: InlineWidgetCardProps) {
               )}
             </Show>
 
-            <Show when={pendingLink()}>
-              {(url) => (
-                <section class="widget-card__proposal" aria-label={t("widget.openLink.title")}>
-                  <div class="widget-card__proposal-copy">
-                    <span class="widget-card__proposal-label">{t("widget.openLink.title")}</span>
-                    <p class="widget-card__proposal-text widget-card__proposal-mono">
-                      {escapeControls(url())}
-                    </p>
-                  </div>
-                  <div class="widget-card__proposal-actions">
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      href={url()}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      onClick={() => setPendingLink(null)}
-                    >
-                      {t("widget.openLink.open")}
-                    </Button>
-                    <Button variant="ghost" size="sm" onClick={() => setPendingLink(null)}>
-                      {t("widget.propose.dismiss")}
-                    </Button>
-                  </div>
-                </section>
-              )}
-            </Show>
+            <WidgetLinkBar
+              pending={linkController.pending()}
+              notice={linkController.unavailable() ? t("widget.openLink.unavailable") : null}
+              entityLabel={linkEntityLabel()}
+              labels={{
+                get title() {
+                  return t("widget.openLink.title");
+                },
+                get open() {
+                  return t("widget.openLink.open");
+                },
+                get dismiss() {
+                  return t("widget.propose.dismiss");
+                },
+              }}
+              onConfirmEntity={linkController.confirmEntity}
+              onOpenExternal={linkController.dismiss}
+              onDismiss={linkController.dismiss}
+            />
 
             <Show when={pendingDownload()}>
               {(download) => (

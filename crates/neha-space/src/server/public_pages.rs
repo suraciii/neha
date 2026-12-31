@@ -21,7 +21,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use super::SpaceServer;
 
 /// The strict document policy a public Page snapshot is served under.
-const PUBLIC_PAGE_CSP: &str = "default-src 'none'; sandbox allow-scripts; script-src 'unsafe-inline'; \
+const PUBLIC_PAGE_CSP: &str = "default-src 'none'; sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox; script-src 'unsafe-inline'; \
      style-src 'unsafe-inline'; img-src data:; font-src data:; media-src data:; \
      object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
@@ -292,7 +292,15 @@ mod tests {
         assert_eq!(served.status(), StatusCode::OK);
         assert_eq!(served.headers()[CONTENT_TYPE], "text/html; charset=utf-8");
         let csp = served.headers()[CONTENT_SECURITY_POLICY].to_str().unwrap();
-        assert!(csp.contains("sandbox allow-scripts"), "{csp}");
+        assert!(
+            csp.contains("sandbox allow-scripts allow-popups allow-popups-to-escape-sandbox"),
+            "{csp}"
+        );
+        assert!(!csp.contains("allow-same-origin"), "{csp}");
+        assert!(!csp.contains("allow-top-navigation"), "{csp}");
+        assert!(csp.contains("default-src 'none'"), "{csp}");
+        assert!(!csp.contains("https:"), "{csp}");
+        assert!(!csp.contains("http:"), "{csp}");
         assert!(csp.contains("frame-ancestors 'none'"), "{csp}");
         assert_eq!(
             served.headers()["x-robots-tag"],

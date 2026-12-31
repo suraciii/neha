@@ -1248,12 +1248,15 @@ pub(crate) async fn bot_page_save(
         .page_public_link(page)
         .await
         .map_err(store_error)?
-        && blobs
-            .put_public_page(&link.token_hash, bytes::Bytes::from(save.bytes))
+    {
+        let snapshot = page::public_page_snapshot_bytes(&save.bytes);
+        if blobs
+            .put_public_page(&link.token_hash, bytes::Bytes::from(snapshot))
             .await
             .is_err()
-    {
-        let _ = blobs.delete_public_page(&link.token_hash).await;
+        {
+            let _ = blobs.delete_public_page(&link.token_hash).await;
+        }
     }
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),

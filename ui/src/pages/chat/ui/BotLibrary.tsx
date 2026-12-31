@@ -579,8 +579,17 @@ export default function BotLibrary(props: BotLibraryProps) {
   });
 
   // A refresh can replace or remove the row while its Page covers the Library.
-  function closePage(id: string) {
-    if (recordedPage() === id) return history.back();
+  function closePage(id: string): void | Promise<void> {
+    if (recordedPage() === id) {
+      return new Promise<void>((resolve) => {
+        const done = () => {
+          window.removeEventListener("popstate", done);
+          resolve();
+        };
+        window.addEventListener("popstate", done);
+        history.back();
+      });
+    }
     setOpenPage(null);
     queueMicrotask(() => {
       if (!root?.isConnected) return;
@@ -926,6 +935,7 @@ export default function BotLibrary(props: BotLibraryProps) {
               soloLocal={props.soloLocal}
               publicPagesEnabled={props.publicPagesEnabled}
               pageEvents={props.pageEvents}
+              switchPageInPlace={false}
               onClose={() => closePage(id())}
             />
           </Loading>

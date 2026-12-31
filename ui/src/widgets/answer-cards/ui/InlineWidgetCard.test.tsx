@@ -1,7 +1,8 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Card, SendOutcome } from "@/shared/api";
+import type { Card, EntityRefKind, ResolvedEntity, SendOutcome } from "@/shared/api";
+import { EntityRefProvider, type EntityRefResolver } from "@/shared/ui/Markdown";
 import { assembleExportHtml, clearWidgetAssetCache, loadWidgetHtml } from "../model/widgetAssets";
 import {
   clampWidgetHeight,
@@ -18,6 +19,45 @@ import {
   MAX_ACTIVE_WIDGETS,
 } from "../model/widgetPool";
 import InlineWidgetCard from "./InlineWidgetCard";
+
+const ENTITY_ID = "0190a5b0-1234-7abc-8def-1234567890ab";
+
+function withUserActivation(active: boolean | undefined): () => void {
+  const original = Object.getOwnPropertyDescriptor(navigator, "userActivation");
+  if (active === undefined) {
+    Reflect.deleteProperty(navigator, "userActivation");
+  } else {
+    Object.defineProperty(navigator, "userActivation", {
+      configurable: true,
+      value: { isActive: active },
+    });
+  }
+  return () => {
+    if (original) Object.defineProperty(navigator, "userActivation", original);
+    else Reflect.deleteProperty(navigator, "userActivation");
+  };
+}
+
+function entityResolver(
+  resolve: (id: string, kind: EntityRefKind) => Promise<ResolvedEntity | null>,
+  open: (entity: ResolvedEntity) => void,
+): EntityRefResolver {
+  return {
+    lookup: () => ({ status: "loading" }),
+    resolve,
+    open,
+  };
+}
+
+function dispatchOpenLink(frame: HTMLIFrameElement, url: string) {
+  window.dispatchEvent(
+    new MessageEvent("message", {
+      source: frame.contentWindow,
+      origin: window.location.origin,
+      data: { neha: "widget-message", payload: { type: "open-link", url } },
+    }),
+  );
+}
 
 function widgetCard(overrides: Partial<Card> = {}): Card {
   return {
@@ -299,6 +339,9 @@ describe("InlineWidgetCard", () => {
     expect(link.getAttribute("target")).toBe("_blank");
     expect(link.getAttribute("rel")).toBe("noopener noreferrer");
     expect(view.container.textContent).toContain("https://example.com/report");
+    expect(
+      view.getByText("https://example.com/report").classList.contains("widget-link-bar__mono"),
+    ).toBe(true);
 
     flush(() => fireEvent.click(link));
     expect(view.queryByRole("link", { name: "Open link" })).toBeNull();
@@ -471,5 +514,138 @@ describe("InlineWidgetCard", () => {
     await waitFor(() =>
       expect(document.activeElement).toBe(view.getByRole("button", { name: "Expand" })),
     );
+  });
+
+  it("opens all seven entity kinds directly and closes the expanded view first", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("<div>links</div>", { status: 200 })),
+    );
+    const restoreActivation = withUserActivation(true);
+    try {
+      const opened: ResolvedEntity[] = [];
+      const resolver = entityResolver(
+        vi.fn(async (id, kind) => ({ id, kind, title: `${kind} title`, navigable: true })),
+        (entity) => opened.push(entity),
+      );
+      const view = render(() => (
+        <EntityRefProvider value={resolver}>
+          <InlineWidgetCard card={widgetCard()} messageId="msg-neha-direct" />
+        </EntityRefProvider>
+      ));
+      const frame = (await waitFor(() =>
+        view.getByTitle("Compound Interest"),
+      )) as HTMLIFrameElement;
+
+      flush(() => fireEvent.click(view.getByRole("button", { name: "Expand" })));
+      expect(view.getByRole("dialog", { name: "Compound Interest" })).toBeTruthy();
+      expect(view.container.querySelector("[data-widget-scrim]")).not.toBeNull();
+
+      const kinds: EntityRefKind[] = ["thread", "task", "group", "board", "page", "file", "bot"];
+      for (const [index, kind] of kinds.entries()) {
+        flush(() => dispatchOpenLink(frame, `neha:${kind}/${ENTITY_ID}`));
+        await waitFor(() => expect(opened).toHaveLength(index + 1));
+        expect(opened[index]).toMatchObject({ id: ENTITY_ID, kind, navigable: true });
+        if (index === 0) {
+          expect(view.queryByRole("dialog")).toBeNull();
+          expect(view.container.querySelector("[data-widget-scrim]")).toBeNull();
+        }
+      }
+    } finally {
+      restoreActivation();
+    }
+  });
+
+  it("shows a neutral notice for unavailable links and never posts back to the sandbox", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("<div>links</div>", { status: 200 })),
+    );
+    const restoreActivation = withUserActivation(true);
+    try {
+      const open = vi.fn();
+      const resolver = entityResolver(
+        vi.fn(async () => null),
+        open,
+      );
+      const view = render(() => (
+        <EntityRefProvider value={resolver}>
+          <InlineWidgetCard card={widgetCard()} messageId="msg-neha-missing" />
+        </EntityRefProvider>
+      ));
+      const frame = (await waitFor(() =>
+        view.getByTitle("Compound Interest"),
+      )) as HTMLIFrameElement;
+      flush(() => fireEvent.click(view.getByRole("button", { name: "Expand" })));
+      expect(view.getByRole("dialog", { name: "Compound Interest" })).toBeTruthy();
+      const frameWindow = frame.contentWindow;
+      if (!frameWindow) throw new Error("frame contentWindow missing");
+      const postMessage = vi.spyOn(frameWindow, "postMessage");
+
+      flush(() => dispatchOpenLink(frame, `neha:page/${ENTITY_ID}`));
+      await waitFor(() => expect(view.getByText("This link isn't available")).toBeTruthy());
+      expect(view.getByRole("dialog", { name: "Compound Interest" })).toBeTruthy();
+      expect(open).not.toHaveBeenCalled();
+      expect(postMessage).not.toHaveBeenCalled();
+      expect(view.container.textContent).not.toContain("neha:");
+    } finally {
+      restoreActivation();
+    }
+  });
+
+  it("downgrades non-gesture entity links to confirmation and rejects unsafe protocols", async () => {
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response("<div>links</div>", { status: 200 })),
+    );
+    const restoreActivation = withUserActivation(undefined);
+    try {
+      const opened: ResolvedEntity[] = [];
+      const resolve = vi.fn(async (id: string, kind: EntityRefKind) => ({
+        id,
+        kind,
+        title: "Topic title",
+        navigable: true,
+      }));
+      const resolver = entityResolver(resolve, (entity) => opened.push(entity));
+      const view = render(() => (
+        <EntityRefProvider value={resolver}>
+          <InlineWidgetCard card={widgetCard()} messageId="msg-neha-gesture" />
+        </EntityRefProvider>
+      ));
+      const frame = (await waitFor(() =>
+        view.getByTitle("Compound Interest"),
+      )) as HTMLIFrameElement;
+
+      for (const bad of [
+        `neha://thread/${ENTITY_ID}`,
+        "javascript:alert(1)",
+        "data:text/html,hi",
+        "mailto:user@example.com",
+        "http://evil.example/phish",
+      ]) {
+        flush(() => dispatchOpenLink(frame, bad));
+      }
+      expect(view.queryByRole("link", { name: "Open link" })).toBeNull();
+      expect(view.queryByRole("button", { name: "Open link" })).toBeNull();
+      expect(view.queryByText("This link isn't available")).toBeNull();
+      expect(resolve).not.toHaveBeenCalled();
+      expect(opened).toEqual([]);
+
+      flush(() => dispatchOpenLink(frame, `neha:thread/${ENTITY_ID}`));
+      const confirm = await waitFor(() => view.getByRole("button", { name: "Open link" }));
+      expect(resolve).not.toHaveBeenCalled();
+      expect(view.container.textContent).toContain("Thread");
+      expect(view.container.textContent).not.toContain("neha:");
+      expect(view.getByText("Thread").classList.contains("widget-link-bar__mono")).toBe(false);
+      flush(() => fireEvent.click(confirm));
+      await waitFor(() =>
+        expect(opened).toEqual([
+          { id: ENTITY_ID, kind: "thread", title: "Topic title", navigable: true },
+        ]),
+      );
+    } finally {
+      restoreActivation();
+    }
   });
 });

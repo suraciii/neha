@@ -986,6 +986,121 @@ async fn a_public_link_publishes_refreshes_and_revokes_its_snapshot() {
     );
 }
 
+#[tokio::test]
+async fn a_public_snapshot_strips_internal_entity_links_on_publish_and_refresh() {
+    use neha::surface::CommandCall;
+
+    let mut space = TestSpace::open().await;
+    let fixture = public_page_fixture(&space).await;
+    let owner = account(fixture.owner, neha::role::Role::Owner);
+    let owner_session = session();
+    space.update_config(|config| {
+        config.public_pages = crate::config::PublicPagesConfig {
+            origin: Some("https://pages.example.com".to_owned()),
+            allow_public_page_links: true,
+        };
+    });
+
+    let thread = Id::new();
+    let linked_html = format!(
+        r#"<h1>Q3</h1><p>Read <a href="neha:thread/{thread}">Design review</a> and <a href="https://example.com/docs">docs</a>.</p><svg viewBox="0 0 10 10"><a xlink:href="neha:page/{}"><text>Plan</text></a></svg>"#,
+        fixture.page
+    );
+    super::super::bot_page_save(
+        space.plane.store.as_ref(),
+        &space.plane.state,
+        &space.plane.bot_runtime,
+        &space.plane.blobs,
+        &space.plane.file_quota,
+        &fixture.token,
+        super::super::PageSave {
+            page: Some(fixture.page),
+            title: None,
+            bytes: linked_html.into_bytes(),
+            command: Id::new(),
+        },
+    )
+    .await
+    .unwrap();
+
+    let context = space.context_in_deployment(crate::config::DeploymentMode::Standalone);
+    super::super::execute(
+        &context,
+        &owner,
+        &owner_session,
+        Id::new(),
+        CommandCall::PagePublicLinkEnable { page: fixture.page },
+    )
+    .await
+    .unwrap();
+    let shown = super::super::execute(
+        &context,
+        &owner,
+        &owner_session,
+        Id::new(),
+        CommandCall::PageShow { page: fixture.page },
+    )
+    .await
+    .unwrap();
+    let token = shown.result["public_link"]["url"]
+        .as_str()
+        .unwrap()
+        .rsplit('/')
+        .next()
+        .unwrap();
+    let hash = token_digest(token);
+    let snapshot = space
+        .plane
+        .blobs
+        .get_public_page(&hash)
+        .await
+        .unwrap()
+        .unwrap();
+    let snapshot = String::from_utf8(snapshot).unwrap();
+    assert!(!snapshot.contains("neha:"), "{snapshot}");
+    assert!(!snapshot.contains(&thread.to_string()), "{snapshot}");
+    assert!(!snapshot.contains(&fixture.page.to_string()), "{snapshot}");
+    assert!(snapshot.contains("Design review"), "{snapshot}");
+    assert!(snapshot.contains("Plan"), "{snapshot}");
+    assert!(
+        snapshot.contains(r#"<a href="https://example.com/docs">docs</a>"#),
+        "{snapshot}"
+    );
+
+    // A later Page version refreshes the same public snapshot with the same
+    // stripping applied.
+    let later_page = Id::new();
+    let later_html =
+        format!(r#"<h1>Q3 revised</h1><a href="neha:page/{later_page}">Revised plan</a>"#);
+    super::super::bot_page_save(
+        space.plane.store.as_ref(),
+        &space.plane.state,
+        &space.plane.bot_runtime,
+        &space.plane.blobs,
+        &space.plane.file_quota,
+        &fixture.token,
+        super::super::PageSave {
+            page: Some(fixture.page),
+            title: None,
+            bytes: later_html.into_bytes(),
+            command: Id::new(),
+        },
+    )
+    .await
+    .unwrap();
+    let refreshed = space
+        .plane
+        .blobs
+        .get_public_page(&hash)
+        .await
+        .unwrap()
+        .unwrap();
+    let refreshed = String::from_utf8(refreshed).unwrap();
+    assert!(!refreshed.contains("neha:"), "{refreshed}");
+    assert!(!refreshed.contains(&later_page.to_string()), "{refreshed}");
+    assert!(refreshed.contains("Revised plan"), "{refreshed}");
+}
+
 /// A Space with a Bot that saved Pages into the owner's private Chat and
 /// into a standalone Board the owner shares with a Member, and delivered one
 /// File to each.

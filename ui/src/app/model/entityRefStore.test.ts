@@ -581,4 +581,98 @@ describe("createEntityRefStore", () => {
     expect(store.lookup(id)).toEqual({ status: "loading" });
     store.dispose();
   });
+
+  it("resolve answers L0 and L1 immediately and awaits the shared batch for thread and page", async () => {
+    const botId = uuid(1);
+    const threadId = uuid(2);
+    const pageId = uuid(3);
+    const state: EntityRefChatState = {
+      ...emptyChat(),
+      bots: [bot(botId, "Scout")],
+    };
+    const { store, calls } = makeStore({
+      chat: state,
+      handler: (args) => ({
+        resolved: args.items.map((item) =>
+          item.kind === "thread"
+            ? resolved(item.id, "thread", "Topic title", { container_id: uuid(9) })
+            : resolved(item.id, "page", "Page title"),
+        ),
+      }),
+    });
+
+    // L0 answers without a command.
+    await expect(store.resolve(botId, "bot")).resolves.toEqual(
+      resolved(botId, "bot", "Scout", { navigable: true }),
+    );
+    expect(calls).toHaveLength(0);
+
+    // Thread and page are not in L0, so both first clicks wait for one batch.
+    const threadPromise = store.resolve(threadId, "thread");
+    const pagePromise = store.resolve(pageId, "page");
+    const duplicatePromise = store.resolve(threadId, "thread");
+    expect(calls).toHaveLength(0);
+    await settle();
+    expect(calls).toHaveLength(1);
+    expect(calls[0]?.items).toEqual([
+      { id: threadId, kind: "thread" },
+      { id: pageId, kind: "page" },
+    ]);
+    await expect(threadPromise).resolves.toEqual(
+      resolved(threadId, "thread", "Topic title", { container_id: uuid(9) }),
+    );
+    await expect(duplicatePromise).resolves.toEqual(
+      resolved(threadId, "thread", "Topic title", { container_id: uuid(9) }),
+    );
+    await expect(pagePromise).resolves.toEqual(resolved(pageId, "page", "Page title"));
+
+    // L1 answers the next click without another batch.
+    await expect(store.resolve(threadId, "thread")).resolves.toEqual(
+      resolved(threadId, "thread", "Topic title", { container_id: uuid(9) }),
+    );
+    await expect(store.resolve(pageId, "page")).resolves.toEqual(
+      resolved(pageId, "page", "Page title"),
+    );
+    expect(calls).toHaveLength(1);
+    store.dispose();
+  });
+
+  it("resolve returns null for missing and failed lookups, requeues on invalidate, and settles dispose as null", async () => {
+    const missingId = uuid(1);
+    const failedId = uuid(2);
+    const cancelledId = uuid(3);
+    const disposedId = uuid(4);
+    const fresh = resolved(cancelledId, "thread", "Fresh topic");
+    const { store } = makeStore({
+      handler: (args) => {
+        if (args.items.some((item) => item.id === failedId)) {
+          return Promise.reject(new Error("entity_resolve failed"));
+        }
+        return {
+          resolved: args.items.flatMap((item) => {
+            if (item.id === cancelledId) return [fresh];
+            if (item.id === disposedId) return [resolved(disposedId, "page", "Page")];
+            return [];
+          }),
+        };
+      },
+    });
+
+    const missing = store.resolve(missingId, "page");
+    await settle();
+    await expect(missing).resolves.toBeNull();
+
+    const failed = store.resolve(failedId, "file");
+    await settle();
+    await expect(failed).resolves.toBeNull();
+
+    const requeued = store.resolve(cancelledId, "thread");
+    store.invalidate();
+    await settle();
+    await expect(requeued).resolves.toEqual(fresh);
+
+    const disposed = store.resolve(disposedId, "page");
+    store.dispose();
+    await expect(disposed).resolves.toBeNull();
+  });
 });

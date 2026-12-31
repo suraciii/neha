@@ -2461,7 +2461,9 @@ export default function App() {
                                     soloLocal={soloLocal()}
                                     publicPagesEnabled={publicPagesEnabled()}
                                     pageEvents={pageEvents()}
-                                    onClose={() => setStrayPage(null)}
+                                    onClose={() => {
+                                      setStrayPage(null);
+                                    }}
                                   />
                                 </Loading>
                               )}

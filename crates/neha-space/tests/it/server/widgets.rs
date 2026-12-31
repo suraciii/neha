@@ -36,6 +36,9 @@ async fn widget_sandbox_serves_strict_zero_network_csp_and_allowlisted_assets() 
         body.contains("window.neha") || body.contains(r#"Object.defineProperty(window, "neha""#)
     );
     assert!(body.contains("proposeMessage"));
+    assert!(body.contains("interceptAnchor"));
+    assert!(body.contains("event.isTrusted !== true"));
+    assert!(body.contains("navigator.userActivation"));
 
     let base_css = client
         .get(format!("{}/api/widgets/assets/base.css", running.url()))
@@ -43,12 +46,11 @@ async fn widget_sandbox_serves_strict_zero_network_csp_and_allowlisted_assets() 
         .await
         .unwrap();
     assert_eq!(base_css.status(), reqwest::StatusCode::OK);
+    let base_css = base_css.text().await.unwrap();
+    assert!(base_css.contains("a[href]"));
     assert!(
-        base_css
-            .text()
-            .await
-            .unwrap()
-            .contains("--ground: #ffffff;")
+        base_css.contains("--ground: #ffffff;"),
+        "base CSS keeps the paper tokens"
     );
 
     let shim_js = client
@@ -57,7 +59,10 @@ async fn widget_sandbox_serves_strict_zero_network_csp_and_allowlisted_assets() 
         .await
         .unwrap();
     assert_eq!(shim_js.status(), reqwest::StatusCode::OK);
-    assert!(shim_js.text().await.unwrap().contains("safeDownloadMeta"));
+    let shim_js = shim_js.text().await.unwrap();
+    assert!(shim_js.contains("safeDownloadMeta"));
+    assert!(shim_js.contains("page-open-link"));
+    assert!(shim_js.contains("event.isTrusted !== true"));
 
     let missing = client
         .get(format!("{}/api/widgets/assets/evil.js", running.url()))
@@ -363,6 +368,7 @@ async fn widget_content_and_promote_enforce_container_auth_and_produce_standalon
     let page_body = page_html.text().await.unwrap();
     assert!(page_body.contains("--ground: #ffffff;"));
     assert!(page_body.contains("proposeMessage: function () {}"));
+    assert!(page_body.contains("page-open-link"));
     assert!(page_body.contains(raw_html));
 
     // Original widget message remains immutable.

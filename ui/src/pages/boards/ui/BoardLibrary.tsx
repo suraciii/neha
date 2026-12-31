@@ -1073,6 +1073,7 @@ export default function BoardLibrary(props: BoardLibraryProps) {
               soloLocal={props.soloLocal}
               publicPagesEnabled={props.publicPagesEnabled}
               pageEvents={props.pageEvents}
+              switchPageInPlace={false}
               onClose={pageOverlay.close}
             />
           </Loading>
