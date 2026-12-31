@@ -472,6 +472,11 @@ describe("GroupApprovalCard", () => {
       />
     ));
     expect(view.container.querySelector("h2")?.textContent).toBe("Email draft");
+    expect(
+      view.container
+        .querySelector("[data-approval]")
+        ?.classList.contains("approval--group-readonly"),
+    ).toBe(true);
     expect(view.container.textContent).toContain("Waiting for Ada");
     const to = view.container.querySelector<HTMLInputElement>('[name="outgoing_draft_to"]');
     const body = view.container.querySelector<HTMLTextAreaElement>('[name="outgoing_draft_body"]');
@@ -498,6 +503,11 @@ describe("GroupApprovalCard", () => {
         onDecide={onDecide}
       />
     ));
+    expect(
+      view.container
+        .querySelector("[data-approval]")
+        ?.classList.contains("approval--group-readonly"),
+    ).toBe(false);
     const to = view.container.querySelector<HTMLInputElement>('[name="outgoing_draft_to"]');
     const body = view.container.querySelector<HTMLTextAreaElement>('[name="outgoing_draft_body"]');
     expect(to?.readOnly).toBe(false);
@@ -601,5 +611,28 @@ describe("GroupApprovalCard", () => {
     expect(waiting.container.textContent).toContain("Waiting for Ada to approve");
     expect(waiting.container.textContent).not.toContain("you can also respond");
     expect(labels(waiting.container)).toEqual(["Copy"]);
+  });
+
+  it("renders a read-only waiting approval flat and keeps an answerable one raised", () => {
+    const readOnly = render(() => (
+      <GroupApprovalCard approval={routine} botName="Scout" waitingName="Ada" canAnswer={false} />
+    ));
+    expect(
+      readOnly.container
+        .querySelector("[data-approval]")
+        ?.classList.contains("approval--group-readonly"),
+    ).toBe(true);
+    expect(readOnly.container.querySelector('[class~="approval__actions"]')).toBeNull();
+    readOnly.unmount();
+
+    const answerable = render(() => (
+      <GroupApprovalCard approval={routine} botName="Scout" waitingName="Ada" canAnswer />
+    ));
+    expect(
+      answerable.container
+        .querySelector("[data-approval]")
+        ?.classList.contains("approval--group-readonly"),
+    ).toBe(false);
+    expect(answerable.container.querySelector('[class~="approval__actions"]')).toBeTruthy();
   });
 });

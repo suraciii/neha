@@ -1,3 +1,4 @@
+import type { JSX } from "@solidjs/web";
 import { createSignal, Show } from "solid-js";
 import type { Commands, TaskView } from "@/shared/api";
 import { t } from "@/shared/i18n";
@@ -28,6 +29,12 @@ export interface TaskCardMenuProps {
   onChanged?: (task: TaskView) => void;
   // The host owns the visible error surface; no failure is swallowed here.
   onError?: (message: string, task: TaskView) => void;
+  // Render the menu as the phone's bottom action sheet.
+  sheet?: boolean;
+  align?: "start" | "end";
+  // Extra host entries, such as the Thread's Coding chat directory, after the
+  // Task actions.
+  extraItems?: JSX.Element;
 }
 
 // One Task's quick actions over any Task surface. The menu only accelerates
@@ -136,9 +143,10 @@ export default function TaskCardMenu(props: TaskCardMenuProps) {
         anchor={props.anchor}
         point={props.point}
         open={props.open}
+        sheet={props.sheet}
         label={label()}
         onClose={props.onClose}
-        align="start"
+        align={props.align ?? "start"}
         minWidth={200}
         maxWidth={280}
       >
@@ -237,6 +245,7 @@ export default function TaskCardMenu(props: TaskCardMenuProps) {
             }}
           />
         </Show>
+        {props.extraItems}
       </MenuPanel>
       <Show when={confirmAction()}>
         {(action) => (

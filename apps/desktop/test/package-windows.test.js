@@ -220,3 +220,50 @@ test("rejects non-HTTPS or malformed Nightly feed URLs and normalizes trailing s
     assert.throws(() => nightly(feedUrl), undefined, feedUrl);
   }
 });
+
+test("releaseUpdateConfig points Stable and Beta builds at <NEHA_RELEASE_BASE_URL>/desktop", async () => {
+  const library = await import("../scripts/package-library.mjs");
+  assert.equal(library.releaseUpdateConfig({ NEHA_DESKTOP_UPDATE_CHANNEL: "stable" }), null);
+  assert.deepEqual(
+    library.releaseUpdateConfig({
+      NEHA_DESKTOP_UPDATE_CHANNEL: "stable",
+      NEHA_RELEASE_BASE_URL: "https://dl.example.com/releases/",
+    }),
+    {
+      publish: [{ provider: "generic", url: "https://dl.example.com/releases/desktop" }],
+      detectUpdateChannel: false,
+    },
+  );
+  assert.deepEqual(
+    library.desktopUpdateConfig(
+      {
+        NEHA_DESKTOP_UPDATE_CHANNEL: "beta",
+        NEHA_RELEASE_BASE_URL: "https://dl.example.com/releases",
+      },
+      { platform: "darwin" },
+    ),
+    {
+      publish: [{ provider: "generic", url: "https://dl.example.com/releases/desktop" }],
+      detectUpdateChannel: false,
+    },
+  );
+  assert.equal(
+    library.releaseUpdateConfig({
+      NEHA_DESKTOP_UPDATE_CHANNEL: "nightly",
+      NEHA_RELEASE_BASE_URL: "https://dl.example.com/releases",
+    }),
+    null,
+  );
+  for (const bad of [
+    "http://dl.example.com/releases",
+    "https://dl.example.com",
+    "https://dl.example.com/",
+  ]) {
+    assert.throws(() =>
+      library.releaseUpdateConfig({
+        NEHA_DESKTOP_UPDATE_CHANNEL: "stable",
+        NEHA_RELEASE_BASE_URL: bad,
+      }),
+    );
+  }
+});

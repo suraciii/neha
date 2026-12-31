@@ -482,7 +482,15 @@ impl<'a> AutomationOps<'a> {
         };
         // A Watcher on a billed Hosted Computer spends compute time on every
         // check; the creating Bot should say so when it explains the Watcher.
-        let notice = self.hosted_compute_notice(bot, &data.trigger).await;
+        let mut notice = self.hosted_compute_notice(bot, &data.trigger).await;
+        if matches!(data.trigger, AutomationTrigger::Watch(_))
+            && let Some(watcher_notice) = self.watcher_home_computer_notice(bot)
+        {
+            notice = Some(match notice {
+                Some(existing) => format!("{existing} {watcher_notice}"),
+                None => watcher_notice,
+            });
+        }
         let next_text = next_due_text(next_due, &data.time_zone);
         let webhook = match &data.trigger {
             AutomationTrigger::Webhook(webhook) => Some(webhook),
@@ -551,6 +559,29 @@ impl<'a> AutomationOps<'a> {
             return None;
         }
         Some(notice.to_owned())
+    }
+
+    /// The one-line Watcher notice for a Bot that also holds at least one
+    /// granted Local or SSH Computer owned by its owner.
+    ///
+    /// A Watcher's quiet check always runs on the Bot's Home Computer; the
+    /// creating Bot should say so before the User expects a granted machine to
+    /// be watched. A single-Computer Bot has nothing to clarify.
+    fn watcher_home_computer_notice(&self, bot: Id) -> Option<String> {
+        let state = self.state.read().ok()?;
+        let bot_view = state.bots.get(&bot)?;
+        let home_name = state.computers.get(&bot_view.computer)?.name.clone();
+        let has_granted = state.granted_computers(bot).into_iter().any(|computer| {
+            computer != bot_view.computer
+                && state.computers.get(&computer).is_some_and(|view| {
+                    view.owner == bot_view.owner && matches!(view.kind.as_str(), "local" | "ssh")
+                })
+        });
+        has_granted.then(|| {
+            format!(
+                "Watcher check commands always run on the Bot's Home Computer ({home_name}), never on granted Computers."
+            )
+        })
     }
 
     /// Changes Automation after the entry point checked permission.

@@ -46,10 +46,16 @@ const LEGACY_ALLOW_TRUSTED_SPACE_BUILD_ENV: &str = "NEHA_COMPUTER_ALLOW_SELF_BIN
 /// Overrides where verified artifacts are cached on Pod-local disk.
 pub const CACHE_DIR_ENV: &str = "NEHA_COMPUTER_UPDATE_CACHE_DIR";
 
-/// The official release assets for one version; `{version}` is replaced with
-/// [`build_info::APP_VERSION`].
+/// The default official release assets template when `NEHA_RELEASE_BASE_URL`
+/// is not compiled in; `{version}` is replaced with [`build_info::APP_VERSION`].
 pub const DEFAULT_UPSTREAM_TEMPLATE: &str =
     "https://github.com/suraciii/neha/releases/download/v{version}";
+
+/// Returns the compiled-in release upstream URL for one version.
+#[must_use]
+pub fn default_upstream_for_version(version: &str) -> String {
+    format!("{}/download/v{version}", build_info::release_base_url())
+}
 /// How long a fetched upstream manifest is reused before it is fetched again.
 pub const DEFAULT_MANIFEST_TTL: Duration = Duration::from_secs(5 * 60);
 /// The hard total time for upstream control requests: redirects, connection,
@@ -173,8 +179,7 @@ impl ComputerUpdatesConfig {
             None => official_verifying_key().ok(),
         };
         let official_key = official_verifying_key().ok();
-        let default_upstream =
-            DEFAULT_UPSTREAM_TEMPLATE.replace("{version}", build_info::APP_VERSION);
+        let default_upstream = default_upstream_for_version(build_info::APP_VERSION);
         let upstream_text = env
             .update_upstream
             .as_deref()

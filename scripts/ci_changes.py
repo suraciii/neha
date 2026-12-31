@@ -59,6 +59,7 @@ FULL_CI_FILES = {
 
 WORKFLOW_ONLY_FILES = {
     ".github/dependabot.yml",
+    ".github/workflows/distribute-cdn.yml",
     ".github/workflows/nightly.yml",
     ".github/workflows/release-promote.yml",
     ".github/workflows/release.yml",
@@ -77,11 +78,15 @@ DOCS_SCRIPTS = {
     "scripts/check_specs.py",
     "scripts/check_windows_paths.py",
     "scripts/ci_changed.py",
+    "scripts/distribute_cdn.py",
     "scripts/doctor.py",
+    "scripts/download_nightly.py",
     "scripts/install.py",
     "scripts/release_prep.py",
     "scripts/test_check_specs.py",
     "scripts/test_check_windows_paths.py",
+    "scripts/test_distribute_cdn.py",
+    "scripts/test_download_nightly.py",
     "scripts/test_local_dx.py",
     "scripts/test_release_prep.py",
     "scripts/update_models_dev.py",

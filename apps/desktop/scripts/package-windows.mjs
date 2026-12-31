@@ -7,8 +7,8 @@ import path from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import {
   cargoProfileDirectory,
+  desktopUpdateConfig,
   identityForFlavor,
-  nightlyUpdateConfig,
   packageVersion,
   parseCargoProfile,
   resolvePackageFlavor,
@@ -252,7 +252,7 @@ function main() {
 
   const updateConfig = identity.isDev
     ? null
-    : nightlyUpdateConfig(process.env, { platform: "win" });
+    : desktopUpdateConfig(process.env, { platform: "win" });
   const flavorConfig =
     identity.isDev || updateConfig !== null
       ? writeFlavorConfig(desktop, identity, updateConfig)

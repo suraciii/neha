@@ -241,6 +241,10 @@ def test_shells_deploy_and_auxiliary_workflows_stay_scoped() -> None:
         "docs",
         "workflows",
     }
+    assert active(classify_paths([".github/workflows/distribute-cdn.yml"])) == {
+        "docs",
+        "workflows",
+    }
     assert active(classify_paths(["scripts/e2e/smoke.mjs"])) == {
         "docs",
         "workflows",
@@ -320,9 +324,13 @@ def test_ci_infrastructure_and_unknown_paths_fail_closed() -> None:
         classify_paths(
             [
                 "scripts/ci_changed.py",
+                "scripts/distribute_cdn.py",
                 "scripts/doctor.py",
+                "scripts/download_nightly.py",
                 "scripts/install.py",
                 "scripts/release_prep.py",
+                "scripts/test_distribute_cdn.py",
+                "scripts/test_download_nightly.py",
                 "scripts/test_local_dx.py",
                 "scripts/test_release_prep.py",
             ]

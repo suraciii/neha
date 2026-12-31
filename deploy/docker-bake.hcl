@@ -44,6 +44,10 @@ variable "NEHA_RELEASE_CHANNEL" {
   default = "stable"
 }
 
+variable "NEHA_RELEASE_BASE_URL" {
+  default = ""
+}
+
 group "default" {
   targets = ["space", "supervisor", "worker", "worker-bin"]
 }
@@ -68,10 +72,11 @@ target "space" {
   dockerfile = "deploy/space.Dockerfile"
   target     = "space"
   args = {
-    CARGO_PROFILE        = "${CARGO_PROFILE}"
-    CARGO_INCREMENTAL    = "${CARGO_INCREMENTAL}"
-    NEHA_BUILD_ID        = "${NEHA_BUILD_ID}"
-    NEHA_RELEASE_CHANNEL = "${NEHA_RELEASE_CHANNEL}"
+    CARGO_PROFILE         = "${CARGO_PROFILE}"
+    CARGO_INCREMENTAL     = "${CARGO_INCREMENTAL}"
+    NEHA_BUILD_ID         = "${NEHA_BUILD_ID}"
+    NEHA_RELEASE_CHANNEL  = "${NEHA_RELEASE_CHANNEL}"
+    NEHA_RELEASE_BASE_URL = "${NEHA_RELEASE_BASE_URL}"
   }
   tags = concat(
     [REGISTRY == "" ? "neha-space:${TAG}" : "${REGISTRY}/neha-space:${TAG}"],

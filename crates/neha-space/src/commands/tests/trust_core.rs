@@ -8,7 +8,8 @@ use std::sync::{Arc, Mutex};
 use neha::id::Id;
 use neha::record::{
     ApprovalMode, ApprovalReason, ApprovalScope, Author, AutomationSchedule, AutomationTrigger,
-    ComputerSharing, EventDraft, EventKind, LocalExecutionPolicy, RunOrigin, TaskState,
+    AutomationWatch, AutomationWebhook, ComputerSharing, EventDraft, EventKind,
+    LocalExecutionPolicy, RunOrigin, SkillLibrary, SkillScript, TaskState, WebhookAuthMode,
 };
 use neha_loop::tools::{
     BoardTaskArguments, CreateBoardArguments, RouteToBoardArguments, SpaceManagementCall,
@@ -20,7 +21,10 @@ use crate::commands::tests::test_support::{primary_bot_fixture, run_log_for};
 use neha_bot::run::journal::{
     ApprovalPlan, PromptParts, RunLog, plan_approval_async, plan_approval_bound,
 };
-use neha_record::state::{AccessView, AutomationView, BotView, ChatView, RunStatus, RunView};
+use neha_record::state::{
+    AccessView, AutomationView, BotView, ChatView, PluginView, RunStatus, RunView, SkillView,
+    StateCollections,
+};
 
 struct Panel {
     space: TestSpace,
@@ -260,13 +264,50 @@ fn owner_schedule_modes_follow_the_tier() {
                 .execution_policy = Some(LocalExecutionPolicy::Allow);
         }
 
-        // Standard reuses Allow rules and asks with a narrowed Rule card.
+        // Standard runs a clean OwnerSchedule silently on a Local Computer set
+        // to Run directly, matching the SSH runtime Allow.
         panel.set_mode(ApprovalMode::Standard);
+        assert!(matches!(
+            panel.plan(neha_loop::tools::SHELL, shell("mkdir build")),
+            ApprovalPlan::Allow(_)
+        ));
+        assert!(matches!(
+            panel.plan(neha_loop::tools::SHELL, shell("ls")),
+            ApprovalPlan::Allow(_)
+        ));
+
+        // Standard with Ask once or Ask every time asks with a narrowed Rule
+        // card, including for a read-only shell command: no shell whitelist
+        // special case exists.
+        for policy in [
+            LocalExecutionPolicy::AskFirst,
+            LocalExecutionPolicy::AskEvery,
+        ] {
+            {
+                let mut state = panel.space.state.write().expect("the Space state");
+                state
+                    .computers
+                    .get_mut(&panel.computer)
+                    .expect("the Computer")
+                    .execution_policy = Some(policy);
+            }
+            for command in ["mkdir build", "ls"] {
+                let card = match panel.plan(neha_loop::tools::SHELL, shell(command)) {
+                    ApprovalPlan::Wait(card) => card,
+                    _ => panic!("Standard schedule {command} must ask under {policy:?}"),
+                };
+                assert_eq!(card.reason, ApprovalReason::Rule);
+                assert!(!card.auto_review);
+                assert!(!matches!(
+                    card.lasting_scope,
+                    Some(ApprovalScope::LocalComputer { .. })
+                ));
+            }
+        }
         let card = match panel.plan(neha_loop::tools::SHELL, shell("mkdir build")) {
             ApprovalPlan::Wait(card) => card,
-            _ => panic!("Standard schedule mutation must ask"),
+            _ => panic!("Standard schedule mutation must ask under Ask every time"),
         };
-        assert_eq!(card.reason, ApprovalReason::Rule);
         assert_eq!(
             card.lasting_scope,
             Some(ApprovalScope::Shell {
@@ -274,9 +315,17 @@ fn owner_schedule_modes_follow_the_tier() {
             }),
             "the schedule card offers a narrowed scope, never the whole machine"
         );
-        assert!(!card.auto_review);
 
-        // An existing Allow rule answers the next scheduled occurrence.
+        // An existing Allow rule answers the next scheduled occurrence even
+        // when the machine policy would otherwise ask.
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state
+                .computers
+                .get_mut(&panel.computer)
+                .expect("the Computer")
+                .execution_policy = Some(LocalExecutionPolicy::AskFirst);
+        }
         {
             let mut state = panel.space.state.write().expect("the Space state");
             state.rules.push(
@@ -328,6 +377,14 @@ fn owner_schedule_modes_follow_the_tier() {
 
         // Minimal prompts still raises an explicit Ask rule.
         panel.set_mode(ApprovalMode::NeverAsk);
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state
+                .computers
+                .get_mut(&panel.computer)
+                .expect("the Computer")
+                .execution_policy = Some(LocalExecutionPolicy::Allow);
+        }
         {
             let mut state = panel.space.state.write().expect("the Space state");
             state.rules.push(
@@ -383,15 +440,44 @@ fn process_write_branch_matches_the_owner_schedule_rules() {
 
         // The scheduled Run follows the same three modes as the main branch.
         panel.make_owner_schedule(LocalExecutionPolicy::Allow);
-        let card = match panel.plan(neha_loop::tools::PROCESS_WRITE, write.clone()) {
-            ApprovalPlan::Wait(card) => card,
-            _ => panic!("Standard schedule process_write must ask"),
-        };
-        assert_eq!(card.reason, ApprovalReason::Rule);
-        assert!(!matches!(
-            card.lasting_scope,
-            Some(ApprovalScope::LocalComputer { .. })
+        assert!(matches!(
+            panel.plan(neha_loop::tools::PROCESS_WRITE, write.clone()),
+            ApprovalPlan::Allow(_)
         ));
+
+        // Standard with Ask once or Ask every time keeps the narrowed Rule
+        // card for a scheduled process write.
+        for policy in [
+            LocalExecutionPolicy::AskFirst,
+            LocalExecutionPolicy::AskEvery,
+        ] {
+            {
+                let mut state = panel.space.state.write().expect("the Space state");
+                state
+                    .computers
+                    .get_mut(&panel.computer)
+                    .expect("the Computer")
+                    .execution_policy = Some(policy);
+            }
+            let card = match panel.plan(neha_loop::tools::PROCESS_WRITE, write.clone()) {
+                ApprovalPlan::Wait(card) => card,
+                _ => panic!("Standard schedule process_write must ask under {policy:?}"),
+            };
+            assert_eq!(card.reason, ApprovalReason::Rule);
+            assert!(!card.auto_review);
+            assert!(!matches!(
+                card.lasting_scope,
+                Some(ApprovalScope::LocalComputer { .. })
+            ));
+        }
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state
+                .computers
+                .get_mut(&panel.computer)
+                .expect("the Computer")
+                .execution_policy = Some(LocalExecutionPolicy::Allow);
+        }
         panel.set_mode(ApprovalMode::Auto);
         let card = match panel.plan(neha_loop::tools::PROCESS_WRITE, write.clone()) {
             ApprovalPlan::Wait(card) => card,
@@ -469,6 +555,287 @@ fn process_write_branch_matches_the_owner_schedule_rules() {
             Some(ApprovalScope::LocalComputer { .. })
         ));
     });
+}
+
+#[test]
+fn owner_schedule_allow_policy_keeps_external_taint_and_ask_rules_guarded() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let panel = local_panel(LocalExecutionPolicy::Allow).await;
+        panel.make_owner_schedule(LocalExecutionPolicy::Allow);
+        panel.set_mode(ApprovalMode::Standard);
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state
+                .first_use_allowed
+                .insert((panel.bot.id, panel.bot.owner, panel.computer));
+        }
+
+        // A clean OwnerSchedule runs silently under Standard with Run directly.
+        assert!(matches!(
+            panel.plan(neha_loop::tools::SHELL, shell("mkdir build")),
+            ApprovalPlan::Allow(_)
+        ));
+
+        // External taint downgrades the Run to UnattendedExternal before the
+        // scheduled shortcut, so even Run directly no longer allows a write.
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            let run = state.runs.get_mut(&panel.run.id).expect("the Run");
+            run.external_taint = Some(true);
+            run.tainted = Some(true);
+        }
+        match panel.plan(neha_loop::tools::SHELL, shell("mkdir build")) {
+            ApprovalPlan::Wait(card) => {
+                assert_eq!(card.reason, ApprovalReason::Review);
+                assert!(card.lasting_scope.is_none());
+            }
+            _ => panic!("an externally tainted schedule must not run silently"),
+        }
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            let run = state.runs.get_mut(&panel.run.id).expect("the Run");
+            run.external_taint = None;
+            run.tainted = None;
+        }
+
+        // An explicit Ask rule still wins over Run directly.
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state.rules.push(
+                serde_json::from_value(json!({
+                    "rule": Id::new(),
+                    "bot": panel.bot.id,
+                    "user": panel.bot.owner,
+                    "effect": "ask",
+                    "tool": "shell",
+                    "command_prefix": "mkdir",
+                    "path_prefix": null,
+                    "server": null,
+                    "skill": null,
+                    "script": null,
+                    "screen": false,
+                    "app_computer": null,
+                    "computer": panel.computer,
+                    "seq": "1",
+                }))
+                .unwrap(),
+            );
+        }
+        let card = match panel.plan(neha_loop::tools::SHELL, shell("mkdir build")) {
+            ApprovalPlan::Wait(card) => card,
+            _ => panic!("an explicit Ask rule must still ask under Run directly"),
+        };
+        assert_eq!(card.reason, ApprovalReason::Rule);
+        assert!(!card.auto_review);
+    });
+}
+
+#[test]
+fn owner_schedule_allow_policy_keeps_non_owner_shared_watcher_webhook_and_script_guarded() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let panel = local_panel(LocalExecutionPolicy::Allow).await;
+        panel.make_owner_schedule(LocalExecutionPolicy::Allow);
+        panel.set_mode(ApprovalMode::Standard);
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state
+                .first_use_allowed
+                .insert((panel.bot.id, panel.bot.owner, panel.computer));
+        }
+        assert!(matches!(
+            panel.plan(neha_loop::tools::SHELL, shell("mkdir build")),
+            ApprovalPlan::Allow(_)
+        ));
+
+        // A non-owner acting through the Bot never inherits the owner's Allow.
+        let other = Id::new();
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state.runs.get_mut(&panel.run.id).expect("the Run").acting = other;
+        }
+        assert!(
+            matches!(
+                panel.plan(neha_loop::tools::SHELL, shell("mkdir build")),
+                ApprovalPlan::Refuse(_)
+            ),
+            "a non-owner schedule must not run silently"
+        );
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state.runs.get_mut(&panel.run.id).expect("the Run").acting = panel.bot.owner;
+        }
+
+        // A shared container keeps its Review card.
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state
+                .chats
+                .get_mut(&panel.bot.chat)
+                .expect("the Chat")
+                .owner = Id::new();
+        }
+        match panel.plan(neha_loop::tools::SHELL, shell("mkdir build")) {
+            ApprovalPlan::Wait(card) => {
+                assert_eq!(card.reason, ApprovalReason::Review);
+                assert!(card.lasting_scope.is_none());
+            }
+            _ => panic!("a shared schedule must not run silently"),
+        }
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state
+                .chats
+                .get_mut(&panel.bot.chat)
+                .expect("the Chat")
+                .owner = panel.bot.owner;
+        }
+
+        // A Watcher and a Webhook firing are not clean Schedules.
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state
+                .automation
+                .get_mut(&panel.work)
+                .expect("the Automation")
+                .trigger = AutomationTrigger::Watch(AutomationWatch {
+                command: "df -h".to_owned(),
+                every_seconds: 300,
+            });
+        }
+        match panel.plan(neha_loop::tools::SHELL, shell("mkdir build")) {
+            ApprovalPlan::Wait(card) => assert!(card.lasting_scope.is_none()),
+            _ => panic!("a Watcher schedule must not run silently"),
+        }
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            let run = state.runs.get_mut(&panel.run.id).expect("the Run");
+            run.external_taint = Some(true);
+            run.tainted = Some(true);
+            state
+                .automation
+                .get_mut(&panel.work)
+                .expect("the Automation")
+                .trigger = AutomationTrigger::Webhook(AutomationWebhook {
+                auth_mode: WebhookAuthMode::Bearer,
+            });
+        }
+        match panel.plan(neha_loop::tools::SHELL, shell("mkdir build")) {
+            ApprovalPlan::Wait(card) => assert!(card.lasting_scope.is_none()),
+            _ => panic!("a Webhook schedule must not run silently"),
+        }
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            let run = state.runs.get_mut(&panel.run.id).expect("the Run");
+            run.external_taint = None;
+            run.tainted = None;
+            state
+                .automation
+                .get_mut(&panel.work)
+                .expect("the Automation")
+                .trigger = AutomationTrigger::Schedule(AutomationSchedule {
+                at: None,
+                every_seconds: Some(300),
+                daily: None,
+                weekly: None,
+                monthly: None,
+                workdays: None,
+            });
+        }
+
+        // An unconfirmed declared-read-only script still keeps its first-run
+        // confirmation under Standard with Run directly.
+        let skill_id = add_read_only_script(&panel);
+        match panel.plan(
+            neha_loop::tools::RUN_SKILL_SCRIPT,
+            json!({"skill": "email", "script": "mail-read.sh", "arguments": ["folders"]}),
+        ) {
+            ApprovalPlan::Wait(card) => {
+                assert_eq!(card.reason, ApprovalReason::FirstScriptRun);
+                assert!(!card.auto_review);
+                assert!(!matches!(
+                    card.lasting_scope,
+                    Some(ApprovalScope::LocalComputer { .. })
+                ));
+            }
+            _ => panic!("an unconfirmed script must not run silently"),
+        }
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state.insert_script_run((
+                panel.bot.id,
+                panel.bot.owner,
+                skill_id,
+                "mail-read.sh".to_owned(),
+            ));
+        }
+        assert!(matches!(
+            panel.plan(
+                neha_loop::tools::RUN_SKILL_SCRIPT,
+                json!({"skill": "email", "script": "mail-read.sh", "arguments": ["folders"]}),
+            ),
+            ApprovalPlan::Allow(_)
+        ));
+    });
+}
+
+fn add_read_only_script(panel: &Panel) -> Id {
+    let skill_id = Id::new();
+    let plugin = Id::new();
+    let view = SkillView {
+        id: skill_id,
+        library: SkillLibrary::Space,
+        bot: None,
+        name: "email".to_owned(),
+        description: "Read mail.".to_owned(),
+        body: "Use the script.".to_owned(),
+        scripts: vec![SkillScript {
+            name: "mail-read.sh".to_owned(),
+            sha256: "a".repeat(64),
+            external_read: false,
+            always_ask: false,
+            read_only: true,
+            outgoing_draft: None,
+        }],
+        script_safety_history: Default::default(),
+        references: Vec::new(),
+        assets: Vec::new(),
+        by: panel.bot.owner,
+        plugin: Some(plugin),
+        seq: neha::seq::Seq::from_i64(1).unwrap(),
+    };
+    let mut state = panel.space.state.write().expect("the Space state");
+    state.plugins.push(PluginView {
+        plugin,
+        name: "email".to_owned(),
+        version: None,
+        digest: "p".repeat(64),
+        commit: None,
+        source: "builtin://test".to_owned(),
+        source_identity: None,
+        enabled: true,
+        servers: Vec::new(),
+        skills: vec![skill_id],
+        mcp_outgoing_drafts: std::collections::BTreeMap::new(),
+        mcp_outgoing_drafts_forced: false,
+        skipped: Vec::new(),
+        seq: neha::seq::Seq::from_i64(1).unwrap(),
+    });
+    state.skills.push(view);
+    state
+        .bots
+        .get_mut(&panel.bot.id)
+        .expect("the Bot")
+        .skills
+        .push(skill_id);
+    skill_id
 }
 
 #[test]

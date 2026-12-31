@@ -1071,6 +1071,23 @@ describe("ChatHeader narrow controls", () => {
     await waitFor(() => expect(document.querySelector(".chat__processes-panel")).toBeNull());
   });
 
+  it("uses the action sheet for Group More between the phone and narrow breakpoints", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query === "(max-width: 900px)",
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => true,
+    }));
+    const view = header({ group });
+    const more = element<HTMLButtonElement>(view.container, ".chat__group-more");
+    flush(() => fireEvent.click(more));
+    await waitFor(() => expect(document.querySelector('[class~="popover--sheet"]')).toBeTruthy());
+  });
+
   it("folds a single Chat's secondary actions into a compact More menu", async () => {
     phoneViewport();
     const view = header({ computer: screenComputer, background: [] });

@@ -1152,6 +1152,16 @@ const app = {
   "chat.activity.wakeTimeout": "The Computer did not come online in time.",
   "chat.activity.wakeTimeoutNamed": "{computer} did not come online in time.",
   "chat.activity.lostComputer": "The Computer disconnected before the action finished.",
+  "chat.activity.computerOffline": "The target computer is offline right now.",
+  "chat.activity.computerOfflineNamed": "{computer} is offline right now.",
+  "chat.activity.computerNoAccess":
+    "This Bot does not have access to that computer. Grant access in Settings → Computers.",
+  "chat.activity.computerNoAccessNamed":
+    "This Bot does not have access to {computer}. Grant access in Settings → Computers.",
+  "chat.activity.computerOwnerOnly": "Only the owner of this computer can use it here.",
+  "chat.activity.computerRunRestricted":
+    "This run cannot use a granted computer. Use a scheduled automation in your own chat, or move the Bot to that computer.",
+  "chat.activity.computerNotFound": "That computer is not available to this run. Check its name.",
   "chat.activity.queued": "Waiting to wake {computer}…",
   "chat.activity.queuedHint.addLocal.after": " to run it.",
   "chat.activity.queuedHint.addLocal.before": "You can also ",
@@ -2189,6 +2199,20 @@ const app = {
   "group.view.boardRegion": "Group Board",
   "group.view.chat": "Chat",
   "group.view.switch": "Group view",
+  "group.reading.recent": "Recent discussions",
+  "group.reading.directShort": "Needs you",
+  "group.reading.jump": "Jump to group",
+  "group.reading.jumpLabel": "Jump to group · {label} {count}",
+  "group.reading.collapse": "Collapse",
+  "group.reading.expand": "Expand",
+  "group.reading.heading": "{label} {count}",
+  "group.reading.accessibleRow": "{unread} · {state} · {title} · {prompt} · {replies}",
+  "group.reading.prerequisite": "Waiting for a prerequisite",
+  "group.reading.assignedTo": "Assigned to",
+  "group.reading.any": "Anyone",
+  "group.reading.apply": "Apply filters",
+  "group.reading.tasks": "Tasks",
+  "group.reading.noTasks": "No Tasks yet.",
   "group.more": "More actions for {name}",
   "group.new": "New Group",
   "group.new.bots": "Bots",
@@ -3232,7 +3256,7 @@ const app = {
     "Asks you the first time each Bot uses this computer.",
   "settings.approvals.computers.policy.allow": "Run directly",
   "settings.approvals.computers.policy.allow.hint":
-    "Runs commands and changes files without asking in personal tasks.",
+    "Runs your actions directly in your Chats, solo Groups or Boards, and your own scheduled Automations; Auto review still checks changes after reading external content.",
   "settings.approvals.computers.policy.sshAskEvery.hint":
     "Asks before every command or file change over SSH.",
   "settings.approvals.computers.policy.sshAllow.hint":
@@ -3618,7 +3642,7 @@ const app = {
   "settings.computers.pair.token.use": "Use a one-time token",
   "settings.computers.policy.allow": "Run directly",
   "settings.computers.policy.allow.hint":
-    "Runs your actions directly in your Chats and solo Groups or Boards; Auto review still checks changes after reading external content.",
+    "Runs your actions directly in your Chats, solo Groups or Boards, and your own scheduled Automations; Auto review still checks changes after reading external content.",
   "settings.computers.policy.askEvery": "Ask every time",
   "settings.computers.policy.askEvery.hint":
     "Reads run directly; each command and file write asks first.",

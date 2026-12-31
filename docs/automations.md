@@ -28,7 +28,7 @@ The command runs on the Bot's Computer, so it can reach what that Computer can r
 
 The default Watcher interval is 15 minutes.
 
-A Schedule Run can also act on a Computer granted to the Bot in your own 1:1 Chat, single-owner Group, or solo Board; a Watcher's checks always run on the Bot's Home Computer.
+A Schedule Run can also act on a Computer granted to the Bot in your own 1:1 Chat, single-owner Group, or solo Board when the Schedule is clean: you created it, you wrote its prompt, and the Run has not read external content. A Watcher's checks always run on the Bot's Home Computer and never on a granted Computer; a Webhook firing, a Schedule in a shared Group or Board, another User's Run, and an externally tainted Schedule cannot use a granted Computer either. When a Computer a Run asks for is offline, unavailable, or no longer granted, the Bot reports that honestly instead of substituting another Computer's results. For unattended work, use **Auto review** when a review Model should judge each change against the Schedule prompt, or set a single Local Computer to **Run directly** so your own clean Schedule runs there without asking under Standard or Minimal prompts; explicit Ask rules and hard boundaries still ask either way.
 
 ### Trigger with a Webhook
 

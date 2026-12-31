@@ -21,10 +21,7 @@ use ts_rs::TS;
 use crate::config::ConfigError;
 
 /// The official releases page, which lists every channel and version.
-pub const RELEASES_PAGE_URL: &str = "https://github.com/suraciii/neha/releases";
-
-/// The official release download prefix; `{version}` is a [`CalVer`] spelling.
-const RELEASE_DOWNLOAD_PREFIX: &str = "https://github.com/suraciii/neha/releases/download/v";
+pub const RELEASES_PAGE_URL: &str = crate::build_info::DEFAULT_RELEASE_BASE_URL;
 
 /// The largest Beta number the release pipeline accepts, matching
 /// `scripts/android_release.py`. A Beta above it has no Android versionCode.
@@ -235,7 +232,8 @@ impl ClientDownloadsConfig {
     #[must_use]
     pub fn official_link(version: &str, slot: ClientDownloadPlatform) -> String {
         format!(
-            "{RELEASE_DOWNLOAD_PREFIX}{version}/{}",
+            "{}/download/v{version}/{}",
+            crate::build_info::release_base_url(),
             slot.filename(version)
         )
     }
