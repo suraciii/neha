@@ -1642,7 +1642,7 @@ async function captureVault(page, combo) {
   if ((await page.locator("[data-vault-entry]").count()) === 0) {
     log(`no Vault credential yet; adding one for ${combo.id}`);
     await page.getByRole("button", { name: /add credential/i }).click();
-    await page.getByRole("menuitem", { name: "API key" }).click();
+    await page.getByRole("menuitem", { name: "Environment secret" }).click();
     await waitVisible(page, "#vault-create-label", "the Vault create form", 30_000);
     await page.locator("#vault-create-label").fill(VAULT_LABEL);
     await page.locator("#vault-create-hint").fill("Used by the release visual matrix");

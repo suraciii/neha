@@ -646,7 +646,12 @@ def test_docs_avoid_terms_enforced() -> None:
             "llms.txt",
             "# Neha\n\n> Summary.\n\n- Run each Bot in a worker container.\n",
         )
-        write(root, "README.md", "# Neha\n\n支持屏幕接管与子代理，使用部署额度。\n")
+        write(
+            root,
+            "README.md",
+            "# Neha\n\n支持屏幕接管、子代理、子智能体、运维管理员、独立工作空间、工具与权限、"
+            "自动任务、推理等级、思考强度、账户、凭据、群聊与部署额度。\n",
+        )
         write(root, "docs/install.md", "# Install\n\nRun `neha serve`.\n")
         write(
             root,
@@ -659,9 +664,19 @@ def test_docs_avoid_terms_enforced() -> None:
         assert "README.en.md:3: avoided term 'deployment credit' (use Credit)" in bad.stdout
         assert "llms.txt:5: avoided term 'worker container' (use Worker)" in bad.stdout
         assert "README.md:3: avoided term '屏幕接管' (use 屏幕控制)" in bad.stdout
-        assert "README.md:3: avoided term '子代理' (use 子智能体)" in bad.stdout
+        assert "README.md:3: avoided term '子代理' (use 后台处理)" in bad.stdout
+        assert "README.md:3: avoided term '子智能体' (use 后台处理)" in bad.stdout
+        assert "README.md:3: avoided term '运维管理员' (use 部署管理员)" in bad.stdout
+        assert "README.md:3: avoided term '独立工作空间' (use 独立看板)" in bad.stdout
+        assert "README.md:3: avoided term '工具与权限' (use 工具与审批 / 工具与凭证)" in bad.stdout
+        assert "README.md:3: avoided term '自动任务' (use 自动化)" in bad.stdout
+        assert "README.md:3: avoided term '推理等级' (use 思考等级)" in bad.stdout
+        assert "README.md:3: avoided term '思考强度' (use 思考等级)" in bad.stdout
+        assert "README.md:3: avoided term '账户' (use 账号)" in bad.stdout
+        assert "README.md:3: avoided term '凭据' (use 凭证)" in bad.stdout
+        assert "README.md:3: avoided term '群聊' (use 群组)" in bad.stdout
         assert "README.md:3: avoided term '部署额度' (use 账号积分)" in bad.stdout
-        assert "docs/zh-CN/install.md:3: avoided term '子代理' (use 子智能体)" in bad.stdout
+        assert "docs/zh-CN/install.md:3: avoided term '子代理' (use 后台处理)" in bad.stdout
         assert "docs/zh-CN/install.md:3: avoided term 'worker container'" not in bad.stdout
 
         write(
@@ -685,11 +700,16 @@ def test_docs_avoid_terms_enforced() -> None:
         )
         write(root, "README.en.md", "# Neha\n\nUse Account Credits for hosted Models.\n")
         write(root, "llms.txt", "# Neha\n\n> Summary.\n\n- Run each Bot in a Worker.\n")
-        write(root, "README.md", "# Neha\n\n支持屏幕控制与子智能体，使用账号积分。\n")
+        write(
+            root,
+            "README.md",
+            "# Neha\n\n支持屏幕控制、后台处理、部署管理员、独立看板、工具与审批、自动化、"
+            "思考等级、账号、凭证、群组与账号积分。\n",
+        )
         write(
             root,
             "docs/zh-CN/install.md",
-            "# 安装指南\n\n在 Bot 或其子智能体工作期间。\n",
+            "# 安装指南\n\n在 Bot 或其后台处理工作期间。\n",
         )
         ok = run(root, "--strict", "--all")
         assert ok.returncode == 0, ok.stdout + ok.stderr

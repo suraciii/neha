@@ -555,7 +555,7 @@ describe("i18n", () => {
       expect(value, key).not.toContain("该代理");
       // Guard retired Chinese translations so splits cannot creep back in.
       expect(value, key).not.toMatch(
-        /主电脑|本机 MCP|本机命令型|远程 Space|Space 电脑|Space 上限|云端托管算力|云端容器|例外规则|每次都问我|可自动通过|工具权限|讨论串|成果库|接力|单聊|单人对话|关闭通知|动态码|极轻|极深|推理等级|思考强度|思考参数|自动任务|拥有者|机主|账户|并行会话|工具与权限/,
+        /主电脑|本机 MCP|本机命令型|远程 Space|Space 电脑|Space 上限|云端托管算力|云端容器|例外规则|每次都问我|可自动通过|工具权限|讨论串|成果库|接力|单聊|单人对话|关闭通知|动态码|极轻|极深|推理等级|思考强度|思考参数|自动任务|拥有者|机主|账户|并行会话|工具与权限|轻度|深度|超高|极高|总是允许|额度|语音通话|听写|添加例外|移除例外|添加用户|提及用户|单人看板|允许规则|云端托管|跨 Space 云端|部署云端|MCP 服务(?![器端])/,
       );
     }
     const telegramPrivateChatKeys = new Set([
@@ -575,8 +575,9 @@ describe("i18n", () => {
         /\b(?:take ?overs?|Space Computers?|Personal Computers?|local MCP|local command MCP|remote Spaces?|Max Spaces|Exception rules|Always ask me|Can be auto-approved|Tool permissions|Hosted container|Back to topic|Copy invite link)\b/i,
       );
       // Case-sensitive so "automatic Task claiming" on the Board stays valid.
+      expect(withoutData(value), key).not.toMatch(/\bAutomatic tasks?\b/);
       expect(withoutData(value), key).not.toMatch(
-        /\b(?:Automatic task|Space Providers|Supports reasoning|Default reasoning)\b/,
+        /\b(?:Space Providers?|Supports reasoning|Default reasoning)\b/i,
       );
     }
     // An English "solo Groups or Boards" keeps its Board in Chinese, and the
@@ -663,6 +664,36 @@ describe("i18n", () => {
     }
   });
 
+  it("names voice input and voice conversation consistently", () => {
+    const english = catalogs["en-US"] as Record<string, string>;
+    const chinese = catalogs["zh-CN"] as Record<string, string>;
+    const copy: Record<string, [string, string]> = {
+      "companion.bar.voiceCall": ["语音对话", "Voice call"],
+      "companion.bar.voiceEnded": [
+        "语音对话已结束，可重新开始或打开 Neha。",
+        "The voice call ended. Start again or open Neha.",
+      ],
+      "chatActions.dictation.start": ["语音输入", "Dictate · Voice input"],
+      "chatActions.dictation.restore": ["还原原文", "Restore original"],
+      "settings.voice.dictation": ["语音输入", "Dictation"],
+      "settings.providers.role.transcribe": ["语音输入", "Dictation"],
+    };
+    for (const [key, [zh, en]] of Object.entries(copy)) {
+      expect(chinese[key], key).toBe(zh);
+      expect(english[key], key).toBe(en);
+    }
+    for (const key of [
+      "companion.bar.voiceCall",
+      "companion.bar.voiceEnded",
+      "chatActions.dictation.start",
+      "settings.voice.dictation",
+    ]) {
+      expect(chinese[key], key).toMatch(/语音对话|语音输入/);
+      expect(chinese[key], key).not.toContain("语音通话");
+      expect(chinese[key], key).not.toContain("听写");
+    }
+  });
+
   it("names the Always allow action consistently in approval copy", () => {
     for (const catalog of Object.values(catalogs)) {
       const alwaysAllow = catalog["chat.approval.alwaysAllow"];
@@ -726,7 +757,7 @@ describe("i18n", () => {
         "This computer is no longer paired, so this rule doesn’t apply right now",
       ],
       "settings.approvals.rules.revoked": [
-        "这台电脑的授权已撤回，这条规则暂不生效",
+        "这台电脑的授权已撤销，这条规则暂不生效",
         "Access to this computer was revoked, so this rule doesn’t apply right now",
       ],
       "settings.approvals.tools.preview.shell.prefix.ask": [

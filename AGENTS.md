@@ -41,6 +41,7 @@ Push every repeatable check as high up the deterministic pyramid as it will go (
 | Historical persisted event & SQL projection backward compatibility (append-only golden fixtures) | `crates/neha-record/src/entities/tests.rs`, `crates/neha-record-sql/src/store/projected_tests.rs` (`just test`) |
 | Dependency licenses, advisories, single-wrapper bans, and `unsafe_code = "forbid"` | `cargo deny check` (`deny.toml`), `cargo clippy -- -D warnings` |
 | Spec and product-doc hygiene, links, domain terms, and anti-code-cache budgets | `just check-specs` (`scripts/check_specs.py --strict`) |
+| Chinese user-facing terminology, glossary, and new-copy checklist | [docs/AGENTS.md](docs/AGENTS.md#translations-simplified-chinese), `just ui-check` (`i18n.test.ts`), `just check-specs` |
 
 ## Verification
 
