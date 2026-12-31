@@ -120,4 +120,58 @@ describe("Task completion and state permissions", () => {
     expect(running.canStop).toBe(true);
     expect(running.canComplete).toBe(true);
   });
+
+  it("offers archive only for terminal active Tasks and unarchive for archived Tasks", () => {
+    for (const state of ["completed", "canceled"] as const) {
+      const active = taskPermissions({
+        kind: "board",
+        board: board(),
+        task: task(state),
+        account: owner,
+      });
+      expect(active.canArchive, state).toBe(true);
+      expect(active.canUnarchive, state).toBe(false);
+      const archived = taskPermissions({
+        kind: "board",
+        board: board(),
+        task: task(state, { archived_at: "2026-01-02T00:00:00.000Z" }),
+        account: owner,
+      });
+      expect(archived.canArchive, state).toBe(false);
+      expect(archived.canUnarchive, state).toBe(true);
+      expect(archived.canSetState, state).toBe(false);
+      expect(archived.canComplete, state).toBe(false);
+      expect(archived.canCancel, state).toBe(false);
+      expect(archived.canReopen, state).toBe(false);
+    }
+    const ready = taskPermissions({
+      kind: "group",
+      group: group(),
+      task: task("ready", { group: "g1" }),
+      account: owner,
+    });
+    expect(ready.canArchive).toBe(false);
+    expect(ready.canUnarchive).toBe(false);
+    const readerArchived = taskPermissions({
+      kind: "board",
+      board: board({ members: [{ member: { kind: "user", id: "u2" }, role: "read" }] }),
+      task: task("completed", { archived_at: "2026-01-02T00:00:00.000Z" }),
+      account: reader,
+    });
+    expect(readerArchived.canUnarchive).toBe(false);
+    const posterArchived = taskPermissions({
+      kind: "board",
+      board: board({ members: [{ member: { kind: "user", id: "u2" }, role: "post" }] }),
+      task: task("completed", { archived_at: "2026-01-02T00:00:00.000Z" }),
+      account: reader,
+    });
+    expect(posterArchived.canUnarchive).toBe(true);
+    const groupPosterArchived = taskPermissions({
+      kind: "group",
+      group: group({ members: [{ member: { kind: "user", id: "u2" }, role: "post" }] }),
+      task: task("completed", { group: "g1", archived_at: "2026-01-02T00:00:00.000Z" }),
+      account: reader,
+    });
+    expect(groupPosterArchived.canUnarchive).toBe(true);
+  });
 });

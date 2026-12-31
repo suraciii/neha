@@ -531,6 +531,8 @@ async fn a_group_thread_keeps_every_reply_under_its_root() {
         &mut fixture.member,
         CommandCall::GroupThreadsList {
             group: fixture.group,
+
+            archived: None,
         },
     )
     .await;
@@ -569,6 +571,8 @@ async fn a_bot_reply_stays_in_the_thread_it_answers() {
         &mut fixture.member,
         CommandCall::GroupThreadsList {
             group: fixture.group,
+
+            archived: None,
         },
     )
     .await;
@@ -630,6 +634,8 @@ async fn a_group_bot_hands_work_to_another_bot_by_name() {
         &mut fixture.member,
         CommandCall::GroupThreadsList {
             group: fixture.group,
+
+            archived: None,
         },
     )
     .await;
@@ -761,6 +767,7 @@ async fn a_handoff_suppresses_the_source_bots_trailing_text() {
         &mut fixture.member,
         CommandCall::GroupThreadsList {
             group: fixture.group,
+            archived: None,
         },
     )
     .await;
@@ -1296,6 +1303,8 @@ async fn group_tasks_promote_reassign_and_refuse_unauthorized_assignment() {
             board: None,
             after_task: None,
             limit: None,
+
+            archived: None,
         },
     )
     .await;
@@ -1346,6 +1355,7 @@ async fn group_tasks_promote_reassign_and_refuse_unauthorized_assignment() {
             board: None,
             after_task: None,
             limit: None,
+            archived: None,
         },
     )
     .await;
@@ -1378,6 +1388,7 @@ async fn group_tasks_promote_reassign_and_refuse_unauthorized_assignment() {
             board: None,
             after_task: None,
             limit: None,
+            archived: None,
         },
     )
     .await;
@@ -1415,6 +1426,7 @@ async fn group_tasks_promote_reassign_and_refuse_unauthorized_assignment() {
             board: None,
             after_task: None,
             limit: None,
+            archived: None,
         },
     )
     .await;
@@ -1477,6 +1489,8 @@ async fn group_tasks_promote_reassign_and_refuse_unauthorized_assignment() {
             board: None,
             after_task: None,
             limit: None,
+
+            archived: None,
         },
     )
     .await;
@@ -1536,6 +1550,7 @@ async fn group_tasks_promote_reassign_and_refuse_unauthorized_assignment() {
             board: None,
             after_task: None,
             limit: None,
+            archived: None,
         },
     )
     .await;
@@ -1599,6 +1614,8 @@ async fn group_tasks_promote_reassign_and_refuse_unauthorized_assignment() {
             board: None,
             after_task: None,
             limit: None,
+
+            archived: None,
         },
     )
     .await;
@@ -1907,6 +1924,7 @@ async fn a_group_board_claims_tasks_and_unlocks_dependencies() {
             board: None,
             after_task: None,
             limit: None,
+            archived: None,
         },
     )
     .await;
@@ -1963,6 +1981,7 @@ async fn a_group_board_claims_tasks_and_unlocks_dependencies() {
             board: Some(board),
             after_task: None,
             limit: None,
+            archived: None,
         },
     )
     .await;

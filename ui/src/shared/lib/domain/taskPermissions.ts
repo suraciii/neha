@@ -16,6 +16,8 @@ export interface TaskPermissions {
   canStop: boolean;
   canCancel: boolean;
   canReopen: boolean;
+  canArchive: boolean;
+  canUnarchive: boolean;
 }
 
 // The Task card's one permission table. A standalone Board runs through its
@@ -32,6 +34,8 @@ export function taskPermissions(input: {
   botOwner?: string | null;
 }): TaskPermissions {
   const { task, account, botOwner } = input;
+  const taskArchived = task.archived_at != null;
+  const terminal = task.state === "completed" || task.state === "canceled";
   const activeRun =
     task.active_run !== null &&
     (task.state === "claimed" || task.state === "in_progress" || task.state === "blocked");
@@ -44,7 +48,8 @@ export function taskPermissions(input: {
     const archived = board?.archived === true;
     const grantPost = board !== null && canPostBoard(board, account);
     const manage = board !== null && canManageBoard(board, account);
-    const manageTask = !archived && canManageBoardTask(board, account, task);
+    const containerManageTask = !archived && canManageBoardTask(board, account, task);
+    const manageTask = containerManageTask && !taskArchived;
     return {
       archived,
       soloOwner: board !== null && isSoloOwnerBoard(board, account.id),
@@ -55,9 +60,12 @@ export function taskPermissions(input: {
       // and the completed -> in_progress reopen transition.
       canSetState: manageTask && task.state !== "canceled",
       canComplete: !archived && manageTask && completableState,
-      canStop: !archived && activeRun && (runOwner || manage),
+      canStop: !archived && !taskArchived && activeRun && (runOwner || manage),
       canCancel: manageTask && task.state !== "completed" && task.state !== "canceled",
-      canReopen: !archived && grantPost && task.owner === account.id && reopenableState,
+      canReopen:
+        !archived && !taskArchived && grantPost && task.owner === account.id && reopenableState,
+      canArchive: containerManageTask && !taskArchived && terminal,
+      canUnarchive: !archived && taskArchived && (grantPost || manage),
     };
   }
 
@@ -65,7 +73,8 @@ export function taskPermissions(input: {
   const archived = group?.archived === true;
   const post = group !== null && !archived && canPostGroup(group, account);
   const manage = group !== null && canManageGroup(group, account);
-  const manageTask = group !== null && !archived && canManageTask(group, account, task);
+  const containerManageTask = group !== null && !archived && canManageTask(group, account, task);
+  const manageTask = containerManageTask && !taskArchived;
   return {
     archived,
     soloOwner: group !== null && !archived && isSoloOwnerGroup(group, account.id),
@@ -74,13 +83,15 @@ export function taskPermissions(input: {
     canManageTask: manageTask,
     canSetState: manageTask && task.state !== "canceled",
     canComplete: !archived && manageTask && completableState,
-    canStop: !archived && activeRun && (runOwner || manage),
+    canStop: !archived && !taskArchived && activeRun && (runOwner || manage),
     canCancel:
       manageTask &&
       task.state !== "completed" &&
       task.state !== "failed" &&
       task.state !== "canceled",
-    canReopen: post && task.owner === account.id && reopenableState,
+    canReopen: post && !taskArchived && task.owner === account.id && reopenableState,
+    canArchive: containerManageTask && !taskArchived && terminal,
+    canUnarchive: !archived && taskArchived && (post || manage),
   };
 }
 

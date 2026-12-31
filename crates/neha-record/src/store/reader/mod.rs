@@ -171,8 +171,18 @@ impl StoreReader {
     /// The SQL read pages through every Thread in bounded keyset batches and
     /// never truncates the result.
     pub async fn threads_for_group(&self, group: Id) -> Result<Vec<ThreadSnapshot>, StoreError> {
+        self.threads_for_group_filtered(group, neha::surface::ArchiveFilter::Exclude)
+            .await
+    }
+
+    /// Reads the Threads of a Group with the requested archive filter.
+    pub async fn threads_for_group_filtered(
+        &self,
+        group: Id,
+        archived: neha::surface::ArchiveFilter,
+    ) -> Result<Vec<ThreadSnapshot>, StoreError> {
         self.backend
-            .projection_read(read::ReadRequest::Threads { group })
+            .projection_read(read::ReadRequest::Threads { group, archived })
             .await?
             .threads()
     }
@@ -241,6 +251,7 @@ impl StoreReader {
                 filter,
                 after_task: None,
                 limit: None,
+                archived: neha::surface::ArchiveFilter::Exclude,
             })
             .await?
             .tasks_without_history()
@@ -261,6 +272,7 @@ impl StoreReader {
                 filter: read::TaskListFilter::InProgress,
                 after_task: None,
                 limit: None,
+                archived: neha::surface::ArchiveFilter::Exclude,
             })
             .await?
             .tasks_without_history()
@@ -279,6 +291,28 @@ impl StoreReader {
                 filter: read::TaskListFilter::All,
                 after_task,
                 limit,
+                archived: neha::surface::ArchiveFilter::Exclude,
+            })
+            .await?
+            .tasks_without_history()
+    }
+
+    /// Reads a keyset-bounded page of Tasks for the named Groups with the
+    /// requested archive filter.
+    pub async fn tasks_page_filtered(
+        &self,
+        groups: &[Id],
+        after_task: Option<Id>,
+        limit: Option<usize>,
+        archived: neha::surface::ArchiveFilter,
+    ) -> Result<Vec<crate::state::TaskView>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::Tasks {
+                groups: groups.to_vec(),
+                filter: read::TaskListFilter::All,
+                after_task,
+                limit,
+                archived,
             })
             .await?
             .tasks_without_history()

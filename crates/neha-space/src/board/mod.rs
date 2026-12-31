@@ -134,6 +134,8 @@ mod tests {
                 canvas: None,
                 canvas_present: None,
                 deleted_bots: Vec::new(),
+
+                has_archived_tasks: None,
             },
         );
         if let Some(reader) = reader {
@@ -162,6 +164,8 @@ mod tests {
                     canvas: None,
                     canvas_present: None,
                     last_message_preview: None,
+
+                    has_archived_tasks: None,
                 },
             );
         }

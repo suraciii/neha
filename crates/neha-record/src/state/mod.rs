@@ -1954,6 +1954,9 @@ pub fn apply_event<S: StateAccess, C: ColdAccess>(
             EventData::GroupStateChanged(_) => {}
             EventData::GroupBoardSet(data) => board::apply_group_board_set(state, event, data)?,
             EventData::GroupCanvasSaved(data) => groups::apply_canvas_saved(state, event, data)?,
+            EventData::ThreadArchived(data) => {
+                board::apply_thread_archived(state, cold, event, data)?
+            }
             EventData::TaskCreated(data) => board::apply_created(state, cold, event, data)?,
             EventData::TaskUpdated(data) => board::apply_updated(state, cold, event, data)?,
             EventData::TaskStateChanged(data) => {
@@ -3583,6 +3586,8 @@ mod cold_state_tests {
             changed_seq: seq,
             state_reason: None,
             state_history: None,
+            archived_at: None,
+            state_changed_at: None,
         };
         let delta = ColdDelta {
             pages: MapDelta {

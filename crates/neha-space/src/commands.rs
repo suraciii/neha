@@ -69,8 +69,9 @@ pub(crate) use board::{
     apply_thread_live_fields, attach_from_bot, board_archive, board_canvas_save, board_create,
     board_delete, board_grant, board_grant_landing, board_update, complete_from_bot,
     create_from_bot, list_from_bot, list_tasks_with_live_from_bot, plan_from_bot,
-    schedule_container, schedule_for_bot, schedule_ready_containers, set_state_from_bot,
-    settle_from_bot, task_create_from_bot, task_write_approval,
+    require_thread_archive_writable, schedule_container, schedule_for_bot,
+    schedule_ready_containers, set_state_from_bot, settle_from_bot, task_create_from_bot,
+    task_write_approval,
 };
 pub(crate) use page::read_library_pages;
 
@@ -672,6 +673,7 @@ pub(crate) fn dispatch_class(command: &CommandCall) -> DispatchClass {
         | CommandCall::GroupMemberRemove { .. }
         | CommandCall::GroupLeave { .. }
         | CommandCall::GroupArchive { .. }
+        | CommandCall::ThreadArchive { .. }
         | CommandCall::GroupDelete { .. }
         | CommandCall::TaskCreate { .. }
         | CommandCall::TaskPromote { .. }
@@ -680,6 +682,8 @@ pub(crate) fn dispatch_class(command: &CommandCall) -> DispatchClass {
         | CommandCall::TaskCancel { .. }
         | CommandCall::TaskReopen { .. }
         | CommandCall::TaskComplete { .. }
+        | CommandCall::TaskArchive { .. }
+        | CommandCall::TaskArchiveCompleted { .. }
         | CommandCall::BoardCreate { .. }
         | CommandCall::BoardGrantSet { .. }
         | CommandCall::BoardGrantRevoke { .. }
@@ -1810,6 +1814,8 @@ mod prompt_tests {
                 canvas: None,
                 canvas_present: None,
                 last_message_preview: None,
+
+                has_archived_tasks: None,
             },
         );
         let acting = message(
@@ -1918,6 +1924,8 @@ mod prompt_tests {
                 canvas: None,
                 canvas_present: None,
                 last_message_preview: None,
+
+                has_archived_tasks: None,
             },
         );
         let mut handoff = message(
@@ -2011,6 +2019,8 @@ mod prompt_tests {
                 canvas: None,
                 canvas_present: None,
                 last_message_preview: None,
+
+                has_archived_tasks: None,
             },
         );
         let reply_id = reply.id;
@@ -2129,6 +2139,8 @@ mod prompt_tests {
                 canvas: None,
                 canvas_present: None,
                 last_message_preview: None,
+
+                has_archived_tasks: None,
             },
         );
         let memory = |id: Id,

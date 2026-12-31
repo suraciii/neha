@@ -1414,6 +1414,22 @@ pub(crate) async fn conversation_list(
         .await
         .map_err(store_error)?;
     let tasks_by_run = load_tasks_for_active_runs(context, &active_run_ids).await?;
+    let archived_task_groups = context
+        .core
+        .store
+        .reader()
+        .archived_task_groups(
+            &conversations
+                .iter()
+                .filter_map(|conversation| match conversation {
+                    ConversationView::Group(group) => Some(group.id),
+                    ConversationView::Board(board) if board.standalone => Some(board.board),
+                    _ => None,
+                })
+                .collect::<Vec<_>>(),
+        )
+        .await
+        .map_err(store_error)?;
     for conversation in &mut conversations {
         match conversation {
             ConversationView::Chat(chat) => {
@@ -1421,8 +1437,15 @@ pub(crate) async fn conversation_list(
             }
             ConversationView::Group(group) => {
                 group.last_message_preview = previews.remove(&group.id);
+                if archived_task_groups.contains(&group.id) {
+                    group.has_archived_tasks = Some(true);
+                }
             }
-            ConversationView::Board(_) => {}
+            ConversationView::Board(board) => {
+                if archived_task_groups.contains(&board.board) {
+                    board.has_archived_tasks = Some(true);
+                }
+            }
         }
     }
     read_json(context.core.state, |state| {
@@ -1479,8 +1502,18 @@ pub(crate) async fn group_list(
         .await
         .map_err(store_error)?;
     let tasks_by_run = load_tasks_for_active_runs(context, &active_run_ids).await?;
+    let archived_groups = context
+        .core
+        .store
+        .reader()
+        .archived_task_groups(&group_ids)
+        .await
+        .map_err(store_error)?;
     for group in &mut groups {
         group.last_message_preview = previews.remove(&group.id);
+        if archived_groups.contains(&group.id) {
+            group.has_archived_tasks = Some(true);
+        }
     }
     read_json(context.core.state, |state| {
         groups.retain(|group| state.reads_group(group.id, account.id).is_some());
@@ -1515,6 +1548,16 @@ pub(crate) async fn group_show(
         view.background = Some(state.background_for_chat(view.id, Some(account.id)));
         view
     };
+    let archived = context
+        .core
+        .store
+        .reader()
+        .archived_task_groups(&[group])
+        .await
+        .map_err(store_error)?;
+    if archived.contains(&group) {
+        view.has_archived_tasks = Some(true);
+    }
     let active_run_ids = view
         .active_runs
         .iter()
@@ -2106,12 +2149,13 @@ pub(crate) async fn group_threads_list(
     context: &ChatsEnv<'_>,
     account: &Account,
     group: Id,
+    archived: Option<neha::surface::ArchiveFilter>,
 ) -> Result<Outcome, ApiError> {
     let threads = context
         .core
         .store
         .reader()
-        .threads_for_group(group)
+        .threads_for_group_filtered(group, archived.unwrap_or_default())
         .await
         .map_err(store_error)?;
     read(context.core.state, |state| {

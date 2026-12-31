@@ -13,7 +13,7 @@ use neha::id::Id;
 use neha::seq::Seq;
 use neha::surface::PageView;
 use neha::time::Timestamp;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 mod decode;
 mod history;
@@ -80,6 +80,7 @@ pub enum ReadRequest {
     },
     Threads {
         group: Id,
+        archived: neha::surface::ArchiveFilter,
     },
     ThreadsByIds {
         ids: Vec<Id>,
@@ -100,6 +101,7 @@ pub enum ReadRequest {
         filter: TaskListFilter,
         after_task: Option<Id>,
         limit: Option<usize>,
+        archived: neha::surface::ArchiveFilter,
     },
     OutcomeTasks {
         /// The readable containers to search; an empty list reads nothing.
@@ -346,6 +348,9 @@ pub enum ReadRequest {
     TaskStateCounts {
         groups: Vec<Id>,
     },
+    ArchivedTaskGroups {
+        groups: Vec<Id>,
+    },
     WaitingDependents {
         group: Id,
         completed_task: Id,
@@ -528,6 +533,7 @@ pub enum ReadResponse {
     PendingQuestionIds(Vec<Id>),
     ActiveRunCount(u64),
     TaskStateCounts(HashMap<Id, HashMap<neha::record::TaskState, usize>>),
+    ArchivedTaskGroups(BTreeSet<Id>),
     Approvals(Vec<crate::state::ApprovalView>),
     ApprovalsByRun(HashMap<Id, crate::state::ApprovalView>),
     Memories(Vec<crate::state::MemoryView>),
@@ -637,6 +643,7 @@ impl ReadResponse {
             (metrics, Metrics, ProjectionMetrics, "projection metrics"),
             (run_status_counts, RunStatusCounts, RunStatusCounts, "Run status counts"),
             (task_state_counts, TaskStateCounts, HashMap<Id, HashMap<neha::record::TaskState, usize>>, "Task state counts"),
+            (archived_task_groups, ArchivedTaskGroups, BTreeSet<Id>, "archived Task groups"),
             (approvals, Approvals, Vec<crate::state::ApprovalView>, "Approvals"),
             (approvals_by_run, ApprovalsByRun, HashMap<Id, crate::state::ApprovalView>, "latest Approvals by Run"),
             (memories, Memories, Vec<crate::state::MemoryView>, "Memories"),

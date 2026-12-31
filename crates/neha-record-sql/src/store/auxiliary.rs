@@ -1339,6 +1339,59 @@ pub async fn set_read_watermarks_batch(
     upsert_read_marks(exec, user, conversation, &marks, at).await
 }
 
+/// Advances every Space User's read mark for one Thread to `read_seq` and
+/// clears its manual-unread flag, in the caller's append transaction.
+pub async fn mark_thread_read_for_space(
+    exec: &mut DbExec<'_>,
+    conversation: Id,
+    thread: Id,
+    read_seq: Seq,
+    at: Timestamp,
+) -> Result<(), StoreError> {
+    let thread_key = thread.to_string();
+    let seq = read_seq.as_i64();
+    let at = at.as_microseconds();
+    let mut q = exec.sql();
+    q.push("INSERT INTO read_watermarks (")
+        .push_space_col()
+        .push("user_id, conversation_id, thread_id, read_seq, manual_unread, updated_at) ")
+        .push("SELECT ")
+        .push_space_col()
+        .push("user_id, ")
+        .bind(conversation)
+        .push(", ")
+        .bind(thread_key.as_str())
+        .push(", ")
+        .bind(seq)
+        .push(", 0, ")
+        .bind(at)
+        .push(" FROM space_users");
+    if exec.dialect() == Dialect::Sqlite {
+        // SQLite parses a bare `FROM space_users ON CONFLICT` as a join
+        // constraint; an explicit WHERE keeps the upsert clause unambiguous.
+        q.push(" WHERE 1=1");
+    } else {
+        q.where_space_only();
+    }
+    q.on_conflict(&["user_id", "conversation_id", "thread_id"])
+        .push(
+            " DO UPDATE SET \
+              read_seq = CASE \
+                WHEN read_watermarks.read_seq >= excluded.read_seq \
+                THEN read_watermarks.read_seq \
+                ELSE excluded.read_seq \
+              END, \
+              manual_unread = 0, \
+              updated_at = CASE \
+                WHEN read_watermarks.updated_at >= excluded.updated_at \
+                THEN read_watermarks.updated_at \
+                ELSE excluded.updated_at \
+              END",
+        );
+    exec.execute(q).await?;
+    Ok(())
+}
+
 // ---------------------------------------------------------------------------
 // Paired P2P peers
 // ---------------------------------------------------------------------------

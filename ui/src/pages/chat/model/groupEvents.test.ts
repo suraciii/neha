@@ -178,3 +178,22 @@ describe("Group creation events", () => {
     expect(world.refreshGroups).toHaveBeenCalled();
   });
 });
+
+describe("Thread archive events", () => {
+  it("refreshes the roster and task lists when a Thread is archived", () => {
+    const world = host([group()]);
+    const event = {
+      seq: "10",
+      kind: "neha.thread.archived",
+      version: 1,
+      at: "2026-01-02T12:00:00.000Z",
+      author: { kind: "user", id: "u1" },
+      data: { chat: "g1", thread: "t1", archived: true },
+    } as unknown as RecordEvent;
+    expect(applyGroupBoardEvent(world.host, event)).toBe(true);
+    expect(world.host.taskChanged).toHaveBeenCalledTimes(1);
+    expect(world.host.refreshGroups).toHaveBeenCalledTimes(1);
+    expect(world.write).toHaveBeenCalledTimes(1);
+    expect(world.write.mock.calls[0]?.[0][0]?.has_archived_tasks).toBe(true);
+  });
+});

@@ -5073,6 +5073,8 @@ fn main_run_prompt_warns_about_concurrent_runs_in_the_same_workspace() {
             canvas: None,
             canvas_present: None,
             deleted_bots: Vec::new(),
+
+            has_archived_tasks: None,
         },
     );
     board_fixture.state.groups.remove(&board_fixture.chat);
@@ -5547,6 +5549,8 @@ fn prompt_enforces_strict_scope_isolation() {
             canvas: None,
             canvas_present: None,
             deleted_bots: Vec::new(),
+
+            has_archived_tasks: None,
         },
     );
     board_fixture.state.groups.remove(&board_fixture.chat);
@@ -6166,6 +6170,8 @@ fn reply_style_accuracy_channel_and_ui_priority_respect_scope_isolation() {
             canvas: None,
             canvas_present: None,
             deleted_bots: Vec::new(),
+
+            has_archived_tasks: None,
         },
     );
     board_fixture.state.groups.remove(&board_fixture.chat);
@@ -7797,6 +7803,8 @@ fn task_context_covers_five_states_and_appends_without_mutating_prefix() {
         changed_seq: Seq::ZERO,
         state_reason: None,
         state_history: None,
+        archived_at: None,
+        state_changed_at: None,
     };
 
     let draft = format_task_context(&make_task(TaskState::Draft, Some("Mobile\ndetails")))
@@ -7940,6 +7948,8 @@ fn task_reminder_state_fires_at_interval_skips_when_updated_and_reanchors_on_com
         changed_seq: Seq::from_i64(seq).expect("seq"),
         state_reason: None,
         state_history: None,
+        archived_at: None,
+        state_changed_at: None,
     };
 
     let mut tracker = TaskReminderState::new(3, Some(Seq::from_i64(10).expect("seq")));

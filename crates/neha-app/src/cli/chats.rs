@@ -25,6 +25,7 @@ use neha_space_api::responses::{
     ChatOpenResult, GroupArchiveResult, GroupBotSubscribeResult, GroupCanvasSaveResult,
     GroupCreateResult, GroupDeleteResult, GroupGrantRevokeResult, GroupGrantSetResult,
     GroupLeaveResult, GroupMemberResult, GroupUpdateResult, MessagePage, RunShowResult,
+    ThreadArchiveResult,
 };
 
 use super::resolve::confirm_destructive;
@@ -154,6 +155,9 @@ pub(super) enum ThreadCommand {
         group_option: Option<Id>,
         #[arg(long)]
         board: Option<Id>,
+        /// Filter by archive state: exclude, only, or include (default exclude).
+        #[arg(long, value_name = "FILTER", value_parser = super::parse_archive_filter)]
+        archived: Option<neha::surface::ArchiveFilter>,
         /// How many Threads to print; a Bot's shell defaults to the newest 20.
         #[arg(long)]
         limit: Option<usize>,
@@ -202,6 +206,22 @@ pub(super) enum ThreadCommand {
         #[arg(long)]
         json: bool,
     },
+    /// Archive a Thread and its bound Task.
+    Archive {
+        thread: Id,
+        #[arg(long, conflicts_with = "board")]
+        group: Option<Id>,
+        #[arg(long)]
+        board: Option<Id>,
+    },
+    /// Restore an archived Thread and its bound Task.
+    Unarchive {
+        thread: Id,
+        #[arg(long, conflicts_with = "board")]
+        group: Option<Id>,
+        #[arg(long)]
+        board: Option<Id>,
+    },
 }
 
 async fn thread_container(credential: &Credential, explicit: Option<Id>, thread: Id) -> Result<Id> {
@@ -212,8 +232,14 @@ async fn thread_container(credential: &Credential, explicit: Option<Id>, thread:
         client::command_typed(credential, CommandCall::ConversationList).await?;
     for view in conversations.iter().filter(|view| view.is_threaded()) {
         let group = view.id();
-        let threads: Vec<ThreadSummary> =
-            client::command_typed(credential, CommandCall::GroupThreadsList { group }).await?;
+        let threads: Vec<ThreadSummary> = client::command_typed(
+            credential,
+            CommandCall::GroupThreadsList {
+                group,
+                archived: Some(neha::surface::ArchiveFilter::Include),
+            },
+        )
+        .await?;
         if threads.iter().any(|view| view.thread.id == thread) {
             return Ok(group);
         }
@@ -230,6 +256,7 @@ pub(super) async fn thread(command: ThreadCommand) -> Result<()> {
                 group,
                 group_option,
                 board,
+                archived,
                 limit,
                 before_seq,
                 json,
@@ -237,6 +264,11 @@ pub(super) async fn thread(command: ThreadCommand) -> Result<()> {
                 if group.is_some() || group_option.is_some() || board.is_some() {
                     bail!(
                         "a Bot's shell reads only its own Container; omit --group and --board, or use the Bot's built-in group_read tool in a 1:1 Chat"
+                    );
+                }
+                if archived.is_some_and(|filter| filter != neha::surface::ArchiveFilter::Exclude) {
+                    bail!(
+                        "a Bot's shell lists only active Threads; omit --archived or use --archived exclude"
                     );
                 }
                 let limit = limit.unwrap_or(20).clamp(1, 100);
@@ -288,7 +320,7 @@ pub(super) async fn thread(command: ThreadCommand) -> Result<()> {
                 return Ok(());
             }
             _ => bail!(
-                "a Bot's shell runs `neha thread list [--limit N] [--before-seq SEQ] [--json]` or `neha thread read <thread> [--tail N] [--before-seq SEQ] [--json]`"
+                "a Bot's shell runs `neha thread list [--limit N] [--before-seq SEQ] [--json]` or `neha thread read <thread> [--tail N] [--before-seq SEQ] [--json]`; archiving Threads is a User action"
             ),
         }
     }
@@ -298,17 +330,57 @@ pub(super) async fn thread(command: ThreadCommand) -> Result<()> {
             group,
             group_option,
             board,
+            archived,
             ..
         } => {
             let group = group
                 .or(group_option)
                 .or(board)
                 .context("choose a Group or --board")?;
-            let threads: Vec<ThreadSummary> =
-                client::command_typed(&credential, CommandCall::GroupThreadsList { group }).await?;
+            let threads: Vec<ThreadSummary> = client::command_typed(
+                &credential,
+                CommandCall::GroupThreadsList { group, archived },
+            )
+            .await?;
             for entry in threads {
                 println!("{}", group_thread_row(&entry));
             }
+            return Ok(());
+        }
+        ThreadCommand::Archive {
+            thread,
+            group,
+            board,
+        } => {
+            let chat = thread_container(&credential, group.or(board), thread).await?;
+            let _: ThreadArchiveResult = client::command_typed(
+                &credential,
+                CommandCall::ThreadArchive {
+                    chat,
+                    thread,
+                    archived: true,
+                },
+            )
+            .await?;
+            println!("Archived Thread {thread} in {chat}.");
+            return Ok(());
+        }
+        ThreadCommand::Unarchive {
+            thread,
+            group,
+            board,
+        } => {
+            let chat = thread_container(&credential, group.or(board), thread).await?;
+            let _: ThreadArchiveResult = client::command_typed(
+                &credential,
+                CommandCall::ThreadArchive {
+                    chat,
+                    thread,
+                    archived: false,
+                },
+            )
+            .await?;
+            println!("Restored Thread {thread} in {chat}.");
             return Ok(());
         }
         ThreadCommand::Read {
@@ -1702,8 +1774,14 @@ pub(super) async fn group(command: GroupCommand) -> Result<()> {
             );
         }
         GroupCommand::Threads { group } => {
-            let result: Vec<ThreadSummary> =
-                client::command_typed(&credential, CommandCall::GroupThreadsList { group }).await?;
+            let result: Vec<ThreadSummary> = client::command_typed(
+                &credential,
+                CommandCall::GroupThreadsList {
+                    group,
+                    archived: None,
+                },
+            )
+            .await?;
             for thread in &result {
                 println!(
                     "{}  {}",
@@ -1738,9 +1816,14 @@ pub(super) async fn group(command: GroupCommand) -> Result<()> {
                     println!("{row}");
                 }
             } else {
-                let threads: Vec<ThreadSummary> =
-                    client::command_typed(&credential, CommandCall::GroupThreadsList { group })
-                        .await?;
+                let threads: Vec<ThreadSummary> = client::command_typed(
+                    &credential,
+                    CommandCall::GroupThreadsList {
+                        group,
+                        archived: None,
+                    },
+                )
+                .await?;
                 let shown = limit.unwrap_or(20);
                 for thread in threads.iter().take(shown) {
                     println!("{}", group_thread_row(thread));

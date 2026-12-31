@@ -584,6 +584,7 @@ fn wire_names_keep_their_bytes() {
         ),
         (EventKind::SpaceReviewModel, "neha.space.review_model"),
         (EventKind::GroupCanvasSaved, "neha.group.canvas_saved"),
+        (EventKind::ThreadArchived, "neha.thread.archived"),
         (EventKind::GroupUpdated, "neha.group.updated"),
         (EventKind::ProviderUpdated, "neha.provider.updated"),
         (
@@ -4303,6 +4304,7 @@ fn every_event_kind_enforces_its_author_boundary() {
         | EventKind::TaskStateChanged
         | EventKind::MessageAdded
         | EventKind::FileAdded => AuthorRule::UserOrActingBot,
+        EventKind::ThreadArchived => AuthorRule::UserOnly,
         EventKind::MemoryRemoved | EventKind::VaultRemoved => AuthorRule::Removed,
         EventKind::VaultUpdated => AuthorRule::VaultUpdated,
         EventKind::RunWaiting => AuthorRule::RunWaiting,
@@ -4701,6 +4703,15 @@ fn derived_event_payloads_reject_an_unknown_field() {
             json!({
                 "computer": Id::new(),
                 "require_foreground_consent": true,
+            }),
+        ),
+        (
+            EventKind::ThreadArchived,
+            json!({
+                "chat": Id::new(),
+                "thread": Id::new(),
+                "archived": true,
+                "source": "manual",
             }),
         ),
     ];

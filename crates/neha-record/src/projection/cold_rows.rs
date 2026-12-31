@@ -86,6 +86,7 @@ pub struct ThreadRow {
     pub last_activity: i64,
     pub last_activity_seq: i64,
     pub last_run_status: String,
+    pub archived_at: Option<i64>,
 }
 projection_row!(
     ThreadRow,
@@ -105,7 +106,8 @@ projection_row!(
         participants_json,
         last_activity,
         last_activity_seq,
-        last_run_status
+        last_run_status,
+        archived_at
     ]
 );
 
@@ -610,6 +612,8 @@ pub struct TaskRow {
     pub origin_message_id: Option<String>,
     pub state_reason: Option<String>,
     pub state_history_json: Option<String>,
+    pub archived_at: Option<i64>,
+    pub state_changed_at: Option<i64>,
 }
 projection_row!(
     TaskRow,
@@ -633,7 +637,9 @@ projection_row!(
         external_taint,
         origin_message_id,
         state_reason,
-        state_history_json
+        state_history_json,
+        archived_at,
+        state_changed_at
     ]
 );
 

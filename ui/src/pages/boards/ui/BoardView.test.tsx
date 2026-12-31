@@ -72,18 +72,24 @@ function renderBoard(
   soloLocal?: boolean,
   viewer: Account = reader,
   options: {
+    board?: Board;
     tasks?: TaskView[];
+    archivedTasks?: TaskView[];
     threads?: ThreadSummary[];
     onOpenTask?: (task: TaskView, options?: TaskOpenOptions) => void;
     focus?: BoardFocusRequest | null;
     onClearBoardFocus?: () => void;
   } = {},
 ) {
-  const command = vi.fn(async (name: string) => {
+  const shownBoard = options.board ?? board;
+  const command = vi.fn(async (name: string, args?: unknown) => {
     switch (name) {
       case "board_show":
-        return board;
+        return shownBoard;
       case "task_list":
+        if ((args as { archived?: string } | undefined)?.archived === "only") {
+          return options.archivedTasks ?? [];
+        }
         return options.tasks ?? [];
       case "group_threads_list":
         return options.threads ?? [];
@@ -101,7 +107,7 @@ function renderBoard(
       focus={options.focus ?? null}
       account={viewer}
       soloLocal={soloLocal}
-      boards={[board]}
+      boards={[shownBoard]}
       users={[
         { ...account, authenticator: false } as User,
         { ...reader, authenticator: false } as User,
@@ -192,6 +198,27 @@ describe("BoardView Task card filter scope", () => {
     expect(filterToggle.getAttribute("aria-pressed")).toBe("true");
     expect(filterToggle.textContent).toContain("1");
     expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(1);
+  });
+});
+
+describe("BoardView archived entry", () => {
+  it("keeps archived Tasks reachable when the active list is empty", async () => {
+    const archivedTask: TaskView = {
+      ...taskFixture("archived-1", "m-archived", []),
+      state: "completed",
+      archived_at: "2026-01-02T00:00:00.000Z",
+    };
+    const { view } = renderBoard(false, account, {
+      board: { ...board, has_archived_tasks: true },
+      archivedTasks: [archivedTask],
+    });
+    const entry = await waitFor(() =>
+      view.getByRole<HTMLButtonElement>("button", { name: "View archived" }),
+    );
+    flush(() => fireEvent.click(entry));
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-archived-task="archived-1"]')).toBeTruthy(),
+    );
   });
 });
 

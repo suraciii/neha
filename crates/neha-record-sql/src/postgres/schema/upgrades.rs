@@ -18,7 +18,7 @@ use super::ddl::{
     FRESH_BASELINE_SQL, OLDEST_SUPPORTED_SPACE_VERSION, V63_SCHEMA, V64_SCHEMA, V65_SCHEMA,
     V66_SCHEMA, V68_SCHEMA, V69_SCHEMA, V69_TABLE_SCHEMA, V70_SCHEMA, V71_SCHEMA, V72_SCHEMA,
     V73_SCHEMA, V74_SCHEMA, V75_SCHEMA, V76_SCHEMA, V77_SCHEMA, V78_SCHEMA, V79_SCHEMA, V80_SCHEMA,
-    V81_SCHEMA, V82_SCHEMA, V83_SCHEMA,
+    V81_SCHEMA, V82_SCHEMA, V83_SCHEMA, V84_SCHEMA,
 };
 use super::indexes::{
     CLEAN_TABLE_TRGM_INDEXES, V62_ACTIVE_BOT_CHAT_INDEX, all_concurrent_space_indexes_valid,
@@ -144,12 +144,13 @@ pub async fn verify_existing_space_objects_in_tx(
         || !v81_schema_present(connection).await?
         || !v82_schema_present(connection).await?
         || !v83_schema_present(connection).await?
+        || !v84_schema_present(connection).await?
         || !clean_space_indexes_valid(connection).await?
     {
         return Err(SchemaError::Database(
             sqlx::Error::Configuration(
                 format!(
-                    "the PostgreSQL schema {space} baseline is missing schema 63/64/65/66 objects, schema 67 indexes, schema 68 update policy, schema 69 usage-total objects, schema 70 reservation table, schema 71 conversation columns, schema 72 message source column, schema 73 task title/group archive columns, schema 74 read-watermark table, schema 75 background-process origin column, schema 76 memory-tombstone table, schema 77 event-fact columns and run-steers table, schema 78 command actor column, schema 79 Workspace archive multipart upload column, schema 80 space limits column, schema 81 task state columns, schema 82 application policy columns, or valid clean indexes; run migrate-schema --expand before startup"
+                    "the PostgreSQL schema {space} baseline is missing schema 63/64/65/66 objects, schema 67 indexes, schema 68 update policy, schema 69 usage-total objects, schema 70 reservation table, schema 71 conversation columns, schema 72 message source column, schema 73 task title/group archive columns, schema 74 read-watermark table, schema 75 background-process origin column, schema 76 memory-tombstone table, schema 77 event-fact columns and run-steers table, schema 78 command actor column, schema 79 Workspace archive multipart upload column, schema 80 space limits column, schema 81 task state columns, schema 82 application policy columns, schema 83 deferred wakes, schema 84 thread/task archive columns, or valid clean indexes; run migrate-schema --expand before startup"
                 )
                 .into(),
             )
@@ -184,6 +185,7 @@ pub async fn upgrade_space_tables_in_tx(connection: &mut PgConnection) -> Result
     ensure_v81_schema(connection).await?;
     ensure_v82_schema(connection).await?;
     ensure_v83_schema(connection).await?;
+    ensure_v84_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
@@ -235,6 +237,7 @@ pub async fn expand_space_in_tx_for(
     ensure_v81_schema(connection).await?;
     ensure_v82_schema(connection).await?;
     ensure_v83_schema(connection).await?;
+    ensure_v84_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
@@ -271,6 +274,7 @@ pub async fn converge_space_tables_in_tx(connection: &mut PgConnection) -> Resul
     ensure_v81_schema(connection).await?;
     ensure_v82_schema(connection).await?;
     ensure_v83_schema(connection).await?;
+    ensure_v84_schema(connection).await?;
     sqlx::raw_sql(sqlx::AssertSqlSafe(BASELINE_SPACE_INDEXES_SQL.as_str()))
         .execute(&mut *connection)
         .await
@@ -440,6 +444,7 @@ pub async fn current_space_schema_converged_in_tx(
         || !v81_schema_present(connection).await?
         || !v82_schema_present(connection).await?
         || !v83_schema_present(connection).await?
+        || !v84_schema_present(connection).await?
     {
         return Ok(false);
     }
@@ -1334,7 +1339,6 @@ pub async fn v82_schema_present(connection: &mut PgConnection) -> Result<bool, S
         .await?
             == 2)
 }
-
 /// Creates the additive schema 83 `deferred_wakes` auxiliary table and its
 /// indexes without changing the physical baseline version.
 pub(crate) async fn ensure_v83_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
@@ -1399,4 +1403,29 @@ pub async fn v83_schema_present(connection: &mut PgConnection) -> Result<bool, S
     .await
     .map_err(crate::schema::schema_database)?;
     Ok(valid_indexes == 2)
+}
+
+/// Adds the nullable schema 84 Thread/Task archive columns and Task
+/// state-change timestamp without changing the physical baseline version.
+pub(crate) async fn ensure_v84_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    if !table_exists(connection, "threads").await? || !table_exists(connection, "tasks").await? {
+        return Ok(());
+    }
+    for statement in V84_SCHEMA {
+        sqlx::query(*statement)
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    }
+    Ok(())
+}
+
+/// Checks whether the schema 84 Thread/Task archive columns are present and
+/// accessible to the active role.
+pub async fn v84_schema_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
+    Ok(table_exists(connection, "threads").await?
+        && table_exists(connection, "tasks").await?
+        && existing_column_count(connection, "threads", &["archived_at"]).await? == 1
+        && existing_column_count(connection, "tasks", &["archived_at", "state_changed_at"]).await?
+            == 2)
 }

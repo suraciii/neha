@@ -1662,6 +1662,8 @@ async fn a_group_question_notices_its_acting_member() {
             canvas: None,
             canvas_present: None,
             last_message_preview: None,
+
+            has_archived_tasks: None,
         },
     );
     let (_directory, push) = push().await;
@@ -1900,6 +1902,8 @@ async fn group_audiences_follow_explicit_addresses_and_user_mentions() {
             canvas: None,
             canvas_present: None,
             last_message_preview: None,
+
+            has_archived_tasks: None,
         },
     );
     let source = Id::new();
@@ -2219,6 +2223,8 @@ async fn projected_finish_keeps_its_thread_and_fails_closed_after_deletion() {
             canvas: None,
             canvas_present: None,
             last_message_preview: None,
+
+            has_archived_tasks: None,
         },
     );
     let source_id = state.runs[&run].message;
@@ -2662,6 +2668,8 @@ fn board_state() -> (ReplayState, Id, Id, Id, Id, Id) {
             canvas: None,
             canvas_present: Some(false),
             deleted_bots: Vec::new(),
+
+            has_archived_tasks: None,
         },
     );
     state
@@ -2694,6 +2702,9 @@ fn board_state() -> (ReplayState, Id, Id, Id, Id, Id) {
             changed_seq: Seq::ZERO,
             state_reason: None,
             state_history: None,
+
+            archived_at: None,
+            state_changed_at: None,
         },
     );
     (state, owner, bot, board, run, root)
@@ -2738,6 +2749,8 @@ fn group_task_state() -> (ReplayState, Id, Id, Id, Id, Id, Id) {
             canvas: None,
             canvas_present: None,
             last_message_preview: None,
+
+            has_archived_tasks: None,
         },
     );
     state
@@ -2770,6 +2783,9 @@ fn group_task_state() -> (ReplayState, Id, Id, Id, Id, Id, Id) {
             changed_seq: Seq::ZERO,
             state_reason: None,
             state_history: None,
+
+            archived_at: None,
+            state_changed_at: None,
         },
     );
     (state, owner, bot, group, run, root, task)

@@ -373,6 +373,32 @@ export class FakeCommands {
       case "group_grant_revoke":
       case "group_threads_list":
         return groupCommand(space, account, emit, refuseCommand, groupRole, name, args);
+      case "thread_archive": {
+        const asked = args as { chat: string; thread: string; archived: boolean };
+        const summary = space.groupThreads.find(
+          (known) => known.thread.chat === asked.chat && known.thread.id === asked.thread,
+        );
+        if (!summary) throw refuseCommand("not_found", "no such Thread");
+        if (asked.archived) summary.thread.archived_at = "2026-01-02T00:00:00.000Z";
+        else delete summary.thread.archived_at;
+        space.tasks = space.tasks.map((task) =>
+          task.group === asked.chat &&
+          (task.thread === asked.thread || task.root_message === asked.thread)
+            ? { ...task, archived_at: summary.thread.archived_at }
+            : task,
+        );
+        emit("neha.thread.archived", {
+          chat: asked.chat,
+          thread: asked.thread,
+          archived: asked.archived,
+          source: "manual",
+        });
+        return {
+          chat: asked.chat,
+          thread: asked.thread,
+          archived: asked.archived,
+        } satisfies CommandResultMap["thread_archive"];
+      }
       case "notification_list":
         return {
           mutes: space.storedNotificationMutes.map((mute) => ({
@@ -506,6 +532,8 @@ export class FakeCommands {
       case "task_show":
       case "task_cancel":
       case "task_reopen":
+      case "task_archive":
+      case "task_archive_completed":
         return boardTaskCommand(
           space,
           account,

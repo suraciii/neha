@@ -47,6 +47,11 @@ omitted_bytes: number,
 image?: string, };
 
 /**
+ * Which archived Tasks or Threads a list read returns.
+ */
+export type ArchiveFilter = "exclude" | "only" | "include";
+
+/**
  * The parameters of `automation_create`.
  */
 export type AutomationCreate = {
@@ -1323,7 +1328,23 @@ subscription: GroupBotSubscription, } } | { "name": "group_threads_list", "args"
 /**
  * The Group or standalone Board.
  */
-group: string, } } | { "name": "group_member_add", "args": {
+group: string,
+/**
+ * Whether to include archived Threads; defaults to excluding them.
+ */
+archived?: ArchiveFilter, } } | { "name": "thread_archive", "args": {
+/**
+ * The Group or standalone Board that holds the Thread.
+ */
+chat: string,
+/**
+ * The Thread's root Message.
+ */
+thread: string,
+/**
+ * True to archive, false to restore.
+ */
+archived: boolean, } } | { "name": "group_member_add", "args": {
 /**
  * The Group.
  */
@@ -1483,7 +1504,11 @@ after_task?: string,
 /**
  * Maximum number of Tasks to return (clamped to [`MAX_TASK_LIST_LIMIT`]).
  */
-limit?: number, } } | { "name": "task_show", "args": {
+limit?: number,
+/**
+ * Whether to include archived Tasks; defaults to excluding them.
+ */
+archived?: ArchiveFilter, } } | { "name": "task_show", "args": {
 /**
  * The Task.
  */
@@ -1503,7 +1528,19 @@ task: string,
 /**
  * An optional short completion summary (1 to 160 characters).
  */
-summary?: string, } } | { "name": "board_create", "args": {
+summary?: string, } } | { "name": "task_archive", "args": {
+/**
+ * The Task.
+ */
+task: string,
+/**
+ * True to archive, false to restore.
+ */
+archived: boolean, } } | { "name": "task_archive_completed", "args": {
+/**
+ * The Group or standalone Board whose completed Tasks to archive.
+ */
+chat: string, } } | { "name": "board_create", "args": {
 /**
  * Its name.
  */

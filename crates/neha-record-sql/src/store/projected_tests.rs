@@ -5792,4 +5792,93 @@ mod postgres_tests {
             .await
             .unwrap();
     }
+
+    #[tokio::test]
+    async fn pg_thread_archive_writable_and_append_gate_follow_min_reader_version() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            return;
+        };
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        let space = Id::new();
+        let record = Arc::new(
+            Store::open_postgres((*pool).clone(), space)
+                .await
+                .expect("open postgres store"),
+        );
+        let projected = record.open_projected().await.unwrap();
+        assert!(
+            projected.thread_archive_writable().await.unwrap(),
+            "a fresh schema 84 space allows Thread archive writes"
+        );
+
+        for sql in [
+            "UPDATE neha_schema SET min_reader_version = 83",
+            "UPDATE meta SET value = '83' WHERE key = 'min_reader_version'",
+        ] {
+            sqlx::query(sql).execute(&admin).await.unwrap();
+        }
+        assert!(
+            !projected.thread_archive_writable().await.unwrap(),
+            "min_reader_version < 84 must refuse Thread archive writes"
+        );
+        let owner = Id::new();
+        let chat = Id::new();
+        let thread = Id::new();
+        let error = projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "thread-archive-gate".to_owned(),
+                vec![
+                    joined(owner, "Ada"),
+                    EventDraft::new(
+                        EventKind::GroupCreated,
+                        Author::User(owner),
+                        json!({"group": chat, "owner": owner, "name": "Archive Gate"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({"message": thread, "chat": chat, "text": "root"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ThreadArchived,
+                        Author::User(owner),
+                        json!({"chat": chat, "thread": thread, "archived": true}),
+                    ),
+                ],
+            ))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(
+                error,
+                crate::store::StoreError::UpgradeRequired { ref kind }
+                    if kind == "neha.thread.archived"
+            ),
+            "unexpected error: {error:?}"
+        );
+
+        for sql in [
+            "UPDATE neha_schema SET min_reader_version = 84",
+            "UPDATE meta SET value = '84' WHERE key = 'min_reader_version'",
+        ] {
+            sqlx::query(sql).execute(&admin).await.unwrap();
+        }
+        assert!(
+            projected.thread_archive_writable().await.unwrap(),
+            "min_reader_version == 84 re-enables Thread archive writes"
+        );
+
+        drop(projected);
+        let record = Arc::try_unwrap(record).ok().expect("single record handle");
+        record.close().await.unwrap();
+        admin.close().await;
+        pool.close().await;
+        crate::postgres::drop_test_schema(&url, &schema)
+            .await
+            .unwrap();
+    }
 }

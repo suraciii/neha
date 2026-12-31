@@ -186,7 +186,7 @@ pub async fn read_projection_snapshot_with_batch(
             }
             Ok(ReadResponse::LastMessagePreviews(previews))
         }
-        ReadRequest::Threads { group } => {
+        ReadRequest::Threads { group, archived } => {
             let (batch_rows, batch) = read_batch_rows(batch_rows)?;
             let mut threads = Vec::new();
             let mut after: Option<(i64, String)> = None;
@@ -198,6 +198,15 @@ pub async fn read_projection_snapshot_with_batch(
                     .where_space()
                     .push("group_id = ")
                     .bind(group);
+                match archived {
+                    neha::surface::ArchiveFilter::Exclude => {
+                        q.push(" AND archived_at IS NULL");
+                    }
+                    neha::surface::ArchiveFilter::Only => {
+                        q.push(" AND archived_at IS NOT NULL");
+                    }
+                    neha::surface::ArchiveFilter::Include => {}
+                }
                 if let Some((after_seq, after_thread)) = &after {
                     q.push(" AND (last_activity_seq < ")
                         .bind(*after_seq)
@@ -341,6 +350,7 @@ pub async fn read_projection_snapshot_with_batch(
             filter,
             after_task,
             limit,
+            archived,
         } => {
             let groups = sorted_unique_ids(groups);
             let sql_limit = read_limit(limit)?;
@@ -364,6 +374,15 @@ pub async fn read_projection_snapshot_with_batch(
                     TaskListFilter::InProgress => {
                         q.push(" AND state IN ('claimed', 'in_progress')");
                     }
+                }
+                match archived {
+                    neha::surface::ArchiveFilter::Exclude => {
+                        q.push(" AND archived_at IS NULL");
+                    }
+                    neha::surface::ArchiveFilter::Only => {
+                        q.push(" AND archived_at IS NOT NULL");
+                    }
+                    neha::surface::ArchiveFilter::Include => {}
                 }
                 if let Some(after_task) = after_task {
                     q.push(" AND task_id > ").bind(after_task);
@@ -405,7 +424,7 @@ pub async fn read_projection_snapshot_with_batch(
                     .where_space()
                     .push("group_id ")
                     .in_strings(&group_ids)
-                    .push(" AND state IN ('completed', 'failed')");
+                    .push(" AND state IN ('completed', 'failed') AND archived_at IS NULL");
                 if let Some(floor) = floor {
                     q.push(" AND changed_seq > ").bind(floor.as_i64());
                 }
@@ -1361,7 +1380,7 @@ pub async fn read_projection_snapshot_with_batch(
                     .where_space()
                     .push("group_id ")
                     .in_strings(&group_ids)
-                    .push(" GROUP BY group_id, state");
+                    .push(" AND archived_at IS NULL GROUP BY group_id, state");
                 for row in exec.fetch_all(q).await? {
                     let group = required_id(row.get_str("group_id")?)?;
                     let state: TaskState = scalar(row.get_str("state")?)?;
@@ -1371,6 +1390,23 @@ pub async fn read_projection_snapshot_with_batch(
                 }
             }
             Ok(ReadResponse::TaskStateCounts(counts))
+        }
+        ReadRequest::ArchivedTaskGroups { groups } => {
+            let groups = sorted_unique_ids(groups);
+            let mut found = BTreeSet::new();
+            for chunk in batch_chunks(exec.dialect(), &groups) {
+                let group_ids = id_strings(chunk);
+                let mut q = exec.sql();
+                q.push("SELECT DISTINCT group_id FROM tasks WHERE ")
+                    .where_space()
+                    .push("group_id ")
+                    .in_strings(&group_ids)
+                    .push(" AND archived_at IS NOT NULL");
+                for row in exec.fetch_all(q).await? {
+                    found.insert(required_id(row.get_str("group_id")?)?);
+                }
+            }
+            Ok(ReadResponse::ArchivedTaskGroups(found))
         }
         ReadRequest::WaitingDependents {
             group,
@@ -1955,7 +1991,14 @@ async fn read_latest_non_self_messages(
                 )
                 .bind(self_author);
                 if roots_only {
-                    q.push(" AND (thread_id IS NULL OR thread_id = message_id)");
+                    match exec.dialect() {
+                        Dialect::Sqlite => {
+                            q.push(" AND (thread_id IS NULL OR (thread_id = message_id AND NOT EXISTS (SELECT 1 FROM threads t WHERE t.group_id = messages.chat_id AND t.thread_id = messages.message_id AND t.archived_at IS NOT NULL)))");
+                        }
+                        Dialect::Postgres => {
+                            q.push(" AND (thread_id IS NULL OR (thread_id = message_id AND NOT EXISTS (SELECT 1 FROM threads t WHERE t.space_id = messages.space_id AND t.group_id = messages.chat_id AND t.thread_id = messages.message_id AND t.archived_at IS NOT NULL)))");
+                        }
+                    }
                 }
                 q.push(" ORDER BY seq DESC LIMIT 1)");
             }
@@ -1976,7 +2019,7 @@ async fn read_latest_non_self_messages(
                 .push("chat_id = c.chat_id AND author != ")
                 .bind(self_author);
                 if roots_only {
-                    q.push(" AND (thread_id IS NULL OR thread_id = message_id)");
+                    q.push(" AND (thread_id IS NULL OR (thread_id = message_id AND NOT EXISTS (SELECT 1 FROM threads t WHERE t.space_id = messages.space_id AND t.group_id = messages.chat_id AND t.thread_id = messages.message_id AND t.archived_at IS NOT NULL)))");
                 }
                 q.push(" ORDER BY seq DESC LIMIT 1) m");
             }
@@ -2023,7 +2066,14 @@ async fn latest_visible_non_self_message_before(
             .push(" AND author != ")
             .bind(self_author);
         if roots_only {
-            q.push(" AND (thread_id IS NULL OR thread_id = message_id)");
+            match exec.dialect() {
+                Dialect::Sqlite => {
+                    q.push(" AND (thread_id IS NULL OR (thread_id = message_id AND NOT EXISTS (SELECT 1 FROM threads t WHERE t.group_id = messages.chat_id AND t.thread_id = messages.message_id AND t.archived_at IS NOT NULL)))");
+                }
+                Dialect::Postgres => {
+                    q.push(" AND (thread_id IS NULL OR (thread_id = message_id AND NOT EXISTS (SELECT 1 FROM threads t WHERE t.space_id = messages.space_id AND t.group_id = messages.chat_id AND t.thread_id = messages.message_id AND t.archived_at IS NOT NULL)))");
+                }
+            }
         }
         q.push(" AND seq < ")
             .bind(before)
@@ -2077,7 +2127,7 @@ async fn read_recent_active_threads(
                          WHERE group_id IN (SELECT value FROM json_each(",
                     )
                     .bind(json)
-                    .push(")) AND last_activity_seq > ")
+                    .push(")) AND archived_at IS NULL AND last_activity_seq > ")
                     .bind(after_seq.as_i64())
                     .push(") WHERE rn <= ")
                     .bind(limit)
@@ -2090,7 +2140,7 @@ async fn read_recent_active_threads(
                     .push(THREAD_COLUMNS)
                     .push(" FROM threads WHERE ")
                     .where_space()
-                    .push("group_id = g.group_id AND last_activity_seq > ")
+                    .push("group_id = g.group_id AND archived_at IS NULL AND last_activity_seq > ")
                     .bind(after_seq.as_i64())
                     .push(" ORDER BY last_activity_seq DESC, thread_id DESC LIMIT ")
                     .bind(limit)
@@ -2278,6 +2328,13 @@ async fn read_unread_root_signals(
                      AND m.author != ",
                 )
                 .bind(self_author)
+                .push(" AND NOT EXISTS (SELECT 1 FROM threads th WHERE ")
+                .push("th.group_id = m.chat_id AND th.thread_id = m.message_id AND th.archived_at IS NOT NULL")
+                .push(match exec.dialect() {
+                    Dialect::Sqlite => "",
+                    Dialect::Postgres => " AND th.space_id = m.space_id",
+                })
+                .push(")")
                 .push(" AND ");
             push_unread_signal_candidate(&mut q, user);
             if let Some((chat_id, seq)) = after {
@@ -2576,6 +2633,7 @@ async fn read_participated_threads(
         .where_space()
         .push("group_id ")
         .in_strings(&group_ids)
+        .push(" AND archived_at IS NULL")
         .push(" AND (author = ")
         .bind(self_author)
         .push(" OR participants_json LIKE ")
@@ -2607,6 +2665,7 @@ async fn read_participated_threads(
             .bind(user)
             .push(" AND group_id ")
             .in_strings(&group_ids)
+            .push(" AND archived_at IS NULL")
             .push(" ORDER BY changed_seq DESC, thread_id DESC LIMIT ")
             .bind(fetch_limit);
         let task_rows = exec.fetch_all(tq).await?;

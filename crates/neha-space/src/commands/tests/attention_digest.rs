@@ -530,6 +530,49 @@ async fn attention_list_names_unread_outcomes_and_the_watermark_clears_them() {
 }
 
 #[tokio::test]
+async fn attention_list_hides_archived_task_outcomes() {
+    let space = TestSpace::open().await;
+    let owner = super::super::fixtures::account(true);
+    let other = super::super::fixtures::account(false);
+    seed_people(&space, &owner, &other).await;
+    let (board, root) = seed_board(&space, &owner, "Launch Board").await;
+    let task = seed_task(&space, &owner, board, root, "completed", Some("Done")).await;
+    let listed = command(&space, &owner, CommandCall::AttentionList).await;
+    assert_eq!(
+        listed["recent_outcomes"]
+            .as_array()
+            .expect("the outcome before archive")
+            .len(),
+        1
+    );
+    space
+        .record(
+            Id::new(),
+            "archive-attention-task",
+            vec![draft(
+                EventKind::ThreadArchived,
+                Author::User(owner.id),
+                json!({
+                    "chat": board,
+                    "thread": root,
+                    "archived": true,
+                    "source": "manual",
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+    let listed = command(&space, &owner, CommandCall::AttentionList).await;
+    assert!(
+        listed
+            .get("recent_outcomes")
+            .is_none_or(|value| value.as_array().is_some_and(Vec::is_empty)),
+        "archived Task outcome must leave attention: {listed}"
+    );
+    let _ = task;
+}
+
+#[tokio::test]
 async fn attention_list_pages_past_hidden_outcomes_to_recent_visible_ones() {
     let space = TestSpace::open().await;
     let owner = super::super::fixtures::account(true);

@@ -370,6 +370,7 @@ mod tests {
                 deleted_bots: Vec::new(),
                 board_id: None,
                 archived: false,
+                has_archived_tasks: None,
                 background: None,
                 canvas: None,
                 canvas_present: None,

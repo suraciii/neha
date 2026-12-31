@@ -20,11 +20,12 @@ use crate::identity::Account;
 use neha_record::state::{BoardView, CanvasView, HasGrants, State, StateAccess, TaskView};
 
 use super::{
-    BoardEnv, CommandEnvelope, Outcome, append, json_error, read, read_json, recorded_outcome,
-    replay_owned, store_error,
+    BoardEnv, CommandEnvelope, Outcome, append, json_error, read, recorded_outcome, replay_owned,
+    store_error,
 };
 use crate::commands::authority::group_read;
 
+mod archive;
 mod boards;
 mod bot_ops;
 mod delivery;
@@ -33,6 +34,9 @@ mod tasks;
 
 // The surface this module offered before its split: `commands`, the Bot ports,
 // and the command tests reach these through `board`.
+pub(crate) use self::archive::{
+    require_thread_archive_writable, task_archive, task_archive_completed, thread_archive,
+};
 pub(crate) use self::boards::{
     BoardCreateInput, board_archive, board_canvas_save, board_create, board_delete,
     board_file_delete, board_grant, board_grant_landing, board_update, stop_container_and_append,
@@ -92,6 +96,7 @@ async fn tasks_for_groups_page(
     account: Id,
     after_task: Option<Id>,
     limit: Option<usize>,
+    archived: neha::surface::ArchiveFilter,
 ) -> Result<Vec<TaskView>, ApiError> {
     let mut groups = groups;
     groups.sort_unstable();
@@ -107,7 +112,7 @@ async fn tasks_for_groups_page(
     }
     let mut tasks = store
         .reader()
-        .tasks_page(&groups, after_task, limit)
+        .tasks_page_filtered(&groups, after_task, limit, archived)
         .await
         .map_err(store_error)?;
     let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
@@ -121,7 +126,16 @@ async fn tasks_for_groups(
     groups: Vec<Id>,
     account: Id,
 ) -> Result<Vec<TaskView>, ApiError> {
-    let mut tasks = tasks_for_groups_page(store, state, groups, account, None, None).await?;
+    let mut tasks = tasks_for_groups_page(
+        store,
+        state,
+        groups,
+        account,
+        None,
+        None,
+        neha::surface::ArchiveFilter::Exclude,
+    )
+    .await?;
     tasks.sort_by_key(|task| (task.created, task.task));
     Ok(tasks)
 }

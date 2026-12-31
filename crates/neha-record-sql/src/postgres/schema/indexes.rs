@@ -62,6 +62,12 @@ pub(crate) const V50_TASKS_BOUND_INDEX: &str = "CREATE INDEX IF NOT EXISTS tasks
 
 pub(crate) const V50_TASKS_ASSIGNEE_INDEX: &str = "CREATE INDEX IF NOT EXISTS tasks_assignee ON tasks(space_id, assignee_id) WHERE assignee_id IS NOT NULL";
 
+/// Schema 84 archive lookup indexes. Both are clean B-tree indexes built
+/// concurrently during `--expand` and present in the fresh baseline.
+pub(crate) const V84_THREADS_GROUP_ARCHIVED_ACTIVITY_INDEX: &str = "CREATE INDEX IF NOT EXISTS threads_group_archived_activity ON threads(space_id, group_id, archived_at, last_activity_seq DESC)";
+pub(crate) const V84_TASKS_GROUP_ARCHIVED_INDEX: &str =
+    "CREATE INDEX IF NOT EXISTS tasks_group_archived ON tasks(space_id, group_id, archived_at)";
+
 pub(crate) const V52_QUESTIONS_RUN_INDEX: &str =
     "CREATE INDEX IF NOT EXISTS questions_run ON questions(space_id, run_id)";
 
@@ -101,7 +107,7 @@ pub(crate) struct CleanIndexSpec {
 /// non-blockingly with `CREATE INDEX CONCURRENTLY` during `--expand` Phase 3
 /// after backfill, and required `indisvalid = true` before `--contract` may
 /// drop `proj_*` or complete rollout.
-pub(crate) const CLEAN_TABLE_BTREE_INDEXES: [CleanIndexSpec; 62] = [
+pub(crate) const CLEAN_TABLE_BTREE_INDEXES: [CleanIndexSpec; 64] = [
     // messages (6 B-tree)
     CleanIndexSpec {
         name: "messages_chat_seq",
@@ -139,7 +145,7 @@ pub(crate) const CLEAN_TABLE_BTREE_INDEXES: [CleanIndexSpec; 62] = [
         required_columns: &["space_id", "chat_id", "handoff_json"],
         ddl: V57_MESSAGES_HANDOFF_CHAT_INDEX,
     },
-    // threads (2 B-tree)
+    // threads (3 B-tree)
     CleanIndexSpec {
         name: "threads_group_activity",
         table: "threads",
@@ -156,6 +162,12 @@ pub(crate) const CLEAN_TABLE_BTREE_INDEXES: [CleanIndexSpec; 62] = [
             "last_activity_seq",
         ],
         ddl: "CREATE INDEX IF NOT EXISTS threads_group_status_activity ON threads(space_id, group_id, last_run_status, last_activity_seq DESC)",
+    },
+    CleanIndexSpec {
+        name: "threads_group_archived_activity",
+        table: "threads",
+        required_columns: &["space_id", "group_id", "archived_at", "last_activity_seq"],
+        ddl: V84_THREADS_GROUP_ARCHIVED_ACTIVITY_INDEX,
     },
     // files (3 B-tree)
     CleanIndexSpec {
@@ -464,6 +476,12 @@ pub(crate) const CLEAN_TABLE_BTREE_INDEXES: [CleanIndexSpec; 62] = [
         required_columns: &["space_id", "assignee_id"],
         ddl: V50_TASKS_ASSIGNEE_INDEX,
     },
+    CleanIndexSpec {
+        name: "tasks_group_archived",
+        table: "tasks",
+        required_columns: &["space_id", "group_id", "archived_at"],
+        ddl: V84_TASKS_GROUP_ARCHIVED_INDEX,
+    },
     // standing_firings (3 B-tree)
     CleanIndexSpec {
         name: "standing_firings_run",
@@ -591,7 +609,7 @@ const fn concurrent_space_index_names() -> [&'static str; CONCURRENT_SPACE_INDEX
 const CONCURRENT_SPACE_INDEX_NAMES: [&str; CONCURRENT_SPACE_INDEX_COUNT] =
     concurrent_space_index_names();
 
-pub(crate) const BASELINE_SPACE_INDEXES: [&str; 27] = [
+pub(crate) const BASELINE_SPACE_INDEXES: [&str; 29] = [
     V37_EVENT_INDEX,
     V37_SEARCH_INDEX,
     V38_TASK_READY_INDEX,
@@ -619,6 +637,8 @@ pub(crate) const BASELINE_SPACE_INDEXES: [&str; 27] = [
     V57_MESSAGES_BOT_CHAT_INDEX,
     V57_MESSAGES_HANDOFF_CHAT_INDEX,
     V57_FILE_SCOPES_AUTHOR_CHAT_INDEX,
+    V84_THREADS_GROUP_ARCHIVED_ACTIVITY_INDEX,
+    V84_TASKS_GROUP_ARCHIVED_INDEX,
 ];
 
 /// Resolved schemas of `pg_trgm` and `btree_gin` (which may live in `public`

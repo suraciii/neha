@@ -108,6 +108,8 @@ pub struct ColdReadRequest {
     /// Only the three expiry events request this, for the N-1 replay
     /// compatibility rule that unblocks a Task bound to an expired wait.
     pub sql_tasks_by_active_run: BTreeSet<Id>,
+    /// `(group, thread)` pairs whose bound Task must be loaded from `tasks`.
+    pub sql_tasks_by_threads: BTreeSet<(Id, Id)>,
     /// Approval IDs to fetch from `approvals`.
     pub sql_approvals: BTreeSet<Id>,
     /// Memory IDs to fetch from `memories`.
@@ -171,6 +173,7 @@ impl Default for ColdReadRequest {
             chase_task_needs_transitive: BTreeSet::new(),
             chase_task_unlocks: BTreeSet::new(),
             sql_tasks_by_active_run: BTreeSet::new(),
+            sql_tasks_by_threads: BTreeSet::new(),
             sql_approvals: BTreeSet::new(),
             sql_memories: BTreeSet::new(),
             sql_vault_requests: BTreeSet::new(),
@@ -211,6 +214,7 @@ impl ColdReadRequest {
             || !self.chase_task_needs_transitive.is_empty()
             || !self.chase_task_unlocks.is_empty()
             || !self.sql_tasks_by_active_run.is_empty()
+            || !self.sql_tasks_by_threads.is_empty()
             || !self.sql_approvals.is_empty()
             || !self.sql_memories.is_empty()
             || !self.sql_vault_requests.is_empty()
@@ -360,8 +364,15 @@ impl ColdReadRequest {
                 EventData::ChatCreated(added) if cascades => {
                     chats.insert(added.chat, (added.owner, added.bot));
                 }
+                EventData::ThreadArchived(archived) => {
+                    request.group_thread(archived.chat, archived.thread);
+                    request
+                        .sql_tasks_by_threads
+                        .insert((archived.chat, archived.thread));
+                }
                 EventData::TaskCreated(created) => {
                     request.message(created.group, created.root_message, &batch_messages);
+                    request.group_thread(created.group, created.root_message);
                     request.task(&batch_tasks, created.task);
                     for need in &created.needs {
                         request.task(&batch_tasks, *need);

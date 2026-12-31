@@ -1945,6 +1945,7 @@ fn affects_event_matches_every_event_kind_exhaustively_and_non_wakeup_plans_skip
             | EventKind::GroupCanvasSaved
             | EventKind::GroupUpdated
             | EventKind::GroupArchived
+            | EventKind::ThreadArchived
             | EventKind::UserApprovalMode
             | EventKind::TaskCreated
             | EventKind::TaskUpdated

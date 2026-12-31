@@ -231,7 +231,7 @@ describe("Group Thread directory", () => {
     expect(late.querySelector("time")?.textContent).toContain("Last message");
   });
 
-  it("keeps the order when read state, draft, task state, or a waiting request changes", () => {
+  it("keeps the last-Message order when read state, draft, or waiting clues change", () => {
     const [extra, setExtra] = createSignal({
       unread: { t2: unread("t2", "Someone else's") } as Record<string, UnreadThreadSummary>,
       drafts: { t3: "Unsent reply" } as Record<string, string>,
@@ -266,6 +266,72 @@ describe("Group Thread directory", () => {
       }),
     );
     expect(rowIds(view)).toEqual(["t1", "t2", "t3"]);
+  });
+
+  it("sinks unarchived completed and canceled task threads below active work", () => {
+    const view = directory({
+      threads: [
+        summary("done", "Done topic", "u2", "idle", {
+          latest: { at: "2026-01-01T09:58:00.000Z", preview: "Done reply" },
+        }),
+        summary("canceled", "Canceled topic", "u2", "idle", {
+          latest: { at: "2026-01-01T09:49:00.000Z", preview: "Canceled reply" },
+        }),
+        summary("live", "Live topic", "u2", "idle", {
+          latest: { at: "2026-01-01T09:31:00.000Z", preview: "Live reply" },
+        }),
+      ],
+      tasks: [
+        taskOf("tk-done", "done", "completed"),
+        taskOf("tk-canceled", "canceled", "canceled"),
+      ],
+    });
+    expect(rowIds(view)).toEqual(["live", "done", "canceled"]);
+  });
+
+  it("lazily loads archived threads without a count", async () => {
+    const onLoadArchived = vi.fn();
+    const view = directory({
+      archivedThreads: [
+        summary("archived", "Archived topic", "u1", "idle", {
+          latest: { at: "2026-01-01T09:58:00.000Z", preview: "Old reply" },
+        }),
+      ],
+      archivedLoaded: true,
+      onLoadArchived,
+    });
+    flush(() => fireEvent.click(filterButton(view)));
+    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeTruthy());
+    const archivedOption = filterOptions().find((option) =>
+      option.textContent?.includes("Archived"),
+    );
+    expect(archivedOption?.textContent?.trim()).toBe("Archived");
+    flush(() => fireEvent.click(archivedOption!));
+    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
+    expect(onLoadArchived).toHaveBeenCalledTimes(1);
+    expect(rowIds(view)).toEqual(["archived"]);
+    const current = view.getByRole<HTMLButtonElement>("button", { name: /Clear filter/ });
+    expect(current.textContent).not.toMatch(/\d/);
+  });
+
+  it("keeps the archived entry reachable when every active Thread is archived", async () => {
+    const onLoadArchived = vi.fn();
+    const view = directory({
+      threads: [],
+      archivedThreads: [
+        summary("archived", "Archived topic", "u1", "idle", {
+          latest: { at: "2026-01-01T09:58:00.000Z", preview: "Old reply" },
+        }),
+      ],
+      archivedLoaded: true,
+      onLoadArchived,
+    });
+    expect(view.getByRole("button", { name: "Filter" })).toBeTruthy();
+    expect(view.container.textContent).toContain("No Threads yet.");
+    const entry = view.getByRole<HTMLButtonElement>("button", { name: "View archived" });
+    flush(() => fireEvent.click(entry));
+    await waitFor(() => expect(rowIds(view)).toEqual(["archived"]));
+    expect(onLoadArchived).toHaveBeenCalledTimes(1);
   });
 
   it("moves a Thread forward only when its last Message is newer", () => {
@@ -417,6 +483,7 @@ describe("Group Thread directory", () => {
       "Unread1",
       "Mine1",
       "Drafts1",
+      "Archived",
       "Mark all read",
     ]);
     const working = filterOptions().find((option) => option.textContent?.includes("Working"));

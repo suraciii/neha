@@ -384,6 +384,7 @@ fn sample_rows() -> Vec<(Box<dyn ProjectionRow>, Value)> {
             last_activity: 885,
             last_activity_seq: 888,
             last_run_status: "last_run_status-297".to_owned(),
+            archived_at: None,
         }),
         sample(FileRow {
             file_id: "file_id-298".to_owned(),
@@ -587,6 +588,8 @@ fn sample_rows() -> Vec<(Box<dyn ProjectionRow>, Value)> {
             origin_message_id: None,
             state_reason: None,
             state_history_json: None,
+            archived_at: None,
+            state_changed_at: None,
         }),
         sample(AutomationFiringRow {
             work_id: "work_id-468".to_owned(),

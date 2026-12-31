@@ -1267,7 +1267,7 @@ describe("BoardTaskLanes quick menu", () => {
     flush(() => fireEvent.click(reopenTrigger));
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
     expect(reopenTrigger.getAttribute("aria-expanded")).toBe("true");
-    expect(actionIds()).toEqual(["reopen", "open", "edit"]);
+    expect(actionIds()).toEqual(["reopen", "open", "edit", "archive"]);
     expect(document.querySelectorAll('[role="menu"] [role="separator"]')).toHaveLength(1);
     // Pressing the trigger again closes its menu.
     flush(() => fireEvent.click(reopenTrigger));
@@ -1500,6 +1500,148 @@ describe("BoardTaskLanes quick menu", () => {
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
     flush(() => setRows([]));
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
+  });
+});
+
+describe("BoardTaskLanes archive controls", () => {
+  const owner: Account = {
+    id: "u1",
+    display_name: "Ada",
+    is_admin: false,
+    role: "member",
+  };
+  const board: BoardView = {
+    board: "board1",
+    owner: "u1",
+    name: "Launch Board",
+    claimants: [],
+    tags: [],
+    created: "2026-01-01T00:00:00.000Z",
+    standalone: true,
+    members: [],
+    archived: false,
+  };
+
+  function commandSpy(
+    handler: (name: string, args: Record<string, unknown>) => unknown = () => ({}),
+  ) {
+    const calls: Array<[string, Record<string, unknown>]> = [];
+    const commands = {
+      command: vi.fn(async (name: string, args: Record<string, unknown>) => {
+        calls.push([name, args]);
+        return handler(name, args);
+      }),
+    } as unknown as Commands;
+    return { commands, calls };
+  }
+
+  function renderLanes(options: {
+    tasks: TaskView[];
+    commands?: Commands;
+    archivedTasks?: TaskView[];
+    archivedTasksLoaded?: boolean;
+    onLoadArchived?: (force?: boolean) => void | Promise<void>;
+    onArchiveCompleted?: () => Promise<void>;
+    onTaskChanged?: (task: TaskView) => void;
+  }) {
+    const permissionsOf = (row: TaskView) =>
+      taskPermissions({ kind: "board", board, task: row, account: owner });
+    const onOpen = vi.fn();
+    const onTaskChanged = options.onTaskChanged ?? vi.fn();
+    const view = render(() => (
+      <BoardTaskLanes
+        tasks={options.tasks}
+        archivedTasks={options.archivedTasks}
+        archivedTasksLoaded={options.archivedTasksLoaded}
+        onLoadArchived={options.onLoadArchived}
+        onArchiveCompleted={options.onArchiveCompleted}
+        onCreateTask={() => {}}
+        titles={titlesFor([...options.tasks, ...(options.archivedTasks ?? [])])}
+        bots={[]}
+        filter={noTaskFilter()}
+        onFilterChange={() => {}}
+        onOpen={onOpen}
+        account={owner}
+        commands={options.commands}
+        permissionsOf={permissionsOf}
+        onTaskChanged={onTaskChanged}
+      />
+    ));
+    return { view, onOpen, onTaskChanged };
+  }
+
+  it("collapses more than ten completed cards behind a light expand row", async () => {
+    const rows = Array.from({ length: 12 }, (_, index) =>
+      task(`done-${index}`, "completed", { changed_seq: String(index) }),
+    );
+    const { view } = renderLanes({ tasks: rows });
+    await waitFor(() => expect(cardsIn(view.container, "done")).toHaveLength(10));
+    const more = view.getByRole<HTMLButtonElement>("button", {
+      name: "Show 2 more completed",
+    });
+    flush(() => fireEvent.click(more));
+    expect(cardsIn(view.container, "done")).toHaveLength(12);
+    expect(view.getByRole("button", { name: "Collapse completed" })).toBeTruthy();
+  });
+
+  it("archives all completed tasks after a confirmation when more than one exists", async () => {
+    const rows = [task("one", "completed"), task("two", "completed"), task("open", "ready")];
+    const { commands } = commandSpy();
+    const onArchiveCompleted = vi.fn(async () => {});
+    const { view } = renderLanes({ tasks: rows, commands, onArchiveCompleted });
+    const archiveAll = await waitFor(() =>
+      view.getByRole<HTMLButtonElement>("button", { name: "Archive all completed" }),
+    );
+    flush(() => fireEvent.click(archiveAll));
+    await waitFor(() =>
+      expect(
+        [...document.querySelectorAll<HTMLButtonElement>("button")].filter(
+          (button) => button.textContent?.trim() === "Archive all completed",
+        ).length,
+      ).toBeGreaterThan(1),
+    );
+    expect(onArchiveCompleted).not.toHaveBeenCalled();
+    const confirm = [...document.querySelectorAll<HTMLButtonElement>("button")]
+      .filter((button) => button.textContent?.trim() === "Archive all completed")
+      .at(-1);
+    if (!confirm) throw new Error("no archive confirmation");
+    flush(() => fireEvent.click(confirm));
+    await waitFor(() => expect(onArchiveCompleted).toHaveBeenCalledTimes(1));
+  });
+
+  it("lazily loads archived tasks and restores one in place", async () => {
+    const archived = task("old", "completed", {
+      archived_at: "2026-01-02T00:00:00.000Z",
+    });
+    const { commands, calls } = commandSpy();
+    const onLoadArchived = vi.fn();
+    const onTaskChanged = vi.fn();
+    const { view } = renderLanes({
+      tasks: [],
+      archivedTasks: [archived],
+      archivedTasksLoaded: true,
+      onLoadArchived,
+      commands,
+      onTaskChanged,
+    });
+    const entry = view.getByRole<HTMLButtonElement>("button", { name: "View archived" });
+    expect(entry.textContent).not.toMatch(/\d/);
+    flush(() => fireEvent.click(entry));
+    await waitFor(() => expect(onLoadArchived).toHaveBeenCalledTimes(1));
+    const row = await waitFor(() => {
+      const found = view.container.querySelector<HTMLButtonElement>('[data-archived-task="old"]');
+      if (!found) throw new Error("no archived task row");
+      return found;
+    });
+    expect(row.textContent).toContain("Title old");
+    expect(row.textContent).toContain("Completed");
+    expect(row.textContent).toContain("Archived");
+    const restore = view.getByRole<HTMLButtonElement>("button", { name: "Restore" });
+    flush(() => fireEvent.click(restore));
+    await waitFor(() =>
+      expect(calls).toContainEqual(["task_archive", { task: "old", archived: false }]),
+    );
+    expect(onTaskChanged).toHaveBeenCalled();
   });
 });
 

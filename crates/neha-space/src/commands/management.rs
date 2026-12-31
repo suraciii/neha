@@ -4377,6 +4377,9 @@ mod tests {
             changed_seq: neha::seq::Seq::from_i64(1).unwrap(),
             state_reason: None,
             state_history: None,
+
+            archived_at: None,
+            state_changed_at: None,
         };
         let untitled = TaskView {
             task: task_without_title,

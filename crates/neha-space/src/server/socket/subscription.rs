@@ -1373,6 +1373,7 @@ mod tests {
             EventKind::GroupStateChanged,
             EventKind::GroupBoardSet,
             EventKind::GroupCanvasSaved,
+            EventKind::ThreadArchived,
             EventKind::TaskCreated,
             EventKind::TaskUpdated,
             EventKind::TaskStateChanged,

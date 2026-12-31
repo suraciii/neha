@@ -1468,6 +1468,7 @@ async fn a_restored_run_without_a_directory_marker_keeps_its_directory_read_only
             vault_writes: Vec::new(),
             secret_writes: Vec::new(),
             quota_policy_write: None,
+            thread_read_clears: Vec::new(),
             at: None,
         })
         .await
@@ -1488,6 +1489,7 @@ async fn a_restored_run_without_a_directory_marker_keeps_its_directory_read_only
             vault_writes: Vec::new(),
             secret_writes: Vec::new(),
             quota_policy_write: None,
+            thread_read_clears: Vec::new(),
             at: None,
         })
         .await

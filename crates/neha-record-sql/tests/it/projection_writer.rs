@@ -4090,6 +4090,8 @@ fn task_row(id: Id, group: Id) -> TaskRow {
         origin_message_id: None,
         state_reason: None,
         state_history_json: None,
+        archived_at: None,
+        state_changed_at: None,
     }
 }
 
@@ -4174,6 +4176,7 @@ fn thread_row(thread: Id, group: Id) -> ThreadRow {
         last_activity: 1,
         last_activity_seq: 1,
         last_run_status: "idle".to_owned(),
+        archived_at: None,
     }
 }
 

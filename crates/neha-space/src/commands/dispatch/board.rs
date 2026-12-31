@@ -128,7 +128,8 @@ pub(super) async fn dispatch(
             board,
             after_task,
             limit,
-        } => board::task_list(context, account, group, board, after_task, limit).await,
+            archived,
+        } => board::task_list(context, account, group, board, after_task, limit, archived).await,
         CommandCall::TaskShow { task } => board::task_show(context, account, task).await,
         CommandCall::TaskCancel { task } => {
             board::task_cancel(context, account, command_id, fingerprint, task).await
@@ -138,6 +139,28 @@ pub(super) async fn dispatch(
         }
         CommandCall::TaskComplete { task, summary } => {
             board::task_complete(context, account, command_id, fingerprint, task, summary).await
+        }
+        CommandCall::TaskArchive { task, archived } => {
+            board::task_archive(context, account, command_id, fingerprint, task, archived).await
+        }
+        CommandCall::TaskArchiveCompleted { chat } => {
+            board::task_archive_completed(context, account, command_id, fingerprint, chat).await
+        }
+        CommandCall::ThreadArchive {
+            chat,
+            thread,
+            archived,
+        } => {
+            board::thread_archive(
+                context,
+                account,
+                command_id,
+                fingerprint,
+                chat,
+                thread,
+                archived,
+            )
+            .await
         }
         CommandCall::BoardCreate {
             name,
@@ -286,8 +309,8 @@ pub(super) async fn dispatch(
         CommandCall::BoardDelete { board } => {
             board::board_delete(context, account, command_id, fingerprint, board).await
         }
-        CommandCall::BoardList { archived } => board::board_list(context, account, archived),
-        CommandCall::BoardShow { board } => board::board_show(context, account, board),
+        CommandCall::BoardList { archived } => board::board_list(context, account, archived).await,
+        CommandCall::BoardShow { board } => board::board_show(context, account, board).await,
         _other => Err(ApiError::internal("command routed to the wrong domain")),
     }
 }

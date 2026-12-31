@@ -1572,6 +1572,85 @@ describe("ThreadView active Run attribution via GroupRunSummary.thread_id", () =
 });
 
 describe("ThreadView Task bar and archived Group", () => {
+  it("shows the archived banner and unarchives from the quiet action", async () => {
+    const archived = summary("t1", []);
+    archived.thread.archived_at = "2026-01-02T00:00:00.000Z";
+    const view = threadView({ summaries: [archived, summary("t2", [])] });
+    view.command.mockImplementation(async (name: string, args?: Record<string, unknown>) => {
+      if (name === "background_process_list") return { sessions: [] };
+      if (name === "conversation_read") return { messages: [root], has_more: false };
+      if (name === "thread_archive") {
+        return { chat: args?.chat, thread: args?.thread, archived: args?.archived };
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    await waitFor(() =>
+      expect(view.container.textContent).toContain(
+        "Archived · Sending a new message restores it to the list",
+      ),
+    );
+    await waitFor(() =>
+      expect(view.container.querySelector('article[data-message="t1"]')).toBeTruthy(),
+    );
+    const unarchive = view.getByRole<HTMLButtonElement>("button", { name: "Unarchive" });
+    expect(unarchive.className).toContain("btn--quiet");
+    flush(() => fireEvent.click(unarchive));
+    await waitFor(() =>
+      expect(view.command).toHaveBeenCalledWith("thread_archive", {
+        chat: "g1",
+        thread: "t1",
+        archived: false,
+      }),
+    );
+    expect(view.queryByRole("button", { name: "Track on Board" })).toBeNull();
+  });
+
+  it("clears the archived banner silently after a human reply restores the Thread", async () => {
+    const archived = summary("t1", []);
+    archived.thread.archived_at = "2026-01-02T00:00:00.000Z";
+    const onTaskChanged = vi.fn();
+    const onSend = vi.fn(async () => "sent" as const);
+    const view = threadView({
+      summaries: [archived, summary("t2", [])],
+      onSend,
+      onTaskChanged,
+    });
+    await waitFor(() =>
+      expect(view.container.textContent).toContain(
+        "Archived · Sending a new message restores it to the list",
+      ),
+    );
+    await waitFor(() =>
+      expect(view.container.querySelector('article[data-message="t1"]')).toBeTruthy(),
+    );
+    const input = await waitFor(() => view.getByRole<HTMLTextAreaElement>("combobox"));
+    fireEvent.input(input, { target: { value: "Back again" } });
+    flush();
+    const form = input.closest("form");
+    if (!form) throw new Error("composer input is not inside a form");
+    fireEvent.submit(form);
+    await waitFor(() => expect(onSend).toHaveBeenCalled());
+    await waitFor(() => expect(onTaskChanged).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(view.container.textContent).not.toContain(
+        "Archived · Sending a new message restores it to the list",
+      ),
+    );
+  });
+
+  it("hides the archive action for a working or waiting ordinary Thread", async () => {
+    for (const status of ["working", "waiting"] as const) {
+      const view = threadView({
+        summaries: [{ ...summary("t1", []), status }, summary("t2", [])],
+      });
+      await waitFor(() =>
+        expect(view.container.querySelector('article[data-message="t1"]')).toBeTruthy(),
+      );
+      expect(view.queryByRole("button", { name: "Archive" }), status).toBeNull();
+      view.unmount();
+    }
+  });
+
   it("derives one status in the desktop head for normal states, with no independent task bar", async () => {
     const cases: Array<{
       task: TaskView;
@@ -1621,7 +1700,7 @@ describe("ThreadView Task bar and archived Group", () => {
     expect(completedStatus.textContent).toContain("Completed");
     expect(within(completedStatus).queryByRole("button")).toBeNull();
     await openThreadMenu(completed);
-    expect(taskMenuActionIds()).toEqual(["reopen", "edit", "history"]);
+    expect(taskMenuActionIds()).toEqual(["reopen", "edit", "archive", "history"]);
     flush(() => fireEvent.click(taskMenuItem("reopen")));
     await waitFor(() =>
       expect(completed.command).toHaveBeenCalledWith("task_set_state", {
@@ -1658,7 +1737,7 @@ describe("ThreadView Task bar and archived Group", () => {
       expect(canceled.container.querySelector('[data-thread-task="task-1"]')).toBeTruthy(),
     );
     await openThreadMenu(canceled);
-    expect(taskMenuActionIds()).toEqual(["edit", "history"]);
+    expect(taskMenuActionIds()).toEqual(["edit", "archive", "history"]);
     expect(
       document.querySelector('[data-task-menu-action="retry"], [data-task-menu-action="reopen"]'),
     ).toBeNull();

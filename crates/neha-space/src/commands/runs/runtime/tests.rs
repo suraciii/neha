@@ -916,6 +916,7 @@ async fn background_start_eligibility_gates_subagent_delivery_and_process_event_
                 canvas: None,
                 canvas_present: None,
                 last_message_preview: None,
+                has_archived_tasks: None,
             },
         );
 

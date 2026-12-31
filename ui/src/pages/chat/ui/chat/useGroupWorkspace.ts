@@ -190,6 +190,14 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
   const [summariesError, setSummariesError] = createSignal<string | null>(null);
   const [tasks, setTasks] = createSignal<TaskView[]>([]);
   const [tasksError, setTasksError] = createSignal<string | null>(null);
+  const [archivedTasks, setArchivedTasks] = createSignal<TaskView[]>([]);
+  const [archivedTasksLoaded, setArchivedTasksLoaded] = createSignal(false);
+  const [archivedTasksLoading, setArchivedTasksLoading] = createSignal(false);
+  const [archivedTasksError, setArchivedTasksError] = createSignal<string | null>(null);
+  const [archivedThreads, setArchivedThreads] = createSignal<ThreadSummary[]>([]);
+  const [archivedThreadsLoaded, setArchivedThreadsLoaded] = createSignal(false);
+  const [archivedThreadsLoading, setArchivedThreadsLoading] = createSignal(false);
+  const [archivedThreadsError, setArchivedThreadsError] = createSignal<string | null>(null);
   const [taskForm, setTaskForm] = createSignal<GroupTaskForm | null>(null);
   const [boardFilter, setBoardFilter] = createSignal<TaskFilter>(noTaskFilter());
   const [boardFilterOpen, setBoardFilterOpen] = createSignal(false);
@@ -201,9 +209,15 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
   // The Group the held Threads belong to, so another Group never inherits them.
   const [summariesGroup, setSummariesGroup] = createSignal<string | null>(null);
   let taskGeneration = 0;
+  let archivedTaskGeneration = 0;
+  let archivedThreadGeneration = 0;
+  const [archivedTasksGroup, setArchivedTasksGroup] = createSignal<string | null>(null);
+  const [archivedThreadsGroup, setArchivedThreadsGroup] = createSignal<string | null>(null);
   onCleanup(() => {
     summaryGeneration += 1;
     taskGeneration += 1;
+    archivedTaskGeneration += 1;
+    archivedThreadGeneration += 1;
   });
   async function loadThreads(group: string): Promise<ThreadSummary[] | null> {
     const current = ++summaryGeneration;
@@ -275,22 +289,23 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
     };
   }
 
-  function applyTaskViewPreference(group: string, loaded: TaskView[]) {
+  function applyTaskViewPreference(group: string, loaded: TaskView[], hasArchivedTasks = false) {
     const hasActiveTasks = loaded.some((task) => task.state !== "canceled");
-    if (!hasActiveTasks && untrack(groupView) === "board") {
+    const hasTasksForView = hasActiveTasks || hasArchivedTasks;
+    if (!hasTasksForView && untrack(groupView) === "board") {
       setGroupView("stream");
       writeGroupViewPreference(ports.workspace.account().id, group, "stream");
     }
     const savedView = readGroupViewPreference(ports.workspace.account().id, group);
     if (
-      hasActiveTasks &&
+      hasTasksForView &&
       appliedSavedGroupViewFor !== group &&
       untrack(groupView) === "stream" &&
       savedView === "board"
     ) {
       appliedSavedGroupViewFor = group;
       setGroupView("board");
-    } else if (!hasActiveTasks && appliedSavedGroupViewFor !== group && savedView === "board") {
+    } else if (!hasTasksForView && appliedSavedGroupViewFor !== group && savedView === "board") {
       appliedSavedGroupViewFor = group;
       writeGroupViewPreference(ports.workspace.account().id, group, "stream");
     } else if (appliedSavedGroupViewFor !== group) {
@@ -314,7 +329,7 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
     if (cached.tasksLoaded) {
       setTasks(cached.tasks);
       setTasksError(null);
-      applyTaskViewPreference(group, cached.tasks);
+      applyTaskViewPreference(group, cached.tasks, ports.team.group()?.has_archived_tasks === true);
     }
   }
 
@@ -327,7 +342,16 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
       if (current !== taskGeneration) return;
       const loaded = Array.isArray(answer) ? answer : [];
       setTasks(loaded);
-      applyTaskViewPreference(group, loaded);
+      const hasActiveTasks = loaded.some((task) => task.state !== "canceled");
+      let hasArchivedTasks =
+        ports.team.group()?.has_archived_tasks === true ||
+        (untrack(archivedTasksLoaded) && untrack(archivedTasks).length > 0);
+      if (!hasActiveTasks && !hasArchivedTasks && untrack(groupView) === "board") {
+        await loadArchivedTasks(group, true);
+        if (current !== taskGeneration) return;
+        hasArchivedTasks = untrack(archivedTasksLoaded) && untrack(archivedTasks).length > 0;
+      }
+      applyTaskViewPreference(group, loaded, hasArchivedTasks);
       if (token) threadCache?.commitGroup(group, token, { tasks: loaded });
     } catch (reason) {
       if (isAccessLost(reason)) {
@@ -341,6 +365,72 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
         threadCache?.markGroupDirty(group);
       }
       setTasksError(messageFor(reason));
+    }
+  }
+
+  async function loadArchivedTasks(group: string, force = false) {
+    if (
+      !force &&
+      untrack(archivedTasksGroup) === group &&
+      (untrack(archivedTasksLoaded) || untrack(archivedTasksLoading))
+    ) {
+      return;
+    }
+    if (group !== untrack(archivedTasksGroup)) {
+      setArchivedTasksGroup(group);
+      setArchivedTasks([]);
+      setArchivedTasksLoaded(false);
+      setArchivedTasksError(null);
+    }
+    const current = ++archivedTaskGeneration;
+    setArchivedTasksLoading(true);
+    setArchivedTasksError(null);
+    try {
+      const answer = await ports.workspace.commands.command("task_list", {
+        group,
+        archived: "only",
+      });
+      if (current !== archivedTaskGeneration) return;
+      setArchivedTasks(Array.isArray(answer) ? answer : []);
+      setArchivedTasksLoaded(true);
+      setArchivedTasksLoading(false);
+    } catch (reason) {
+      if (current !== archivedTaskGeneration) return;
+      setArchivedTasksError(messageFor(reason));
+      setArchivedTasksLoading(false);
+    }
+  }
+
+  async function loadArchivedThreads(group: string, force = false) {
+    if (
+      !force &&
+      untrack(archivedThreadsGroup) === group &&
+      (untrack(archivedThreadsLoaded) || untrack(archivedThreadsLoading))
+    ) {
+      return;
+    }
+    if (group !== untrack(archivedThreadsGroup)) {
+      setArchivedThreadsGroup(group);
+      setArchivedThreads([]);
+      setArchivedThreadsLoaded(false);
+      setArchivedThreadsError(null);
+    }
+    const current = ++archivedThreadGeneration;
+    setArchivedThreadsLoading(true);
+    setArchivedThreadsError(null);
+    try {
+      const answer = await ports.workspace.commands.command("group_threads_list", {
+        group,
+        archived: "only",
+      });
+      if (current !== archivedThreadGeneration) return;
+      setArchivedThreads(Array.isArray(answer) ? answer : []);
+      setArchivedThreadsLoaded(true);
+      setArchivedThreadsLoading(false);
+    } catch (reason) {
+      if (current !== archivedThreadGeneration) return;
+      setArchivedThreadsError(messageFor(reason));
+      setArchivedThreadsLoading(false);
     }
   }
 
@@ -406,12 +496,24 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
         // starts from its own first read again.
         summaryGeneration += 1;
         taskGeneration += 1;
+        archivedTaskGeneration += 1;
+        archivedThreadGeneration += 1;
         setSummariesGroup(null);
         setSummaries([]);
         setSummariesLoaded(false);
         setSummariesLoading(false);
         setSummariesError(null);
         setTasks([]);
+        setArchivedTasksGroup(null);
+        setArchivedTasks([]);
+        setArchivedTasksLoaded(false);
+        setArchivedTasksLoading(false);
+        setArchivedTasksError(null);
+        setArchivedThreadsGroup(null);
+        setArchivedThreads([]);
+        setArchivedThreadsLoaded(false);
+        setArchivedThreadsLoading(false);
+        setArchivedThreadsError(null);
         setTaskForm(null);
         hydratedGroup = null;
         if (group !== null) untrack(() => hydrateCachedGroup(group));
@@ -456,10 +558,20 @@ export function useGroupWorkspace(ports: ChatViewProps, options: ChatGroupWorksp
   );
 
   return {
+    archivedTasks,
+    archivedTasksError,
+    archivedTasksLoaded,
+    archivedTasksLoading,
+    archivedThreads,
+    archivedThreadsError,
+    archivedThreadsLoaded,
+    archivedThreadsLoading,
     boardFilter,
     boardFilterOpen,
     loadTasks,
     loadThreads,
+    loadArchivedTasks,
+    loadArchivedThreads,
     offscreenHasWaiting,
     offscreenUnreadThreads,
     restoreGroupError,

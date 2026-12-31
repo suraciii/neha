@@ -1000,6 +1000,11 @@ pub struct GroupView {
     /// Whether the Group is archived (read-only, scheduling paused).
     #[serde(default)]
     pub archived: bool,
+    /// Whether any Task in this Group is archived, for keeping the Board tab
+    /// reachable after every active Task has been archived.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub has_archived_tasks: Option<bool>,
     /// Subagents working in any Thread of this Group.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -1062,6 +1067,7 @@ impl GroupView {
             deleted_bots: self.deleted_bots.clone(),
             board_id: self.board_id,
             archived: self.archived,
+            has_archived_tasks: self.has_archived_tasks,
             background: self.background.clone(),
             canvas: None,
             canvas_present: Some(
@@ -1097,6 +1103,12 @@ pub struct TaskView {
     /// runtime view; a record written before the field existed has none.
     #[serde(skip)]
     pub external_taint: Option<bool>,
+    /// When the Task entered its current state, for later quiet archival.
+    ///
+    /// Read from the projection's runtime row; a record written before the
+    /// column existed falls back to the Task's Thread activity or creation.
+    #[serde(skip)]
+    pub state_changed_at: Option<Timestamp>,
     /// The Thread it belongs to.
     pub thread: Id,
     /// An optional short human-readable title; absent falls back to Thread preview.
@@ -1129,6 +1141,10 @@ pub struct TaskView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub state_history: Option<Vec<TaskStateTransition>>,
+    /// When the Thread and its bound Task were archived; absent while active.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub archived_at: Option<Timestamp>,
 }
 
 /// One entry in a Task's state-change timeline.
@@ -1191,6 +1207,11 @@ pub struct BoardView {
     /// Whether the Board is archived. Legacy Boards are never archived.
     #[serde(default)]
     pub archived: bool,
+    /// Whether any Task in this Board is archived, for keeping the Board tab
+    /// reachable after every active Task has been archived.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub has_archived_tasks: Option<bool>,
     /// The Board's shared Markdown Canvas, once one was saved.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -1224,6 +1245,7 @@ impl BoardView {
             members: self.members.clone(),
             everyone: self.everyone,
             archived: self.archived,
+            has_archived_tasks: self.has_archived_tasks,
             canvas: None,
             canvas_present: if self.standalone {
                 Some(
@@ -1292,6 +1314,10 @@ pub struct ThreadView {
     pub last_activity: Timestamp,
     /// The cursor of the Thread's last Message.
     pub last_activity_seq: Seq,
+    /// When the Thread was archived; absent while active.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub archived_at: Option<Timestamp>,
 }
 
 /// A Thread with the state its Runs project.

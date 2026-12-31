@@ -8,7 +8,7 @@ Everyday work fits in a Chat. Once an undertaking splits into parallel tracks, s
 
 - **Opened on demand**: Chat stays the lightweight default so simple requests need zero setup. A Group stays pure conversation when it has no Tasks and shows its Board view once Tasks exist; standalone Boards keep the same model.
 - **Draft before delegation**: Every Task binds 1:1 to a Thread Root with an optional readable title. A `draft` Task sits in Backlog without auto-claim or auto-completion until moved to `ready`.
-- **Archive when done**: Archiving finished Groups and Boards keeps the active roster calm while preserving full readable and searchable history and Library items in the Record.
+- **Archive when done**: Archiving finished Groups and Boards keeps the active roster calm while preserving full readable and searchable history and Library items in the Record. An individual finished Task or Thread can be archived out of the default workspace while staying readable; a human reply quietly restores it, and automatic archival can build on this.
 
 ## Principles
 

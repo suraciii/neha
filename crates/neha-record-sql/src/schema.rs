@@ -5,7 +5,7 @@
 //! the database and is upgraded in place.
 //!
 //! The fresh baseline is the schema 69 layout folded into one canonical DDL
-//! list. The additive schema 70 through 82 rollout objects upgrade an existing
+//! list. The additive schema 70 through 84 rollout objects upgrade an existing
 //! database; anything older than the oldest supported baseline (schema 69) is
 //! refused instead of half-upgraded.
 
@@ -25,8 +25,8 @@ pub use neha::schema::{
     DIGEST_WATERMARKS_SCHEMA_VERSION, EVENT_FACTS_SCHEMA_VERSION, EVENT_RETENTION_SCHEMA_VERSION,
     MEMORY_TOMBSTONES_SCHEMA_VERSION, P2P_PEERS_SCHEMA_VERSION, READ_WATERMARKS_SCHEMA_VERSION,
     SCHEMA_VERSION, SPACE_LIMITS_SCHEMA_VERSION, SchemaError, TASK_STATUS_HONESTY_SCHEMA_VERSION,
-    WORKSPACE_ARCHIVE_MULTIPART_SCHEMA_VERSION, build_schema_version, parse_schema_build_label,
-    schema_build_label,
+    THREAD_ARCHIVE_SCHEMA_VERSION, WORKSPACE_ARCHIVE_MULTIPART_SCHEMA_VERSION,
+    build_schema_version, parse_schema_build_label, schema_build_label,
 };
 
 pub use neha_sql::db::schema_database;
@@ -479,8 +479,11 @@ pub const REQUIRED_AUXILIARY_COLUMNS: &[(&str, &[&str])] = &[
             "origin_message_id",
             "state_reason",
             "state_history_json",
+            "archived_at",
+            "state_changed_at",
         ],
     ),
+    ("threads", &["archived_at"]),
     ("groups", &["archived"]),
     (
         "read_watermarks",
@@ -617,6 +620,7 @@ pub const REQUIRED_AUXILIARY_INDEXES: &[(&str, &str)] = &[
     ("standing_works_conversation", "standing_works"),
     ("standing_works_next_due", "standing_works"),
     ("tasks_active_run", "tasks"),
+    ("tasks_group_archived", "tasks"),
     ("tasks_assignee", "tasks"),
     ("tasks_bound", "tasks"),
     ("tasks_group_ready", "tasks"),
@@ -624,6 +628,7 @@ pub const REQUIRED_AUXILIARY_INDEXES: &[(&str, &str)] = &[
     ("tasks_group_thread", "tasks"),
     ("tasks_owner_changed", "tasks"),
     ("threads_group_activity", "threads"),
+    ("threads_group_archived_activity", "threads"),
     ("threads_group_status_activity", "threads"),
     ("usage_records_bot_created", "usage_records"),
     ("usage_records_idempotency", "usage_records"),
@@ -1224,7 +1229,6 @@ pub const VERSION_EIGHTY_TWO_STATEMENTS: &[&str] = &[
     "ALTER TABLE computers ADD COLUMN app_grants_json TEXT",
     "ALTER TABLE computers ADD COLUMN require_foreground_consent INTEGER",
 ];
-
 /// Version 83 adds the `deferred_wakes` auxiliary table and its due-time and
 /// conversation lookup indexes for per-Conversation/Thread one-shot deferred
 /// self-wakes (`schedule_wake`).
@@ -1253,6 +1257,26 @@ pub const VERSION_EIGHTY_THREE_STATEMENTS: &[&str] = &[
         PRIMARY KEY (bot_id, chat_id, thread_key))",
     "CREATE INDEX IF NOT EXISTS deferred_wakes_due ON deferred_wakes(status, due_at)",
     "CREATE INDEX IF NOT EXISTS deferred_wakes_chat ON deferred_wakes(chat_id, thread_key, status)",
+];
+
+/// Version 84 adds the Thread/Task archive columns and the Task state-change
+/// timestamp.
+///
+/// `threads.archived_at` is the single archive carrier; `tasks.archived_at`
+/// mirrors it for a Task bound 1:1 to the Thread; `tasks.state_changed_at`
+/// records when a Task last entered another state and falls back to its
+/// Thread's last activity (or its creation time for old rows). The columns are
+/// additive and nullable, so a schema 83 reader keeps its explicit column
+/// lists during a mixed-version rollout. Writers wait for
+/// `min_reader_version` to reach this version before emitting
+/// `EventKind::ThreadArchived`.
+pub const VERSION_EIGHTY_FOUR_STATEMENTS: &[&str] = &[
+    "ALTER TABLE threads ADD COLUMN archived_at BIGINT",
+    "ALTER TABLE tasks ADD COLUMN archived_at BIGINT",
+    "ALTER TABLE tasks ADD COLUMN state_changed_at BIGINT",
+    "CREATE INDEX threads_group_archived_activity ON threads(group_id, archived_at, last_activity_seq DESC)",
+    "CREATE INDEX tasks_group_archived ON tasks(group_id, archived_at)",
+    "UPDATE tasks SET state_changed_at = COALESCE((SELECT t.last_activity FROM threads t WHERE t.group_id = tasks.group_id AND t.thread_id = tasks.thread_id), created) WHERE state_changed_at IS NULL",
 ];
 fn parse_workspace_meta_seq(value: &str, key: &str) -> Result<Seq, SchemaError> {
     if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) {
@@ -1691,6 +1715,7 @@ const MIGRATIONS: [&[&str]; (SCHEMA_VERSION - OLDEST_SUPPORTED_SCHEMA_VERSION) a
     VERSION_EIGHTY_ONE_STATEMENTS,
     VERSION_EIGHTY_TWO_STATEMENTS,
     VERSION_EIGHTY_THREE_STATEMENTS,
+    VERSION_EIGHTY_FOUR_STATEMENTS,
 ];
 
 async fn read_version_and_gate(

@@ -5,8 +5,9 @@ use neha::schema::{
     COMPUTER_APP_POLICY_SCHEMA_VERSION, DEFERRED_WAKES_SCHEMA_VERSION, EVENT_FACTS_SCHEMA_VERSION,
     MEMORY_TOMBSTONES_SCHEMA_VERSION, MESSAGE_SOURCE_CHANNEL_SCHEMA_VERSION,
     READ_WATERMARKS_SCHEMA_VERSION, SPACE_LIMITS_SCHEMA_VERSION,
-    TASK_STATUS_HONESTY_SCHEMA_VERSION, UNIFIED_GROUP_TASK_SCHEMA_VERSION,
-    WEB_SEARCH_SCHEMA_VERSION, WORKSPACE_ARCHIVE_MULTIPART_SCHEMA_VERSION,
+    TASK_STATUS_HONESTY_SCHEMA_VERSION, THREAD_ARCHIVE_SCHEMA_VERSION,
+    UNIFIED_GROUP_TASK_SCHEMA_VERSION, WEB_SEARCH_SCHEMA_VERSION,
+    WORKSPACE_ARCHIVE_MULTIPART_SCHEMA_VERSION,
 };
 use neha_deployment::test_support::postgres::{
     HOST_SCHEMA_VERSION, OLDEST_SUPPORTED_SPACE_VERSION, RETIRED_V39_TABLES, V37_TABLES,
@@ -268,6 +269,17 @@ impl Rollout {
             sqlx::query("DROP TABLE IF EXISTS deferred_wakes")
                 .execute(&admin)
                 .await?;
+        }
+        if space_version < THREAD_ARCHIVE_SCHEMA_VERSION {
+            for statement in [
+                "DROP INDEX IF EXISTS threads_group_archived_activity",
+                "DROP INDEX IF EXISTS tasks_group_archived",
+                "ALTER TABLE threads DROP COLUMN IF EXISTS archived_at",
+                "ALTER TABLE tasks DROP COLUMN IF EXISTS archived_at",
+                "ALTER TABLE tasks DROP COLUMN IF EXISTS state_changed_at",
+            ] {
+                sqlx::query(statement).execute(&admin).await?;
+            }
         }
         if space_version < BACKGROUND_PROCESS_ORIGIN_RUN_SCHEMA_VERSION {
             sqlx::query("ALTER TABLE background_processes DROP COLUMN IF EXISTS origin_run_id")
@@ -572,12 +584,17 @@ impl Rollout {
     }
 
     /// Pre-expand N-1/N-2 fixtures predate the schema 69 `runs_started_at`
-    /// index while still carrying every schema 67 lookup index.
+    /// index and the schema 84 archive indexes while still carrying every
+    /// schema 67 lookup index.
     async fn old_clean_indexes_present(&self) -> Result<bool> {
         let mut conn = self.admin.acquire().await?;
         neha_record_sql::postgres::clean_space_indexes_valid_excluding(
             &mut conn,
-            &["runs_started_at"],
+            &[
+                "runs_started_at",
+                "threads_group_archived_activity",
+                "tasks_group_archived",
+            ],
         )
         .await
         .map_err(Into::into)
@@ -686,6 +703,11 @@ impl Rollout {
     async fn v83_objects_present(&self) -> Result<bool> {
         let mut connection = self.admin.acquire().await?;
         Ok(neha_record_sql::postgres::v83_schema_present(&mut connection).await?)
+    }
+
+    async fn v84_objects_present(&self) -> Result<bool> {
+        let mut connection = self.admin.acquire().await?;
+        Ok(neha_record_sql::postgres::v84_schema_present(&mut connection).await?)
     }
 
     async fn host_v20_objects_present(&self) -> Result<bool> {
@@ -815,7 +837,7 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
         "the unexpanded old-binary schema 71 fixture must have every baseline object"
     );
     assert!(
-        rollout.v62_objects_present().await?,
+        rollout.old_clean_indexes_present().await?,
         "the unexpanded old-binary schema 71 fixture has every clean lookup index"
     );
     assert!(
@@ -895,8 +917,12 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
         "the N-1 binary carries the schema 82 application policy columns"
     );
     assert!(
-        !rollout.v83_objects_present().await?,
-        "the old binary predates the schema 83 deferred_wakes table"
+        rollout.v83_objects_present().await?,
+        "the N-1 binary carries the schema 83 deferred_wakes table"
+    );
+    assert!(
+        !rollout.v84_objects_present().await?,
+        "the old binary predates the schema 84 thread/task archive columns"
     );
     let old_host = rollout.old_host;
     assert_eq!(
@@ -1038,6 +1064,10 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
         "expand must install the schema 83 deferred_wakes table"
     );
     assert!(
+        rollout.v84_objects_present().await?,
+        "expand must install the schema 84 thread/task archive columns"
+    );
+    assert!(
         rollout.host_v20_objects_present().await?,
         "expand must install the Host 20 Account-credit objects"
     );
@@ -1163,16 +1193,17 @@ async fn expand_accepts_an_expanded_oldest_supported_baseline() -> Result<()> {
     .await?;
     // The oldest online fixture carries the schema 77 event-fact
     // columns/run_steers table, the schema 78 command actor column, the schema
-    // 79 Workspace archive multipart upload column, and the schema 80 space
-    // limits column, but predates the schema 81 Task state columns and the
-    // schema 82 application policy columns.
+    // 79 Workspace archive multipart upload column, the schema 80 space limits
+    // column, the schema 81 Task state columns, and the schema 82 application
+    // policy columns, but predates the schema 83 deferred wakes and schema 84
+    // archive columns.
     assert!(
         rollout.baseline_objects_present().await?,
         "the oldest supported baseline must keep every baseline object"
     );
     assert!(
         rollout.old_clean_indexes_present().await?,
-        "the oldest supported schema 70 fixture carries every lookup index before expand"
+        "the oldest supported schema 82 fixture carries every lookup index before expand"
     );
     assert!(
         rollout.v63_objects_present().await?,
@@ -1247,15 +1278,20 @@ async fn expand_accepts_an_expanded_oldest_supported_baseline() -> Result<()> {
         "the oldest supported fixture carries the schema 81 Task state columns"
     );
     assert!(
-        !rollout.v82_objects_present().await?,
-        "the oldest supported fixture predates the schema 82 application policy columns"
+        rollout.v82_objects_present().await?,
+        "the oldest supported fixture carries the schema 82 application policy columns"
     );
     assert!(
         !rollout.v83_objects_present().await?,
         "the oldest supported fixture predates the schema 83 deferred_wakes table"
     );
-    // The pinned binary carries the schema 80 space limits and schema 81 Task
-    // state columns.
+    assert!(
+        !rollout.v84_objects_present().await?,
+        "the oldest supported fixture predates the schema 84 thread/task archive columns"
+    );
+    // The pinned binary carries the schema 80 space limits, schema 81 Task
+    // state columns, schema 82 application policy columns, and schema 83
+    // deferred wakes.
     let old_before = rollout
         .start_space(&rollout.old_binary, "old-before-baseline-expand")
         .await;
@@ -1356,6 +1392,10 @@ async fn expand_accepts_an_expanded_oldest_supported_baseline() -> Result<()> {
     assert!(
         rollout.v83_objects_present().await?,
         "expand must install the schema 83 deferred_wakes table on the oldest supported baseline"
+    );
+    assert!(
+        rollout.v84_objects_present().await?,
+        "expand must install the schema 84 thread/task archive columns on the oldest supported baseline"
     );
     assert_eq!(
         rollout.versions().await?,
@@ -1560,6 +1600,10 @@ async fn new_binary_completes_expand_and_contract_drops_retired_tables_and_block
         "contract must keep the schema 83 deferred_wakes table"
     );
     assert!(
+        rollout.v84_objects_present().await?,
+        "contract must keep the schema 84 thread/task archive columns"
+    );
+    assert!(
         rollout.host_v20_objects_present().await?,
         "contract must keep the Host 20 Account-credit objects"
     );
@@ -1648,8 +1692,8 @@ async fn new_binary_completes_expand_and_contract_drops_retired_tables_and_block
 #[ignore = "real PostgreSQL N/N-1 rollout; run with just test-chaos"]
 async fn contract_without_expand_refuses() -> Result<()> {
     let rollout = Rollout::start().await?;
-    // The unexpanded previous release carries schema 81 but lacks the schema 82
-    // application policy columns.
+    // The unexpanded previous release carries schema 83 but lacks the schema 84
+    // thread/task archive columns.
     let refused = rollout.migrate("--contract").await?;
     assert!(
         !refused.status.success(),

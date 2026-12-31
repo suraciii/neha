@@ -404,6 +404,11 @@ everyone?: GroupRole,
  */
 archived: boolean,
 /**
+ * Whether any Task in this Board is archived, for keeping the Board tab
+ * reachable after every active Task has been archived.
+ */
+has_archived_tasks?: boolean,
+/**
  * The Board's shared Markdown Canvas, once one was saved.
  */
 canvas?: CanvasView,
@@ -1297,6 +1302,11 @@ board_id?: string,
  */
 archived: boolean,
 /**
+ * Whether any Task in this Group is archived, for keeping the Board tab
+ * reachable after every active Task has been archived.
+ */
+has_archived_tasks?: boolean,
+/**
  * Subagents working in any Thread of this Group.
  */
 background?: Array<SubagentView>,
@@ -2160,7 +2170,11 @@ state_reason?: string,
 /**
  * The Task's bounded state-change timeline, hydrated by `task_show` only.
  */
-state_history?: Array<TaskStateTransition>, };
+state_history?: Array<TaskStateTransition>,
+/**
+ * When the Thread and its bound Task were archived; absent while active.
+ */
+archived_at?: string, };
 
 /**
  * The latest reply a Thread shows in its list row.
@@ -2263,7 +2277,11 @@ last_activity: string,
 /**
  * The cursor of the Thread's last Message.
  */
-last_activity_seq: string, };
+last_activity_seq: string,
+/**
+ * When the Thread was archived; absent while active.
+ */
+archived_at?: string, };
 
 /**
  * One stage of an update being applied to a Local Computer.
