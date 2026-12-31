@@ -551,6 +551,30 @@ async fn read_cold_rows(
             tasks.insert(view.task, view);
         }
     }
+    // Load the Tasks bound to requested `(group, thread)` pairs, so a
+    // `ThreadArchived` event can mirror its archive state onto the Task in the
+    // same transaction.
+    let task_thread_pairs: Vec<(Id, Id)> = request.sql_tasks_by_threads.iter().copied().collect();
+    for chunk in task_thread_pairs.chunks(COLD_READ_PAIR_CHUNK) {
+        let mut q = exec.sql();
+        q.non_persistent()
+            .push("SELECT ")
+            .push(TASK_COLUMNS)
+            .push(" FROM tasks WHERE ")
+            .where_space()
+            .push("(group_id, thread_id) IN (");
+        for (index, (group, thread)) in chunk.iter().enumerate() {
+            if index > 0 {
+                q.push(", ");
+            }
+            q.push("(").bind(*group).push(", ").bind(*thread).push(")");
+        }
+        q.push(")");
+        for row in exec.fetch_all(q).await? {
+            let view = TaskRow::from_db_row(&row)?.into_view_with_history()?;
+            tasks.insert(view.task, view);
+        }
+    }
     let unlock_seeds: BTreeSet<Id> = request.chase_task_unlocks.clone();
     let mut direct_needs: BTreeSet<Id> = BTreeSet::new();
     for tid in &request.chase_task_needs_direct {

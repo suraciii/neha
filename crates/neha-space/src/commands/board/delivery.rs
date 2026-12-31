@@ -620,6 +620,8 @@ mod tests {
                 canvas_present: None,
                 background: None,
                 last_message_preview: None,
+
+                has_archived_tasks: None,
             },
         );
     }
@@ -676,6 +678,9 @@ mod tests {
             changed_seq: Seq::from_i64(1).unwrap(),
             state_reason: None,
             state_history: None,
+
+            archived_at: None,
+            state_changed_at: None,
         }
     }
 

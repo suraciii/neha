@@ -27,6 +27,20 @@ use super::{
     SkillSaveUndo, SkillUpdate, SpaceQuotaDefaultSet, SpaceQuotaMemberSet, StoredWebSearchConfig,
     UsageSummaryRequest, VaultSecret, VaultSet, VaultSubmission, VaultUpdate,
 };
+
+/// Which archived Tasks or Threads a list read returns.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum ArchiveFilter {
+    /// Return only active items; this is the default.
+    #[default]
+    Exclude,
+    /// Return only archived items.
+    Only,
+    /// Return both active and archived items.
+    Include,
+}
 // The pagination limits `CommandCall`'s doc links name live in the
 // facade module; rustdoc resolves intra-doc links in this module's
 // scope, and the doc comments stay byte-identical because ts-rs copies
@@ -516,6 +530,19 @@ pub enum CommandCall {
     GroupThreadsList {
         /// The Group or standalone Board.
         group: Id,
+        /// Whether to include archived Threads; defaults to excluding them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        archived: Option<ArchiveFilter>,
+    },
+    /// Archives or restores one Thread and its bound Task.
+    ThreadArchive {
+        /// The Group or standalone Board that holds the Thread.
+        chat: Id,
+        /// The Thread's root Message.
+        thread: Id,
+        /// True to archive, false to restore.
+        archived: bool,
     },
     /// Adds a User or Bot to a Group.
     GroupMemberAdd {
@@ -665,6 +692,10 @@ pub enum CommandCall {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         limit: Option<usize>,
+        /// Whether to include archived Tasks; defaults to excluding them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        archived: Option<ArchiveFilter>,
     },
     /// Shows one Task.
     TaskShow {
@@ -689,6 +720,18 @@ pub enum CommandCall {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         summary: Option<String>,
+    },
+    /// Archives or restores one Task through its bound Thread.
+    TaskArchive {
+        /// The Task.
+        task: Id,
+        /// True to archive, false to restore.
+        archived: bool,
+    },
+    /// Archives every archivable completed Task in one Group or Board.
+    TaskArchiveCompleted {
+        /// The Group or standalone Board whose completed Tasks to archive.
+        chat: Id,
     },
     /// Creates a Board.
     BoardCreate {

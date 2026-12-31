@@ -63,6 +63,17 @@ pub(in crate::cli) use output::{
     format_compute_price, format_duration, visible_text,
 };
 
+pub(super) fn parse_archive_filter(value: &str) -> Result<neha::surface::ArchiveFilter> {
+    match value {
+        "exclude" => Ok(neha::surface::ArchiveFilter::Exclude),
+        "only" => Ok(neha::surface::ArchiveFilter::Only),
+        "include" => Ok(neha::surface::ArchiveFilter::Include),
+        other => Err(anyhow::anyhow!(
+            "unknown archive filter {other}; use exclude, only, or include"
+        )),
+    }
+}
+
 /// Run a Space and talk to its Bots.
 #[derive(Parser)]
 #[command(name = "neha", version, about)]

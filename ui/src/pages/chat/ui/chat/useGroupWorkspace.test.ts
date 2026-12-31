@@ -140,9 +140,9 @@ describe("useGroupWorkspace in a one-to-one Chat", () => {
     let workspace!: ReturnType<typeof useGroupWorkspace>;
     const dispose = createRoot((dispose) => {
       workspace = useGroupWorkspace(ports, options);
-      flush();
       return dispose;
     });
+    flush();
     try {
       // Mounting the hook ran no Group derivation or effect.
       expect(waitingByThreadMock).not.toHaveBeenCalled();
@@ -198,9 +198,9 @@ describe("useGroupWorkspace in a one-to-one Chat", () => {
     let workspace!: ReturnType<typeof useGroupWorkspace>;
     const dispose = createRoot((dispose) => {
       workspace = useGroupWorkspace(ports, options);
-      flush();
       return dispose;
     });
+    flush();
     try {
       expect(waitingByThreadMock).not.toHaveBeenCalled();
       setGroup(group);
@@ -290,6 +290,76 @@ describe("useGroupWorkspace in a one-to-one Chat", () => {
       await tasksPromise;
       expect(cache.getGroup("g1")).toBeUndefined();
       expect(cache.getThread("g1", "t2")).toBeUndefined();
+    } finally {
+      dispose();
+    }
+  });
+
+  it("trusts has_archived_tasks and does not probe archived Tasks for a pure Group", async () => {
+    const { ports, options } = fixture(group);
+    const command = ports.workspace.commands.command as ReturnType<typeof vi.fn>;
+    command.mockResolvedValue([]);
+    let workspace!: ReturnType<typeof useGroupWorkspace>;
+    const dispose = createRoot((dispose) => {
+      workspace = useGroupWorkspace(ports, options);
+      return dispose;
+    });
+    flush();
+    try {
+      await workspace.loadTasks("g1");
+      expect(command).toHaveBeenCalledTimes(1);
+      expect(command).toHaveBeenCalledWith("task_list", { group: "g1" });
+      expect(command).not.toHaveBeenCalledWith("task_list", {
+        group: "g1",
+        archived: "only",
+      });
+    } finally {
+      dispose();
+    }
+  });
+
+  it("skips the Board fallback probe when has_archived_tasks is true", async () => {
+    const { ports, options } = fixture({ ...group, has_archived_tasks: true });
+    options.groupView = () => "board" as GroupMainView;
+    const command = ports.workspace.commands.command as ReturnType<typeof vi.fn>;
+    command.mockResolvedValue([]);
+    let workspace!: ReturnType<typeof useGroupWorkspace>;
+    const dispose = createRoot((dispose) => {
+      workspace = useGroupWorkspace(ports, options);
+      return dispose;
+    });
+    flush();
+    try {
+      await workspace.loadTasks("g1");
+      expect(command).toHaveBeenCalledTimes(1);
+      expect(command).toHaveBeenCalledWith("task_list", { group: "g1" });
+    } finally {
+      dispose();
+    }
+  });
+
+  it("probes archived Tasks once for an empty Board view without the presence flag", async () => {
+    const { ports, options } = fixture(group);
+    options.groupView = () => "board" as GroupMainView;
+    const command = ports.workspace.commands.command as ReturnType<typeof vi.fn>;
+    command.mockImplementation(async (name: string, args?: Record<string, unknown>) => {
+      if (name === "task_list" && args?.archived === "only") return [];
+      if (name === "task_list") return [];
+      return [];
+    });
+    let workspace!: ReturnType<typeof useGroupWorkspace>;
+    const dispose = createRoot((dispose) => {
+      workspace = useGroupWorkspace(ports, options);
+      return dispose;
+    });
+    flush();
+    try {
+      await workspace.loadTasks("g1");
+      expect(command).toHaveBeenCalledWith("task_list", { group: "g1" });
+      expect(command).toHaveBeenCalledWith("task_list", {
+        group: "g1",
+        archived: "only",
+      });
     } finally {
       dispose();
     }

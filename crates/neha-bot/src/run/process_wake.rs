@@ -389,6 +389,17 @@ pub async fn enqueue(
         Ok(_) => return WakeOutcome::Refused,
         Err(_) => return WakeOutcome::Failed,
     };
+    if is_threaded_container {
+        let Some(anchor_msg) = anchor.as_ref() else {
+            return WakeOutcome::Refused;
+        };
+        let thread = anchor_msg.thread_id.unwrap_or(anchor_msg.id);
+        match plane.store.reader().thread(Some(row.chat_id), thread).await {
+            Ok(Some(view)) if view.archived_at.is_none() => {}
+            Ok(_) => return WakeOutcome::Refused,
+            Err(_) => return WakeOutcome::Failed,
+        }
+    }
     let launch = plane.process_sessions().launch_secrets(computer, session);
     // The launch values alone are not enough: a Vault value added or rotated
     // on this Computer after the process started can still be printed by it.

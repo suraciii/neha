@@ -76,6 +76,17 @@ pub(crate) async fn append_in_tx(
 
     let min_reader_version = crate::projection::writer::read_min_reader_version(exec).await?;
     if exec.dialect() == crate::db::Dialect::Postgres
+        && min_reader_version.unwrap_or(0) < neha::schema::THREAD_ARCHIVE_SCHEMA_VERSION
+        && request
+            .events
+            .iter()
+            .any(|draft| draft.kind == neha::record::EventKind::ThreadArchived)
+    {
+        return Err(StoreError::UpgradeRequired {
+            kind: "neha.thread.archived".to_owned(),
+        });
+    }
+    if exec.dialect() == crate::db::Dialect::Postgres
         && min_reader_version.unwrap_or(0) < neha::schema::TASK_STATUS_HONESTY_SCHEMA_VERSION
     {
         for draft in &mut request.events {
@@ -264,6 +275,17 @@ pub(crate) async fn append_in_tx(
 
     if let Some(write) = request.quota_policy_write {
         billing::apply_quota_policy_write_in_tx(exec, &write).await?;
+    }
+
+    for clear in request.thread_read_clears {
+        auxiliary::mark_thread_read_for_space(
+            exec,
+            clear.conversation,
+            clear.thread,
+            clear.read_seq,
+            at,
+        )
+        .await?;
     }
 
     if let Some(plan) = &plan {

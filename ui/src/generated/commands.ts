@@ -5257,6 +5257,50 @@ status: RunStatus,
 runs?: Array<string>, };
 
 /**
+ * What a bulk archive of one container's completed Tasks did.
+ */
+export type TaskArchiveCompletedResult = {
+/**
+ * The Group or standalone Board.
+ */
+chat: string,
+/**
+ * The Tasks archived in this command.
+ */
+archived: Array<string>,
+/**
+ * The completed Tasks left active, with their reasons.
+ */
+skipped: Array<TaskArchiveSkip>, };
+
+/**
+ * The Task an archive or restore changed.
+ */
+export type TaskArchiveResult = {
+/**
+ * The Task.
+ */
+task: string,
+/**
+ * True when archived, false when restored.
+ */
+archived: boolean, };
+
+/**
+ * One completed Task skipped by a bulk archive, with the reason it stayed
+ * active.
+ */
+export type TaskArchiveSkip = {
+/**
+ * The Task left active.
+ */
+task: string,
+/**
+ * Why the Task could not be archived.
+ */
+reason: string, };
+
+/**
  * The Task a create or promote made.
  */
 export type TaskCreateResult = {
@@ -5299,6 +5343,23 @@ export type TaskUpdateResult = {
  * The Task.
  */
 task: string, };
+
+/**
+ * The Thread an archive or restore changed.
+ */
+export type ThreadArchiveResult = {
+/**
+ * The Group or standalone Board that holds the Thread.
+ */
+chat: string,
+/**
+ * The Thread's root Message.
+ */
+thread: string,
+/**
+ * True when archived, false when restored.
+ */
+archived: boolean, };
 
 /**
  * One persisted Thread-level read watermark row for the caller.
@@ -5779,6 +5840,7 @@ export type CommandResultMap = {
   group_grant_revoke: GroupGrantRevokeResult;
   group_bot_subscribe: GroupBotSubscribeResult;
   group_threads_list: Array<ThreadSummary>;
+  thread_archive: ThreadArchiveResult;
   group_member_add: GroupMemberResult;
   group_member_remove: GroupMemberResult;
   group_leave: GroupLeaveResult;
@@ -5793,6 +5855,8 @@ export type CommandResultMap = {
   task_cancel: TaskStateResult;
   task_reopen: TaskStateResult;
   task_complete: TaskStateResult;
+  task_archive: TaskArchiveResult;
+  task_archive_completed: TaskArchiveCompletedResult;
   board_create: BoardResult;
   board_grant_set: BoardResult;
   board_grant_revoke: BoardResult;

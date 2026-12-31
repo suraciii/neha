@@ -1297,6 +1297,8 @@ fn task_row(task: &TaskView) -> Result<TaskRow, ProjectionMaterializeError> {
             Some(history) => Some(text(history)?),
             None => None,
         },
+        archived_at: task.archived_at.map(|at| at.as_microseconds()),
+        state_changed_at: task.state_changed_at.map(|at| at.as_microseconds()),
     })
 }
 
@@ -1331,6 +1333,7 @@ fn thread_row(thread: &ThreadView) -> Result<ThreadRow, ProjectionMaterializeErr
         last_activity: thread.last_activity.as_microseconds(),
         last_activity_seq: thread.last_activity_seq.as_i64(),
         last_run_status: "idle".to_owned(),
+        archived_at: thread.archived_at.map(|at| at.as_microseconds()),
     })
 }
 

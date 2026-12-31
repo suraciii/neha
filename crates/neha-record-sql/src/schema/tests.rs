@@ -514,10 +514,38 @@ async fn drop_schema_83_objects(connection: &mut SqliteConnection) {
         .unwrap();
 }
 
-/// Removes only the additive schema 82 application policy columns so a fresh
-/// database simulates a schema 81 source before a migration test.
+/// Removes the additive schema 84 archive columns and indexes so a fresh
+/// database simulates a schema 83 source before a migration test.
+async fn drop_schema_84_objects(connection: &mut SqliteConnection) {
+    for index in ["threads_group_archived_activity", "tasks_group_archived"] {
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP INDEX IF EXISTS {index}")))
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+    }
+    for (table, column) in [
+        ("threads", "archived_at"),
+        ("tasks", "archived_at"),
+        ("tasks", "state_changed_at"),
+    ] {
+        let columns = table_columns(connection, table).await;
+        if columns.iter().any(|(name, ..)| name == column) {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "ALTER TABLE {table} DROP COLUMN {column}"
+            )))
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        }
+    }
+}
+
+/// Removes the additive schema 82 application policy columns (and the newer
+/// schema 83/84 rollout objects) so a fresh database simulates a schema 81
+/// source before a migration test.
 async fn drop_schema_82_columns(connection: &mut SqliteConnection) {
     drop_schema_83_objects(connection).await;
+    drop_schema_84_objects(connection).await;
     let columns = table_columns(connection, "computers").await;
     for column in ["app_grants_json", "require_foreground_consent"] {
         if columns.iter().any(|(name, ..)| name == column) {
@@ -2325,6 +2353,7 @@ async fn upgrades_a_v82_database_to_v83_with_deferred_wakes() {
     let mut connection = connection().await;
     migrate(&mut connection).await.unwrap();
     drop_schema_83_objects(&mut connection).await;
+    drop_schema_84_objects(&mut connection).await;
     sqlx::query("PRAGMA user_version = 82")
         .execute(&mut connection)
         .await
@@ -3825,6 +3854,15 @@ async fn a_per_release_sqlite_source_upgrades_opens_and_hydrates() {
             statements.push("ALTER TABLE computers DROP COLUMN app_grants_json".to_owned());
             statements
                 .push("ALTER TABLE computers DROP COLUMN require_foreground_consent".to_owned());
+        }
+        if release < neha::schema::THREAD_ARCHIVE_SCHEMA_VERSION {
+            statements.extend([
+                "DROP INDEX threads_group_archived_activity".to_owned(),
+                "DROP INDEX tasks_group_archived".to_owned(),
+                "ALTER TABLE threads DROP COLUMN archived_at".to_owned(),
+                "ALTER TABLE tasks DROP COLUMN archived_at".to_owned(),
+                "ALTER TABLE tasks DROP COLUMN state_changed_at".to_owned(),
+            ]);
         }
         if release < neha::schema::COMMAND_ACTOR_SCHEMA_VERSION {
             statements.push("ALTER TABLE commands DROP COLUMN actor_id".to_owned());

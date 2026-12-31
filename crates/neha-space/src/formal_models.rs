@@ -1889,6 +1889,9 @@ impl BoardHarness {
             changed_seq: Seq::ZERO,
             state_reason: None,
             state_history: None,
+
+            archived_at: None,
+            state_changed_at: None,
         };
         let chain = state.task_chain(&task);
         assert!(

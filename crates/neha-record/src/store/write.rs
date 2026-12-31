@@ -43,8 +43,22 @@ pub struct AppendRequest {
     pub secret_writes: Vec<SecretWrite>,
     /// Space quota-policy update to commit with the command's events.
     pub quota_policy_write: Option<QuotaPolicyWrite>,
+    /// Thread read marks to advance and clear in the same transaction, used
+    /// when archiving a Thread so no old unread reappears on restore.
+    pub thread_read_clears: Vec<ThreadReadClear>,
     /// An injected event time for schedulers; absent uses the wall clock.
     pub at: Option<neha::time::Timestamp>,
+}
+
+/// One Thread read-mark clear that commits with a command's events.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ThreadReadClear {
+    /// The Group or standalone Board that holds the Thread.
+    pub conversation: Id,
+    /// The Thread whose read marks advance.
+    pub thread: Id,
+    /// The cursor every User's read mark reaches.
+    pub read_seq: Seq,
 }
 
 /// One auxiliary secret change that commits with a command's events.
@@ -493,6 +507,7 @@ impl AppendRequest {
             vault_writes: Vec::new(),
             secret_writes: Vec::new(),
             quota_policy_write: None,
+            thread_read_clears: Vec::new(),
             at: None,
         }
     }
@@ -564,6 +579,13 @@ impl AppendRequest {
     #[must_use]
     pub fn with_quota_policy_write(mut self, write: QuotaPolicyWrite) -> Self {
         self.quota_policy_write = Some(write);
+        self
+    }
+
+    /// Advances and clears Thread read marks in the same transaction.
+    #[must_use]
+    pub fn with_thread_read_clear(mut self, clear: ThreadReadClear) -> Self {
+        self.thread_read_clears.push(clear);
         self
     }
 }

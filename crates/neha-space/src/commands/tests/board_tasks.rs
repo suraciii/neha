@@ -2749,6 +2749,8 @@ mod honest_lifecycle {
                 board: None,
                 after_task: None,
                 limit: None,
+
+                archived: None,
             })
             .await
             .unwrap();
@@ -2764,6 +2766,478 @@ mod honest_lifecycle {
         assert!(!history.is_empty());
         assert_eq!(history.last().unwrap()["source"], json!("user"));
         assert_eq!(history.last().unwrap()["to"], json!("completed"));
+    }
+
+    #[tokio::test]
+    async fn archive_round_trip_syncs_thread_task_and_filters_lists() {
+        let scope = TaskSpace::open().await;
+        let (task, root) = create_ready(&scope, Vec::new()).await;
+        scope
+            .user(CommandCall::TaskComplete {
+                task,
+                summary: Some("done".to_owned()),
+            })
+            .await
+            .unwrap();
+        let archived = scope
+            .user(CommandCall::TaskArchive {
+                task,
+                archived: true,
+            })
+            .await
+            .unwrap();
+        assert_eq!(archived["archived"], json!(true));
+        let view = task_view(&scope, task).await;
+        assert_eq!(view.state, neha::record::TaskState::Completed);
+        assert!(view.archived_at.is_some());
+        let thread = scope
+            .space
+            .plane
+            .store
+            .reader()
+            .thread(Some(scope.group), root)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(thread.archived_at, view.archived_at);
+
+        let default_rows = scope
+            .user(CommandCall::TaskList {
+                group: Some(scope.group),
+                board: None,
+                after_task: None,
+                limit: None,
+                archived: None,
+            })
+            .await
+            .unwrap();
+        assert!(
+            default_rows
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|row| row["task"] != json!(task))
+        );
+        let only_rows = scope
+            .user(CommandCall::TaskList {
+                group: Some(scope.group),
+                board: None,
+                after_task: None,
+                limit: None,
+                archived: Some(neha::surface::ArchiveFilter::Only),
+            })
+            .await
+            .unwrap();
+        assert_eq!(only_rows.as_array().unwrap().len(), 1);
+        assert_eq!(only_rows[0]["task"], json!(task));
+        assert!(only_rows[0]["archived_at"].is_string());
+        let include_rows = scope
+            .user(CommandCall::TaskList {
+                group: Some(scope.group),
+                board: None,
+                after_task: None,
+                limit: None,
+                archived: Some(neha::surface::ArchiveFilter::Include),
+            })
+            .await
+            .unwrap();
+        assert!(
+            include_rows
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["task"] == json!(task))
+        );
+
+        let default_threads = scope
+            .user(CommandCall::GroupThreadsList {
+                group: scope.group,
+                archived: None,
+            })
+            .await
+            .unwrap();
+        assert!(
+            default_threads
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|row| row["thread"]["id"] != json!(root))
+        );
+        let only_threads = scope
+            .user(CommandCall::GroupThreadsList {
+                group: scope.group,
+                archived: Some(neha::surface::ArchiveFilter::Only),
+            })
+            .await
+            .unwrap();
+        assert!(
+            only_threads
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["thread"]["id"] == json!(root))
+        );
+
+        let shown = scope.user(CommandCall::TaskShow { task }).await.unwrap();
+        assert!(shown["archived_at"].is_string());
+        let refused = scope
+            .user(CommandCall::TaskSetState {
+                task,
+                state: neha::record::TaskState::Ready,
+                title: None,
+                reason: None,
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            refused.test_message().contains("archived"),
+            "{}",
+            refused.test_message()
+        );
+
+        let restored = scope
+            .user(CommandCall::ThreadArchive {
+                chat: scope.group,
+                thread: root,
+                archived: false,
+            })
+            .await
+            .unwrap();
+        assert_eq!(restored["archived"], json!(false));
+        let view = task_view(&scope, task).await;
+        assert!(view.archived_at.is_none());
+        assert_eq!(view.state, neha::record::TaskState::Completed);
+        let default_rows = scope
+            .user(CommandCall::TaskList {
+                group: Some(scope.group),
+                board: None,
+                after_task: None,
+                limit: None,
+                archived: None,
+            })
+            .await
+            .unwrap();
+        assert!(
+            default_rows
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["task"] == json!(task))
+        );
+    }
+
+    #[tokio::test]
+    async fn archive_refuses_nonterminal_task_and_archived_container() {
+        let scope = TaskSpace::open().await;
+        let (task, _root) = create_ready(&scope, Vec::new()).await;
+        let refused = scope
+            .user(CommandCall::TaskArchive {
+                task,
+                archived: true,
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            refused.test_message().contains("completed or canceled"),
+            "{}",
+            refused.test_message()
+        );
+
+        // An ordinary Thread without a Task archives by its initiator and
+        // restores through the same command.
+        let plain_root = scope.root(scope.group, "A quiet ordinary thread").await;
+        let archived = scope
+            .user(CommandCall::ThreadArchive {
+                chat: scope.group,
+                thread: plain_root,
+                archived: true,
+            })
+            .await
+            .unwrap();
+        assert_eq!(archived["archived"], json!(true));
+        let restored = scope
+            .user(CommandCall::ThreadArchive {
+                chat: scope.group,
+                thread: plain_root,
+                archived: false,
+            })
+            .await
+            .unwrap();
+        assert_eq!(restored["archived"], json!(false));
+
+        scope
+            .user(CommandCall::TaskComplete {
+                task,
+                summary: Some("done".to_owned()),
+            })
+            .await
+            .unwrap();
+        scope
+            .user(CommandCall::GroupArchive {
+                group: scope.group,
+                archived: true,
+            })
+            .await
+            .unwrap();
+        let refused = scope
+            .user(CommandCall::TaskArchive {
+                task,
+                archived: true,
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            refused.test_message().contains("archived"),
+            "{}",
+            refused.test_message()
+        );
+        // The plain Thread stays active: the archived Group refuses every
+        // individual archive-state change.
+        let refused = scope
+            .user(CommandCall::ThreadArchive {
+                chat: scope.group,
+                thread: plain_root,
+                archived: true,
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            refused.test_message().contains("archived"),
+            "{}",
+            refused.test_message()
+        );
+        assert!(task_view(&scope, task).await.archived_at.is_none());
+    }
+
+    #[tokio::test]
+    async fn archive_refuses_active_run_and_running_notify_process() {
+        let scope = TaskSpace::open().await;
+        let (task, root) = create_ready(&scope, Vec::new()).await;
+        scope
+            .user(CommandCall::TaskComplete {
+                task,
+                summary: Some("done".to_owned()),
+            })
+            .await
+            .unwrap();
+        let run = Id::new();
+        let data = json!({
+            "run": run,
+            "chat": scope.group,
+            "bot": scope.scout,
+            "command": run,
+            "message": root,
+        });
+        let mut queued = data.clone();
+        queued["settles_command"] = json!(false);
+        queued["origin"] = json!("user");
+        scope
+            .space
+            .record(
+                Id::new(),
+                &format!("archive-guard:run:{run}"),
+                vec![
+                    EventDraft::new(EventKind::RunQueued, Author::Bot(scope.scout), queued)
+                        .acting(scope.owner.id),
+                    EventDraft::new(EventKind::RunStarted, Author::Bot(scope.scout), data)
+                        .acting(scope.owner.id),
+                ],
+                json!({}),
+            )
+            .await;
+        let refused = scope
+            .user(CommandCall::TaskArchive {
+                task,
+                archived: true,
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            refused.test_message().contains("active Run"),
+            "{}",
+            refused.test_message()
+        );
+
+        let scope = TaskSpace::open().await;
+        let (task, root) = create_ready(&scope, Vec::new()).await;
+        scope
+            .user(CommandCall::TaskComplete {
+                task,
+                summary: Some("done".to_owned()),
+            })
+            .await
+            .unwrap();
+        let computer = {
+            let state = scope.space.plane.state.read().unwrap();
+            state.bots[&scope.scout].computer
+        };
+        let owner_key =
+            neha_bot::process_events::owner_key(scope.group, Some(root), scope.owner.id);
+        let row = BackgroundProcessRow {
+            computer_id: computer,
+            session_id: "bg-archive".to_owned(),
+            bot_id: scope.scout,
+            chat_id: scope.group,
+            thread_id: Some(root),
+            origin_message_id: root,
+            origin_run_id: None,
+            externally_tainted: false,
+            acting_user_id: scope.owner.id,
+            owner_key,
+            label: "codex · release".to_owned(),
+            command_summary: "codex exec 'release'".to_owned(),
+            cwd: "/tmp/workspace".to_owned(),
+            pty: false,
+            notify_on_exit: true,
+            watch_id: None,
+            watch_idle_secs: None,
+            watch_max_secs: None,
+            consecutive_auto_wakes: 0,
+            status: BackgroundProcessStatus::Running,
+            exit_code: None,
+            created_at: 1_000,
+            updated_at: 1_000,
+            exited_at: None,
+            expires_at: None,
+            agent_tool: None,
+            agent_session_id: None,
+            conversation_snapshot: None,
+        };
+        scope
+            .space
+            .plane
+            .store
+            .processes()
+            .insert_background_process(row)
+            .await
+            .unwrap();
+        let refused = scope
+            .user(CommandCall::TaskArchive {
+                task,
+                archived: true,
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            refused.test_message().contains("background process"),
+            "{}",
+            refused.test_message()
+        );
+    }
+
+    #[tokio::test]
+    async fn task_archive_completed_archives_only_completed_tasks() {
+        let scope = TaskSpace::open().await;
+        let (one, _) = create_ready(&scope, Vec::new()).await;
+        let (two, _) = create_ready(&scope, Vec::new()).await;
+        let (ready, _) = create_ready(&scope, Vec::new()).await;
+        for task in [one, two] {
+            scope
+                .user(CommandCall::TaskComplete {
+                    task,
+                    summary: Some("done".to_owned()),
+                })
+                .await
+                .unwrap();
+        }
+        let result = scope
+            .user(CommandCall::TaskArchiveCompleted { chat: scope.group })
+            .await
+            .unwrap();
+        let archived: Vec<Id> = serde_json::from_value(result["archived"].clone()).unwrap();
+        assert_eq!(archived.len(), 2);
+        assert!(archived.contains(&one) && archived.contains(&two));
+        assert_eq!(result["skipped"].as_array().unwrap().len(), 0);
+        assert!(task_view(&scope, one).await.archived_at.is_some());
+        assert!(task_view(&scope, two).await.archived_at.is_some());
+        assert!(task_view(&scope, ready).await.archived_at.is_none());
+
+        let repeat = scope
+            .user(CommandCall::TaskArchiveCompleted { chat: scope.group })
+            .await
+            .unwrap();
+        assert_eq!(repeat["archived"].as_array().unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn human_reply_soft_wakes_archived_thread_without_changing_task_state() {
+        let scope = TaskSpace::open().await;
+        let (task, root) = create_ready(&scope, Vec::new()).await;
+        scope
+            .user(CommandCall::TaskComplete {
+                task,
+                summary: Some("done".to_owned()),
+            })
+            .await
+            .unwrap();
+        scope
+            .user(CommandCall::TaskArchive {
+                task,
+                archived: true,
+            })
+            .await
+            .unwrap();
+        let before = scope
+            .space
+            .plane
+            .store
+            .reader()
+            .events_from(Seq::ZERO, 10_000)
+            .await
+            .unwrap()
+            .events
+            .len();
+        scope
+            .user(CommandCall::MessageSend(neha::surface::MessageSend {
+                chat: scope.group,
+                text: "one more thing".to_owned(),
+                file: None,
+                files: Vec::new(),
+                cwd: None,
+                cwd_writable: None,
+                mentions: Vec::new(),
+                all_bots: false,
+                reply_to: Some(root),
+                in_flight_mode: None,
+                app_context: Vec::new(),
+                locale: None,
+            }))
+            .await
+            .unwrap();
+        let view = task_view(&scope, task).await;
+        assert!(view.archived_at.is_none());
+        assert_eq!(view.state, neha::record::TaskState::Completed);
+        let thread = scope
+            .space
+            .plane
+            .store
+            .reader()
+            .thread(Some(scope.group), root)
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(thread.archived_at.is_none());
+        let events = scope
+            .space
+            .plane
+            .store
+            .reader()
+            .events_from(Seq::ZERO, 10_000)
+            .await
+            .unwrap()
+            .events;
+        let tail = &events[before..];
+        assert!(tail.iter().any(|event| {
+            event.kind == EventKind::ThreadArchived
+                && event.data["archived"] == json!(false)
+                && event.data["source"] == json!("manual")
+        }));
+        let messages: Vec<_> = tail
+            .iter()
+            .filter(|event| event.kind == EventKind::MessageAdded)
+            .collect();
+        assert_eq!(messages.len(), 1, "no system announcement message");
+        assert_eq!(messages[0].data["text"], json!("one more thing"));
     }
 
     #[tokio::test]
@@ -3944,5 +4418,167 @@ mod honest_lifecycle {
         .await
         .expect_err("canceled Task must refuse metadata-only update");
         assert_eq!(canceled_err.code(), neha::error::ErrorCode::InvalidArgument);
+    }
+
+    #[tokio::test]
+    async fn archived_thread_refuses_task_promote_and_bot_attach() {
+        let scope = TaskSpace::open().await;
+        let plain_root = scope.root(scope.group, "Archived topic").await;
+        scope
+            .user(CommandCall::ThreadArchive {
+                chat: scope.group,
+                thread: plain_root,
+                archived: true,
+            })
+            .await
+            .unwrap();
+        let refused = scope
+            .user(CommandCall::TaskPromote {
+                message: plain_root,
+                board: None,
+                title: Some("Should not exist".to_owned()),
+                state: None,
+                assignee: Some(scope.helper),
+                tags: Vec::new(),
+                needs: Vec::new(),
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            refused.test_message().contains("Thread is archived"),
+            "{}",
+            refused.test_message()
+        );
+        assert!(scope.tasks(scope.group).await.is_empty());
+
+        let run = Id::new();
+        let mut queued = json!({
+            "run": run,
+            "chat": scope.group,
+            "bot": scope.scout,
+            "command": run,
+            "message": plain_root,
+        });
+        queued["settles_command"] = json!(false);
+        queued["origin"] = json!("user");
+        scope
+            .space
+            .record(
+                Id::new(),
+                "seed-archived-thread-bot-attach",
+                vec![
+                    EventDraft::new(EventKind::RunQueued, Author::Bot(scope.scout), queued)
+                        .acting(scope.owner.id),
+                ],
+                json!({}),
+            )
+            .await;
+        let refused = crate::commands::attach_from_bot(
+            scope.write(),
+            scope.board_run(run),
+            scope.group,
+            Id::new(),
+            None,
+            None,
+            false,
+            Some("Should not attach".to_owned()),
+            None,
+            Vec::new(),
+            Vec::new(),
+            None,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            refused.test_message().contains("Thread is archived"),
+            "{}",
+            refused.test_message()
+        );
+        assert!(scope.tasks(scope.group).await.is_empty());
+
+        let (task, root) = create_ready(&scope, Vec::new()).await;
+        scope
+            .user(CommandCall::TaskComplete {
+                task,
+                summary: Some("done".to_owned()),
+            })
+            .await
+            .unwrap();
+        scope
+            .user(CommandCall::TaskArchive {
+                task,
+                archived: true,
+            })
+            .await
+            .unwrap();
+        let refused = scope
+            .user(CommandCall::TaskPromote {
+                message: root,
+                board: None,
+                title: Some("Duplicate".to_owned()),
+                state: None,
+                assignee: Some(scope.helper),
+                tags: Vec::new(),
+                needs: Vec::new(),
+            })
+            .await
+            .unwrap_err();
+        assert!(
+            refused.test_message().contains("Thread is archived"),
+            "{}",
+            refused.test_message()
+        );
+    }
+
+    #[tokio::test]
+    async fn archived_prerequisite_still_satisfies_dependent_updates() {
+        let scope = TaskSpace::open().await;
+        let (prerequisite, _) = create_ready(&scope, Vec::new()).await;
+        scope
+            .user(CommandCall::TaskComplete {
+                task: prerequisite,
+                summary: Some("done".to_owned()),
+            })
+            .await
+            .unwrap();
+        let (dependent, _) = create_ready(&scope, vec![prerequisite]).await;
+        scope
+            .user(CommandCall::TaskArchive {
+                task: prerequisite,
+                archived: true,
+            })
+            .await
+            .unwrap();
+        let updated = scope
+            .user(CommandCall::TaskUpdate {
+                task: dependent,
+                title: Some("Still editable".to_owned()),
+                clear_title: None,
+                clear_assignee: None,
+                assignee: None,
+                tags: Some(vec!["kept".to_owned()]),
+                needs: Some(vec![prerequisite]),
+            })
+            .await
+            .unwrap();
+        assert_eq!(updated["task"], json!(dependent));
+        let updated_view = task_view(&scope, dependent).await;
+        assert_eq!(updated_view.title.as_deref(), Some("Still editable"));
+        assert_eq!(updated_view.needs, vec![prerequisite]);
+
+        let promoted_root = scope.root(scope.group, "Dependent promoted topic").await;
+        let promoted = scope
+            .user(CommandCall::TaskPromote {
+                message: promoted_root,
+                board: None,
+                title: Some("Dependent promoted".to_owned()),
+                state: None,
+                assignee: Some(scope.helper),
+                tags: Vec::new(),
+                needs: vec![prerequisite],
+            })
+            .await
+            .unwrap();
+        assert_eq!(promoted["state"], json!("ready"));
     }
 }

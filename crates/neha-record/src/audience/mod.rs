@@ -360,7 +360,8 @@ pub fn of(kind: EventKind) -> Kind {
         EventKind::MessageAdded
         | EventKind::FileAdded
         | EventKind::FileDeleted
-        | EventKind::ChatCompacted => Kind::ConversationStream,
+        | EventKind::ChatCompacted
+        | EventKind::ThreadArchived => Kind::ConversationStream,
         EventKind::PageCreated
         | EventKind::PageSaved
         | EventKind::PageRenamed

@@ -345,8 +345,18 @@ export default function ChatView(props: ChatViewProps) {
   };
   let boardFilterTrigger: HTMLButtonElement | undefined;
   const {
+    archivedTasks,
+    archivedTasksError,
+    archivedTasksLoaded,
+    archivedTasksLoading,
+    archivedThreads,
+    archivedThreadsError,
+    archivedThreadsLoaded,
+    archivedThreadsLoading,
     boardFilter,
     boardFilterOpen,
+    loadArchivedTasks,
+    loadArchivedThreads,
     loadTasks,
     loadThreads,
     offscreenHasWaiting,
@@ -757,6 +767,8 @@ export default function ChatView(props: ChatViewProps) {
     (state) => {
       if (state === null) return;
       void loadTasks(state[0]);
+      if (untrack(archivedTasksLoaded)) void loadArchivedTasks(state[0], true);
+      if (untrack(archivedThreadsLoaded)) void loadArchivedThreads(state[0], true);
     },
   );
   // A Group reply named by a deep link belongs to its Thread. Open that Thread
@@ -1711,6 +1723,17 @@ export default function ChatView(props: ChatViewProps) {
     if (!ports.team.group()) return 0;
     return tasks().filter((task) => task.state !== "canceled").length;
   });
+  const hasArchivedTasks = createMemo(() => {
+    const group = ports.team.group();
+    return group?.has_archived_tasks === true || archivedTasks().length > 0;
+  });
+  const hasAnyTasks = createMemo(() => activeTaskCount() > 0 || hasArchivedTasks());
+  function refreshGroupTasks(group: string) {
+    void loadTasks(group);
+    void loadThreads(group);
+    if (archivedTasksLoaded()) void loadArchivedTasks(group, true);
+    if (archivedThreadsLoaded()) void loadArchivedThreads(group, true);
+  }
   const hasGroupThreads = createMemo(() => {
     if (!ports.team.group()) return false;
     return summaries().length > 0 || streamMessages().length > 0;
@@ -1722,12 +1745,12 @@ export default function ChatView(props: ChatViewProps) {
   const groupSwitchShown = () =>
     showGroupViewSwitch({
       hasThreads: hasGroupThreads(),
-      hasTasks: activeTaskCount() > 0,
+      hasTasks: hasAnyTasks(),
       groupView: groupView(),
     });
   const mobileGroupViewItems = () =>
     groupViewItems({
-      hasTasks: activeTaskCount() > 0,
+      hasTasks: hasAnyTasks(),
       groupView: groupView(),
       hasWaitingThread: hasWaitingGroupThread(),
       unreadThreadCount: unreadThreadList().length,
@@ -1760,8 +1783,7 @@ export default function ChatView(props: ChatViewProps) {
         needs: [],
       });
       if (chatDisposed || ports.team.group()?.id !== groupId) return;
-      void loadTasks(groupId);
-      void loadThreads(groupId);
+      refreshGroupTasks(groupId);
       if (threadId() !== root.id) openThread(root.id);
     } catch (reason) {
       if (!chatDisposed && ports.team.group()?.id === groupId) setTasksError(messageFor(reason));
@@ -1799,8 +1821,7 @@ export default function ChatView(props: ChatViewProps) {
       }
       await ports.workspace.commands.command("task_set_state", { task: task.task, state: "ready" });
       if (chatDisposed || ports.team.group()?.id !== groupId) return;
-      void loadTasks(groupId);
-      void loadThreads(groupId);
+      refreshGroupTasks(groupId);
     } catch (reason) {
       if (!chatDisposed && ports.team.group()?.id === groupId) {
         if (updatedAssignee) void loadTasks(groupId);
@@ -1829,8 +1850,7 @@ export default function ChatView(props: ChatViewProps) {
     }
     const group = ports.team.group();
     if (group) {
-      void loadTasks(group.id);
-      void loadThreads(group.id);
+      refreshGroupTasks(group.id);
     }
     if (result.message !== "") openThread(result.message);
   }
@@ -2051,8 +2071,7 @@ export default function ChatView(props: ChatViewProps) {
     onTaskChanged: () => {
       const group = ports.team.group();
       if (group) {
-        void loadTasks(group.id);
-        void loadThreads(group.id);
+        refreshGroupTasks(group.id);
       }
     },
   };
@@ -2096,7 +2115,7 @@ export default function ChatView(props: ChatViewProps) {
             groupNotifications={groupNotifications}
             groupView={groupView()}
             onGroupView={chooseGroupView}
-            taskCount={activeTaskCount()}
+            taskCount={hasAnyTasks() ? Math.max(activeTaskCount(), 1) : 0}
             hasThreads={hasGroupThreads()}
             unreadThreadCount={unreadThreadList().length}
             hasWaitingThread={hasWaitingGroupThread()}
@@ -2347,6 +2366,18 @@ export default function ChatView(props: ChatViewProps) {
                       <BoardTaskLanes
                         groupReading
                         tasks={tasks()}
+                        archivedTasks={archivedTasks()}
+                        archivedTasksLoaded={archivedTasksLoaded()}
+                        archivedTasksLoading={archivedTasksLoading()}
+                        archivedTasksError={archivedTasksError()}
+                        onLoadArchived={(force) => loadArchivedTasks(group().id, force)}
+                        onArchiveCompleted={async () => {
+                          await ports.workspace.commands.command("task_archive_completed", {
+                            chat: group().id,
+                          });
+                          refreshGroupTasks(group().id);
+                        }}
+                        onCreateTask={() => setTaskForm({ mode: "create" })}
                         titles={taskTitles()}
                         bots={ports.team.bots() ?? []}
                         deletedBots={group().deleted_bots}
@@ -2470,8 +2501,7 @@ export default function ChatView(props: ChatViewProps) {
                         onEdit={(task) => setTaskForm({ mode: "edit", task })}
                         onSetReady={(task) => setGroupTaskReady(task)}
                         onTaskChanged={() => {
-                          void loadTasks(group().id);
-                          void loadThreads(group().id);
+                          refreshGroupTasks(group().id);
                         }}
                       />
                     </div>
@@ -2507,6 +2537,11 @@ export default function ChatView(props: ChatViewProps) {
                     bots={ports.team.bots() ?? []}
                     threads={threadView().threads}
                     tasks={tasks()}
+                    archivedThreads={archivedThreads()}
+                    archivedLoaded={archivedThreadsLoaded()}
+                    archivedLoading={archivedThreadsLoading()}
+                    archivedError={archivedThreadsError()}
+                    onLoadArchived={(force) => loadArchivedThreads(group().id, force)}
                     loaded={threadView().loaded}
                     loading={threadView().loading}
                     error={threadView().error}
@@ -2682,8 +2717,8 @@ export default function ChatView(props: ChatViewProps) {
                     group={group()}
                     thread={thread}
                     threadCache={ports.session.threadCache}
-                    summaries={summaries()}
-                    tasks={tasks()}
+                    summaries={[...summaries(), ...archivedThreads()]}
+                    tasks={[...tasks(), ...archivedTasks()]}
                     titles={taskTitles()}
                     onEditTask={(task, options) =>
                       setTaskForm({
@@ -2695,8 +2730,7 @@ export default function ChatView(props: ChatViewProps) {
                     onTaskChanged={() => {
                       const group = ports.team.group();
                       if (group) {
-                        void loadTasks(group.id);
-                        void loadThreads(group.id);
+                        refreshGroupTasks(group.id);
                       }
                     }}
                     onClose={closeThread}

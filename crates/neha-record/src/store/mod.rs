@@ -37,8 +37,8 @@ pub use write::{
     MemberQuotaWrite, PlannedAppend, PruneEventsReport, QuotaPolicyWrite, ReasoningRow,
     ReasoningSummary, ReasoningWrite, RunMetadataWrite, SecretWrite, StoredChannelConnection,
     StoredChannelDeliveredCard, StoredChannelMissedNotice, StoredPushSubscription, StoredReasoning,
-    StoredRunMetadata, StoredVaultValue, VaultValueWrite, WakeupBaseProvider, WakeupContext,
-    thinking_level_from_text, thinking_level_to_text,
+    StoredRunMetadata, StoredVaultValue, ThreadReadClear, VaultValueWrite, WakeupBaseProvider,
+    WakeupContext, thinking_level_from_text, thinking_level_to_text,
 };
 
 use std::collections::HashMap;
@@ -1049,6 +1049,16 @@ pub trait RecordBackend:
     /// `UpgradeRequired`, so PostgreSQL waits for `migrate-schema --contract`;
     /// SQLite migrates synchronously on open and always allows them.
     fn computer_app_policy_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async { Ok(true) })
+    }
+
+    /// Whether every reader understands schema 84 Thread archive writes
+    /// (`min_reader_version >= 83`).
+    ///
+    /// A schema 83 reader treats `ThreadArchived` as `UpgradeRequired`, so
+    /// PostgreSQL waits for `migrate-schema --contract`; SQLite migrates
+    /// synchronously on open and always allows it.
+    fn thread_archive_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async { Ok(true) })
     }
 

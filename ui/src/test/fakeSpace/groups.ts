@@ -218,9 +218,22 @@ export function groupCommand(
       } satisfies CommandResultMap["group_grant_revoke"];
     }
     case "group_threads_list": {
-      const asked = args as { group: string };
+      const asked = args as {
+        group: string;
+        archived?: "exclude" | "only" | "include";
+      };
+      const filter = asked.archived ?? "exclude";
       return JSON.parse(
-        JSON.stringify(state.groupThreads.filter((summary) => summary.thread.chat === asked.group)),
+        JSON.stringify(
+          state.groupThreads.filter(
+            (summary) =>
+              summary.thread.chat === asked.group &&
+              (filter === "include" ||
+                (filter === "only"
+                  ? summary.thread.archived_at != null
+                  : summary.thread.archived_at == null)),
+          ),
+        ),
       ) satisfies CommandResultMap["group_threads_list"];
     }
   }

@@ -956,6 +956,8 @@ fn apply_to_matches_materialization_for_order_set_btree_and_group_threads() {
         changed_seq: seq(1),
         state_reason: None,
         state_history: None,
+        archived_at: None,
+        state_changed_at: None,
     };
     let thread = |id| crate::state::ThreadView {
         id,
@@ -971,6 +973,7 @@ fn apply_to_matches_materialization_for_order_set_btree_and_group_threads() {
         participants: Vec::new(),
         last_activity: Timestamp::UNIX_EPOCH,
         last_activity_seq: seq(1),
+        archived_at: None,
     };
     let mut base = State::default();
     base.user_order.push(old);

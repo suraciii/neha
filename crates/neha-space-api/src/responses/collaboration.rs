@@ -106,6 +106,51 @@ pub struct GroupArchiveResult {
     pub archived: bool,
 }
 
+/// The Thread an archive or restore changed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct ThreadArchiveResult {
+    /// The Group or standalone Board that holds the Thread.
+    pub chat: Id,
+    /// The Thread's root Message.
+    pub thread: Id,
+    /// True when archived, false when restored.
+    pub archived: bool,
+}
+
+/// The Task an archive or restore changed.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct TaskArchiveResult {
+    /// The Task.
+    pub task: Id,
+    /// True when archived, false when restored.
+    pub archived: bool,
+}
+
+/// One completed Task skipped by a bulk archive, with the reason it stayed
+/// active.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct TaskArchiveSkip {
+    /// The Task left active.
+    pub task: Id,
+    /// Why the Task could not be archived.
+    pub reason: String,
+}
+
+/// What a bulk archive of one container's completed Tasks did.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct TaskArchiveCompletedResult {
+    /// The Group or standalone Board.
+    pub chat: Id,
+    /// The Tasks archived in this command.
+    pub archived: Vec<Id>,
+    /// The completed Tasks left active, with their reasons.
+    pub skipped: Vec<TaskArchiveSkip>,
+}
+
 /// The Group a delete ended.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[ts(export_to = "commands.ts")]

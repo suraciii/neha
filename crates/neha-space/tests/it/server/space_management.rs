@@ -1154,6 +1154,8 @@ async fn a_primary_bot_builds_surveys_and_routes_to_a_solo_board() {
             board: Some(board),
             after_task: None,
             limit: None,
+
+            archived: None,
         },
     )
     .await;
@@ -1344,6 +1346,8 @@ async fn a_primary_bot_builds_surveys_and_routes_to_a_solo_board() {
             board: Some(board),
             after_task: None,
             limit: None,
+
+            archived: None,
         },
     )
     .await;
@@ -1928,6 +1932,8 @@ async fn a_tainted_task_for_a_non_owned_bot_stays_human_under_auto_and_runs_unde
                 board: Some(board),
                 after_task: None,
                 limit: None,
+
+                archived: None,
             },
         )
         .await;
@@ -3536,6 +3542,8 @@ async fn routing_to_a_group_writes_canvas_and_tasks_and_refuses_unassigned_ready
             board: None,
             after_task: None,
             limit: None,
+
+            archived: None,
         },
     )
     .await;

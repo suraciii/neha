@@ -6,7 +6,7 @@
 use thiserror::Error;
 
 /// The schema version this build writes.
-pub const SCHEMA_VERSION: i64 = 83;
+pub const SCHEMA_VERSION: i64 = 84;
 
 /// The Control Plane Host schema version this build writes.
 ///
@@ -231,6 +231,17 @@ pub const COMPUTER_APP_POLICY_SCHEMA_VERSION: i64 = 82;
 /// rollout and offline migration gates copying the table on this version.
 pub const DEFERRED_WAKES_SCHEMA_VERSION: i64 = 83;
 
+/// Space schema version that added the Thread/Task archive columns and the
+/// `ThreadArchived` event.
+///
+/// `threads.archived_at` is the single archive carrier; `tasks.archived_at`
+/// mirrors it for a Task bound 1:1 to the Thread, and `tasks.state_changed_at`
+/// records when the Task last entered a new state. The columns are additive
+/// and nullable, so a schema 83 reader keeps its explicit column lists during
+/// a mixed-version rollout. `ThreadArchived` carries
+/// `#[serde(deny_unknown_fields)]`, so writers must wait for
+/// `min_reader_version` to reach this version before emitting it.
+pub const THREAD_ARCHIVE_SCHEMA_VERSION: i64 = 84;
 const _: () = assert!(COMPUTE_POOLS_SPACE_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(EVENT_RETENTION_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(DIGEST_WATERMARKS_SCHEMA_VERSION <= SCHEMA_VERSION);
@@ -253,6 +264,7 @@ const _: () = assert!(SPACE_LIMITS_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(TASK_STATUS_HONESTY_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(COMPUTER_APP_POLICY_SCHEMA_VERSION <= SCHEMA_VERSION);
 const _: () = assert!(DEFERRED_WAKES_SCHEMA_VERSION <= SCHEMA_VERSION);
+const _: () = assert!(THREAD_ARCHIVE_SCHEMA_VERSION <= SCHEMA_VERSION);
 
 /// Returns the PostgreSQL schema version this process presents during a
 /// mixed-version rollout. Production builds always present [`SCHEMA_VERSION`].

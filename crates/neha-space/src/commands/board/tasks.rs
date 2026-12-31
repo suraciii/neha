@@ -238,6 +238,9 @@ async fn load_managed_task(
     account: &Account,
 ) -> Result<TaskView, ApiError> {
     let view = load_task(store, task_id).await?;
+    if view.archived_at.is_some() {
+        return Err(ApiError::conflict("the Task is archived; restore it first"));
+    }
     let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
     if state.boards.contains_key(&view.group) || !state.groups.contains_key(&view.group) {
         group_post(&state, view.group, account.id)?;
@@ -961,6 +964,19 @@ pub(in crate::commands) async fn task_promote(
             "only a root Message becomes a Task",
         ));
     }
+    if let Some(thread) = context
+        .core
+        .store
+        .reader()
+        .thread(Some(group), message)
+        .await
+        .map_err(store_error)?
+        && thread.archived_at.is_some()
+    {
+        return Err(ApiError::conflict(
+            "the Thread is archived; restore it first",
+        ));
+    }
     if let Some(board) = board {
         let file_ids = projected_message.file_ids();
         return create_task(
@@ -1007,17 +1023,22 @@ pub(in crate::commands) async fn task_promote(
         .core
         .store
         .reader()
-        .tasks_for_groups(&[group], false)
+        .tasks_page_filtered(&[group], None, None, neha::surface::ArchiveFilter::Include)
         .await
         .map_err(store_error)?;
-    let thread_exists = context
+    let thread = context
         .core
         .store
         .reader()
         .thread(Some(group), message)
         .await
         .map_err(store_error)?
-        .is_some();
+        .ok_or_else(|| ApiError::not_found("no such Message"))?;
+    if thread.archived_at.is_some() {
+        return Err(ApiError::conflict(
+            "the Thread is archived; restore it first",
+        ));
+    }
     let (task_id, state, data) = {
         let state = context
             .core
@@ -1025,9 +1046,6 @@ pub(in crate::commands) async fn task_promote(
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         group_post(&state, group, account.id)?;
-        if !thread_exists {
-            return Err(ApiError::not_found("no such Message"));
-        }
         for need in &needs {
             let need = projected_tasks
                 .iter()
@@ -1225,7 +1243,7 @@ pub(in crate::commands) async fn task_update(
             .core
             .store
             .reader()
-            .tasks_for_groups(&[group], false)
+            .tasks_page_filtered(&[group], None, None, neha::surface::ArchiveFilter::Include)
             .await
             .map_err(store_error)?
             .into_iter()
@@ -1275,7 +1293,12 @@ pub(in crate::commands) async fn task_update(
             .core
             .store
             .reader()
-            .tasks_for_groups(&[view.group], false)
+            .tasks_page_filtered(
+                &[view.group],
+                None,
+                None,
+                neha::surface::ArchiveFilter::Include,
+            )
             .await
             .map_err(store_error)?
             .into_iter()
@@ -1400,6 +1423,7 @@ pub(in crate::commands) async fn task_list(
     board: Option<Id>,
     after_task: Option<Id>,
     limit: Option<usize>,
+    archived: Option<neha::surface::ArchiveFilter>,
 ) -> Result<Outcome, ApiError> {
     if limit == Some(0) {
         return Err(ApiError::invalid_argument("limit must be at least 1"));
@@ -1407,6 +1431,7 @@ pub(in crate::commands) async fn task_list(
     let effective_limit = limit
         .unwrap_or(neha::surface::DEFAULT_TASK_LIST_LIMIT)
         .min(neha::surface::MAX_TASK_LIST_LIMIT);
+    let archived = archived.unwrap_or_default();
     let scoped: Result<(Vec<Id>, Option<neha_record::state::BoardView>), ApiError> = {
         let state = context
             .core
@@ -1431,19 +1456,27 @@ pub(in crate::commands) async fn task_list(
                 .collect();
             Ok((groups, Some(view.clone())))
         } else {
-            let groups = state
+            let mut groups = state
                 .groups
                 .values()
                 .filter(|group| state.reads_group(group.id, account.id).is_some())
+                .filter(|group| {
+                    archived != neha::surface::ArchiveFilter::Exclude || !group.archived
+                })
                 .map(|group| group.id)
                 .chain(
                     state
                         .boards
                         .values()
                         .filter(|board| board.standalone && board.grants().can_read(account.id))
+                        .filter(|board| {
+                            archived != neha::surface::ArchiveFilter::Exclude || !board.archived
+                        })
                         .map(|board| board.board),
                 )
-                .collect();
+                .collect::<Vec<_>>();
+            groups.sort_unstable();
+            groups.dedup();
             Ok((groups, None))
         }
     };
@@ -1461,6 +1494,7 @@ pub(in crate::commands) async fn task_list(
         account.id,
         after_task,
         sql_limit,
+        archived,
     )
     .await?;
     if let Some(board) = board {
@@ -2474,6 +2508,8 @@ mod tests {
                 canvas: None,
                 canvas_present: None,
                 deleted_bots: Vec::new(),
+
+                has_archived_tasks: None,
             },
         );
 
@@ -2525,6 +2561,8 @@ mod tests {
                 canvas_present: None,
                 background: None,
                 last_message_preview: None,
+
+                has_archived_tasks: None,
             },
         );
         assert!(
@@ -2675,6 +2713,8 @@ mod tests {
                 canvas_present: None,
                 background: None,
                 last_message_preview: None,
+
+                has_archived_tasks: None,
             },
         );
         assert!(
@@ -2723,6 +2763,8 @@ mod tests {
                 canvas: None,
                 canvas_present: None,
                 deleted_bots: Vec::new(),
+
+                has_archived_tasks: None,
             },
         );
         assert!(

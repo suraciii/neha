@@ -181,6 +181,8 @@ event_kinds! {
         GroupBoardSet(super::GroupBoardSet) => "neha.group.board_set",
         /// A Group saved its shared Markdown Canvas.
         GroupCanvasSaved(super::GroupCanvasSaved) => "neha.group.canvas_saved",
+        /// A Thread was archived or restored.
+        ThreadArchived(super::ThreadArchived) => "neha.thread.archived",
         /// A Task was created.
         TaskCreated(super::TaskCreated) => "neha.task.created",
         /// A Task's labels, assignee, or dependencies changed.

@@ -351,6 +351,8 @@ fn a_group_list_stays_bounded_with_full_canvases() {
             }),
             canvas_present: None,
             last_message_preview: None,
+
+            has_archived_tasks: None,
         })
         .collect();
     assert!(

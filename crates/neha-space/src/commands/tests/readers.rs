@@ -1198,6 +1198,8 @@ async fn board_readers_contract(fixture: &Fixture) {
                 board: None,
                 after_task: None,
                 limit: None,
+
+                archived: None,
             },
         )
         .await;
@@ -1318,6 +1320,8 @@ async fn board_readers_contract(fixture: &Fixture) {
                 board: None,
                 after_task: None,
                 limit: None,
+
+                archived: None,
             },
         )
         .await;
@@ -1403,6 +1407,8 @@ async fn board_readers_contract(fixture: &Fixture) {
                 board: Some(board),
                 after_task: None,
                 limit: None,
+
+                archived: None,
             },
         )
         .await;
@@ -1665,7 +1671,10 @@ async fn content_contract(fixture: &Fixture) {
     let threads = fixture
         .command_ok(
             &base.owner,
-            CommandCall::GroupThreadsList { group: base.group },
+            CommandCall::GroupThreadsList {
+                group: base.group,
+                archived: None,
+            },
         )
         .await;
     let threads = threads.as_array().unwrap();
@@ -1690,7 +1699,10 @@ async fn content_contract(fixture: &Fixture) {
     let threads = fixture
         .command_ok(
             &base.owner,
-            CommandCall::GroupThreadsList { group: base.group },
+            CommandCall::GroupThreadsList {
+                group: base.group,
+                archived: None,
+            },
         )
         .await;
     let root_row = threads
@@ -5247,6 +5259,7 @@ async fn assert_message_pagination_previews_and_bounded_reads(fixture: &Fixture)
                     board: None,
                     after_task,
                     limit: Some(2),
+                    archived: None,
                 },
             )
             .await;

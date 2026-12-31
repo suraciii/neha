@@ -18,6 +18,8 @@ const owner: TaskPermissions = {
   canStop: true,
   canCancel: true,
   canReopen: true,
+  canArchive: false,
+  canUnarchive: false,
 };
 
 const reader: TaskPermissions = {
@@ -31,6 +33,8 @@ const reader: TaskPermissions = {
   canStop: false,
   canCancel: false,
   canReopen: false,
+  canArchive: false,
+  canUnarchive: false,
 };
 
 const base = {

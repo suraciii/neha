@@ -19,6 +19,8 @@ const permissions: TaskPermissions = {
   canStop: true,
   canCancel: true,
   canReopen: true,
+  canArchive: false,
+  canUnarchive: false,
 };
 
 function taskOf(id: string, overrides: Partial<TaskView> = {}): TaskView {

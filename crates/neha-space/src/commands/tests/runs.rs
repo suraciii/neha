@@ -7605,6 +7605,8 @@ mod read_details {
                 canvas: None,
                 canvas_present: None,
                 last_message_preview: None,
+
+                has_archived_tasks: None,
             },
         );
         let mut group_run = details.run.clone();
@@ -8656,6 +8658,8 @@ mod read_details {
                     canvas: None,
                     canvas_present: None,
                     last_message_preview: None,
+
+                    has_archived_tasks: None,
                 },
             );
         }

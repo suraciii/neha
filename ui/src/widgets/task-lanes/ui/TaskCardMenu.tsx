@@ -338,6 +338,40 @@ export default function TaskCardMenu(props: TaskCardMenuProps) {
             onSelect={() => props.onCoding?.(props.task)}
           />
         );
+      case "archive":
+        return (
+          <MenuItem
+            label={t("boards.task.archive")}
+            icon="folder"
+            disabled={busy()}
+            data-task-menu-action="archive"
+            onSelect={() =>
+              void run(() =>
+                props.commands.command("task_archive", {
+                  task: props.task.task,
+                  archived: true,
+                }),
+              )
+            }
+          />
+        );
+      case "unarchive":
+        return (
+          <MenuItem
+            label={t("boards.task.unarchive")}
+            icon="repeat"
+            disabled={busy()}
+            data-task-menu-action="unarchive"
+            onSelect={() =>
+              void run(() =>
+                props.commands.command("task_archive", {
+                  task: props.task.task,
+                  archived: false,
+                }),
+              )
+            }
+          />
+        );
       case "cancel":
         return (
           <MenuItem

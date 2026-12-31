@@ -35,7 +35,7 @@ import {
 import "./GroupThreads.css";
 
 export type DirectoryFilter =
-  "all" | "waiting" | "not_running" | "working" | "unread" | "mine" | "draft";
+  "all" | "waiting" | "not_running" | "working" | "unread" | "mine" | "draft" | "archived";
 
 const FILTERS: readonly DirectoryFilter[] = [
   "all",
@@ -45,6 +45,7 @@ const FILTERS: readonly DirectoryFilter[] = [
   "unread",
   "mine",
   "draft",
+  "archived",
 ];
 
 type RowAvatar =
@@ -67,6 +68,11 @@ interface GroupThreadsProps {
   bots: Bot[];
   threads: ThreadSummary[];
   tasks?: TaskView[];
+  archivedThreads?: ThreadSummary[];
+  archivedLoaded?: boolean;
+  archivedLoading?: boolean;
+  archivedError?: string | null;
+  onLoadArchived?: (force?: boolean) => void | Promise<void>;
   // Whether these Threads came from a successful read. Only a read answer can
   // make an empty list mean "no Threads"; a failure keeps its own state.
   loaded: boolean;
@@ -143,6 +149,14 @@ export default function GroupThreads(props: GroupThreadsProps) {
     }
     return map;
   });
+  const sinkTaskByThread = createMemo(() => {
+    const map = new Map<string, TaskView>();
+    for (const task of props.tasks ?? []) {
+      map.set(task.thread, task);
+      map.set(task.root_message, task);
+    }
+    return map;
+  });
   const uncertain = () => props.connectionUncertain === true;
   const boundTask = (threadId: string) => boundTaskByThread().get(threadId) ?? null;
   const waitingEntry = (threadId: string) =>
@@ -196,10 +210,36 @@ export default function GroupThreads(props: GroupThreadsProps) {
   };
   const unreadCount = createMemo(() => Object.keys(props.unreadThreads ?? {}).length);
 
-  const sortedThreads = createMemo(() => [...props.threads].sort(compareThreadsByLastMessage));
+  const sinksToBottom = (summary: ThreadSummary): boolean => {
+    const id = summary.thread.id;
+    if (waitingEntry(id) !== undefined || isUnread(id)) return false;
+    const task = sinkTaskByThread().get(id);
+    return task !== undefined && (task.state === "completed" || task.state === "canceled");
+  };
+  const sortedThreads = createMemo(() =>
+    [...props.threads].sort((left, right) => {
+      const leftSinks = sinksToBottom(left);
+      const rightSinks = sinksToBottom(right);
+      if (leftSinks !== rightSinks) return leftSinks ? 1 : -1;
+      return compareThreadsByLastMessage(left, right);
+    }),
+  );
+  const archivedSorted = createMemo(() =>
+    [...(props.archivedThreads ?? [])].sort(compareThreadsByLastMessage),
+  );
+  const archivedReady = () =>
+    props.archivedLoaded ??
+    (props.archivedThreads !== undefined || props.onLoadArchived === undefined);
+  createEffect(
+    () => filter(),
+    (kind) => {
+      if (kind === "archived") void props.onLoadArchived?.();
+    },
+  );
   const matches = (summary: ThreadSummary, kind: DirectoryFilter): boolean => {
     const id = summary.thread.id;
     if (kind === "all") return true;
+    if (kind === "archived") return false;
     if (kind === "waiting") return waitingEntry(id) !== undefined;
     if (kind === "not_running") return isNotRunningTaskThread(summary);
     if (kind === "working") return threadIsLive(summary);
@@ -210,7 +250,9 @@ export default function GroupThreads(props: GroupThreadsProps) {
     return (props.drafts?.[id] ?? "").trim() !== "";
   };
   const visibleThreads = createMemo(() =>
-    sortedThreads().filter((summary) => matches(summary, filter())),
+    filter() === "archived"
+      ? archivedSorted()
+      : sortedThreads().filter((summary) => matches(summary, filter())),
   );
   const filterLabel = (kind: DirectoryFilter): string => {
     switch (kind) {
@@ -228,10 +270,14 @@ export default function GroupThreads(props: GroupThreadsProps) {
         return t("group.directory.mine");
       case "draft":
         return t("group.directory.draft");
+      case "archived":
+        return t("group.directory.archived");
     }
   };
   const countFor = (kind: DirectoryFilter) =>
-    sortedThreads().filter((summary) => matches(summary, kind)).length;
+    kind === "archived"
+      ? archivedSorted().length
+      : sortedThreads().filter((summary) => matches(summary, kind)).length;
   const waitingCount = createMemo(() => countFor("waiting"));
   const notRunningCount = createMemo(() => countFor("not_running"));
   const sheetFilters = createMemo(() =>
@@ -568,7 +614,12 @@ export default function GroupThreads(props: GroupThreadsProps) {
       tabindex="-1"
       aria-label={t("group.threads.title", { name: props.group.name })}
     >
-      <Show when={props.loaded && (props.threads.length > 0 || filter() !== "all")}>
+      <Show
+        when={
+          props.loaded &&
+          (props.threads.length > 0 || filter() !== "all" || props.onLoadArchived !== undefined)
+        }
+      >
         <div class="group-reading__bar" data-reading-bar>
           <Show
             when={filter() !== "all"}
@@ -577,11 +628,17 @@ export default function GroupThreads(props: GroupThreadsProps) {
             <button
               type="button"
               class="group-reading__choice group-reading__choice--current"
-              aria-label={`${filterLabel(filter())} ${countFor(filter())} · ${t("group.directory.clearFilter")}`}
+              aria-label={
+                filter() === "archived"
+                  ? `${filterLabel(filter())} · ${t("group.directory.clearFilter")}`
+                  : `${filterLabel(filter())} ${countFor(filter())} · ${t("group.directory.clearFilter")}`
+              }
               onClick={clearFilter}
             >
               <span>{filterLabel(filter())}</span>
-              <span class="group-reading__count">{countFor(filter())}</span>
+              <Show when={filter() !== "archived"}>
+                <span class="group-reading__count">{countFor(filter())}</span>
+              </Show>
               <Icon name="x" size="sm" />
             </button>
           </Show>
@@ -626,38 +683,62 @@ export default function GroupThreads(props: GroupThreadsProps) {
         </div>
       </Show>
       <div class="group-threads__body" data-reading-body ref={bodyEl}>
-        <Show when={props.error}>
+        <Show when={filter() === "archived" ? props.archivedError : props.error}>
           {(said) => (
             <Banner
               tone="error"
               retryLabel={t("group.threads.retry")}
-              onRetry={props.onRetry}
+              onRetry={() => {
+                if (filter() === "archived") void props.onLoadArchived?.(true);
+                else props.onRetry();
+              }}
               class="group-threads__error"
             >
               {said()}
             </Banner>
           )}
         </Show>
-        <Show when={!props.loaded && !props.error && props.loading}>
+        <Show
+          when={
+            filter() === "archived"
+              ? !archivedReady() && !props.archivedError && props.archivedLoading !== false
+              : !props.loaded && !props.error && props.loading
+          }
+        >
           <p class="group-threads__empty" role="status">
             {t("common.loading")}
           </p>
         </Show>
-        <Show when={props.loaded && !props.error && visibleThreads().length === 0}>
-          <div class="group-threads__empty" data-reading-empty>
-            <p>
-              {filter() === "all"
-                ? t("group.threads.empty")
-                : filter() === "waiting"
-                  ? t("group.directory.noRequests")
-                  : t("group.directory.noMatches")}
-            </p>
-            <Show when={filter() !== "all"}>
-              <Button variant="quiet" size="sm" onClick={clearFilter}>
-                {t("group.directory.clearFilter")}
-              </Button>
-            </Show>
-          </div>
+        <Show
+          when={
+            filter() === "archived"
+              ? archivedReady() && !props.archivedError
+              : props.loaded && !props.error
+          }
+        >
+          <Show when={visibleThreads().length === 0}>
+            <div class="group-threads__empty" data-reading-empty>
+              <p>
+                {filter() === "all"
+                  ? t("group.threads.empty")
+                  : filter() === "waiting"
+                    ? t("group.directory.noRequests")
+                    : filter() === "archived"
+                      ? t("group.directory.noArchived")
+                      : t("group.directory.noMatches")}
+              </p>
+              <Show when={filter() !== "all"}>
+                <Button variant="quiet" size="sm" onClick={clearFilter}>
+                  {t("group.directory.clearFilter")}
+                </Button>
+              </Show>
+              <Show when={filter() === "all" && props.onLoadArchived !== undefined}>
+                <Button variant="quiet" size="sm" onClick={() => setFilter("archived")}>
+                  {t("boards.lane.viewArchived")}
+                </Button>
+              </Show>
+            </div>
+          </Show>
         </Show>
         <Show when={visibleThreads().length > 0}>
           <ul class="group-threads__list">
@@ -692,7 +773,9 @@ export default function GroupThreads(props: GroupThreadsProps) {
                     </Show>
                   </span>
                   <span class="group-reading__option-label">{filterLabel(kind)}</span>
-                  <span class="group-reading__count">{countFor(kind)}</span>
+                  <Show when={kind !== "archived"}>
+                    <span class="group-reading__count">{countFor(kind)}</span>
+                  </Show>
                 </button>
               )}
             </For>

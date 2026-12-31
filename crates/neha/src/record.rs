@@ -24,6 +24,7 @@ mod data {
     mod group;
     mod question;
     mod run;
+    mod thread;
     mod vault;
 
     pub(crate) use approvals::decode_approval_requested;
@@ -67,6 +68,7 @@ mod data {
         RunStep, RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction, ShellOutput,
         SkippedCall, SubagentAnswered,
     };
+    pub use thread::{ThreadArchiveSource, ThreadArchived};
     pub use vault::{
         CredentialExpired, VaultAnswered, VaultDeclined, VaultRemoved, VaultRequestGranted,
         VaultRequested, VaultSaved, VaultUpdated, VaultUsed,
@@ -98,10 +100,10 @@ pub use data::{
     RunOrigin, RunPlanned, RunQueued, RunReply, RunResumeReason, RunResumed, RunStarted, RunStatus,
     RunSteered, RunStep, RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction,
     ShellOutput, SkippedCall, SubagentAnswered, TaskCreated, TaskState, TaskStateChanged,
-    TaskTransitionSource, TaskUpdated, VaultAnswered, VaultDeclined, VaultRemoved,
-    VaultRequestGranted, VaultRequested, VaultSaved, VaultUpdated, VaultUsed, WebhookAuthMode,
-    apply_outgoing_draft_override, fallback_task_card_title, parse_automation_time,
-    validate_task_reason, validate_task_title,
+    TaskTransitionSource, TaskUpdated, ThreadArchiveSource, ThreadArchived, VaultAnswered,
+    VaultDeclined, VaultRemoved, VaultRequestGranted, VaultRequested, VaultSaved, VaultUpdated,
+    VaultUsed, WebhookAuthMode, apply_outgoing_draft_override, fallback_task_card_title,
+    parse_automation_time, validate_task_reason, validate_task_title,
 };
 
 #[path = "record/data/mcp.rs"]
@@ -332,6 +334,7 @@ impl EventKind {
             | Self::GroupBotSubscriptionSet
             | Self::GroupBoardSet
             | Self::GroupCanvasSaved
+            | Self::ThreadArchived
             | Self::GroupUpdated
             | Self::BoardCreated
             | Self::BoardUpdated
@@ -873,6 +876,7 @@ impl EventKind {
                 data.validate()?;
                 EventData::GroupCanvasSaved(data)
             }
+            Self::ThreadArchived => EventData::ThreadArchived(decode(data)?),
             Self::TaskCreated => {
                 let data: TaskCreated = decode(data)?;
                 data.validate()?;
@@ -1231,6 +1235,7 @@ impl EventKind {
             | Self::GroupMemberAdded
             | Self::GroupMemberRemoved
             | Self::GroupArchived
+            | Self::ThreadArchived
             | Self::GroupDeleted
             | Self::GroupGrantSet
             | Self::GroupGrantRevoked

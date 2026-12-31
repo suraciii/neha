@@ -1058,6 +1058,16 @@ fn historical_event_fixtures() -> Vec<(EventKind, &'static str, Value)> {
             json!({"group": GROUP, "archived": true}),
         ),
         (
+            EventKind::ThreadArchived,
+            "neha.thread.archived",
+            json!({
+                "chat": GROUP,
+                "thread": ROOT_MESSAGE,
+                "archived": true,
+                "source": "manual",
+            }),
+        ),
+        (
             EventKind::GroupDeleted,
             "neha.group.deleted",
             json!({"group": GROUP, "deleted_by": OWNER, "members": [OTHER_USER]}),
@@ -1915,7 +1925,7 @@ fn every_event_kind_decodes_its_historical_payload_fixture() {
     );
     assert_eq!(
         EventKind::ALL.len(),
-        138,
+        139,
         "update the historical payload fixture table when EventKind changes"
     );
     assert_eq!(

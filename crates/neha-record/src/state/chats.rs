@@ -385,6 +385,7 @@ pub(super) fn apply_thread_message<C: ColdAccess>(
                 participants: vec![message.author],
                 last_activity: message.at,
                 last_activity_seq: message.seq,
+                archived_at: None,
             },
         );
         return Ok(());

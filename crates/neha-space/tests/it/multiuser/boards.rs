@@ -130,7 +130,10 @@ async fn attaching_a_standalone_board_does_not_grant_group_readers_access() {
     assert_eq!(history[1]["thread_id"], json!(thread));
     let threads = command(
         &mut fixture.member,
-        CommandCall::GroupThreadsList { group: board },
+        CommandCall::GroupThreadsList {
+            group: board,
+            archived: None,
+        },
     )
     .await;
     assert_eq!(threads[0]["thread"]["reply_count"], 1);
@@ -478,6 +481,8 @@ async fn promoting_to_a_board_writes_a_new_root_and_preserves_the_source_group()
             board: Some(board),
             after_task: None,
             limit: None,
+
+            archived: None,
         },
     )
     .await;

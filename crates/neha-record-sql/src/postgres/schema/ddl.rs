@@ -887,6 +887,19 @@ pub(crate) const V83_SCHEMA: &[&str] = &[
     "CREATE INDEX IF NOT EXISTS deferred_wakes_chat ON deferred_wakes(space_id, chat_id, thread_key, status)",
 ];
 
+/// The additive schema 84 Thread/Task archive columns and Task state-change
+/// timestamp, also used by `--expand` and convergence.
+///
+/// The columns are nullable: a schema 83 writer keeps its explicit column
+/// lists, and a schema-84 writer fills them only once `min_reader_version`
+/// reaches 84. Existing Tasks inherit their Thread's last activity (or their
+/// creation time) as the fallback state-change time.
+pub(crate) const V84_SCHEMA: &[&str] = &[
+    "ALTER TABLE threads ADD COLUMN IF NOT EXISTS archived_at BIGINT",
+    "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS archived_at BIGINT",
+    "ALTER TABLE tasks ADD COLUMN IF NOT EXISTS state_changed_at BIGINT",
+    "UPDATE tasks SET state_changed_at = COALESCE((SELECT t.last_activity FROM threads t WHERE t.space_id = tasks.space_id AND t.group_id = tasks.group_id AND t.thread_id = tasks.thread_id), created) WHERE state_changed_at IS NULL",
+];
 /// The table locks the schema 69 `Contract` backfill takes before rewriting
 /// each totals table, in the same order as the live writer.
 ///
@@ -1115,6 +1128,9 @@ pub(crate) static FRESH_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
         push(statement);
     }
     for statement in V83_SCHEMA {
+        push(statement);
+    }
+    for statement in V84_SCHEMA {
         push(statement);
     }
     for statement in BASELINE_SPACE_INDEXES {

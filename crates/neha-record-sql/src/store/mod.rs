@@ -14,8 +14,8 @@ pub use neha_record::store::{
     RecordBackend, Routing, RoutingIds, RunMetadataWrite, RunRouting, SecretWrite, StoreError,
     StoreReader, StoredChannelConnection, StoredChannelDeliveredCard, StoredChannelMissedNotice,
     StoredPushSubscription, StoredReasoning, StoredRunMetadata, StoredVaultValue, TaskRouting,
-    ThreadSnapshot, UsageLedger, VaultRequestRouting, VaultValueWrite, WakeupBaseProvider,
-    WakeupContext, projected, thinking_level_from_text, thinking_level_to_text,
+    ThreadReadClear, ThreadSnapshot, UsageLedger, VaultRequestRouting, VaultValueWrite,
+    WakeupBaseProvider, WakeupContext, projected, thinking_level_from_text, thinking_level_to_text,
 };
 
 pub(crate) mod append;
@@ -392,6 +392,25 @@ pub(crate) async fn computer_app_policy_writable(
             let mut q = exec.sql();
             q.push("SELECT min_reader_version FROM neha_schema LIMIT 1");
             Ok(exec.fetch_i64(q).await? >= neha::schema::COMPUTER_APP_POLICY_SCHEMA_VERSION)
+        }
+    }
+}
+
+/// Returns whether schema 84 Thread archive writes may be recorded now.
+///
+/// SQLite migrates synchronously on open, so it always may. PostgreSQL runs a
+/// rolling upgrade: an N-1 reader treats `ThreadArchived` (an Authority
+/// event) as `UpgradeRequired`, so writes wait until
+/// `neha_schema.min_reader_version` reaches schema 84.
+pub(crate) async fn thread_archive_writable(
+    exec: &mut crate::db::DbExec<'_>,
+) -> Result<bool, SqlError> {
+    match exec.dialect() {
+        crate::db::Dialect::Sqlite => Ok(true),
+        crate::db::Dialect::Postgres => {
+            let mut q = exec.sql();
+            q.push("SELECT min_reader_version FROM neha_schema LIMIT 1");
+            Ok(exec.fetch_i64(q).await? >= neha::schema::THREAD_ARCHIVE_SCHEMA_VERSION)
         }
     }
 }

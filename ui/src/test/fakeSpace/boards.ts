@@ -209,7 +209,9 @@ type BoardTaskName =
   | "task_list"
   | "task_show"
   | "task_cancel"
-  | "task_reopen";
+  | "task_reopen"
+  | "task_archive"
+  | "task_archive_completed";
 
 export function boardTaskCommand(
   state: BoardTaskState,
@@ -910,7 +912,12 @@ export function boardTaskCommand(
       return { task: next.task, state: next.state } satisfies CommandResultMap["task_set_state"];
     }
     case "task_list": {
-      const asked = (args ?? {}) as { group?: string | null; board?: string | null };
+      const asked = (args ?? {}) as {
+        group?: string | null;
+        board?: string | null;
+        archived?: "exclude" | "only" | "include";
+      };
+      const archiveFilter = asked.archived ?? "exclude";
       if (asked.group) {
         const group = state.groups.find((known) => known.id === asked.group);
         if (!group || !readsGroup(group)) throw refuse("not_found", "no such Group");
@@ -926,6 +933,19 @@ export function boardTaskCommand(
         const board = state.boards.find((known) => known.board === asked.board);
         if (!board || !readableBoard(board)) throw refuse("not_found", "no such Board");
         tasks = tasks.filter((task) => task.group === board.board);
+      }
+      if (archiveFilter === "exclude") {
+        tasks = tasks.filter((task) => task.archived_at == null);
+        if (!asked.group && !asked.board) {
+          tasks = tasks.filter((task) => {
+            const group = state.groups.find((known) => known.id === task.group);
+            if (group) return !group.archived;
+            const board = helpers.boardFor(task.group);
+            return board?.archived !== true;
+          });
+        }
+      } else if (archiveFilter === "only") {
+        tasks = tasks.filter((task) => task.archived_at != null);
       }
       tasks = [...tasks].sort((left, right) =>
         `${left.created}:${left.task}`.localeCompare(`${right.created}:${right.task}`),
@@ -995,6 +1015,70 @@ export function boardTaskCommand(
         by: account.id,
       });
       return { task: next.task, state: next.state } satisfies CommandResultMap["task_reopen"];
+    }
+    case "task_archive": {
+      const asked = args as { task: string; archived: boolean };
+      const known = state.tasks.find((task) => task.task === asked.task);
+      if (!known) throw refuse("not_found", "no such Task");
+      requireTaskManager(known);
+      requireTaskWritable(known);
+      if (asked.archived && !["completed", "canceled"].includes(known.state)) {
+        throw refuse("conflict", "only a completed or canceled Task can be archived");
+      }
+      const archivedAt = asked.archived ? "2026-01-02T00:00:00.000Z" : undefined;
+      state.tasks = state.tasks.map((task) =>
+        task.task === known.task ? { ...task, archived_at: archivedAt } : task,
+      );
+      emit("neha.thread.archived", {
+        chat: known.group,
+        thread: known.thread,
+        archived: asked.archived,
+        source: "manual",
+      });
+      return {
+        task: known.task,
+        archived: asked.archived,
+      } satisfies CommandResultMap["task_archive"];
+    }
+    case "task_archive_completed": {
+      const asked = args as { chat: string };
+      const group = state.groups.find((known) => known.id === asked.chat);
+      const board = group ? undefined : helpers.boardFor(asked.chat);
+      if (!group && !board) throw refuse("not_found", "no such Group or Board");
+      if (group?.archived === true || board?.archived === true) {
+        throw refuse("conflict", "the container is archived");
+      }
+      const canManage = group
+        ? group.owner === account.id ||
+          account.is_admin ||
+          group.members.some(
+            (member) =>
+              member.member.kind === "user" &&
+              member.member.id === account.id &&
+              member.role === "manage",
+          )
+        : board !== undefined && boardRole(board) === "manage";
+      if (!canManage) throw refuse("forbidden", "only a manager archives completed Tasks");
+      const archived: string[] = [];
+      const archivedAt = "2026-01-02T00:00:00.000Z";
+      state.tasks = state.tasks.map((task) => {
+        if (task.group === asked.chat && task.state === "completed" && task.archived_at == null) {
+          archived.push(task.task);
+          emit("neha.thread.archived", {
+            chat: task.group,
+            thread: task.thread,
+            archived: true,
+            source: "manual",
+          });
+          return { ...task, archived_at: archivedAt };
+        }
+        return task;
+      });
+      return {
+        chat: asked.chat,
+        archived,
+        skipped: [],
+      } satisfies CommandResultMap["task_archive_completed"];
     }
   }
 }

@@ -873,6 +873,8 @@ mod tests {
             changed_seq: Seq::ZERO,
             state_reason: None,
             state_history: None,
+            archived_at: None,
+            state_changed_at: None,
         }
     }
 
@@ -1274,6 +1276,8 @@ mod proptests {
                 changed_seq: neha::seq::Seq::ZERO,
                 state_reason: None,
                 state_history: None,
+                archived_at: None,
+                state_changed_at: None,
             };
             let delivery = has_delivery.then(Id::new);
             let process_wake = has_process_wake.then(Id::new);

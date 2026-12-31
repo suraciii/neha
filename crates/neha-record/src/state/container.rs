@@ -135,6 +135,8 @@ mod tests {
             canvas: None,
             canvas_present: Some(false),
             deleted_bots: Vec::new(),
+
+            has_archived_tasks: None,
         }
     }
 
@@ -189,6 +191,8 @@ mod tests {
                 canvas: None,
                 canvas_present: None,
                 last_message_preview: None,
+
+                has_archived_tasks: None,
             },
         );
         state.boards.insert(board, view);

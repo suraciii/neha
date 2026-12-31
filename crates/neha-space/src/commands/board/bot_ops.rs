@@ -429,6 +429,8 @@ async fn write_bot_tasks(
                         changed_seq: neha::seq::Seq::ZERO,
                         state_reason: None,
                         state_history: None,
+                        archived_at: None,
+                        state_changed_at: None,
                     },
                 )
             })
@@ -740,6 +742,17 @@ pub(crate) async fn attach_from_bot(
             writable.is_shared,
         )
     };
+    let thread = store
+        .reader()
+        .thread(Some(group), thread_root)
+        .await
+        .map_err(store_error)?
+        .ok_or_else(|| ApiError::not_found("no such Thread root Message"))?;
+    if thread.archived_at.is_some() {
+        return Err(ApiError::conflict(
+            "the Thread is archived; restore it first",
+        ));
+    }
     let expected = neha_loop::tools::TaskCall::Attach {
         group: cross_container.then_some(group),
         thread: explicit_thread,
@@ -767,7 +780,7 @@ pub(crate) async fn attach_from_bot(
     }
     let projected_tasks = store
         .reader()
-        .tasks_for_groups(&[group], false)
+        .tasks_page_filtered(&[group], None, None, neha::surface::ArchiveFilter::Include)
         .await
         .map_err(store_error)?;
     if let Some(existing) = projected_tasks
@@ -1053,6 +1066,9 @@ pub(crate) async fn set_state_from_bot(
         ));
     }
     let view = load_task(store, task_id).await?;
+    if view.archived_at.is_some() {
+        return Err(ApiError::conflict("the Task is archived; restore it first"));
+    }
     if view.group != group {
         return Err(ApiError::not_found("no such Task in this Group or Board"));
     }
@@ -1500,6 +1516,9 @@ pub(crate) async fn settle_from_bot(
         }
     }
     let view = load_task(store, task_id).await?;
+    if view.archived_at.is_some() {
+        return Err(ApiError::conflict("the Task is archived; restore it first"));
+    }
     if view.active_run != Some(run) || view.claimed_by != Some(bot) {
         return Err(ApiError::forbidden("this Run does not own the Task"));
     }
@@ -1531,6 +1550,9 @@ pub(crate) async fn settle_from_bot(
     ];
     {
         let view = load_task(store, task_id).await?;
+        if view.archived_at.is_some() {
+            return Err(ApiError::conflict("the Task is archived; restore it first"));
+        }
         // The Run gives up a claim whose participants all end with it: the
         // record has to name them, or the Task keeps its claim until a retry
         // can.
@@ -1632,6 +1654,9 @@ pub(crate) async fn complete_from_bot(
         return Err(ApiError::conflict("the Run already ended"));
     }
     let view = load_task(store, task_id).await?;
+    if view.archived_at.is_some() {
+        return Err(ApiError::conflict("the Task is archived; restore it first"));
+    }
     if view.group != group {
         return Err(ApiError::not_found("no such Task in this Group or Board"));
     }

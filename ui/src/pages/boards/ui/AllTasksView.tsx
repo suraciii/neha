@@ -55,6 +55,10 @@ import "./AllTasksView.css";
 // where the reader left them.
 export default function AllTasksView(props: AllTasksViewProps) {
   const [tasks, setTasks] = createSignal<TaskView[]>([]);
+  const [archivedTasks, setArchivedTasks] = createSignal<TaskView[]>([]);
+  const [archivedTasksLoaded, setArchivedTasksLoaded] = createSignal(false);
+  const [archivedTasksLoading, setArchivedTasksLoading] = createSignal(false);
+  const [archivedTasksError, setArchivedTasksError] = createSignal<string | null>(null);
   const [titles, setTitles] = createSignal<Record<string, string>>({});
   const [replyCounts, setReplyCounts] = createSignal<Record<string, number>>({});
   const [threadSummaries, setThreadSummaries] = createSignal<Record<string, ThreadSummary>>({});
@@ -75,6 +79,7 @@ export default function AllTasksView(props: AllTasksViewProps) {
   } | null>(null);
   const settingReadyTasks = new Set<string>();
   let generation = 0;
+  let archivedGeneration = 0;
   let disposed = false;
   let filterTrigger: HTMLButtonElement | undefined;
   let filterPanel: HTMLDivElement | undefined;
@@ -82,6 +87,7 @@ export default function AllTasksView(props: AllTasksViewProps) {
   onCleanup(() => {
     disposed = true;
     generation += 1;
+    archivedGeneration += 1;
   });
 
   const processList = createProcessList(props.commands, () => ({ all: true }));
@@ -333,6 +339,24 @@ export default function AllTasksView(props: AllTasksViewProps) {
     void load();
   }
 
+  async function loadArchivedTasks(force = false): Promise<void> {
+    if (!force && (untrack(archivedTasksLoaded) || untrack(archivedTasksLoading))) return;
+    const current = ++archivedGeneration;
+    setArchivedTasksLoading(true);
+    setArchivedTasksError(null);
+    try {
+      const answer = await props.commands.command("task_list", { archived: "only" });
+      if (current !== archivedGeneration) return;
+      setArchivedTasks(Array.isArray(answer) ? answer : []);
+      setArchivedTasksLoaded(true);
+      setArchivedTasksLoading(false);
+    } catch (reason) {
+      if (current !== archivedGeneration) return;
+      setArchivedTasksError(messageFor(reason));
+      setArchivedTasksLoading(false);
+    }
+  }
+
   createEffect(
     () => [props.events(), props.openings()] as const,
     () => {
@@ -492,6 +516,15 @@ export default function AllTasksView(props: AllTasksViewProps) {
         <Show when={showList()}>
           <BoardTaskLanes
             tasks={tasks()}
+            archivedTasks={archivedTasks()}
+            archivedTasksLoaded={archivedTasksLoaded()}
+            archivedTasksLoading={archivedTasksLoading()}
+            archivedTasksError={archivedTasksError()}
+            onLoadArchived={
+              tasks().length > 0 || archivedTasksLoaded()
+                ? (force) => loadArchivedTasks(force)
+                : undefined
+            }
             titles={titles()}
             bots={props.bots}
             filter={filter()}
@@ -522,6 +555,7 @@ export default function AllTasksView(props: AllTasksViewProps) {
             onSetReady={(task) => setTaskReady(task)}
             onTaskChanged={() => {
               void load();
+              if (archivedTasksLoaded()) void loadArchivedTasks(true);
             }}
             showOpenSource
             onOpenSource={openSource}

@@ -198,6 +198,22 @@ function applyGroupEvent(host: GroupEventHost, event: RecordEvent): boolean {
 }
 
 export function applyGroupBoardEvent(host: GroupEventHost, event: RecordEvent): boolean {
+  if (event.kind === "neha.thread.archived") {
+    const data = event.data as { chat?: unknown; archived?: unknown };
+    if (typeof data.chat === "string" && data.archived === true) {
+      const current = host.read().groups.find((group) => group.id === data.chat);
+      if (current !== undefined && current.has_archived_tasks !== true) {
+        const group = { ...current, has_archived_tasks: true };
+        host.write(
+          host.read().groups.map((known) => (known.id === data.chat ? group : known)),
+          host.read().activeGroup?.id === data.chat ? group : undefined,
+        );
+      }
+    }
+    host.taskChanged();
+    host.refreshGroups();
+    return true;
+  }
   if (isTaskBoardEvent(event.kind)) {
     host.taskChanged();
     if (event.kind.startsWith("neha.board.")) host.boardChanged();

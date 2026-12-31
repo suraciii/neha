@@ -1205,46 +1205,115 @@ pub(crate) async fn board_delete(
     Ok(outcome)
 }
 
-pub(in crate::commands) fn board_list(
+fn board_task_scope(state: &State, board: &BoardView) -> Vec<Id> {
+    let mut groups: Vec<Id> = state
+        .groups
+        .values()
+        .filter(|group| group.board_id == Some(board.board))
+        .map(|group| group.id)
+        .collect();
+    if board.standalone {
+        groups.push(board.board);
+    }
+    groups
+}
+
+pub(in crate::commands) async fn board_list(
     context: &BoardEnv<'_>,
     account: &Account,
     archived: bool,
 ) -> Result<Outcome, ApiError> {
-    read_json(context.core.state, |state| {
-        let mut boards = state
+    let (mut boards, scopes) = {
+        let state = context
+            .core
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let mut boards = Vec::new();
+        let mut scopes: HashMap<Id, Vec<Id>> = HashMap::new();
+        for board in state
             .boards
             .values()
             .filter(|board| board.archived == archived)
-            .filter(|board| crate::board::readable(state, board, account.id, account.administers()))
-            .map(BoardView::listed)
-            .collect::<Vec<_>>();
-        boards.sort_by_key(|board| (board.created, board.board));
-        Ok(boards)
-    })
+            .filter(|board| {
+                crate::board::readable(&state, board, account.id, account.administers())
+            })
+        {
+            boards.push(board.listed());
+            scopes.insert(board.board, board_task_scope(&state, board));
+        }
+        (boards, scopes)
+    };
+    let mut all: Vec<Id> = scopes.values().flatten().copied().collect();
+    all.sort_unstable();
+    all.dedup();
+    let archived_groups = context
+        .core
+        .store
+        .reader()
+        .archived_task_groups(&all)
+        .await
+        .map_err(store_error)?;
+    for board in &mut boards {
+        if scopes
+            .get(&board.board)
+            .is_some_and(|groups| groups.iter().any(|group| archived_groups.contains(group)))
+        {
+            board.has_archived_tasks = Some(true);
+        }
+    }
+    boards.sort_by_key(|board| (board.created, board.board));
+    Outcome::read(boards)
 }
 
-pub(in crate::commands) fn board_show(
+pub(in crate::commands) async fn board_show(
     context: &BoardEnv<'_>,
     account: &Account,
     board: Id,
 ) -> Result<Outcome, ApiError> {
-    read(context.core.state, |state| {
+    let (mut board, scope) = {
+        let state = context
+            .core
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
         let mut board = state
             .boards
             .get(&board)
             .cloned()
             .ok_or_else(|| ApiError::not_found("no such Board"))?;
-        if !crate::board::readable(state, &board, account.id, account.administers()) {
+        if !crate::board::readable(&state, &board, account.id, account.administers()) {
             return Err(ApiError::not_found("no such Board"));
         }
-        if board.standalone {
-            board.canvas_present = Some(
-                board
-                    .canvas
-                    .as_ref()
-                    .is_some_and(|canvas| !canvas.content.trim().is_empty()),
-            );
+        let scope = board_task_scope(&state, &board);
+        board.canvas_present = board.standalone.then(|| {
+            board
+                .canvas
+                .as_ref()
+                .is_some_and(|canvas| !canvas.content.trim().is_empty())
+        });
+        (board, scope)
+    };
+    if !scope.is_empty() {
+        let archived = context
+            .core
+            .store
+            .reader()
+            .archived_task_groups(&scope)
+            .await
+            .map_err(store_error)?;
+        if !archived.is_empty() {
+            board.has_archived_tasks = Some(true);
         }
-        Ok(json!(board))
+    }
+    crate::commands::read_json(context.core.state, |state| {
+        let current = state
+            .boards
+            .get(&board.board)
+            .ok_or_else(|| ApiError::not_found("no such Board"))?;
+        if !crate::board::readable(state, current, account.id, account.administers()) {
+            return Err(ApiError::not_found("no such Board"));
+        }
+        Ok(board)
     })
 }

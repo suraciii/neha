@@ -264,7 +264,8 @@ pub(super) async fn read_state_list(
             .map_err(store_error)?
         {
             let key = (snap.thread.chat, snap.thread.id);
-            if thread_marks.get(&key).is_some_and(|row| row.manual_unread)
+            if snap.thread.archived_at.is_none()
+                && thread_marks.get(&key).is_some_and(|row| row.manual_unread)
                 && present_threads.insert(key)
             {
                 active_threads
@@ -1000,6 +1001,149 @@ mod tests {
         assert!(
             marked.marked.is_empty(),
             "read_mark_all_threads must not re-mark already-read Threads past 2,000 rows: {:?}",
+            marked.marked
+        );
+    }
+
+    #[tokio::test]
+    async fn archived_thread_is_excluded_from_read_state_and_mark_all() {
+        let space = TestSpace::open().await;
+        let owner = space
+            .plane
+            .identity
+            .create_delegated_account(crate::seam::DELEGATED_ISSUER, "owner", "Ada", Role::Owner)
+            .await
+            .unwrap();
+        let member = space
+            .plane
+            .identity
+            .create_delegated_account(
+                crate::seam::DELEGATED_ISSUER,
+                "member",
+                "Grace",
+                Role::Member,
+            )
+            .await
+            .unwrap();
+        let group = Id::new();
+        let root = Id::new();
+        let plain = Id::new();
+        space
+            .plane
+            .store
+            .append(AppendRequest::new(
+                Id::new(),
+                "read-state-archive:setup",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner.id),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(member.id),
+                        json!({"display_name": "Grace", "is_admin": false}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupCreated,
+                        Author::User(owner.id),
+                        json!({"group": group, "owner": owner.id, "name": "Ops"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupMemberAdded,
+                        Author::User(owner.id),
+                        json!({
+                            "group": group,
+                            "member": {"kind": "user", "id": member.id},
+                            "added_by": owner.id,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner.id),
+                        json!({"message": root, "chat": group, "text": "root topic"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner.id),
+                        json!({"message": plain, "chat": group, "text": "plain topic"}),
+                    ),
+                ],
+            ))
+            .await
+            .unwrap();
+        let now = Timestamp::now();
+        let baseline_seq = space.plane.store.last_seq().await.unwrap();
+        space
+            .plane
+            .store
+            .ensure_read_baseline(owner.id, baseline_seq, now)
+            .await
+            .unwrap();
+        space
+            .plane
+            .store
+            .append(AppendRequest::new(
+                Id::new(),
+                "read-state-archive:reply-and-archive",
+                vec![
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(member.id),
+                        json!({
+                            "message": Id::new(),
+                            "chat": group,
+                            "reply_to": root,
+                            "text": "unread reply in an archived thread",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ThreadArchived,
+                        Author::User(owner.id),
+                        json!({
+                            "chat": group,
+                            "thread": root,
+                            "archived": true,
+                            "source": "manual",
+                        }),
+                    ),
+                ],
+            ))
+            .await
+            .unwrap();
+        let ctx = space.context();
+        let listed: ReadStateListResult = serde_json::from_value(
+            read_state_list(&ctx.preferences_env(), &owner)
+                .await
+                .unwrap()
+                .result,
+        )
+        .unwrap();
+        let group_state = listed
+            .conversations
+            .iter()
+            .find(|conv| conv.conversation == group)
+            .expect("active group present in read_state_list");
+        assert!(
+            group_state.unread_threads.is_empty(),
+            "archived Thread must not surface as unread: {:?}",
+            group_state.unread_threads
+        );
+        assert!(
+            !group_state.has_unread,
+            "archived Thread must not make the Group unread"
+        );
+        let marked: ReadMarkAllThreadsResult = serde_json::from_value(
+            read_mark_all_threads(&ctx.preferences_env(), &owner, group)
+                .await
+                .unwrap()
+                .result,
+        )
+        .unwrap();
+        assert!(
+            marked.marked.is_empty(),
+            "mark-all-threads must skip archived Threads: {:?}",
             marked.marked
         );
     }

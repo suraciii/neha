@@ -375,7 +375,12 @@ impl ProjectionTable {
             Self::Messages => matches!(column, "at" | "seq" | "all_bots" | "compacted"),
             Self::Threads => matches!(
                 column,
-                "created" | "created_seq" | "reply_count" | "last_activity" | "last_activity_seq"
+                "created"
+                    | "created_seq"
+                    | "reply_count"
+                    | "last_activity"
+                    | "last_activity_seq"
+                    | "archived_at"
             ),
             Self::Files | Self::FileScopes => matches!(column, "size" | "at" | "seq"),
             Self::Runs => matches!(
@@ -434,7 +439,10 @@ impl ProjectionTable {
                 matches!(column, "published_at" | "updated_at" | "revoked_at" | "seq")
             }
             Self::Compactions => matches!(column, "up_to_seq" | "seq"),
-            Self::Tasks => matches!(column, "created" | "changed_seq" | "external_taint"),
+            Self::Tasks => matches!(
+                column,
+                "created" | "changed_seq" | "external_taint" | "archived_at" | "state_changed_at"
+            ),
             Self::AutomationFirings => matches!(column, "scheduled_at" | "fired_at" | "seq"),
             Self::GroupBotActivity => matches!(column, "last_seq"),
             Self::Memories => matches!(column, "author_bot" | "at" | "seq" | "superseded"),

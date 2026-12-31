@@ -497,6 +497,8 @@ mod tests {
             canvas: None,
             canvas_present: None,
             last_message_preview: None,
+
+            has_archived_tasks: None,
         }
     }
 
@@ -516,6 +518,8 @@ mod tests {
             deleted_bots: Vec::new(),
             canvas: None,
             canvas_present: None,
+
+            has_archived_tasks: None,
         }
     }
 

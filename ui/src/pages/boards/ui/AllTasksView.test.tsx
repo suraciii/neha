@@ -1051,6 +1051,42 @@ describe("AllTasksView quick menu", () => {
     expect(command).toHaveBeenCalledWith("task_update", { task: "t-draft", assignee: "bot-1" });
     expect(command).toHaveBeenCalledWith("task_set_state", { task: "t-draft", state: "ready" });
   });
+  it("opens archived Tasks from the All Tasks archive entry", async () => {
+    const active = task("t-active", "launch", { state: "ready", title: "Active work" });
+    const archived = task("t-archived", "launch", {
+      state: "completed",
+      title: "Old work",
+      archived_at: "2026-01-02T00:00:00.000Z",
+    });
+    const command = vi.fn(async (name: string, args?: Record<string, unknown>) => {
+      if (name === "task_list") {
+        return args?.archived === "only" ? [archived] : [active];
+      }
+      if (name === "group_threads_list") return [];
+      throw new Error(`unexpected ${name}`);
+    });
+    const view = render(() => (
+      <AllTasksView
+        {...baseProps}
+        commands={{ command } as unknown as Commands}
+        attention={() => []}
+        events={() => 0}
+        openings={() => 0}
+        onOpenTask={() => {}}
+      />
+    ));
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-task="t-active"]')).toBeTruthy(),
+    );
+    const entry = await waitFor(() =>
+      view.getByRole<HTMLButtonElement>("button", { name: "View archived" }),
+    );
+    flush(() => fireEvent.click(entry));
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-archived-task="t-archived"]')).toBeTruthy(),
+    );
+    expect(command).toHaveBeenCalledWith("task_list", { archived: "only" });
+  });
 
   it("reloads on live active_runs or background changes for referenced Groups without double-loading on mount", async () => {
     const otherGroup: Group = {

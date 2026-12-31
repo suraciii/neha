@@ -1227,6 +1227,14 @@ macro_rules! common_record_backend_methods {
         })
     }
 
+    fn thread_archive_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async move {
+            self.read_op(move |mut exec| Box::pin(async move { crate::store::thread_archive_writable(&mut exec).await }))
+                .await
+                .map_err(StoreError::from)
+        })
+    }
+
 
     fn task_status_honesty_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
         Box::pin(async move {

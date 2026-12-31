@@ -3716,6 +3716,7 @@ fn a_bot_shell_lists_threads_with_paging_flags() {
                 group,
                 group_option,
                 board,
+                archived,
                 limit,
                 before_seq,
                 json,
@@ -3735,6 +3736,7 @@ fn a_bot_shell_lists_threads_with_paging_flags() {
     assert!(group.is_none());
     assert!(group_option.is_none());
     assert!(board.is_none());
+    assert!(archived.is_none());
     assert_eq!(limit, Some(5));
     assert_eq!(before_seq, Some(Seq::from_i64(42).unwrap()));
     assert!(json);
@@ -3795,6 +3797,45 @@ fn a_bot_shell_lists_threads_with_paging_flags() {
         ])
         .is_err()
     );
+}
+
+#[test]
+fn task_and_thread_lists_accept_an_archive_filter() {
+    use neha::surface::ArchiveFilter;
+
+    let Top::Task {
+        command: super::board::TaskCommand::List { archived, .. },
+    } = parse(&["task", "list", "--archived", "only"])
+    else {
+        panic!("expected task list");
+    };
+    assert_eq!(archived, Some(ArchiveFilter::Only));
+
+    let Top::Task {
+        command: super::board::TaskCommand::List { archived, .. },
+    } = parse(&["task", "list"])
+    else {
+        panic!("expected task list");
+    };
+    assert_eq!(archived, None);
+
+    let Top::Thread {
+        command: super::chats::ThreadCommand::List { archived, .. },
+    } = parse(&["thread", "list", "--archived", "include"])
+    else {
+        panic!("expected thread list");
+    };
+    assert_eq!(archived, Some(ArchiveFilter::Include));
+
+    for args in [
+        ["task", "list", "--archived", "all"],
+        ["thread", "list", "--archived", "all"],
+    ] {
+        assert!(
+            Cli::try_parse_from(std::iter::once("neha").chain(args)).is_err(),
+            "unknown archive filter is rejected: {args:?}"
+        );
+    }
 }
 
 #[test]
@@ -4959,6 +5000,7 @@ fn cli_exposes_every_user_facing_command_call() {
             GroupGrantRevoke { .. },
             GroupBotSubscribe { .. },
             GroupThreadsList { .. },
+            ThreadArchive { .. },
             GroupMemberAdd { .. },
             GroupMemberRemove { .. },
             GroupLeave { .. },
@@ -4973,6 +5015,8 @@ fn cli_exposes_every_user_facing_command_call() {
             TaskCancel { .. },
             TaskReopen { .. },
             TaskComplete { .. },
+            TaskArchive { .. },
+            TaskArchiveCompleted { .. },
             BoardCreate { .. },
             BoardGrantSet { .. },
             BoardGrantRevoke { .. },

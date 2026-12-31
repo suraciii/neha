@@ -331,6 +331,8 @@ fn fixture() -> Fixture {
         participants: vec![Author::User(member)],
         last_activity: Timestamp::UNIX_EPOCH,
         last_activity_seq: Seq::from_i64(1).unwrap(),
+
+        archived_at: None,
     };
     let mut cold = ColdSnapshot {
         pages: HashMap::from([(page, page_record)]),
@@ -665,7 +667,8 @@ fn reference_rule(kind: EventKind) -> Kind {
         EventKind::MessageAdded
         | EventKind::FileAdded
         | EventKind::FileDeleted
-        | EventKind::ChatCompacted => Kind::ConversationStream,
+        | EventKind::ChatCompacted
+        | EventKind::ThreadArchived => Kind::ConversationStream,
         EventKind::PageCreated
         | EventKind::PageSaved
         | EventKind::PageRenamed
@@ -756,7 +759,7 @@ fn reference_rule(kind: EventKind) -> Kind {
 
 #[test]
 fn every_event_kind_has_one_reference_rule() {
-    assert_eq!(EventKind::ALL.len(), 138);
+    assert_eq!(EventKind::ALL.len(), 139);
     for kind in EventKind::ALL {
         assert_eq!(of(*kind), reference_rule(*kind), "{kind:?}");
     }

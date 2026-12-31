@@ -5,6 +5,7 @@ use neha::record::{
     Author, BoardArchived, BoardCanvasSaved, BoardCreated, BoardDeleted, BoardGrantRevoked,
     BoardGrantSet, BoardUpdated, Event, GroupBoardSet, GroupMemberRef, GroupPrincipal, GroupRole,
     NotificationScope, TaskCreated, TaskState, TaskStateChanged, TaskTransitionSource, TaskUpdated,
+    ThreadArchived,
 };
 use std::collections::HashSet;
 
@@ -181,6 +182,15 @@ where
         "a Task belongs to a root Message of its Group",
     )?;
     let thread = message.thread_id.unwrap_or(message.id);
+    if required(
+        cold.group_thread(data.group, thread),
+        "a Task belongs to a Thread of its Group",
+    )?
+    .archived_at
+    .is_some()
+    {
+        return Err("a Task cannot be created in an archived Thread".to_owned());
+    }
     if !matches!(
         data.state,
         TaskState::Draft | TaskState::Waiting | TaskState::Ready | TaskState::InProgress
@@ -223,6 +233,7 @@ where
         created: event.at,
         changed_seq: event.seq,
         state_reason: None,
+        state_changed_at: Some(event.at),
         state_history: Some(vec![TaskStateTransition {
             seq: event.seq,
             at: event.at,
@@ -237,6 +248,7 @@ where
             },
             reason: None,
         }]),
+        archived_at: None,
     };
     cold.insert_task(data.task, task);
     unlock(cold);
@@ -336,6 +348,7 @@ where
             optional(cold.task(need))?.is_some_and(|need| need.state == TaskState::Completed);
     }
     let task = required(cold.task_mut(&data.task), "a changed Task must exist")?;
+    task.state_changed_at = Some(event.at);
     let previous = task.state;
     let previous_reason = task.state_reason.clone();
     let source = transition_source(data.source, event.author);
@@ -448,6 +461,87 @@ where
     Ok(())
 }
 
+/// Applies one `neha.thread.archived` event, including restoration.
+///
+/// The Thread is the single archive carrier: a Task bound 1:1 to the Thread
+/// mirrors its `archived_at` here in the same transaction and keeps its own
+/// lifecycle state unchanged.
+pub(super) fn apply_thread_archived<S, C>(
+    state: &mut S,
+    cold: &mut C,
+    event: &Event,
+    data: ThreadArchived,
+) -> Result<(), String>
+where
+    S: StateAccess,
+    C: ColdAccess,
+{
+    let Author::User(actor) = event.author else {
+        return Err("a Thread is archived by a User".to_owned());
+    };
+    if event.acting.is_some() || state.user(&actor).is_none() {
+        return Err("a Thread archive author must be an existing User".to_owned());
+    }
+    if !state.is_threaded_container(data.chat) {
+        return Err("an archived Thread belongs to a known Group or Board".to_owned());
+    }
+    if state.container_archived(data.chat) {
+        return Err("a Thread cannot change archive state in an archived container".to_owned());
+    }
+    let (root_author, archived_at) = {
+        let thread = required(
+            cold.group_thread(data.chat, data.thread),
+            "an archived Thread must exist",
+        )?;
+        (
+            thread.author,
+            if data.archived {
+                Some(thread.archived_at.unwrap_or(event.at))
+            } else {
+                None
+            },
+        )
+    };
+    let bound_task = cold
+        .tasks()
+        .find(|task| task.group == data.chat && task.thread == data.thread)
+        .map(|task| (task.task, task.owner, task.state));
+    let role = state.container_role(data.chat, actor);
+    let may_post = role.is_some_and(|role| {
+        role.includes(neha::record::GroupRole::Post)
+            || role.includes(neha::record::GroupRole::Manage)
+    });
+    let may_manage = role.is_some_and(|role| role.includes(neha::record::GroupRole::Manage));
+    if data.archived {
+        let allowed = match bound_task {
+            Some((_, owner, _)) => owner == actor || may_manage,
+            None => matches!(root_author, Author::User(id) if id == actor) || may_manage,
+        };
+        if !allowed {
+            return Err(
+                "only the Task owner, the Thread initiator, or a manager changes its archive state"
+                    .to_owned(),
+            );
+        }
+        if let Some((_, _, state)) = bound_task
+            && !matches!(state, TaskState::Completed | TaskState::Canceled)
+        {
+            return Err("only a completed or canceled Task can be archived".to_owned());
+        }
+    } else if !may_post && !may_manage {
+        return Err("only a member who may post restores an archived Thread".to_owned());
+    }
+    required(
+        cold.group_thread_mut(data.chat, data.thread),
+        "an archived Thread must exist",
+    )?
+    .archived_at = archived_at;
+    if let Some((task_id, _, _)) = bound_task {
+        required(cold.task_mut(&task_id), "an archived Task must exist")?.archived_at = archived_at;
+    }
+    Ok(())
+}
+
 /// Applies one `neha.board.created` event.
 pub(super) fn apply_board_created<S, C>(
     state: &mut S,
@@ -488,6 +582,7 @@ where
             members,
             everyone: None,
             archived: false,
+            has_archived_tasks: None,
             canvas: None,
             canvas_present: None,
             deleted_bots: Vec::new(),
@@ -1263,6 +1358,8 @@ mod tests {
             changed_seq: neha::seq::Seq::ZERO,
             state_reason: None,
             state_history: None,
+            archived_at: None,
+            state_changed_at: None,
         }
     }
 
@@ -2096,5 +2193,41 @@ mod honest_lifecycle_tests {
             TaskTransitionSource::User
         );
         let _ = Seq::ZERO;
+    }
+
+    #[test]
+    fn task_created_refuses_an_archived_thread() {
+        let mut state = ReplayState::default();
+        let owner = Id::new();
+        a_user(&mut state, owner, 1);
+        let (group, thread) = a_thread(&mut state, owner, 2);
+        state
+            .apply(&event(
+                EventKind::ThreadArchived,
+                Author::User(owner),
+                json!({"chat": group, "thread": thread, "archived": true}),
+                12,
+            ))
+            .unwrap();
+        let task = Id::new();
+        let error = state
+            .apply(&event(
+                EventKind::TaskCreated,
+                Author::User(owner),
+                json!({
+                    "task": task,
+                    "group": group,
+                    "root_message": thread,
+                    "owner": owner,
+                    "state": "ready",
+                }),
+                13,
+            ))
+            .unwrap_err();
+        assert!(
+            error.contains("archived Thread"),
+            "the reducer refuses a Task on an archived Thread: {error}"
+        );
+        assert!(state.task(task).is_none());
     }
 }

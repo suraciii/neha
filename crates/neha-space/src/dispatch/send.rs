@@ -20,7 +20,10 @@ use std::time::Instant;
 
 use neha::error::ErrorCode;
 use neha::id::Id;
-use neha::record::{Author, EventDraft, EventKind, GroupBotSubscription, GroupRole, InFlightMode};
+use neha::record::{
+    Author, EventDraft, EventKind, GroupBotSubscription, GroupRole, InFlightMode,
+    ThreadArchiveSource, ThreadArchived,
+};
 use neha::routing::{PublicSnapshotKind, classify_public_snapshot_path};
 use neha::surface::{CommandCall, DispatchTarget, MessageSend, MessageSendResult};
 use reqwest::Url;
@@ -313,6 +316,22 @@ async fn message_send_inner(
     } else {
         None
     };
+    let restore_thread = if is_group && let Some(thread_id) = intended_thread {
+        context
+            .core
+            .store
+            .reader()
+            .thread(Some(arguments.chat), thread_id)
+            .await
+            .map_err(store_error)?
+            .filter(|view| view.archived_at.is_some())
+            .map(|view| view.id)
+    } else {
+        None
+    };
+    if restore_thread.is_some() {
+        crate::commands::require_thread_archive_writable(context.core.store).await?;
+    }
     let cwd = resolve_cwd(context, &arguments, &initial_bots)?;
     #[cfg(feature = "test-support")]
     crate::commands::test_support::send_pause::before_append(command_id).await;
@@ -430,6 +449,7 @@ async fn message_send_inner(
             intended_thread,
             files: &lookups.files,
             source_channel,
+            restore_thread,
         },
         &route,
         cwd.as_deref(),
@@ -1716,6 +1736,7 @@ struct SendInput<'a> {
     intended_thread: Option<Id>,
     files: &'a [neha_record::state::FileView],
     source_channel: Option<neha::record::MessageSourceChannel>,
+    restore_thread: Option<Id>,
 }
 
 /// What one send records, decided before anything is written.
@@ -1754,6 +1775,7 @@ async fn plan_send(
         intended_thread,
         files,
         source_channel,
+        restore_thread,
     } = *input;
     // Only a supported UI locale is recorded; an unknown or malformed tag is
     // ignored instead of reaching a Run or its prompt.
@@ -1770,6 +1792,19 @@ async fn plan_send(
         .collect();
 
     let mut drafts = Vec::new();
+    if let Some(thread) = restore_thread {
+        drafts.push(EventDraft::new(
+            EventKind::ThreadArchived,
+            Author::User(account),
+            serde_json::to_value(ThreadArchived {
+                chat: arguments.chat,
+                thread,
+                archived: false,
+                source: Some(ThreadArchiveSource::Manual),
+            })
+            .map_err(json_error)?,
+        ));
+    }
     let mut positions = BTreeMap::new();
     let mut question_answers = Vec::new();
     let mut queue_bots = Vec::new();
@@ -2422,6 +2457,18 @@ pub(crate) async fn bot_handoff_message(
         };
         (message, target_run, handoff, thread, run.locale.clone())
     };
+    if let Some(thread_id) = thread {
+        let view = store
+            .reader()
+            .thread(Some(chat), thread_id)
+            .await
+            .map_err(store_error)?;
+        if view.is_some_and(|view| view.archived_at.is_some()) {
+            return Err(ApiError::conflict(
+                "the Thread is archived; restore it before handing off",
+            ));
+        }
+    }
     let position = store
         .reader()
         .active_lane_run_count(to, chat, thread)
@@ -3977,6 +4024,7 @@ mod tests {
             intended_thread: Some(thread_root),
             files: &files,
             source_channel: None,
+            restore_thread: None,
         };
 
         let wake = super::queued_computer_wait(&input, bot, true, Some(thread_root), Some("zh-CN"))
@@ -4089,6 +4137,7 @@ mod tests {
                 intended_thread: None,
                 files: &files,
                 source_channel: None,
+                restore_thread: None,
             };
             assert!(
                 super::queued_computer_wait(&input, bot, false, None, None).is_none(),

@@ -6822,6 +6822,8 @@ fn seed_board(server: &crate::server::SpaceServer, owner: Id, bot: Id, archived:
             canvas: None,
             canvas_present: Some(false),
             deleted_bots: Vec::new(),
+
+            has_archived_tasks: None,
         },
     );
     board

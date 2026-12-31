@@ -179,6 +179,8 @@ export default function ThreadView(props: ThreadViewProps) {
   const [sendError, setSendError] = createSignal<string | null>(null);
   const [taskBusy, setTaskBusy] = createSignal(false);
   const [taskActionError, setTaskActionError] = createSignal<string | null>(null);
+  const [archiveBusy, setArchiveBusy] = createSignal(false);
+  const [localArchived, setLocalArchived] = createSignal<boolean | null>(null);
   const [historyOpen, setHistoryOpen] = createSignal(false);
   const [taskHistory, setTaskHistory] = createSignal<TaskStateTransition[] | null>(null);
   const [taskHistoryLoading, setTaskHistoryLoading] = createSignal(false);
@@ -329,9 +331,53 @@ export default function ThreadView(props: ThreadViewProps) {
       botOwner: taskBotOwner(task, view.team.bots() ?? []),
     });
   });
+  const isArchived = () =>
+    localArchived() ?? (summary()?.thread.archived_at != null || boundTask()?.archived_at != null);
+  const canRestoreArchivedThread = () => {
+    if (props.group.archived === true) return false;
+    const account = view.workspace.account();
+    return canPostGroup(props.group, account) || canManageGroup(props.group, account);
+  };
+  const canArchiveThread = () => {
+    if (props.group.archived === true || isArchived()) return false;
+    if (boundTask() !== null) return boundTaskPermissions()?.canArchive === true;
+    const thread = summary()?.thread;
+    if (!thread) return false;
+    if (summary()?.status === "working" || summary()?.status === "waiting") return false;
+    const account = view.workspace.account();
+    return (
+      (thread.author.kind === "user" && thread.author.id === account.id) ||
+      canManageGroup(props.group, account)
+    );
+  };
+  createEffect(
+    () => [props.group.id, props.thread] as const,
+    () => {
+      setLocalArchived(null);
+    },
+  );
+  async function setThreadArchived(archived: boolean) {
+    if (archiveBusy()) return;
+    setArchiveBusy(true);
+    setTaskActionError(null);
+    try {
+      await view.workspace.commands.command("thread_archive", {
+        chat: props.group.id,
+        thread: props.thread,
+        archived,
+      });
+      setLocalArchived(archived);
+      props.onTaskChanged();
+    } catch (reason) {
+      setTaskActionError(messageFor(reason));
+    } finally {
+      setArchiveBusy(false);
+    }
+  }
 
   const canQuickTrackThread = () =>
     boundTask() === null &&
+    !isArchived() &&
     props.group.archived !== true &&
     canPostGroup(props.group, view.workspace.account());
 
@@ -1158,6 +1204,7 @@ export default function ThreadView(props: ThreadViewProps) {
     // Card must not post an ordinary reply the Space would record as an answer.
     if (busySubmitting() || !threadReady() || questionWait()) return "failed";
     const thread = props.thread;
+    const wasArchived = isArchived();
     setSending(true);
     setSendError(null);
     try {
@@ -1177,6 +1224,10 @@ export default function ThreadView(props: ThreadViewProps) {
         setSendError(t("group.threads.sendFailed"));
       }
       if (outcome === "unknown") setSendError(t("group.threads.sendUnknown"));
+      if (outcome !== "failed" && wasArchived) {
+        setLocalArchived(false);
+        props.onTaskChanged();
+      }
       if (outcome !== "failed" && !disposed) await load(thread);
       return outcome;
     } finally {
@@ -1801,6 +1852,19 @@ export default function ThreadView(props: ThreadViewProps) {
                 {t("task.trackOnBoard")}
               </Button>
             </Show>
+            <Show when={!isArchived() && canArchiveThread()}>
+              <Button
+                variant="quiet"
+                size="sm"
+                icon="folder"
+                class="thread-view__archive"
+                loading={archiveBusy()}
+                disabled={archiveBusy()}
+                onClick={() => void setThreadArchived(true)}
+              >
+                {t("boards.task.archive")}
+              </Button>
+            </Show>
             {/* The overflow trigger exists only while at least one Thread menu
               action is available, so it never opens an empty MenuPanel. */}
             <Show when={threadMenuActions()}>
@@ -2062,6 +2126,28 @@ export default function ThreadView(props: ThreadViewProps) {
             }
           >
             {props.restoreGroupError ?? t("group.archived.banner")}
+          </Banner>
+        </Show>
+        <Show when={props.group.archived !== true && isArchived()}>
+          <Banner
+            tone="info"
+            role="status"
+            class="banner--inchat"
+            action={
+              <Show when={canRestoreArchivedThread()}>
+                <Button
+                  variant="quiet"
+                  size="sm"
+                  loading={archiveBusy()}
+                  disabled={archiveBusy()}
+                  onClick={() => void setThreadArchived(false)}
+                >
+                  {t("thread.archived.unarchive")}
+                </Button>
+              </Show>
+            }
+          >
+            {t("thread.archived.banner")}
           </Banner>
         </Show>
         <Show when={!groupPhone() && coding.hostDirectory().active.length > 0}>

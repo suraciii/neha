@@ -1135,6 +1135,8 @@ fn only_a_private_chat_reaches_the_channel() {
             canvas: None,
             canvas_present: None,
             last_message_preview: None,
+
+            has_archived_tasks: None,
         },
     );
     state.boards.insert(
@@ -1154,6 +1156,8 @@ fn only_a_private_chat_reaches_the_channel() {
             canvas: None,
             canvas_present: Some(false),
             deleted_bots: Vec::new(),
+
+            has_archived_tasks: None,
         },
     );
     assert!(private_chat(&state, chat));
@@ -1433,6 +1437,8 @@ fn permission_fixture() -> PermissionFixture {
             canvas: None,
             canvas_present: Some(false),
             deleted_bots: Vec::new(),
+
+            has_archived_tasks: None,
         },
     );
     state.groups.insert(
@@ -1454,6 +1460,8 @@ fn permission_fixture() -> PermissionFixture {
             canvas: None,
             canvas_present: None,
             last_message_preview: None,
+
+            has_archived_tasks: None,
         },
     );
     for (run, chat, approval) in [
@@ -2236,6 +2244,9 @@ fn viewed_boards_and_muted_boards_drop_from_a_terminal_batch() {
                 changed_seq: Seq::from_i64(transition + 1).unwrap(),
                 state_reason: None,
                 state_history: None,
+
+                archived_at: None,
+                state_changed_at: None,
             },
         );
     }
@@ -2308,6 +2319,9 @@ fn a_completed_task_keeps_its_notice_after_a_non_state_edit_and_uses_the_latest_
             changed_seq: Seq::from_i64(50).unwrap(),
             state_reason: None,
             state_history: None,
+
+            archived_at: None,
+            state_changed_at: None,
         },
     );
     let presence = crate::presence::Presence::default();

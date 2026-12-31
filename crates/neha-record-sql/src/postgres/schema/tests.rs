@@ -10,7 +10,7 @@ use super::{
     V50_SCHEMA, V51_SCHEMA, V52_SCHEMA, V56_SCHEMA, V58_SCHEMA, V59_SCHEMA, V60_SCHEMA, V61_SCHEMA,
     V63_SCHEMA, V64_SCHEMA, V65_SCHEMA, V66_SCHEMA, V67_SCHEMA, V68_SCHEMA, V69_SCHEMA, V70_SCHEMA,
     V71_SCHEMA, V72_SCHEMA, V73_SCHEMA, V74_SCHEMA, V75_SCHEMA, V76_SCHEMA, V77_SCHEMA, V78_SCHEMA,
-    V79_SCHEMA, V80_SCHEMA, V81_SCHEMA, V82_SCHEMA, V83_SCHEMA,
+    V79_SCHEMA, V80_SCHEMA, V81_SCHEMA, V82_SCHEMA, V83_SCHEMA, V84_SCHEMA,
 };
 
 type RlsSnapshotRow = (String, String, String, bool, bool, String, String, String);
@@ -81,6 +81,7 @@ async fn postgres_version_contracts_guard_expand_and_preserve_legacy_baselines()
     assert_v80_probe_refuses_gaps(&admin).await;
     assert_v82_probe_refuses_gaps(&admin).await;
     assert_v83_probe_refuses_gaps(&admin).await;
+    assert_v84_probe_refuses_gaps(&admin).await;
     assert_v65_probe_refuses_gaps(&admin).await;
     assert_baseline_catalog_probe_refuses_gaps(&runtime, &admin).await;
 
@@ -401,6 +402,7 @@ async fn sqlite_and_postgres_ddl_have_the_same_portable_shape() {
         .chain(V81_SCHEMA)
         .chain(V82_SCHEMA)
         .chain(V83_SCHEMA)
+        .chain(V84_SCHEMA)
         .copied()
         .collect();
     expand_statements.extend(super::indexes::BASELINE_SPACE_INDEXES);
@@ -741,6 +743,12 @@ async fn assert_missing_expanded_objects_require_expand(
             .await
             .unwrap();
     }
+    for index in ["threads_group_archived_activity", "tasks_group_archived"] {
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP INDEX {index}")))
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+    }
     sqlx::query("ALTER TABLE bots DROP COLUMN starter_prompts_json")
         .execute(&mut *connection)
         .await
@@ -754,6 +762,9 @@ async fn assert_missing_expanded_objects_require_expand(
         "ALTER TABLE computers DROP COLUMN update_policy",
         "ALTER TABLE computers DROP COLUMN app_grants_json",
         "ALTER TABLE computers DROP COLUMN require_foreground_consent",
+        "ALTER TABLE threads DROP COLUMN archived_at",
+        "ALTER TABLE tasks DROP COLUMN archived_at",
+        "ALTER TABLE tasks DROP COLUMN state_changed_at",
     ] {
         sqlx::query(statement)
             .execute(&mut *connection)
@@ -888,6 +899,10 @@ async fn assert_missing_expanded_objects_require_expand(
         !super::v82_schema_present(&mut connection).await.unwrap(),
         "startup must not add the missing schema 82 application policy columns"
     );
+    assert!(
+        !super::v84_schema_present(&mut connection).await.unwrap(),
+        "startup must not add the missing schema 84 thread/task archive columns"
+    );
 
     // The explicit owner-side expand remains the repair path. It must not
     // consult the startup presence gate that just refused this database.
@@ -915,6 +930,8 @@ async fn assert_missing_expanded_objects_require_expand(
     assert!(super::v79_schema_present(&mut connection).await.unwrap());
     assert!(super::v80_schema_present(&mut connection).await.unwrap());
     assert!(super::v82_schema_present(&mut connection).await.unwrap());
+    assert!(super::v83_schema_present(&mut connection).await.unwrap());
+    assert!(super::v84_schema_present(&mut connection).await.unwrap());
     assert!(
         super::clean_space_indexes_valid(&mut connection)
             .await
@@ -1427,6 +1444,37 @@ async fn assert_v83_probe_refuses_gaps(admin: &sqlx::PgPool) {
     );
 }
 
+/// The schema 84 probe fails closed when any Thread/Task archive column is
+/// missing and passes once all three are restored.
+async fn assert_v84_probe_refuses_gaps(admin: &sqlx::PgPool) {
+    let mut connection = admin.acquire().await.unwrap();
+    for (table, column, data_type) in [
+        ("threads", "archived_at", "BIGINT"),
+        ("tasks", "archived_at", "BIGINT"),
+        ("tasks", "state_changed_at", "BIGINT"),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE {table} DROP COLUMN {column}"
+        )))
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+        assert!(
+            !super::v84_schema_present(&mut connection).await.unwrap(),
+            "schema 84 probe accepted a missing {table}.{column} column"
+        );
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE {table} ADD COLUMN {column} {data_type}"
+        )))
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+    }
+    assert!(
+        super::v84_schema_present(&mut connection).await.unwrap(),
+        "restored schema 84 thread/task archive columns must pass the probe"
+    );
+}
 async fn assert_v65_probe_refuses_gaps(admin: &sqlx::PgPool) {
     let mut connection = admin.acquire().await.unwrap();
     for case in [
@@ -2970,6 +3018,8 @@ async fn upgrades_a_v81_database_to_v82_with_application_policy_columns() {
         .await
         .unwrap();
     assert!(super::v82_schema_present(&mut connection).await.unwrap());
+    assert!(super::v83_schema_present(&mut connection).await.unwrap());
+    assert!(super::v84_schema_present(&mut connection).await.unwrap());
     // The explicit expand path also installs them idempotently.
     super::expand_space_in_tx(&mut connection).await.unwrap();
     assert!(super::v82_schema_present(&mut connection).await.unwrap());
@@ -2994,7 +3044,7 @@ async fn upgrades_a_v81_database_to_v82_with_application_policy_columns() {
         .unwrap();
 }
 
-/// Per-release PostgreSQL upgrade fixture: an authentic schema 81 or 82 Space
+/// Per-release PostgreSQL upgrade fixture: an authentic schema 82 or 83 Space
 /// (the supported rolling window) upgrades through the rollout object chain,
 /// then opens and hydrates Hot `State` from its canonical tables at `last_seq`
 /// without replaying events.
@@ -3008,7 +3058,7 @@ async fn postgres_per_release_upgrades_open_and_hydrate() {
     let Some(url) = crate::postgres::test_database_url() else {
         return;
     };
-    for release in [81_i64, 82_i64] {
+    for release in [82_i64, 83_i64] {
         let (runtime, schema) = crate::postgres::test_pool(&url).await.unwrap();
         let admin = crate::postgres::test_admin_pool(&url, &schema)
             .await
@@ -3141,6 +3191,15 @@ async fn postgres_per_release_upgrades_open_and_hydrate() {
         }
         if release < neha::schema::DEFERRED_WAKES_SCHEMA_VERSION {
             statements.push("DROP TABLE IF EXISTS deferred_wakes".to_owned());
+        }
+        if release < neha::schema::THREAD_ARCHIVE_SCHEMA_VERSION {
+            statements.extend([
+                "DROP INDEX IF EXISTS threads_group_archived_activity".to_owned(),
+                "DROP INDEX IF EXISTS tasks_group_archived".to_owned(),
+                "ALTER TABLE threads DROP COLUMN IF EXISTS archived_at".to_owned(),
+                "ALTER TABLE tasks DROP COLUMN IF EXISTS archived_at".to_owned(),
+                "ALTER TABLE tasks DROP COLUMN IF EXISTS state_changed_at".to_owned(),
+            ]);
         }
         for statement in statements {
             sqlx::query(sqlx::AssertSqlSafe(statement))

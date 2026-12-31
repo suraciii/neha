@@ -174,6 +174,9 @@ impl RouteCommand for CommandCall {
             | CommandCall::TaskCancel { .. }
             | CommandCall::TaskReopen { .. }
             | CommandCall::TaskComplete { .. }
+            | CommandCall::ThreadArchive { .. }
+            | CommandCall::TaskArchive { .. }
+            | CommandCall::TaskArchiveCompleted { .. }
             | CommandCall::BoardCreate { .. }
             | CommandCall::BoardGrantSet { .. }
             | CommandCall::BoardGrantRevoke { .. }
@@ -649,6 +652,7 @@ mod tests {
         ("group_member_remove", "chats"),
         ("group_show", "chats"),
         ("group_threads_list", "chats"),
+        ("thread_archive", "board"),
         ("group_update", "chats"),
         ("labs_set", "accounts"),
         ("library_pin_set", "page"),
@@ -750,6 +754,8 @@ mod tests {
         ("subagent_stop", "runs"),
         ("task_cancel", "board"),
         ("task_complete", "board"),
+        ("task_archive", "board"),
+        ("task_archive_completed", "board"),
         ("task_create", "board"),
         ("task_list", "board"),
         ("task_promote", "board"),

@@ -25,6 +25,8 @@ export type TaskMenuActionId =
   | "edit"
   | "history"
   | "coding"
+  | "archive"
+  | "unarchive"
   | "cancel";
 
 export interface TaskMenuActionInput {
@@ -80,6 +82,8 @@ export function taskMenuGroups(input: TaskMenuActionInput): TaskMenuGroups {
     }
     if (permissions.canStop) primary.push("stop");
     if (input.canEdit && permissions.canManageTask) secondary.push("edit");
+    if (permissions.canArchive) secondary.push("archive");
+    if (permissions.canUnarchive) secondary.push("unarchive");
   }
   if (input.canReadHistory === true) secondary.push("history");
   if (input.hasCoding === true) secondary.push("coding");

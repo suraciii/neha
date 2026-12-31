@@ -329,6 +329,7 @@ impl ThreadRow {
                 participants: json(&self.participants_json)?,
                 last_activity: timestamp(self.last_activity)?,
                 last_activity_seq: seq(self.last_activity_seq)?,
+                archived_at: optional_timestamp(self.archived_at)?,
             },
         })
     }
@@ -362,6 +363,13 @@ impl TaskRow {
     }
 
     fn into_view_inner(self, with_history: bool) -> Result<TaskView, StoreError> {
+        let history_at = self
+            .state_history_json
+            .as_deref()
+            .and_then(|raw| {
+                serde_json::from_str::<Vec<crate::state::TaskStateTransition>>(raw).ok()
+            })
+            .and_then(|history| history.last().map(|transition| transition.at));
         Ok(TaskView {
             task: id(self.task_id)?,
             group: id(self.group_id)?,
@@ -374,6 +382,10 @@ impl TaskRow {
             needs: json(&self.needs_json)?,
             origin_message: optional_id(self.origin_message_id)?,
             external_taint: self.external_taint.map(boolean).transpose()?,
+            state_changed_at: match self.state_changed_at {
+                Some(value) => Some(timestamp(value)?),
+                None => Some(history_at.unwrap_or(timestamp(self.created)?)),
+            },
             state: scalar(self.state)?,
             active_run: optional_id(self.active_run_id)?,
             claimed_by: optional_id(self.claimed_by_id)?,
@@ -388,6 +400,7 @@ impl TaskRow {
             } else {
                 None
             },
+            archived_at: optional_timestamp(self.archived_at)?,
         })
     }
 }
@@ -889,6 +902,8 @@ mod tests {
             origin_message_id: Some(origin.to_string()),
             state_reason: None,
             state_history_json: None,
+            archived_at: None,
+            state_changed_at: None,
         };
         for (taint, expected) in [(None, None), (Some(0), Some(false)), (Some(1), Some(true))] {
             let task = row(taint).into_view().expect("a valid task row");

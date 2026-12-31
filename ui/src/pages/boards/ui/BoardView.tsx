@@ -198,6 +198,11 @@ export default function BoardView(props: BoardViewProps) {
   let snapshotThreadHints: Record<string, { file?: string; page?: boolean }> = {};
   let snapshotReplyCounts: Record<string, number> = {};
   let snapshotThreadSummaries: Record<string, ThreadSummary> | undefined;
+  let archivedTaskGeneration = 0;
+  const [archivedTasks, setArchivedTasks] = createSignal<TaskView[]>([]);
+  const [archivedTasksLoaded, setArchivedTasksLoaded] = createSignal(false);
+  const [archivedTasksLoading, setArchivedTasksLoading] = createSignal(false);
+  const [archivedTasksError, setArchivedTasksError] = createSignal<string | null>(null);
   let moreTrigger: HTMLButtonElement | undefined;
   let mainPane: HTMLDivElement | undefined;
   const [headerElement, setHeaderElement] = createSignal<HTMLElement>();
@@ -221,6 +226,7 @@ export default function BoardView(props: BoardViewProps) {
   const filterLabel = () => (filterActive() ? t("task.filter.active") : t("task.filter.entry"));
   const owner = () => board()?.owner === props.account.id;
   const archived = () => board()?.archived === true;
+  const hasArchivedTasks = () => board()?.has_archived_tasks === true || archivedTasks().length > 0;
   const newTaskAvailable = () =>
     tab() === "tasks" &&
     post() &&
@@ -391,6 +397,30 @@ export default function BoardView(props: BoardViewProps) {
       setTasksError(boardCommandError(reason));
     } finally {
       if (current === taskGeneration) setTasksLoading(false);
+    }
+  }
+
+  async function loadArchivedTasks(
+    boardId = props.boardId,
+    commands = props.commands,
+    force = false,
+  ): Promise<void> {
+    if (!force && (untrack(archivedTasksLoaded) || untrack(archivedTasksLoading))) {
+      return;
+    }
+    const current = ++archivedTaskGeneration;
+    setArchivedTasksLoading(true);
+    setArchivedTasksError(null);
+    try {
+      const answer = await commands.command("task_list", { board: boardId, archived: "only" });
+      if (current !== archivedTaskGeneration) return;
+      setArchivedTasks(Array.isArray(answer) ? answer : []);
+      setArchivedTasksLoaded(true);
+      setArchivedTasksLoading(false);
+    } catch (reason) {
+      if (current !== archivedTaskGeneration) return;
+      setArchivedTasksError(boardCommandError(reason));
+      setArchivedTasksLoading(false);
     }
   }
 
@@ -711,6 +741,11 @@ export default function BoardView(props: BoardViewProps) {
         setBoard(null);
         setTab("tasks");
         setTasks([]);
+        archivedTaskGeneration += 1;
+        setArchivedTasks([]);
+        setArchivedTasksLoaded(false);
+        setArchivedTasksLoading(false);
+        setArchivedTasksError(null);
         setTasksLoading(true);
         setTasksError(null);
         setTitles({});
@@ -790,6 +825,7 @@ export default function BoardView(props: BoardViewProps) {
       }
       void loadBoard(id, commands);
       void loadTasks(id, commands);
+      if (untrack(archivedTasksLoaded)) void loadArchivedTasks(id, commands, true);
     },
   );
 
@@ -1316,7 +1352,7 @@ export default function BoardView(props: BoardViewProps) {
                 </Show>
                 <Show when={!tasksError() && !tasksLoading()}>
                   <Show
-                    when={tasks().length > 0}
+                    when={tasks().length > 0 || hasArchivedTasks()}
                     fallback={
                       <div class="boards-page__empty">
                         <EmptyState
@@ -1338,6 +1374,27 @@ export default function BoardView(props: BoardViewProps) {
                   >
                     <BoardTaskLanes
                       tasks={tasks()}
+                      archivedTasks={archivedTasks()}
+                      archivedTasksLoaded={archivedTasksLoaded()}
+                      archivedTasksLoading={archivedTasksLoading()}
+                      archivedTasksError={archivedTasksError()}
+                      onLoadArchived={(force) =>
+                        loadArchivedTasks(props.boardId, props.commands, force)
+                      }
+                      onArchiveCompleted={async () => {
+                        await props.commands.command("task_archive_completed", {
+                          chat: props.boardId,
+                        });
+                        await loadTasks();
+                        if (archivedTasksLoaded())
+                          await loadArchivedTasks(props.boardId, props.commands, true);
+                        void props.refreshBoards();
+                      }}
+                      onCreateTask={post() && !archived() ? () => setTaskFormOpen(true) : undefined}
+                      emptyTitle={t("boards.tasksEmpty")}
+                      emptyDescription={
+                        archived() ? t("boards.readOnly") : t("boards.tasksEmpty.text")
+                      }
                       titles={titles()}
                       bots={props.bots}
                       deletedBots={current().deleted_bots}
@@ -1361,6 +1418,9 @@ export default function BoardView(props: BoardViewProps) {
                       onEdit={(task) => setEditingTask(task)}
                       onTaskChanged={() => {
                         void loadTasks();
+                        if (archivedTasksLoaded()) {
+                          void loadArchivedTasks(props.boardId, props.commands, true);
+                        }
                         void props.refreshBoards();
                       }}
                       onFilterChange={(filter) => setTaskFilter(filter)}

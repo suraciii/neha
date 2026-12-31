@@ -31,7 +31,9 @@ pub use bots::{
     CatCoatsId, CatEarsId, GrokbotGaze, GrokbotShape, GummyMaterial, PixelGuildCompanion,
     PixelGuildVariant,
 };
-pub use commands::{CommandCall, QuestionAnswer, SpaceLimitPatch, SpaceLimitsUpdate};
+pub use commands::{
+    ArchiveFilter, CommandCall, QuestionAnswer, SpaceLimitPatch, SpaceLimitsUpdate,
+};
 pub use computers::{
     BackgroundProcessConversation, BackgroundProcessConversationTurn, BackgroundProcessInspect,
     BackgroundProcessItem, BackgroundProcessList, BackgroundProcessListResult,

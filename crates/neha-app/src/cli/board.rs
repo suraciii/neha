@@ -8,8 +8,8 @@ use neha::surface::CommandCall;
 use neha_record::state::{BoardView, TaskView};
 use neha_space_api::responses::{
     BoardFileDeleteResult, BoardLibraryResult, BoardResult, BotBoardReadResult, BotContainerKind,
-    BotTaskReadResult, BotTaskView, GroupCanvasSaveResult, TaskCreateResult, TaskPromoteResult,
-    TaskStateResult, TaskUpdateResult,
+    BotTaskReadResult, BotTaskView, GroupCanvasSaveResult, TaskArchiveCompletedResult,
+    TaskArchiveResult, TaskCreateResult, TaskPromoteResult, TaskStateResult, TaskUpdateResult,
 };
 use std::io::IsTerminal as _;
 
@@ -64,6 +64,9 @@ pub(super) enum TaskCommand {
         group: Option<Id>,
         #[arg(long, conflicts_with = "group")]
         board: Option<Id>,
+        /// Filter by archive state: exclude, only, or include (default exclude).
+        #[arg(long, value_name = "FILTER", value_parser = super::parse_archive_filter)]
+        archived: Option<neha::surface::ArchiveFilter>,
         /// Print the answer as JSON.
         #[arg(long)]
         json: bool,
@@ -109,6 +112,12 @@ pub(super) enum TaskCommand {
         #[arg(long)]
         summary: Option<String>,
     },
+    /// Archive a completed or canceled Task.
+    Archive { task: Id },
+    /// Restore an archived Task.
+    Unarchive { task: Id },
+    /// Archive every archivable completed Task in a Group or Board.
+    ArchiveCompleted { chat: Id },
     /// Change a Task's title, assignee, tags, or needs.
     Update {
         task: Id,
@@ -336,10 +345,20 @@ pub(super) async fn task(command: TaskCommand) -> Result<()> {
     // token and the Container it is bound to.
     if let Some(bot) = client::BotSession::from_env()? {
         match command {
-            TaskCommand::List { group, board, json } => {
+            TaskCommand::List {
+                group,
+                board,
+                archived,
+                json,
+            } => {
                 if group.is_some() || board.is_some() {
                     bail!(
                         "a Bot's shell reads only its own Container; omit --group and --board, or use the Bot's built-in task_list or group_read tool in a 1:1 Chat"
+                    );
+                }
+                if archived.is_some_and(|filter| filter != neha::surface::ArchiveFilter::Exclude) {
+                    bail!(
+                        "a Bot's shell lists only active Tasks; omit --archived or use --archived exclude"
                     );
                 }
                 let result = bot.task_list().await?;
@@ -366,7 +385,7 @@ pub(super) async fn task(command: TaskCommand) -> Result<()> {
                 return Ok(());
             }
             _ => bail!(
-                "a Bot's shell runs `neha task list [--json]` or `neha task get <task> [--tail N] [--json]`"
+                "a Bot's shell runs `neha task list [--json]` or `neha task get <task> [--tail N] [--json]`; archiving Tasks is a User action"
             ),
         }
     }
@@ -426,7 +445,12 @@ pub(super) async fn task(command: TaskCommand) -> Result<()> {
             };
             show_task(&credential, task).await?;
         }
-        TaskCommand::List { group, board, json } => {
+        TaskCommand::List {
+            group,
+            board,
+            archived,
+            json,
+        } => {
             let result: Vec<TaskView> = client::command_typed(
                 &credential,
                 CommandCall::TaskList {
@@ -434,6 +458,7 @@ pub(super) async fn task(command: TaskCommand) -> Result<()> {
                     board,
                     after_task: None,
                     limit: None,
+                    archived,
                 },
             )
             .await?;
@@ -516,6 +541,41 @@ pub(super) async fn task(command: TaskCommand) -> Result<()> {
                 client::command_typed(&credential, CommandCall::TaskComplete { task, summary })
                     .await?;
             show_task(&credential, task).await?;
+        }
+        TaskCommand::Archive { task } => {
+            let _: TaskArchiveResult = client::command_typed(
+                &credential,
+                CommandCall::TaskArchive {
+                    task,
+                    archived: true,
+                },
+            )
+            .await?;
+            show_task(&credential, task).await?;
+        }
+        TaskCommand::Unarchive { task } => {
+            let _: TaskArchiveResult = client::command_typed(
+                &credential,
+                CommandCall::TaskArchive {
+                    task,
+                    archived: false,
+                },
+            )
+            .await?;
+            show_task(&credential, task).await?;
+        }
+        TaskCommand::ArchiveCompleted { chat } => {
+            let result: TaskArchiveCompletedResult =
+                client::command_typed(&credential, CommandCall::TaskArchiveCompleted { chat })
+                    .await?;
+            println!(
+                "Archived {} completed Task{} in {chat}.",
+                result.archived.len(),
+                if result.archived.len() == 1 { "" } else { "s" }
+            );
+            for skip in &result.skipped {
+                println!("Skipped {}: {}", skip.task, escape_text(&skip.reason));
+            }
         }
         TaskCommand::Update {
             task,
@@ -763,6 +823,7 @@ pub(super) async fn board(command: BoardCommand) -> Result<()> {
                     board: Some(board),
                     after_task: None,
                     limit: None,
+                    archived: None,
                 },
             )
             .await?;
@@ -1182,6 +1243,7 @@ mod tests {
             members: Vec::new(),
             everyone: Some(GroupRole::Read),
             archived: false,
+            has_archived_tasks: None,
             canvas: None,
             canvas_present: Some(false),
             deleted_bots: Vec::new(),

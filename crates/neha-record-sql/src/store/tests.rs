@@ -321,6 +321,16 @@ fn draft(kind: EventKind) -> EventDraft {
                 "archived": true,
             }),
         ),
+        EventKind::ThreadArchived => EventDraft::new(
+            kind,
+            Author::User(user),
+            serde_json::json!({
+                "chat": Id::new(),
+                "thread": Id::new(),
+                "archived": true,
+                "source": "manual",
+            }),
+        ),
         EventKind::AutomationAdded => {
             let bot = Id::new();
             EventDraft::new(

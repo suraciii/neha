@@ -471,6 +471,22 @@ impl StoreReader {
             .task_state_counts()
     }
 
+    /// Returns the named Groups that hold at least one archived Task.
+    pub async fn archived_task_groups(
+        &self,
+        groups: &[Id],
+    ) -> Result<std::collections::BTreeSet<Id>, StoreError> {
+        if groups.is_empty() {
+            return Ok(std::collections::BTreeSet::new());
+        }
+        self.backend
+            .projection_read(ReadRequest::ArchivedTaskGroups {
+                groups: groups.to_vec(),
+            })
+            .await?
+            .archived_task_groups()
+    }
+
     /// Reads one keyset page of every completed or failed Task above a digest
     /// cursor, newest first.
     ///

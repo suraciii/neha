@@ -2235,6 +2235,8 @@ mod tests {
             changed_seq: Seq::ZERO,
             state_reason: None,
             state_history: None,
+            archived_at: None,
+            state_changed_at: None,
         };
         state.cold_mut().insert_task(task.task, task.clone());
         let mut claim_run = |origin: RunOrigin, subagent: bool| {
