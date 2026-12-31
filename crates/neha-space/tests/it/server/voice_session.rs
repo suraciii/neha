@@ -73,9 +73,6 @@ struct RealtimeScript {
     final_text: String,
     /// Refuse the handshake, so the Space falls back to a recording.
     refuse: bool,
-    /// Serve DashScope Qwen3-ASR sessions on `/api-ws/v1/realtime` with the
-    /// scripted realtime transcription handler instead of the dialog handler.
-    serve_qwen_asr: bool,
     /// Fail after the first audio append: the adapter emits Error then
     /// Closed, exactly as it does when a live Provider drops mid-utterance.
     fail_mid: bool,
@@ -521,10 +518,6 @@ impl FakeUpstream {
 
     fn clear_realtime_mid_failure(&self) {
         self.state.realtime.lock().unwrap().fail_mid = false;
-    }
-
-    fn serve_qwen_asr_realtime(&self) {
-        self.state.realtime.lock().unwrap().serve_qwen_asr = true;
     }
 
     /// Drives realtime sessions by cumulative appended audio bytes, sending
@@ -1146,7 +1139,6 @@ async fn qwen_realtime_handler(
     if query
         .as_deref()
         .is_some_and(|query| query.contains("qwen3-asr"))
-        && state.realtime.lock().unwrap().serve_qwen_asr
     {
         if state.realtime.lock().unwrap().refuse {
             return StatusCode::UNAUTHORIZED.into_response();
@@ -3070,6 +3062,24 @@ impl Voice {
                 !matches!(seen.last(), Some(Frame::Closed(_))),
                 "the socket closed before {kind}: {seen:?}"
             );
+        }
+    }
+
+    /// Reads until at least `min_bytes` of binary audio have arrived for `seq`.
+    async fn until_audio_bytes(&mut self, seq: u32, min_bytes: usize) {
+        let mut received = 0usize;
+        while received < min_bytes {
+            match self.next().await {
+                Frame::Audio(frame_seq, bytes) if frame_seq == seq => {
+                    received = received.saturating_add(bytes.len());
+                }
+                Frame::Closed(reason) => {
+                    panic!(
+                        "the socket closed after {received}/{min_bytes} audio bytes for seq {seq}: {reason:?}"
+                    );
+                }
+                _ => {}
+            }
         }
     }
 
@@ -7659,6 +7669,9 @@ async fn closing_during_a_realtime_handshake_releases_the_chat_and_writes_nothin
 #[tokio::test(flavor = "multi_thread")]
 async fn a_fallback_transcription_admits_its_own_quota_before_uploading() {
     let mut fixture = fixture(&["whisper-1"], &["tts-1"]).await;
+    // Refuse the realtime STT connection immediately so the test exercises the
+    // HTTP fallback quota check without waiting 5 s for `FINAL_WAIT`.
+    fixture.upstream.refuse_realtime();
     let (member, member_token) = add_joined_member(&fixture.running, "Member").await;
     let mut member_socket = open_socket(&fixture.running, &member_token).await;
     set_voice_realtime(&mut member_socket, Some(true)).await;
@@ -8978,6 +8991,9 @@ async fn native_barge_in_at_truncates_clamped_and_honored_played_positions() {
     assert_eq!(transcript["text"], json!("first request"));
     let (speaking, _) = voice.until("speaking").await;
     assert_eq!(speaking["seq"], json!(1));
+    // Wait until the Space has sent all 200 ms of 24 kHz audio before barging
+    // in; otherwise `barge_in_at` can race ahead of chunk 2 and clamp to 100 ms.
+    voice.until_audio_bytes(1, openai_bytes(200)).await;
     voice
         .send(json!({ "type": "playback", "seq": 1, "played_ms": 9999 }))
         .await;
@@ -9003,6 +9019,7 @@ async fn native_barge_in_at_truncates_clamped_and_honored_played_positions() {
     assert_eq!(transcript["text"], json!("second request"));
     let (speaking, _) = voice.until("speaking").await;
     assert_eq!(speaking["seq"], json!(2));
+    voice.until_audio_bytes(2, openai_bytes(100)).await;
     voice
         .send(json!({ "type": "playback", "seq": 2, "played_ms": 50 }))
         .await;
@@ -9595,7 +9612,11 @@ async fn native_exit_on_audio_end_bills_fallback_on_close_and_settled_usage_on_m
     let (_arrived, _release) = fixture.upstream.pause_dialog_before_response_done();
     fixture.upstream.script_dialog(
         vec![dialog_turn(
-            100,
+            // `pcm(200)` resamples to 9,598 24 kHz bytes across 10 frames
+            // (8,638 after frame 9); firing at 9,000 guarantees all 10 frames
+            // are accounted in `input_audio_bytes` before `response.created`
+            // opens the bucket.
+            9_000,
             "bill me on close",
             Some(dialog_message("out_1", "Answer before close.", 200)),
         )],
@@ -9636,7 +9657,10 @@ async fn native_exit_on_audio_end_bills_fallback_on_close_and_settled_usage_on_m
     let (_arrived, _release) = fixture.upstream.pause_dialog_before_response_done();
     fixture.upstream.script_dialog(
         vec![dialog_turn(
-            100,
+            // Wait until the final 20 ms frame of `pcm(200)` reaches upstream
+            // so `track_response` claims all 6,400 input bytes and exit
+            // settlement does not bill trailing frames as a second fallback row.
+            9_000,
             "bill me on switch",
             Some(dialog_message("out_1", "Answer before switch.", 200)),
         )],
@@ -12908,7 +12932,6 @@ async fn native_delayed_pending_turn_transcript_answers_sole_question_without_cl
 #[tokio::test(flavor = "multi_thread")]
 async fn push_to_talk_live_only_stt_drop_after_early_final_fails_immediately() {
     let mut fixture = fixture(&["qwen3-asr-flash-realtime"], &["tts-1"]).await;
-    fixture.upstream.serve_qwen_asr_realtime();
     fixture.upstream.set_realtime_early_finals(&["first half"]);
     fixture.upstream.fail_realtime_mid_utterance();
     let (mut voice, ready) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
