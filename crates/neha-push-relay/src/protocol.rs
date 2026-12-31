@@ -302,8 +302,9 @@ pub fn relay_now() -> i64 {
 #[must_use]
 pub fn push_url(relay_url: &str, channel_id: &str) -> String {
     format!(
-        "{}{PUSH_PATH_PREFIX}{channel_id}",
-        relay_url.trim_end_matches('/')
+        "{}{}",
+        relay_url.trim_end_matches('/'),
+        neha::routing::push_relay::push_by_channel_id(channel_id),
     )
 }
 

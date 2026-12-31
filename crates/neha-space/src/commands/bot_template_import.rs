@@ -305,6 +305,7 @@ async fn prepare_plugins(
                         neha::error::ErrorCode::InvalidArgument
                             | neha::error::ErrorCode::NotFound
                             | neha::error::ErrorCode::Forbidden
+                            | neha::error::ErrorCode::McpDomainNotAllowed
                     ) =>
                 {
                     None
@@ -409,7 +410,13 @@ async fn apply_plugin_actions(
                         .enabled_components
                         .push((installed.servers, installed.skills));
                 }
-                Err(error) if error.code() == neha::error::ErrorCode::Forbidden => {
+                Err(error)
+                    if matches!(
+                        error.code(),
+                        neha::error::ErrorCode::Forbidden
+                            | neha::error::ErrorCode::McpDomainNotAllowed
+                    ) =>
+                {
                     planned.skipped_plugins.push(plugin_id);
                 }
                 Err(error) => return Err(error),

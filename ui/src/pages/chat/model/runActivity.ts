@@ -196,10 +196,10 @@ export function createRunActivity(deps: RunActivityDeps) {
       return (
         other !== undefined &&
         (preview.id ?? null) === (other.id ?? null) &&
-        preview.appName === other.appName &&
-        (preview.windowTitle ?? null) === (other.windowTitle ?? null) &&
+        preview.app_name === other.app_name &&
+        (preview.window_title ?? null) === (other.window_title ?? null) &&
         preview.state === other.state &&
-        preview.updatedAt === other.updatedAt
+        preview.updated_at === other.updated_at
       );
     });
   }

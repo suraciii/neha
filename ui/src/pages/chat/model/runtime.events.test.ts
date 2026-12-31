@@ -828,10 +828,10 @@ describe("the runtime's run_show restore", () => {
     expect(restored?.windowPreviews).toEqual([
       {
         id: "w1",
-        appName: "Notes",
-        windowTitle: "Inbox",
+        app_name: "Notes",
+        window_title: "Inbox",
         state: "observing",
-        updatedAt: "2026-01-01T00:00:02.000Z",
+        updated_at: "2026-01-01T00:00:02.000Z",
       },
     ]);
 
@@ -937,22 +937,22 @@ describe("the runtime's run_show restore", () => {
     commands.onWindowPreviewsChanged?.("r1", [
       {
         id: "w1",
-        appName: "Notes",
-        windowTitle: "Live",
+        app_name: "Notes",
+        window_title: "Live",
         state: "acted",
-        updatedAt: "2026-01-01T00:00:05.000Z",
+        updated_at: "2026-01-01T00:00:05.000Z",
       },
     ]);
     flush();
-    expect(value.shownActivity()?.windowPreviews?.[0]?.windowTitle).toBe("Live");
+    expect(value.shownActivity()?.windowPreviews?.[0]?.window_title).toBe("Live");
 
     // The snapshot request starts after the live frame, so the Space's list is
     // authoritative: an evicted window must not linger on the card.
     await value.refreshConversation();
     expect(value.shownActivity()?.windowPreviews?.[0]).toMatchObject({
       id: "w1",
-      windowTitle: "Old",
-      updatedAt: "2026-01-01T00:00:01.000Z",
+      window_title: "Old",
+      updated_at: "2026-01-01T00:00:01.000Z",
     });
   });
 });

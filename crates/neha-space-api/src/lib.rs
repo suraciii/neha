@@ -12,7 +12,9 @@ pub mod endpoints;
 pub mod identity;
 pub mod plugins;
 pub mod responses;
+pub mod screen;
 pub mod state;
 pub mod voice;
 
 pub use bootstrap::SpaceBootstrap;
+pub use screen::ScreenErrorCode;

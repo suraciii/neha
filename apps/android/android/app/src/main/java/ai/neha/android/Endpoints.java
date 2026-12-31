@@ -546,6 +546,27 @@ final class Endpoints {
         }
     }
 
+    /** Push Relay sub-routes relative to Host.PUSH_RELAY. */
+    static final class PushRelay {
+        private PushRelay() {}
+        static final String CHANNELS = "/channels";
+        static final String CHANNELS_BY_CHANNEL_ID = "/channels/{channel_id}";
+        static final String PUSH_BY_CHANNEL_ID = "/push/{channel_id}";
+        static final String STREAM = "/stream";
+        static final String POLL = "/poll";
+        static final String ACK = "/ack";
+
+        /** Builds the {@code CHANNELS_BY_CHANNEL_ID} route from raw path segments. */
+        static String channelsByChannelId(String channelId) {
+            return "/channels/" + encodePathSegment(channelId);
+        }
+
+        /** Builds the {@code PUSH_BY_CHANNEL_ID} route from raw path segments. */
+        static String pushByChannelId(String channelId) {
+            return "/push/" + encodePathSegment(channelId);
+        }
+    }
+
     private static final char[] HEX = "0123456789ABCDEF".toCharArray();
 
     /**

@@ -173,15 +173,21 @@ pub enum DrainCode {
 }
 
 impl DrainCode {
+    /// The typed screen error code a viewer sends to its client.
+    #[must_use]
+    pub const fn screen_error_code(self) -> neha_space_api::ScreenErrorCode {
+        match self {
+            Self::ComputePaused => neha_space_api::ScreenErrorCode::ComputePaused,
+            Self::CreditSuspended => neha_space_api::ScreenErrorCode::CreditSuspended,
+            Self::QuotaExceeded => neha_space_api::ScreenErrorCode::QuotaExceeded,
+            Self::Unavailable => neha_space_api::ScreenErrorCode::Unavailable,
+        }
+    }
+
     /// The code a viewer sends to its client.
     #[must_use]
     pub fn as_str(self) -> &'static str {
-        match self {
-            Self::ComputePaused => "compute_paused",
-            Self::CreditSuspended => "credit_suspended",
-            Self::QuotaExceeded => "quota_exceeded",
-            Self::Unavailable => "unavailable",
-        }
+        self.screen_error_code().as_str()
     }
 
     /// The code naming one Hosted Compute refusal.

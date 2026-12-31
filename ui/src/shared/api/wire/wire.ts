@@ -44,7 +44,7 @@ import { spaceEndpoints } from "@/generated/endpoints";
 import type { ErrorCode } from "@/generated/error";
 import type { FlagReason, FlagStage, LabsScope } from "@/generated/flags";
 import type { PathStyle } from "@/generated/folder";
-import type { DeploymentConfig } from "@/generated/host";
+import type { DeploymentConfig, HostErrorCode } from "@/generated/host";
 import type { Role } from "@/generated/identity";
 import type {
   ActionStatus,
@@ -277,8 +277,11 @@ import type {
   WebSearchProviderKind,
   WebSearchSettingsView,
   WebSearchTestResult,
+  WindowPreviewState,
+  WindowPreviewView,
   MessageSendResult as WireMessageSendResult,
 } from "@/generated/surface";
+import { USER_ACTIVE_ERROR_CODE } from "@/generated/surface";
 import type {
   BotTemplate,
   BotTemplatePlugin,
@@ -318,7 +321,7 @@ import type {
   UsageSummaryResult,
 } from "@/generated/usage";
 
-export { PROTOCOL_VERSION } from "@/generated/surface";
+export { PROTOCOL_VERSION, USER_ACTIVE_ERROR_CODE } from "@/generated/surface";
 
 export type {
   AccountCreditSummary,
@@ -419,6 +422,7 @@ export type {
   GroupRunSummary,
   GummyMaterial,
   Handoff,
+  HostErrorCode,
   IndexEntryView,
   InFlightMode,
   LabFlagView,
@@ -573,6 +577,8 @@ export type {
   WidgetCardInput,
   WidgetLib,
   WidgetTheme,
+  WindowPreviewState,
+  WindowPreviewView,
 };
 
 export type Provider = Omit<ProviderView, "scope" | "enabled"> & {
@@ -1071,17 +1077,14 @@ export interface WebActivityStep {
   activities: WebActivityRecord[];
 }
 
-/** What the Computer was doing when it last reported one application window. */
-export type WindowPreviewState = "observing" | "acted";
+const USER_ACTIVE_ERROR_PATTERN = new RegExp(`\\b${USER_ACTIVE_ERROR_CODE}(?::|$|\\s)`);
 
-/** One process-local application window preview, without picture bytes. */
-export interface WindowPreviewView {
-  /** The opaque picture identifier; absent for a metadata-only update. */
-  id?: string;
-  appName: string;
-  windowTitle?: string;
-  state: WindowPreviewState;
-  updatedAt: string;
+/**
+ * Whether a failed `app_act` error string carries the daemon's cooperative
+ * yield token (`USER_ACTIVE`), generated from Rust's `USER_ACTIVE_ERROR_CODE`.
+ */
+export function isUserActiveError(error: string | null | undefined): boolean {
+  return typeof error === "string" && USER_ACTIVE_ERROR_PATTERN.test(error);
 }
 
 const MAX_WINDOW_PREVIEWS = 4;
@@ -1099,59 +1102,51 @@ function previewTime(value: string | null): number {
   return Number.isFinite(parsed) ? parsed : 0;
 }
 
-// The generated wire shape is snake_case. The rest of the client reads the
-// same small view in camelCase, and every entry point bounds the list before it
-// reaches reactive state. A metadata-only window is keyed by its cleaned name
-// and title; a pictured window is keyed by its stable opaque id.
+// Validates, deduplicates, sorts, and bounds untrusted wire window previews
+// directly into the generated `WindowPreviewView` shape. A metadata-only window
+// is keyed by its cleaned name and title; a pictured window is keyed by its
+// stable opaque id.
 export function windowPreviewsOf(value: unknown): WindowPreviewView[] {
   if (!Array.isArray(value)) return [];
   const byWindow = new Map<string, WindowPreviewView>();
   for (const raw of value.slice(0, MAX_WINDOW_PREVIEW_INPUT)) {
     if (typeof raw !== "object" || raw === null || Array.isArray(raw)) continue;
     const item = raw as Record<string, unknown>;
-    const appName = previewText(item.app_name, 200);
-    const updatedAt = previewText(item.updated_at, 64);
+    const app_name = previewText(item.app_name, 200);
+    const updated_at = previewText(item.updated_at, 64);
     const state = item.state;
     if (
-      appName === null ||
-      updatedAt === null ||
-      !Number.isFinite(Date.parse(updatedAt)) ||
+      app_name === null ||
+      updated_at === null ||
+      !Number.isFinite(Date.parse(updated_at)) ||
       (state !== "observing" && state !== "acted")
     ) {
       continue;
     }
     const id = previewText(item.id, 256);
-    const windowTitle = previewText(item.window_title, 500);
-    const key = id ?? `${appName}\u0000${windowTitle ?? ""}`;
+    const window_title = previewText(item.window_title, 500);
+    const key = id ?? `${app_name}\u0000${window_title ?? ""}`;
     const next: WindowPreviewView = {
       ...(id ? { id } : {}),
-      appName,
-      ...(windowTitle ? { windowTitle } : {}),
+      app_name,
+      ...(window_title ? { window_title } : {}),
       state,
-      updatedAt,
+      updated_at,
     };
     const known = byWindow.get(key);
-    if (!known || previewTime(updatedAt) >= previewTime(known.updatedAt)) {
+    if (!known || previewTime(updated_at) >= previewTime(known.updated_at)) {
       byWindow.set(key, next);
     }
   }
   return [...byWindow.values()]
-    .sort((left, right) => previewTime(right.updatedAt) - previewTime(left.updatedAt))
+    .sort((left, right) => previewTime(right.updated_at) - previewTime(left.updated_at))
     .slice(0, MAX_WINDOW_PREVIEWS);
 }
 
 export function normalizeWindowPreviews(
   previews: readonly WindowPreviewView[],
 ): WindowPreviewView[] {
-  return windowPreviewsOf(
-    previews.map((preview) => ({
-      id: preview.id,
-      app_name: preview.appName,
-      window_title: preview.windowTitle,
-      state: preview.state,
-      updated_at: preview.updatedAt,
-    })),
-  );
+  return windowPreviewsOf(previews);
 }
 
 /** The authenticated, same-origin picture route for one Run preview. */

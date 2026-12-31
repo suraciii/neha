@@ -396,7 +396,8 @@ public class PushStreamService extends Service {
                 String relayOrigin = PushRelayProtocol.relayOrigin(group.relayUrl);
                 if (relayOrigin == null) return 404;
                 HttpURLConnection opened =
-                    (HttpURLConnection) new URL(group.relayUrl + "/stream").openConnection();
+                    (HttpURLConnection) new URL(group.relayUrl + Endpoints.PushRelay.STREAM)
+                        .openConnection();
                 boolean alreadyStopped;
                 synchronized (connLock) {
                     alreadyStopped = stopped;
@@ -514,7 +515,8 @@ public class PushStreamService extends Service {
             for (String body : PushRelayProtocol.buildAckBodies(acks)) {
                 HttpURLConnection conn = null;
                 try {
-                    conn = (HttpURLConnection) new URL(group.relayUrl + "/ack").openConnection();
+                    conn = (HttpURLConnection) new URL(group.relayUrl + Endpoints.PushRelay.ACK)
+                        .openConnection();
                     conn.setRequestMethod("POST");
                     conn.setInstanceFollowRedirects(false);
                     conn.setConnectTimeout(CONNECT_TIMEOUT_MS);

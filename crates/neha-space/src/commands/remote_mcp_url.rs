@@ -57,9 +57,7 @@ pub(super) fn check_mcp_allowed_domain(
     if crate::config::mcp_url_matches_allowed_domains(url, allowed_domains) {
         Ok(())
     } else {
-        Err(ApiError::forbidden(
-            "this Deployment does not allow connecting to that MCP server domain",
-        ))
+        Err(ApiError::mcp_domain_not_allowed())
     }
 }
 

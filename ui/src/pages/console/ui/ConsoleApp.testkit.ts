@@ -500,7 +500,11 @@ export function hostSpacesRoutes(options: HostSpacesOptions = {}): HostRouteHand
       if (status === 503) {
         const id = decodeURIComponent(path.slice("/api/host/spaces/".length, -"/leave".length));
         state.spaces = state.spaces.filter((entry) => entry.id !== id);
-        return failure(503, "你已离开，清理将在后台完成", "cleanup_pending");
+        return failure(
+          503,
+          "you have left this Space; cleanup will finish in the background",
+          "cleanup_pending",
+        );
       }
       return failure(
         status,

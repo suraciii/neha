@@ -2989,7 +2989,7 @@ mod tests {
                     reqwest::StatusCode::SERVICE_UNAVAILABLE,
                     axum::Json(serde_json::json!({
                         "code": "cleanup_pending",
-                        "message": "你已离开，清理将在后台完成",
+                        "message": "you have left this Space; cleanup will finish in the background",
                     })),
                 )
             }),

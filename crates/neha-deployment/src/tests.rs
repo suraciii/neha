@@ -2465,9 +2465,9 @@ async fn member_departure_disposes_resources_and_replays_the_same_state(owner_re
         };
         assert_eq!(left.status(), StatusCode::SERVICE_UNAVAILABLE);
         let pending_message = if owner_removes {
-            "成员已移除，清理将在后台完成"
+            "the member was removed; cleanup will finish in the background"
         } else {
-            "你已离开，清理将在后台完成"
+            "you have left this Space; cleanup will finish in the background"
         };
         assert_eq!(
             left.json::<Value>().await.expect("the pending cleanup"),

@@ -3,6 +3,11 @@ import type { AddressMode, DeploymentMode, UxMode } from "./deployment";
 import type { ClientDownloadsConfig } from "./host";
 
 /**
+ * A stable Screen WebSocket error code.
+ */
+export type ScreenErrorCode = "screen_disconnected" | "not_started" | "desktop_failed" | "offline" | "not_taking_work" | "queue_exhausted" | "image_pull_failed" | "moved" | "no_screen" | "unauthorized" | "quota_exceeded" | "credit_suspended" | "compute_paused" | "unavailable" | "invalid_input" | "input_rejected" | "text_unsupported" | "taken" | "read_only" | "not_controlling" | "vault_fill_failed";
+
+/**
  * The unauthenticated Deployment facts a Space browser page reads before connecting.
  */
 export type SpaceBootstrap = {

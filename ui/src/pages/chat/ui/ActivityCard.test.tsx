@@ -67,10 +67,10 @@ function toolAction(overrides: Partial<ToolAction> = {}): ToolAction {
 function windowPreview(overrides: Partial<WindowPreviewView> = {}): WindowPreviewView {
   return {
     id: "w1",
-    appName: "Notes",
-    windowTitle: "Inbox",
+    app_name: "Notes",
+    window_title: "Inbox",
     state: "observing",
-    updatedAt: "2026-01-01T00:00:00.000Z",
+    updated_at: "2026-01-01T00:00:00.000Z",
     ...overrides,
   };
 }
@@ -1416,8 +1416,8 @@ describe("ActivityCard window previews", () => {
     const value = activity({
       windowPreviews: [
         windowPreview(),
-        windowPreview({ id: "w2", appName: "Safari", windowTitle: "Docs" }),
-        windowPreview({ id: "w3", appName: "Mail", windowTitle: "Later" }),
+        windowPreview({ id: "w2", app_name: "Safari", window_title: "Docs" }),
+        windowPreview({ id: "w3", app_name: "Mail", window_title: "Later" }),
       ],
     });
     const { view } = renderCard(value, { expanded: true });
@@ -1453,7 +1453,7 @@ describe("ActivityCard window previews", () => {
     expect(completed.view.queryByRole("region", { name: "Window previews" })).toBeNull();
 
     const chip = renderCard(
-      activity({ windowPreviews: [windowPreview({ id: undefined, windowTitle: undefined })] }),
+      activity({ windowPreviews: [windowPreview({ id: undefined, window_title: undefined })] }),
     );
     expect(chip.view.container.querySelector("[data-window-preview-chip]")?.textContent).toBe(
       "Notes",
@@ -1578,7 +1578,7 @@ describe("ActivityCard USER_ACTIVE cooperative yield", () => {
       error: "USER_ACTIVE: hands on keyboard",
     });
     const withPreview = Object.assign(activity({ actions: [failed] }), {
-      windowPreviews: [{ appName: "Safari" }],
+      windowPreviews: [{ app_name: "Safari" }],
     });
     const preview = renderCard(withPreview, { expanded: true });
     expect(titleOf(preview.view)).toBe(t("chat.activity.userActive", { app: "Safari" }));

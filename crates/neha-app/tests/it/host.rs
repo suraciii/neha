@@ -3810,7 +3810,7 @@ async fn user_remove_treats_pending_cleanup_as_success_and_preserves_refusals() 
         SpaceMemberReply {
             status: StatusCode::SERVICE_UNAVAILABLE,
             code: "cleanup_pending",
-            message: "成员已移除，清理将在后台完成",
+            message: "the member was removed; cleanup will finish in the background",
         },
         SpaceMemberReply {
             status: StatusCode::SERVICE_UNAVAILABLE,

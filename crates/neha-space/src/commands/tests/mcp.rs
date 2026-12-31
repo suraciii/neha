@@ -12436,7 +12436,7 @@ async fn allowed_mcp_domains_blocks_disallowed_hosts_on_add_and_preview() {
         )
         .await,
     );
-    assert_eq!(add_err.code(), ErrorCode::Forbidden);
+    assert_eq!(add_err.code(), ErrorCode::McpDomainNotAllowed);
 
     let preview_err = refused(
         super::super::mcp_preview_url(
@@ -12452,7 +12452,7 @@ async fn allowed_mcp_domains_blocks_disallowed_hosts_on_add_and_preview() {
         )
         .await,
     );
-    assert_eq!(preview_err.code(), ErrorCode::Forbidden);
+    assert_eq!(preview_err.code(), ErrorCode::McpDomainNotAllowed);
 
     let plugin_preview_err = refused(
         super::super::plugins::plugin_preview_url(
@@ -12472,7 +12472,7 @@ async fn allowed_mcp_domains_blocks_disallowed_hosts_on_add_and_preview() {
         )
         .await,
     );
-    assert_eq!(plugin_preview_err.code(), ErrorCode::Forbidden);
+    assert_eq!(plugin_preview_err.code(), ErrorCode::McpDomainNotAllowed);
 
     // Malformed URL returns InvalidArgument even when allowed_mcp_domains is set.
     let malformed_err = refused(
@@ -12527,7 +12527,7 @@ async fn allowed_mcp_domains_blocks_disallowed_hosts_on_add_and_preview() {
         )
         .await,
     );
-    assert_eq!(builtin_preview.code(), ErrorCode::Forbidden);
+    assert_eq!(builtin_preview.code(), ErrorCode::McpDomainNotAllowed);
 
     let linear_pkg = crate::builtin_plugins::find("linear").unwrap();
     let linear_digest = crate::plugins::digest(&crate::builtin_plugins::files(linear_pkg));
@@ -12545,7 +12545,7 @@ async fn allowed_mcp_domains_blocks_disallowed_hosts_on_add_and_preview() {
         )
         .await,
     );
-    assert_eq!(builtin_install.code(), ErrorCode::Forbidden);
+    assert_eq!(builtin_install.code(), ErrorCode::McpDomainNotAllowed);
 
     // An already-installed plugin whose server matches its recorded URL is
     // grandfathered during an in-place upgrade even after `allowed_mcp_domains`

@@ -94,7 +94,10 @@ pub(super) async fn prepare_capabilities(
             Err(error)
                 if matches!(
                     error.code(),
-                    ErrorCode::InvalidArgument | ErrorCode::NotFound | ErrorCode::Forbidden
+                    ErrorCode::InvalidArgument
+                        | ErrorCode::NotFound
+                        | ErrorCode::Forbidden
+                        | ErrorCode::McpDomainNotAllowed
                 ) =>
             {
                 official.insert(name.clone(), PreparedPlugin::Refused(error));

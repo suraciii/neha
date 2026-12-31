@@ -333,7 +333,7 @@ pub(super) async fn register_space_invitation(
             let mut response = (
                 StatusCode::SERVICE_UNAVAILABLE,
                 Json(json!({
-                    "code": "member_provision_pending",
+                    "code": neha_host_api::HostErrorCode::MemberProvisionPending,
                     "message": "the Space Owner is not ready; retry joining with the same Space name",
                     "account": account_json(&account),
                 })),

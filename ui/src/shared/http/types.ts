@@ -3,6 +3,7 @@
 // `server.rs`, as private structs the client never shares, so the client
 // states them here; the generated shapes come straight from `src/generated`.
 import type { ErrorCode } from "@/generated/error";
+import type { HostErrorCode } from "@/generated/host";
 import type { Account as GeneratedAccount } from "@/generated/identity";
 
 export type Account = GeneratedAccount & {
@@ -11,9 +12,9 @@ export type Account = GeneratedAccount & {
 };
 
 export interface ApiErrorBody {
-  // The Space's stable code, or the client's name for a failure that arrived
-  // without one.
-  code: ErrorCode | "http_error";
+  // The Space's or Host's stable code, or the client's name for a failure that
+  // arrived without one.
+  code: ErrorCode | HostErrorCode | "http_error";
   message: string;
 }
 

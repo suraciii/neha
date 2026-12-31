@@ -48,16 +48,16 @@ function shellAction(overrides: Partial<ToolAction> = {}): ToolAction {
 
 function preview(
   id: string | null,
-  appName: string,
-  updatedAt: string,
-  windowTitle?: string,
+  app_name: string,
+  updated_at: string,
+  window_title?: string,
 ): WindowPreviewView {
   return {
     ...(id ? { id } : {}),
-    appName,
-    ...(windowTitle ? { windowTitle } : {}),
+    app_name,
+    ...(window_title ? { window_title } : {}),
     state: "acted",
-    updatedAt,
+    updated_at,
   };
 }
 
@@ -80,7 +80,7 @@ describe("window previews in Run activity", () => {
       "w3",
       "w4",
     ]);
-    expect(run.activity()?.windowPreviews?.[0]?.windowTitle).toBe("Inbox");
+    expect(run.activity()?.windowPreviews?.[0]?.window_title).toBe("Inbox");
     expect(run.groupActivities().r1?.windowPreviews).toEqual(run.activity()?.windowPreviews);
 
     run.noteWindowPreviews("r1", []);
