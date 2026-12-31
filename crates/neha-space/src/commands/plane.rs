@@ -354,6 +354,8 @@ pub struct CommandPlane {
     pub(crate) deployment_flags: Option<Arc<dyn crate::seam::DeploymentFlags>>,
     /// Per-Space in-memory tracker for active in-flight Model call reservations.
     pub(crate) quota_reservations: Arc<neha_record::billing::QuotaReservations>,
+    /// Per-Space in-memory flag for deferred Deployment usage debits.
+    pub(crate) unsynced_deployment: Arc<neha_record::billing::UnsyncedDeploymentFlag>,
     /// The open voice conversations, one per Chat at most, whose Runs stream
     /// their reply text to the listener.
     pub(crate) voice: Arc<VoiceSessions>,
@@ -606,6 +608,7 @@ impl CommandPlane {
             space_id: &self.space_id,
             expiry: &self.expiry,
             reservations: &self.quota_reservations,
+            unsynced_deployment: &self.unsynced_deployment,
             worker: self.worker_runtime.as_ref(),
         }
     }

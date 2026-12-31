@@ -10,8 +10,8 @@ use neha::usage::{ComputePolicy, ProviderScope, format_credits, format_micro_usd
 
 use super::{
     BillingNotifier, DelegatedModels, HostedComputePricing, QuotaRefusal, QuotaReservations,
-    ReservationGuard, StoredMemberQuota, StoredQuotaPolicy, SubjectResolver, has_space_unsynced,
-    reconcile_all_unsynced_deployment_usage,
+    ReservationGuard, StoredMemberQuota, StoredQuotaPolicy, SubjectResolver,
+    UnsyncedDeploymentFlag, reconcile_all_unsynced_deployment_usage,
 };
 use crate::store::RecordBackend;
 
@@ -239,6 +239,8 @@ pub struct QuotaCheckContext<'a> {
     pub space_id: Option<Id>,
     /// Per-Space in-flight reservation tracker, when enforced.
     pub reservations: Option<&'a Arc<QuotaReservations>>,
+    /// Per-Space deferred Deployment debit marker, when tracked in memory.
+    pub unsynced_deployment: Option<&'a UnsyncedDeploymentFlag>,
     /// Direct handle to this Space's Worker manager, woken when replaying
     /// deferred Deployment debits may exhaust credit for running Computers.
     pub worker_runtime: Option<&'a dyn BillingNotifier>,
@@ -353,13 +355,18 @@ async fn read_quota_budgets(
                 );
                 QuotaRefusal::StoreUnavailable
             })?;
-        if pending || has_space_unsynced(space_id) {
+        if pending
+            || ctx
+                .unsynced_deployment
+                .is_some_and(UnsyncedDeploymentFlag::is_marked)
+        {
             reconcile_all_unsynced_deployment_usage(
                 ctx.store,
                 delegated,
                 space_id,
                 ctx.subject_resolver,
                 ctx.worker_runtime,
+                ctx.unsynced_deployment,
             )
             .await;
         }
@@ -608,6 +615,8 @@ pub struct ComputeCheckContext<'a> {
     /// Direct handle to this Space's Worker manager, woken when replaying
     /// deferred Deployment debits may exhaust credit for running Computers.
     pub worker_runtime: Option<&'a dyn BillingNotifier>,
+    /// Per-Space deferred Deployment debit marker, when tracked in memory.
+    pub unsynced_deployment: Option<&'a UnsyncedDeploymentFlag>,
 }
 
 /// Checks whether a worker-backed Hosted Computer may wake or keep running.
@@ -714,13 +723,18 @@ pub async fn check_compute_allowed(ctx: ComputeCheckContext<'_>) -> Result<(), C
                 );
                 ComputeRefusal::StoreUnavailable
             })?;
-        if pending || has_space_unsynced(space_id) {
+        if pending
+            || ctx
+                .unsynced_deployment
+                .is_some_and(UnsyncedDeploymentFlag::is_marked)
+        {
             reconcile_all_unsynced_deployment_usage(
                 ctx.store,
                 delegated,
                 space_id,
                 ctx.subject_resolver,
                 ctx.worker_runtime,
+                ctx.unsynced_deployment,
             )
             .await;
         }

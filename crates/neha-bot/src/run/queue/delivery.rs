@@ -272,8 +272,7 @@ pub(super) async fn wait_for_delivery_batch(
     if !should_wait_for_delivery_batch(deps, bot, child) {
         return true;
     }
-    let deadline = tokio::time::sleep(window);
-    tokio::pin!(deadline);
+    let mut deadline = deps.plane.clock().sleep(window);
     loop {
         tokio::select! {
             biased;

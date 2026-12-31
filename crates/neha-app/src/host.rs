@@ -32,6 +32,7 @@ use neha_space::server::{
     SpaceDirectoryMember,
 };
 
+use crate::direct::DirectTargetExt as _;
 use neha::id::Id;
 use neha_host_api::endpoints as host_api;
 use neha_space_api::endpoints as space_api;

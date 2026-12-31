@@ -17,6 +17,7 @@
 //! reports `unknown`.
 
 use std::sync::OnceLock;
+use std::time::Instant;
 
 use opentelemetry::KeyValue;
 use opentelemetry::metrics::{Counter, Gauge, Histogram, MeterProvider as _};
@@ -756,17 +757,77 @@ impl Metrics {
     }
 }
 
+/// Maximum in-flight runs tracked for duration metrics before evicting the
+/// oldest entries (protects against passivated, crashed, or cross-Pod runs).
+const MAX_TRACKED_RUN_STARTS: usize = 16_384;
+
+/// Maximum age of an observed `RunStarted` timestamp before pruning.
+const RUN_START_TTL: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+struct RunStarts {
+    entries: std::collections::HashMap<neha::id::Id, Instant>,
+    max_entries: usize,
+    ttl: std::time::Duration,
+}
+
+impl RunStarts {
+    fn new(max_entries: usize, ttl: std::time::Duration) -> Self {
+        Self {
+            entries: std::collections::HashMap::new(),
+            max_entries: max_entries.max(1),
+            ttl,
+        }
+    }
+
+    fn record_start(&mut self, run: neha::id::Id, now: Instant) {
+        if self.entries.len() >= self.max_entries && !self.entries.contains_key(&run) {
+            self.prune_stale(now);
+            if self.entries.len() >= self.max_entries {
+                self.evict_oldest();
+            }
+        }
+        self.entries.insert(run, now);
+    }
+
+    fn take_start(&mut self, run: neha::id::Id) -> Option<Instant> {
+        self.entries.remove(&run)
+    }
+
+    fn prune_stale(&mut self, now: Instant) {
+        let ttl = self.ttl;
+        self.entries
+            .retain(|_, started| now.saturating_duration_since(*started) < ttl);
+    }
+
+    fn evict_oldest(&mut self) {
+        let target_evict = (self.max_entries / 8).max(1);
+        let overflow = self
+            .entries
+            .len()
+            .saturating_sub(self.max_entries.saturating_sub(target_evict));
+        if overflow == 0 {
+            return;
+        }
+        let mut by_age: Vec<(neha::id::Id, Instant)> =
+            self.entries.iter().map(|(&id, &at)| (id, at)).collect();
+        by_age.sort_unstable_by_key(|&(_, at)| at);
+        for (id, _) in by_age.into_iter().take(overflow) {
+            self.entries.remove(&id);
+        }
+    }
+}
+
 /// Records run-duration and completion metrics as events commit.
 ///
 /// The start time comes from the observed `RunStarted`, so a run that waited
 /// for an approval keeps the whole duration.
 #[doc(hidden)]
 pub fn observe_recorded_events(events: &[neha::record::Event]) {
-    use std::collections::HashMap;
     use std::sync::Mutex;
 
-    static STARTS: OnceLock<Mutex<HashMap<neha::id::Id, std::time::Instant>>> = OnceLock::new();
-    let starts = STARTS.get_or_init(|| Mutex::new(HashMap::new()));
+    static STARTS: OnceLock<Mutex<RunStarts>> = OnceLock::new();
+    let starts =
+        STARTS.get_or_init(|| Mutex::new(RunStarts::new(MAX_TRACKED_RUN_STARTS, RUN_START_TTL)));
 
     for event in events {
         let Some(run) = event
@@ -780,8 +841,8 @@ pub fn observe_recorded_events(events: &[neha::record::Event]) {
             neha::record::EventKind::RunStarted => {
                 starts
                     .lock()
-                    .expect("run start map")
-                    .insert(run, std::time::Instant::now());
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .record_start(run, Instant::now());
             }
             neha::record::EventKind::RunFinished => {
                 let status = event.data.get("status").and_then(|status| {
@@ -790,7 +851,10 @@ pub fn observe_recorded_events(events: &[neha::record::Event]) {
                 let Some(status) = status.and_then(terminal_run_status) else {
                     continue;
                 };
-                let started = starts.lock().expect("run start map").remove(&run);
+                let started = starts
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .take_start(run);
                 match started {
                     Some(started) => {
                         install().run_finished(status, started.elapsed().as_secs_f64())
@@ -978,5 +1042,59 @@ mod tests {
             output.contains("schema_version=\"test-schema\""),
             "{output}"
         );
+    }
+
+    #[test]
+    fn run_start_tracker_evicts_stale_and_overflow_entries_and_recovers_from_poison() {
+        use std::sync::Mutex;
+        use std::time::{Duration, Instant};
+
+        let base = Instant::now();
+        let ttl = Duration::from_secs(60);
+        let mut tracker = super::RunStarts::new(4, ttl);
+
+        // Stale entries past TTL are pruned before fresh entries when capacity is hit.
+        let stale_a = neha::id::Id::new();
+        let stale_b = neha::id::Id::new();
+        let fresh_a = neha::id::Id::new();
+        let fresh_b = neha::id::Id::new();
+        let trigger = neha::id::Id::new();
+
+        tracker.record_start(stale_a, base);
+        tracker.record_start(stale_b, base + Duration::from_secs(10));
+        tracker.record_start(fresh_a, base + Duration::from_secs(40));
+        tracker.record_start(fresh_b, base + Duration::from_secs(50));
+        tracker.record_start(trigger, base + Duration::from_secs(75));
+
+        assert!(tracker.take_start(stale_a).is_none());
+        assert!(tracker.take_start(stale_b).is_none());
+        assert!(tracker.take_start(fresh_a).is_some());
+        assert!(tracker.take_start(fresh_b).is_some());
+        assert!(tracker.take_start(trigger).is_some());
+
+        // Overflow with all-fresh entries bounds size and evicts the oldest first.
+        let mut bounded = super::RunStarts::new(3, ttl);
+        let ids: Vec<neha::id::Id> = (0..5).map(|_| neha::id::Id::new()).collect();
+        for (i, &id) in ids.iter().enumerate() {
+            bounded.record_start(id, base + Duration::from_secs(i as u64));
+            assert!(bounded.entries.len() <= 3);
+        }
+        assert!(bounded.take_start(ids[0]).is_none());
+        assert!(bounded.take_start(ids[1]).is_none());
+        assert!(bounded.take_start(ids[4]).is_some());
+
+        // Poisoned mutex recovers cleanly without panicking.
+        let mutex = Mutex::new(super::RunStarts::new(4, ttl));
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut guard = mutex.lock().unwrap();
+            guard.record_start(ids[0], base);
+            panic!("simulated panic while holding run start map");
+        }));
+        assert!(mutex.is_poisoned());
+        let recovered = mutex
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .take_start(ids[0]);
+        assert_eq!(recovered, Some(base));
     }
 }

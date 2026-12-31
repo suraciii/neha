@@ -34,58 +34,22 @@ const MAX_RELAY_TOKEN_BYTES: usize = 4096;
 /// Most dial hints accepted; the Space publishes a handful.
 const MAX_HINTS: usize = 64;
 
-/// A stable description of one direct Space.
+/// A validated direct target wrapping the canonical [`neha::direct::DirectTarget`].
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub(crate) struct DirectTarget {
-    /// The Space's endpoint id, base64url encoded.
-    pub endpoint_id: String,
-    /// Filtered LAN and Tailscale hints, `ip:port`.
-    #[serde(default)]
-    pub hints: Vec<String>,
-    /// The self-hosted relay origin, when one is used.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub relay_url: Option<String>,
-    /// The pinned relay CA SHA-256, lowercase hex.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ca_sha256: Option<String>,
-    /// The relay's QUIC address discovery port.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub qad_port: Option<u16>,
-    /// A bearer token for the relay; absent for a pure-LAN Space.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub relay_token: Option<String>,
-    /// The Host session cookie name, when the peer also signs in.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub cookie_name: Option<String>,
-    /// The Space identity, when the peer is a Client.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub space_id: Option<String>,
-    /// The Space address, when the peer is a Client.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub space_address: Option<String>,
-    /// The Space display name, when the peer is a Client.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub space_name: Option<String>,
+#[serde(transparent)]
+pub(crate) struct DirectTarget(pub(crate) neha::direct::DirectTarget);
+
+impl std::ops::Deref for DirectTarget {
+    type Target = neha::direct::DirectTarget;
+
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
 }
 
 impl fmt::Debug for DirectTarget {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter
-            .debug_struct("DirectTarget")
-            .field("endpoint_id", &self.endpoint_id)
-            .field("hints", &self.hints.len())
-            .field("relay_url", &self.relay_url)
-            .field("ca_sha256", &self.ca_sha256.as_ref().map(|_| "<redacted>"))
-            .field("qad_port", &self.qad_port)
-            .field(
-                "relay_token",
-                &self.relay_token.as_ref().map(|_| "<redacted>"),
-            )
-            .field("cookie_name", &self.cookie_name)
-            .field("space_id", &self.space_id)
-            .field("space_address", &self.space_address)
-            .field("space_name", &self.space_name)
-            .finish()
+        fmt::Debug::fmt(&self.0, formatter)
     }
 }
 
@@ -145,10 +109,10 @@ impl DirectTarget {
                 return Err("the direct relay token is too long".to_owned());
             }
         }
-        Ok(Self {
-            relay_url: relay_url.map(str::to_owned),
-            ..self
-        })
+        let normalized_relay_url = relay_url.map(str::to_owned);
+        let mut inner = self.0;
+        inner.relay_url = normalized_relay_url;
+        Ok(Self(inner))
     }
 
     /// The Space's public key.

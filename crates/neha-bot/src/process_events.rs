@@ -1329,8 +1329,9 @@ pub async fn ended_elsewhere(
     let scope = EventScope::from_deps(deps);
     let reason = reason.to_owned();
     let grace = sessions.reconcile_exit_grace();
+    let clock = Arc::clone(plane.clock());
     tokio::spawn(async move {
-        tokio::time::sleep(grace).await;
+        clock.sleep(grace).await;
         let Some(deps) = scope.upgrade() else {
             return;
         };

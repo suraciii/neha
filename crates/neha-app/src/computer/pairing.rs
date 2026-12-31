@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
 use crate::client::{self, Credential};
+use crate::direct::DirectTargetExt as _;
 use neha::diagnostics::scrub_error;
 use neha_computer_daemon::daemon::{
     Config, DirectTarget as SavedDirectTarget, config_directory, is_loopback_space_url,
@@ -20,36 +21,14 @@ use neha_computer_daemon::daemon::{
 };
 
 /// Converts the CLI's runtime direct target into the pairing table's saved
-/// shape.
+/// shape (both now share the canonical [`neha::direct::DirectTarget`]).
 pub(super) fn saved_direct_target(target: &crate::direct::DirectTarget) -> SavedDirectTarget {
-    SavedDirectTarget {
-        endpoint_id: target.endpoint_id.clone(),
-        hints: target.hints.clone(),
-        relay_url: target.relay_url.clone(),
-        ca_sha256: target.ca_sha256.clone(),
-        qad_port: target.qad_port,
-        relay_token: target.relay_token.clone(),
-        cookie_name: target.cookie_name.clone(),
-        space_id: target.space_id.clone(),
-        space_address: target.space_address.clone(),
-        space_name: target.space_name.clone(),
-    }
+    target.clone()
 }
 
 /// Converts a saved direct target back into the CLI's dialer shape.
 pub(super) fn direct_target_from_saved(target: &SavedDirectTarget) -> crate::direct::DirectTarget {
-    crate::direct::DirectTarget {
-        endpoint_id: target.endpoint_id.clone(),
-        hints: target.hints.clone(),
-        relay_url: target.relay_url.clone(),
-        ca_sha256: target.ca_sha256.clone(),
-        qad_port: target.qad_port,
-        relay_token: target.relay_token.clone(),
-        cookie_name: target.cookie_name.clone(),
-        space_id: target.space_id.clone(),
-        space_address: target.space_address.clone(),
-        space_name: target.space_name.clone(),
-    }
+    target.clone()
 }
 
 /// Returns the canonical peer origin a direct connect code names.
@@ -4734,7 +4713,7 @@ mod direct_pairing_tests {
         direct_target_from_saved, peer_origin_from_code, pending_direct_for,
         pending_direct_path_in, saved_direct_target, space_key_for,
     };
-    use crate::direct::{DirectTarget, extract_connect_code};
+    use crate::direct::{DirectTarget, DirectTargetExt as _, extract_connect_code};
 
     const SPACE_NOW: u64 = 1_800_000_000;
     const COMPUTER: &str = "01890a5d-ac96-774b-bcce-b302099a8057";

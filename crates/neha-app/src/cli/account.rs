@@ -18,6 +18,7 @@ use neha_space_api::responses::UserRoleResult;
 use crate::cli::resolve::confirm_destructive;
 use crate::client::{self, Credential};
 use crate::computer as computer_runtime;
+use crate::direct::DirectTargetExt as _;
 use crate::host::{
     self, HostCredential, InvitationLanding, InvitationLandingKind, LinkedIdentity, PasskeyView,
 };

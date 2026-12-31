@@ -15,17 +15,17 @@
 
 /// The moving deadline of one wait for a Computer's channel.
 pub struct WaitWindow {
-    started: tokio::time::Instant,
+    started: std::time::Instant,
     attach: std::time::Duration,
     pull_limit: std::time::Duration,
     queue_limit: std::time::Duration,
     pull_seen: bool,
-    pull_finished: Option<tokio::time::Instant>,
+    pull_finished: Option<std::time::Instant>,
     queued: bool,
     /// When this wait first entered the queue. A later re-entry keeps the
     /// first anchor so a Worker that keeps queuing cannot reset its budget.
-    first_queued: Option<tokio::time::Instant>,
-    queue_finished: Option<tokio::time::Instant>,
+    first_queued: Option<std::time::Instant>,
+    queue_finished: Option<std::time::Instant>,
 }
 
 impl WaitWindow {
@@ -34,7 +34,7 @@ impl WaitWindow {
     /// The queue budget defaults to the overall pull budget; callers with a
     /// different queue limit override it with [`Self::with_queue_limit`].
     pub fn new(
-        started: tokio::time::Instant,
+        started: std::time::Instant,
         attach: std::time::Duration,
         pull_limit: std::time::Duration,
     ) -> Self {
@@ -66,7 +66,7 @@ impl WaitWindow {
     /// observation that leaves the queue records when the ordinary startup
     /// window began, clears the old pull record, and resumes from the pull
     /// state current at that moment.
-    pub fn observe(&mut self, pulling: bool, queued: bool, now: tokio::time::Instant) {
+    pub fn observe(&mut self, pulling: bool, queued: bool, now: std::time::Instant) {
         if queued {
             self.queued = true;
             // Anchor the queue budget on the first entry. A Worker that
@@ -101,7 +101,7 @@ impl WaitWindow {
     }
 
     /// Returns the instant this wait ends.
-    pub fn deadline(&self) -> tokio::time::Instant {
+    pub fn deadline(&self) -> std::time::Instant {
         if self.queued {
             let queued_at = self.first_queued.unwrap_or(self.started);
             return queued_at + self.queue_limit;
@@ -118,9 +118,7 @@ impl WaitWindow {
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
-    use tokio::time::Instant;
+    use std::time::{Duration, Instant};
 
     use super::WaitWindow;
 

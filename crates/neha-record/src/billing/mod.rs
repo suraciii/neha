@@ -33,9 +33,8 @@ pub use quota::{
     check_quota_allowed, check_quota_allowed_for_model, resolve_member_quota_status,
 };
 pub use reconcile::{
-    clear_space_unsynced, fill_bot_usage_costs, has_space_unsynced, mark_space_unsynced,
-    reconcile_all_unsynced_deployment_usage, reconcile_unsynced_compute_usage,
-    reconcile_unsynced_deployment_usage,
+    UnsyncedDeploymentFlag, fill_bot_usage_costs, reconcile_all_unsynced_deployment_usage,
+    reconcile_unsynced_compute_usage, reconcile_unsynced_deployment_usage,
 };
 pub use summary::{
     MemberComputeTotals, UsageBotGroupAggregate, UsageComputeAggregate, UsageComputeDayAggregate,

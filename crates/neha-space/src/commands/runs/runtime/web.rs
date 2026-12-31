@@ -91,6 +91,7 @@ impl RedactingRuntime<'_> {
             pricing,
         )
         .with_reservations(Arc::clone(&plane.quota_reservations))
+        .with_unsynced_deployment(Arc::clone(&plane.unsynced_deployment))
         .with_subject_resolver(plane.identity.subject_resolver())
         .with_shared_audience(shared_audience);
         if let Some(worker) = plane.worker_runtime.as_ref() {

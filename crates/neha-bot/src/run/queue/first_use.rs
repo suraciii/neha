@@ -186,7 +186,7 @@ impl RunQueue {
                 tokio::select! {
                     _ = receiver.changed() => {}
                     _ = drain.changed() => {}
-                    _ = tokio::time::sleep(Duration::from_secs(1)) => {}
+                    _ = self.clock.sleep(Duration::from_secs(1)) => {}
                 }
             } else {
                 tokio::select! {

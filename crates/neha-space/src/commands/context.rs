@@ -309,6 +309,8 @@ pub struct CommandContext<'a> {
     assist: LlmAssist<'a>,
     /// Per-Space in-memory tracker for active in-flight Model call reservations.
     reservations: &'a Arc<QuotaReservations>,
+    /// Per-Space in-memory flag for deferred Deployment usage debits.
+    unsynced_deployment: &'a Arc<neha_record::billing::UnsyncedDeploymentFlag>,
     /// The Bot host port a handler lends to a Bot-facing seam: the plane this
     /// context was built from, seen only through that port.
     bot_host: &'a dyn BotHost,
@@ -425,6 +427,7 @@ impl<'a> CommandContext<'a> {
                 digests: &plane.digests,
             },
             reservations: &plane.quota_reservations,
+            unsynced_deployment: &plane.unsynced_deployment,
             bot_host: plane,
             connection,
             browser_origin: plane.browser_origin(),
@@ -574,6 +577,13 @@ impl<'a> CommandContext<'a> {
         self.reservations
     }
 
+    /// Per-Space in-memory flag for deferred Deployment usage debits.
+    pub(crate) fn unsynced_deployment(
+        &self,
+    ) -> &'a Arc<neha_record::billing::UnsyncedDeploymentFlag> {
+        self.unsynced_deployment
+    }
+
     /// The Bot host port a handler lends to a Bot-facing seam: the plane this
     /// context was built from, seen only through that port.
     pub(crate) fn bot_host(&self) -> &'a dyn BotHost {
@@ -687,6 +697,7 @@ impl<'a> CommandContext<'a> {
             space_id: self.core.space_id,
             expiry: &self.core.expiry,
             reservations: self.reservations,
+            unsynced_deployment: self.unsynced_deployment,
             worker: self.computers.worker,
         }
     }

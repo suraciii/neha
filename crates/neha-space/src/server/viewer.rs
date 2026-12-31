@@ -1999,7 +1999,7 @@ async fn wait_for_link(
     let mut drain_changes = worker_runtime
         .as_ref()
         .map(|runtime| runtime.drain_changes());
-    let started = tokio::time::Instant::now();
+    let started = tokio::time::Instant::now().into_std();
     // A restoring Workspace gets the relaxed five-minute restore budget, an
     // archiving one the archive timeout plus the restore budget; every
     // ordinary wake keeps the 60-second attach window.
@@ -2045,7 +2045,7 @@ async fn wait_for_link(
             }
             let pulling = runtime.pulling(computer);
             let queued = runtime.phase(computer) == crate::workers::WorkerPhase::Queued;
-            window.observe(pulling, queued, tokio::time::Instant::now());
+            window.observe(pulling, queued, tokio::time::Instant::now().into_std());
             if pulling && !told_pulling {
                 if write_viewer(sink, Message::Text(screen_phase("pulling_image").into()))
                     .await
@@ -2079,7 +2079,7 @@ async fn wait_for_link(
         if server.is_closed() || *cancelled.borrow() {
             return LinkWait::Unavailable;
         }
-        if tokio::time::Instant::now() >= deadline {
+        if tokio::time::Instant::now().into_std() >= deadline {
             return if window.is_queued() {
                 LinkWait::QueueExhausted
             } else {
@@ -2126,7 +2126,7 @@ async fn wait_for_link(
                     }
                 }
             },
-            () = tokio::time::sleep_until(deadline) => {
+            () = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => {
                 // A transition can land together with the deadline; re-read
                 // the pull and queue state before ending a wait it just
                 // extended. Leaving the queue starts the full attach window.
@@ -2134,10 +2134,10 @@ async fn wait_for_link(
                     window.observe(
                         runtime.pulling(computer),
                         runtime.phase(computer) == crate::workers::WorkerPhase::Queued,
-                        tokio::time::Instant::now(),
+                        tokio::time::Instant::now().into_std(),
                     );
                 }
-                if tokio::time::Instant::now() >= window.deadline() {
+                if tokio::time::Instant::now().into_std() >= window.deadline() {
                     return if window.is_queued() {
                         LinkWait::QueueExhausted
                     } else {
@@ -2708,19 +2708,19 @@ mod tests {
     async fn a_held_pull_extends_past_the_attach_limit_and_then_restarts_the_window() {
         let attach = std::time::Duration::from_secs(30);
         let pull_limit = std::time::Duration::from_secs(600);
-        let started = tokio::time::Instant::now();
+        let started = tokio::time::Instant::now().into_std();
         let mut window = WaitWindow::new(started, attach, pull_limit);
 
-        window.observe(true, false, tokio::time::Instant::now());
+        window.observe(true, false, tokio::time::Instant::now().into_std());
         tokio::time::advance(attach + std::time::Duration::from_secs(1)).await;
         assert!(
-            tokio::time::Instant::now() < window.deadline(),
+            tokio::time::Instant::now().into_std() < window.deadline(),
             "a held pull must outlive the ordinary attach limit"
         );
 
         // The pull finishes with no link yet: the ordinary attach window
         // starts from that moment, not from the wait's start.
-        let finished = tokio::time::Instant::now();
+        let finished = tokio::time::Instant::now().into_std();
         window.observe(false, false, finished);
         assert_eq!(
             window.deadline(),
@@ -2728,18 +2728,18 @@ mod tests {
             "the ordinary window must restart when the pull finishes"
         );
         tokio::time::advance(attach + std::time::Duration::from_secs(1)).await;
-        assert!(tokio::time::Instant::now() >= window.deadline());
+        assert!(tokio::time::Instant::now().into_std() >= window.deadline());
     }
 
     #[tokio::test(start_paused = true)]
     async fn a_late_pull_finish_keeps_the_overall_pull_cap() {
         let attach = std::time::Duration::from_secs(30);
         let pull_limit = std::time::Duration::from_secs(600);
-        let started = tokio::time::Instant::now();
+        let started = tokio::time::Instant::now().into_std();
         let mut window = WaitWindow::new(started, attach, pull_limit);
         window.observe(true, false, started);
         tokio::time::advance(pull_limit - std::time::Duration::from_secs(10)).await;
-        window.observe(false, false, tokio::time::Instant::now());
+        window.observe(false, false, tokio::time::Instant::now().into_std());
         assert_eq!(
             window.deadline(),
             started + pull_limit,
@@ -2750,7 +2750,7 @@ mod tests {
     #[test]
     fn a_wait_without_a_pull_uses_the_attach_limit() {
         let attach = std::time::Duration::from_secs(30);
-        let started = tokio::time::Instant::now();
+        let started = std::time::Instant::now();
         let mut window = WaitWindow::new(started, attach, std::time::Duration::from_secs(600));
         window.observe(false, false, started);
         assert_eq!(window.deadline(), started + attach);

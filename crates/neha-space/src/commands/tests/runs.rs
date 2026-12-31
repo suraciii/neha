@@ -14640,9 +14640,11 @@ async fn compacted_history_recall_reads_only_the_summary_span_and_attaches_to_th
         summary_up_to_seq: None,
         has_summary: false,
     };
+    let recall_clock = neha::clock::ManualClock::default();
     assert!(
         neha_bot::run::recall::recall_history_hints(
             store,
+            &recall_clock,
             &pending,
             &snapshot,
             Some(without_summary),
@@ -14652,10 +14654,15 @@ async fn compacted_history_recall_reads_only_the_summary_span_and_attaches_to_th
         "a window without summary_up_to_seq yields no hints"
     );
 
-    let hints =
-        neha_bot::run::recall::recall_history_hints(store, &pending, &snapshot, Some(window))
-            .await
-            .expect("the compacted span yields recall hints");
+    let hints = neha_bot::run::recall::recall_history_hints(
+        store,
+        &recall_clock,
+        &pending,
+        &snapshot,
+        Some(window),
+    )
+    .await
+    .expect("the compacted span yields recall hints");
     assert!(
         hints.contains(&format!("seq={}", old_seq.as_i64())),
         "the old Message before the boundary is recalled: {hints}"
@@ -14868,9 +14875,16 @@ async fn recall_extracts_adjacent_han_filename_and_filters_common_words_in_sql()
         (snapshot, pending, window)
     };
 
-    let hints = neha_bot::run::recall::recall_history_hints(store, &pending, &snapshot, window)
-        .await
-        .expect("adjacent Han filename without spaces recalls the compacted message");
+    let recall_clock = neha::clock::ManualClock::default();
+    let hints = neha_bot::run::recall::recall_history_hints(
+        store,
+        &recall_clock,
+        &pending,
+        &snapshot,
+        window,
+    )
+    .await
+    .expect("adjacent Han filename without spaces recalls the compacted message");
     assert!(
         hints.contains(&format!("seq={}", real_seq.as_i64())),
         "expected genuine hit seq={} in hints: {hints}",

@@ -824,17 +824,26 @@ async fn draining_interrupts_a_blocked_first_use_claim() {
 
 #[tokio::test]
 async fn a_drain_refuses_new_work_and_waits_for_the_active_one() {
+    use std::sync::Arc;
     use std::time::Duration;
 
-    let queue = super::RunQueue::new();
+    let clock = Arc::new(neha_record::clock::ManualClock::default());
+    let queue = Arc::new(super::RunQueue::with_clock(
+        Arc::clone(&clock) as Arc<dyn neha_record::clock::Clock>
+    ));
     let work = queue.begin_work().expect("a clean queue admits work");
     queue.begin_drain();
     assert!(
         queue.begin_work().is_none(),
         "a draining Pod starts no new Run"
     );
+    let waiting = Arc::clone(&queue);
+    let waiter =
+        tokio::spawn(async move { waiting.wait_for_drain(Duration::from_millis(20)).await });
+    clock.wait_for_sleepers(1).await;
+    clock.advance(Duration::from_millis(20));
     assert!(
-        !queue.wait_for_drain(Duration::from_millis(20)).await,
+        !waiter.await.expect("the drain waiter does not panic"),
         "an active Run keeps the drain from finishing"
     );
     drop(work);
@@ -854,25 +863,26 @@ async fn an_idle_drain_reaches_its_safe_point_at_once() {
     assert!(queue.wait_for_drain(Duration::from_millis(1)).await);
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_drain_that_reaches_idle_as_its_budget_expires_still_finishes() {
     use std::sync::Arc;
     use std::time::Duration;
 
-    let queue = Arc::new(super::RunQueue::new());
+    let clock = Arc::new(neha_record::clock::ManualClock::default());
+    let queue = Arc::new(super::RunQueue::with_clock(
+        Arc::clone(&clock) as Arc<dyn neha_record::clock::Clock>
+    ));
     *queue.active_work.lock().expect("drain accounting") = 1;
     queue.begin_drain();
     let waiting = Arc::clone(&queue);
     let waiter =
         tokio::spawn(async move { waiting.wait_for_drain(Duration::from_millis(20)).await });
-    for _ in 0..2 {
-        tokio::task::yield_now().await;
-    }
+    clock.wait_for_sleepers(1).await;
     assert!(!waiter.is_finished(), "the drain waits for the active Run");
     // The last worker reaches zero in the window between the decrement and
     // its wake-up, so the timeout expires with no notification.
     *queue.active_work.lock().expect("drain accounting") = 0;
-    tokio::time::advance(Duration::from_millis(20)).await;
+    clock.advance(Duration::from_millis(20));
     assert!(
         waiter.await.expect("the drain waiter does not panic"),
         "an idle queue completes the drain even when the last worker did not notify"
@@ -1020,8 +1030,12 @@ async fn a_stale_owner_claim_is_replaced() {
 #[tokio::test]
 async fn a_waiting_lane_recovers_when_its_owner_is_cancelled_without_release() {
     use std::sync::Arc;
+    use std::time::Duration;
 
-    let queue = Arc::new(super::RunQueue::new());
+    let clock = Arc::new(neha_record::clock::ManualClock::default());
+    let queue = Arc::new(super::RunQueue::with_clock(
+        Arc::clone(&clock) as Arc<dyn neha_record::clock::Clock>
+    ));
     let state = neha_record::state::SharedState::new(
         neha_record::state::HotControlState::default(),
         std::sync::Arc::new(neha_record::state::FatalHandlers::default()),
@@ -1049,7 +1063,7 @@ async fn a_waiting_lane_recovers_when_its_owner_is_cancelled_without_release() {
                 .keep();
         })
     };
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    clock.wait_for_sleepers(1).await;
     assert!(!waiter.is_finished(), "the waiter subscribes behind A");
     state
         .write()
@@ -1058,7 +1072,8 @@ async fn a_waiting_lane_recovers_when_its_owner_is_cancelled_without_release() {
         .get_mut(&owner_a)
         .unwrap()
         .status = RunStatus::Cancelled;
-    tokio::time::timeout(std::time::Duration::from_secs(3), waiter)
+    clock.advance(Duration::from_secs(1));
+    tokio::time::timeout(Duration::from_secs(3), waiter)
         .await
         .expect("a cancelled owner wakes the waiting lane")
         .expect("the waiter does not panic");

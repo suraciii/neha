@@ -1150,7 +1150,11 @@ impl Recorder for RunRecorder<'_, '_> {
             }
         }
         if !self.steer_preempt_debounce.is_zero() {
-            tokio::time::sleep(self.steer_preempt_debounce).await;
+            self.log
+                .plane
+                .clock()
+                .sleep(self.steer_preempt_debounce)
+                .await;
         }
         // If the Model started streaming visible reply text before or during
         // the debounce window, let the attempt finish uninterrupted instead of

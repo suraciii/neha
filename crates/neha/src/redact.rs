@@ -44,9 +44,9 @@ const MIN_SLACK_TOKEN: usize = 20;
 /// The shortest Google API key body after its `AIza` prefix.
 const MIN_GOOGLE_API_KEY: usize = 30;
 
-/// High-confidence vendor secret prefixes recognized by [`api_key_at_with_cache`]
-/// and [`secret_token_partial_suffix_len`].
-const VENDOR_KEY_PREFIXES: &[&str] = &[
+/// High-confidence vendor secret prefixes recognized by the API-key and
+/// partial-token scrubbers in this module.
+pub const VENDOR_KEY_PREFIXES: &[&str] = &[
     "sk-",
     "glpat-",
     "ghp_",
@@ -63,6 +63,26 @@ const VENDOR_KEY_PREFIXES: &[&str] = &[
     "AIza",
     "AKIA",
 ];
+
+/// Additional credential-shaped prefixes (publishable/restricted keys, vendor
+/// tokens, AWS temporary keys, and JWT headers) excluded from sensitive-term
+/// extraction such as voice dictation hotwords without relaxing full-text
+/// redaction thresholds.
+const EXTRA_CREDENTIAL_PREFIXES: &[&str] =
+    &["pk-", "rk-", "hf_", "shpat_", "dop_v1_", "ASIA", "eyJ"];
+
+/// Returns whether `term` starts with any known vendor key or credential
+/// prefix (matched case-insensitively).
+#[must_use]
+pub fn has_credential_prefix(term: &str) -> bool {
+    VENDOR_KEY_PREFIXES
+        .iter()
+        .chain(EXTRA_CREDENTIAL_PREFIXES.iter())
+        .any(|prefix| {
+            term.get(..prefix.len())
+                .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+        })
+}
 
 /// The longest URL userinfo one scan follows before giving up.
 const MAX_USERINFO: usize = 512;

@@ -341,22 +341,22 @@ mod tests {
 
     #[test]
     fn unsynced_deployment_tracking_is_scoped_per_space() {
-        let space_a = Id::new();
-        let space_b = Id::new();
-        mark_space_unsynced(space_a);
-        mark_space_unsynced(space_b);
-        assert!(has_space_unsynced(space_a));
-        assert!(has_space_unsynced(space_b));
+        let space_a = UnsyncedDeploymentFlag::new();
+        let space_b = UnsyncedDeploymentFlag::new();
+        space_a.mark();
+        space_b.mark();
+        assert!(space_a.is_marked());
+        assert!(space_b.is_marked());
 
-        clear_space_unsynced(space_b);
+        space_b.clear();
         assert!(
-            has_space_unsynced(space_a),
+            space_a.is_marked(),
             "reconciling Space B must not clear Space A's deferred debit flag"
         );
-        assert!(!has_space_unsynced(space_b));
+        assert!(!space_b.is_marked());
 
-        clear_space_unsynced(space_a);
-        assert!(!has_space_unsynced(space_a));
+        space_a.clear();
+        assert!(!space_a.is_marked());
     }
 
     pub(super) struct StubDelegatedModels {
@@ -535,6 +535,7 @@ mod tests {
             space_id: Some(space_id),
             subject_resolver: None,
             reservations: None,
+            unsynced_deployment: None,
             worker_runtime: None,
             scope: ProviderScope::Deployment,
             model_name: "hosted-pro",
@@ -562,6 +563,7 @@ mod tests {
             space_id: Some(space_id),
             subject_resolver: None,
             reservations: None,
+            unsynced_deployment: None,
             worker_runtime: None,
             scope: ProviderScope::Deployment,
             model_name: "hosted-pro",
@@ -581,6 +583,7 @@ mod tests {
             store.backend().as_ref(),
             &delegated,
             space_id,
+            None,
             None,
             None,
         )
@@ -664,6 +667,7 @@ mod tests {
             fixed_policy: ComputePolicy::free(),
             pricing: None,
             worker_runtime: None,
+            unsynced_deployment: None,
         };
         let refusal = check_compute_allowed(compute_ctx()).await.unwrap_err();
         assert_eq!(
@@ -695,6 +699,7 @@ mod tests {
             space_id: Some(space_id),
             subject_resolver: None,
             reservations: None,
+            unsynced_deployment: None,
             worker_runtime: None,
             scope: ProviderScope::Deployment,
             model_name: "hosted-pro",
@@ -823,6 +828,7 @@ mod tests {
             space_id: None,
             subject_resolver: None,
             reservations: Some(&reservations),
+            unsynced_deployment: None,
             worker_runtime: None,
             scope: ProviderScope::Space,
             model_name: "priced-model",
@@ -881,6 +887,7 @@ mod tests {
             space_id: Some(space_id),
             subject_resolver: None,
             reservations: Some(&reservations),
+            unsynced_deployment: None,
             worker_runtime: None,
             scope: ProviderScope::Deployment,
             model_name: "hosted-pro",
@@ -950,6 +957,7 @@ mod tests {
                     space_id: None,
                     subject_resolver: None,
                     reservations: None,
+                    unsynced_deployment: None,
                     worker_runtime: None,
                     scope: ProviderScope::Space,
                     model_name: "custom-llm",
@@ -1075,6 +1083,7 @@ mod tests {
                     space_id: Some(space_id),
                     subject_resolver: None,
                     reservations: None,
+                    unsynced_deployment: None,
                     worker_runtime: None,
                     scope,
                     model_name: "hosted-pro",
@@ -1144,6 +1153,7 @@ mod tests {
                 space_id: None,
                 subject_resolver: None,
                 reservations: None,
+                unsynced_deployment: None,
                 worker_runtime: None,
                 scope: ProviderScope::Space,
                 model_name: "custom-llm",
@@ -1802,6 +1812,7 @@ mod tests {
                 space_id,
                 None,
                 Some(notifier.as_ref()),
+                None,
             )
             .await;
         }
@@ -1880,6 +1891,7 @@ mod tests {
                                 fixed_policy: ComputePolicy::free(),
                                 pricing: None,
                                 worker_runtime: None,
+                                unsynced_deployment: None,
                             })
                             .await;
                             let case = format!(
@@ -2497,6 +2509,7 @@ mod proptests {
                 space_id: Some(space_id),
                 subject_resolver: Some(resolver_dyn.as_ref()),
                 reservations: None,
+                unsynced_deployment: None,
                 worker_runtime: None,
                 scope: ProviderScope::Deployment,
                 model_name: "hosted-free",
@@ -2525,6 +2538,7 @@ mod proptests {
             fixed_policy: ComputePolicy::free(),
             pricing: None,
             worker_runtime: None,
+            unsynced_deployment: None,
         })
         .await
         .unwrap_err();
@@ -2583,6 +2597,7 @@ mod proptests {
             space_id,
             Some(resolver_dyn.as_ref()),
             None,
+            None,
         )
         .await;
         assert_eq!(
@@ -2631,6 +2646,7 @@ mod proptests {
             &delegated,
             space_id,
             Some(resolver_dyn.as_ref()),
+            None,
             None,
         )
         .await;

@@ -1,8 +1,9 @@
 //! Replay of deferred Deployment and Hosted Compute usage debits, and the
 //! per-Space markers that track which Spaces still hold unsynced rows.
 
-use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, LazyLock, Mutex};
+use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use neha::id::Id;
 use neha::time::Timestamp;
@@ -13,30 +14,36 @@ use super::{
 };
 use crate::store::RecordBackend;
 
-/// Tracks Spaces whose Deployment usage debits were deferred so each Space
-/// reconciles its own unsynced rows independently on its next Deployment call.
-static UNSYNCED_DEPLOYMENT_SPACES: LazyLock<Mutex<HashSet<Id>>> =
-    LazyLock::new(|| Mutex::new(HashSet::new()));
+/// Per-Space flag tracking whether this Space has deferred Deployment usage
+/// debits waiting for idempotent replay.
+///
+/// Owned by the Space's runtime so each Space tracks its own unsynced state
+/// independently and releases it automatically when the Space passivates.
+#[derive(Debug, Default)]
+pub struct UnsyncedDeploymentFlag(AtomicBool);
 
-pub fn mark_space_unsynced(space_id: Id) {
-    let mut set = UNSYNCED_DEPLOYMENT_SPACES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    set.insert(space_id);
-}
+impl UnsyncedDeploymentFlag {
+    /// Creates a cleared flag.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self(AtomicBool::new(false))
+    }
 
-pub fn has_space_unsynced(space_id: Id) -> bool {
-    let set = UNSYNCED_DEPLOYMENT_SPACES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    set.contains(&space_id)
-}
+    /// Marks this Space as having deferred Deployment debits to replay.
+    pub fn mark(&self) {
+        self.0.store(true, Ordering::Release);
+    }
 
-pub fn clear_space_unsynced(space_id: Id) {
-    let mut set = UNSYNCED_DEPLOYMENT_SPACES
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    set.remove(&space_id);
+    /// Returns whether this Space has deferred Deployment debits marked.
+    #[must_use]
+    pub fn is_marked(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
+
+    /// Clears the deferred-debit marker after all unsynced rows replay.
+    pub fn clear(&self) {
+        self.0.store(false, Ordering::Release);
+    }
 }
 
 /// Replays every deferred Deployment debit for one Space: both the Model usage
@@ -51,8 +58,17 @@ pub async fn reconcile_all_unsynced_deployment_usage(
     space_id: Id,
     subjects: Option<&dyn SubjectResolver>,
     worker_runtime: Option<&dyn BillingNotifier>,
+    unsynced: Option<&UnsyncedDeploymentFlag>,
 ) {
-    reconcile_unsynced_deployment_usage(store, delegated, space_id, subjects, worker_runtime).await;
+    reconcile_unsynced_deployment_usage(
+        store,
+        delegated,
+        space_id,
+        subjects,
+        worker_runtime,
+        unsynced,
+    )
+    .await;
     reconcile_unsynced_compute_usage(store, delegated, space_id, subjects).await;
 }
 
@@ -63,6 +79,7 @@ pub async fn reconcile_unsynced_deployment_usage(
     space_id: Id,
     subjects: Option<&dyn SubjectResolver>,
     worker_runtime: Option<&dyn BillingNotifier>,
+    unsynced: Option<&UnsyncedDeploymentFlag>,
 ) {
     let rows = match store.unsynced_deployment_usage().await {
         Ok(rows) => rows,
@@ -78,7 +95,9 @@ pub async fn reconcile_unsynced_deployment_usage(
         }
     };
     if rows.is_empty() {
-        clear_space_unsynced(space_id);
+        if let Some(flag) = unsynced {
+            flag.clear();
+        }
         return;
     }
     let catalog_models: HashMap<(Id, String), Id> = delegated
@@ -150,8 +169,8 @@ pub async fn reconcile_unsynced_deployment_usage(
             all_synced = false;
         }
     }
-    if all_synced {
-        clear_space_unsynced(space_id);
+    if all_synced && let Some(flag) = unsynced {
+        flag.clear();
     }
 }
 

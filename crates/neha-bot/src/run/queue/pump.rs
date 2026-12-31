@@ -168,22 +168,24 @@ impl RunQueue {
     /// [`Self::shutdown`], which aborts what is left. Call
     /// [`Self::begin_drain`] first, or a pump may still take new work.
     pub async fn wait_for_drain(&self, budget: Duration) -> bool {
-        tokio::time::timeout(budget, async {
-            loop {
-                if *self.active_work.lock().expect("drain accounting") == 0 {
-                    return;
+        use neha::clock::ClockExt as _;
+        self.clock
+            .timeout(budget, async {
+                loop {
+                    if *self.active_work.lock().expect("drain accounting") == 0 {
+                        return;
+                    }
+                    let idle = self.drain_idle.notified();
+                    tokio::pin!(idle);
+                    idle.as_mut().enable();
+                    if *self.active_work.lock().expect("drain accounting") == 0 {
+                        return;
+                    }
+                    idle.as_mut().await;
                 }
-                let idle = self.drain_idle.notified();
-                tokio::pin!(idle);
-                idle.as_mut().enable();
-                if *self.active_work.lock().expect("drain accounting") == 0 {
-                    return;
-                }
-                idle.as_mut().await;
-            }
-        })
-        .await
-        .is_ok()
+            })
+            .await
+            .is_ok()
             || *self.active_work.lock().expect("drain accounting") == 0
     }
 

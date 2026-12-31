@@ -411,24 +411,27 @@ pub struct RecallCandidate {
 /// or the record.
 pub async fn recall_history_hints(
     store: &ProjectedStore,
+    clock: &dyn neha::clock::Clock,
     pending: &PendingRun,
     snapshot: &HistorySnapshot,
     memory_window: Option<HistoryMemoryWindow>,
 ) -> Option<String> {
-    tokio::time::timeout(RECALL_TIMEOUT, async {
-        let scope = precheck(PrecheckInput {
-            threaded: pending.chat.is_threaded(),
-            subagent: pending.subagent,
-            origin: pending.origin,
-            input: pending.input.as_deref(),
-            message: snapshot.message(pending.message),
-            memory_window,
-        })?;
-        search_and_render(store, &scope).await
-    })
-    .await
-    .ok()
-    .flatten()
+    use neha::clock::ClockExt as _;
+    clock
+        .timeout(RECALL_TIMEOUT, async {
+            let scope = precheck(PrecheckInput {
+                threaded: pending.chat.is_threaded(),
+                subagent: pending.subagent,
+                origin: pending.origin,
+                input: pending.input.as_deref(),
+                message: snapshot.message(pending.message),
+                memory_window,
+            })?;
+            search_and_render(store, &scope).await
+        })
+        .await
+        .ok()
+        .flatten()
 }
 
 /// Applies the trigger gates and extracts the precheck's search scope.

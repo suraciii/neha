@@ -23,14 +23,12 @@
 //!
 //! `id_token` verification accepts RS256, ES256, and ES384 only. `alg: none`,
 //! every HS\* algorithm, and a key the matched JWK does not publish for that
-//! algorithm are refused before any claim is trusted. The signing keys are
-//! cached per `jwks_uri` for one hour in a process-wide [`OnceLock`] cache, so
-//! [`verify_id_token`] keeps one signature for every caller; an unknown `kid`
-//! forces exactly one early refresh, which is what lets a provider rotate keys
-//! without a restart.
+//! algorithm are refused before any claim is trusted. Signing keys are cached
+//! per `jwks_uri` for one hour in a bounded per-deployment [`JwksCache`]; an
+//! unknown `kid` forces exactly one early refresh, which is what lets a
+//! provider rotate keys without a restart.
 
 use std::collections::HashMap;
-use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
@@ -455,6 +453,7 @@ pub struct IdTokenRules<'a> {
 /// publishes a UserInfo endpoint, one UserInfo request completes the identity.
 pub async fn verify_id_token(
     client: &reqwest::Client,
+    jwks: &JwksCache,
     endpoints: &OidcEndpoints,
     token: &str,
     rules: &IdTokenRules<'_>,
@@ -478,14 +477,14 @@ pub async fn verify_id_token(
     let jwks_url = parse_url(&endpoints.jwks_uri, "the signing key endpoint")?;
     require_endpoint(&jwks_url, "the signing key endpoint", egress)?;
 
-    let mut keys = cached_keys(client, &jwks_url, egress).await?;
+    let mut keys = cached_keys(client, jwks, &jwks_url, egress).await?;
     let key = match decoding_key_for(&keys, kid, header.alg) {
         KeyLookup::Found(key) => key,
         KeyLookup::Unusable(error) => return Err(error),
         KeyLookup::Unknown => {
             // A provider rotates keys without notice; one early refresh is the
             // only retry this layer spends on an unknown key id.
-            keys = fetch_keys(client, &jwks_url, egress).await?;
+            keys = fetch_keys(client, jwks, &jwks_url, egress).await?;
             match decoding_key_for(&keys, kid, header.alg) {
                 KeyLookup::Found(key) => key,
                 KeyLookup::Unusable(error) => return Err(error),
@@ -1054,6 +1053,9 @@ fn classify_token_error(error: &jsonwebtoken::errors::Error) -> ProtocolError {
     }
 }
 
+/// Maximum `jwks_uri` entries held by one deployment's [`JwksCache`].
+const MAX_JWKS_CACHE_ENTRIES: usize = 64;
+
 /// One provider's signing keys and when they were fetched.
 struct CachedKeys {
     /// When the keys were fetched.
@@ -1062,34 +1064,85 @@ struct CachedKeys {
     keys: Vec<Jwk>,
 }
 
-/// The process-wide signing-key cache, keyed by `jwks_uri`.
-fn jwks_cache() -> &'static tokio::sync::Mutex<HashMap<String, CachedKeys>> {
-    static CACHE: OnceLock<tokio::sync::Mutex<HashMap<String, CachedKeys>>> = OnceLock::new();
+/// Bounded per-deployment signing-key cache keyed by `jwks_uri`.
+///
+/// Owned by [`super::ExternalSignIn`] so distinct Control Plane instances with
+/// different egress policies never share cached keys and memory stays bounded.
+pub struct JwksCache {
+    entries: tokio::sync::Mutex<HashMap<String, CachedKeys>>,
+    max_entries: usize,
+    ttl: Duration,
+}
 
-    CACHE.get_or_init(|| tokio::sync::Mutex::new(HashMap::new()))
+impl Default for JwksCache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl JwksCache {
+    /// Creates an empty cache with the production entry bound and one-hour TTL.
+    #[must_use]
+    pub fn new() -> Self {
+        Self::with_limits(MAX_JWKS_CACHE_ENTRIES, JWKS_TTL)
+    }
+
+    /// Creates an empty cache with an explicit entry limit and TTL.
+    #[must_use]
+    pub fn with_limits(max_entries: usize, ttl: Duration) -> Self {
+        Self {
+            entries: tokio::sync::Mutex::new(HashMap::new()),
+            max_entries: max_entries.max(1),
+            ttl,
+        }
+    }
+
+    async fn get(&self, url: &str, now: Instant) -> Option<Vec<Jwk>> {
+        let mut cache = self.entries.lock().await;
+        if let Some(entry) = cache.get(url) {
+            if now.saturating_duration_since(entry.fetched) < self.ttl {
+                return Some(entry.keys.clone());
+            }
+            cache.remove(url);
+        }
+        None
+    }
+
+    async fn insert(&self, url: String, keys: Vec<Jwk>, now: Instant) {
+        let mut cache = self.entries.lock().await;
+        let ttl = self.ttl;
+        cache.retain(|_, entry| now.saturating_duration_since(entry.fetched) < ttl);
+        if cache.len() >= self.max_entries
+            && !cache.contains_key(&url)
+            && let Some(oldest_key) = cache
+                .iter()
+                .min_by_key(|(_, entry)| entry.fetched)
+                .map(|(key, _)| key.clone())
+        {
+            cache.remove(&oldest_key);
+        }
+        cache.insert(url, CachedKeys { fetched: now, keys });
+    }
 }
 
 /// The cached keys of one `jwks_uri`, fetched when the cache entry is stale.
 async fn cached_keys(
     client: &reqwest::Client,
+    jwks: &JwksCache,
     url: &reqwest::Url,
     egress: &SecurityPolicy,
 ) -> Result<Vec<Jwk>, ProtocolError> {
-    {
-        let cache = jwks_cache().lock().await;
-        if let Some(entry) = cache.get(url.as_str())
-            && entry.fetched.elapsed() < JWKS_TTL
-        {
-            return Ok(entry.keys.clone());
-        }
+    if let Some(keys) = jwks.get(url.as_str(), Instant::now()).await {
+        return Ok(keys);
     }
 
-    fetch_keys(client, url, egress).await
+    fetch_keys(client, jwks, url, egress).await
 }
 
 /// Fetches one `jwks_uri`, caches its keys, and returns them.
 async fn fetch_keys(
     client: &reqwest::Client,
+    jwks: &JwksCache,
     url: &reqwest::Url,
     egress: &SecurityPolicy,
 ) -> Result<Vec<Jwk>, ProtocolError> {
@@ -1106,13 +1159,8 @@ async fn fetch_keys(
     if set.keys.is_empty() {
         return Err(refused("the signing key set is empty"));
     }
-    jwks_cache().lock().await.insert(
-        url.as_str().to_owned(),
-        CachedKeys {
-            fetched: Instant::now(),
-            keys: set.keys.clone(),
-        },
-    );
+    jwks.insert(url.as_str().to_owned(), set.keys.clone(), Instant::now())
+        .await;
 
     Ok(set.keys)
 }
@@ -1692,6 +1740,27 @@ mod tests {
     use tokio::net::TcpListener;
 
     use super::*;
+    use std::sync::OnceLock;
+
+    async fn verify_id_token(
+        client: &reqwest::Client,
+        endpoints: &OidcEndpoints,
+        token: &str,
+        rules: &IdTokenRules<'_>,
+        access_token: Option<&str>,
+        egress: &SecurityPolicy,
+    ) -> Result<Identity, ProtocolError> {
+        super::verify_id_token(
+            client,
+            &JwksCache::new(),
+            endpoints,
+            token,
+            rules,
+            access_token,
+            egress,
+        )
+        .await
+    }
 
     /// The client identifier every test token is issued for.
     const AUDIENCE: &str = "neha-test-client";
@@ -2728,28 +2797,146 @@ mod tests {
         idp.set_jwks(json!({ "keys": [rsa_key().jwk.clone()] }));
         let now = 1_800_000_000;
         let client = client();
+        let jwks = JwksCache::new();
         let endpoints = idp.endpoints_without_userinfo();
         let issuer = idp.issuer();
         let rules = rules(&issuer, now);
         let rsa_token = id_token(rsa_key(), Algorithm::RS256, &claims(&idp.issuer(), now));
-        verify_id_token(&client, &endpoints, &rsa_token, &rules, None, &egress())
-            .await
-            .expect("an RS256 identity");
+        super::verify_id_token(
+            &client,
+            &jwks,
+            &endpoints,
+            &rsa_token,
+            &rules,
+            None,
+            &egress(),
+        )
+        .await
+        .expect("an RS256 identity");
         assert_eq!(idp.jwks_fetches(), 1);
 
         // The provider rotates: an ES256 key joins the published set.
         idp.set_jwks(json!({ "keys": [rsa_key().jwk.clone(), ec_key().jwk.clone()] }));
         let ec_token = id_token(ec_key(), Algorithm::ES256, &claims(&idp.issuer(), now));
-        verify_id_token(&client, &endpoints, &ec_token, &rules, None, &egress())
-            .await
-            .expect("an ES256 identity after rotation");
+        super::verify_id_token(
+            &client,
+            &jwks,
+            &endpoints,
+            &ec_token,
+            &rules,
+            None,
+            &egress(),
+        )
+        .await
+        .expect("an ES256 identity after rotation");
         assert_eq!(idp.jwks_fetches(), 2, "the unknown key id refreshes once");
 
         // The refreshed set still publishes the key an older token names.
-        verify_id_token(&client, &endpoints, &rsa_token, &rules, None, &egress())
-            .await
-            .expect("an RS256 identity from the rotated set");
+        super::verify_id_token(
+            &client,
+            &jwks,
+            &endpoints,
+            &rsa_token,
+            &rules,
+            None,
+            &egress(),
+        )
+        .await
+        .expect("an RS256 identity from the rotated set");
         assert_eq!(idp.jwks_fetches(), 2);
+    }
+
+    #[tokio::test]
+    async fn distinct_jwks_caches_are_isolated_and_bounded_with_ttl_eviction() {
+        let idp = FakeIdp::start().await;
+        idp.set_jwks(json!({ "keys": [rsa_key().jwk.clone()] }));
+        let now = 1_800_000_000;
+        let client = client();
+        let endpoints = idp.endpoints_without_userinfo();
+        let issuer = idp.issuer();
+        let rules = rules(&issuer, now);
+        let token = id_token(rsa_key(), Algorithm::RS256, &claims(&issuer, now));
+
+        let cache_a = JwksCache::new();
+        let cache_b = JwksCache::new();
+        super::verify_id_token(
+            &client,
+            &cache_a,
+            &endpoints,
+            &token,
+            &rules,
+            None,
+            &egress(),
+        )
+        .await
+        .expect("cache A verifies");
+        assert_eq!(idp.jwks_fetches(), 1);
+        // Cache B belongs to a separate Control Plane and must not reuse cache A.
+        super::verify_id_token(
+            &client,
+            &cache_b,
+            &endpoints,
+            &token,
+            &rules,
+            None,
+            &egress(),
+        )
+        .await
+        .expect("cache B verifies independently");
+        assert_eq!(idp.jwks_fetches(), 2);
+
+        // Bounded capacity evicts the oldest entry and stale TTL expires entries.
+        let bounded = JwksCache::with_limits(2, Duration::from_secs(60));
+        let base = Instant::now();
+        let sample: Vec<Jwk> = vec![serde_json::from_value(rsa_key().jwk.clone()).unwrap()];
+        bounded
+            .insert("https://a.example/jwks".to_owned(), sample.clone(), base)
+            .await;
+        bounded
+            .insert(
+                "https://b.example/jwks".to_owned(),
+                sample.clone(),
+                base + Duration::from_secs(10),
+            )
+            .await;
+        bounded
+            .insert(
+                "https://c.example/jwks".to_owned(),
+                sample,
+                base + Duration::from_secs(20),
+            )
+            .await;
+        assert!(
+            bounded
+                .get("https://a.example/jwks", base + Duration::from_secs(25))
+                .await
+                .is_none()
+        );
+        assert!(
+            bounded
+                .get("https://b.example/jwks", base + Duration::from_secs(25))
+                .await
+                .is_some()
+        );
+        assert!(
+            bounded
+                .get("https://c.example/jwks", base + Duration::from_secs(25))
+                .await
+                .is_some()
+        );
+        // After TTL elapses, remaining entries expire on read.
+        assert!(
+            bounded
+                .get("https://b.example/jwks", base + Duration::from_secs(75))
+                .await
+                .is_none()
+        );
+        assert!(
+            bounded
+                .get("https://c.example/jwks", base + Duration::from_secs(85))
+                .await
+                .is_none()
+        );
     }
 
     #[tokio::test]

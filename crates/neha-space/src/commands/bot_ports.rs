@@ -1280,6 +1280,7 @@ struct QuotaSeams<'a> {
     identity: &'a crate::identity::Identity,
     delegated_models: Option<(Id, &'a Arc<dyn crate::seam::DelegatedModels>)>,
     reservations: &'a Arc<neha_record::billing::QuotaReservations>,
+    unsynced_deployment: &'a neha_record::billing::UnsyncedDeploymentFlag,
     worker_runtime: Option<&'a crate::workers::WorkerRuntime>,
     compute_meter: Option<&'a Arc<crate::compute_meter::ComputeMeter>>,
 }
@@ -1322,6 +1323,7 @@ impl QuotaSeams<'_> {
                 space_id,
                 subject_resolver: Some(self.identity),
                 reservations: Some(self.reservations),
+                unsynced_deployment: Some(self.unsynced_deployment),
                 worker_runtime,
                 scope,
                 model_name,
@@ -1485,6 +1487,7 @@ impl QuotaSeams<'_> {
                 space_id,
                 subject_resolver: Some(self.identity),
                 reservations: Some(self.reservations),
+                unsynced_deployment: Some(self.unsynced_deployment),
                 worker_runtime,
                 scope,
                 model_name: &model_name,
@@ -1510,6 +1513,7 @@ impl CommandPlane {
             identity: &self.identity,
             delegated_models: self.delegated_models(),
             reservations: &self.quota_reservations,
+            unsynced_deployment: &self.unsynced_deployment,
             worker_runtime: self.worker_runtime.as_deref(),
             compute_meter: self.compute_meter.as_ref(),
         }
@@ -1523,6 +1527,7 @@ impl crate::commands::CommandContext<'_> {
             identity: self.identity(),
             delegated_models: self.delegated_models(),
             reservations: self.quota_reservations(),
+            unsynced_deployment: self.unsynced_deployment(),
             worker_runtime: self.worker(),
             compute_meter: self.compute_meter(),
         }

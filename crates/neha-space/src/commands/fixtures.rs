@@ -317,6 +317,7 @@ impl TestSpaceBuilder {
             deployment_flags: deployment_flags.clone(),
             hosted_compute: None,
             quota_reservations: Arc::new(neha_record::billing::QuotaReservations::default()),
+            unsynced_deployment: Arc::new(neha_record::billing::UnsyncedDeploymentFlag::new()),
             voice: Arc::new(crate::commands::plane::VoiceSessions::default()),
             browser_host: "neha-test.localhost".to_owned(),
             public_url: Some("http://neha-test.localhost:8080".to_owned()),

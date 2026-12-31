@@ -1281,6 +1281,7 @@ impl SpaceServer {
         if let Ok(snapshot) = state.read() {
             runs.reseed_first_use_with(&snapshot, &pending_approvals);
         }
+        let unsynced_deployment = Arc::new(neha_record::billing::UnsyncedDeploymentFlag::new());
         // Hosted Compute is billed only for worker-backed Computers. A Local
         // deployment is always free and must ignore the hosted rate setting.
         let compute_meter = worker_runtime.as_ref().map(|worker| {
@@ -1300,6 +1301,7 @@ impl SpaceServer {
                 Arc::clone(&clock),
             )
             .with_subject_resolver(identity.subject_resolver())
+            .with_unsynced_deployment(Arc::clone(&unsynced_deployment))
             .with_worker_runtime(Arc::downgrade(worker))
         });
         sweep_stale_export_tmp(&home);
@@ -1403,6 +1405,7 @@ impl SpaceServer {
                 deployment_plugins,
                 deployment_flags,
                 quota_reservations: Arc::new(neha_record::billing::QuotaReservations::default()),
+                unsynced_deployment,
                 voice: Arc::new(crate::commands::plane::VoiceSessions::default()),
                 browser_host,
                 public_url,
