@@ -18,7 +18,7 @@ base64.workspace = true
 neha = { path = "../neha" }
 neha-net = { path = "../neha-net" }
 rand = { workspace = true, optional = true }
-russh = "0.66"
+russh = "0.67"
 russh-sftp = "4"
 serde = { workspace = true, features = ["derive"] }
 sha2.workspace = true
