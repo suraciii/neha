@@ -26,7 +26,9 @@ use neha_record::store::read::{BotReplyQuery, PendingDeliveryQuery};
 use serde_json::{Value, json};
 
 use crate::approval::{cautions_for_call_with_script, skill_script_is_read_only};
-use crate::memory::{MemoryWrite, memory_entries_for_call, plan_memory_with_entries};
+use crate::memory::{
+    MemoryWrite, memory_entries_for_call, origin_may_mutate_memory, plan_memory_with_entries,
+};
 use crate::ports::{BotToolFailureStatus, RunWebSearchRefresh};
 
 use super::RunLog;
@@ -255,6 +257,9 @@ pub struct RunRecorder<'a, 'b> {
     /// How long to coalesce rapid follow-up Steers before preempting an
     /// in-flight Pre-Text Model attempt.
     pub steer_preempt_debounce: std::time::Duration,
+    /// Tracks completed steps and compaction for periodic Task status
+    /// reminders on long Group/Board Runs.
+    pub task_reminder: crate::run::prompt::TaskReminderState,
 }
 
 impl RunRecorder<'_, '_> {
@@ -744,6 +749,76 @@ fn web_fetch_gate(
     }
 }
 
+/// The refusal a resumed hard-boundary answer reads when replanning still
+/// waits for a card. The reason chooses the domain-specific wording; a different
+/// reason means the original answer cannot stand in for the new confirmation.
+fn replan_refusal(approval_reason: ApprovalReason, card_reason: ApprovalReason) -> String {
+    if card_reason != approval_reason {
+        return if matches!(
+            approval_reason,
+            ApprovalReason::AppAccess | ApprovalReason::AppForeground
+        ) {
+            approval::APP_APPROVAL_RECONFIRM.to_owned()
+        } else {
+            approval::COMPUTER_PERMISSION_RECONFIRM.to_owned()
+        };
+    }
+    match approval_reason {
+        ApprovalReason::ComputerPermission => {
+            approval::COMPUTER_PERMISSION_STILL_MISSING.to_owned()
+        }
+        ApprovalReason::AppAccess => approval::APP_ACCESS_STILL_MISSING.to_owned(),
+        ApprovalReason::AppForeground => approval::APP_FOREGROUND_STILL_MISSING.to_owned(),
+        _ => unreachable!("only hard-boundary reasons are replanned"),
+    }
+}
+
+/// The readable summary of one planned card.
+///
+/// Application consent is about one named application rather than a tool
+/// prefix or working directory. Other cards keep the shared deterministic
+/// summary, including resolved app targets and permission-guide sentences.
+fn approval_card_summary(
+    call: &LoopCall,
+    card: &approval::ApprovalCard,
+    style: neha::folder::PathStyle,
+) -> String {
+    if let Some(summary) = application_summary(card.reason, card.app.as_ref()) {
+        return summary;
+    }
+    approval_summary_with(call, card.cwd.as_deref(), style, card.app_context.as_ref())
+}
+
+/// The readable summary of one application-consent card, when it is one.
+fn application_summary(
+    reason: ApprovalReason,
+    app: Option<&neha::record::ApprovalApp>,
+) -> Option<String> {
+    use neha_record::approval_text::{clip_summary, sanitize_text};
+
+    let app = app?;
+    match reason {
+        ApprovalReason::AppAccess => {
+            let mut text = format!("Allow {}", sanitize_text(app.app_name.trim()));
+            if let Some(title) = app
+                .window_title
+                .as_deref()
+                .map(str::trim)
+                .filter(|title| !title.is_empty())
+            {
+                text.push_str(" · ");
+                text.push_str(&sanitize_text(title));
+            }
+            Some(clip_summary(&text))
+        }
+        ApprovalReason::AppForeground => Some(clip_summary(&format!(
+            "Bring {} to the front",
+            sanitize_text(app.app_name.trim())
+        ))),
+        _ => None,
+    }
+}
+
 /// Builds the one-time approval card draft for an ungrounded `web_fetch`.
 ///
 /// The card shares the URL outside the Chat, so it carries
@@ -926,6 +1001,19 @@ impl Recorder for RunRecorder<'_, '_> {
             .lock()
             .ok()
             .and_then(|mut runtime| runtime.take_resume_note(&state, self.log.run)))
+    }
+
+    async fn step_reminder(&mut self) -> Result<Option<String>, LoopError> {
+        if !self.task_reminder.should_check() {
+            return Ok(None);
+        }
+        let task = crate::run::prompt::load_thread_task(
+            self.log.store().backend(),
+            self.log.state(),
+            self.log.run,
+        )
+        .await;
+        Ok(self.task_reminder.evaluate(task.as_ref()))
     }
 
     async fn web_search_plan(&mut self) -> Result<Option<neha_loop::WebSearchStepPlan>, LoopError> {
@@ -1158,7 +1246,9 @@ impl Recorder for RunRecorder<'_, '_> {
         with_web_activities(&mut data, &web_activities);
         self.log
             .append(vec![self.log.bot_draft(EventKind::RunStep, data)])
-            .await
+            .await?;
+        self.task_reminder.note_step();
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1394,6 +1484,15 @@ impl Recorder for RunRecorder<'_, '_> {
             ));
         }
         if neha_loop::tools::is_task(&call.tool) {
+            if matches!(
+                call.tool.as_str(),
+                neha_loop::tools::TASK_ATTACH | neha_loop::tools::TASK_SET_STATE
+            ) && let Some(wait) = self
+                .cross_container_write_wait(step, call, action, skipped, handoff)
+                .await?
+            {
+                return Ok(wait);
+            }
             return Ok(neha_loop::Authorization::Allow(
                 neha_loop::Dispatched::default(),
             ));
@@ -1573,7 +1672,9 @@ impl Recorder for RunRecorder<'_, '_> {
         // unclaimed card that lets another lane write a second one.
         if claim.is_none()
             && let ApprovalPlan::Wait(card) = &plan
-            && card.reason == neha::record::ApprovalReason::FirstUseLocal
+            && (card.reason == neha::record::ApprovalReason::FirstUseLocal
+                || (card.reason == neha::record::ApprovalReason::AppAccess
+                    && card.app.as_ref().is_some_and(|app| app.also_allow_local)))
         {
             let claim_computer = match &card.lasting_scope {
                 Some(ApprovalScope::LocalComputer { computer }) => *computer,
@@ -1595,7 +1696,10 @@ impl Recorder for RunRecorder<'_, '_> {
         }
         let keep_claim = matches!(
             &plan,
-            ApprovalPlan::Wait(card) if card.reason == neha::record::ApprovalReason::FirstUseLocal
+            ApprovalPlan::Wait(card)
+                if card.reason == neha::record::ApprovalReason::FirstUseLocal
+                    || (card.reason == neha::record::ApprovalReason::AppAccess
+                        && card.app.as_ref().is_some_and(|app| app.also_allow_local))
         );
         if !keep_claim {
             // Drop releases the claim on the Allow/Refuse/other-Wait paths.
@@ -1741,12 +1845,7 @@ impl Recorder for RunRecorder<'_, '_> {
                 // settings it was made for, and a copy's card records the
                 // source end's settings as well, so dispatch compares both
                 // ends before moving bytes.
-                let summary = approval_summary_with(
-                    call,
-                    card.cwd.as_deref(),
-                    card.path_style,
-                    card.app_context.as_ref(),
-                );
+                let summary = approval_card_summary(call, &card, card.path_style);
                 let draft = ApprovalCardDraft {
                     ambiguous: card.ambiguous,
                     rule: card.rule,
@@ -1766,6 +1865,7 @@ impl Recorder for RunRecorder<'_, '_> {
                     review_unavailable,
                     review_failed,
                     http_fill_origin: card.http_fill_origin.clone(),
+                    app: card.app.clone(),
                     outgoing_draft: card.outgoing_draft.clone(),
                     ..ApprovalCardDraft::new(
                         card.bot,
@@ -1860,8 +1960,19 @@ impl Recorder for RunRecorder<'_, '_> {
             if approval.server.is_none()
                 && (call.tool == neha::tool::WEB_FETCH
                     || approval.tool == neha::tool::WEB_FETCH
-                    || neha_loop::tools::is_self_container(&call.tool))
+                    || neha_loop::tools::is_self_container(&call.tool)
+                    || neha_loop::tools::is_task(&call.tool))
             {
+                if is_cross_container_write_tool(&call.tool)
+                    && !(approval.decided == Some(true)
+                        && approval.tool == call.tool
+                        && approval.arguments == call.arguments)
+                {
+                    return Ok(neha_loop::Authorization::Refuse(
+                        "the approval does not match this cross-container write, so it was not run"
+                            .to_owned(),
+                    ));
+                }
                 return allow_for_approval(&approval, call, neha_loop::Dispatched::default());
             }
             // The answer was given for one Computer. A grant the owner revoked
@@ -1883,16 +1994,19 @@ impl Recorder for RunRecorder<'_, '_> {
             }
             (run, bot, home)
         };
-        // A system-permission guide card is planned before the hard
-        // confirmation gates (a saved Vault blind fill, an explicit Ask rule,
-        // or an ambiguous form). The User's Allow only grants the operating
-        // system permission, so the action must pass the ordinary planner
-        // again before it can dispatch; otherwise allowing the permission card
-        // would skip a confirmation the User never saw. This runs after the
-        // card's Computer and Grant were revalidated, and the replan must name
-        // that same Computer: an old permission answer never authorizes
-        // another machine after the Bot moved or its Home changed.
-        if approval.reason == ApprovalReason::ComputerPermission {
+        // A system-permission or application-consent card is planned at a hard
+        // boundary. Its Allow records that consent, but the action must still
+        // pass the ordinary planner again before dispatch; otherwise the answer
+        // would skip a later confirmation the User never saw. This runs after
+        // the card's Computer and Grant were revalidated, and the replan must
+        // name that same Computer: an old answer never authorizes another
+        // machine after the Bot moved or its Home changed.
+        if matches!(
+            approval.reason,
+            ApprovalReason::ComputerPermission
+                | ApprovalReason::AppAccess
+                | ApprovalReason::AppForeground
+        ) {
             let plan = approval::plan_approval_async(&self.log, call).await?;
             // Read the current Home after the replan awaited: a Bot that moved
             // while the replan ran must not let the stale pre-replan Home pass
@@ -1937,13 +2051,10 @@ impl Recorder for RunRecorder<'_, '_> {
                             approval::COMPUTER_PERMISSION_TARGET_CHANGED.to_owned(),
                         ));
                     }
-                    Ok(neha_loop::Authorization::Refuse(
-                        if card.reason == ApprovalReason::ComputerPermission {
-                            approval::COMPUTER_PERMISSION_STILL_MISSING.to_owned()
-                        } else {
-                            approval::COMPUTER_PERMISSION_RECONFIRM.to_owned()
-                        },
-                    ))
+                    Ok(neha_loop::Authorization::Refuse(replan_refusal(
+                        approval.reason,
+                        card.reason,
+                    )))
                 }
             };
         }
@@ -2475,7 +2586,10 @@ impl Recorder for RunRecorder<'_, '_> {
         // A Canvas call reads or writes the Group's shared document, which the
         // record already holds; it never plans a memory write. A Canvas read
         // stays inside the Space's trusted circle, so it taints nothing.
-        if matches!(request, MemoryCall::CanvasRead | MemoryCall::CanvasEdit(_)) {
+        if matches!(
+            request,
+            MemoryCall::CanvasRead { .. } | MemoryCall::CanvasEdit(_)
+        ) {
             return crate::run::canvas::answer(&self.log, step, call, request).await;
         }
         // The history, Group, and Library tools read the record instead of
@@ -2587,12 +2701,33 @@ impl Recorder for RunRecorder<'_, '_> {
         skipped: &[neha::record::SkippedCall],
         handoff: bool,
     ) -> Result<neha_loop::Authorization, LoopError> {
+        if call.tool == neha_loop::tools::CANVAS_EDIT {
+            return Ok(self
+                .cross_container_write_wait(step, call, action, skipped, handoff)
+                .await?
+                .unwrap_or(neha_loop::Authorization::Allow(
+                    neha_loop::Dispatched::default(),
+                )));
+        }
         if !self.external_taint
             || !matches!(
                 call.tool.as_str(),
                 neha_loop::tools::REMEMBER | neha_loop::tools::FORGET
             )
         {
+            return Ok(neha_loop::Authorization::Allow(
+                neha_loop::Dispatched::default(),
+            ));
+        }
+        // Non-User Runs cannot mutate memory; skip auto-review and Approval
+        // cards so `plan_memory_with_entries` returns its deterministic refusal.
+        let origin_blocked = self.log.state().read().is_ok_and(|state| {
+            state
+                .runs
+                .get(&self.log.run)
+                .is_some_and(|run| !origin_may_mutate_memory(run.origin))
+        });
+        if origin_blocked {
             return Ok(neha_loop::Authorization::Allow(
                 neha_loop::Dispatched::default(),
             ));
@@ -3064,7 +3199,7 @@ impl Recorder for RunRecorder<'_, '_> {
         if attempted {
             return Ok(None);
         }
-        let (chat, bot, thread, cutoff, group, user_cutoff) = {
+        let (chat, bot, thread, cutoff, group, user_cutoff, origin) = {
             let state = self
                 .log
                 .state()
@@ -3080,7 +3215,15 @@ impl Recorder for RunRecorder<'_, '_> {
             let thread = state.run_thread_id(run);
             let user_cutoff =
                 neha_record::store::read::user_message_cutoff_for_run(run.origin, run.seq);
-            (run.chat, run.bot, thread, cutoff, group, user_cutoff)
+            (
+                run.chat,
+                run.bot,
+                thread,
+                cutoff,
+                group,
+                user_cutoff,
+                run.origin,
+            )
         };
         let prior = if group && thread.is_none() {
             None
@@ -3148,10 +3291,11 @@ impl Recorder for RunRecorder<'_, '_> {
         let up_to_seq = visible[summarized - 1].seq;
         let up_to_at = Some(visible[summarized - 1].at);
         // One silent turn writes what the Bot has not written down; then the
-        // summary replaces the Chat history before the cut. A Run that read
-        // untrusted external tool output or a tainted Subagent delivery skips silent
-        // flush so untrusted text never persists into L0 memory without review.
-        if !self.tainted {
+        // summary replaces the Chat history before the cut. Non-User Runs and
+        // Runs that read untrusted external tool output or a tainted Subagent
+        // delivery skip silent flush so untrusted or unattended runs never
+        // alter memory silently.
+        if !self.tainted && origin_may_mutate_memory(origin) {
             let catalog = self.mcp.prompt_catalog();
             // Prune oversized old tool results only when the input exceeds the
             // Model's budget (e.g. during `context_too_large` recovery); inputs
@@ -3302,12 +3446,24 @@ impl Recorder for RunRecorder<'_, '_> {
         let mut projection = Vec::with_capacity(messages.len() - cut + 1);
         projection.push(summary_turn);
         projection.extend_from_slice(&messages[cut..]);
+        self.task_reminder.note_compacted();
 
         Ok(Some(neha_loop::Compaction {
             system: Some(system),
             messages: projection,
         }))
     }
+}
+
+/// Whether a built-in tool is one of the cross-container tracking writes.
+fn is_cross_container_write_tool(tool: &str) -> bool {
+    matches!(
+        tool,
+        neha_loop::tools::CREATE_TASK
+            | neha_loop::tools::TASK_ATTACH
+            | neha_loop::tools::TASK_SET_STATE
+            | neha_loop::tools::CANVAS_EDIT
+    )
 }
 
 /// Returns the projected deliveries whose current anchor Message still puts
@@ -3387,9 +3543,10 @@ mod tests {
 
     use super::{
         DELETE_CREDENTIAL_REFUSAL, ReasoningRedactor, WebFetchGate, WebUrlSecret,
-        an_unread_delivery_remains, apply_web_activity_taint, delivery_owes_the_user_an_answer,
-        document_refusal, percent_decode_url, retired_vault_refusal, space_served_without_approval,
-        web_fetch_card_draft, web_fetch_gate, web_fetch_url_secret, with_web_activities,
+        an_unread_delivery_remains, application_summary, apply_web_activity_taint, approval,
+        delivery_owes_the_user_an_answer, document_refusal, percent_decode_url, replan_refusal,
+        retired_vault_refusal, space_served_without_approval, web_fetch_card_draft, web_fetch_gate,
+        web_fetch_url_secret, with_web_activities,
     };
 
     /// A minimal Chat with `bot` in it.
@@ -3420,6 +3577,57 @@ mod tests {
             "standalone": true,
         }))
         .expect("a Board view")
+    }
+
+    #[test]
+    fn approval_card_summaries_name_the_app_and_foreground_step() {
+        let app = neha::record::ApprovalApp {
+            app_id: "com.example.notes".to_owned(),
+            app_name: "Notes\nInjected".to_owned(),
+            window_title: Some("Inbox".to_owned()),
+            also_allow_local: false,
+        };
+        assert_eq!(
+            application_summary(ApprovalReason::AppAccess, Some(&app)).as_deref(),
+            Some("Allow Notes\\nInjected · Inbox")
+        );
+        assert_eq!(
+            application_summary(ApprovalReason::AppForeground, Some(&app)).as_deref(),
+            Some("Bring Notes\\nInjected to the front")
+        );
+        assert!(application_summary(ApprovalReason::Rule, Some(&app)).is_none());
+    }
+
+    #[test]
+    fn approval_replanning_uses_domain_specific_refusals() {
+        for reason in [
+            ApprovalReason::ComputerPermission,
+            ApprovalReason::AppAccess,
+            ApprovalReason::AppForeground,
+        ] {
+            assert_eq!(
+                replan_refusal(reason, reason),
+                match reason {
+                    ApprovalReason::ComputerPermission => {
+                        approval::COMPUTER_PERMISSION_STILL_MISSING
+                    }
+                    ApprovalReason::AppAccess => approval::APP_ACCESS_STILL_MISSING,
+                    ApprovalReason::AppForeground => approval::APP_FOREGROUND_STILL_MISSING,
+                    _ => unreachable!(),
+                }
+            );
+            assert_eq!(
+                replan_refusal(reason, ApprovalReason::Rule),
+                if matches!(
+                    reason,
+                    ApprovalReason::AppAccess | ApprovalReason::AppForeground
+                ) {
+                    approval::APP_APPROVAL_RECONFIRM
+                } else {
+                    approval::COMPUTER_PERMISSION_RECONFIRM
+                }
+            );
+        }
     }
 
     /// One Run of `bot` acting for `owner` in `chat`, in a given origin.

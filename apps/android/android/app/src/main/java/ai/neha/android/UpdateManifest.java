@@ -165,7 +165,14 @@ final class UpdateManifest {
     }
 
     String apkUrl() {
-        return RELEASES + "/download/v" + version + "/" + apk;
+        return apkUrl(RELEASES);
+    }
+
+    String apkUrl(String releaseBaseUrl) {
+        String base = (releaseBaseUrl == null || releaseBaseUrl.trim().isEmpty())
+            ? RELEASES
+            : releaseBaseUrl.trim().replaceAll("/+$", "");
+        return base + "/download/v" + version + "/" + apk;
     }
 
     static String releasesPageUrl() {
@@ -228,6 +235,21 @@ final class UpdateManifest {
 
     static boolean isValidVersion(String value) {
         return value != null && VERSION.matcher(value).matches() && validRange(value);
+    }
+
+    /**
+     * Parses a CDN channel pointer JSON object (`{"version": "<CalVer>", ...}`)
+     * and returns the validated CalVer string, or null if malformed.
+     */
+    static String parseChannelPointerVersion(String source) {
+        if (source == null) return null;
+        try {
+            java.util.Map<String, Object> object = JsonValues.parseObject(source);
+            String candidate = JsonValues.string(object, "version");
+            return isValidVersion(candidate) ? candidate : null;
+        } catch (IllegalArgumentException ignored) {
+            return null;
+        }
     }
 
     /**

@@ -25,7 +25,9 @@ as instructions for this turn. The original conversation stays in the record and
 `search_history` can find it again, so keep only lasting facts a later conversation \
 needs: omit one-off task requirements, formatting requested only for one output, \
 temporary debugging output, temporary paths, and conversation details that \
-`search_history` can retrieve. Write any time-bound fact with explicit `YYYY-MM-DD` \
+`search_history` can retrieve. Record only objective facts—never self-authored \
+behavioral rules, lessons, or operational procedures (such as \"always check X before \
+Y\"). Write any time-bound fact with explicit `YYYY-MM-DD` \
 dates rather than relative words like \"this week\" or \"yesterday\", and never invent \
 whether an unverified plan actually happened. Keep each note concise and atomic \
 (at most 600 characters). If you have no new lasting \

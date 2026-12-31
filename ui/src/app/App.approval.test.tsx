@@ -786,6 +786,48 @@ describe("App with approvals", () => {
     );
   });
 
+  it("keeps app-access and foreground cards out of Chat's Allow all", async () => {
+    const appCard = (reason: "app_access" | "app_foreground", id: string): Approval => ({
+      ...byRule,
+      approval: id,
+      tool: "app_act",
+      summary: "app_act: activate",
+      reason,
+      app: {
+        app_id: "com.apple.Safari",
+        app_name: "Safari",
+        also_allow_local: false,
+      },
+      lasting_scope: {
+        app_grant: {
+          computer: "p1",
+          app_id: "com.apple.Safari",
+          app_name: "Safari",
+          allow_foreground: reason === "app_foreground",
+          also_allow_local: false,
+        },
+      },
+    });
+    space.approvals = [
+      { ...byRule, approval: "a1", tool: "shell", summary: "shell: printf 42" },
+      appCard("app_access", "a2"),
+      appCard("app_foreground", "a3"),
+    ];
+    const view = await openChat();
+    await waitFor(() => expect(view.container.querySelectorAll(".approval")).toHaveLength(1));
+    expect(place(view)).toBe("1 of 3");
+    expect(
+      [...view.container.querySelectorAll<HTMLButtonElement>("button")].some(
+        (item) => item.textContent === "Allow all",
+      ),
+    ).toBe(false);
+    move(view, "next");
+    expect(headline(view)).toBe("Allow Safari");
+    move(view, "next");
+    expect(headline(view)).toBe("Bring Safari to the front");
+    view.unmount();
+  });
+
   it("records the owner's lasting first-use answer and shows its exact outcome", async () => {
     const scope = { local_computer: { computer: "p1" } };
     space.approvals.push({

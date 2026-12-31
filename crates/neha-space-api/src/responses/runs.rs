@@ -2,6 +2,7 @@ use crate::state::MessageView;
 use neha::id::Id;
 use neha::record::{PlanEntry, RunOrigin, RunStatus};
 use neha::seq::Seq;
+use neha::surface::WindowPreviewView;
 use neha::time::Timestamp;
 use neha::usage::Usage;
 use serde::{Deserialize, Serialize};
@@ -171,6 +172,9 @@ pub struct RunShowResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub busy_elsewhere: Option<bool>,
+    /// The Run's process-local application window previews, when any exist.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub window_previews: Vec<WindowPreviewView>,
     /// Whether the answer was bounded.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

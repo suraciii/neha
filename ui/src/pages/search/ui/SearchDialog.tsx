@@ -1,6 +1,7 @@
 import {
   createEffect,
   createMemo,
+  createProjection,
   createSignal,
   createUniqueId,
   For,
@@ -179,7 +180,8 @@ function ResultRow(props: {
   // The one-line kind at the end of a recent visit.
   type?: string;
   source: RowSource;
-  option: { id: string; selected: boolean };
+  optionId: string;
+  selected: boolean;
   onOpen: () => void;
   onHover: () => void;
 }) {
@@ -212,10 +214,10 @@ function ResultRow(props: {
   return (
     <div
       class={rowClass()}
-      id={props.option.id}
+      id={props.optionId}
       role="option"
       tabindex={-1}
-      aria-selected={props.option.selected ? "true" : "false"}
+      aria-selected={props.selected ? "true" : "false"}
       onMouseMove={() => props.onHover()}
       onClick={() => props.onOpen()}
       onKeyDown={(event) => {
@@ -811,6 +813,16 @@ export default function SearchDialog(props: SearchDialogProps) {
     const at = active();
     return at >= 0 && at < count ? at : 0;
   };
+  let previousActive = -1;
+  const selectedRows = createProjection<Record<number, boolean>>((draft) => {
+    const next = effectiveActive();
+    if (previousActive !== next) {
+      if (previousActive >= 0) delete draft[previousActive];
+      if (next >= 0) draft[next] = true;
+      previousActive = next;
+    }
+  }, {});
+  const isSelected = (index: number) => selectedRows[index] === true;
 
   const activeOptionId = () => {
     const at = effectiveActive();
@@ -989,7 +1001,8 @@ export default function SearchDialog(props: SearchDialogProps) {
                         query=""
                         type={entityType(visit.kind)}
                         source={rowSource(visit.kind, visit.result)}
-                        option={{ id: optionId(index()), selected: effectiveActive() === index() }}
+                        optionId={optionId(index())}
+                        selected={isSelected(index())}
                         onHover={() => setActive(index())}
                         onOpen={() => openResult(visit.kind, visit.result)}
                       />
@@ -1082,10 +1095,8 @@ export default function SearchDialog(props: SearchDialogProps) {
                                     : null
                                 }
                                 source={rowSource(plan.group.kind, result)}
-                                option={{
-                                  id: optionId(flat()),
-                                  selected: effectiveActive() === flat(),
-                                }}
+                                optionId={optionId(flat())}
+                                selected={isSelected(flat())}
                                 onHover={() => setActive(flat())}
                                 onOpen={() => openResult(plan.group.kind, result)}
                               />
@@ -1101,9 +1112,7 @@ export default function SearchDialog(props: SearchDialogProps) {
                             role="option"
                             tabindex={-1}
                             aria-selected={
-                              effectiveActive() === plan.start + plan.shown.length
-                                ? "true"
-                                : "false"
+                              isSelected(plan.start + plan.shown.length) ? "true" : "false"
                             }
                             onMouseMove={() => setActive(plan.start + plan.shown.length)}
                             onMouseDown={(event) => event.preventDefault()}

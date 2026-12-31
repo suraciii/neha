@@ -21,7 +21,7 @@ import { setLocale } from "@/shared/i18n";
 import { setTheme, THEME_STORAGE_KEY } from "@/shared/lib/interaction";
 import { type MatchMediaStub, stubMatchMedia } from "./browserEnv";
 import { deploymentConfigOf, hostAccountOf } from "./builders";
-import { FakeCommands, space } from "./fakeSpace";
+import { FakeCommands, type FakeSpace, space } from "./fakeSpace";
 import { chooseWorkspace } from "./workspace";
 
 export type View = ReturnType<typeof render>;
@@ -83,25 +83,27 @@ export function anyPanelText(view: View, heading: string): string {
   return panel.textContent ?? "";
 }
 
-// Renders the client, signed in to the fake Space. A test that needs the
-// deployment to answer differently from the harness's own passes the fields it
-// changes, such as the identity providers the Account page offers.
-export function renderApp(
-  options: {
-    deployment?: Partial<DeploymentConfig>;
-    // Fields the Space's own bootstrap answers beyond the harness's own.
-    bootstrap?: Partial<SpaceBootstrap>;
-  } = {},
-): View {
-  const fake = new FakeCommands() as unknown as Commands;
-  vi.spyOn(api, "me").mockResolvedValue(space.account as Account);
-  const hosted = space.hosted;
+export interface StubApiOptions {
+  deployment?: Partial<DeploymentConfig>;
+  // Fields the Space's own bootstrap answers beyond the harness's own.
+  bootstrap?: Partial<SpaceBootstrap>;
+  // Optional isolated fake Space; defaults to the shared `space` singleton.
+  space?: FakeSpace;
+}
+
+// Wires the HTTP `api` client spies to a fake Space (defaulting to the
+// singleton `space`), so slice tests and `renderApp` share one boundary stub.
+export function stubApi(options: StubApiOptions = {}): void {
+  const target = options.space ?? space;
+  const fake = new FakeCommands(target, { trackCurrent: false }) as unknown as Commands;
+  vi.spyOn(api, "me").mockResolvedValue(target.account as Account);
+  const hosted = target.hosted;
   const deploymentMode =
     options.deployment?.deployment_mode ?? options.bootstrap?.deployment_mode ?? "standalone";
-  space.deploymentMode = deploymentMode;
-  const subdomain = hosted && space.yourSpacesUrl !== location.origin;
+  target.deploymentMode = deploymentMode;
+  const subdomain = hosted && target.yourSpacesUrl !== location.origin;
   const rootOrigin = subdomain
-    ? (space.yourSpacesUrl ?? "https://neha.test")
+    ? (target.yourSpacesUrl ?? "https://neha.test")
     : window.location.origin;
   vi.spyOn(api, "spaceBootstrap").mockResolvedValue({
     ux_mode: subdomain ? "multi" : "single",
@@ -118,8 +120,8 @@ export function renderApp(
       default_space_id: subdomain ? null : "s1",
       root_origin: rootOrigin,
       account: hostAccountOf({
-        id: space.account.id,
-        display_name: space.account.display_name,
+        id: target.account.id,
+        display_name: target.account.display_name,
       }),
       ...options.deployment,
     }),
@@ -166,26 +168,26 @@ export function renderApp(
     }));
   });
   vi.spyOn(api, "spaceInvitations").mockImplementation(async () => {
-    space.invitationReads += 1;
-    const gate = space.holds.invitation_list?.shift();
+    target.invitationReads += 1;
+    const gate = target.holds.invitation_list?.shift();
     if (gate) await gate;
-    if (space.refuse.invitation_list) throw space.refuse.invitation_list;
-    return space.invitations.map((row) => ({ ...row }));
+    if (target.refuse.invitation_list) throw target.refuse.invitation_list;
+    return target.invitations.map((row) => ({ ...row }));
   });
   vi.spyOn(api, "createSpaceInvitation").mockImplementation(
     async (label, _requestId, _maxUses, recipient) => {
       const direct = recipient !== undefined && recipient.trim() !== "";
       const name = label === "" ? "invitation_create" : "invitation_create_labeled";
-      const gate = space.holds[name]?.shift();
+      const gate = target.holds[name]?.shift();
       if (gate) await gate;
-      if (space.refuse[name]) throw space.refuse[name];
-      if (!space.account.is_admin) {
+      if (target.refuse[name]) throw target.refuse[name];
+      if (!target.account.is_admin) {
         throw new ProtocolError("forbidden", "only the Space Owner or an Admin invites a User");
       }
-      space.invitationSeq += 1;
-      const secret = `secret${space.invitationSeq}`;
+      target.invitationSeq += 1;
+      const secret = `secret${target.invitationSeq}`;
       const invitation: SpaceInvitation = {
-        id: `inv${space.invitationSeq}`,
+        id: `inv${target.invitationSeq}`,
         label,
         created_at: new Date(2026, 0, 1, 12).getTime() * 1_000,
         expires_at: new Date(2026, 0, 8, 12).getTime() * 1_000,
@@ -195,71 +197,71 @@ export function renderApp(
         kind: direct ? "direct" : "link",
         ...(direct ? { recipient: recipient.trim() } : {}),
       };
-      space.invitations = [invitation, ...space.invitations];
-      space.invitationCreates.push(
+      target.invitations = [invitation, ...target.invitations];
+      target.invitationCreates.push(
         direct ? { label, secret, recipient: recipient.trim() } : { label, secret },
       );
       return {
-        url: direct || space.redactInvitation ? null : `${location.origin}/space-invite#${secret}`,
+        url: direct || target.redactInvitation ? null : `${location.origin}/space-invite#${secret}`,
         invitation,
       };
     },
   );
   vi.spyOn(api, "revokeSpaceInvitation").mockImplementation(async (id) => {
-    if (space.refuse.invitation_revoke) throw space.refuse.invitation_revoke;
-    if (!space.account.is_admin) {
+    if (target.refuse.invitation_revoke) throw target.refuse.invitation_revoke;
+    if (!target.account.is_admin) {
       throw new ProtocolError(
         "forbidden",
         "only the Space Owner or an Admin revokes an invitation",
       );
     }
-    if (!space.invitations.some((invitation) => invitation.id === id)) {
+    if (!target.invitations.some((invitation) => invitation.id === id)) {
       throw new ProtocolError("not_found", "no such invitation");
     }
-    space.invitationRevokes.push(id);
+    target.invitationRevokes.push(id);
     // The Space keeps the revoked link in its history; only pending rows reach
     // the member page, and an unnamed link's number stays stable.
-    space.invitations = space.invitations.map((invitation) =>
+    target.invitations = target.invitations.map((invitation) =>
       invitation.id === id ? { ...invitation, status: "revoked" } : invitation,
     );
   });
   vi.spyOn(api, "sessions").mockImplementation(async () => {
-    space.asked.push("session_list");
-    const gate = space.holds.session_list?.shift();
+    target.asked.push("session_list");
+    const gate = target.holds.session_list?.shift();
     if (gate) await gate;
-    if (space.refuse.session_list) throw space.refuse.session_list;
-    return space.sessions.map((known) => ({ ...known, current: known.id === space.sessionId }));
+    if (target.refuse.session_list) throw target.refuse.session_list;
+    return target.sessions.map((known) => ({ ...known, current: known.id === target.sessionId }));
   });
   vi.spyOn(api, "revokeSession").mockImplementation(async (id) => {
-    if (space.refuse.session_revoke) throw space.refuse.session_revoke;
-    if (!space.sessions.some((known) => known.id === id)) {
+    if (target.refuse.session_revoke) throw target.refuse.session_revoke;
+    if (!target.sessions.some((known) => known.id === id)) {
       throw new ProtocolError("not_found", "no such session");
     }
-    space.sessionRevokes.push(id);
-    space.sessions = space.sessions.filter((known) => known.id !== id);
+    target.sessionRevokes.push(id);
+    target.sessions = target.sessions.filter((known) => known.id !== id);
   });
   vi.spyOn(api, "revokeOtherSessions").mockImplementation(async () => {
-    space.sessions = space.sessions.filter((known) => known.id === space.sessionId);
+    target.sessions = target.sessions.filter((known) => known.id === target.sessionId);
   });
   vi.spyOn(api, "changePassword").mockImplementation(async (current, next) => {
-    if (space.refuse.password_change) throw space.refuse.password_change;
+    if (target.refuse.password_change) throw target.refuse.password_change;
     if (current !== "correct horse battery") {
       throw new ProtocolError("invalid_current_password", "the current password is not correct");
     }
     if (next.trim().length < 8) {
       throw new ProtocolError("password_too_short", "the new password is too short");
     }
-    space.passwordChanges.push({ current, next });
-    space.sessions = space.sessions.filter((known) => known.id === space.sessionId);
+    target.passwordChanges.push({ current, next });
+    target.sessions = target.sessions.filter((known) => known.id === target.sessionId);
   });
   vi.spyOn(api, "authenticatorStart").mockImplementation(async () => {
-    if (space.refuse.authenticator_start) throw space.refuse.authenticator_start;
-    if (space.users.find((user) => user.id === space.account.id)?.authenticator) {
+    if (target.refuse.authenticator_start) throw target.refuse.authenticator_start;
+    if (target.users.find((user) => user.id === target.account.id)?.authenticator) {
       throw new ProtocolError("conflict", "an Authenticator is already on");
     }
-    space.sent.push({});
+    target.sent.push({});
     return {
-      uri: `otpauth://totp/Neha:${encodeURIComponent(space.account.display_name)}?secret=JBSWY3DPEHPK3PXP&issuer=Neha&algorithm=SHA1&digits=6&period=30`,
+      uri: `otpauth://totp/Neha:${encodeURIComponent(target.account.display_name)}?secret=JBSWY3DPEHPK3PXP&issuer=Neha&algorithm=SHA1&digits=6&period=30`,
       secret: "JBSWY3DPEHPK3PXP",
       algorithm: "SHA1" as const,
       digits: 6 as const,
@@ -267,39 +269,46 @@ export function renderApp(
     };
   });
   vi.spyOn(api, "authenticatorConfirm").mockImplementation(async (code) => {
-    if (space.refuse.authenticator_confirm) throw space.refuse.authenticator_confirm;
-    space.sent.push({ code });
+    if (target.refuse.authenticator_confirm) throw target.refuse.authenticator_confirm;
+    target.sent.push({ code });
     if (code !== "123456") throw new ProtocolError("unauthorized", "invalid code");
-    space.users = space.users.map((user) =>
-      user.id === space.account.id ? { ...user, authenticator: true } : user,
+    target.users = target.users.map((user) =>
+      user.id === target.account.id ? { ...user, authenticator: true } : user,
     );
   });
   vi.spyOn(api, "authenticatorRemove").mockImplementation(async (code) => {
-    if (space.refuse.authenticator_remove) throw space.refuse.authenticator_remove;
-    space.sent.push({ code });
+    if (target.refuse.authenticator_remove) throw target.refuse.authenticator_remove;
+    target.sent.push({ code });
     if (code !== "123456") throw new ProtocolError("unauthorized", "invalid code");
-    space.users = space.users.map((user) =>
-      user.id === space.account.id ? { ...user, authenticator: false } : user,
+    target.users = target.users.map((user) =>
+      user.id === target.account.id ? { ...user, authenticator: false } : user,
     );
   });
   vi.spyOn(api, "devicePreview").mockImplementation(async (_code) => {
-    space.asked.push("device_preview");
-    return { client: space.deviceClient, expires_in: 900 };
+    target.asked.push("device_preview");
+    return { client: target.deviceClient, expires_in: 900 };
   });
   vi.spyOn(api, "deviceApprove").mockImplementation(async (code) => {
-    space.asked.push("device_approve");
-    space.deviceApprovals.push(code);
-    return { account: hostAccountFor(space.account), already_bound: false };
+    target.asked.push("device_approve");
+    target.deviceApprovals.push(code);
+    return { account: hostAccountFor(target.account), already_bound: false };
   });
   vi.spyOn(api, "deviceDeny").mockImplementation(async (code) => {
-    space.asked.push("device_deny");
-    space.deviceDenials.push(code);
+    target.asked.push("device_deny");
+    target.deviceDenials.push(code);
   });
   vi.spyOn(api, "logout").mockImplementation(async (all) => {
-    if (space.logoutFails) throw new TypeError("Failed to fetch");
-    space.loggedOut = all ? "all" : "current";
+    if (target.logoutFails) throw new TypeError("Failed to fetch");
+    target.loggedOut = all ? "all" : "current";
     return { signed_out: true };
   });
+}
+
+// Renders the client, signed in to the fake Space. A test that needs the
+// deployment to answer differently from the harness's own passes the fields it
+// changes, such as the identity providers the Account page offers.
+export function renderApp(options: StubApiOptions = {}): View {
+  stubApi(options);
   return render(() => <App />);
 }
 
@@ -314,15 +323,16 @@ function hostAccountFor(account: Account) {
 
 // Renders the client and waits until its first Chat is open, loaded, and followed.
 export async function openChat(
-  options: { settled?: boolean; bootstrap?: Partial<SpaceBootstrap> } = {},
+  options: { settled?: boolean; bootstrap?: Partial<SpaceBootstrap>; space?: FakeSpace } = {},
 ): Promise<View> {
-  const view = renderApp({ bootstrap: options.bootstrap });
+  const target = options.space ?? space;
+  const view = renderApp({ bootstrap: options.bootstrap, space: target });
   await waitFor(() => expect(view.container.querySelector("form.composer")).toBeTruthy(), {
     interval: 5,
   });
-  await waitFor(() => expect(space.handlers).not.toBeNull(), { interval: 5 });
+  await waitFor(() => expect(target.handlers).not.toBeNull(), { interval: 5 });
   // The header names the Bot only once the Chat's reads have landed.
-  await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe(space.bot.name), {
+  await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe(target.bot.name), {
     interval: 5,
   });
   // The first stream is published only after its Run card is ready, so tests
@@ -366,17 +376,22 @@ export function maybeButton(view: View, text: string): HTMLButtonElement | null 
 // Account lives in the Console; a Local one says "Settings". The dialog opens on
 // the list of sections beside the first one.
 export async function openSettingsSurface(view: View): Promise<void> {
-  await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
+  await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy(), { interval: 5 });
   flush(() => fireEvent.click(element(view, ".roster__account")));
   const settingsItem = maybeButton(view, "Settings") ?? button(view, "Space settings");
   flush(() => fireEvent.click(settingsItem));
-  await waitFor(() => expect(element(view, ".settings")).toBeTruthy());
+  await waitFor(() => expect(element(view, ".settings")).toBeTruthy(), { interval: 5 });
 }
 
 // Callers name the section by its heading. The navigation also names the
 // additional work available there (invitations only for an administrator).
-export function settingsSection(view: View, name: string, id?: string): HTMLButtonElement {
-  const label = name === "Members" && space.account.is_admin ? "Members & invitations" : name;
+export function settingsSection(
+  view: View,
+  name: string,
+  id?: string,
+  targetSpace: FakeSpace = space,
+): HTMLButtonElement {
+  const label = name === "Members" && targetSpace.account.is_admin ? "Members & invitations" : name;
   const found = Array.from(
     view.baseElement.querySelectorAll<HTMLButtonElement>(".settings__item"),
   ).find(
@@ -389,26 +404,34 @@ export function settingsSection(view: View, name: string, id?: string): HTMLButt
 }
 
 // Opens one Settings section from the dialog's own list of sections.
-export async function openSettingsSection(view: View, section: string, id?: string): Promise<void> {
+export async function openSettingsSection(
+  view: View,
+  section: string,
+  id?: string,
+  targetSpace: FakeSpace = space,
+): Promise<void> {
   await openSettingsSurface(view);
   // A section whose availability depends on the deployment answer appears once
   // that read lands. A section already on the list opens at once, as it always
   // has, so a test can still observe the pane's first paint.
   let target: HTMLButtonElement | null = null;
   try {
-    target = settingsSection(view, section, id);
+    target = settingsSection(view, section, id, targetSpace);
   } catch {
     target = null;
   }
   if (target === null) {
-    target = await waitFor(() => {
-      const found = settingsSection(view, section, id);
-      expect(found).toBeTruthy();
-      return found;
-    });
+    target = await waitFor(
+      () => {
+        const found = settingsSection(view, section, id, targetSpace);
+        expect(found).toBeTruthy();
+        return found;
+      },
+      { interval: 5 },
+    );
   }
   flush(() => fireEvent.click(target));
-  await waitFor(() => expect(panelText(view, section)).toBeTruthy());
+  await waitFor(() => expect(panelText(view, section)).toBeTruthy(), { interval: 5 });
 }
 
 // The scope switch at the top of the unified Computers and Usage pages: pick
@@ -427,18 +450,18 @@ export async function openComputerPanel(view: View): Promise<HTMLElement> {
   if (!view.container.querySelector(".computer")) {
     flush(() => fireEvent.click(element(view, ".chat__name")));
   }
-  return waitFor(() => element<HTMLElement>(view, ".computer"));
+  return waitFor(() => element<HTMLElement>(view, ".computer"), { interval: 5 });
 }
 
 export async function openBotPanel(view: View): Promise<void> {
   if (!view.baseElement.querySelector(".computer__settings")) {
-    await waitFor(() => expect(element(view, ".chat__name")).toBeTruthy());
+    await waitFor(() => expect(element(view, ".chat__name")).toBeTruthy(), { interval: 5 });
     flush(() => fireEvent.click(element(view, ".chat__name")));
-    await waitFor(() => expect(element(view, ".computer__settings")).toBeTruthy());
+    await waitFor(() => expect(element(view, ".computer__settings")).toBeTruthy(), { interval: 5 });
   }
   const gear = element(view, ".computer__settings");
   flush(() => fireEvent.click(gear));
-  await waitFor(() => expect(element(view, "[data-bot-home]")).toBeTruthy());
+  await waitFor(() => expect(element(view, "[data-bot-home]")).toBeTruthy(), { interval: 5 });
 }
 
 // Open a section from the settings home, disclosing advanced controls only
@@ -448,7 +471,7 @@ export async function openBotTab(view: View, tab: string): Promise<void> {
   if (current() === tab) return;
   if (current() !== "info") {
     flush(() => fireEvent.click(element(view, "[data-bot-back]")));
-    await waitFor(() => expect(current()).toBe("info"));
+    await waitFor(() => expect(current()).toBe("info"), { interval: 5 });
   }
   if (tab === "info") return;
   const selector = `[data-bot-tab="${tab}"]`;
@@ -457,27 +480,34 @@ export async function openBotTab(view: View, tab: string): Promise<void> {
     flush(() => fireEvent.click(element(view, "[data-bot-advanced]")));
   }
   flush(() => fireEvent.click(element(view, selector)));
-  await waitFor(() => expect(current()).toBe(tab));
+  await waitFor(() => expect(current()).toBe(tab), { interval: 5 });
 }
 
 // Opens the unified Plugins page on Discover.
 export async function openPlugins(view: View): Promise<void> {
-  await waitFor(() => expect(element(view, ".roster__apps")).toBeTruthy());
+  await waitFor(() => expect(element(view, ".roster__apps")).toBeTruthy(), { interval: 5 });
   await chooseWorkspace(view, "Plugins");
-  await waitFor(() => expect(element(view, ".library__head h1").textContent).toBe("Plugins"));
+  await waitFor(() => expect(element(view, ".library__head h1").textContent).toBe("Plugins"), {
+    interval: 5,
+  });
 }
 
 // One event the page follows from the record. A test can name who wrote it,
 // which is how a File event says whose File it is.
-export function record(kind: EventKind, data: Record<string, unknown>, author?: Author) {
-  space.seq += 1;
-  space.handlers?.onEvent?.({
-    seq: String(space.seq),
+export function record(
+  kind: EventKind,
+  data: Record<string, unknown>,
+  author?: Author,
+  targetSpace: FakeSpace = space,
+) {
+  targetSpace.seq += 1;
+  targetSpace.handlers?.onEvent?.({
+    seq: String(targetSpace.seq),
     kind,
     version: 1,
     at: "2026-01-01T00:00:00.000Z",
-    author: author ?? { kind: "bot", id: "b1" },
-    acting: "u1",
+    author: author ?? { kind: "bot", id: targetSpace.bot.id },
+    acting: targetSpace.account.id,
     data,
   } as unknown as RecordEvent);
 }
@@ -532,14 +562,14 @@ export function desktop() {
 }
 
 // Starts the fake Space clean before each test and cleans the view after it.
-export function useView() {
+export function useView(targetSpace: FakeSpace = space) {
   beforeEach(() => {
     const viewport = stubMatchMedia({ width: 1024, theme: "light" });
     activeViewport = viewport;
     onTestFinished(() => {
       if (activeViewport === viewport) activeViewport = null;
     });
-    space.reset();
+    targetSpace.reset();
   });
 
   afterEach(async () => {

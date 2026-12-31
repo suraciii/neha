@@ -2852,8 +2852,8 @@ def test_command_domain_fence_allowlist_only_shrinks() -> None:
             check_arch.COMMAND_SHARED_MODULES
         )
         assert {"dispatch", "management", "plane", "webhook"} <= check_arch.COMMAND_SHARED_MODULES
-        assert "mcp_url_plugin" in check_arch.COMMAND_SHARED_MODULES
-        assert len(check_arch.COMMAND_SHARED_MODULES) == 21
+        assert "mcp_url_plugin" not in check_arch.COMMAND_SHARED_MODULES
+        assert len(check_arch.COMMAND_SHARED_MODULES) == 20
 
 
 def test_command_domain_fence_requires_explicit_classification() -> None:

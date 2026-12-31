@@ -13,7 +13,6 @@ import type {
   NotificationScope,
 } from "@/shared/api";
 import type { FakeContext } from "./context";
-import { fakeAttentionItems } from "./helpers";
 import type { FakeSpace } from "./state";
 
 export function preferencesState() {
@@ -99,7 +98,7 @@ export function effectiveApprovalExceptions(space: FakeSpace): ApprovalException
 }
 
 export function preferencesCommand(ctx: FakeContext, name: string, args: unknown): unknown {
-  const { space, account, emit, fakeWaitingCount } = ctx;
+  const { space, account, emit, fakeAttentionItems, fakeWaitingCount } = ctx;
   switch (name) {
     case "preference_list":
       if (space.omitReviewModelFields) {
@@ -249,7 +248,7 @@ export function preferencesCommand(ctx: FakeContext, name: string, args: unknown
     case "attention_list": {
       // The Space derives one L1 list from live state; the fake answers the
       // waiting items its fixtures hold using the same authority rules.
-      const items = fakeAttentionItems(space, account.id);
+      const items = fakeAttentionItems(account.id);
       return {
         items,
         recent_outcomes: space.recentOutcomes,

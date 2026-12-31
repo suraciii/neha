@@ -304,6 +304,7 @@ final class Endpoints {
         static final String BOT_PAGES_BY_PAGE = "/api/bot/pages/{page}";
         static final String BOT_TASKS = "/api/bot/tasks";
         static final String BOT_TASKS_BY_TASK = "/api/bot/tasks/{task}";
+        static final String BOT_THREADS = "/api/bot/threads";
         static final String BOT_THREADS_BY_THREAD = "/api/bot/threads/{thread}";
         static final String CHANNELS = "/api/channels";
         static final String CHANNELS_TELEGRAM_AUTH_START = "/api/channels/telegram/auth/start";
@@ -346,6 +347,7 @@ final class Endpoints {
         static final String PUSH = "/api/push";
         static final String PUSH_SUBSCRIPTIONS = "/api/push/subscriptions";
         static final String RUNS_BY_RUN_ACTIONS_BY_ACTION_IMAGE = "/api/runs/{run}/actions/{action}/image";
+        static final String RUNS_BY_RUN_WINDOW_PREVIEWS_BY_PREVIEW = "/api/runs/{run}/window-previews/{preview}";
         static final String SCREENS_BY_BOT = "/api/screens/{bot}";
         static final String SHELL = "/api/shell";
         static final String SOCKET = "/api/socket";
@@ -493,6 +495,11 @@ final class Endpoints {
             return "/api/runs/" + encodePathSegment(run) + "/actions/" + encodePathSegment(action) + "/image";
         }
 
+        /** Builds the {@code RUNS_BY_RUN_WINDOW_PREVIEWS_BY_PREVIEW} route from raw path segments. */
+        static String runsByRunWindowPreviewsByPreview(String run, String preview) {
+            return "/api/runs/" + encodePathSegment(run) + "/window-previews/" + encodePathSegment(preview);
+        }
+
         /** Builds the {@code SCREENS_BY_BOT} route from raw path segments. */
         static String screensByBot(String bot) {
             return "/api/screens/" + encodePathSegment(bot);
@@ -536,6 +543,27 @@ final class Endpoints {
         /** Builds the {@code WIDGETS_BY_MESSAGE_ID_PROMOTE} route from raw path segments. */
         static String widgetsByMessageIdPromote(String messageId) {
             return "/api/widgets/" + encodePathSegment(messageId) + "/promote";
+        }
+    }
+
+    /** Push Relay sub-routes relative to Host.PUSH_RELAY. */
+    static final class PushRelay {
+        private PushRelay() {}
+        static final String CHANNELS = "/channels";
+        static final String CHANNELS_BY_CHANNEL_ID = "/channels/{channel_id}";
+        static final String PUSH_BY_CHANNEL_ID = "/push/{channel_id}";
+        static final String STREAM = "/stream";
+        static final String POLL = "/poll";
+        static final String ACK = "/ack";
+
+        /** Builds the {@code CHANNELS_BY_CHANNEL_ID} route from raw path segments. */
+        static String channelsByChannelId(String channelId) {
+            return "/channels/" + encodePathSegment(channelId);
+        }
+
+        /** Builds the {@code PUSH_BY_CHANNEL_ID} route from raw path segments. */
+        static String pushByChannelId(String channelId) {
+            return "/push/" + encodePathSegment(channelId);
         }
     }
 

@@ -35,7 +35,7 @@ import type {
   VaultRequest,
 } from "@/shared/api";
 import { unpackMessagePage } from "@/shared/api";
-import { localComputerId as readLocalComputerId } from "@/shared/desktop";
+import { localSpacePage, localComputerId as readLocalComputerId } from "@/shared/desktop";
 import { type MessageKey, t } from "@/shared/i18n";
 import {
   approvalIntent,
@@ -50,6 +50,7 @@ import {
   computerDisplayName,
   createQueueSettle,
   hostedWorkerState,
+  localComputerNeedsDirectAssistance,
   onlineLocalComputer,
   type QueueHintKind,
   queueHintKind,
@@ -238,7 +239,7 @@ export default function TaskThread(props: TaskThreadProps) {
   const [answeredCredentials, setAnsweredCredentials] = createSignal<string[]>([]);
   const [busyApproval, setBusyApproval] = createSignal<string | null>(null);
   const [bulkApproving, setBulkApproving] = createSignal(false);
-  const [waitingIndex, setWaitingIndex] = createSignal(0);
+  const [selectedWaitingId, setSelectedWaitingId] = createSignal<string | null>(null);
   const [busyQuestion, setBusyQuestion] = createSignal<string | null>(null);
   const [busyCredential, setBusyCredential] = createSignal<string | null>(null);
   const [busyTakeover, setBusyControlRequest] = createSignal(false);
@@ -266,7 +267,9 @@ export default function TaskThread(props: TaskThreadProps) {
     props.kind === "board" ? boardCommandError(reason) : messageFor(reason);
   const machineOwnerFirstUse = (card: Approval | ApprovalAudienceView) =>
     "reason" in card &&
-    card.reason === "first_use_local" &&
+    (card.reason === "first_use_local" ||
+      card.reason === "app_access" ||
+      card.reason === "app_foreground") &&
     (props.computers ?? []).some(
       (computer) => computer.id === card.computer && computer.owner === props.account.id,
     );
@@ -607,16 +610,22 @@ export default function TaskThread(props: TaskThreadProps) {
 
   // The local machine id decides whether a Local Screen may be claimed. The
   // shell answers it narrowly; a known answer survives a failed reread.
-  createEffect(
-    () => taskComputer()?.id ?? "",
-    (computer) => {
-      if (computer === "") return;
-      void readLocalComputerId(computer).then(
-        (id) => setLocalComputerId(id),
-        () => setLocalComputerId(null),
-      );
-    },
-  );
+  const taskComputerId = createMemo(() => taskComputer()?.id ?? "");
+  createEffect(taskComputerId, (computer) => {
+    if (computer === "") return;
+    let cancelled = false;
+    void readLocalComputerId(computer).then(
+      (id) => {
+        if (!cancelled) setLocalComputerId(id);
+      },
+      () => {
+        if (!cancelled) setLocalComputerId(null);
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  });
 
   createEffect(
     () => ({ settledNow: !loading(), onReady: props.onReady }),
@@ -731,10 +740,20 @@ export default function TaskThread(props: TaskThreadProps) {
       (approval) =>
         approval.decided !== true && approval.decided !== false && approval.expired !== true,
     );
-  const activeWaitingApproval = () => {
+  const activeWaitingApproval = createMemo(() => {
     const list = waitingApprovals();
     if (list.length === 0) return null;
-    return list[Math.min(waitingIndex(), list.length - 1)] ?? null;
+    const selected = selectedWaitingId();
+    if (selected !== null) {
+      const found = list.find((approval) => approval.approval === selected);
+      if (found) return found;
+    }
+    return list[0] ?? null;
+  });
+  const navigateWaitingApproval = (step: number) => {
+    const list = waitingApprovals();
+    const next = list[Math.min(Math.max(step, 0), list.length - 1)];
+    setSelectedWaitingId(next ? next.approval : null);
   };
   const answeredApprovals = () =>
     readableApprovals().filter(
@@ -763,6 +782,8 @@ export default function TaskThread(props: TaskThreadProps) {
   const canBulkApproveCard = (card: Approval) =>
     card.reason !== "cross_computer_pivot" &&
     card.reason !== "computer_permission" &&
+    card.reason !== "app_access" &&
+    card.reason !== "app_foreground" &&
     (card.outgoing_draft === undefined || card.outgoing_draft === null) &&
     !isHighRiskApproval(card, approvalIntent(card));
   const allowAllOffered = () =>
@@ -771,12 +792,6 @@ export default function TaskThread(props: TaskThreadProps) {
     !archived() &&
     waitingApprovals().length > 1 &&
     waitingApprovals().every((card) => !isAudienceApproval(card) && canBulkApproveCard(card));
-  createEffect(
-    () => waitingApprovals().length,
-    (count) => {
-      setWaitingIndex((current) => (count === 0 ? 0 : Math.min(current, count - 1)));
-    },
-  );
   const waitingQuestions = () => {
     const ids = messageIds();
     return questions().filter(
@@ -831,6 +846,15 @@ export default function TaskThread(props: TaskThreadProps) {
   };
   const canControl = () =>
     computerCanControl(taskComputer(), taskBot(), props.account.id, localComputerId());
+  const localAssistance = () =>
+    localComputerNeedsDirectAssistance(
+      taskComputer(),
+      taskBot(),
+      props.account.id,
+      localComputerId(),
+      localSpacePage(),
+      takeover()?.accepted === true,
+    );
   const waitingCards = () =>
     waitingApprovals().length +
       waitingQuestions().length +
@@ -879,7 +903,11 @@ export default function TaskThread(props: TaskThreadProps) {
         approval.outgoing_draft !== undefined && approval.outgoing_draft !== null;
       // An outgoing draft is sent one time and never creates a lasting rule.
       const sentLasting =
-        !carriesDraft && (soloOwner() || machineOwnerFirstUse(approval)) && lasting;
+        !carriesDraft &&
+        (soloOwner() ||
+          machineOwnerFirstUse(approval) ||
+          ("can_last" in approval && approval.can_last === true)) &&
+        lasting;
       const values =
         allow && carriesDraft && outgoingDraft !== undefined
           ? normalizeOutgoingDraftValues(outgoingDraft)
@@ -1037,18 +1065,26 @@ export default function TaskThread(props: TaskThreadProps) {
     }
   }
 
-  async function decideControlRequest(takeControl: boolean): Promise<void> {
+  async function decideControlRequest(
+    takeControl: boolean,
+    localAssistance = false,
+  ): Promise<void> {
     const current = takeover();
     if (current === null || busyTakeover()) return;
     const visit = visitGeneration;
     setBusyControlRequest(true);
     setCardError(null);
     try {
-      await props.commands.command("control_decide", {
+      const decision = await props.commands.command("control_decide", {
         run: current.run,
         request: current.request,
         take_control: takeControl,
+        ...(localAssistance && takeControl ? { handled: true } : {}),
       });
+      if (localAssistance && takeControl && decision.status !== "declined") {
+        const stale = decision.status === "stale_request" || decision.status === "already_resolved";
+        throw new Error(t(stale ? "chat.controlRequest.stale" : "chat.controlRequest.unavailable"));
+      }
       if (visit !== visitGeneration) return;
       await loadCards(props.containerId, props.task.active_run, props.commands);
       if (visit === visitGeneration) props.onChanged();
@@ -1109,6 +1145,7 @@ export default function TaskThread(props: TaskThreadProps) {
       case "waiting":
         return "clock";
       case "claimed":
+      case "in_progress":
         return "play";
       case "blocked":
       case "failed":
@@ -1371,16 +1408,18 @@ export default function TaskThread(props: TaskThreadProps) {
                         waitingName={userName(approval.waiting_on)}
                         position={active() ? place() : undefined}
                         total={active() ? total() : undefined}
-                        onNavigate={
-                          active() && total() > 1 ? (step) => setWaitingIndex(step) : undefined
-                        }
+                        onNavigate={active() && total() > 1 ? navigateWaitingApproval : undefined}
                         canAnswer={
                           approval.can_answer === true && (approval.direct === true || canPost())
                         }
                         pending={pending()}
                         draftEditable={draftEditable()}
-                        onDecide={(card, allow, outgoingDraft) =>
-                          void decideApproval(card, allow, false, outgoingDraft)
+                        computers={props.computers}
+                        onPermissionGuide={(card, permission) =>
+                          requestComputerPermissionGuide(props.commands, card, permission)
+                        }
+                        onDecide={(card, allow, outgoingDraft, lasting) =>
+                          void decideApproval(card, allow, lasting === true, outgoingDraft)
                         }
                       />
                     ) : (
@@ -1398,9 +1437,7 @@ export default function TaskThread(props: TaskThreadProps) {
                         computers={props.computers}
                         stack={active() && total() > 1 ? waitingApprovals() : undefined}
                         position={active() ? place() : undefined}
-                        onNavigate={
-                          active() && total() > 1 ? (step) => setWaitingIndex(step) : undefined
-                        }
+                        onNavigate={active() && total() > 1 ? navigateWaitingApproval : undefined}
                         onAllowAll={allowAllOffered() ? () => void allowAllApprovals() : undefined}
                         onOpenApprovalsSettings={props.onOpenApprovalsSettings}
                         onPermissionGuide={(approval, permission) =>
@@ -1461,10 +1498,15 @@ export default function TaskThread(props: TaskThreadProps) {
                         accepted={current().accepted}
                         pending={busyTakeover()}
                         canControl={canControl()}
+                        localAssistance={localAssistance()}
                         readOnly={archived()}
-                        onDecide={(takeControl) => void decideControlRequest(takeControl)}
+                        onDecide={(takeControl, assistance) =>
+                          void decideControlRequest(takeControl, assistance)
+                        }
                       />
-                      <p class="task-dialog__note">{t("boards.thread.controlScreen")}</p>
+                      <Show when={!localAssistance()}>
+                        <p class="task-dialog__note">{t("boards.thread.controlScreen")}</p>
+                      </Show>
                       <Show when={taskBot()}>
                         {(bot) => (
                           <Button

@@ -61,6 +61,12 @@ public final class NativeDirectBridgeFacadeTest {
             return "{}";
         }
 
+        public static String classifyError(Throwable error) {
+            if (error instanceof ObfuscatedRefusal) return "refused";
+            if (error instanceof ObfuscatedUnreachable) return "unreachable";
+            return "invalid";
+        }
+
         static void reset() {
             pairAnswer = null;
             startAnswer = null;
@@ -77,9 +83,41 @@ public final class NativeDirectBridgeFacadeTest {
         }
     }
 
-    public static final class PairingRefused extends Exception {
-        PairingRefused(String message) {
+    /** Exception whose simple name bears no resemblance to any FFI variant (simulating R8). */
+    public static final class ObfuscatedRefusal extends Exception {
+        ObfuscatedRefusal(String message) {
             super(message);
+        }
+    }
+
+    public static final class ObfuscatedUnreachable extends Exception {
+        ObfuscatedUnreachable(String message) {
+            super(message);
+        }
+    }
+
+    /** Missing classifyError: proves the reflective contract rejects incomplete facades. */
+    public static final class MissingClassifierNative {
+        public static String pair(String code, String deviceName, String identityPath, String relayToken) {
+            return "{}";
+        }
+
+        public static String start(String targetJson, String identityPath) {
+            return "{}";
+        }
+
+        public static void stop() {}
+
+        public static String applyGrant(String targetJson, String relayToken) {
+            return "{}";
+        }
+
+        public static String status() {
+            return "{}";
+        }
+
+        public static String forget(String identityPath) {
+            return "{}";
         }
     }
 
@@ -125,16 +163,40 @@ public final class NativeDirectBridgeFacadeTest {
     }
 
     @Test
-    public void nativeRefusalsKeepTheirCategoryWithoutExposingTheirWords() {
-        FakeNative.reset();
-        FakeNative.pairFailure = new PairingRefused("the Space said no");
+    public void nativeRefusalsClassifyThroughTypeSafeHelperWithoutClassNamesOrWords() {
         DirectBridgeFacade facade = NativeDirectBridgeFacade.forTesting(FakeNative.class);
+
+        FakeNative.reset();
+        FakeNative.pairFailure = new ObfuscatedRefusal("the Space said no");
         DirectBridgeFacade.DirectException refused = assertThrows(
             DirectBridgeFacade.DirectException.class,
             () -> facade.pair("code", "Phone", "/private/identity")
         );
         assertEquals(DirectBridgeFacade.Refusal.REFUSED, refused.refusal());
         assertFalse(refused.getMessage().contains("the Space said no"));
+
+        FakeNative.reset();
+        FakeNative.pairFailure = new ObfuscatedUnreachable("dial timed out");
+        DirectBridgeFacade.DirectException unreachable = assertThrows(
+            DirectBridgeFacade.DirectException.class,
+            () -> facade.pair("code", "Phone", "/private/identity")
+        );
+        assertEquals(DirectBridgeFacade.Refusal.UNREACHABLE, unreachable.refusal());
+        assertFalse(unreachable.getMessage().contains("dial timed out"));
+
+        FakeNative.reset();
+        FakeNative.pairFailure = new RuntimeException("unexpected protocol error");
+        DirectBridgeFacade.DirectException invalid = assertThrows(
+            DirectBridgeFacade.DirectException.class,
+            () -> facade.pair("code", "Phone", "/private/identity")
+        );
+        assertEquals(DirectBridgeFacade.Refusal.INVALID, invalid.refusal());
+
+        assertEquals(DirectBridgeFacade.Refusal.REFUSED, NativeDirectBridgeFacade.refusalForCategory("refused"));
+        assertEquals(DirectBridgeFacade.Refusal.UNREACHABLE, NativeDirectBridgeFacade.refusalForCategory("unreachable"));
+        assertEquals(DirectBridgeFacade.Refusal.UNAVAILABLE, NativeDirectBridgeFacade.refusalForCategory("unavailable"));
+        assertEquals(DirectBridgeFacade.Refusal.INVALID, NativeDirectBridgeFacade.refusalForCategory("invalid"));
+        assertEquals(DirectBridgeFacade.Refusal.INVALID, NativeDirectBridgeFacade.refusalForCategory(null));
     }
 
     @Test
@@ -160,6 +222,10 @@ public final class NativeDirectBridgeFacadeTest {
     @Test
     public void aClassWithoutTheExactStaticContractIsRefused() {
         assertThrows(IllegalArgumentException.class, () -> NativeDirectBridgeFacade.forTesting(String.class));
+        assertThrows(
+            IllegalArgumentException.class,
+            () -> NativeDirectBridgeFacade.forTesting(MissingClassifierNative.class)
+        );
     }
 
     @Test

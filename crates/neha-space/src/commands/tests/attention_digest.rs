@@ -348,7 +348,7 @@ async fn stalled_provider() -> (String, tokio::task::JoinHandle<()>) {
     let app = Router::new().route(
         "/v1/chat/completions",
         post(|| async {
-            tokio::time::sleep(std::time::Duration::from_secs(60)).await;
+            std::future::pending::<()>().await;
             axum::Json(json!({}))
         }),
     );

@@ -1194,6 +1194,23 @@ macro_rules! common_record_backend_methods {
         })
     }
 
+    fn computer_app_policy_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async move {
+            self.read_op(move |mut exec| Box::pin(async move { crate::store::computer_app_policy_writable(&mut exec).await }))
+                .await
+                .map_err(StoreError::from)
+        })
+    }
+
+
+    fn task_status_honesty_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async move {
+            self.read_op(move |mut exec| Box::pin(async move { crate::store::task_status_honesty_writable(&mut exec).await }))
+                .await
+                .map_err(StoreError::from)
+        })
+    }
+
 
     fn last_seq(&self) -> BoxFuture<'_, Result<Seq, StoreError>> {
         Box::pin(async move {

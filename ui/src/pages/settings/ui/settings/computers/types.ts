@@ -124,6 +124,13 @@ export interface ComputersSectionProps extends SectionProps {
   onReset: (computer: string) => Promise<boolean>;
   /** Writes a Local Computer's execution policy for every Bot of its owner. */
   onSetExecutionPolicy: (computer: Computer, policy: LocalExecutionPolicy) => Promise<boolean>;
+  /** Writes whether app actions must ask before taking window focus. */
+  onSetAppForegroundPolicy?: (
+    computer: Computer,
+    requireForegroundConsent: boolean,
+  ) => Promise<boolean>;
+  /** Withdraws one owner-approved app grant from a Local Computer. */
+  onRevokeAppGrant?: (computer: Computer, appId: string) => Promise<boolean>;
   /** Writes a Local Computer's owner-only update policy; the Space refuses anyone else. */
   onSetComputerUpdatePolicy: (computer: Computer, policy: ComputerUpdatePolicy) => Promise<boolean>;
   /**

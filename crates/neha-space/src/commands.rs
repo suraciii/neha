@@ -67,8 +67,9 @@ pub(crate) use crate::commit::{
 pub(crate) use board::{
     BoardCreateInput, BoardRun, BoardWrite, TaskCreateOptions, attach_from_bot, board_archive,
     board_canvas_save, board_create, board_delete, board_grant, board_grant_landing, board_update,
-    create_from_bot, list_from_bot, plan_from_bot, schedule_container, schedule_for_bot,
-    schedule_ready_containers, set_state_from_bot, settle_from_bot, task_create_from_bot,
+    complete_from_bot, create_from_bot, list_from_bot, plan_from_bot, schedule_container,
+    schedule_for_bot, schedule_ready_containers, set_state_from_bot, settle_from_bot,
+    task_create_from_bot, task_write_approval,
 };
 pub(crate) use page::read_library_pages;
 
@@ -107,7 +108,6 @@ mod mcp;
 mod mcp_app;
 mod mcp_discovery;
 mod mcp_tools;
-mod mcp_url_plugin;
 pub(crate) mod member_leave;
 pub(crate) mod memory;
 mod notifications;
@@ -272,11 +272,12 @@ use chats::{
 pub(crate) use chats::{prepare_file, prepare_file_stream, record_prepared_file};
 use computers::{
     DesktopUsage, computer_add, computer_admin_inventory, computer_admin_stop,
-    computer_apply_update, computer_create, computer_delete, computer_execution_policy_set,
-    computer_mcp_config_get, computer_mcp_config_set, computer_mcp_test,
-    computer_permission_request, computer_rename, computer_revoke, computer_set_update_policy,
-    computer_ssh_create, computer_ssh_probe, computer_ssh_update, computer_stop, computer_update,
-    computer_wake, desktop_usage, list_computers,
+    computer_app_foreground_policy_set, computer_app_grant_revoke, computer_apply_update,
+    computer_create, computer_delete, computer_execution_policy_set, computer_mcp_config_get,
+    computer_mcp_config_set, computer_mcp_test, computer_permission_request, computer_rename,
+    computer_revoke, computer_set_update_policy, computer_ssh_create, computer_ssh_probe,
+    computer_ssh_update, computer_stop, computer_update, computer_wake, desktop_usage,
+    list_computers,
 };
 pub(crate) use control::{
     ScreenPauseOutcome, ScreenResumeOutcome, close_voice_control, pause_screen, resume_screen,
@@ -628,6 +629,8 @@ pub(crate) fn dispatch_class(command: &CommandCall) -> DispatchClass {
         | CommandCall::ComputerSetUpdatePolicy { .. }
         | CommandCall::ComputerApplyUpdate { .. }
         | CommandCall::ComputerExecutionPolicySet { .. }
+        | CommandCall::ComputerAppGrantRevoke { .. }
+        | CommandCall::ComputerAppForegroundPolicySet { .. }
         | CommandCall::ComputerPermissionRequest { .. }
         | CommandCall::ComputerMcpConfigGet { .. }
         | CommandCall::ComputerMcpConfigSet { .. }
@@ -670,6 +673,7 @@ pub(crate) fn dispatch_class(command: &CommandCall) -> DispatchClass {
         | CommandCall::TaskSetState { .. }
         | CommandCall::TaskCancel { .. }
         | CommandCall::TaskReopen { .. }
+        | CommandCall::TaskComplete { .. }
         | CommandCall::BoardCreate { .. }
         | CommandCall::BoardGrantSet { .. }
         | CommandCall::BoardGrantRevoke { .. }

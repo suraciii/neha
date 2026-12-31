@@ -15,6 +15,8 @@ fn bot_pull_token(running: &Running, bot: Id, container: Id, acting: Id) -> (Id,
         run,
         acting,
         expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        space_id: String::new(),
+        hard_expires: None,
     });
     (run, token)
 }
@@ -48,6 +50,7 @@ async fn a_private_chat_bot_token_cannot_pull_board_context() {
     for path in [
         "/api/bot/board".to_owned(),
         "/api/bot/tasks".to_owned(),
+        "/api/bot/threads".to_owned(),
         format!("/api/bot/tasks/{absent}"),
         format!("/api/bot/threads/{absent}"),
     ] {
@@ -124,7 +127,7 @@ async fn a_group_bot_token_pulls_its_own_container_only() {
             Id::new(),
             CommandCall::TaskCreate {
                 group,
-                title: None,
+                title: Some("Ops task".to_owned()),
                 text: "the task".to_owned(),
                 state: None,
                 start_run: None,
@@ -283,6 +286,48 @@ async fn a_group_bot_token_pulls_its_own_container_only() {
     .unwrap();
     assert_eq!(thread["thread"], json!(root));
     assert_eq!(thread["messages"][0]["id"], json!(root));
+
+    let listed: Value = pull(&running, &bot_token, "/api/bot/threads")
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(listed["has_more"], json!(false));
+    let threads = listed["threads"].as_array().unwrap();
+    let root_row = threads
+        .iter()
+        .find(|row| row["thread"] == json!(root))
+        .expect("the root Thread is listed");
+    assert!(root_row.get("task").is_none());
+    let task_row = threads
+        .iter()
+        .find(|row| row["thread"] == json!(task_thread))
+        .expect("the Task Thread is listed");
+    assert_eq!(task_row["task"], json!(task));
+    assert_eq!(task_row["task_state"], json!("claimed"));
+    assert_eq!(task_row["task_title"], json!("Ops task"));
+    assert!(task_row["author_kind"].is_string());
+
+    // `limit` and `before_seq` page the Thread list in activity order.
+    let page: Value = pull(&running, &bot_token, "/api/bot/threads?limit=1")
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(page["has_more"], json!(true));
+    assert_eq!(page["threads"].as_array().unwrap().len(), 1);
+    let next = page["next_before_seq"].as_i64().unwrap();
+    let older: Value = pull(
+        &running,
+        &bot_token,
+        &format!("/api/bot/threads?limit=1&before_seq={next}"),
+    )
+    .await
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(older["threads"].as_array().unwrap().len(), 1);
+    assert_ne!(older["threads"][0]["thread"], page["threads"][0]["thread"]);
 
     // Another Board's Task and Thread are absent, not forbidden.
     for path in [
@@ -486,11 +531,14 @@ async fn a_revoked_bot_reads_none_of_the_pull_endpoints() {
         run,
         acting: owner_of(&running, bot),
         expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        space_id: String::new(),
+        hard_expires: None,
     });
     let absent = Id::new();
     for path in [
         "/api/bot/board".to_owned(),
         "/api/bot/tasks".to_owned(),
+        "/api/bot/threads".to_owned(),
         format!("/api/bot/tasks/{absent}"),
         format!("/api/bot/threads/{absent}"),
     ] {
@@ -602,6 +650,22 @@ async fn a_board_bot_token_reads_its_board_and_its_tasks() {
     assert_eq!(tasks["total"], json!(1));
     assert_eq!(tasks["tasks"][0]["task"], json!(task));
 
+    let listed: Value = pull(&running, &bot_token, "/api/bot/threads")
+        .await
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(listed["has_more"], json!(false));
+    let threads = listed["threads"].as_array().unwrap();
+    assert!(
+        threads.iter().any(|row| row["thread"] == json!(root)),
+        "the Board root Thread is listed: {listed}"
+    );
+    assert!(
+        threads.iter().any(|row| row["task"] == json!(task)),
+        "the Board Task Thread is listed: {listed}"
+    );
+
     let thread: Value = pull(&running, &bot_token, &format!("/api/bot/threads/{root}"))
         .await
         .json()
@@ -680,6 +744,47 @@ async fn a_bot_task_list_skips_a_task_without_its_hot_row() {
         .unwrap();
     assert_eq!(listed["total"], json!(2));
     assert_eq!(listed["tasks"].as_array().unwrap().len(), 2);
+
+    running.finish_run_for_test(run);
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bot_token_bound_to_another_space_is_unauthorized() {
+    let (_dir, running, invite) = running().await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (bot, chat, _computer) = create_bot(&mut socket).await;
+    let owner = owner_of(&running, bot);
+    let run = running.queue_run_for_test(bot, chat, owner);
+    let foreign = running.issue_bot_token_for_test(neha_record::state::BotToken {
+        subagent: None,
+        bot,
+        chat,
+        run,
+        acting: owner,
+        space_id: "another-space".to_owned(),
+        hard_expires: None,
+        expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+    });
+    let response = pull(&running, &foreign, "/api/bot/threads").await;
+    assert_eq!(response.status(), reqwest::StatusCode::UNAUTHORIZED);
+    let body: Value = response.json().await.unwrap();
+    assert_eq!(body["message"], json!("the Bot run token is not valid"));
+
+    // A token the helper binds to this Space still reaches its own Chat check.
+    let local = running.issue_bot_token_for_test(neha_record::state::BotToken {
+        subagent: None,
+        bot,
+        chat,
+        run,
+        acting: owner,
+        space_id: String::new(),
+        hard_expires: None,
+        expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+    });
+    let response = pull(&running, &local, "/api/bot/threads").await;
+    assert_eq!(response.status(), reqwest::StatusCode::NOT_FOUND);
 
     running.finish_run_for_test(run);
     socket.close(None).await.unwrap();

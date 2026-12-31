@@ -22,7 +22,7 @@ Check the total against its sources. The price already reflects cache savings; d
 
 When Providers offer Models with the same name, check the source in the Model picker. The usage report keeps separate charges for each Provider, even if their display names match. Each charge keeps the Provider name recorded at the time of the call, so an older name can still appear after a rename or removal.
 
-For both cost and token counts, open [Run details](#run-activity) or **Usage & runs** in the Bot's settings. In Run details, open **Model and usage** below the steps to see the five counters.
+For both cost and token counts, open [Work details](#work-activity) or **Usage & runs** in the Bot's settings. In Work details, open **Model and usage** below the steps to see the five counters. Usage attributes background work to **Background work** in the source breakdown.
 
 Costs for Personal and Space Providers are USD estimates derived from the built-in Catalog price table, explicit Model overrides, or native cost values reported by compatible gateways. Deployment hosted Model, hosted web search, and multi-Space Hosted Compute charges are authoritative debits in currency-free **Credits** against the paying User's Account, kept separate from Personal and Space USD estimates rather than added into one total.
 
@@ -30,17 +30,17 @@ A missing price is not `$0.00`. Unpriced calls still count toward token totals. 
 
 A total that only covers unpriced calls shows Unknown. A total that mixes priced and unpriced calls shows the recorded amount with a plus suffix and keeps the unpriced call count beside it.
 
-## Run activity
+## Work activity
 
-The activity line above the message field tells you what the Bot is doing. In a single Chat with **Join the current work** selected, the empty message field ends in a **Stop** square while the Bot works. Text or a File turns it into a send arrow. Pressing Enter in an empty field never stops the Run. To keep a draft, open the Run details from the activity line when available and select **Stop** there. A Group keeps **Stop** in the Chat header.
+The activity line above the message field tells you what the Bot is doing. In a single Chat with **Join the current work** selected, the empty message field ends in a **Stop** square while the main work runs. Text or a File turns it into a send arrow. Pressing Enter in an empty field never stops the work. When a reply finishes while background work continues, a work row above the message field shows **Working…**, **Waiting**, or **Queued** with **Stop**; it ends only the work that already existed in this Chat or Thread when you pressed it. If background work needs your approval, the row becomes **Approval needed** and opens the waiting Card. A Group keeps **Stop** in the Chat header for its main work. To keep a draft, select **Stop** on the work row or in Work details instead of sending.
 
-If the Bot has a plan, select the live activity line in your single Chat or open the Bot's overview and select **Activity → Current work**. The card shows completed steps, the current step, and what comes next. Choose **View full process** for Run details. Close the card to return to the same Chat or overview with your draft intact.
+If the Bot has a plan, select the live activity line in your single Chat or open the Bot's overview and select **Activity → Current work**. The card shows completed steps, the current step, and what comes next. Choose **View full process** for Work details. Close the card to return to the same Chat or overview with your draft intact.
 
-To see actions inline, select **View details** beside the plan. Without a plan, select the arrow on the live activity line instead. Groups also keep their activity inline. Earlier actions fold behind `Completed N earlier steps` and consecutive successes of the same tool appear as `×N`. You can also see Subagent activity and produced Files.
+To see actions inline, select **View details** beside the plan. Without a plan, select the arrow on the live activity line instead. Groups also keep their activity inline. Earlier actions fold behind `Completed N earlier steps` and consecutive successes of the same tool appear as `×N`. You can also see produced Files, and Work details groups background work under **Background work**. When background work asks for approval, its Card names the purpose when known.
 
-Select an action in the inline process to open Run details at that action, or choose **View full process →** for the whole Run. A failed Run opens its reason by itself; a Run the User stops leaves one quiet stopped row. If the inline process is open when a Run finishes normally, it stays open as completed until you collapse it or send the next Message.
+Select an action in the inline process to open Work details at that action, or choose **View full process →** for the whole Run. A failed Run opens its reason by itself; a Run the User stops leaves one quiet stopped row. If the inline process is open when a Run finishes normally, it stays open as completed until you collapse it or send the next Message.
 
-Completed work leaves no open panel. After a Run makes external calls and finishes, hover over the reply or last Bot Message, or use Tab, to reveal **Copy message** and **View process**. On a touch screen or in a narrow window, tap **…** beside the reply for the same actions; the menu names the action count, such as `View process · 3 actions`. **View process** opens Run details as a card over the conversation with the whole trace: every step starts folded so the card first shows human-readable action summaries and result cues (for example `exit 2` or `5 entries`), and selecting a step shows its input, output, and any failure. Model reasoning arrives when the Model supplies it. There is no separate Run details preference: reasoning and each call's input and output are available on demand to every reader who can read the Run.
+Completed work leaves no open panel. After a Run makes external calls and finishes, hover over the reply or last Bot Message, or use Tab, to reveal **Copy message** and **View process**. On a touch screen or in a narrow window, tap **…** beside the reply for the same actions; the menu names the action count, such as `View process · 3 actions`. **View process** opens Work details as a card over the conversation with the whole trace: every step starts folded so the card first shows human-readable action summaries and result cues (for example `exit 2` or `5 entries`), and selecting a step shows its input, output, and any failure. Model reasoning arrives when the Model supplies it. There is no separate Work details preference: reasoning and each call's input and output are available on demand to every reader who can read the Run.
 
 ## Space Member quotas
 
@@ -109,11 +109,11 @@ Pausing Hosted Compute stops every Hosted Computer the same way. Pausing Deploym
 
 Every Run stops before its next Action when it reaches its wall-clock or Action limit. The source Chat or Group states which limit applied, the observed value, and the configured limit.
 
-| Limit | Every Run default | Automation default | Subagent default |
+| Limit | Every Run default | Automation default | Background work default |
 | --- | --- | --- | --- |
 | Wall-clock time | 24 hours | 1 hour | 24 hours |
 | Actions | 2,000 | 200 | 1,000 |
 
-Automations use tighter defaults. A Subagent derived from an Automation is also capped by the Automation limits (default 1 hour and 200 Actions). A Bot runs at most 4 Subagents at once and Subagents do not nest; extra spawns wait in the queue. Up to 8 Subagent delivery wakes may reach the parent between User Messages. A Space Owner or Admin can adjust the concurrency limits for Main Runs, Subagents, and Automations in Settings → Preferences or with `neha space limits set` without restarting the Space. The Operator sets these defaults and the remaining limits in the [limits configuration](deploying.md#work-limits).
+Automations and background work use tighter defaults. Background work derived from an Automation is also capped by the Automation limits (default 1 hour and 200 Actions). A Bot runs at most 4 background tasks at once and background tasks do not nest; extra spawns wait in the queue. Up to 8 background delivery wakes may reach the parent between User Messages. Settings → Preferences shows the two limits for concurrent chats per Bot and concurrent Automations in this Space. The deployment-level limits for background work and the remaining limits are configured with `neha space limits` or in the [limits configuration](deploying.md#work-limits); a Space Owner or Admin can apply changes without restarting the Space.
 
 An Admin can pause all Automations from the Automations page or with `neha space settings set --pause-automations true`. No Firing starts while paused, and resuming schedules from the resume time without replaying missed Firings.

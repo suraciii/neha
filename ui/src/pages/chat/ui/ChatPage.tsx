@@ -5,7 +5,6 @@ import { t } from "@/shared/i18n";
 import { isFeatureEnabled } from "@/shared/lib/flags";
 import Button from "@/shared/ui/Button";
 import EmptyState from "@/shared/ui/EmptyState";
-import IconButton from "@/shared/ui/IconButton";
 import {
   type BotTemplateCardReference,
   type BotTemplateCardStatus,
@@ -22,11 +21,10 @@ import type { BotPanelEntry, BotPanelIntent } from "../model/panels";
 import type { FrozenChat } from "../model/panes";
 import type { PlanPeekSource } from "../model/planPeek";
 import { canReadRun } from "../model/runAccess";
-import type { SubagentItem, SubagentListItem } from "../model/runtime";
 import { setDraft, setDraftQuote, setQuestionDraft, setThreadDraft } from "../model/store";
 import { type ChatPageDeps, type ChatShellPorts, createChatPageSurface } from "../model/surface";
+import { canStopBackground } from "../model/workStop";
 import ChatView from "./ChatView";
-import { SubagentList } from "./chat/ChatHeader";
 import type { ChatViewProps } from "./chat/props";
 
 const BotTemplateDrawer = lazy(() => import("./BotTemplateDrawer"));
@@ -92,6 +90,9 @@ export default function ChatPage(props: ChatPageProps) {
     setFocus,
     setFocusMessage,
     screenOpen,
+    screenState,
+    reportScreenState,
+    clearScreenState,
     controlRequestClaim,
     setScreenOpen,
     setControlRequestClaim,
@@ -99,12 +100,24 @@ export default function ChatPage(props: ChatPageProps) {
     clearControlRequestIntent,
     noteThreads,
     threadOf: runThreadOf,
+    workStopping: workStoppingSignal,
+    workStopError: workStopErrorSignal,
+    retryWorkStop,
   } = page.run;
   const { mounted: panes, leaving: leavingChat, finishRetire: finishChatRetire } = page.panes;
+  // Leaving the Chat forgets what its Screen last reported; a late callback
+  // from the departing panel must not paint the next Chat's Computer row.
+  createEffect(
+    () => leavingChat(),
+    (leaving) => {
+      if (leaving) clearScreenState();
+    },
+  );
   const {
     send: sendMessage,
     saveChatBotModel: onBotModel,
     stopRun,
+    stopWork,
     closeChat,
     changeGroupMember,
     changeGroupGrant,
@@ -123,6 +136,7 @@ export default function ChatPage(props: ChatPageProps) {
     refreshQuestions,
     refreshComputers,
     refreshConversation,
+    retryConversation,
     loadEarlierMessages,
     readQuoteSource,
   } = page.actions;
@@ -165,7 +179,7 @@ export default function ChatPage(props: ChatPageProps) {
     providers,
   } = props.shell.workspace;
   const { chatView, showChat, chatSurface } = props.shell.frame;
-  const { isMobile, isWide } = props.shell.viewport;
+  const { isMobile } = props.shell.viewport;
   const pane = props.shell.pane;
   const paneLayout = () => pane.layout();
   const { open: overview, onOpen: onOpenOverview, onClose: onCloseOverview } = props.shell.overview;
@@ -299,9 +313,9 @@ export default function ChatPage(props: ChatPageProps) {
       active,
       canStop: allowed,
       stop: () => {
-        if (allowed()) void stopRun();
+        if (allowed()) void stopWork();
       },
-      stopping: () => chat.stopping,
+      stopping: () => chat.stopping || workStoppingSignal(),
     };
   };
   const currentPlan = () => {
@@ -331,11 +345,6 @@ export default function ChatPage(props: ChatPageProps) {
       });
     },
   );
-  // A Group's wide panel mirrors the Chat Computer panel's Subagent section:
-  // active background first, then the recent list, without reviving a terminal
-  // row as active.
-  const [groupRecent, setGroupRecent] = createSignal<SubagentListItem[]>([]);
-  const [groupRevision, setGroupRevision] = createSignal(0);
   // Wide Chats share the reader's choice to use a third column: two columns
   // until the reader explicitly opens the overview, and the remembered choice
   // after that. A compact overview is a navigation step instead, so Back can
@@ -382,58 +391,15 @@ export default function ChatPage(props: ChatPageProps) {
       previousWideDetail = next.wide;
     },
   );
-  const [chatDockedPane, setChatDockedPane] = createSignal(false);
+  const [, setChatDockedPane] = createSignal(false);
   createEffect(
     () => chat.activeChat?.id ?? chat.activeGroup?.id ?? null,
     () => {
       setChatDockedPane(false);
     },
   );
-  const [groupSubagentsDismissedFor, setGroupSubagentsDismissedFor] = createSignal<string | null>(
-    null,
-  );
-  function dismissGroupSubagents() {
-    focusAfterClose = true;
-    setGroupSubagentsDismissedFor(chat.activeGroup?.id ?? null);
-  }
-  const groupSubagentsPanelOpen = () =>
-    chatSurface() &&
-    chat.activeGroup !== null &&
-    isWide() &&
-    !chatDockedPane() &&
-    groupSubagents().length > 0 &&
-    groupSubagentsDismissedFor() !== chat.activeGroup.id;
-
-  let previousGroupId: string | null = null;
-  let previousActiveSubagentIds = new Set<string>();
   createEffect(
-    () => ({
-      groupId: chat.activeGroup?.id ?? null,
-      activeIds: (chat.activeGroup?.background ?? []).map((item) => item.subagent),
-    }),
-    ({ groupId, activeIds }) => {
-      if (groupId !== previousGroupId) {
-        if (untrack(groupSubagentsDismissedFor) !== null) {
-          setGroupSubagentsDismissedFor(null);
-        }
-        previousGroupId = groupId;
-        previousActiveSubagentIds = new Set(activeIds);
-        return;
-      }
-      if (groupId === null) {
-        previousActiveSubagentIds = new Set();
-        return;
-      }
-      const hasNewSubagent = activeIds.some((id) => !previousActiveSubagentIds.has(id));
-      if (hasNewSubagent && untrack(groupSubagentsDismissedFor) === groupId) {
-        setGroupSubagentsDismissedFor(null);
-      }
-      previousActiveSubagentIds = new Set(activeIds);
-    },
-  );
-
-  createEffect(
-    () => chatSurface() && (Boolean(sidebarBot()) || groupSubagentsPanelOpen()),
+    () => chatSurface() && Boolean(sidebarBot()),
     (visible) => {
       pane.setPanelVisible(visible);
       if (!visible && focusAfterClose) {
@@ -584,41 +550,6 @@ export default function ChatPage(props: ChatPageProps) {
     if (overview()) onCloseOverview("composer");
     else queueMicrotask(() => focusChat(".composer__input"));
   }
-  let groupGeneration = 0;
-  let groupIdentity: string | undefined;
-  createEffect(
-    () =>
-      [
-        chat.activeGroup?.id,
-        groupRevision(),
-        (chat.activeGroup?.background ?? [])
-          .map((item) => `${item.subagent}:${item.status}`)
-          .join("|"),
-      ] as const,
-    ([group]) => {
-      const current = ++groupGeneration;
-      if (group !== groupIdentity) {
-        groupIdentity = group;
-        setGroupRecent([]);
-      }
-      if (!group) {
-        return;
-      }
-      void commands
-        .command("subagent_list", { chat: group })
-        .then((answer) => {
-          if (current === groupGeneration) setGroupRecent(answer.subagents.slice(0, 20));
-        })
-        .catch(() => {
-          // The active background projection is still useful.
-        });
-    },
-  );
-  const groupSubagents = (): SubagentItem[] => {
-    const active = chat.activeGroup?.background ?? [];
-    const activeIds = new Set(active.map((item) => item.subagent));
-    return [...active, ...groupRecent().filter((item) => !activeIds.has(item.subagent))];
-  };
   // Accepting a takeover is only useful while this client can reach a
   // controllable Screen. A same-machine identity, an older daemon, an offline
   // Computer, or a grant withdrawn while the answer is in flight cancels the
@@ -822,7 +753,8 @@ export default function ChatPage(props: ChatPageProps) {
           const viewPorts: ChatViewProps = {
             session: {
               conversationId: () => pane.id,
-              conversationLoaded: () => retiring() || chat.conversationLoaded,
+              conversationLoadState: () => (retiring() ? "ready" : chat.conversationLoadState),
+              conversationLoaded: () => retiring() || chat.conversationLoadState === "ready",
               hasEarlierMessages: () => !retiring() && chat.hasEarlierMessages,
               detachedMessageIds: () =>
                 shown(
@@ -858,7 +790,18 @@ export default function ChatPage(props: ChatPageProps) {
               queue,
               busy,
               canStop: stoppable,
-              stopping,
+              background: () => openChat()?.background,
+              canStopWork: () =>
+                !group() && (stoppable() || canStopBackground(openChat()?.background, false)),
+              workStopping: () => !group() && workStoppingSignal(),
+              workStopError: () => (!group() ? workStopErrorSignal() : null),
+              onStopWork: () => {
+                if (!retiring() && !group()) void stopWork();
+              },
+              onRetryWorkStop: () => {
+                if (!retiring() && !group()) void retryWorkStop();
+              },
+              stopping: () => stopping() || (!group() && workStoppingSignal()),
               activity,
               stopped,
               focus: paneFocus,
@@ -880,8 +823,16 @@ export default function ChatPage(props: ChatPageProps) {
                 setControlRequestClaim(false);
               },
               controlRequestPending,
-              onControlRequest: (run, takeControl) => {
-                if (!retiring()) void decideControlRequest(run, takeControl, localComputerId());
+              onControlRequest: (run, takeControl, localAssistance) => {
+                if (!retiring()) {
+                  void decideControlRequest(
+                    run,
+                    takeControl,
+                    localComputerId(),
+                    false,
+                    localAssistance,
+                  );
+                }
               },
               deciding,
               answering,
@@ -935,7 +886,10 @@ export default function ChatPage(props: ChatPageProps) {
                 if (!retiring()) void allowAllApprovals(cards);
               },
               onStop: () => {
-                if (!retiring()) void stopRun();
+                if (!retiring()) {
+                  if (group()) void stopRun();
+                  else void stopWork();
+                }
               },
               onBotModel: (model, thinking) => {
                 const known = bot();
@@ -943,6 +897,9 @@ export default function ChatPage(props: ChatPageProps) {
                 return onBotModel(known.id, model, thinking);
               },
               onRefreshConversation: refreshConversation,
+              onRetryConversation: () => {
+                if (!retiring()) void retryConversation();
+              },
             },
             workspace: {
               account,
@@ -1079,6 +1036,10 @@ export default function ChatPage(props: ChatPageProps) {
               onDigestDismiss: digest.dismiss,
               onDigestOpenSheet: () => props.shell.navigate.onOpenAttentionSheet(),
               screenOpen: () => !leavingChat() && screenOpen(),
+              onScreenPhaseChange: (state) => {
+                if (untrack(() => leavingChat())) return;
+                reportScreenState(state);
+              },
               onScreenToggle: () => {
                 if (leavingChat()) return;
                 setScreenOpen(!screenOpen());
@@ -1166,7 +1127,6 @@ export default function ChatPage(props: ChatPageProps) {
                 commands={commands}
                 conversationId={chat.activeChat?.id ?? null}
                 messages={chat.messages}
-                background={chat.activeChat?.background}
                 localComputerId={localComputerId()}
                 localAppControlEnabled={isFeatureEnabled(
                   props.shell.featureFlags?.() ?? {},
@@ -1175,6 +1135,7 @@ export default function ChatPage(props: ChatPageProps) {
                 status={chatStatus()}
                 activity={shownActivity() ?? (chatStatus() === "waiting" ? activity() : null)}
                 screenOpen={!leavingChat() && screenOpen()}
+                screenState={!leavingChat() && screenOpen() ? screenState() : null}
                 onWatch={watchScreen}
                 onOpenRun={onOpenRun}
                 onOpenPlan={currentPlan() ? openPlanPeek : undefined}
@@ -1183,51 +1144,6 @@ export default function ChatPage(props: ChatPageProps) {
             </ChatSidebar>
           </Loading>
         )}
-      </Show>
-      {/* A Group has no single Computer column, but its background Runs are
-          still one conversation's work; a wide viewport gets the same
-          read-only detail/Stop surface beside the Group. */}
-      <Show
-        when={
-          groupSubagentsPanelOpen() &&
-          paneLayout().panelPlacement === "dock" &&
-          paneLayout().viewport > 900
-        }
-      >
-        {resizer(dismissGroupSubagents, {
-          controls: "group-subagents",
-          label: t("pane.subagents"),
-        })}
-      </Show>
-      <Show when={groupSubagentsPanelOpen()}>
-        <aside
-          id="group-subagents"
-          class="computer computer--group"
-          aria-labelledby="group-subagents-title"
-        >
-          <div class="computer__head">
-            <h2 class="computer__title" id="group-subagents-title">
-              {t("chat.subagent.title")}
-            </h2>
-            <IconButton
-              class="computer__close"
-              icon="x"
-              size="sm"
-              label={t("common.close")}
-              onClick={dismissGroupSubagents}
-            />
-          </div>
-          <Show when={groupSubagents().length > 0}>
-            <section class="computer__subagents">
-              <SubagentList
-                items={groupSubagents()}
-                commands={commands}
-                accountId={account().id}
-                onChanged={() => setGroupRevision((value) => value + 1)}
-              />
-            </section>
-          </Show>
-        </aside>
       </Show>
       <Show when={!showChat()}>
         <Show

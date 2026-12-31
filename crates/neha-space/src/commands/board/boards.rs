@@ -475,6 +475,7 @@ async fn board_grant_inner(
             .await
             .map_err(store_error)?
             .into_iter()
+            .filter(crate::board::is_bound_task)
             .filter(|task| {
                 task.active_run
                     .is_some_and(|run_id| stopped_runs.contains(&run_id))
@@ -505,6 +506,7 @@ async fn board_grant_inner(
                     bot: None,
                     by: actor,
                     reason: None,
+                    source: Some(TaskTransitionSource::User),
                 })
                 .map_err(json_error)?,
             ));
@@ -713,6 +715,7 @@ pub(crate) async fn stop_container_and_append(
         .await
         .map_err(store_error)?
         .into_iter()
+        .filter(crate::board::is_bound_task)
         .map(|task| task.task)
         .collect();
     bound_tasks.sort_unstable();
@@ -745,6 +748,7 @@ pub(crate) async fn stop_container_and_append(
                 bot: None,
                 by: account.id,
                 reason: None,
+                source: Some(TaskTransitionSource::User),
             })
             .map_err(json_error)?,
         ));

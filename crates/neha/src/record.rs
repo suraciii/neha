@@ -28,8 +28,8 @@ mod data {
 
     pub(crate) use approvals::decode_approval_requested;
     pub use approvals::{
-        ApprovalDecided, ApprovalExpired, ApprovalReason, ApprovalRequested, ApprovalScope,
-        Caution, MAX_OUTGOING_DRAFT_BODY_BYTES, MAX_OUTGOING_DRAFT_LINK_BYTES,
+        ApprovalApp, ApprovalDecided, ApprovalExpired, ApprovalReason, ApprovalRequested,
+        ApprovalScope, Caution, MAX_OUTGOING_DRAFT_BODY_BYTES, MAX_OUTGOING_DRAFT_LINK_BYTES,
         MAX_OUTGOING_DRAFT_SUBJECT_BYTES, MAX_OUTGOING_DRAFT_TO_BYTES, OUTGOING_DRAFT_FIELDS,
         OutgoingDraft, OutgoingDraftBinding, OutgoingDraftKind, OutgoingDraftSpec,
         OutgoingDraftValues, PROTECTED_OUTGOING_DRAFT_KEYS, PinnedMcpUrlApproval,
@@ -45,8 +45,9 @@ mod data {
     };
     pub use board::{
         BoardArchived, BoardCanvasSaved, BoardCreated, BoardDeleted, BoardGrantRevoked,
-        BoardGrantSet, BoardUpdated, MAX_BOARD_CANVAS_BYTES, MAX_TASK_TITLE_CHARS, TaskCreated,
-        TaskState, TaskStateChanged, TaskUpdated, fallback_task_card_title, validate_task_title,
+        BoardGrantSet, BoardUpdated, MAX_BOARD_CANVAS_BYTES, MAX_TASK_REASON_CHARS,
+        MAX_TASK_TITLE_CHARS, TaskCreated, TaskState, TaskStateChanged, TaskTransitionSource,
+        TaskUpdated, fallback_task_card_title, validate_task_reason, validate_task_title,
     };
     pub use group::{
         GroupArchived, GroupBoardSet, GroupBotSubscription, GroupBotSubscriptionSet,
@@ -74,9 +75,9 @@ mod data {
 
 use data::decode_approval_requested;
 pub use data::{
-    ActionFinished, ActionStarted, ActionStatus, ApprovalDecided, ApprovalExpired, ApprovalReason,
-    ApprovalRequested, ApprovalScope, AutomationAdded, AutomationAutoPaused, AutomationDaily,
-    AutomationFingerprint, AutomationFired, AutomationMonthly, AutomationOutcome,
+    ActionFinished, ActionStarted, ActionStatus, ApprovalApp, ApprovalDecided, ApprovalExpired,
+    ApprovalReason, ApprovalRequested, ApprovalScope, AutomationAdded, AutomationAutoPaused,
+    AutomationDaily, AutomationFingerprint, AutomationFired, AutomationMonthly, AutomationOutcome,
     AutomationRemoved, AutomationSchedule, AutomationSkipReason, AutomationStopped,
     AutomationTrigger, AutomationUpdate, AutomationWatch, AutomationWebhook, AutomationWeekday,
     AutomationWeekly, AutomationWorkdays, BoardArchived, BoardCanvasSaved, BoardCreated,
@@ -88,18 +89,19 @@ pub use data::{
     MAX_BOARD_CANVAS_BYTES, MAX_CONTROL_REQUEST_TEXT_BYTES, MAX_GROUP_CANVAS_BYTES,
     MAX_OUTGOING_DRAFT_BODY_BYTES, MAX_OUTGOING_DRAFT_LINK_BYTES, MAX_OUTGOING_DRAFT_SUBJECT_BYTES,
     MAX_OUTGOING_DRAFT_TO_BYTES, MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES,
-    MAX_RESUME_INSTRUCTION_BYTES, MAX_TASK_TITLE_CHARS, MIN_AUTOMATION_INTERVAL_SECONDS,
-    OUTGOING_DRAFT_FIELDS, OutgoingDraft, OutgoingDraftBinding, OutgoingDraftKind,
-    OutgoingDraftSpec, OutgoingDraftValues, PROTECTED_OUTGOING_DRAFT_KEYS, PinnedMcpUrlApproval,
-    PlanEntry, PlanState, QuestionAnswer, QuestionDecided, QuestionDecision, QuestionExpired,
-    QuestionField, QuestionFieldAnswer, QuestionFieldKind, QuestionInput, QuestionRequested,
-    RecordedCall, RunAccess, RunComputerAccess, RunContext, RunFinished, RunOrigin, RunPlanned,
-    RunQueued, RunReply, RunResumeReason, RunResumed, RunStarted, RunStatus, RunSteered, RunStep,
-    RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction, ShellOutput, SkippedCall,
-    SubagentAnswered, TaskCreated, TaskState, TaskStateChanged, TaskUpdated, VaultAnswered,
-    VaultDeclined, VaultRemoved, VaultRequestGranted, VaultRequested, VaultSaved, VaultUpdated,
-    VaultUsed, WebhookAuthMode, apply_outgoing_draft_override, fallback_task_card_title,
-    parse_automation_time, validate_task_title,
+    MAX_RESUME_INSTRUCTION_BYTES, MAX_TASK_REASON_CHARS, MAX_TASK_TITLE_CHARS,
+    MIN_AUTOMATION_INTERVAL_SECONDS, OUTGOING_DRAFT_FIELDS, OutgoingDraft, OutgoingDraftBinding,
+    OutgoingDraftKind, OutgoingDraftSpec, OutgoingDraftValues, PROTECTED_OUTGOING_DRAFT_KEYS,
+    PinnedMcpUrlApproval, PlanEntry, PlanState, QuestionAnswer, QuestionDecided, QuestionDecision,
+    QuestionExpired, QuestionField, QuestionFieldAnswer, QuestionFieldKind, QuestionInput,
+    QuestionRequested, RecordedCall, RunAccess, RunComputerAccess, RunContext, RunFinished,
+    RunOrigin, RunPlanned, RunQueued, RunReply, RunResumeReason, RunResumed, RunStarted, RunStatus,
+    RunSteered, RunStep, RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction,
+    ShellOutput, SkippedCall, SubagentAnswered, TaskCreated, TaskState, TaskStateChanged,
+    TaskTransitionSource, TaskUpdated, VaultAnswered, VaultDeclined, VaultRemoved,
+    VaultRequestGranted, VaultRequested, VaultSaved, VaultUpdated, VaultUsed, WebhookAuthMode,
+    apply_outgoing_draft_override, fallback_task_card_title, parse_automation_time,
+    validate_task_reason, validate_task_title,
 };
 
 #[path = "record/data/mcp.rs"]
@@ -350,6 +352,13 @@ impl EventKind {
             // run actions natively on a Local Computer. A reader that does not
             // know it must stop rather than assume the machine's policy.
             Self::LocalExecutionPolicySet => EventClass::Authority,
+            // An application grant or foreground policy grants or withdraws
+            // the owner's permission to observe and operate one application on
+            // a Local Computer. A reader that does not know it must stop
+            // rather than assume the application was allowed.
+            Self::ComputerAppGrantSet
+            | Self::ComputerAppGrantRevoked
+            | Self::ComputerAppForegroundPolicySet => EventClass::Authority,
             Self::NotificationMuted => EventClass::Presentation,
             // How a Message behaves decides no right to read or act: a reader
             // that does not know the preference keeps the default and reads on.
@@ -818,6 +827,19 @@ impl EventKind {
             Self::ComputerGrantAdded => EventData::ComputerGrantAdded(decode(data)?),
             Self::ComputerGrantRemoved => EventData::ComputerGrantRemoved(decode(data)?),
             Self::LocalExecutionPolicySet => EventData::LocalExecutionPolicySet(decode(data)?),
+            Self::ComputerAppGrantSet => {
+                let data: ComputerAppGrantSet = decode(data)?;
+                data.validate()?;
+                EventData::ComputerAppGrantSet(data)
+            }
+            Self::ComputerAppGrantRevoked => {
+                let data: ComputerAppGrantRevoked = decode(data)?;
+                data.validate()?;
+                EventData::ComputerAppGrantRevoked(data)
+            }
+            Self::ComputerAppForegroundPolicySet => {
+                EventData::ComputerAppForegroundPolicySet(decode(data)?)
+            }
             Self::ChatCreated => EventData::ChatCreated(decode(data)?),
             Self::GroupCreated => {
                 let data: GroupCreated = decode(data)?;
@@ -861,7 +883,11 @@ impl EventKind {
                 data.validate()?;
                 EventData::TaskUpdated(data)
             }
-            Self::TaskStateChanged => EventData::TaskStateChanged(decode(data)?),
+            Self::TaskStateChanged => {
+                let data: TaskStateChanged = decode(data)?;
+                data.validate()?;
+                EventData::TaskStateChanged(data)
+            }
             Self::BoardCreated => {
                 let data: BoardCreated = decode(data)?;
                 data.validate()?;
@@ -1197,6 +1223,9 @@ impl EventKind {
             | Self::ComputerGrantAdded
             | Self::ComputerGrantRemoved
             | Self::LocalExecutionPolicySet
+            | Self::ComputerAppGrantSet
+            | Self::ComputerAppGrantRevoked
+            | Self::ComputerAppForegroundPolicySet
             | Self::ChatCreated
             | Self::GroupCreated
             | Self::GroupMemberAdded
@@ -2655,6 +2684,101 @@ pub struct ComputerGrantRemoved {
     pub computer: Id,
     /// The Bot that may no longer use it.
     pub bot: Id,
+}
+
+/// The longest canonical application id an application policy event records.
+pub const MAX_APP_ID_CHARS: usize = 256;
+
+/// The longest application name an application policy event records.
+pub const MAX_APP_NAME_CHARS: usize = 256;
+
+/// The data of `neha.computer.app_grant_set`.
+///
+/// The owner of a Local Computer allows one application on that machine to be
+/// observed and operated by their Bots. A later set for the same application
+/// replaces its grant, including whether it may come to the foreground.
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct ComputerAppGrantSet {
+    /// The Local Computer the grant applies to.
+    pub computer: Id,
+    /// The application's canonical id.
+    pub app_id: String,
+    /// The application's name for its owner.
+    pub app_name: String,
+    /// Whether the grant also allows bringing the application to the foreground.
+    pub allow_foreground: bool,
+}
+
+impl ComputerAppGrantSet {
+    /// Checks that the application id and name are present and bounded.
+    pub fn validate(&self) -> Result<(), EventDataError> {
+        check_app_id(&self.app_id)?;
+        check_app_name(&self.app_name)
+    }
+}
+
+/// The data of `neha.computer.app_grant_revoked`.
+///
+/// The owner of a Local Computer withdraws one application's grant. Revoking
+/// an application with no grant changes nothing.
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct ComputerAppGrantRevoked {
+    /// The Local Computer the grant was for.
+    pub computer: Id,
+    /// The application's canonical id.
+    pub app_id: String,
+}
+
+impl ComputerAppGrantRevoked {
+    /// Checks that the application id is present and bounded.
+    pub fn validate(&self) -> Result<(), EventDataError> {
+        check_app_id(&self.app_id)
+    }
+}
+
+/// The data of `neha.computer.foreground_policy_set`.
+///
+/// The owner of a Local Computer chooses whether bringing an application to
+/// the foreground asks first. A record written before this kind existed has no
+/// event: its policy reads as asking first.
+#[derive(serde::Serialize, Clone, Debug, PartialEq, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(deny_unknown_fields)]
+pub struct ComputerAppForegroundPolicySet {
+    /// The Local Computer whose foreground policy changed.
+    pub computer: Id,
+    /// Whether bringing an application to the foreground asks first.
+    pub require_foreground_consent: bool,
+}
+
+/// Checks that an application policy event names one bounded application.
+fn check_app_id(app_id: &str) -> Result<(), EventDataError> {
+    if app_id.trim().is_empty()
+        || app_id.chars().count() > MAX_APP_ID_CHARS
+        || app_id.chars().any(char::is_control)
+    {
+        return Err(EventDataError::Data(format!(
+            "an application id must be 1 to {MAX_APP_ID_CHARS} characters without control characters"
+        )));
+    }
+    Ok(())
+}
+
+/// Checks that an application policy event names its application readably.
+fn check_app_name(app_name: &str) -> Result<(), EventDataError> {
+    if app_name.trim().is_empty()
+        || app_name.chars().count() > MAX_APP_NAME_CHARS
+        || app_name.chars().any(char::is_control)
+    {
+        return Err(EventDataError::Data(format!(
+            "an application name must be 1 to {MAX_APP_NAME_CHARS} characters without control characters"
+        )));
+    }
+    Ok(())
 }
 
 /// The data of `neha.computer.execution_policy`.

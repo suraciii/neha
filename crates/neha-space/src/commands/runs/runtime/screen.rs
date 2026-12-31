@@ -505,6 +505,58 @@ impl RedactingRuntime<'_> {
             .log
             .as_ref()
             .is_some_and(|log| log.links().supports_app_scroll_target(target));
+        // An `app_act` batch may omit top-level `app`/`window` when its steps
+        // carry `@obs-N:e<id>` element refs. Track the latest resolved scope so
+        // untargeted steps (`wait`, `key`, untargeted `type`/`paste`, `show`,
+        // `activate`) and a trailing `observe: true` inherit it, while steps
+        // carrying their own element ref keep the caller's explicit
+        // `batch.app`/`batch.window` so multi-window same-app batches work.
+        fn step_target_ref(step: &AppStep) -> Option<&str> {
+            match step {
+                AppStep::Command(
+                    neha::computer::AppAction::Click {
+                        target: Some(t), ..
+                    }
+                    | neha::computer::AppAction::Hover {
+                        target: Some(t), ..
+                    }
+                    | neha::computer::AppAction::Scroll {
+                        target: Some(t), ..
+                    }
+                    | neha::computer::AppAction::Type {
+                        target: Some(t), ..
+                    }
+                    | neha::computer::AppAction::SetValue { target: t, .. }
+                    | neha::computer::AppAction::SelectText { target: t, .. }
+                    | neha::computer::AppAction::Paste {
+                        target: Some(t), ..
+                    }
+                    | neha::computer::AppAction::Invoke { target: t }
+                    | neha::computer::AppAction::PerformAction { target: t, .. },
+                )
+                | AppStep::TypeSecret { target: t, .. } => Some(t.as_str()),
+                _ => None,
+            }
+        }
+        let link = self.plane.and_then(|plane| plane.links.link(target));
+        let mut inferred_app = batch.app.clone();
+        let mut inferred_window = batch.window.clone();
+        if inferred_app.is_none()
+            && let Some(link) = &link
+        {
+            for step in &batch.steps {
+                if let Some(target_ref) = step_target_ref(step)
+                    && let Some((obs_app, obs_window)) =
+                        link.resolve_observation_scope(self.bot, target_ref)
+                {
+                    inferred_app = Some(obs_app);
+                    if inferred_window.is_none() {
+                        inferred_window = obs_window;
+                    }
+                    break;
+                }
+            }
+        }
         for (index, step) in batch.steps.iter().enumerate() {
             if let AppStep::Command(action) = step
                 && let Some(reason) = scroll_target_refusal(action, supports_scroll_target)
@@ -523,15 +575,37 @@ impl RedactingRuntime<'_> {
                     format!("Completed {index}/{total} actions; the next action was refused"),
                 ));
             }
+            let targeted = step_target_ref(step);
+            if let Some(target_ref) = targeted
+                && let Some(link) = &link
+                && let Some((obs_app, obs_window)) =
+                    link.resolve_observation_scope(self.bot, target_ref)
+            {
+                inferred_app = Some(obs_app);
+                if obs_window.is_some() {
+                    inferred_window = obs_window;
+                }
+            }
+            let (step_app, step_window) = if targeted.is_some() {
+                (batch.app.clone(), batch.window.clone())
+            } else {
+                (inferred_app.clone(), inferred_window.clone())
+            };
             let (result, kind) = match step {
                 AppStep::Command(action) => (
                     self.run_action(
                         Some(target),
                         Action::Screen {
                             command: ScreenCommand::AppAct {
-                                app: batch.app.clone(),
-                                window: batch.window.clone(),
+                                app: step_app,
+                                window: step_window,
                                 action: action.clone(),
+                                authorized_app_id: None,
+                                allow_foreground: false,
+                                // Only the final command asks for a preview;
+                                // earlier steps must not spend the daemon's
+                                // per-window throttle or lose intermediate UX.
+                                preview: index + 1 == total && !batch.observe,
                             },
                         },
                     )
@@ -575,19 +649,23 @@ impl RedactingRuntime<'_> {
                 ));
             }
             let result = self
-                .run_action(
+                .run_action_with_preview_state(
                     Some(target),
                     Action::Screen {
                         command: ScreenCommand::AppObserve {
-                            app: batch.app.clone(),
-                            window: batch.window.clone(),
+                            app: inferred_app,
+                            window: inferred_window,
                             query: None,
                             show_diff: false,
                             include_menus: false,
                             screenshot: false,
                             max_elements: None,
+                            authorized_app_id: None,
+                            preview: true,
                         },
                     },
+                    None,
+                    Some(neha::surface::WindowPreviewState::Acted),
                 )
                 .await;
             if result.status != neha_computer::ActionStatus::Succeeded {
@@ -848,6 +926,7 @@ impl RedactingRuntime<'_> {
             Some(target_ref) => ScreenCommand::AppTypeSecret {
                 target: target_ref.to_owned(),
                 text: value.clone(),
+                authorized_app_id: None,
             },
             None => ScreenCommand::TypeSecret {
                 text: value.clone(),

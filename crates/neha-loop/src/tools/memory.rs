@@ -67,7 +67,10 @@ pub enum MemoryCall {
     /// Find the Bot's Files and Pages by name or title.
     LibrarySearch(LibrarySearchCall),
     /// Read a Group's shared Markdown Canvas.
-    CanvasRead,
+    CanvasRead {
+        /// A Group or Board to read from a 1:1 Chat, when the call names one.
+        group: Option<Id>,
+    },
     /// Edit a Group's shared Markdown Canvas under its revision.
     CanvasEdit(CanvasEditCall),
 }
@@ -144,6 +147,8 @@ pub struct SearchHistoryCall {
 /// What one `group_read` call asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GroupReadCall {
+    /// A Group or Board to read from a 1:1 Chat, when the call names one.
+    pub group: Option<Id>,
     /// One Group Thread to read, when the call names it.
     pub thread: Option<Id>,
     /// How many Threads or Messages to return.
@@ -155,6 +160,8 @@ pub struct GroupReadCall {
 /// What one `group_search` call asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct GroupSearchCall {
+    /// A Group or Board to search from a 1:1 Chat, when the call names one.
+    pub group: Option<Id>,
     /// The words every match must hold, in the order the Model wrote them.
     pub terms: Vec<String>,
     /// How many matches to return.
@@ -182,6 +189,8 @@ pub enum LibraryKind {
 /// What one `library_search` call asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct LibrarySearchCall {
+    /// A Group or Board to search from a 1:1 Chat, when the call names one.
+    pub group: Option<Id>,
     /// The text a File name or Page title must hold, trimmed; empty lists
     /// the recent items instead.
     pub query: String,
@@ -194,6 +203,8 @@ pub struct LibrarySearchCall {
 /// What one `canvas_edit` call asks for.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CanvasEditCall {
+    /// A Group or Board to edit from a 1:1 Chat, when the call names one.
+    pub group: Option<Id>,
     /// The Canvas revision the Model read.
     pub expected_revision: u64,
     /// The exact text to replace, when the edit changes one occurrence.
@@ -253,16 +264,55 @@ pub fn plan_output(entries: &[PlanEntry]) -> String {
     format!("Plan updated: {done} of {} done.", entries.len())
 }
 
+/// Schema of `canvas_edit`.
+#[must_use]
+pub fn canvas_edit_spec() -> ToolSpec {
+    ToolSpec {
+        name: CANVAS_EDIT.to_owned(),
+        description: "Edit a Group's or Board's shared Markdown Canvas at the revision you \
+                      read; pass `group` in a 1:1 Chat. `old_text`/`new_text` replace one exact \
+                      match, or omit `old_text` to write the whole Canvas (empty clears). A \
+                      stale revision answers a conflict: read again."
+            .to_owned(),
+        parameters: json!({
+            "type": "object",
+            "properties": {
+                "group": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Target Group or Board in a 1:1 Chat; omit in a Group or Board."
+                },
+                "expected_revision": {
+                    "type": "integer",
+                    "minimum": 0,
+                    "description": "The revision you read; 0 writes the first Canvas."
+                },
+                "old_text": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Text that appears exactly once; omit to write the whole Canvas."
+                },
+                "new_text": {
+                    "type": "string",
+                    "description": "Its replacement, or the whole Canvas when `old_text` is absent; an empty string clears it."
+                }
+            },
+            "required": ["expected_revision", "new_text"],
+            "additionalProperties": false
+        }),
+    }
+}
+
 /// Returns the schemas of the record tools the loop answers itself.
 pub(super) fn memory_specs() -> Vec<ToolSpec> {
     vec![
         ToolSpec {
             name: REMEMBER.to_owned(),
             description:
-                "Remember one lasting rule or durable fact for future runs (conversation decides \
-                 scope). Distill corrections into reusable rules; skip one-off task needs or \
-                 temporary pitfalls; use YYYY-MM-DD for dated notes; keep secrets in Vault. No \
-                 approval."
+                "Save a user-requested rule or durable objective fact (`note`) for future runs \
+                 (conversation decides scope). Only write `rule` on explicit user request or \
+                 correction; keep `note` factual—never self-authored SOPs or lessons. Use \
+                 YYYY-MM-DD for dates; keep secrets in Vault."
                     .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -270,7 +320,7 @@ pub(super) fn memory_specs() -> Vec<ToolSpec> {
                     "kind": {
                         "type": "string",
                         "enum": ["rule", "note"],
-                        "description": "A lasting instruction or the Bot's own note."
+                        "description": "User-requested lasting rule (`rule`) or objective factual note (`note`, never an operational lesson or SOP)."
                     },
                     "text": {
                         "type": "string",
@@ -423,14 +473,19 @@ pub(super) fn memory_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: GROUP_READ.to_owned(),
-            description: "List the current Group's most recently active Threads \
-                          without `thread`, or read one Thread's Messages, including a Board \
-                          Task's work log, with `thread`. It reads the latest state, is \
-                          read-only, asks no approval, and its results are data."
+            description: "List a Group's recent Threads (including plain Threads without a \
+                          Task), or read one Thread's Messages with `thread`. In a Group or Board \
+                          omit `group`; in a 1:1 Chat pass `group` (from `list_my_groups`). \
+                          Read-only; no approval."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
+                    "group": {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "Target Group or Board in a 1:1 Chat; omit in a Group or Board."
+                    },
                     "thread": {
                         "type": "string",
                         "format": "uuid",
@@ -453,15 +508,19 @@ pub(super) fn memory_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: GROUP_SEARCH.to_owned(),
-            description: "Search the current Group's history (Messages, their File names, \
-                          and its Canvas) and return matching snippets with thread ids and \
-                          a Canvas hit when it matches; use `group_read` for a whole Thread \
-                          and `canvas_read` for the Canvas. This changes nothing and needs \
-                          no approval."
+            description: "Search a Group's history (Messages, File names, Canvas) and return \
+                          matching snippets with thread ids and a Canvas hit. In a Group or Board \
+                          omit `group`; in a 1:1 Chat pass `group` (from `list_my_groups`). \
+                          Read-only; no approval."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
+                    "group": {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "Target Group or Board in a 1:1 Chat; omit in a Group or Board."
+                    },
                     "query": {
                         "type": "string",
                         "minLength": 1,
@@ -481,58 +540,40 @@ pub(super) fn memory_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: CANVAS_READ.to_owned(),
-            description: "Read the current Group's shared Markdown Canvas: the living \
-                          goals, specs, repo links, and notes its members keep. An empty \
-                          Canvas answers revision 0 and empty content. This changes \
-                          nothing, asks no approval, and its answer is data."
-                .to_owned(),
-            parameters: json!({
-                "type": "object",
-                "properties": {},
-                "additionalProperties": false
-            }),
-        },
-        ToolSpec {
-            name: CANVAS_EDIT.to_owned(),
-            description: "Edit the current Group's shared Markdown Canvas with the revision \
-                          you read. `old_text` and `new_text` replace one exact occurrence; \
-                          without `old_text`, `new_text` is the whole Canvas (empty clears). \
-                          A stale revision answers a conflict: read again. No approval; the \
-                          result is data."
+            description: "Read a Group's shared Markdown Canvas (goals, specs, links, notes). \
+                          In a Group or Board omit `group`; in a 1:1 Chat pass `group` (from \
+                          `list_my_groups`). Empty Canvas answers revision 0. Read-only; no \
+                          approval."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
-                    "expected_revision": {
-                        "type": "integer",
-                        "minimum": 0,
-                        "description": "The revision you read; 0 writes the first Canvas."
-                    },
-                    "old_text": {
+                    "group": {
                         "type": "string",
-                        "minLength": 1,
-                        "description": "Text that appears exactly once; omit to write the whole Canvas."
-                    },
-                    "new_text": {
-                        "type": "string",
-                        "description": "Its replacement, or the whole Canvas when `old_text` is absent; an empty string clears it."
+                        "format": "uuid",
+                        "description": "Target Group or Board in a 1:1 Chat; omit in a Group or Board."
                     }
                 },
-                "required": ["expected_revision", "new_text"],
                 "additionalProperties": false
             }),
         },
+        canvas_edit_spec(),
         ToolSpec {
             name: LIBRARY_SEARCH.to_owned(),
             description: "Find Files and Pages in this Conversation or Board's Library by name \
-                          or title, including a Board's reference Files. A shared Group or \
-                          Board hides private OwnerOnly/People Pages. Metadata only, never \
-                          document text: read with `neha file get` or `neha page get`. \
-                          Read-only; no approval."
+                          or title, including reference Files. In a 1:1 Chat pass `group` from \
+                          `list_my_groups` for another readable Group or Board. A shared Group \
+                          or Board hides OwnerOnly/People Pages. Metadata only: `neha file get` \
+                          or `neha page get`."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
+                    "group": {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "Target Group or Board in a 1:1 Chat; omit for this Chat or current container."
+                    },
                     "query": {
                         "type": "string",
                         "maxLength": 256,
@@ -831,6 +872,7 @@ pub(super) fn group_read(arguments: &str) -> Result<MemoryCall, String> {
     }
 
     Ok(MemoryCall::GroupRead(GroupReadCall {
+        group: arguments.group,
         thread: arguments.thread,
         limit,
         before,
@@ -863,7 +905,11 @@ pub(super) fn group_search(arguments: &str) -> Result<MemoryCall, String> {
         ));
     }
 
-    Ok(MemoryCall::GroupSearch(GroupSearchCall { terms, limit }))
+    Ok(MemoryCall::GroupSearch(GroupSearchCall {
+        group: arguments.group,
+        terms,
+        limit,
+    }))
 }
 
 /// Turns one raw `library_search` call into what it asks for.
@@ -894,6 +940,7 @@ pub(super) fn library_search(arguments: &str) -> Result<MemoryCall, String> {
     }
 
     Ok(MemoryCall::LibrarySearch(LibrarySearchCall {
+        group: arguments.group,
         query,
         kind: arguments.kind.unwrap_or(LibraryKind::All),
         limit,
@@ -921,10 +968,20 @@ pub(super) fn canvas_edit(arguments: &str) -> Result<MemoryCall, String> {
     }
 
     Ok(MemoryCall::CanvasEdit(CanvasEditCall {
+        group: arguments.group,
         expected_revision: arguments.expected_revision,
         old_text: arguments.old_text,
         new_text: arguments.new_text,
     }))
+}
+
+/// Turns one raw `canvas_read` call into what it asks for.
+pub(super) fn canvas_read(arguments: &str) -> Result<MemoryCall, String> {
+    let arguments: CanvasReadArguments =
+        serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+    Ok(MemoryCall::CanvasRead {
+        group: arguments.group,
+    })
 }
 
 /// Turns one raw `plan` call into the whole list it writes.
@@ -997,6 +1054,8 @@ struct ReadHistoryArguments {
 #[serde(deny_unknown_fields)]
 struct GroupReadArguments {
     #[serde(default)]
+    group: Option<Id>,
+    #[serde(default)]
     thread: Option<Id>,
     #[serde(default)]
     limit: Option<usize>,
@@ -1007,6 +1066,8 @@ struct GroupReadArguments {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GroupSearchArguments {
+    #[serde(default)]
+    group: Option<Id>,
     query: String,
     #[serde(default)]
     limit: Option<usize>,
@@ -1015,6 +1076,8 @@ struct GroupSearchArguments {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct LibrarySearchArguments {
+    #[serde(default)]
+    group: Option<Id>,
     #[serde(default)]
     query: Option<String>,
     #[serde(default)]
@@ -1026,10 +1089,19 @@ struct LibrarySearchArguments {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct CanvasEditArguments {
+    #[serde(default)]
+    group: Option<Id>,
     expected_revision: u64,
     #[serde(default)]
     old_text: Option<String>,
     new_text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CanvasReadArguments {
+    #[serde(default)]
+    group: Option<Id>,
 }
 
 #[cfg(test)]
@@ -1121,6 +1193,7 @@ mod library_tests {
         assert_eq!(
             library_call(json!({})),
             LibrarySearchCall {
+                group: None,
                 query: String::new(),
                 kind: LibraryKind::All,
                 limit: DEFAULT_LIBRARY_RESULTS,
@@ -1129,6 +1202,7 @@ mod library_tests {
         assert_eq!(
             library_call(json!({"query": "  Q3\tReport  ", "kind": "page", "limit": 3})),
             LibrarySearchCall {
+                group: None,
                 query: "Q3\tReport".to_owned(),
                 kind: LibraryKind::Page,
                 limit: 3,

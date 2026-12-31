@@ -1,7 +1,15 @@
 import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Account, Bot, CatalogVendor, Model, Provider, ThinkingLevel } from "@/shared/api";
+import type {
+  Account,
+  AccountCreditSummary,
+  Bot,
+  CatalogVendor,
+  Model,
+  Provider,
+  ThinkingLevel,
+} from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/interaction";
 import { resetTooltipModality } from "@/shared/ui/Tooltip";
@@ -655,5 +663,71 @@ describe("the Chat's Model value", () => {
     expect(view.container.textContent).toContain("Thinker · Low");
     expect(item("Low")?.getAttribute("aria-pressed")).toBe("true");
     expect(item("High")?.getAttribute("aria-pressed")).toBe("false");
+  });
+});
+
+describe("the Chat's Model value credit classification", () => {
+  const depModel: Model = {
+    ...model("dm-paid", "GPT-4o"),
+    scope: "deployment",
+    pricing: { input: 2_500_000, output: 10_000_000 },
+  };
+  const depProvider: Provider = {
+    id: "p1",
+    protocol: "openai_responses",
+    base_url: "https://api.openai.com/v1",
+    vendor: "openai",
+    scope: "deployment",
+  };
+  const credit = (overrides: Partial<AccountCreditSummary> = {}): AccountCreditSummary => ({
+    granted_micro_usd: 0,
+    spent_micro_usd: 0,
+    compute_spent_micro_usd: 0,
+    model_spent_micro_usd: 0,
+    remaining_micro_usd: 0,
+    low_credit: false,
+    exhausted: true,
+    suspended: false,
+    global_paused: false,
+    ...overrides,
+  });
+
+  it("distinguishes unfunded from exhausted credit in the read-only hint", () => {
+    const shared = { ...bot("u1"), model: "dm-paid" } as Bot;
+    const unfunded = render(() => (
+      <ChatModelValue
+        account={account("u2")}
+        bot={shared}
+        models={[depModel]}
+        providers={[depProvider]}
+        vendors={vendors}
+        deploymentCredit={credit()}
+        busy={false}
+        onModel={async () => false}
+      />
+    ));
+    expect(unfunded.container.textContent).toContain("Needs credits");
+    flush(() => fireEvent.click(unfunded.container.querySelector("button")!));
+    expect(document.body.textContent).toContain("No Account Credits have been granted yet");
+    cleanup();
+
+    const exhausted = render(() => (
+      <ChatModelValue
+        account={account("u2")}
+        bot={shared}
+        models={[depModel]}
+        providers={[depProvider]}
+        vendors={vendors}
+        deploymentCredit={credit({
+          granted_micro_usd: 10_000_000,
+          spent_micro_usd: 10_000_000,
+          remaining_micro_usd: 0,
+        })}
+        busy={false}
+        onModel={async () => false}
+      />
+    ));
+    flush(() => fireEvent.click(exhausted.container.querySelector("button")!));
+    expect(document.body.textContent).toContain("used up");
   });
 });

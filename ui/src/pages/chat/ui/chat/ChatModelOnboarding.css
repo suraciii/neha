@@ -56,3 +56,214 @@
     }
   }
 }
+
+@layer pages {
+  @media (max-width: 560px) {
+    /* The first-run welcome keeps the column's safe inset with a smaller
+       picture so its providers and Check again keep their room. */
+    .chat-onboarding--welcome.chat-onboarding--empty {
+      padding-block: var(--sp-5) var(--sp-4);
+    }
+
+    .chat-onboarding .chat-welcome__avatar .bav {
+      --bav-size: 56px;
+    }
+  }
+
+  /* In-chat model onboarding: the first missing Model opens on a centred
+     welcome card, while an unavailable Model keeps the calm Bot bubble inline
+     at the foot of the stream. Both sit in the reading column. */
+
+  .chat-onboarding {
+    width: min(100%, var(--chat-read));
+    margin-inline: auto;
+  }
+
+  .chat-onboarding--empty {
+    display: flex;
+    flex: 1 0 auto;
+    flex-direction: column;
+    justify-content: flex-end;
+    padding: var(--sp-6) 0 var(--sp-5);
+  }
+
+  .chat-onboarding--welcome.chat-onboarding--empty {
+    justify-content: center;
+    padding: var(--sp-7) 0 var(--sp-6);
+  }
+
+  .chat-onboarding--inline {
+    margin-top: var(--sp-4);
+    padding-bottom: var(--sp-2);
+  }
+
+  /* The welcome card: identity, name, the one sentence that says why the Bot
+     cannot answer yet, and only the step this viewer may take. It is a
+     column on the Chat ground, not a framed card around another card. */
+
+  .chat-welcome {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    width: min(100%, 500px);
+    margin-inline: auto;
+    text-align: center;
+  }
+
+  .chat-onboarding .chat-welcome__avatar .bav {
+    --bav-size: 76px;
+  }
+
+  @media (max-width: 900px) {
+    .chat-welcome {
+      width: min(100%, 390px);
+    }
+
+    .chat-onboarding .chat-welcome__avatar .bav {
+      --bav-size: 64px;
+    }
+  }
+
+  .chat-welcome__title {
+    margin: var(--sp-4) 0 0;
+    max-width: 100%;
+    font-size: var(--text-display);
+    line-height: 1.2;
+    font-weight: 600;
+    overflow-wrap: anywhere;
+    text-wrap: balance;
+  }
+
+  .chat-welcome__copy {
+    max-width: 42ch;
+    margin: var(--sp-2) 0 0;
+    color: var(--ink-3);
+    font-size: var(--text-md);
+    line-height: 1.65;
+    text-wrap: pretty;
+  }
+
+  .chat-welcome__body {
+    display: grid;
+    justify-items: center;
+    gap: var(--sp-3);
+    width: 100%;
+    margin-top: var(--sp-6);
+    min-width: 0;
+  }
+
+  .chat-welcome__banner {
+    width: 100%;
+    text-align: start;
+  }
+
+  /* An existing history keeps the recovery prompt at the stream's foot: the
+     same words, left-aligned and without the big avatar a first run owns. */
+
+  .chat-onboarding--inline .chat-welcome {
+    align-items: flex-start;
+    width: 100%;
+    text-align: start;
+  }
+
+  .chat-onboarding--inline .chat-welcome__title {
+    margin-top: 0;
+    font-size: var(--text-title);
+  }
+
+  .chat-onboarding--inline .chat-welcome__copy {
+    max-width: none;
+  }
+
+  .chat-onboarding--inline .chat-welcome__body {
+    justify-items: start;
+    margin-top: var(--sp-3);
+  }
+
+  @media (max-height: 640px) {
+    .chat-onboarding--welcome.chat-onboarding--empty {
+      justify-content: flex-start;
+      padding-block: var(--sp-5) var(--sp-4);
+    }
+  }
+
+  .chat-onboarding__turn {
+    display: grid;
+    gap: var(--sp-3);
+    min-width: 0;
+  }
+
+  .chat-onboarding__body {
+    display: grid;
+    gap: var(--sp-3);
+    min-width: 0;
+  }
+
+  .chat-onboarding__bubble {
+    width: fit-content;
+    max-width: 82%;
+    overflow-wrap: anywhere;
+    padding: 8px 14px;
+    border-radius: var(--r-bubble);
+    background: var(--accent-wash);
+    color: var(--ink);
+  }
+
+  .chat-onboarding__greeting {
+    margin: 0;
+    font-size: var(--text-md);
+    font-weight: 400;
+    line-height: 1.48;
+    color: var(--ink);
+  }
+
+  .chat-onboarding__note {
+    margin: var(--sp-1) 0 0;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+  }
+
+  .chat-onboarding__flow {
+    width: 100%;
+    min-width: 0;
+    text-align: start;
+  }
+
+  .chat-onboarding__personal-hint {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+
+  .chat-onboarding__flow .chat-onboarding__personal-hint {
+    margin-bottom: var(--sp-2);
+  }
+
+  .chat-onboarding__actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-2);
+  }
+
+  .chat-onboarding--inline .chat-onboarding__actions,
+  .chat-onboarding--inline .chat-onboarding__personal-hint {
+    justify-content: flex-start;
+    text-align: start;
+  }
+
+  .chat-onboarding__recheck {
+    font-weight: 500;
+  }
+
+  .chat-onboarding__ready-note {
+    width: min(100%, var(--chat-read));
+    margin: var(--sp-3) auto 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    text-align: center;
+  }
+}

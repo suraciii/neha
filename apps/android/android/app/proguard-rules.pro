@@ -1,21 +1,16 @@
-# Add project specific ProGuard rules here.
-# You can control the set of applied configuration files using the
-# proguardFiles setting in build.gradle.
+# Project-specific ProGuard / R8 rules for Neha Android.
 #
-# For more details, see
-#   http://developer.android.com/guide/developing/tools/proguard.html
+# Keep Capacitor plugin classes and annotated plugin/activity/permission
+# callbacks invoked reflectively by Capacitor's Bridge.
+-keep @com.getcapacitor.annotation.CapacitorPlugin class ai.neha.android.** { *; }
+-keep class ai.neha.android.NehaSpacePlugin { *; }
+-keepclassmembers class ai.neha.android.** {
+    @com.getcapacitor.PluginMethod <methods>;
+    @com.getcapacitor.annotation.ActivityCallback <methods>;
+    @com.getcapacitor.annotation.PermissionCallback <methods>;
+}
 
-# If your project uses WebView with JS, uncomment the following
-# and specify the fully qualified class name to the JavaScript interface
-# class:
-#-keepclassmembers class fqcn.of.javascript.interface.for.webview {
-#   public *;
-#}
-
-# Uncomment this to preserve the line number information for
-# debugging stack traces.
-#-keepattributes SourceFile,LineNumberTable
-
-# If you keep the line number information, uncomment this to
-# hide the original source file name.
-#-renamesourcefileattribute SourceFile
+# Keep the direct-access P2P JNI/JNA/UniFFI boundary and DirectNative facade
+# invoked reflectively by NativeDirectBridgeFacade and natively by libneha_p2p_ffi.so.
+-keep class ai.neha.android.p2p.** { *; }
+-keepclassmembers class ai.neha.android.p2p.** { *; }

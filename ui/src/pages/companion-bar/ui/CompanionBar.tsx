@@ -23,8 +23,9 @@ import {
   closeDictationAudioContext,
   createDictationRecorder,
   type DictationRecorder,
-  DictationRecorderError,
+  formatDictationTime,
   insertDictationText,
+  isDictationPermissionError,
   openDictationAudioContext,
   SILENCE_PEAK_THRESHOLD,
 } from "@/shared/dictation";
@@ -103,13 +104,6 @@ function readBlobAsBase64(blob: Blob): Promise<string | null> {
     reader.onerror = () => resolve(null);
     reader.readAsDataURL(blob);
   });
-}
-
-function formatDictationElapsed(ms: number): string {
-  const totalSeconds = Math.max(0, Math.floor(ms / 1000));
-  const minutes = Math.floor(totalSeconds / 60);
-  const seconds = totalSeconds % 60;
-  return `${minutes}:${seconds < 10 ? "0" : ""}${seconds}`;
 }
 
 interface RetrySendPayload {
@@ -1038,12 +1032,7 @@ export default function CompanionBar() {
       void rec.cancel().catch(() => {});
       if (gen !== dictationGen) return;
       setDictationPhase("idle");
-      const isPerm =
-        (error instanceof DictationRecorderError && error.kind === "permission") ||
-        (typeof error === "object" &&
-          error !== null &&
-          "name" in error &&
-          (error.name === "NotAllowedError" || error.name === "SecurityError"));
+      const isPerm = isDictationPermissionError(error);
       setDictationNotice({
         message: isPerm ? t("companion.bar.dictatePermission") : t("companion.bar.dictateFailed"),
         kind: isPerm ? "permission" : "recording",
@@ -1609,7 +1598,7 @@ export default function CompanionBar() {
                 {t("companion.bar.dictateRecording")}
               </span>
               <span class="companion-bar__dictation-time" aria-hidden="true">
-                {formatDictationElapsed(dictationElapsedMs())}
+                {formatDictationTime(dictationElapsedMs())}
               </span>
               <span class="companion-bar__dictation-meter" aria-hidden="true">
                 <span

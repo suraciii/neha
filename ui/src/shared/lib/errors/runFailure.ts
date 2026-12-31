@@ -3,7 +3,7 @@
 // so the shortcut appears in both surfaces for the same reasons.
 
 import type { RunActivity } from "@/shared/api";
-import { type MessageKey, t } from "@/shared/i18n";
+import type { MessageKey } from "@/shared/i18n";
 
 // The stable failure classes a Run's end can name. The client owns the
 // wording and next step for each; the record keeps the raw failure text for
@@ -310,32 +310,6 @@ export function budgetFailureCopy(
       ? "chat.failure.subagent_budget_exceeded"
       : "chat.failure.budget_exceeded",
   };
-}
-
-/**
- * Returns the localized text for one failed Run's raw error, falling back to
- * the original text when its class is unknown. Subagent surfaces pass
- * `{ subagent: true }` so budget failures name the parent Bot handoff instead
- * of a User reply.
- */
-export function localizedFailureText(
-  failure: string | null | undefined,
-  loc: string,
-  options?: { subagent?: boolean; viewerIsAdmin?: boolean },
-): string {
-  if (!failure) return "";
-  const language = loc.toLowerCase().startsWith("zh") ? "zh-CN" : "en-US";
-  const quota = quotaFailureOf(undefined, failure);
-  if (quota !== null) {
-    return t(quotaFailureKey(quota, options?.viewerIsAdmin === true), undefined, language);
-  }
-  const code = failureCodeOf(undefined, failure);
-  if (code === null) return failure;
-  if (code === "budget_exceeded") {
-    const copy = budgetFailureCopy(failure, loc, { subagent: options?.subagent === true });
-    return t(copy.key, copy.params, language);
-  }
-  return t(failureKey(code), undefined, language);
 }
 
 function budgetExceeded(text: string): boolean {

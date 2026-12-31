@@ -63,6 +63,7 @@ import BotModelPicker from "../BotModelPicker";
 import BotTemplateLink from "../BotTemplateLink";
 import { refusedAccessMessage, specificAccessError } from "./accessError";
 import { computerKindLabel } from "./ComputerTab";
+import "./BotInfoTab.css";
 import type {
   BotInfoHomePort,
   BotPanelActionsPort,

@@ -6,7 +6,7 @@ use std::sync::Arc;
 use neha::id::Id;
 use neha::record::{
     Author, EventDraft, EventKind, PageAccess, PagePublicLinkRevoked, PageTransferred, TaskState,
-    TaskStateChanged, TaskUpdated, UserRemoved,
+    TaskStateChanged, TaskTransitionSource, TaskUpdated, UserRemoved,
 };
 use neha::time::Timestamp;
 use serde_json::json;
@@ -646,6 +646,7 @@ fn cancel_task_drafts(account: Id, task: Id, owner: Id) -> Result<Vec<EventDraft
                 bot: None,
                 by: owner,
                 reason: Some("owner left the Space".to_owned()),
+                source: Some(TaskTransitionSource::User),
             })
             .map_err(super::json_error)?,
         ),
@@ -1164,7 +1165,7 @@ async fn stop_runs(
         let claimed = bound_tasks
             .iter()
             .filter(|task| {
-                crate::board::is_bound(task.state)
+                crate::board::is_bound_task(task)
                     && claim_accounts(task, claiming_bot_owner(&state, task))
                         .any(|owner| owner == account)
             })
@@ -1225,7 +1226,7 @@ async fn stop_runs(
             .iter()
             .filter_map(|(task, binding, bot)| {
                 let current = fresh_tasks.get(task)?;
-                (crate::board::is_bound(current.state)
+                (crate::board::is_bound_task(current)
                     && current.active_run == *binding
                     && current.claimed_by == *bot
                     && claim_accounts(current, claiming_bot_owner(&state, current))
@@ -1263,6 +1264,7 @@ async fn stop_runs(
                         "the member behind the Task's claim can no longer work in the Space"
                             .to_owned(),
                     ),
+                    source: Some(neha::record::TaskTransitionSource::User),
                 })
                 .map_err(super::json_error)?,
             ));

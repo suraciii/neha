@@ -6,6 +6,7 @@
 
 pub mod credits;
 pub mod endpoints;
+pub mod error;
 pub mod plugins;
 pub mod providers;
 pub mod routes;
@@ -21,6 +22,7 @@ pub use credits::{
     AdminCreditAdjustmentResponse, AdminCreditBalanceView, AdminCreditsOverview, AdminDailyUsage,
     AdminModelUsageRow, AdminSpaceUsageRow, AdminUsageSummary,
 };
+pub use error::HostErrorCode;
 pub use plugins::{
     AdminMcpOAuthClientInput, AdminMcpOAuthClientView, AdminPluginBuiltinView, AdminPluginIndex,
     AdminPluginSettings, AdminPluginSettingsView,

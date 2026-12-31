@@ -51,9 +51,9 @@ async fn fake_push_service(status: u16, requests: usize) -> (String, tokio::task
 async fn push() -> (tempfile::TempDir, Arc<Push>) {
     let directory = tempfile::tempdir().unwrap();
     let home = Home::open(directory.path()).unwrap();
-    let store = Arc::new(DatabaseStore::open(&home).await.unwrap());
+    let store = Arc::new(DatabaseStore::open_fast_for_test(&home).await.unwrap());
     let secrets = Arc::new(
-        Secrets::load(&home, store.backend(), store.space_scope().to_owned())
+        Secrets::load_fast_for_test(&home, store.backend(), store.space_scope().to_owned())
             .await
             .unwrap(),
     );
@@ -708,9 +708,9 @@ async fn a_subscription_survives_a_restart() {
     .unwrap();
     drop(push);
     let home = Home::open(directory.path()).unwrap();
-    let store = Arc::new(DatabaseStore::open(&home).await.unwrap());
+    let store = Arc::new(DatabaseStore::open_fast_for_test(&home).await.unwrap());
     let secrets = Arc::new(
-        Secrets::load(&home, store.backend(), store.space_scope().to_owned())
+        Secrets::load_fast_for_test(&home, store.backend(), store.space_scope().to_owned())
             .await
             .unwrap(),
     );
@@ -738,9 +738,9 @@ async fn a_subscription_survives_a_restart() {
 async fn a_startup_subscription_read_failure_retries_on_a_later_request() {
     let directory = tempfile::tempdir().unwrap();
     let home = Home::open(directory.path()).unwrap();
-    let store = Arc::new(DatabaseStore::open(&home).await.unwrap());
+    let store = Arc::new(DatabaseStore::open_fast_for_test(&home).await.unwrap());
     let secrets = Arc::new(
-        Secrets::load(&home, store.backend(), store.space_scope().to_owned())
+        Secrets::load_fast_for_test(&home, store.backend(), store.space_scope().to_owned())
             .await
             .unwrap(),
     );
@@ -824,9 +824,9 @@ async fn a_startup_subscription_read_failure_retries_on_a_later_request() {
 async fn a_startup_failure_of_subscriptions_and_secrets_recovers_together() {
     let directory = tempfile::tempdir().unwrap();
     let home = Home::open(directory.path()).unwrap();
-    let store = Arc::new(DatabaseStore::open(&home).await.unwrap());
+    let store = Arc::new(DatabaseStore::open_fast_for_test(&home).await.unwrap());
     let secrets = Arc::new(
-        Secrets::load(&home, store.backend(), store.space_scope().to_owned())
+        Secrets::load_fast_for_test(&home, store.backend(), store.space_scope().to_owned())
             .await
             .unwrap(),
     );
@@ -1040,9 +1040,9 @@ async fn a_shared_pool_keeps_subscriptions_and_vapid_keys_per_space() {
         async move {
             let directory = tempfile::tempdir().unwrap();
             let home = Home::open(directory.path()).unwrap();
-            let store = Arc::new(DatabaseStore::open(&home).await.unwrap());
+            let store = Arc::new(DatabaseStore::open_fast_for_test(&home).await.unwrap());
             let secrets = Arc::new(
-                Secrets::load(&home, store.backend(), store.space_scope().to_owned())
+                Secrets::load_fast_for_test(&home, store.backend(), store.space_scope().to_owned())
                     .await
                     .unwrap(),
             );
@@ -2118,9 +2118,9 @@ async fn an_explicit_proxy_does_not_bypass_private_address_refusal() {
     );
     let directory = tempfile::tempdir().unwrap();
     let home = Home::open(directory.path()).unwrap();
-    let store = Arc::new(DatabaseStore::open(&home).await.unwrap());
+    let store = Arc::new(DatabaseStore::open_fast_for_test(&home).await.unwrap());
     let secrets = Arc::new(
-        Secrets::load(&home, store.backend(), store.space_scope().to_owned())
+        Secrets::load_fast_for_test(&home, store.backend(), store.space_scope().to_owned())
             .await
             .unwrap(),
     );
@@ -2692,6 +2692,8 @@ fn board_state() -> (ReplayState, Id, Id, Id, Id, Id) {
             claimed_by: None,
             created: Timestamp::UNIX_EPOCH,
             changed_seq: Seq::ZERO,
+            state_reason: None,
+            state_history: None,
         },
     );
     (state, owner, bot, board, run, root)
@@ -2766,6 +2768,8 @@ fn group_task_state() -> (ReplayState, Id, Id, Id, Id, Id, Id) {
             claimed_by: None,
             created: Timestamp::UNIX_EPOCH,
             changed_seq: Seq::ZERO,
+            state_reason: None,
+            state_history: None,
         },
     );
     (state, owner, bot, group, run, root, task)

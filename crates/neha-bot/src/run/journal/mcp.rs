@@ -70,6 +70,10 @@ pub const NEHA_GROUP: &str = "neha";
 /// The single summary line that stands for the built-in `neha` group.
 pub const NEHA_GROUP_SUMMARY: &str = "Primary Bot tools for Space info, Bots, Computers, Groups, Boards, Invitations, and Plugins (search by domain term or exact name)";
 
+/// The single summary line for the `neha` group in an owner's 1:1 Chat, where
+/// it also carries the cross-container tracking writes.
+pub const NEHA_CHAT_GROUP_SUMMARY: &str = "Primary Bot tools for Space info, Bots, Computers, Groups, Boards, Tasks, Canvas, Invitations, and Plugins (search by domain term or exact name)";
+
 /// The name of the built-in Automation tool group.
 pub const AUTOMATION_GROUP: &str = "automation";
 
@@ -107,9 +111,9 @@ pub const CONTAINERS_GROUP: &str = "containers";
 
 /// The single summary line that stands for the built-in `containers` group.
 ///
-/// All three tools are named so a non-Primary Bot in an owner's 1:1 Chat loads
-/// exactly the schema it needs in one `load_tools` call.
-const CONTAINERS_GROUP_SUMMARY: &str = "Create a private Board or private Group with this Bot and open it with an action Card (`create_board`, `create_group`, `present_action`)";
+/// Every tool is named so a non-Primary Bot in an owner's 1:1 Chat loads
+/// exactly the schemas it needs in one `load_tools` call.
+const CONTAINERS_GROUP_SUMMARY: &str = "Create a private Board or private Group with this Bot, or track Tasks and the Canvas in your Groups (`create_board`, `create_group`, `create_task`, `task_attach`, `task_set_state`, `canvas_edit`, `present_action`)";
 
 /// The most tools one `load_tools` call loads.
 pub const LOAD_MAX_PER_CALL: usize = 16;
@@ -655,6 +659,24 @@ impl McpCatalog {
         self
     }
 
+    /// Adds the built-in `neha` group for a Primary Bot in its owner's 1:1
+    /// Chat, where the cross-container tracking writes join the management
+    /// tools. Group and Board Runs keep `with_neha_group` without them so the
+    /// top-level Task tools never duplicate.
+    pub fn with_neha_group_for_chat(mut self) -> Self {
+        let mut specs = neha_loop::tools::space_management_specs();
+        specs.push(neha_loop::tools::task_attach_spec());
+        specs.push(neha_loop::tools::task_set_state_spec());
+        specs.push(neha_loop::tools::canvas_edit_spec());
+        specs.push(neha_loop::tools::present_action_spec());
+        self.set_group(BuiltinGroup {
+            name: NEHA_GROUP,
+            summary: NEHA_CHAT_GROUP_SUMMARY,
+            specs,
+        });
+        self
+    }
+
     /// Adds the built-in `automation` group to the catalog.
     ///
     /// Every non-Subagent main Run may load this group; a Subagent removes it
@@ -725,7 +747,10 @@ impl McpCatalog {
     /// full `neha` group, and a Subagent, an unattended Run, a Group or Board,
     /// and a non-owner never get this group.
     pub fn with_containers_group(mut self) -> Self {
-        let mut specs = neha_loop::tools::self_container_specs();
+        let mut specs = neha_loop::tools::self_container_write_specs();
+        specs.push(neha_loop::tools::task_attach_spec());
+        specs.push(neha_loop::tools::task_set_state_spec());
+        specs.push(neha_loop::tools::canvas_edit_spec());
         specs.push(neha_loop::tools::present_action_spec());
         self.set_group(BuiltinGroup {
             name: CONTAINERS_GROUP,
@@ -2418,8 +2443,9 @@ mod tests {
     use super::{
         AUTOMATION_GROUP, AUTOMATION_GROUP_SUMMARY, CatalogTool, ComputerMcpSource,
         DESCRIPTION_SUMMARY_MAX_CHARS, DOCUMENT_GROUP, DOCUMENT_GROUP_SUMMARY, ExposedMcpTool,
-        LOAD_MAX_PER_CALL, McpCatalog, NEHA_GROUP, NEHA_GROUP_SUMMARY, PROMPT_CATALOG_MAX_BYTES,
-        PendingComputerMcp, SEARCH_MAX_HITS, SKILL_GROUP, TEMPLATE_GROUP, description_summary,
+        LOAD_MAX_PER_CALL, McpCatalog, NEHA_CHAT_GROUP_SUMMARY, NEHA_GROUP, NEHA_GROUP_SUMMARY,
+        PROMPT_CATALOG_MAX_BYTES, PendingComputerMcp, SEARCH_MAX_HITS, SKILL_GROUP, TEMPLATE_GROUP,
+        description_summary,
     };
 
     /// One exposed tool with an empty schema and a plain description.
@@ -3154,6 +3180,22 @@ mod tests {
             !prompt.contains("space_info"),
             "no individual Space tool line enters the prompt: {prompt}"
         );
+    }
+
+    #[test]
+    fn the_primary_chat_neha_group_summary_names_tasks_and_canvas() {
+        let catalog = McpCatalog::default().with_neha_group_for_chat();
+        let prompt = catalog.prompt_catalog();
+        assert!(prompt.contains("Tasks, Canvas"), "{prompt}");
+        assert_eq!(
+            catalog.len(),
+            neha_loop::tools::SPACE_MANAGEMENT_NAMES.len() + 4
+        );
+        let line = format!(
+            "- {NEHA_GROUP} ({} tools): {NEHA_CHAT_GROUP_SUMMARY}",
+            neha_loop::tools::SPACE_MANAGEMENT_NAMES.len() + 4
+        );
+        assert!(prompt.contains(&line), "{prompt}");
     }
 
     #[test]

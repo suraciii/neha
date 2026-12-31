@@ -117,7 +117,7 @@ pub(super) const COMPUTER_COMMAND_GROUPS: &[(&str, &[&str])] = &[
     ),
     (
         "Access & Control",
-        &["grant", "ungrant", "policy", "control", "admin"],
+        &["grant", "ungrant", "policy", "apps", "control", "admin"],
     ),
     ("Tools (MCP & Process)", &["mcp", "process"]),
 ];
@@ -397,7 +397,7 @@ pub(super) fn format_bot_parse_error(args: &[OsString], error: &clap::Error) -> 
 
 /// Enforces the strict Bot shell allowlist on a parsed CLI command.
 ///
-/// Mirrors the 13 Bot commands exposed by `neha-worker` so a Local Computer
+/// Mirrors the 14 Bot commands exposed by `neha-worker` so a Local Computer
 /// Bot shell exposes the exact same surface and cannot execute host-local,
 /// offline-ops, or human-Account commands.
 pub(super) fn enforce_bot_shell_allowlist(command: &Top, explicit_target: bool) -> Result<()> {
@@ -429,7 +429,7 @@ pub(super) fn enforce_bot_shell_allowlist(command: &Top, explicit_target: bool) 
                 command: board::TaskCommand::List { .. } | board::TaskCommand::Get { .. },
             }
             | Top::Thread {
-                command: chats::ThreadCommand::Read { .. },
+                command: chats::ThreadCommand::List { .. } | chats::ThreadCommand::Read { .. },
             }
     );
     if !allowed {
@@ -703,7 +703,9 @@ fn render_bot_family_help(family: &str) -> String {
         )
         .to_owned(),
         "thread" => concat!(
+            "neha thread list [--limit <n>] [--before-seq <seq>] [--json]\n",
             "neha thread read <id> [--tail <n>] [--before-seq <seq>] [--json]\n\n",
+            "  --limit N         how many Threads to list (default 20, at most 100)\n",
             "  <id>              the Thread to read\n",
             "  --tail N          how many Messages to read (default 20, at most 100)\n",
             "  --before-seq SEQ  read Messages before this sequence number instead\n",
@@ -1070,7 +1072,7 @@ mod tests {
     }
 
     #[test]
-    fn bot_shell_allowlist_accepts_exact_thirteen_contract_commands_and_rejects_others() {
+    fn bot_shell_allowlist_accepts_exact_fourteen_contract_commands_and_rejects_others() {
         let sample_id = neha::id::Id::new().to_string();
         let allowed_cases: Vec<Vec<String>> = vec![
             vec!["neha".into(), "guide".into()],
@@ -1124,6 +1126,7 @@ mod tests {
                 "get".into(),
                 sample_id.clone(),
             ],
+            vec!["neha".into(), "thread".into(), "list".into()],
             vec![
                 "neha".into(),
                 "thread".into(),
@@ -1204,12 +1207,6 @@ mod tests {
                 "neha".into(),
                 "task".into(),
                 "show".into(),
-                sample_id.clone(),
-            ],
-            vec![
-                "neha".into(),
-                "thread".into(),
-                "list".into(),
                 sample_id.clone(),
             ],
             vec!["neha".into(), "whoami".into()],

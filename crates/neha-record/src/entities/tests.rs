@@ -701,6 +701,78 @@ fn golden_persisted_events_and_bot_pictures_decode_and_replay_from_seq0() {
     );
 }
 
+/// Schema 81 Task transition wire shape: `InProgress` and the optional
+/// `source` field must decode, replay, and encode together.
+#[test]
+fn task_status_honesty_wire_fixture_replays_from_seq0() {
+    use neha::record::TaskStateChanged;
+    let owner = Id::new();
+    let group = Id::new();
+    let root = Id::new();
+    let task = Id::new();
+    let events = vec![
+        event(
+            EventKind::UserJoined,
+            Author::User(owner),
+            json!({"display_name": "Ada", "is_admin": true}),
+            1,
+        ),
+        event(
+            EventKind::GroupCreated,
+            Author::User(owner),
+            json!({"group": group, "owner": owner, "name": "Team"}),
+            2,
+        ),
+        event(
+            EventKind::MessageAdded,
+            Author::User(owner),
+            json!({"message": root, "chat": group, "text": "root"}),
+            3,
+        ),
+        event(
+            EventKind::TaskCreated,
+            Author::User(owner),
+            json!({
+                "task": task,
+                "group": group,
+                "root_message": root,
+                "owner": owner,
+                "state": "ready",
+            }),
+            4,
+        ),
+        Event {
+            version: 2,
+            ..event(
+                EventKind::TaskStateChanged,
+                Author::Bot(Id::new()),
+                json!({
+                    "task": task,
+                    "state": "in_progress",
+                    "by": owner,
+                    "source": "runtime",
+                }),
+                5,
+            )
+        },
+    ];
+    let decoded: TaskStateChanged = serde_json::from_value(events[4].data.clone()).unwrap();
+    assert_eq!(
+        decoded.source,
+        Some(neha::record::TaskTransitionSource::Runtime)
+    );
+    let mut state = crate::state::ReplayState::default();
+    for event in events {
+        state
+            .apply(&event)
+            .expect("schema 81 fixture applies in order");
+    }
+    let view = state.task(task).unwrap();
+    assert_eq!(view.state, neha::record::TaskState::InProgress);
+    let last = view.state_history.as_ref().unwrap().last().unwrap();
+    assert_eq!(last.source, neha::record::TaskTransitionSource::Runtime);
+}
+
 /// Static first-version wire payloads for every event kind.
 ///
 /// Each payload is a literal historical record, not a serialization of the
@@ -926,6 +998,26 @@ fn historical_event_fixtures() -> Vec<(EventKind, &'static str, Value)> {
             EventKind::LocalExecutionPolicySet,
             "neha.computer.execution_policy",
             json!({"computer": COMPUTER, "policy": "disabled"}),
+        ),
+        (
+            EventKind::ComputerAppGrantSet,
+            "neha.computer.app_grant_set",
+            json!({
+                "computer": COMPUTER,
+                "app_id": "com.example.notes",
+                "app_name": "Notes",
+                "allow_foreground": true,
+            }),
+        ),
+        (
+            EventKind::ComputerAppGrantRevoked,
+            "neha.computer.app_grant_revoked",
+            json!({"computer": COMPUTER, "app_id": "com.example.notes"}),
+        ),
+        (
+            EventKind::ComputerAppForegroundPolicySet,
+            "neha.computer.foreground_policy_set",
+            json!({"computer": COMPUTER, "require_foreground_consent": false}),
         ),
         (
             EventKind::ChatCreated,
@@ -1823,7 +1915,7 @@ fn every_event_kind_decodes_its_historical_payload_fixture() {
     );
     assert_eq!(
         EventKind::ALL.len(),
-        135,
+        138,
         "update the historical payload fixture table when EventKind changes"
     );
     assert_eq!(

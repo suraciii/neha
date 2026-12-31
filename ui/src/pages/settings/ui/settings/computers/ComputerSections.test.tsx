@@ -175,6 +175,124 @@ describe("Computer detail sections", () => {
     expect(within(view.container).getByRole("button", { name: "Open settings" })).toBeTruthy();
   });
 
+  it("shows app foreground policy without OS permission rows when local app control is enabled", async () => {
+    const [computer, setComputer] = createSignal(makeComputer({ permissions: [] }));
+    const onSetAppForegroundPolicy = vi.fn(async () => true);
+    const view = render(() => (
+      <ComputerPermissionSection
+        computer={computer()}
+        openDevice={() => "c1"}
+        onToggleDevice={() => {}}
+        selectedId={() => "c1"}
+        permission={createPermissionState()}
+        localAppControlEnabled
+        onSetAppForegroundPolicy={onSetAppForegroundPolicy}
+      />
+    ));
+    const policy = view.getByRole("switch", {
+      name: "Prefer the background and ask before bringing an app to the front",
+    }) as HTMLInputElement;
+    expect(policy.checked).toBe(true);
+    expect(view.queryByText("Allowed apps")).toBeNull();
+
+    flush(() => fireEvent.click(policy));
+    await waitFor(() => expect(onSetAppForegroundPolicy).toHaveBeenCalledWith(computer(), false));
+    setComputer(makeComputer({ permissions: [], require_foreground_consent: false }));
+    flush();
+    expect(policy.checked).toBe(false);
+    expect(view.getByText("May take focus without asking")).toBeTruthy();
+  });
+
+  it("hides app foreground policy when local app control is disabled and no app grants exist", () => {
+    const view = render(() => (
+      <ComputerPermissionSection
+        computer={makeComputer({ permissions: [], app_grants: [] })}
+        openDevice={() => "c1"}
+        onToggleDevice={() => {}}
+        selectedId={() => "c1"}
+        permission={createPermissionState()}
+        localAppControlEnabled={false}
+      />
+    ));
+    expect(
+      view.queryByRole("switch", {
+        name: "Prefer the background and ask before bringing an app to the front",
+      }),
+    ).toBeNull();
+  });
+
+  it("lists app grant states and confirms revocation inline", async () => {
+    const onRevokeAppGrant = vi.fn(async () => true);
+    const view = render(() => (
+      <ComputerPermissionSection
+        computer={makeComputer({
+          permissions: [],
+          app_grants: [
+            {
+              app_id: "com.apple.Safari",
+              app_name: "Safari",
+              allow_foreground: false,
+              granted_at: "2026-01-01T00:00:00.000Z",
+            },
+            {
+              app_id: "com.google.Chrome",
+              app_name: "Chrome",
+              allow_foreground: true,
+              granted_at: "2026-01-01T00:00:00.000Z",
+            },
+          ],
+        })}
+        openDevice={() => "c1"}
+        onToggleDevice={() => {}}
+        selectedId={() => "c1"}
+        permission={createPermissionState()}
+        onRevokeAppGrant={onRevokeAppGrant}
+      />
+    ));
+    expect(view.getByRole("heading", { name: "Allowed apps" })).toBeTruthy();
+    expect(view.getByText("Safari")).toBeTruthy();
+    expect(view.getByText("Chrome")).toBeTruthy();
+    expect(view.getByText("Runs in the background")).toBeTruthy();
+    expect(view.getByText("May come to the front")).toBeTruthy();
+
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Revoke Safari's app access" })));
+    expect(
+      view.getByText("Revoke Safari's access? Neha will ask before operating this app again."),
+    ).toBeTruthy();
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Revoke" })));
+    await waitFor(() =>
+      expect(onRevokeAppGrant).toHaveBeenCalledWith(
+        expect.objectContaining({ id: "c1" }),
+        "com.apple.Safari",
+      ),
+    );
+    await waitFor(() => expect(view.queryByRole("button", { name: "Revoke" })).toBeNull());
+  });
+
+  it("keeps the recorded app policy and shows an inline error when a write fails", async () => {
+    const view = render(() => (
+      <ComputerPermissionSection
+        computer={makeComputer({ permissions: [], require_foreground_consent: true })}
+        openDevice={() => "c1"}
+        onToggleDevice={() => {}}
+        selectedId={() => "c1"}
+        permission={createPermissionState()}
+        localAppControlEnabled
+        onSetAppForegroundPolicy={async () => false}
+      />
+    ));
+    const policy = view.getByRole("switch", {
+      name: "Prefer the background and ask before bringing an app to the front",
+    }) as HTMLInputElement;
+    flush(() => fireEvent.click(policy));
+    await waitFor(() => expect(view.getByRole("alert")).toBeTruthy());
+    expect(view.getByRole("alert").textContent).toBe(
+      "The app access change was not saved. Try again.",
+    );
+    expect(policy.checked).toBe(true);
+    expect(policy.disabled).toBe(false);
+  });
+
   it("clears policyDraft and reports an error when onSetExecutionPolicy rejects", async () => {
     const runtime = createRuntimeState();
     const view = render(() => (

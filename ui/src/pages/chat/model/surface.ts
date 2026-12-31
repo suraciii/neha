@@ -45,6 +45,7 @@ import type { GroupMembersRequest } from "./groupView";
 import type { BotPanelEntry, BotPanelIntent } from "./panels";
 import type { PlanPeekSource } from "./planPeek";
 import type { ChatRuntime } from "./runtime";
+import type { ScreenState } from "./screen";
 import type { ChatSetter, ChatState, DigestCardState } from "./store";
 
 // The digest card reads the one action projection the shell already built for
@@ -239,6 +240,9 @@ export interface ChatPageSurface {
     setFocus: Setter<string | null>;
     setFocusMessage: Setter<string | null>;
     screenOpen: Accessor<boolean>;
+    screenState: Accessor<ScreenState | null>;
+    reportScreenState: (state: ScreenState) => void;
+    clearScreenState: () => void;
     controlRequestClaim: Accessor<boolean>;
     setScreenOpen: Setter<boolean>;
     setControlRequestClaim: Setter<boolean>;
@@ -246,6 +250,9 @@ export interface ChatPageSurface {
     clearControlRequestIntent: () => void;
     noteThreads: ChatRuntime["noteThreads"];
     threadOf: ChatRuntime["runThreadOf"];
+    workStopping: ChatRuntime["workStop"]["stopping"];
+    workStopError: ChatRuntime["workStop"]["error"];
+    retryWorkStop: ChatRuntime["workStop"]["retry"];
   };
 
   panes: {
@@ -265,6 +272,7 @@ export interface ChatPageSurface {
     send: ChatRuntime["sendMessage"];
     saveChatBotModel: ChatPageDeps["saveChatBotModel"];
     stopRun: ChatRuntime["stopRun"];
+    stopWork: ChatRuntime["workStop"]["stop"];
     closeChat: ChatRuntime["closeChat"];
     changeGroupMember: ChatRuntime["changeGroupMember"];
     changeGroupGrant: ChatRuntime["changeGroupGrant"];
@@ -283,6 +291,7 @@ export interface ChatPageSurface {
     refreshQuestions: () => void;
     refreshComputers: ChatRuntime["refreshComputers"];
     refreshConversation: ChatRuntime["refreshConversation"];
+    retryConversation: ChatRuntime["retryConversation"];
     loadEarlierMessages: ChatRuntime["loadEarlierMessages"];
     readQuoteSource: ChatRuntime["readQuoteSource"];
   };
@@ -403,6 +412,9 @@ export function createChatPageSurface(deps: ChatPageDeps): ChatPageSurface {
       setFocus: runtime.setFocus,
       setFocusMessage: runtime.setFocusMessage,
       screenOpen: runtime.screenOpen,
+      screenState: runtime.screenState,
+      reportScreenState: runtime.reportScreenState,
+      clearScreenState: runtime.clearScreenState,
       controlRequestClaim: runtime.controlRequestClaim,
       setScreenOpen: runtime.setScreenOpen,
       setControlRequestClaim: runtime.setControlRequestClaim,
@@ -410,6 +422,9 @@ export function createChatPageSurface(deps: ChatPageDeps): ChatPageSurface {
       clearControlRequestIntent: runtime.clearControlRequestIntent,
       noteThreads: runtime.noteThreads,
       threadOf: runtime.runThreadOf,
+      workStopping: runtime.workStop.stopping,
+      workStopError: runtime.workStop.error,
+      retryWorkStop: runtime.workStop.retry,
     },
     panes: {
       mounted: runtime.panes,
@@ -442,6 +457,7 @@ export function createChatPageSurface(deps: ChatPageDeps): ChatPageSurface {
       send: runtime.sendMessage,
       saveChatBotModel: deps.saveChatBotModel,
       stopRun: runtime.stopRun,
+      stopWork: runtime.workStop.stop,
       closeChat: runtime.closeChat,
       changeGroupMember: runtime.changeGroupMember,
       changeGroupGrant: runtime.changeGroupGrant,
@@ -460,6 +476,7 @@ export function createChatPageSurface(deps: ChatPageDeps): ChatPageSurface {
       refreshQuestions: runtime.refreshAttention,
       refreshComputers: runtime.refreshComputers,
       refreshConversation: runtime.refreshConversation,
+      retryConversation: runtime.retryConversation,
       loadEarlierMessages: runtime.loadEarlierMessages,
       readQuoteSource: runtime.readQuoteSource,
     },

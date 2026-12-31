@@ -586,6 +586,18 @@ fn wire_names_keep_their_bytes() {
         (EventKind::GroupCanvasSaved, "neha.group.canvas_saved"),
         (EventKind::GroupUpdated, "neha.group.updated"),
         (EventKind::ProviderUpdated, "neha.provider.updated"),
+        (
+            EventKind::ComputerAppGrantSet,
+            "neha.computer.app_grant_set",
+        ),
+        (
+            EventKind::ComputerAppGrantRevoked,
+            "neha.computer.app_grant_revoked",
+        ),
+        (
+            EventKind::ComputerAppForegroundPolicySet,
+            "neha.computer.foreground_policy_set",
+        ),
     ] {
         assert_eq!(kind.as_str(), name);
         assert_eq!(name.parse::<EventKind>().unwrap(), kind);
@@ -651,6 +663,152 @@ fn a_space_review_model_names_a_model_or_clears_it_and_only_a_user_authors_it() 
         .validate()
         .is_err()
     );
+}
+
+#[test]
+fn computer_app_policy_events_are_owner_authored_authority() {
+    use super::{
+        ComputerAppForegroundPolicySet, ComputerAppGrantRevoked, ComputerAppGrantSet,
+        MAX_APP_ID_CHARS, MAX_APP_NAME_CHARS,
+    };
+    use serde_json::json;
+
+    for kind in [
+        EventKind::ComputerAppGrantSet,
+        EventKind::ComputerAppGrantRevoked,
+        EventKind::ComputerAppForegroundPolicySet,
+    ] {
+        assert_eq!(kind.class(), EventClass::Authority);
+        assert_eq!(kind.supported_version(), 1);
+        let user = Id::new();
+        assert!(kind.validate_author(Author::User(user), None).is_ok());
+        assert!(
+            kind.validate_author(Author::Bot(Id::new()), Some(user))
+                .is_err()
+        );
+        assert!(
+            kind.validate_author(Author::User(user), Some(Id::new()))
+                .is_err()
+        );
+    }
+
+    let computer = Id::new();
+    let grant = json!({
+        "computer": computer,
+        "app_id": "com.apple.notes",
+        "app_name": "Notes",
+        "allow_foreground": false,
+    });
+    let EventData::ComputerAppGrantSet(set) =
+        EventKind::ComputerAppGrantSet.decode(&grant).unwrap()
+    else {
+        panic!("an app grant decodes to its data");
+    };
+    assert_eq!(
+        set,
+        ComputerAppGrantSet {
+            computer,
+            app_id: "com.apple.notes".to_owned(),
+            app_name: "Notes".to_owned(),
+            allow_foreground: false,
+        }
+    );
+    assert_eq!(serde_json::to_value(&set).unwrap(), grant);
+
+    let revoke = json!({"computer": computer, "app_id": "com.apple.notes"});
+    let EventData::ComputerAppGrantRevoked(revoked) =
+        EventKind::ComputerAppGrantRevoked.decode(&revoke).unwrap()
+    else {
+        panic!("an app grant revoke decodes to its data");
+    };
+    assert_eq!(
+        revoked,
+        ComputerAppGrantRevoked {
+            computer,
+            app_id: "com.apple.notes".to_owned(),
+        }
+    );
+
+    let policy = json!({"computer": computer, "require_foreground_consent": true});
+    let EventData::ComputerAppForegroundPolicySet(set) = EventKind::ComputerAppForegroundPolicySet
+        .decode(&policy)
+        .unwrap()
+    else {
+        panic!("a foreground policy decodes to its data");
+    };
+    assert_eq!(
+        set,
+        ComputerAppForegroundPolicySet {
+            computer,
+            require_foreground_consent: true,
+        }
+    );
+
+    // The owner writes these events as a User, never acting for someone else.
+    let author = Author::User(Id::new());
+    assert!(
+        EventDraft::new(EventKind::ComputerAppGrantSet, author, grant)
+            .validate()
+            .is_ok()
+    );
+    assert!(
+        EventDraft::new(EventKind::ComputerAppGrantRevoked, author, revoke)
+            .validate()
+            .is_ok()
+    );
+    assert!(
+        EventDraft::new(EventKind::ComputerAppForegroundPolicySet, author, policy)
+            .validate()
+            .is_ok()
+    );
+
+    // Both fields name an application in bounded text.
+    for bad in [
+        json!({
+            "computer": computer,
+            "app_id": " ",
+            "app_name": "Notes",
+            "allow_foreground": false,
+        }),
+        json!({
+            "computer": computer,
+            "app_id": "com.apple.notes",
+            "app_name": "",
+            "allow_foreground": false,
+        }),
+        json!({
+            "computer": computer,
+            "app_id": "a".repeat(MAX_APP_ID_CHARS + 1),
+            "app_name": "Notes",
+            "allow_foreground": false,
+        }),
+        json!({
+            "computer": computer,
+            "app_id": "com.apple.notes",
+            "app_name": "n".repeat(MAX_APP_NAME_CHARS + 1),
+            "allow_foreground": false,
+        }),
+        json!({
+            "computer": computer,
+            "app_id": "com.apple.notes\t",
+            "app_name": "Notes",
+            "allow_foreground": false,
+        }),
+    ] {
+        assert!(
+            EventKind::ComputerAppGrantSet.decode(&bad).is_err(),
+            "a grant names one application in bounded text: {bad}"
+        );
+    }
+    for bad in [
+        json!({"computer": computer, "app_id": ""}),
+        json!({"computer": computer, "app_id": "a".repeat(MAX_APP_ID_CHARS + 1)}),
+    ] {
+        assert!(
+            EventKind::ComputerAppGrantRevoked.decode(&bad).is_err(),
+            "a revoke names one bounded application: {bad}"
+        );
+    }
 }
 
 #[test]
@@ -2641,6 +2799,7 @@ fn every_task_state_names_its_wire_value() {
         TaskState::Waiting,
         TaskState::Ready,
         TaskState::Claimed,
+        TaskState::InProgress,
         TaskState::Blocked,
         TaskState::Completed,
         TaskState::Failed,
@@ -2649,6 +2808,143 @@ fn every_task_state_names_its_wire_value() {
         assert_eq!(
             serde_json::to_value(state).unwrap(),
             serde_json::json!(state.as_str())
+        );
+    }
+}
+
+#[test]
+fn task_state_changed_source_is_optional_and_serialized_when_present() {
+    let task = Id::new();
+    let by = Id::new();
+    let historical: super::TaskStateChanged = serde_json::from_value(serde_json::json!({
+        "task": task,
+        "state": "in_progress",
+        "by": by,
+    }))
+    .expect("a schema 80 TaskStateChanged without source decodes");
+    assert_eq!(historical.state, TaskState::InProgress);
+    assert_eq!(historical.source, None);
+    assert_eq!(
+        serde_json::to_value(&historical).unwrap().get("source"),
+        None,
+        "an absent source is skipped"
+    );
+    let attributed = super::TaskStateChanged {
+        task,
+        state: TaskState::Blocked,
+        run: None,
+        bot: None,
+        by,
+        reason: Some("waiting on owner".to_owned()),
+        source: Some(super::TaskTransitionSource::Runtime),
+    };
+    attributed.validate().unwrap();
+    let encoded = serde_json::to_value(&attributed).unwrap();
+    assert_eq!(encoded["source"], "runtime");
+    // An unknown source string is rejected.
+    assert!(
+        serde_json::from_value::<super::TaskStateChanged>(serde_json::json!({
+            "task": task,
+            "state": "blocked",
+            "by": by,
+            "source": "unknown",
+        }))
+        .is_err()
+    );
+    assert!(
+        super::TaskStateChanged {
+            task,
+            state: TaskState::Blocked,
+            run: None,
+            bot: None,
+            by,
+            reason: Some("line1\nline2".to_owned()),
+            source: Some(super::TaskTransitionSource::Bot),
+        }
+        .validate()
+        .is_err(),
+        "schema 81 transitions with source set still reject multiline reasons"
+    );
+
+    // Pre-81 historical events (`source: None`) may carry multiline, blank, or
+    // unbounded failure reasons and must keep decoding cleanly on replay.
+    for legacy_reason in ["line1\nline2".to_owned(), "   ".to_owned(), "x".repeat(200)] {
+        let decoded = EventKind::TaskStateChanged
+            .decode(&serde_json::json!({
+                "task": task,
+                "state": "failed",
+                "by": by,
+                "reason": legacy_reason,
+            }))
+            .expect("pre-81 TaskStateChanged without source decodes cleanly");
+        let EventData::TaskStateChanged(changed) = decoded else {
+            panic!("expected TaskStateChanged");
+        };
+        assert_eq!(changed.source, None);
+        assert_eq!(changed.reason.as_deref(), Some(legacy_reason.as_str()));
+    }
+}
+
+#[test]
+fn task_state_can_transition_to_covers_allowed_and_disallowed_edges() {
+    let all = [
+        TaskState::Draft,
+        TaskState::Waiting,
+        TaskState::Ready,
+        TaskState::Claimed,
+        TaskState::InProgress,
+        TaskState::Blocked,
+        TaskState::Completed,
+        TaskState::Failed,
+        TaskState::Canceled,
+    ];
+    for target in all {
+        assert!(
+            !TaskState::Canceled.can_transition_to(target),
+            "Canceled is terminal and rejects {target:?}"
+        );
+    }
+    for state in all {
+        if state != TaskState::Canceled {
+            assert!(
+                state.can_transition_to(state),
+                "non-canceled state {state:?} accepts same-state updates"
+            );
+        }
+    }
+    for (from, to) in [
+        (TaskState::Draft, TaskState::Blocked),
+        (TaskState::Draft, TaskState::Claimed),
+        (TaskState::Draft, TaskState::Failed),
+        (TaskState::Waiting, TaskState::InProgress),
+        (TaskState::Waiting, TaskState::Blocked),
+        (TaskState::Waiting, TaskState::Claimed),
+        (TaskState::Waiting, TaskState::Failed),
+        (TaskState::Ready, TaskState::Failed),
+        (TaskState::Claimed, TaskState::Waiting),
+        (TaskState::Completed, TaskState::Blocked),
+        (TaskState::Completed, TaskState::Claimed),
+        (TaskState::Completed, TaskState::Failed),
+        (TaskState::Completed, TaskState::Canceled),
+        (TaskState::Failed, TaskState::Blocked),
+        (TaskState::Failed, TaskState::Claimed),
+    ] {
+        assert!(
+            !from.can_transition_to(to),
+            "disallowed transition {from:?} -> {to:?} must be rejected"
+        );
+    }
+    for (from, to) in [
+        (TaskState::Draft, TaskState::InProgress),
+        (TaskState::InProgress, TaskState::Waiting),
+        (TaskState::Blocked, TaskState::Waiting),
+        (TaskState::Ready, TaskState::Waiting),
+        (TaskState::Completed, TaskState::InProgress),
+        (TaskState::Failed, TaskState::InProgress),
+    ] {
+        assert!(
+            from.can_transition_to(to),
+            "allowed transition {from:?} -> {to:?} must be accepted"
         );
     }
 }
@@ -3902,6 +4198,9 @@ fn every_event_kind_enforces_its_author_boundary() {
         | EventKind::ComputerGrantAdded
         | EventKind::ComputerGrantRemoved
         | EventKind::LocalExecutionPolicySet
+        | EventKind::ComputerAppGrantSet
+        | EventKind::ComputerAppGrantRevoked
+        | EventKind::ComputerAppForegroundPolicySet
         | EventKind::ChatCreated
         | EventKind::GroupCreated
         | EventKind::GroupMemberAdded
@@ -4379,6 +4678,29 @@ fn derived_event_payloads_reject_an_unknown_field() {
             json!({
                 "page": Id::new(),
                 "token_hash": "ab".repeat(32),
+            }),
+        ),
+        (
+            EventKind::ComputerAppGrantSet,
+            json!({
+                "computer": Id::new(),
+                "app_id": "com.apple.notes",
+                "app_name": "Notes",
+                "allow_foreground": false,
+            }),
+        ),
+        (
+            EventKind::ComputerAppGrantRevoked,
+            json!({
+                "computer": Id::new(),
+                "app_id": "com.apple.notes",
+            }),
+        ),
+        (
+            EventKind::ComputerAppForegroundPolicySet,
+            json!({
+                "computer": Id::new(),
+                "require_foreground_consent": true,
             }),
         ),
     ];

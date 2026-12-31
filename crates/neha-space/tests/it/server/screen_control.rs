@@ -392,6 +392,7 @@ async fn an_expiry_the_record_refuses_is_retried_and_wakes_the_run() {
             status: ActionStatus::Succeeded,
             output: ToolOutput::full("screenshot 2x2 (a JPEG)"),
             picture: Some(worker_picture()),
+            ui_preview: None,
         },
     )
     .await;
@@ -494,6 +495,7 @@ async fn an_expiry_heals_after_a_store_outage_outlasts_the_old_attempt_budget() 
             status: ActionStatus::Succeeded,
             output: ToolOutput::full("screenshot 2x2 (a JPEG)"),
             picture: Some(worker_picture()),
+            ui_preview: None,
         },
     )
     .await;
@@ -588,6 +590,7 @@ async fn screen_events_reach_a_reader_that_names_no_special_capability() {
             run,
             request,
             take_control: false,
+            handled: None,
         },
     )
     .await;
@@ -764,6 +767,7 @@ async fn a_control_request_waits_and_not_now_continues_the_run() {
             run: Id::new(),
             request: first_request,
             take_control: false,
+            handled: None,
         },
     )
     .await;
@@ -775,6 +779,7 @@ async fn a_control_request_waits_and_not_now_continues_the_run() {
             run,
             request: Id::new(),
             take_control: false,
+            handled: None,
         },
     )
     .await;
@@ -796,6 +801,7 @@ async fn a_control_request_waits_and_not_now_continues_the_run() {
             run,
             request: first_request,
             take_control: false,
+            handled: None,
         },
     )
     .await;
@@ -822,6 +828,7 @@ async fn a_control_request_waits_and_not_now_continues_the_run() {
             run,
             request: first_request,
             take_control: true,
+            handled: None,
         },
     )
     .await;
@@ -835,6 +842,7 @@ async fn a_control_request_waits_and_not_now_continues_the_run() {
             run,
             request: second_request,
             take_control: false,
+            handled: None,
         },
     )
     .await;
@@ -850,6 +858,7 @@ async fn a_control_request_waits_and_not_now_continues_the_run() {
             run,
             request: second_request,
             take_control: false,
+            handled: None,
         },
     )
     .await;
@@ -866,6 +875,7 @@ async fn a_control_request_waits_and_not_now_continues_the_run() {
             run,
             request: second_request,
             take_control: false,
+            handled: None,
         },
     )
     .await;
@@ -944,6 +954,7 @@ async fn a_takeover_the_user_accepts_waits_for_the_claim_then_resumes() {
             run,
             request,
             take_control: true,
+            handled: None,
         },
     )
     .await;
@@ -967,6 +978,7 @@ async fn a_takeover_the_user_accepts_waits_for_the_claim_then_resumes() {
             run,
             request,
             take_control: true,
+            handled: None,
         },
     )
     .await;
@@ -978,6 +990,7 @@ async fn a_takeover_the_user_accepts_waits_for_the_claim_then_resumes() {
             run,
             request: Id::new(),
             take_control: false,
+            handled: None,
         },
     )
     .await;
@@ -1089,6 +1102,7 @@ async fn a_takeover_resume_requires_a_screenshot_after_the_handoff() {
             run,
             request,
             take_control: true,
+            handled: None,
         },
     )
     .await;
@@ -1200,6 +1214,7 @@ async fn a_control_request_accepted_without_a_claim_is_withdrawn() {
             run,
             request,
             take_control: true,
+            handled: None,
         },
     )
     .await;
@@ -1214,6 +1229,7 @@ async fn a_control_request_accepted_without_a_claim_is_withdrawn() {
             run,
             request,
             take_control: false,
+            handled: None,
         },
     )
     .await;
@@ -1266,6 +1282,7 @@ async fn a_release_withdraws_an_accepted_takeover_the_user_never_claimed() {
             run,
             request,
             take_control: true,
+            handled: None,
         },
     )
     .await;
@@ -2155,6 +2172,7 @@ async fn a_withdrawal_that_races_a_claim_answers_the_takeover_once() {
             run,
             request,
             take_control: true,
+            handled: None,
         },
     )
     .await;
@@ -2273,6 +2291,7 @@ async fn an_approval_resume_reads_the_skip_the_step_already_recorded() {
             run,
             request,
             take_control: true,
+            handled: None,
         },
     )
     .await;

@@ -341,6 +341,49 @@ pub(crate) async fn space_limits_writable(
     }
 }
 
+/// Returns whether schema 81 Task status honesty writes may be recorded now.
+///
+/// SQLite migrates synchronously on open, so it always may. PostgreSQL runs a
+/// rolling upgrade: a Schema-81 Pod may serve a database whose
+/// `min_reader_version` is still 80 until `migrate-schema --contract` advances
+/// it. `TaskStateChanged` rejects unknown fields and `TaskState` is a closed
+/// enum, so `source`, `TaskState::InProgress`, and an unbound `Blocked` wait
+/// until every N-1 reader is gone.
+pub(crate) async fn task_status_honesty_writable(
+    exec: &mut crate::db::DbExec<'_>,
+) -> Result<bool, SqlError> {
+    match exec.dialect() {
+        crate::db::Dialect::Sqlite => Ok(true),
+        crate::db::Dialect::Postgres => {
+            let mut q = exec.sql();
+            q.push("SELECT min_reader_version FROM neha_schema LIMIT 1");
+            Ok(exec.fetch_i64(q).await? >= neha::schema::TASK_STATUS_HONESTY_SCHEMA_VERSION)
+        }
+    }
+}
+
+/// Returns whether schema 82 Local Computer application policy writes may be
+/// recorded right now.
+///
+/// SQLite migrates synchronously on open, so it always may — including a
+/// Space restored from an older SQLite archive. PostgreSQL runs a rolling
+/// upgrade: an older reader treats `ComputerAppGrantSet`,
+/// `ComputerAppGrantRevoked`, and `ComputerAppForegroundPolicySet` (Authority
+/// events) as `UpgradeRequired`, so writes wait until
+/// `neha_schema.min_reader_version` reaches schema 82.
+pub(crate) async fn computer_app_policy_writable(
+    exec: &mut crate::db::DbExec<'_>,
+) -> Result<bool, SqlError> {
+    match exec.dialect() {
+        crate::db::Dialect::Sqlite => Ok(true),
+        crate::db::Dialect::Postgres => {
+            let mut q = exec.sql();
+            q.push("SELECT min_reader_version FROM neha_schema LIMIT 1");
+            Ok(exec.fetch_i64(q).await? >= neha::schema::COMPUTER_APP_POLICY_SCHEMA_VERSION)
+        }
+    }
+}
+
 #[cfg(any(test, feature = "test-support"))]
 static REFUSED_BACKGROUND_INSERTS: std::sync::LazyLock<
     std::sync::Mutex<std::collections::HashSet<(neha::id::Id, String)>>,

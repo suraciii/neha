@@ -54,7 +54,10 @@ import type { BotTemplateCardReference, BotTemplateCardStatus } from "../../mode
 import type { ChatQuote } from "../../model/chatQuote";
 import type { GroupMembersRequest } from "../../model/groupView";
 import type { ChatLocateRequest } from "../../model/libraryOrigin";
+import type { ScreenState } from "../../model/screen";
+import type { ConversationLoadState } from "../../model/store";
 import type { DigestCardView } from "../../model/surface";
+import type { BackgroundWorkItem } from "../../model/workStop";
 import type { GroupAction } from "../GroupActionDialog";
 
 // The Chat page's view ports. ChatPage assembles these from its surface and
@@ -70,7 +73,11 @@ export interface ChatSessionPort {
   // The Conversation this mounted view belongs to. The timeline resets its
   // landing and follow state when this identity changes.
   conversationId: Accessor<string>;
-  // The first authoritative Message and Card read has landed.
+  // The visual load state of the open Conversation: loading, failed (with its
+  // retry), or ready. Only `ready` may render the empty Chat welcome.
+  conversationLoadState: Accessor<ConversationLoadState>;
+  // The first authoritative Message and Card read has landed (compatibility
+  // boolean for `conversationLoadState === "ready"`).
   conversationLoaded: Accessor<boolean>;
   // Whether older Messages exist before the oldest loaded Message in this view.
   hasEarlierMessages: Accessor<boolean | undefined>;
@@ -137,6 +144,18 @@ export interface ChatSessionPort {
   busy: Accessor<boolean>;
   // The working or waiting target can be stopped.
   canStop: Accessor<boolean>;
+  // The current Conversation's or Thread's active background work.
+  background: Accessor<readonly BackgroundWorkItem[] | undefined>;
+  // The work row may offer Stop for the current snapshot of work.
+  canStopWork: Accessor<boolean>;
+  // A work-row Stop is on its way to the Space.
+  workStopping: Accessor<boolean>;
+  // The last work-row Stop could not finish everything it locked.
+  workStopError: Accessor<"failed" | "partial" | null>;
+  // Stops the click-time snapshot of work in this Conversation or Thread.
+  onStopWork: () => void;
+  // Retries only failed targets that still remain stoppable.
+  onRetryWorkStop: () => void;
   // The followed Run's stop is on its way to the Space.
   stopping: Accessor<boolean>;
   // The followed Run's tool activity, while it has any.
@@ -166,7 +185,7 @@ export interface ChatSessionPort {
   onClaimed: () => void;
   // The User answered a takeover request; the page sends it.
   controlRequestPending: Accessor<boolean>;
-  onControlRequest: (run: string, takeControl: boolean) => void;
+  onControlRequest: (run: string, takeControl: boolean, localAssistance?: boolean) => void;
   // The approval whose answer is on its way to the Space.
   deciding: Accessor<string | null>;
   // The credential request whose answer is on its way to the Space.
@@ -262,6 +281,8 @@ export interface ChatSessionPort {
   // Reads the open Conversation's record again. A Message whose send receipt
   // was lost asks the record through this, so "Check status" is a real read.
   onRefreshConversation?: () => Promise<void>;
+  // Retries the failed cold read of this Conversation, waking the socket first.
+  onRetryConversation?: () => void;
 }
 
 // The Space around the Conversation: the signed-in Account, catalogs,
@@ -464,6 +485,8 @@ export interface ChatChromePort {
   onDigestOpenSheet?: () => void;
   // Whether the reader has the Bot's screen open beside the Messages.
   screenOpen: Accessor<boolean>;
+  // The panel's phase report, so the page can drive the Computer panel.
+  onScreenPhaseChange: (state: ScreenState) => void;
   onScreenToggle: () => void;
   sidebarOpen: Accessor<boolean | undefined>;
   // The reader left this Chat: the view is kept mounted, hidden by the page,

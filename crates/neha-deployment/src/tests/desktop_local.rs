@@ -1584,7 +1584,7 @@ async fn require_admin_origin_requires_one_readable_origin_header() {
 async fn a_multi_space_or_email_required_deployment_refuses_desktop_credentials() {
     // A multi-Space deployment resolves a multi-Space, email-required policy.
     let directory = tempfile::tempdir().expect("a temporary directory");
-    let store = HostStore::open(directory.path())
+    let store = HostStore::open_fast_for_test(directory.path())
         .await
         .expect("the host store");
     let hosting = Hosting::for_test(
@@ -1621,7 +1621,7 @@ async fn a_multi_space_or_email_required_deployment_refuses_desktop_credentials(
 
     // A Local policy that requires an email address refuses the same routes.
     let directory = tempfile::tempdir().expect("a temporary directory");
-    let store = HostStore::open(directory.path())
+    let store = HostStore::open_fast_for_test(directory.path())
         .await
         .expect("the host store");
     let mut policy = neha_space::config::DeploymentPolicy::resolve(

@@ -736,6 +736,8 @@ mod automation {
                     supports_full_access: true,
                     supports_cwd: true,
                     execution_policy: None,
+                    app_grants: Vec::new(),
+                    require_foreground_consent: None,
                     update_policy: None,
                     path_style: Default::default(),
                     sandboxed: None,
@@ -2194,6 +2196,7 @@ mod process_events {
                         neha_computer::ToolOutput::full(serde_json::to_string(&reply).unwrap()),
                     ),
                     picture: None,
+                    ui_preview: None,
                 },
             );
         });
@@ -2269,6 +2272,8 @@ mod process_events {
             supports_full_access: true,
             supports_cwd: true,
             execution_policy: None,
+            app_grants: Vec::new(),
+            require_foreground_consent: None,
             update_policy: None,
             path_style: neha::folder::PathStyle::Posix,
             sandboxed: Some(true),

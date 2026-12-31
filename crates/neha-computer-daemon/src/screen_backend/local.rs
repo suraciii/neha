@@ -74,6 +74,7 @@ struct AgentObservations {
 struct AgentObservation {
     snapshot_id: String,
     window_id: String,
+    app_name: String,
 }
 
 impl AgentObservations {
@@ -300,10 +301,75 @@ impl LocalApps {
         }
     }
 
-    async fn windows(&self) -> Result<Vec<Window>, String> {
+    async fn all_windows(&self) -> Result<Vec<Window>, String> {
         let (binary, home) = self.paths()?;
         let data = cli::call(binary, home, &["list-windows"], None).await?;
         serde_json::from_value(data).map_err(|_| "invalid window inventory".into())
+    }
+
+    async fn windows(&self) -> Result<Vec<Window>, String> {
+        Ok(self
+            .all_windows()
+            .await?
+            .into_iter()
+            .filter(|window| {
+                neha::computer::protected_credential_app(None, None, &window.app_name).is_none()
+            })
+            .collect())
+    }
+
+    /// Verifies one window's application against the credential-app protection
+    /// rule and the Space's authorized identity, returning its display name.
+    async fn authorize_window(
+        &self,
+        window_id: &str,
+        authorized_app_id: Option<&str>,
+    ) -> Result<String, String> {
+        let windows = self.all_windows().await?;
+        let Some(window) = windows.iter().find(|window| window.id == window_id) else {
+            return Err(STALE.into());
+        };
+        if let Some(refusal) = protected_credential_refusal(&window.app_name) {
+            return Err(refusal);
+        }
+        verify_authorized_app(&window.app_name, authorized_app_id)?;
+        Ok(window.app_name.clone())
+    }
+
+    /// Returns the application name of the window one observed element target
+    /// belongs to.
+    async fn observation_app_name(&self, bot: &str, target: &str) -> Option<String> {
+        let rest = target.strip_prefix('@')?;
+        let (scope, _) = rest.split_once(':')?;
+        if scope.starts_with("obs-") {
+            let observations = self.agent_observations.lock().await;
+            return observations
+                .get(bot)
+                .and_then(|state| state.entries.get(scope))
+                .map(|entry| entry.app_name.clone());
+        }
+        let snapshots = self.snapshots.lock().await;
+        snapshots
+            .get(bot)
+            .filter(|snapshot| snapshot.targets.contains(target))
+            .map(|snapshot| snapshot.window.app_name.clone())
+    }
+
+    /// Verifies one element target's application against the protection rule
+    /// and the Space's authorized identity.
+    async fn authorize_target(
+        &self,
+        bot: &str,
+        target: &str,
+        authorized_app_id: Option<&str>,
+    ) -> Result<(), String> {
+        let Some(app_name) = self.observation_app_name(bot, target).await else {
+            return Ok(());
+        };
+        if let Some(refusal) = protected_credential_refusal(&app_name) {
+            return Err(refusal);
+        }
+        verify_authorized_app(&app_name, authorized_app_id)
     }
 
     async fn window(&self, id: &str) -> Result<Window, String> {
@@ -544,6 +610,7 @@ impl LocalApps {
                             "title": window.title,
                             "app_name": window.app_name,
                             "name": window.app_name,
+                            "canonical_app_id": agent_canonical_app_id(&window.app_name),
                             "bundle_id": Value::Null,
                             "bundleId": Value::Null,
                             "pid": window.pid,
@@ -572,7 +639,9 @@ impl LocalApps {
                 show_diff,
                 include_menus,
                 screenshot,
+                preview: _,
                 max_elements,
+                authorized_app_id,
             } => {
                 if query.is_some()
                     || *show_diff
@@ -582,8 +651,12 @@ impl LocalApps {
                 {
                     return Err("unsupported: the legacy agent-desktop driver cannot apply query, show_diff, include_menus, screenshot, or max_elements; install the DSH CUA helper for the full app_observe surface".into());
                 }
-                let window = match window {
-                    Some(window) => window.clone(),
+                let (window, app_name) = match window {
+                    Some(window) => (
+                        window.clone(),
+                        self.authorize_window(window, authorized_app_id.as_deref())
+                            .await?,
+                    ),
                     None => {
                         let Some(app) = app.as_deref() else {
                             // A batch's trailing observation may omit both when
@@ -595,16 +668,25 @@ impl LocalApps {
                                         .into(),
                                 );
                             };
-                            if !self
-                                .window(&window)
-                                .await
-                                .is_ok_and(|owner| targetable(&owner, &processes()))
-                            {
+                            let windows = self.all_windows().await?;
+                            let Some(owner) = windows.iter().find(|owner| owner.id == window)
+                            else {
+                                return Err(
+                                    "WINDOW_UNAVAILABLE: the latest observed window is closed; pass app or window from app_windows"
+                                        .into(),
+                                );
+                            };
+                            if let Some(refusal) = protected_credential_refusal(&owner.app_name) {
+                                return Err(refusal);
+                            }
+                            verify_authorized_app(&owner.app_name, authorized_app_id.as_deref())?;
+                            if !targetable(owner, &processes()) {
                                 return Err(
                                     "WINDOW_UNAVAILABLE: the latest observed window is closed; pass app or window from app_windows"
                                         .into(),
                                 );
                             }
+                            let app_name = owner.app_name.clone();
                             let data = self.take_snapshot(bot, &window).await?;
                             let snapshot_id =
                                 data["snapshot_id"].as_str().unwrap_or_default().to_owned();
@@ -618,6 +700,7 @@ impl LocalApps {
                                     AgentObservation {
                                         snapshot_id,
                                         window_id: window.clone(),
+                                        app_name,
                                     },
                                 );
                                 token
@@ -638,12 +721,21 @@ impl LocalApps {
                             truncate_observation(&mut text);
                             return Ok(Value::String(text));
                         };
+                        if let Some(refusal) = protected_credential_refusal(app) {
+                            return Err(refusal);
+                        }
                         let windows = self.windows().await?;
                         let processes = processes();
                         let matching: Vec<Window> = windows
                             .into_iter()
-                            .filter(|w| targetable(w, &processes))
                             .filter(|w| w.app_name.eq_ignore_ascii_case(app))
+                            .collect();
+                        if let Some(first) = matching.first() {
+                            verify_authorized_app(&first.app_name, authorized_app_id.as_deref())?;
+                        }
+                        let matching: Vec<Window> = matching
+                            .into_iter()
+                            .filter(|w| targetable(w, &processes))
                             .collect();
                         match matching.len() {
                             0 => {
@@ -651,7 +743,7 @@ impl LocalApps {
                                     "WINDOW_UNAVAILABLE: application {app:?} has no targetable window; call app_windows"
                                 ));
                             }
-                            1 => matching[0].id.clone(),
+                            1 => (matching[0].id.clone(), matching[0].app_name.clone()),
                             count => {
                                 let names: Vec<String> = matching
                                     .iter()
@@ -678,6 +770,7 @@ impl LocalApps {
                         AgentObservation {
                             snapshot_id,
                             window_id: window.clone(),
+                            app_name,
                         },
                     );
                     token
@@ -703,8 +796,51 @@ impl LocalApps {
                 app: _,
                 window: _,
                 action,
+                authorized_app_id,
+                allow_foreground,
+                preview: _,
             } => {
                 use neha::computer::{AppAction, AppMouseButton};
+                let target = match action {
+                    AppAction::Click {
+                        target: Some(target),
+                        ..
+                    }
+                    | AppAction::Hover {
+                        target: Some(target),
+                        ..
+                    }
+                    | AppAction::Scroll {
+                        target: Some(target),
+                        ..
+                    }
+                    | AppAction::Type {
+                        target: Some(target),
+                        ..
+                    }
+                    | AppAction::Paste {
+                        target: Some(target),
+                        ..
+                    }
+                    | AppAction::SetValue { target, .. }
+                    | AppAction::SelectText { target, .. }
+                    | AppAction::Invoke { target }
+                    | AppAction::PerformAction { target, .. } => Some(target.as_str()),
+                    _ => None,
+                };
+                if let Some(target) = target {
+                    self.authorize_target(bot, target, authorized_app_id.as_deref())
+                        .await?;
+                }
+                if matches!(action, AppAction::Activate)
+                    && authorized_app_id.is_some()
+                    && !allow_foreground
+                {
+                    return Err(format!(
+                        "{}: bringing an application to the foreground needs the user's permission",
+                        neha::computer::FOREGROUND_NOT_ALLOWED_CODE
+                    ));
+                }
                 let result = match action {
                     AppAction::Wait { ms } => {
                         if !(1..=25_000).contains(ms) {
@@ -805,7 +941,13 @@ impl LocalApps {
                 self.run_agent_command(bot, &target, AgentCommand::Type(text))
                     .await
             }
-            ScreenCommand::AppTypeSecret { target, text } => {
+            ScreenCommand::AppTypeSecret {
+                target,
+                text,
+                authorized_app_id,
+            } => {
+                self.authorize_target(bot, target, authorized_app_id.as_deref())
+                    .await?;
                 let target = self.translate_agent_target(bot, target).await?;
                 self.run_agent_command(bot, &target, AgentCommand::TypeSecret(text))
                     .await
@@ -1023,6 +1165,33 @@ fn protected_name(name: &str) -> bool {
         || name.starts_with("dsh computer use")
 }
 
+/// The canonical application identity of one agent-desktop application name.
+fn agent_canonical_app_id(app_name: &str) -> String {
+    neha::computer::canonical_app_id_for(None, None, app_name)
+}
+
+/// Why one agent-desktop application is a protected credential app.
+fn protected_credential_refusal(app_name: &str) -> Option<String> {
+    neha::computer::protected_credential_app(None, None, app_name)
+        .map(|reason| format!("PROTECTED_APP: {reason}"))
+}
+
+/// Verifies one agent-desktop target against the Space's authorized identity.
+fn verify_authorized_app(app_name: &str, authorized_app_id: Option<&str>) -> Result<(), String> {
+    let Some(expected) = authorized_app_id else {
+        return Ok(());
+    };
+    let actual = agent_canonical_app_id(app_name);
+    if actual == expected {
+        Ok(())
+    } else {
+        Err(format!(
+            "{}: this action targets application {actual:?}, but the user authorized {expected:?}",
+            neha::computer::APP_NOT_AUTHORIZED_CODE
+        ))
+    }
+}
+
 #[cfg(all(not(windows), not(any(target_os = "linux", target_os = "macos"))))]
 fn unix_pid_is_targetable(mut pid: u32, desktop: Option<u32>, system: Option<&System>) -> bool {
     let Some(system) = system else {
@@ -1088,16 +1257,10 @@ impl LocalApps {
         };
         if open_settings {
             dsh.open_permission_settings(native).await?;
-            Ok(
-                "Opened the permission settings. Grant the permission to DSH Computer Use, then reconnect this Local Computer."
-                    .to_owned(),
-            )
+            Ok(String::new())
         } else {
             dsh.request_permission(native).await?;
-            Ok(
-                "Opened the permission guide. Follow it for DSH Computer Use, then reconnect this Local Computer."
-                    .to_owned(),
-            )
+            Ok(String::new())
         }
     }
 

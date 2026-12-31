@@ -10,6 +10,7 @@ use neha::id::Id;
 use neha_computer::channel::{
     HostFrame, MAX_CONTROL_TEXT_BYTES, MAX_CONTROL_TEXT_CHARS, MAX_SCREEN_FRAME_BYTES,
 };
+use neha_space_api::ScreenErrorCode;
 
 use crate::screens::control::{
     ClaimOutcome, InheritOutcome, LostInputEnd, ReleaseOutcome, end_lost_input, end_session,
@@ -80,7 +81,7 @@ fn log_viewer_refused(
     bot: Id,
     computer: Id,
     is_local: bool,
-    code: &str,
+    code: ScreenErrorCode,
     started: std::time::Instant,
 ) {
     tracing::warn!(
@@ -89,7 +90,7 @@ fn log_viewer_refused(
         bot_id = %bot,
         computer_id = %computer,
         is_local,
-        code,
+        code = code.as_str(),
         elapsed_ms = elapsed_ms(started),
         "a viewer watch was refused"
     );
@@ -174,14 +175,22 @@ fn log_viewer_ended(
     }
 }
 
+/// Builds one screen error JSON frame with a typed stable code.
+fn screen_error_frame(reason: &str, code: ScreenErrorCode) -> String {
+    serde_json::json!({
+        "error": reason,
+        "code": code,
+    })
+    .to_string()
+}
+
 /// The stable error frame for a screen that closed before its handshake
 /// completed or during its first picture.
 fn screen_disconnected_frame() -> String {
-    serde_json::json!({
-        "error": "the screen connection closed unexpectedly",
-        "code": "screen_disconnected",
-    })
-    .to_string()
+    screen_error_frame(
+        "the screen connection closed unexpectedly",
+        ScreenErrorCode::ScreenDisconnected,
+    )
 }
 
 /// Whether an unexpected screen close must be reported to the viewer.
@@ -397,35 +406,24 @@ async fn attach_viewer(
             .offers_screen(computer, kind.as_deref().unwrap_or_default())
     };
     let refusal = if current != Some(computer) {
-        Some(
-            serde_json::json!({
-                "error": "the Bot moved",
-                "code": "moved",
-            })
-            .to_string(),
-        )
+        Some((ScreenErrorCode::Moved, "the Bot moved"))
     } else if !watchable {
-        Some(
-            serde_json::json!({
-                "error": if kind.as_deref() == Some("local") {
-                    "remote viewing of this Local screen is unavailable"
-                } else { "this Computer has no screen" },
-                "code": "no_screen",
-            })
-            .to_string(),
-        )
+        Some((
+            ScreenErrorCode::NoScreen,
+            if kind.as_deref() == Some("local") {
+                "remote viewing of this Local screen is unavailable"
+            } else {
+                "this Computer has no screen"
+            },
+        ))
     } else {
         None
     };
-    if let Some(text) = refusal {
-        let code = if current != Some(computer) {
-            "moved"
-        } else {
-            "no_screen"
-        };
+    if let Some((code, reason)) = refusal {
         drop(_assignment);
         log_viewer_refused(bot, computer, is_local, code, attach_started);
         let (mut sink, _) = socket.split();
+        let text = screen_error_frame(reason, code);
         let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
         return;
     }
@@ -439,7 +437,13 @@ async fn attach_viewer(
         && let Some(drain) = workers.drain(computer)
     {
         drop(_assignment);
-        log_viewer_refused(bot, computer, is_local, drain.code.as_str(), attach_started);
+        log_viewer_refused(
+            bot,
+            computer,
+            is_local,
+            drain.code.screen_error_code(),
+            attach_started,
+        );
         let (mut sink, _) = socket.split();
         let text = draining_refusal(&drain);
         let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
@@ -458,19 +462,10 @@ async fn attach_viewer(
         && let Err(refusal) = meter.check_allowed(owner, account_id).await
     {
         drop(_assignment);
-        log_viewer_refused(
-            bot,
-            computer,
-            is_local,
-            refusal_code(&refusal),
-            attach_started,
-        );
+        let code = refusal_code(&refusal);
+        log_viewer_refused(bot, computer, is_local, code, attach_started);
         let (mut sink, _) = socket.split();
-        let text = serde_json::json!({
-            "error": refusal.message(),
-            "code": refusal_code(&refusal),
-        })
-        .to_string();
+        let text = screen_error_frame(&refusal.message(), code);
         let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
         return;
     }
@@ -528,17 +523,13 @@ async fn attach_viewer(
 }
 
 /// The stable viewer refusal code for one Hosted Compute refusal.
-fn refusal_code(refusal: &neha_record::billing::ComputeRefusal) -> &'static str {
-    crate::workers::DrainCode::for_refusal(refusal).as_str()
+fn refusal_code(refusal: &neha_record::billing::ComputeRefusal) -> ScreenErrorCode {
+    crate::workers::DrainCode::for_refusal(refusal).screen_error_code()
 }
 
 /// The refusal frame that ends a watch on a draining Computer.
 fn draining_refusal(drain: &crate::workers::DrainView) -> String {
-    serde_json::json!({
-        "error": drain.reason,
-        "code": drain.code.as_str(),
-    })
-    .to_string()
+    screen_error_frame(&drain.reason, drain.code.screen_error_code())
 }
 
 /// Copies a viewer's screen both ways until either end stops.
@@ -590,8 +581,19 @@ async fn serve_viewer(
         .await
         .unwrap_or(false)
     {
-        log_viewer_refused(bot, computer, is_local, "unauthorized", wait_started);
-        refuse_viewer(&mut sink, "this session was removed", Some("unauthorized")).await;
+        log_viewer_refused(
+            bot,
+            computer,
+            is_local,
+            ScreenErrorCode::Unauthorized,
+            wait_started,
+        );
+        refuse_viewer(
+            &mut sink,
+            "this session was removed",
+            Some(ScreenErrorCode::Unauthorized),
+        )
+        .await;
         end_session(&server, &session).await;
         end.finish("unauthorized");
         return;
@@ -645,7 +647,13 @@ async fn serve_viewer(
             // The Worker will not start while the policy refuses it: say why
             // now instead of reporting the Computer as merely offline after
             // the attach limit.
-            log_viewer_refused(bot, computer, is_local, drain.code.as_str(), wait_started);
+            log_viewer_refused(
+                bot,
+                computer,
+                is_local,
+                drain.code.screen_error_code(),
+                wait_started,
+            );
             let text = draining_refusal(&drain);
             let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
             end_session(&server, &session).await;
@@ -653,8 +661,19 @@ async fn serve_viewer(
             return;
         }
         LinkWait::Removed => {
-            log_viewer_refused(bot, computer, is_local, "unauthorized", wait_started);
-            refuse_viewer(&mut sink, "this session was removed", Some("unauthorized")).await;
+            log_viewer_refused(
+                bot,
+                computer,
+                is_local,
+                ScreenErrorCode::Unauthorized,
+                wait_started,
+            );
+            refuse_viewer(
+                &mut sink,
+                "this session was removed",
+                Some(ScreenErrorCode::Unauthorized),
+            )
+            .await;
             end_session(&server, &session).await;
             end.finish("unauthorized");
             return;
@@ -663,12 +682,17 @@ async fn serve_viewer(
             // The image download is what the watch was waiting for, and it
             // stopped. Saying so ends the watch now instead of leaving the
             // viewer on a screen that cannot start until someone retries.
-            log_viewer_refused(bot, computer, is_local, "image_pull_failed", wait_started);
-            let text = serde_json::json!({
-                "error": "the computer runtime image could not be downloaded",
-                "code": "image_pull_failed",
-            })
-            .to_string();
+            log_viewer_refused(
+                bot,
+                computer,
+                is_local,
+                ScreenErrorCode::ImagePullFailed,
+                wait_started,
+            );
+            let text = screen_error_frame(
+                "the computer runtime image could not be downloaded",
+                ScreenErrorCode::ImagePullFailed,
+            );
             let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
             end_session(&server, &session).await;
             end.finish("image_pull_failed");
@@ -678,12 +702,17 @@ async fn serve_viewer(
             // The Hosted Worker queue refused the start or the wait for a
             // slot ran out: say the Desktop is busy instead of reporting the
             // Computer as merely offline after the attach limit.
-            log_viewer_refused(bot, computer, is_local, "queue_exhausted", wait_started);
-            let text = serde_json::json!({
-                "error": crate::workers::QUEUE_EXHAUSTED_MESSAGE,
-                "code": "queue_exhausted",
-            })
-            .to_string();
+            log_viewer_refused(
+                bot,
+                computer,
+                is_local,
+                ScreenErrorCode::QueueExhausted,
+                wait_started,
+            );
+            let text = screen_error_frame(
+                crate::workers::QUEUE_EXHAUSTED_MESSAGE,
+                ScreenErrorCode::QueueExhausted,
+            );
             let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
             end_session(&server, &session).await;
             end.finish("queue_exhausted");
@@ -720,23 +749,16 @@ async fn serve_viewer(
                 };
                 state.bots.get(&bot).map(|bot| bot.computer) != Some(computer)
             };
-            let code = if moved { "moved" } else { "offline" };
-            log_viewer_refused(bot, computer, is_local, code, wait_started);
-            let text = if moved {
-                serde_json::json!({
-                    "error": "the Bot moved",
-                    "code": "moved",
-                })
+            let (code, reason) = if moved {
+                (ScreenErrorCode::Moved, "the Bot moved")
             } else {
-                serde_json::json!({
-                    "error": "the Computer is offline",
-                    "code": "offline",
-                })
-            }
-            .to_string();
+                (ScreenErrorCode::Offline, "the Computer is offline")
+            };
+            log_viewer_refused(bot, computer, is_local, code, wait_started);
+            let text = screen_error_frame(reason, code);
             let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
             end_session(&server, &session).await;
-            end.finish(if moved { "moved" } else { "offline" });
+            end.finish(code.as_str());
             return;
         }
     };
@@ -754,12 +776,14 @@ async fn serve_viewer(
             state.bots.get(&bot).map(|bot| bot.computer)
         };
         if current != Some(computer) || *cancelled.borrow() {
-            log_viewer_refused(bot, computer, is_local, "moved", wait_started);
-            let text = serde_json::json!({
-                "error": "the Bot moved",
-                "code": "moved",
-            })
-            .to_string();
+            log_viewer_refused(
+                bot,
+                computer,
+                is_local,
+                ScreenErrorCode::Moved,
+                wait_started,
+            );
+            let text = screen_error_frame("the Bot moved", ScreenErrorCode::Moved);
             let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
             end_session(&server, &session).await;
             end.finish("moved");
@@ -768,9 +792,20 @@ async fn serve_viewer(
         // An asleep worker's screen was a deployment default. The channel
         // that actually woke must offer the screen before it gets this request.
         if link.declared_screen() == Some(false) || (is_local && !link.supports_local_viewing()) {
-            log_viewer_refused(bot, computer, is_local, "no_screen", wait_started);
+            log_viewer_refused(
+                bot,
+                computer,
+                is_local,
+                ScreenErrorCode::NoScreen,
+                wait_started,
+            );
             end_session(&server, &session).await;
-            refuse_viewer(&mut sink, "this Computer has no screen", Some("no_screen")).await;
+            refuse_viewer(
+                &mut sink,
+                "this Computer has no screen",
+                Some(ScreenErrorCode::NoScreen),
+            )
+            .await;
             end.finish("no_screen");
             return;
         }
@@ -778,12 +813,17 @@ async fn serve_viewer(
             session: session.clone(),
             bot: bot.to_string(),
         }) {
-            log_viewer_refused(bot, computer, is_local, "not_taking_work", wait_started);
-            let text = serde_json::json!({
-                "error": "the Computer is not taking new work",
-                "code": "not_taking_work",
-            })
-            .to_string();
+            log_viewer_refused(
+                bot,
+                computer,
+                is_local,
+                ScreenErrorCode::NotTakingWork,
+                wait_started,
+            );
+            let text = screen_error_frame(
+                "the Computer is not taking new work",
+                ScreenErrorCode::NotTakingWork,
+            );
             let _ = write_viewer(&mut sink, Message::Text(text.into())).await;
             end_session(&server, &session).await;
             end.finish("not_taking_work");
@@ -903,11 +943,7 @@ async fn serve_viewer(
             event = control_events.recv() => match event {
                 Some(crate::screens::ScreenEvent::Failed(reason)) => {
                     log_viewer_failed(bot, computer, is_local, &reason, wait_started);
-                    let text = serde_json::json!({
-                        "error": reason,
-                        "code": "desktop_failed",
-                    })
-                    .to_string();
+                    let text = screen_error_frame(&reason, ScreenErrorCode::DesktopFailed);
                     let _ = watch.write_bounded(Message::Text(text.into())).await;
                     end_reason = "computer_failed";
                     break;
@@ -916,20 +952,12 @@ async fn serve_viewer(
                     // One event the Computer refused leaves the screen and its
                     // control in place: the viewer reads the reason and keeps
                     // its watch.
-                    let text = serde_json::json!({
-                        "error": reason,
-                        "code": "input_rejected",
-                    })
-                    .to_string();
+                    let text = screen_error_frame(&reason, ScreenErrorCode::InputRejected);
                     let _ = watch.write_bounded(Message::Text(text.into())).await;
                 }
                 Some(crate::screens::ScreenEvent::Moved) => {
-                    log_viewer_refused(bot, computer, is_local, "moved", wait_started);
-                    let text = serde_json::json!({
-                        "error": "the Bot moved",
-                        "code": "moved",
-                    })
-                    .to_string();
+                    log_viewer_refused(bot, computer, is_local, ScreenErrorCode::Moved, wait_started);
+                    let text = screen_error_frame("the Bot moved", ScreenErrorCode::Moved);
                     let _ = watch.write_bounded(Message::Text(text.into())).await;
                     end_reason = "moved";
                     break;
@@ -970,9 +998,18 @@ async fn serve_viewer(
                 )
                 .await;
                 if removed {
-                    log_viewer_refused(bot, computer, is_local, "unauthorized", wait_started);
+                    log_viewer_refused(
+                        bot,
+                        computer,
+                        is_local,
+                        ScreenErrorCode::Unauthorized,
+                        wait_started,
+                    );
                     watch
-                        .refuse("this session was removed", Some("unauthorized"))
+                        .refuse(
+                            "this session was removed",
+                            Some(ScreenErrorCode::Unauthorized),
+                        )
                         .await;
                     // The cleanup below ends the session and tells the
                     // Computer, exactly as any other end of the watch does.
@@ -1040,7 +1077,10 @@ async fn serve_viewer(
                     }
                     if is_local && !link.supports_local_control() {
                         watch
-                            .refuse("this Local screen is read-only", Some("read_only"))
+                            .refuse(
+                                "this Local screen is read-only",
+                                Some(ScreenErrorCode::ReadOnly),
+                            )
                             .await;
                         continue;
                     }
@@ -1083,11 +1123,8 @@ async fn serve_viewer(
             }
             () = &mut deadline, if attaching && !picture_closed_pending => {
                 log_viewer_not_started(bot, computer, is_local, wait_started);
-                let text = serde_json::json!({
-                    "error": "the screen did not start",
-                    "code": "not_started",
-                })
-                .to_string();
+                let text =
+                    screen_error_frame("the screen did not start", ScreenErrorCode::NotStarted);
                 let _ = watch.write_bounded(Message::Text(text.into())).await;
                 end_reason = "not_started";
                 break;
@@ -1128,12 +1165,8 @@ async fn serve_viewer(
                     state.bots.get(&bot).map(|bot| bot.computer) != Some(computer)
                 };
                 if moved {
-                    log_viewer_refused(bot, computer, is_local, "moved", wait_started);
-                    let text = serde_json::json!({
-                        "error": "the Bot moved",
-                        "code": "moved",
-                    })
-                    .to_string();
+                    log_viewer_refused(bot, computer, is_local, ScreenErrorCode::Moved, wait_started);
+                    let text = screen_error_frame("the Bot moved", ScreenErrorCode::Moved);
                     let _ = watch.write_bounded(Message::Text(text.into())).await;
                     end_reason = "moved";
                 } else {
@@ -1263,11 +1296,14 @@ async fn finish_computer_stopped(
             watch.bot,
             watch.computer,
             watch.is_local,
-            "no_screen",
+            ScreenErrorCode::NoScreen,
             watch.wait_started,
         );
         watch
-            .refuse("the Local screen is unavailable", Some("no_screen"))
+            .refuse(
+                "the Local screen is unavailable",
+                Some(ScreenErrorCode::NoScreen),
+            )
             .await;
         "no_screen"
     } else {
@@ -1466,11 +1502,15 @@ impl ViewerSession {
                 self.tell_control(true).await;
             }
             ClaimOutcome::Refused(refusal) => {
-                self.refuse(&refusal.to_string(), Some("taken")).await;
+                self.refuse(&refusal.to_string(), Some(ScreenErrorCode::Taken))
+                    .await;
             }
             ClaimOutcome::ReadOnly => {
-                self.refuse("this Local screen is read-only", Some("read_only"))
-                    .await;
+                self.refuse(
+                    "this Local screen is read-only",
+                    Some(ScreenErrorCode::ReadOnly),
+                )
+                .await;
             }
             ClaimOutcome::Unrecorded => {
                 self.refuse("the screen's control could not be recorded", None)
@@ -1567,7 +1607,8 @@ impl ViewerSession {
     /// dropping part of it.
     async fn on_text(&mut self, text: &str) -> Option<tokio::time::Instant> {
         if let Some(reason) = control_text_error(text) {
-            self.refuse(reason, Some("invalid_input")).await;
+            self.refuse(reason, Some(ScreenErrorCode::InvalidInput))
+                .await;
             return None;
         }
         if self.link.supports_text_input() {
@@ -1580,7 +1621,7 @@ impl ViewerSession {
         let Some(keysyms) = text_fallback_keysyms(text) else {
             self.refuse(
                 "this Computer cannot type these characters; update the Computer to send text input",
-                Some("text_unsupported"),
+                Some(ScreenErrorCode::TextUnsupported),
             )
             .await;
             return None;
@@ -1619,7 +1660,7 @@ impl ViewerSession {
         {
             self.refuse(
                 "this session does not control the screen",
-                Some("not_controlling"),
+                Some(ScreenErrorCode::NotControlling),
             )
             .await;
             return;
@@ -1627,7 +1668,7 @@ impl ViewerSession {
         if !self.link.supports_text_input() {
             self.refuse(
                 "this Computer cannot type text; update the Computer to send text input",
-                Some("text_unsupported"),
+                Some(ScreenErrorCode::TextUnsupported),
             )
             .await;
             return;
@@ -1644,7 +1685,8 @@ impl ViewerSession {
         {
             Ok(resolved) => resolved,
             Err(reason) => {
-                self.refuse(&reason, Some("vault_fill_failed")).await;
+                self.refuse(&reason, Some(ScreenErrorCode::VaultFillFailed))
+                    .await;
                 return;
             }
         };
@@ -1652,7 +1694,8 @@ impl ViewerSession {
         // The resolved field already fits the typing bound; the text input
         // rule stays the authority on what may leave as one text event.
         if let Some(reason) = control_text_error(&text) {
-            self.refuse(reason, Some("vault_fill_failed")).await;
+            self.refuse(reason, Some(ScreenErrorCode::VaultFillFailed))
+                .await;
             return;
         }
         let forwarded = self
@@ -1665,7 +1708,7 @@ impl ViewerSession {
             // never owed to the desktop, and the viewer learns why.
             self.refuse(
                 "this session does not control the screen",
-                Some("not_controlling"),
+                Some(ScreenErrorCode::NotControlling),
             )
             .await;
         }
@@ -1734,11 +1777,14 @@ impl ViewerSession {
                 self.bot,
                 self.computer,
                 self.is_local,
-                "unauthorized",
+                ScreenErrorCode::Unauthorized,
                 self.wait_started,
             );
-            self.refuse("this session was removed", Some("unauthorized"))
-                .await;
+            self.refuse(
+                "this session was removed",
+                Some(ScreenErrorCode::Unauthorized),
+            )
+            .await;
             return FlushOutcome::Ended;
         }
         let now = std::time::Instant::now();
@@ -1809,11 +1855,14 @@ impl ViewerSession {
             self.bot,
             self.computer,
             self.is_local,
-            "unauthorized",
+            ScreenErrorCode::Unauthorized,
             self.wait_started,
         );
-        self.refuse("this session was removed", Some("unauthorized"))
-            .await;
+        self.refuse(
+            "this session was removed",
+            Some(ScreenErrorCode::Unauthorized),
+        )
+        .await;
         true
     }
 
@@ -1869,7 +1918,7 @@ impl ViewerSession {
     }
 
     /// Tells the viewer that a control frame changed nothing, and why.
-    async fn refuse(&mut self, reason: &str, code: Option<&str>) {
+    async fn refuse(&mut self, reason: &str, code: Option<ScreenErrorCode>) {
         refuse_viewer(&mut self.sink, reason, code).await;
     }
 }
@@ -2342,10 +2391,10 @@ fn scripted_picture_write_latency(bot: Id) -> Option<std::time::Duration> {
 async fn refuse_viewer(
     sink: &mut futures_util::stream::SplitSink<WebSocket, Message>,
     reason: &str,
-    code: Option<&str>,
+    code: Option<ScreenErrorCode>,
 ) {
     let text = match code {
-        Some(code) => serde_json::json!({ "error": reason, "code": code }).to_string(),
+        Some(code) => screen_error_frame(reason, code),
         None => serde_json::json!({ "error": reason }).to_string(),
     };
     let _ = write_viewer(sink, Message::Text(text.into())).await;
@@ -2436,8 +2485,8 @@ mod tests {
         let computer_id = computer.to_string();
         let started = std::time::Instant::now();
 
-        log_viewer_refused(bot, computer, false, "moved", started);
-        log_viewer_refused(bot, computer, true, "quota_exceeded", started);
+        log_viewer_refused(bot, computer, false, ScreenErrorCode::Moved, started);
+        log_viewer_refused(bot, computer, true, ScreenErrorCode::QuotaExceeded, started);
         log_viewer_live(bot, computer, false, started, 46);
         log_viewer_not_started(bot, computer, true, started);
 
@@ -2768,14 +2817,14 @@ mod tests {
 
         let resets_at = neha::time::Timestamp::now();
         for (refusal, code) in [
-            (ComputeRefusal::Paused, "compute_paused"),
+            (ComputeRefusal::Paused, ScreenErrorCode::ComputePaused),
             (
                 ComputeRefusal::AccountCreditExhausted {
                     granted_micro_usd: 1_000,
                     spent_micro_usd: 1_000,
                     for_owner: true,
                 },
-                "credit_suspended",
+                ScreenErrorCode::CreditSuspended,
             ),
             (
                 ComputeRefusal::OwnerLimitExceeded {
@@ -2784,7 +2833,7 @@ mod tests {
                     resets_at,
                     for_owner: true,
                 },
-                "quota_exceeded",
+                ScreenErrorCode::QuotaExceeded,
             ),
         ] {
             assert_eq!(refusal_code(&refusal), code, "{refusal:?}");

@@ -7,7 +7,7 @@ Apply these rules to all new and modified tests; migrate legacy tests opportunis
 `just ci` is the single gate; the [Justfile](../Justfile) lists its recipes, and [ci.yml](../.github/workflows/ci.yml), [cross-platform.yml](../.github/workflows/cross-platform.yml), and [nextest.toml](../.config/nextest.toml) hold the runner, concurrency, and container settings.
 
 - Pull requests classify changed paths with [ci_changes.py](../scripts/ci_changes.py) (unrecognized paths fail closed) and run the affected Linux, Windows, and MSRV jobs. `macOS` runs on schedule or with the `run-macos` label.
-- The **Rust default features** job and `just ci` exercise the desktop configuration (no `postgres`, no `test-support`): workspace clippy (`just clippy-default-features`, part of `checks-rust-lint` and CI Rust lint) plus the `neha-host`, `neha-deployment`, and `neha-app` unit tests (`just test-default-features`). A test that needs PostgreSQL or test-only features belongs behind those features, so the default-feature gate never depends on all-features-only coverage.
+- The **Rust default features** job and `just ci` exercise the desktop configuration (no `postgres`, no `test-support`): workspace clippy (`just clippy-default-features`, part of `checks-rust-lint` locally and `Rust default features` in CI) plus the `neha-host`, `neha-deployment`, and `neha-app` unit tests (`just test-default-features`). A test that needs PostgreSQL or test-only features belongs behind those features, so the default-feature gate never depends on all-features-only coverage.
 - `Cluster chaos` runs on failover, Record, schema rollout, hosting, gateway, or toolchain changes (or with `run-chaos`). It verifies the [pinned binary](chaos-baseline.lock) with the previous Space schema and that binary's actual Host schema (within the Host N-2 window). Run `just chaos-baseline` after committing a Space `SCHEMA_VERSION` bump; a Host-only bump does not move the pin.
 - Only `main` writes CI caches, pull requests restore caches read-only, release builds never read mutable CI caches, and CI runs with `retries = 0`.
 - Do not attach a persistent self-hosted runner to a public repository unless it is isolated and ephemeral; workflow edits in pull requests are untrusted input.
@@ -29,9 +29,14 @@ Tests must catch meaningful regressions, not serve as formalities.
 
 - Assert behavior through the caller's interface (return values, errors, state, and external effects), derived from the specification rather than the implementation.
 - Assert typed error variants, protocol status codes, or stable error codes. Do not assert incidental error wording unless a specification or caller contract depends on that text.
-- Keep tests deterministic: use fixed seeds, virtual or injected time (`tokio::time` pause or an injected clock), and event or channel waits instead of `sleep` polling or wall-clock assumptions.
 - Keep each test focused on one behavior or tightly coupled invariant. Do not bundle unrelated scenarios into one mega-test to amortize slow setup; exhaustive enum and wire-coverage tables are the deliberate exception.
 - Do not weaken an assertion to keep a test fast. Delete the test instead, and record what it covered.
+
+### Time and determinism
+
+- Inject `Clock` (with `ManualClock` in tests) or use virtual time for domain and async timers, and fix seeds for randomized inputs.
+- At real OS or network boundaries, pass timeouts and retry delays through explicit configuration structs (defaulting to production values) and synchronize with events, channels, or barriers.
+- Never add `#[cfg(test)]` / `#[cfg(not(test))]` timing splits or `sleep`-to-synchronize races (`just check-test-hygiene` blocks new production test-cfg splits).
 
 ## Testability and test-support
 

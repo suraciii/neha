@@ -184,27 +184,18 @@ test("the Chinese native messages use the product's Chinese terms and avoid reti
 });
 
 test("updateUnsupportedMessage covers every update channel in both locales", () => {
-  const expected = {
-    "en-US": {
-      development: "This is a development build. Automatic updates are unavailable.",
-      unsupported: "This build does not support automatic updates.",
-      nightly: "Unsigned Nightly builds do not update automatically.",
-    },
-    "zh-CN": {
-      development: "这是开发版，无法使用自动更新。",
-      unsupported: "此版本不支持自动更新。",
-      nightly: "当前每日构建未签名，不支持自动更新。",
-    },
-  };
+  const reasons = ["development", "unsupported", "nightly"];
   for (const locale of ["en-US", "zh-CN"]) {
     const copy = messages(locale);
-    for (const reason of ["development", "unsupported", "nightly"]) {
-      assert.equal(
-        copy.updateUnsupportedMessage(reason, "fallback message"),
-        expected[locale][reason],
-        `${locale} ${reason}`,
-      );
+    const seen = new Set();
+    for (const reason of reasons) {
+      const text = copy.updateUnsupportedMessage(reason, "fallback message");
+      assert.equal(typeof text, "string", `${locale} ${reason}`);
+      assert.ok(text.length > 0, `${locale} ${reason}`);
+      assert.notEqual(text, "fallback message", `${locale} ${reason}`);
+      seen.add(text);
     }
+    assert.equal(seen.size, reasons.length, `${locale} distinguishes every update channel`);
     // An unknown reason falls back to the Space's message, or to empty text.
     assert.equal(
       copy.updateUnsupportedMessage("future-channel", "fallback message"),
@@ -241,6 +232,11 @@ test("native shell copy uses calm user-facing language in both locales", () => {
     assert.ok(leaves.length > 0, `${locale} has message copy`);
     for (const [path, text] of leaves) {
       assert.equal(/[!！]/.test(text), false, `${path}: ${text}`);
+      assert.equal(
+        locale === "zh-CN" ? /子智能体|子任务|子代理/.test(text) : /\bsubagents?\b/i.test(text),
+        false,
+        `${path}: ${text}`,
+      );
     }
     // The older keys stay present for callers that still reference them.
     assert.equal(

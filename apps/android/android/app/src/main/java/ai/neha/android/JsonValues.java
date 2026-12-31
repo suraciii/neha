@@ -224,11 +224,7 @@ final class JsonValues {
 
     /** Reads a JSON string or {@code null}. */
     String nullableString() {
-        whitespace();
-        if (isNextNull()) {
-            offset += 4;
-            return null;
-        }
+        if (consumeNull()) return null;
         return string();
     }
 
@@ -238,31 +234,50 @@ final class JsonValues {
         return offset + 4 <= source.length() && source.startsWith("null", offset);
     }
 
-    /** Reads {@code true}, {@code false}, or {@code null}. */
-    Boolean nullableBoolean() {
+    /** Consumes {@code null} when it is next, after optional whitespace. */
+    boolean consumeNull() {
+        if (!isNextNull()) return false;
+        offset += 4;
+        return true;
+    }
+
+    /** Reads {@code true} or {@code false}. */
+    boolean booleanValue() {
         whitespace();
-        if (isNextNull()) {
-            offset += 4;
-            return null;
-        }
         if (offset < source.length() && source.charAt(offset) == 't') {
             literal("true");
-            return Boolean.TRUE;
+            return true;
         }
         if (offset < source.length() && source.charAt(offset) == 'f') {
             literal("false");
-            return Boolean.FALSE;
+            return false;
         }
         throw invalid();
     }
 
+    /** Reads {@code true}, {@code false}, or {@code null}. */
+    Boolean nullableBoolean() {
+        if (consumeNull()) return null;
+        return Boolean.valueOf(booleanValue());
+    }
+
+    /** Reads a JSON array of strings. */
+    List<String> stringArray() {
+        expect('[');
+        List<String> values = new ArrayList<>();
+        whitespace();
+        if (consume(']')) return values;
+        do {
+            values.add(string());
+        } while (consume(','));
+        expect(']');
+        return values;
+    }
+
     /** Reads an integral number or {@code null}; a fraction or exponent is refused. */
     Long nullableLong() {
+        if (consumeNull()) return null;
         whitespace();
-        if (isNextNull()) {
-            offset += 4;
-            return null;
-        }
         int start = offset;
         numberToken();
         String raw = source.substring(start, offset);
@@ -302,11 +317,7 @@ final class JsonValues {
 
     /** Reads a JSON array and reports whether it holds at least one item; null is empty. */
     boolean nonEmptyArray() {
-        whitespace();
-        if (isNextNull()) {
-            offset += 4;
-            return false;
-        }
+        if (consumeNull()) return false;
         expect('[');
         whitespace();
         if (consume(']')) return false;

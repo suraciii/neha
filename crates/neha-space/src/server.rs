@@ -80,8 +80,9 @@ pub use directory::{
 pub use files::if_none_match as etag_matches;
 use files::{
     bot_board_read, bot_file_download, bot_file_upload, bot_library, bot_message, bot_page_create,
-    bot_page_download, bot_page_save, bot_task_get, bot_task_list, bot_thread_read, file_download,
-    file_preview, file_upload, page_content, page_download, page_print, run_action_image,
+    bot_page_download, bot_page_save, bot_task_get, bot_task_list, bot_thread_list,
+    bot_thread_read, file_download, file_preview, file_upload, page_content, page_download,
+    page_print, run_action_image,
 };
 #[doc(hidden)]
 pub use guard::add_space_security_headers;
@@ -1749,8 +1750,11 @@ pub mod test_support {
     /// Issues one process-local Bot token directly on a [`SpaceServer`].
     pub fn issue_bot_token_for_server(
         server: &SpaceServer,
-        binding: neha_record::state::BotToken,
+        mut binding: neha_record::state::BotToken,
     ) -> String {
+        if binding.space_id.is_empty() {
+            binding.space_id = server.space_id.clone();
+        }
         server
             .bot_runtime
             .lock()
@@ -1896,7 +1900,13 @@ pub mod test_support {
         }
 
         /// Issues a process-local Bot token for an integration test.
-        pub fn issue_bot_token_for_test(&self, binding: neha_record::state::BotToken) -> String {
+        pub fn issue_bot_token_for_test(
+            &self,
+            mut binding: neha_record::state::BotToken,
+        ) -> String {
+            if binding.space_id.is_empty() {
+                binding.space_id = self.server.space_id.clone();
+            }
             self.server
                 .bot_runtime
                 .lock()

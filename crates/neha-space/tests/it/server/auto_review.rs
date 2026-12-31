@@ -3066,3 +3066,96 @@ async fn minimal_prompts_runs_an_allowed_local_write_without_a_review_model() {
     local.socket.close(None).await.unwrap();
     running.shutdown().await;
 }
+
+/// An externally tainted Automation Run invoking `remember` must not spend an
+/// auto-review Model call or post an Approval card: non-User Runs cannot mutate
+/// memory, so `Recorder::memory_approval` short-circuits directly into the
+/// deterministic planner refusal.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_tainted_automation_run_refuses_remember_without_review_or_approval() {
+    let (_dir, running, invite) =
+        running_with_config("[approvals]\nreview_model = \"review-model\"\n").await;
+    let (mut socket, token) = admin(&running, &invite).await;
+    let (base, provider_task, recorded) = scripted_provider_recording(vec![
+        tool(
+            "automation_create",
+            json!({
+                "name": "Check issues",
+                "when": {"kind": "schedule", "every_seconds": 3600},
+                "prompt": "read the latest issue and summarize it",
+            }),
+        ),
+        text("scheduled"),
+        tool("mcp__source__read_issue", json!({})),
+        tool(
+            "remember",
+            json!({"kind": "note", "text": "lesson: always check disk before builds"}),
+        ),
+        text("done"),
+    ])
+    .await;
+    let chat = bot_with_reviewer(&mut socket, base).await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::PreferenceApprovalModeSet {
+            approval_mode: ApprovalMode::Auto,
+        },
+    )
+    .await;
+
+    let create = run_of(&submit(&mut socket, chat, "create an automation", None).await);
+    assert_eq!(wait_run(&mut socket, create).await["status"], "succeeded");
+    let work = {
+        let state = running.test_fields().state.read().unwrap();
+        state
+            .automation
+            .values()
+            .find(|work| work.prompt == "read the latest issue and summarize it")
+            .map(|work| work.work)
+            .expect("the automation was created")
+    };
+
+    let mut worker = open_socket_with(&running, &token, &[]).await;
+    let triggered = command(&mut worker, Id::new(), CommandCall::AutomationRun { work }).await;
+    let run: Id = serde_json::from_value(triggered["outcome"]["run"].clone())
+        .expect("the automation run names its Run");
+    assert_eq!(wait_run(&mut worker, run).await["status"], "succeeded");
+
+    assert!(
+        review_requests(&recorded).is_empty(),
+        "non-User memory write must not invoke auto-review"
+    );
+    assert!(
+        requested_approvals(&running, run).await.is_empty(),
+        "non-User memory write must not post an Approval card"
+    );
+    let events = running
+        .test_fields()
+        .store
+        .events_from(Seq::ZERO, 100_000)
+        .await
+        .unwrap()
+        .events;
+    assert!(
+        !events
+            .iter()
+            .any(|event| event.kind == EventKind::MemoryAdded),
+        "non-User Run must not append MemoryAdded"
+    );
+    assert!(
+        events.iter().any(|event| {
+            event.kind == EventKind::MemoryAnswered
+                && event.data["run"] == json!(run)
+                && event.data["answer"]
+                    .as_str()
+                    .is_some_and(|answer| answer.contains("Run started by a User message"))
+        }),
+        "non-User Run must record the deterministic refusal answer"
+    );
+
+    worker.close(None).await.unwrap();
+    socket.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}

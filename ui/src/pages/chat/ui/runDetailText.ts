@@ -3,7 +3,7 @@
 // a `process_start` result names. Pure: no DOM and no network.
 
 import type { ActionDetail, ApprovalCard, TraceAction } from "@/shared/api";
-import { t } from "@/shared/i18n";
+import { type MessageKey, t } from "@/shared/i18n";
 import { rawApprovalDetail } from "@/shared/lib/chat";
 import {
   failureLooksLikeLostComputer,
@@ -152,7 +152,126 @@ function localizedKnownActionError(error: string, computerName?: string | null):
   if (failureLooksLikeLostComputer(error)) {
     return t("chat.activity.lostComputer");
   }
+  const trimmed = error.trim();
+  const preferredName = nonEmptyComputerName(computerName);
+  const needsUpdate = tailComputerName(trimmed, UPDATE_REQUIRED_TAIL);
+  if (needsUpdate !== undefined) {
+    return computerNamedOrPlain(
+      "chat.activity.computerNeedsUpdateNamed",
+      "chat.activity.computerNeedsUpdate",
+      needsUpdate,
+    );
+  }
+  const spaceOutdated = tailComputerName(trimmed, SPACE_OUTDATED_TAIL);
+  if (spaceOutdated !== undefined) {
+    return computerNamedOrPlain(
+      "chat.activity.computerSpaceOutdatedNamed",
+      "chat.activity.computerSpaceOutdated",
+      spaceOutdated,
+    );
+  }
+  const offline = offlineComputerName(trimmed);
+  if (offline !== undefined) {
+    return computerNamedOrPlain(
+      "chat.activity.computerOfflineNamed",
+      "chat.activity.computerOffline",
+      offline,
+    );
+  }
+  const noGrantNamed = quotedComputerName(trimmed, "this Bot has no grant for ");
+  if (
+    trimmed === "this Bot has no grant for that Computer" ||
+    trimmed.startsWith("this Bot has no grant for that Computer. Do not substitute ") ||
+    noGrantNamed?.rest.startsWith(". Do not substitute ")
+  ) {
+    return computerNamedOrPlain(
+      "chat.activity.computerNoAccessNamed",
+      "chat.activity.computerNoAccess",
+      noGrantNamed?.name ?? preferredName,
+    );
+  }
+  if (
+    trimmed === "only the Bot's owner may use its granted Computers" ||
+    trimmed.startsWith("only the Bot's owner may use its granted Computers. Do not substitute ") ||
+    trimmed === "the Computer belongs to someone else" ||
+    trimmed.startsWith("the Computer belongs to someone else. Do not substitute ")
+  ) {
+    return t("chat.activity.computerOwnerOnly");
+  }
+  const restricted =
+    "a granted Computer applies only in the owner's own Chat, solo Group, or solo Board during an owner-watched Run or the owner's own clean Schedule Automation (never a Watcher, Webhook, or externally tainted Run)";
+  if (trimmed === restricted || trimmed.startsWith(`${restricted}. Do not substitute `)) {
+    return t("chat.activity.computerRunRestricted");
+  }
+  const missingNamed = quotedComputerName(trimmed, "there is no Computer named ");
+  if (
+    missingNamed?.rest.startsWith(" available to this Run; do not substitute ") ||
+    trimmed === "that Computer does not exist" ||
+    trimmed.startsWith("that Computer does not exist. Do not substitute ")
+  ) {
+    return t("chat.activity.computerNotFound");
+  }
   return null;
+}
+
+const OFFLINE_SUFFIX = " is offline, so nothing can run there now";
+const UPDATE_REQUIRED_TAIL =
+  "needs an update before it can be used again; update Neha on that computer, then reconnect it";
+const SPACE_OUTDATED_TAIL =
+  "runs a newer Neha version than this Space; update this Space, then reconnect that computer";
+
+function nonEmptyComputerName(value: string | null | undefined): string | null {
+  const trimmed = value?.trim() ?? "";
+  return trimmed === "" ? null : trimmed;
+}
+
+type QuotedComputerName = { name: string; rest: string };
+
+function quotedComputerName(error: string, lead: string): QuotedComputerName | null {
+  if (!error.startsWith(lead)) return null;
+  const rest = error.slice(lead.length);
+  if (!rest.startsWith('"')) return null;
+  let name = "";
+  for (let index = 1; index < rest.length; index++) {
+    const char = rest[index];
+    if (char === '"') {
+      return name === "" ? null : { name, rest: rest.slice(index + 1) };
+    }
+    if (char === "\\") {
+      index++;
+      if (index >= rest.length) return null;
+      const escaped = rest[index];
+      name += escaped === '"' || escaped === "\\" ? escaped : `\\${escaped}`;
+    } else {
+      name += char;
+    }
+  }
+  return null;
+}
+
+function tailComputerName(error: string, tail: string): string | null | undefined {
+  if (error === tail) return null;
+  if (!error.endsWith(` ${tail}`)) return undefined;
+  const name = nonEmptyComputerName(error.slice(0, error.length - tail.length - 1));
+  if (name === null || name.includes("\n")) return undefined;
+  return name;
+}
+
+// Matches only the Space's fixed Local refusal sentences, so ordinary shell
+// stderr that merely mentions an offline computer stays as the command wrote it.
+function offlineComputerName(error: string): string | null | undefined {
+  if (error === "the source Computer is offline, so nothing can be read there now") return null;
+  if (!error.endsWith(OFFLINE_SUFFIX)) return undefined;
+  const name = nonEmptyComputerName(error.slice(0, error.length - OFFLINE_SUFFIX.length));
+  return name !== null && !name.includes("\n") ? name : undefined;
+}
+
+function computerNamedOrPlain(
+  namedKey: MessageKey,
+  plainKey: MessageKey,
+  computer: string | null,
+): string {
+  return computer === null ? t(plainKey) : t(namedKey, { computer });
 }
 
 function stripDuplicateExitPrefix(error: string, exit: number | undefined): string {

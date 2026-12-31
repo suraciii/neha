@@ -13,6 +13,29 @@ pub const MAX_BOARD_CANVAS_BYTES: usize = 64 * 1024;
 /// The longest readable title a Task may carry, in characters.
 pub const MAX_TASK_TITLE_CHARS: usize = 120;
 
+/// The longest reason or completion summary a Task transition may carry, in
+/// characters.
+pub const MAX_TASK_REASON_CHARS: usize = 160;
+
+/// Checks an optional Task transition reason or completion summary.
+///
+/// A reason must be bounded, non-blank, and free of control characters. An
+/// absent reason is allowed for states that need none.
+pub fn validate_task_reason(reason: Option<&str>) -> Result<(), EventDataError> {
+    let Some(reason) = reason else {
+        return Ok(());
+    };
+    if reason.trim().is_empty()
+        || reason.chars().count() > MAX_TASK_REASON_CHARS
+        || reason.chars().any(char::is_control)
+    {
+        return Err(EventDataError::Data(format!(
+            "a Task reason must be 1 to {MAX_TASK_REASON_CHARS} characters without control characters"
+        )));
+    }
+    Ok(())
+}
+
 /// Checks an optional Task title (and its companion clear flag).
 ///
 /// A Task title must be bounded, printable, non-blank, and not a bare
@@ -81,9 +104,12 @@ pub enum TaskState {
     Ready,
     /// A Bot is working on it.
     Claimed,
+    /// Between Runs of an active Task: `claimed` ended without completion and
+    /// no Run owns the Task right now.
+    InProgress,
     /// Its Run waits for a Question or Approval.
     Blocked,
-    /// Its Run finished successfully.
+    /// Explicitly completed by a Bot or a User.
     Completed,
     /// Its Run failed.
     Failed,
@@ -100,12 +126,104 @@ impl TaskState {
             Self::Waiting => "waiting",
             Self::Ready => "ready",
             Self::Claimed => "claimed",
+            Self::InProgress => "in_progress",
             Self::Blocked => "blocked",
             Self::Completed => "completed",
             Self::Failed => "failed",
             Self::Canceled => "canceled",
         }
     }
+
+    /// Whether a Task in `self` may move to `target`.
+    ///
+    /// `Canceled` is terminal and accepts no transitions. Non-canceled states
+    /// accept same-state updates (such as rebinding an active claim or updating
+    /// a `blocked` reason).
+    #[must_use]
+    pub const fn can_transition_to(self, target: Self) -> bool {
+        matches!(
+            (self, target),
+            (
+                Self::Draft,
+                Self::Draft
+                    | Self::Ready
+                    | Self::Waiting
+                    | Self::InProgress
+                    | Self::Completed
+                    | Self::Canceled
+            ) | (
+                Self::Waiting,
+                Self::Draft | Self::Waiting | Self::Ready | Self::Completed | Self::Canceled
+            ) | (
+                Self::Ready,
+                Self::Draft
+                    | Self::Waiting
+                    | Self::Ready
+                    | Self::Claimed
+                    | Self::InProgress
+                    | Self::Blocked
+                    | Self::Completed
+                    | Self::Canceled
+            ) | (
+                Self::Claimed,
+                Self::Draft
+                    | Self::Ready
+                    | Self::Claimed
+                    | Self::InProgress
+                    | Self::Blocked
+                    | Self::Completed
+                    | Self::Failed
+                    | Self::Canceled
+            ) | (
+                Self::InProgress,
+                Self::Draft
+                    | Self::Waiting
+                    | Self::Ready
+                    | Self::Claimed
+                    | Self::InProgress
+                    | Self::Blocked
+                    | Self::Completed
+                    | Self::Failed
+                    | Self::Canceled
+            ) | (
+                Self::Blocked,
+                Self::Draft
+                    | Self::Waiting
+                    | Self::Ready
+                    | Self::Claimed
+                    | Self::InProgress
+                    | Self::Blocked
+                    | Self::Completed
+                    | Self::Failed
+                    | Self::Canceled
+            ) | (
+                Self::Completed,
+                Self::Draft | Self::Waiting | Self::Ready | Self::InProgress | Self::Completed
+            ) | (
+                Self::Failed,
+                Self::Draft
+                    | Self::Waiting
+                    | Self::Ready
+                    | Self::InProgress
+                    | Self::Completed
+                    | Self::Failed
+                    | Self::Canceled
+            )
+        )
+    }
+}
+
+/// Who initiated a Task state transition.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[ts(export_to = "record.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum TaskTransitionSource {
+    /// Derived automatically by the Space runtime (scheduler, commit reactor, recovery).
+    Runtime,
+    /// Explicitly invoked by a Bot tool (`task_complete`, `task_set_state`, `task_release`, `task_fail`).
+    Bot,
+    /// Explicitly invoked by a User command/UI action or a User reply unblocking an unbound `blocked` Task.
+    User,
 }
 
 /// The data of `neha.task.created`.
@@ -235,6 +353,24 @@ pub struct TaskStateChanged {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub reason: Option<String>,
+    /// Who initiated this transition (`runtime`, `bot`, or `user`).
+    /// Omitted before Schema 81 contract so N-1 readers never reject unknown fields.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub source: Option<TaskTransitionSource>,
+}
+
+impl TaskStateChanged {
+    /// Checks the transition's reason.
+    pub fn validate(&self) -> Result<(), EventDataError> {
+        // Schema 81 writers always set `source` and normalize reasons; pre-81
+        // historical events (`source: None`) may carry unbounded or multiline
+        // failure reasons and must continue to decode cleanly on replay.
+        if self.source.is_some() {
+            validate_task_reason(self.reason.as_deref())?;
+        }
+        Ok(())
+    }
 }
 
 /// The data of `neha.board.created`.

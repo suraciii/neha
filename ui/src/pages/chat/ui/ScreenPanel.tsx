@@ -1,21 +1,25 @@
+import type { JSX } from "@solidjs/web";
 import {
   createEffect,
   createMemo,
   createSignal,
+  createUniqueId,
   onCleanup,
   onSettled,
   Show,
   untrack,
 } from "solid-js";
 import {
+  type ChatStatus,
   type Commands,
   type Computer,
+  type ComputerCapability,
   computerOffersScreen,
   type FileSummary,
   type RunActivity,
   type VaultEntry,
 } from "@/shared/api";
-import { t } from "@/shared/i18n";
+import { locale, t } from "@/shared/i18n";
 import { holdFocusIn, openShortcutLayer } from "@/shared/lib/interaction";
 import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
@@ -34,6 +38,7 @@ import ScreenHeader from "./ScreenHeader";
 import ScreenOverlays from "./ScreenOverlays";
 import ScreenWorkbench, { ScreenProcessList } from "./ScreenWorkbench";
 import { createScreenLayout } from "./screenLayout";
+import { createScreenRecovery } from "./screenRecovery";
 import { errorText, initialInputMode, NO_CAPABILITIES } from "./screenSupport";
 import { createScreenTouch } from "./screenTouch";
 import { createScreenVault } from "./screenVault";
@@ -103,6 +108,14 @@ export interface ScreenPanelProps {
   // The command transport used to read the user's Vault logins when the Chat
   // page has not loaded them yet. Only entry labels and field titles are read.
   commands?: Commands;
+  // The signed-in Account, the Chat's status, and the Hosted Compute
+  // capability, so a repeated failure can offer the Hosted restart escape.
+  accountId?: string;
+  status?: ChatStatus;
+  computerCapability?: ComputerCapability | null;
+  // The panel reports its phase so the Chat's Computer panel can state the
+  // real screen fact; it never drives the connection back.
+  onStateChange?: (state: ScreenState) => void;
   // The Chat's Files, so a live watched screen can switch to the workbench's
   // file list without leaving the Screen.
   files?: Record<string, FileSummary>;
@@ -140,6 +153,32 @@ export default function ScreenPanel(props: ScreenPanelProps) {
   // its error and leaves the control to retry.
   const [releasing, setReleasing] = createSignal(false);
   const [error, setError] = createSignal<string | null>(null);
+  const recovery = createScreenRecovery({
+    props,
+    state,
+    readOnly,
+    onRestartSucceeded: () => {
+      if (props.claim === true && !readOnly()) autoClaim = "idle";
+      setAttempt(attempt() + 1);
+    },
+  });
+  const {
+    failure,
+    restartPhase,
+    restartError,
+    restarting,
+    repeatedEligible,
+    showRestart,
+    primaryAction,
+    actionsVisible,
+    confirmQuestion,
+    confirmHint,
+    beginRestart,
+    confirmRestart,
+    cancelRestartConfirm,
+  } = recovery;
+  const confirmTitleId = createUniqueId();
+  const confirmHintId = createUniqueId();
   const [expanded, setExpanded] = createSignal(false);
   // What the Space and Computer can do with input. An older Space sends no
   // capabilities frame, so the panel keeps the conservative defaults.
@@ -345,6 +384,9 @@ export default function ScreenPanel(props: ScreenPanelProps) {
   let backButton: HTMLButtonElement | undefined;
   let closeButton: HTMLButtonElement | undefined;
   let workbenchTrigger: HTMLButtonElement | undefined;
+  let restartButton: HTMLButtonElement | undefined;
+  let cancelButton: HTMLButtonElement | undefined;
+  let lastReportedState: ScreenState | null = null;
   let screen: Screen | null = null;
   let input: ReturnType<typeof attachInput> | null = null;
   let textInput: TextInput | null = null;
@@ -447,6 +489,34 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     const current = view();
     return `translate3d(${Math.round(current.x)}px, ${Math.round(current.y)}px, 0) scale(${current.scale})`;
   };
+  // The panel's state is its own; reporting a phase to the Chat's Computer
+  // panel never feeds back into the connection. A disposed panel ignores a
+  // late callback, and repeated identical phases are reported once.
+  function reportState(next: ScreenState) {
+    setState(next);
+  }
+  createEffect(
+    () => state(),
+    (next) => {
+      if (lastReportedState === next) return;
+      lastReportedState = next;
+      untrack(() => props.onStateChange?.(next));
+    },
+  );
+  // The Chinese copy breaks after the comma that joins the two options; the
+  // break is typography, not a second translation key. English wraps by balance.
+  function textWithBreak(text: string, marker: string): JSX.Element {
+    if (locale() !== "zh-CN") return text;
+    const at = text.indexOf(marker);
+    if (at < 0) return text;
+    return (
+      <>
+        {text.slice(0, at + 1)}
+        <br />
+        {text.slice(at + 1)}
+      </>
+    );
+  }
 
   // An overlay anchored to a display point follows the picture's own
   // transform: view offset plus scaled display position, in frame pixels.
@@ -978,10 +1048,18 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     screen?.release();
   }
 
+  // A fresh attempt keeps the takeover request alive: a reader who came from
+  // the waiting card still claims the screen once the retried picture is live.
+  function retryScreen() {
+    if (props.claim === true && !untrack(readOnly)) autoClaim = "idle";
+    setAttempt(attempt() + 1);
+  }
+
   // Leaving the panel while holding the screen gives it back at once: a
   // normal disconnect would start the Space's grace, which the panel does not
   // rely on.
   function closeScreen() {
+    recovery.reset();
     untrack(() => {
       detachCanvas();
     });
@@ -1011,6 +1089,10 @@ export default function ScreenPanel(props: ScreenPanelProps) {
   // The page owns the phone's history step, so closing is one answer: the
   // page sets the screen closed and gives the Chat its step back.
   function dismiss() {
+    if (restartPhase() === "confirm") {
+      cancelRestartConfirm();
+      return;
+    }
     props.onClose();
   }
 
@@ -1073,6 +1155,8 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     backButton = undefined;
     closeButton = undefined;
     workbenchTrigger = undefined;
+    restartButton = undefined;
+    cancelButton = undefined;
   });
 
   // The parent's loaded Vault list supersedes the panel's own on-demand read:
@@ -1103,7 +1187,11 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     const locked = untrack(readOnly);
     closeScreen();
     controlRequestAnnounced = false;
-    setState("starting");
+    recovery.beginConnection(
+      bot,
+      untrack(() => props.computer?.id ?? ""),
+    );
+    reportState("starting");
     setPhase(untrack(startingPhase));
     setControlled(false);
     setClaiming(false);
@@ -1125,8 +1213,11 @@ export default function ScreenPanel(props: ScreenPanelProps) {
       element,
       bot,
       {
-        onState: (next) => {
-          setState(next);
+        onState: (next, detail) => {
+          untrack(() => {
+            recovery.recordState(next, detail, props.computer, attempt());
+          });
+          reportState(next);
           // A screen that is not live carries no keyboard and mouse: the
           // Space ends the control of a session whose screen stopped.
           if (next !== "live") {
@@ -1188,6 +1279,19 @@ export default function ScreenPanel(props: ScreenPanelProps) {
           input?.flush();
         },
         onError: (message, code) => {
+          const { currentState, computer, currentAttempt } = untrack(() => ({
+            currentState: state(),
+            computer: props.computer,
+            currentAttempt: attempt(),
+          }));
+          console.warn("[neha:screen]", {
+            state: currentState,
+            detail: message,
+            code: code ?? null,
+            message,
+            computerId: computer?.id ?? null,
+            attempt: currentAttempt,
+          });
           inputError =
             code === "invalid_input" ||
             code === "input_rejected" ||
@@ -1195,6 +1299,9 @@ export default function ScreenPanel(props: ScreenPanelProps) {
             code === "not_controlling" ||
             code === "vault_fill_failed";
           setError(errorText(message, code));
+          untrack(() => {
+            recovery.recordError(code, currentState, computer);
+          });
           if (code === "not_controlling") {
             closeVaultPicker();
             closeDesktopKeys();
@@ -1512,6 +1619,30 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     },
   );
 
+  // The restart confirmation puts focus on Cancel when it opens and hands it
+  // back to Restart computer when cancelled. Escape closes this card first and
+  // never reaches the room or card layer underneath.
+  createEffect(
+    () => restartPhase(),
+    (phase, previous) => {
+      if (phase === "confirm") {
+        cancelButton?.focus({ preventScroll: true });
+      } else if (previous === "confirm" && phase === "idle") {
+        if (restartButton?.isConnected) restartButton.focus({ preventScroll: true });
+      }
+    },
+  );
+  createEffect(
+    () => restartPhase() === "confirm",
+    (confirm) => {
+      if (!confirm) return;
+      return openShortcutLayer({
+        id: "screen-restart-confirm",
+        close: () => cancelRestartConfirm(),
+      });
+    },
+  );
+
   // The room is the only surface in view: a wheel over its head or foot must
   // not scroll the Chat underneath it.
   createEffect(overlayKey, (mode) => {
@@ -1568,8 +1699,16 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     };
   });
 
-  const note = () => {
-    if (error()) return error();
+  const noteText = (): string => {
+    if (state() === "failed") {
+      const stopError = restartError();
+      if (stopError !== null) return stopError;
+      if (restarting()) return t("screen.restartingComputer");
+      if (repeatedEligible()) return t("screen.note.repeatedFailed");
+      return t(failure()?.key ?? "screen.note.failed");
+    }
+    const liveError = error();
+    if (liveError !== null) return liveError;
     if (state() === "starting") {
       // A read-only Local watch never starts a Computer of the viewer's, so it
       // keeps its own note instead of the Hosted wakes.
@@ -1581,6 +1720,12 @@ export default function ScreenPanel(props: ScreenPanelProps) {
       if (phase() === "pulling_image") return t("screen.note.pullingImage");
     }
     return t(`screen.note.${state()}`);
+  };
+  const noteContent = (): JSX.Element => {
+    if (state() === "failed" && !restartError() && !restarting() && repeatedEligible()) {
+      return textWithBreak(t("screen.note.repeatedFailed"), "，或");
+    }
+    return noteText();
   };
 
   return (
@@ -1676,22 +1821,96 @@ export default function ScreenPanel(props: ScreenPanelProps) {
         </Show>
         <Show when={state() !== "live"}>
           <div class="screen__overlay">
-            <p class="screen__note" role="status">
-              <Show when={state() === "starting"}>
-                <span class="screen__pulse" aria-hidden="true" />
-              </Show>
-              <span>{note()}</span>
-              <Show when={state() === "failed" || state() === "closed"}>
-                <Button
-                  variant="quiet"
-                  size="sm"
-                  class="screen__retry"
-                  onClick={() => setAttempt(attempt() + 1)}
-                >
-                  {t("screen.retry")}
-                </Button>
-              </Show>
-            </p>
+            <Show
+              when={restartPhase() === "confirm"}
+              fallback={
+                <div class="screen__note">
+                  <Show when={state() === "starting"}>
+                    <span class="screen__pulse" aria-hidden="true" />
+                  </Show>
+                  <span class="screen__message" role="status">
+                    <Show when={restarting()}>
+                      <span class="measure-only" aria-hidden="true">
+                        {textWithBreak(t("screen.note.repeatedFailed"), "，或")}
+                      </span>
+                    </Show>
+                    <span>{noteContent()}</span>
+                  </span>
+                  <Show when={actionsVisible()}>
+                    <div class="screen__actions" aria-busy={restarting() ? "true" : undefined}>
+                      <Show when={primaryAction() === "retry"}>
+                        <Button
+                          variant="quiet"
+                          size="sm"
+                          class="screen__retry"
+                          disabled={restarting()}
+                          onClick={retryScreen}
+                        >
+                          {t("screen.retry")}
+                        </Button>
+                      </Show>
+                      <Show when={primaryAction() === "reopen"}>
+                        <Button
+                          variant="quiet"
+                          size="sm"
+                          class="screen__retry"
+                          disabled={restarting()}
+                          onClick={retryScreen}
+                        >
+                          {t("screen.reopen")}
+                        </Button>
+                      </Show>
+                      <Show when={showRestart()}>
+                        <Button
+                          ref={(element) => {
+                            restartButton = element;
+                          }}
+                          variant="quiet"
+                          size="sm"
+                          class="screen__restart"
+                          disabled={restarting() || restartPhase() === "checking"}
+                          onClick={() => void beginRestart()}
+                        >
+                          {t("screen.restartComputer")}
+                        </Button>
+                      </Show>
+                    </div>
+                  </Show>
+                </div>
+              }
+            >
+              {/* biome-ignore lint/a11y/useSemanticElements: the confirmation is a named group inside the viewport, not a form fieldset. */}
+              <div
+                class="screen__restart-confirm"
+                role="group"
+                aria-labelledby={confirmTitleId}
+                aria-describedby={confirmHintId}
+              >
+                <h3 id={confirmTitleId}>{confirmQuestion()}</h3>
+                <p id={confirmHintId}>{textWithBreak(confirmHint(), "，文件")}</p>
+                <div class="screen__actions">
+                  <Button
+                    ref={(element) => {
+                      cancelButton = element;
+                    }}
+                    variant="quiet"
+                    size="sm"
+                    class="cancel"
+                    onClick={cancelRestartConfirm}
+                  >
+                    {t("common.cancel")}
+                  </Button>
+                  <Button
+                    variant="quiet"
+                    size="sm"
+                    class="confirm"
+                    onClick={() => void confirmRestart()}
+                  >
+                    {t("screen.stopAndRestart")}
+                  </Button>
+                </div>
+              </div>
+            </Show>
           </div>
         </Show>
       </div>

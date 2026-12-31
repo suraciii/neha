@@ -104,7 +104,7 @@ pub use memory::{
     LibraryKind, LibrarySearchCall, MAX_GROUP_MATCHES, MAX_GROUP_MESSAGES, MAX_GROUP_THREADS,
     MAX_HISTORY_CALL_ID_BYTES, MAX_HISTORY_MESSAGES, MAX_HISTORY_QUERY_BYTES,
     MAX_HISTORY_RESULT_BYTES, MAX_HISTORY_TERMS, MAX_LIBRARY_RESULTS, MemoryCall, PlanCall,
-    ReadHistoryCall, SearchHistoryCall, plan_output,
+    ReadHistoryCall, SearchHistoryCall, canvas_edit_spec, plan_output,
 };
 pub use process::{
     DEFAULT_PROCESS_WATCH_MAX_SECS, MAX_BACKGROUND_PROCESS_WAIT_MS, MAX_PROCESS_INPUT_BYTES,
@@ -117,7 +117,7 @@ pub use self_containers::{
     CREATE_BOARD, CREATE_GROUP, CREATE_TASK, LIST_MY_GROUPS, SELF_CONTAINER_NAMES,
     SelfContainerCall, SelfCreateBoardArguments, SelfCreateGroupArguments, SelfCreateTaskArguments,
     create_board_spec, create_group_spec, create_task_spec, is_self_container, list_my_groups_spec,
-    parse_self_container, self_container_specs,
+    parse_self_container, self_container_specs, self_container_write_specs,
 };
 pub use skill_save::{
     SKILL_SAVE, SkillSaveCall, SkillSaveScript, parse_skill_save, skill_save_spec,
@@ -126,8 +126,8 @@ pub use subagent::{
     MAX_SUBAGENT_PROMPT_BYTES, MAX_SUBAGENT_TITLE_BYTES, SubagentCall, subagent_specs,
 };
 pub use task::{
-    MAX_TASK_PLAN_TASKS, PlannedTask, TASK_ATTACH, TASK_CREATE, TASK_FAIL, TASK_PLAN, TASK_RELEASE,
-    TASK_SET_STATE, TaskCall,
+    MAX_TASK_PLAN_TASKS, PlannedTask, TASK_ATTACH, TASK_COMPLETE, TASK_CREATE, TASK_FAIL,
+    TASK_PLAN, TASK_RELEASE, TASK_SET_STATE, TaskCall, task_attach_spec, task_set_state_spec,
 };
 pub use vault::{
     CREDENTIAL_NAMES, ListedCredential, VaultCall, granted_output, list_output, request_output,
@@ -161,8 +161,8 @@ pub const MAX_TRANSFER_FILE_BYTES: usize = 16 * 1024 * 1024;
 
 use self::automation::{AutomationArguments, AutomationCreateArguments};
 use self::memory::{
-    canvas_edit, forget, group_read, group_search, library_search, list, memory_specs, plan,
-    read_history, remember, search_history,
+    canvas_edit, canvas_read, forget, group_read, group_search, library_search, list, memory_specs,
+    plan, read_history, remember, search_history,
 };
 use self::process::{process_call, process_specs};
 #[cfg(test)]
@@ -172,8 +172,10 @@ use self::subagent::{
     SubagentListArguments, SubagentSendArguments, SubagentSpawnArguments, SubagentStopArguments,
 };
 use self::task::{
-    TaskArguments, TaskAttachArguments, TaskCreateArguments, TaskPlanArguments,
-    TaskSetStateArguments, check_draft_or_ready, normalize_task_title, task_specs,
+    TaskArguments, TaskAttachArguments, TaskCompleteArguments, TaskCreateArguments,
+    TaskListArguments, TaskPlanArguments, TaskSetStateArguments, check_attach_state,
+    check_draft_or_ready, check_settable_state, normalize_task_reason, normalize_task_title,
+    task_specs,
 };
 use self::vault::vault_specs;
 
@@ -203,7 +205,7 @@ pub fn browser_specs() -> Vec<ToolSpec> {
 /// `load_tools`. The retired application tool names live in
 /// [`LEGACY_APP_NAMES`] and are included by [`is_builtin`] for historical
 /// replay without taking slots in this current vocabulary.
-pub const NAMES: [&str; 99] = [
+pub const NAMES: [&str; 100] = [
     SHELL,
     READ_FILE,
     WRITE_FILE,
@@ -215,6 +217,7 @@ pub const NAMES: [&str; 99] = [
     TASK_CREATE,
     TASK_ATTACH,
     TASK_SET_STATE,
+    TASK_COMPLETE,
     TASK_PLAN,
     TASK_LIST,
     TASK_RELEASE,
@@ -316,6 +319,7 @@ pub fn is_task(name: &str) -> bool {
             | TASK_LIST
             | TASK_RELEASE
             | TASK_FAIL
+            | TASK_COMPLETE
     )
 }
 
@@ -352,7 +356,14 @@ pub fn is_builtin(name: &str) -> bool {
 pub fn takes_summary(tool: &str) -> bool {
     matches!(
         tool,
-        SHELL | SCREEN_ACT | RUN_SKILL_SCRIPT | APP_WINDOWS | APP_OBSERVE | APP_ACT | BROWSER_ACT
+        SHELL
+            | SCREEN_ACT
+            | RUN_SKILL_SCRIPT
+            | TASK_COMPLETE
+            | APP_WINDOWS
+            | APP_OBSERVE
+            | APP_ACT
+            | BROWSER_ACT
     )
 }
 
@@ -1580,9 +1591,11 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
                 serde_json::from_str(arguments).map_err(|error| error.to_string())?;
             let title = normalize_task_title(arguments.title)?;
             if let Some(state) = arguments.state {
-                check_draft_or_ready(state)?;
+                check_attach_state(state)?;
             }
             Ok(Call::Space(SpaceCall::Task(TaskCall::Attach {
+                group: arguments.group,
+                thread: arguments.thread,
                 title,
                 state: arguments.state,
                 tags: arguments.tags,
@@ -1593,13 +1606,31 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
         TASK_SET_STATE => {
             let arguments: TaskSetStateArguments =
                 serde_json::from_str(arguments).map_err(|error| error.to_string())?;
-            let state = check_draft_or_ready(arguments.state)?;
+            let state = check_settable_state(arguments.state)?;
+            if state == neha::record::TaskState::Blocked && arguments.reason.is_none() {
+                return Err("task_set_state with state=\"blocked\" needs a reason".to_owned());
+            }
+            if arguments.reason.is_some() && state != neha::record::TaskState::Blocked {
+                return Err("task_set_state reason is only valid with state=\"blocked\"".to_owned());
+            }
             let title = normalize_task_title(arguments.title)?;
+            let reason = normalize_task_reason(arguments.reason)?;
             Ok(Call::Space(SpaceCall::Task(TaskCall::SetState {
+                group: arguments.group,
                 task: arguments.task,
                 state,
                 title,
                 assignee: arguments.assignee,
+                reason,
+            })))
+        }
+        TASK_COMPLETE => {
+            let arguments: TaskCompleteArguments =
+                serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+            let summary = normalize_task_reason(arguments.summary)?;
+            Ok(Call::Space(SpaceCall::Task(TaskCall::Complete {
+                task: arguments.task,
+                summary,
             })))
         }
         TASK_PLAN => {
@@ -1617,8 +1648,11 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
             })))
         }
         TASK_LIST => {
-            serde_json::from_str::<EmptyArguments>(arguments).map_err(|error| error.to_string())?;
-            Ok(Call::Space(SpaceCall::Task(TaskCall::List)))
+            let arguments: TaskListArguments =
+                serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+            Ok(Call::Space(SpaceCall::Task(TaskCall::List {
+                group: arguments.group,
+            })))
         }
         TASK_RELEASE => {
             let arguments: TaskArguments =
@@ -1630,9 +1664,10 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
         TASK_FAIL => {
             let arguments: TaskArguments =
                 serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+            let reason = normalize_task_reason(arguments.reason)?;
             Ok(Call::Space(SpaceCall::Task(TaskCall::Fail {
                 task: arguments.task,
-                reason: arguments.reason,
+                reason,
             })))
         }
         AUTOMATION_CREATE => {
@@ -1743,10 +1778,7 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
         GROUP_READ => Ok(Call::Memory(group_read(arguments)?)),
         GROUP_SEARCH => Ok(Call::Memory(group_search(arguments)?)),
         LIBRARY_SEARCH => Ok(Call::Memory(library_search(arguments)?)),
-        CANVAS_READ => {
-            serde_json::from_str::<EmptyArguments>(arguments).map_err(|error| error.to_string())?;
-            Ok(Call::Memory(MemoryCall::CanvasRead))
-        }
+        CANVAS_READ => Ok(Call::Memory(canvas_read(arguments)?)),
         CANVAS_EDIT => Ok(Call::Memory(canvas_edit(arguments)?)),
         PLAN => Ok(Call::Plan(plan(arguments)?)),
         SCREEN_ACT => Ok(Call::Space(SpaceCall::ScreenAct(screen_batch(arguments)?))),

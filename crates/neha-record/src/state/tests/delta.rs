@@ -954,6 +954,8 @@ fn apply_to_matches_materialization_for_order_set_btree_and_group_threads() {
         claimed_by: None,
         created: Timestamp::UNIX_EPOCH,
         changed_seq: seq(1),
+        state_reason: None,
+        state_history: None,
     };
     let thread = |id| crate::state::ThreadView {
         id,

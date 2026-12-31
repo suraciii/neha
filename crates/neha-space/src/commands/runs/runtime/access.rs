@@ -3,6 +3,152 @@
 use super::*;
 
 impl RedactingRuntime<'_> {
+    /// Re-checks one normalized app command against the current per-application
+    /// policy and binds the daemon's authorization fields to the resolved
+    /// identity.
+    ///
+    /// This is the dispatch half of the planner's AppAccess/AppForeground
+    /// boundary. It deliberately reads the rolling-upgrade gate before State:
+    /// an older reader floor keeps the previous dispatch behavior, while a
+    /// current floor fails closed on unknown targets, protected applications,
+    /// missing grants, and unconsented foreground activation. The fields are
+    /// cleared first so a second check cannot carry authorization across a
+    /// capability or policy change.
+    pub(super) async fn authorize_app_action(
+        &self,
+        target: Id,
+        action: &mut neha_computer::Action,
+    ) -> Result<(), &'static str> {
+        let neha_computer::Action::Screen { command } = action else {
+            return Ok(());
+        };
+        let requested_app_act_preview = matches!(
+            command,
+            neha_computer::ScreenCommand::AppAct { preview: true, .. }
+        );
+        match command {
+            neha_computer::ScreenCommand::AppObserve {
+                authorized_app_id,
+                preview,
+                ..
+            } => {
+                *authorized_app_id = None;
+                *preview = false;
+            }
+            neha_computer::ScreenCommand::AppAct {
+                authorized_app_id,
+                allow_foreground,
+                preview,
+                ..
+            } => {
+                *authorized_app_id = None;
+                *allow_foreground = false;
+                *preview = false;
+            }
+            neha_computer::ScreenCommand::AppTypeSecret {
+                authorized_app_id, ..
+            } => *authorized_app_id = None,
+            _ => return Ok(()),
+        }
+        let writable = self
+            .store
+            .computer_app_policy_writable()
+            .await
+            .map_err(|_| "the application policy could not be checked")?;
+        if !writable {
+            return Ok(());
+        }
+        let link = self
+            .plane
+            .and_then(|plane| plane.links.link(target))
+            .ok_or(neha::computer::APP_TARGET_UNKNOWN_REFUSAL)?;
+        let resolved = link
+            .resolve_command_target(self.bot, command)
+            .ok_or(neha::computer::APP_TARGET_UNKNOWN_REFUSAL)?;
+        let canonical = resolved.canonical_app_id.as_str();
+        if neha::computer::protected_credential_app(
+            Some(canonical),
+            Some(canonical),
+            &resolved.app_name,
+        )
+        .is_some()
+        {
+            return Err(neha::computer::PROTECTED_APP_REFUSAL);
+        }
+        let (grant, require_foreground_consent, run_allowed, run_foreground_allowed) = {
+            let state = self.state.read().map_err(|_| "the Space state is locked")?;
+            let computer = state
+                .computers
+                .get(&target)
+                .ok_or("that Computer does not exist")?;
+            state.runs.get(&self.run).ok_or("the run is gone")?;
+            (
+                computer
+                    .app_grants
+                    .iter()
+                    .find(|grant| grant.app_id == resolved.canonical_app_id)
+                    .cloned(),
+                computer.require_foreground_consent,
+                state.app_run_allowed(self.run, target, canonical),
+                state.app_foreground_run_allowed(self.run, target, canonical),
+            )
+        };
+        if grant.is_none() && !run_allowed {
+            return Err(neha::computer::APP_NOT_GRANTED_REFUSAL);
+        }
+        let allow_foreground = match command {
+            neha_computer::ScreenCommand::AppAct {
+                action: neha::computer::AppAction::Activate,
+                ..
+            } => {
+                let allowed = !require_foreground_consent.unwrap_or(true)
+                    || grant.as_ref().is_some_and(|grant| grant.allow_foreground)
+                    || run_foreground_allowed;
+                if !allowed {
+                    return Err(neha::computer::FOREGROUND_REFUSAL);
+                }
+                true
+            }
+            _ => false,
+        };
+        let preview_supported = link.has_capability(neha::computer::APP_AUTH_CAPABILITY);
+        if preview_supported {
+            match command {
+                neha_computer::ScreenCommand::AppObserve {
+                    authorized_app_id,
+                    preview,
+                    ..
+                } => {
+                    *authorized_app_id = Some(resolved.canonical_app_id);
+                    // Direct observations always ask for the side channel.
+                    *preview = true;
+                }
+                neha_computer::ScreenCommand::AppAct {
+                    authorized_app_id,
+                    preview,
+                    ..
+                } => {
+                    *authorized_app_id = Some(resolved.canonical_app_id);
+                    // The batch constructor asks only its final command. Keep
+                    // that request, but never send it to an older daemon.
+                    *preview = requested_app_act_preview;
+                }
+                neha_computer::ScreenCommand::AppTypeSecret {
+                    authorized_app_id, ..
+                } => *authorized_app_id = Some(resolved.canonical_app_id),
+                _ => unreachable!("only app authorization commands reach injection"),
+            }
+            if let neha_computer::ScreenCommand::AppAct {
+                allow_foreground: injected_foreground,
+                ..
+            } = command
+            {
+                *injected_foreground = allow_foreground;
+            }
+        }
+        Ok(())
+    }
+
     /// Returns the deployment's sign-in and egress policy.
     pub(crate) fn security(&self) -> crate::config::SecurityPolicy {
         self.plane
@@ -428,7 +574,9 @@ mod tests {
             show_diff: false,
             include_menus: false,
             screenshot: true,
+            preview: false,
             max_elements: None,
+            authorized_app_id: None,
         };
         let observe_text = ScreenCommand::AppObserve {
             app: None,
@@ -437,7 +585,9 @@ mod tests {
             show_diff: false,
             include_menus: false,
             screenshot: false,
+            preview: false,
             max_elements: None,
+            authorized_app_id: None,
         };
         let windows = ScreenCommand::AppWindows { query: None };
 

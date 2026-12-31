@@ -54,6 +54,14 @@ fn every_bot_error_maps_to_the_command_code_and_sentence() {
         assert_eq!(api_error.code(), expected_code);
         assert_eq!(api_error.message(), expected_message);
     }
+
+    let domain_api = ApiError::mcp_domain_not_allowed();
+    let expected_message = domain_api.message().to_owned();
+    let domain_refused = crate::commands::bot_ports::bot_error(domain_api);
+    assert!(
+        matches!(domain_refused, BotError::Forbidden(ref message) if message == &expected_message),
+        "expected BotError::Forbidden({expected_message:?}), got {domain_refused:?}"
+    );
 }
 
 #[test]

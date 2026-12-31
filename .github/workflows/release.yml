@@ -292,6 +292,7 @@ jobs:
       CARGO_INCREMENTAL: "0"
       NEHA_BUILD_ID: ${{ needs.validate.outputs.build_id }}
       NEHA_RELEASE_CHANNEL: ${{ needs.validate.outputs.prerelease == 'true' && 'beta' || 'stable' }}
+      NEHA_RELEASE_BASE_URL: ${{ vars.NEHA_RELEASE_BASE_URL }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -599,6 +600,7 @@ jobs:
       CARGO_INCREMENTAL: "0"
       NEHA_BUILD_ID: ${{ needs.validate.outputs.build_id }}
       NEHA_RELEASE_CHANNEL: ${{ needs.validate.outputs.prerelease == 'true' && 'beta' || 'stable' }}
+      NEHA_RELEASE_BASE_URL: ${{ vars.NEHA_RELEASE_BASE_URL }}
       VERSION: ${{ needs.validate.outputs.version }}
       TAG: ${{ needs.validate.outputs.tag }}
     steps:
@@ -932,6 +934,7 @@ jobs:
     env:
       NEHA_BUILD_ID: ${{ needs.validate.outputs.build_id }}
       NEHA_RELEASE_CHANNEL: ${{ needs.validate.outputs.prerelease == 'true' && 'beta' || 'stable' }}
+      NEHA_RELEASE_BASE_URL: ${{ vars.NEHA_RELEASE_BASE_URL }}
       VERSION: ${{ needs.validate.outputs.version }}
       TAG: ${{ needs.validate.outputs.tag }}
     steps:
@@ -1068,6 +1071,7 @@ jobs:
     env:
       NEHA_BUILD_ID: ${{ needs.validate.outputs.build_id }}
       NEHA_RELEASE_CHANNEL: ${{ needs.validate.outputs.prerelease == 'true' && 'beta' || 'stable' }}
+      NEHA_RELEASE_BASE_URL: ${{ vars.NEHA_RELEASE_BASE_URL }}
       VERSION: ${{ needs.validate.outputs.version }}
       TAG: ${{ needs.validate.outputs.tag }}
     steps:
@@ -1201,6 +1205,7 @@ jobs:
           PLATFORMS: linux/amd64
           NEHA_BUILD_ID: ${{ needs.validate.outputs.build_id }}
           NEHA_RELEASE_CHANNEL: ${{ needs.validate.outputs.prerelease == 'true' && 'beta' || 'stable' }}
+          NEHA_RELEASE_BASE_URL: ${{ vars.NEHA_RELEASE_BASE_URL }}
         with:
           files: deploy/docker-bake.hcl
           targets: space
@@ -1285,6 +1290,7 @@ jobs:
           PLATFORMS: linux/arm64
           NEHA_BUILD_ID: ${{ needs.validate.outputs.build_id }}
           NEHA_RELEASE_CHANNEL: ${{ needs.validate.outputs.prerelease == 'true' && 'beta' || 'stable' }}
+          NEHA_RELEASE_BASE_URL: ${{ vars.NEHA_RELEASE_BASE_URL }}
         with:
           files: deploy/docker-bake.hcl
           targets: space
@@ -1404,6 +1410,7 @@ jobs:
       NEHA_ANDROID_VERSION_NAME: ${{ needs.validate.outputs.version }}
       NEHA_ANDROID_VERSION_CODE: ${{ needs.validate.outputs.version_code }}
       NEHA_ANDROID_UPDATE_CHANNEL: ${{ needs.validate.outputs.prerelease == 'true' && 'beta' || 'stable' }}
+      NEHA_RELEASE_BASE_URL: ${{ vars.NEHA_RELEASE_BASE_URL }}
     steps:
       - name: Require Android release signing secrets
         env:
@@ -1640,87 +1647,13 @@ jobs:
           set -euo pipefail
           gh release view "$TAG" --repo "$GH_REPO" \
             --json isDraft,isPrerelease,body,assets > "$RUNNER_TEMP/neha-release.json"
-          python3 - "$RUNNER_TEMP/neha-release.json" "$TAG" "$VERSION" "$PRERELEASE" "$RUNNER_TEMP/manifest.json" <<'PY'
-          import json
-          import sys
-
-          with open(sys.argv[1], encoding="utf-8") as source:
-              release = json.load(source)
-          tag, version, prerelease, manifest_path = sys.argv[2:]
-          expected_prerelease = prerelease == "true"
-          if not release["isDraft"]:
-              raise SystemExit(f"release {tag} is not a draft")
-          if release["isPrerelease"] != expected_prerelease:
-              raise SystemExit(
-                  f"release {tag} isPrerelease={release['isPrerelease']}, "
-                  f"but the tag is {prerelease}"
-              )
-          expected = {
-              f"Neha-Setup-{version}.exe",
-              f"Neha-Setup-{version}.exe.blockmap",
-              "latest.yml",
-              f"Neha-{version}-mac-arm64.dmg",
-              f"Neha-{version}-mac-arm64.zip",
-              f"Neha-{version}-mac-arm64.zip.blockmap",
-              "latest-mac.yml",
-              f"Neha-{version}-release.apk",
-              "android-latest.json",
-              f"neha-v{version}-linux-x86_64.tar.gz",
-              f"neha-v{version}-linux-x86_64.tar.gz.sha256",
-              f"neha-v{version}-linux-aarch64.tar.gz",
-              f"neha-v{version}-linux-aarch64.tar.gz.sha256",
-              f"neha-v{version}-darwin-arm64.tar.gz",
-              f"neha-v{version}-darwin-arm64.tar.gz.sha256",
-              f"neha-v{version}-windows-x86_64.tar.gz",
-              f"neha-v{version}-windows-x86_64.tar.gz.sha256",
-              f"neha-relay-v{version}-linux-x86_64.tar.gz",
-              f"neha-relay-v{version}-linux-x86_64.tar.gz.sha256",
-              f"neha-relay-v{version}-linux-aarch64.tar.gz",
-              f"neha-relay-v{version}-linux-aarch64.tar.gz.sha256",
-              "manifest.json",
-              "manifest.json.sig",
-          }
-          assets = {asset["name"]: asset for asset in release["assets"]}
-          missing = sorted(expected - set(assets))
-          unexpected = sorted(set(assets) - expected)
-          if missing or unexpected:
-              raise SystemExit(f"release assets differ from the contract: missing={missing}, unexpected={unexpected}")
-          unavailable = sorted(
-              name for name in expected
-              if assets[name].get("state") != "uploaded" or assets[name].get("size", 0) <= 0
-          )
-          if unavailable:
-              raise SystemExit(f"release assets are not fully uploaded: {unavailable}")
-          with open(manifest_path, encoding="utf-8") as source:
-              manifest = json.load(source)
-          if manifest.get("version") != version or not manifest.get("build_id"):
-              raise SystemExit("manifest.json does not name this release version and build id")
-          for key in (
-              "x86_64-unknown-linux-gnu/cli",
-              "aarch64-unknown-linux-gnu/cli",
-              "aarch64-apple-darwin/cli",
-              "x86_64-pc-windows-msvc/cli",
-              "desktop/latest.yml",
-              f"desktop/Neha-Setup-{version}.exe",
-              f"desktop/Neha-Setup-{version}.exe.blockmap",
-              "desktop/latest-mac.yml",
-              f"desktop/Neha-{version}-mac-arm64.zip",
-              f"desktop/Neha-{version}-mac-arm64.zip.blockmap",
-              # The installers a browser or a phone downloads directly. The
-              # `.dmg` file carries no other checksum, so the signed manifest is
-              # the one place an Operator or `neha downloads sync` verifies it.
-              "client/macos-arm64",
-              "client/android",
-          ):
-              if key not in manifest.get("artifacts", {}):
-                  raise SystemExit(f"manifest.json is missing the {key} artifact")
-          body = release.get("body") or ""
-          if expected_prerelease and "neha deployment backup" not in body:
-              raise SystemExit("a Beta release needs the preview backup warning and neha deployment backup command")
-          if not body.strip():
-              raise SystemExit(f"release {tag} has no release notes")
-          print(f"verified {len(expected)} assets and the release notes for {tag}")
-          PY
+          python3 scripts/verify_release_draft.py \
+            --release-json "$RUNNER_TEMP/neha-release.json" \
+            --manifest "$RUNNER_TEMP/manifest.json" \
+            --tag "$TAG" \
+            --version "$VERSION" \
+            --prerelease "$PRERELEASE" \
+            --build-id "$BUILD_ID"
 
       - name: Summarize draft-only verification run
         if: needs.validate.outputs.keep_draft == 'true'
@@ -1824,3 +1757,20 @@ jobs:
             -f "client_payload[image_tag]=${VERSION}" \
             -F "client_payload[prerelease]=${PRERELEASE}" \
             -F "client_payload[latest]=${LATEST}"
+
+  distribute-cdn:
+    name: Distribute release to CDN
+    needs: [validate, publish]
+    if: needs.validate.outputs.keep_draft != 'true' && vars.NEHA_RELEASE_BASE_URL != ''
+    permissions:
+      contents: read
+      actions: read
+    uses: $/.github/workflows/distribute-cdn.yml
+    with:
+      tag: ${{ needs.validate.outputs.tag }}
+      update_latest: true
+    secrets:
+      RELEASE_R2_BUCKET: ${{ secrets.RELEASE_R2_BUCKET }}
+      RELEASE_R2_ENDPOINT: ${{ secrets.RELEASE_R2_ENDPOINT }}
+      RELEASE_R2_ACCESS_KEY_ID: ${{ secrets.RELEASE_R2_ACCESS_KEY_ID }}
+      RELEASE_R2_SECRET_ACCESS_KEY: ${{ secrets.RELEASE_R2_SECRET_ACCESS_KEY }}

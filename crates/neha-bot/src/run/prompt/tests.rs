@@ -1644,8 +1644,12 @@ fn every_guide_body_fits_and_names_only_real_tools() {
         "draft",
         "ready",
         "claimed",
+        "in_progress",
+        "blocked",
         "state",
         "start_run",
+        // Cross-container read parameter named in the `collaboration` guide.
+        "group",
         // Interactive widget fields and runtime terms used by the
         // `visual-page` guide.
         "visual-page",
@@ -4429,6 +4433,70 @@ fn a_granted_read_only_ssh_computer_is_marked_in_the_computer_list() {
     assert!(
         text.contains("(ssh, POSIX sh)"),
         "each Computer names its shell family: {text}"
+    );
+    assert!(
+        text.contains(
+            "If a requested Computer is offline or unavailable, report that honestly instead of substituting another Computer's results."
+        ),
+        "the multi-computer list forbids substituting another Computer's results: {text}"
+    );
+}
+
+#[test]
+fn a_single_computer_run_gets_no_multi_computer_prompt() {
+    let fixture = fixture(false, false);
+    let state = neha_record::state::SharedState::from_state(fixture.state.hot().clone());
+    assert!(
+        multi_computer_prompt(&state, fixture.run, fixture.bot, None).is_none(),
+        "a single-Computer Run adds no multi-Computer prompt or tokens"
+    );
+}
+
+#[test]
+fn an_owner_schedule_automation_sees_a_granted_computer_in_its_prompt() {
+    let mut fixture = fixture(false, false);
+    let pluto = Id::new();
+    let mut view = fixture.state.computers[&fixture.computer].clone();
+    view.id = pluto;
+    view.name = "pluto".to_owned();
+    view.kind = "local".to_owned();
+    view.working_dir = "/data".to_owned();
+    fixture.state.computers.insert(pluto, view);
+    fixture.state.computer_order.push(pluto);
+    fixture.state.computer_grants.insert((pluto, fixture.bot));
+    let work = Id::new();
+    let mut automation: neha_record::state::AutomationView = serde_json::from_value(json!({
+        "work": work,
+        "bot": fixture.bot,
+        "conversation": fixture.chat,
+        "creator": fixture.owner,
+        "name": "pluto disk check",
+        "trigger": {"kind": "schedule", "every_seconds": 3600},
+        "prompt": "Check pluto's disks.",
+        "time_zone": "UTC",
+        "paused": false,
+        "done": false,
+        "next_due": null,
+        "failures": 0,
+        "seq": "1",
+    }))
+    .expect("an Automation view");
+    automation.prompt_author = Some(fixture.owner);
+    fixture.state.automation.insert(work, automation);
+    {
+        let run = fixture.state.runs.get_mut(&fixture.run).unwrap();
+        run.origin = RunOrigin::Automation;
+        run.automation = Some(work);
+        run.automation_scheduled_at = Some(Timestamp::UNIX_EPOCH);
+        run.quiet = false;
+        run.external_taint = None;
+    }
+    let state = neha_record::state::SharedState::from_state(fixture.state.hot().clone());
+    let text = multi_computer_prompt(&state, fixture.run, fixture.bot, None)
+        .expect("the clean Schedule Automation lists the granted Computer");
+    assert!(
+        text.contains("pluto") && text.contains("Granted:"),
+        "the Automation prompt names pluto: {text}"
     );
 }
 
@@ -7678,7 +7746,7 @@ fn tracked_work_pointer_matches_self_containers_owner_chat_gate() {
 }
 
 #[test]
-fn task_context_formats_draft_and_claimed_and_appends_without_mutating_prefix() {
+fn task_context_covers_five_states_and_appends_without_mutating_prefix() {
     let task_id = Id::new();
     let make_task = |state: TaskState, title: Option<&str>| neha_record::state::TaskView {
         task: task_id,
@@ -7697,43 +7765,68 @@ fn task_context_formats_draft_and_claimed_and_appends_without_mutating_prefix() 
         external_taint: None,
         created: Timestamp::now(),
         changed_seq: Seq::ZERO,
+        state_reason: None,
+        state_history: None,
     };
 
     let draft = format_task_context(&make_task(TaskState::Draft, Some("Mobile\ndetails")))
         .expect("draft task gets context");
     assert!(draft.starts_with(TASK_CONTEXT_PREFIX));
     assert!(draft.contains(&format!("\"Mobile\\ndetails\" ({task_id})")));
-    assert!(draft.contains("`draft` (alignment & shaping)"));
+    assert!(draft.contains("`draft` (not started)"));
     assert!(draft.contains(&format!(
-        "task_set_state(task=\"{task_id}\", state=\"ready\")"
+        "task_set_state(task=\"{task_id}\", state=\"in_progress\")"
     )));
+
+    let blocked_call =
+        format!("task_set_state(task=\"{task_id}\", state=\"blocked\", reason=\"...\")");
+    let complete_call = format!("task_complete(task=\"{task_id}\")");
+    let reopen_call = format!("task_set_state(task=\"{task_id}\", state=\"in_progress\")");
+    let draft_call = format!("task_set_state(task=\"{task_id}\", state=\"draft\")");
 
     let claimed_untitled =
         format_task_context(&make_task(TaskState::Claimed, None)).expect("claimed task");
-    assert!(claimed_untitled.contains(&format!("Task ({task_id}) is `claimed`")));
-    assert!(claimed_untitled.contains(&format!(
-        "task_set_state(task=\"{task_id}\", state=\"draft\")"
+    assert!(claimed_untitled.starts_with(TASK_CONTEXT_PREFIX));
+    assert!(claimed_untitled.contains(&format!("Task ({task_id}) is in progress.")));
+    assert!(claimed_untitled.contains("Ending this turn does not complete the Task"));
+    assert!(claimed_untitled.contains(&blocked_call));
+    assert!(claimed_untitled.contains(&complete_call));
+    assert!(claimed_untitled.contains(&draft_call));
+
+    let in_progress = format_task_context(&make_task(TaskState::InProgress, Some("In flight")))
+        .expect("in_progress task");
+    assert!(in_progress.contains(&format!("Task \"In flight\" ({task_id}) is in progress.")));
+    assert!(in_progress.contains("Ending this turn does not complete the Task"));
+    assert!(in_progress.contains(&blocked_call));
+    assert!(in_progress.contains(&complete_call));
+
+    let mut blocked_reason = make_task(TaskState::Blocked, Some("Waiting on approval"));
+    blocked_reason.state_reason = Some("Waiting on owner D1-D2".to_owned());
+    let blocked_reason_ctx = format_task_context(&blocked_reason).expect("blocked task");
+    assert!(blocked_reason_ctx.contains(&format!(
+        "Task \"Waiting on approval\" ({task_id}) is `blocked` (needs attention)."
     )));
+    assert!(blocked_reason_ctx.contains("Reason: \"Waiting on owner D1-D2\"."));
+    assert!(blocked_reason_ctx.contains(&blocked_call));
+    assert!(blocked_reason_ctx.contains(&complete_call));
 
-    let mut blocked_active = make_task(TaskState::Blocked, Some("Waiting on subagent"));
-    blocked_active.active_run = Some(Id::new());
-    let blocked_active_ctx =
-        format_task_context(&blocked_active).expect("active blocked task keeps claimed anchor");
-    assert!(blocked_active_ctx.contains("`claimed` (delegated delivery)"));
+    let blocked_plain = format_task_context(&make_task(TaskState::Blocked, Some("Waiting")))
+        .expect("blocked task without a reason");
+    assert!(blocked_plain.contains("`blocked` (needs attention)."));
+    assert!(!blocked_plain.contains("Reason:"));
 
-    let mut blocked_claimed = make_task(TaskState::Blocked, Some("Waiting on approval"));
-    blocked_claimed.claimed_by = Some(Id::new());
-    let blocked_claimed_ctx =
-        format_task_context(&blocked_claimed).expect("claimed blocked task keeps claimed anchor");
-    assert!(blocked_claimed_ctx.contains("`claimed` (delegated delivery)"));
+    let completed = format_task_context(&make_task(TaskState::Completed, Some("Done")))
+        .expect("completed task");
+    assert!(completed.contains(&format!("Task \"Done\" ({task_id}) is `completed`.")));
+    assert!(completed.contains("thanking you or asking a brief follow-up"));
+    assert!(completed.contains("keep it completed"));
+    assert!(completed.contains(&reopen_call));
 
     for inactive in [
         TaskState::Ready,
         TaskState::Waiting,
-        TaskState::Blocked,
-        TaskState::Completed,
-        TaskState::Canceled,
         TaskState::Failed,
+        TaskState::Canceled,
     ] {
         assert_eq!(
             format_task_context(&make_task(inactive, Some("Other"))),
@@ -7741,6 +7834,11 @@ fn task_context_formats_draft_and_claimed_and_appends_without_mutating_prefix() 
             "state {inactive:?} should not emit a Task context anchor"
         );
     }
+
+    // The dynamic anchor never changes the static system prompt bytes.
+    let static_prompt = prompt(&fixture(false, false));
+    assert!(!static_prompt.contains(TASK_CONTEXT_PREFIX));
+    assert!(static_prompt.chars().count() <= 6_600);
 
     // User text mentioning `[Task context]` must not suppress appending the real anchor,
     // and appending the exact anchor twice stays idempotent.
@@ -7780,6 +7878,77 @@ fn task_context_formats_draft_and_claimed_and_appends_without_mutating_prefix() 
         assistant_tail[2].content.as_deref(),
         Some(claimed_untitled.as_str())
     );
+}
+
+#[test]
+fn task_reminder_state_fires_at_interval_skips_when_updated_and_reanchors_on_compaction() {
+    let task_id = Id::new();
+    let make_task = |state: TaskState, seq: i64| neha_record::state::TaskView {
+        task: task_id,
+        group: Id::new(),
+        root_message: Id::new(),
+        origin_message: None,
+        external_taint: None,
+        thread: Id::new(),
+        title: Some("Design\npolish".to_owned()),
+        owner: Id::new(),
+        assignee: None,
+        tags: Vec::new(),
+        needs: Vec::new(),
+        state,
+        active_run: None,
+        claimed_by: None,
+        created: Timestamp::UNIX_EPOCH,
+        changed_seq: Seq::from_i64(seq).expect("seq"),
+        state_reason: None,
+        state_history: None,
+    };
+
+    let mut tracker = TaskReminderState::new(3, Some(Seq::from_i64(10).expect("seq")));
+    tracker.note_step();
+    tracker.note_step();
+    assert!(!tracker.should_check());
+    tracker.note_step();
+    assert!(tracker.should_check());
+
+    // Unchanged seq after 3 steps emits one concise reminder and resets the counter.
+    let reminder = tracker
+        .evaluate(Some(&make_task(TaskState::Draft, 10)))
+        .expect("stale draft emits reminder");
+    assert!(reminder.starts_with(TASK_REMINDER_PREFIX));
+    assert!(reminder.contains("\"Design\\npolish\""));
+    assert!(reminder.contains("state=\"in_progress\""));
+    assert!(reminder.contains("do not save it to Memory or Skills"));
+    assert!(!tracker.should_check());
+
+    // Advancing changed_seq before the next check suppresses redundant reminders.
+    for _ in 0..3 {
+        tracker.note_step();
+    }
+    assert!(tracker.should_check());
+    assert_eq!(
+        tracker.evaluate(Some(&make_task(TaskState::InProgress, 15))),
+        None
+    );
+
+    // Compaction forces a one-shot re-anchor even when changed_seq moved or few steps elapsed.
+    tracker.note_compacted();
+    assert!(tracker.should_check());
+    let after_compact = tracker
+        .evaluate(Some(&make_task(TaskState::InProgress, 16)))
+        .expect("compaction re-anchors live task state");
+    assert!(after_compact.contains("`in_progress`"));
+    assert!(after_compact.contains(&format!("task_complete(task=\"{task_id}\")")));
+    assert!(!tracker.should_check());
+
+    // Terminal or untracked states stay silent.
+    tracker.note_compacted();
+    assert_eq!(
+        tracker.evaluate(Some(&make_task(TaskState::Completed, 20))),
+        None
+    );
+    tracker.note_compacted();
+    assert_eq!(tracker.evaluate(None), None);
 }
 
 #[test]

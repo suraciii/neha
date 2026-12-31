@@ -6,9 +6,9 @@ import type { QuotaStatusResult, SpaceQuotaGetResult, UsageSummaryResult } from 
 import type { DeploymentMode } from "./deployment";
 import type { FlagReason, FlagStage, LabsScope } from "./flags";
 import type { PathStyle } from "./folder";
-import type { ActionStatus, ApprovalMode, ApprovalReason, ApprovalScope, Author, AutomationOutcome, BotAccess, Caution, GroupBotSubscription, GroupPrincipal, GroupRole, InFlightMode, McpScope, McpTransport, MemoryKind, MemoryScope, MemorySourceKind, NotificationScope, OAuthTokenAuthMethod, OutgoingDraft, OutgoingDraftValues, PageAccess, PlanEntry, QuestionDecision, RealtimeDialogKind, RuleEffect, RunOrigin, RunStatus, SkillFile, SkillLibrary, SkillSaveReason, SkillScript, SpeechRole, TaskState, VaultBots, VaultKind, VaultSchema, VaultTemplate, VaultVariable, WebhookAuthMode } from "./record";
+import type { ActionStatus, ApprovalApp, ApprovalMode, ApprovalReason, ApprovalScope, Author, AutomationOutcome, BotAccess, Caution, GroupBotSubscription, GroupPrincipal, GroupRole, InFlightMode, McpScope, McpTransport, MemoryKind, MemoryScope, MemorySourceKind, NotificationScope, OAuthTokenAuthMethod, OutgoingDraft, OutgoingDraftValues, PageAccess, PlanEntry, QuestionDecision, RealtimeDialogKind, RuleEffect, RunOrigin, RunStatus, SkillFile, SkillLibrary, SkillSaveReason, SkillScript, SpeechRole, TaskState, VaultBots, VaultKind, VaultSchema, VaultTemplate, VaultVariable, WebhookAuthMode } from "./record";
 import type { ApprovalAudienceView, ApprovalExceptionView, ApprovalReviewContext, AutomationView, BotUsage, BotView, ChatView, ComputerAccess, ComputerFeature, ComputerMcpServerConfig, ComputerUpdateCapability, ComputerUpdateStatus, ComputerView, MessageView, QuestionView, RunWaitView, StepView, TaskView, UserView } from "./state";
-import type { BotPicture, BotResponseMode, FileSummary, LibraryPageCursor, LibraryPinKey, LibraryPinKind, McpOAuthClientSource, McpOAuthClientView, ModelFieldSources, ModelOverrides, ModelSource, PagePublicLinkView, PageSummary, ProviderDiscoveryMode, ProviderProtocol, Thinking, ThinkingLevel } from "./surface";
+import type { BotPicture, BotResponseMode, FileSummary, LibraryPageCursor, LibraryPinKey, LibraryPinKind, McpOAuthClientSource, McpOAuthClientView, ModelFieldSources, ModelOverrides, ModelSource, PagePublicLinkView, PageSummary, ProviderDiscoveryMode, ProviderProtocol, Thinking, ThinkingLevel, WindowPreviewView } from "./surface";
 import type { BotTemplateSummary, TemplateSecretHit } from "./template";
 import type { ModelPricing, ProviderScope, Usage } from "./usage";
 
@@ -74,6 +74,10 @@ summary: string,
  * Why the run asks.
  */
 reason: ApprovalReason,
+/**
+ * The resolved application an AppAccess or AppForeground card asks about.
+ */
+app?: ApprovalApp | null,
 /**
  * Whether a command form defeated the rules and forced the ask.
  */
@@ -1367,6 +1371,72 @@ revoked_at?: string,
  * stored.
  */
 snapshot?: string, };
+
+/**
+ * The Threads one Container holds, as a Bot's `neha thread list` reads them.
+ */
+export type BotThreadListResult = {
+/**
+ * The Threads, most recently active first.
+ */
+threads: Array<BotThreadSummary>,
+/**
+ * Whether older Threads exist beyond this page.
+ */
+has_more: boolean,
+/**
+ * The cursor to pass as `before_seq` for the next page.
+ */
+next_before_seq?: number, };
+
+/**
+ * One Thread as a Bot's `neha thread list` reads it.
+ */
+export type BotThreadSummary = {
+/**
+ * The Thread's identifier, which is its Root Message.
+ */
+thread: string,
+/**
+ * The Root Message's bounded preview.
+ */
+preview: string,
+/**
+ * How many replies the Thread holds.
+ */
+reply_count: number,
+/**
+ * When the Thread last received a Message.
+ */
+last_activity: string,
+/**
+ * The cursor of the Thread's last Message.
+ */
+last_activity_seq: number,
+/**
+ * The Root Message's writer kind, when known.
+ */
+author_kind?: string,
+/**
+ * The Root Message's writer display name, when known.
+ */
+author_name?: string,
+/**
+ * When the Root Message was recorded, when known.
+ */
+created?: string,
+/**
+ * The Task whose work log this Thread is, when one names it.
+ */
+task?: string,
+/**
+ * That Task's live state.
+ */
+task_state?: TaskState,
+/**
+ * That Task's live title, when it has one.
+ */
+task_title?: string, };
 
 /**
  * The Bot a `bot_update` changed.
@@ -4451,6 +4521,10 @@ position?: number,
  */
 busy_elsewhere?: boolean,
 /**
+ * The Run's process-local application window previews, when any exist.
+ */
+window_previews?: Array<WindowPreviewView>,
+/**
  * Whether the answer was bounded.
  */
 truncated?: boolean, };
@@ -5642,6 +5716,8 @@ export type CommandResultMap = {
   computer_set_update_policy: ComputerView;
   computer_apply_update: ComputerView;
   computer_execution_policy_set: ComputerView;
+  computer_app_grant_revoke: ComputerView;
+  computer_app_foreground_policy_set: ComputerView;
   computer_permission_request: ComputerPermissionRequestResult;
   computer_mcp_config_get: ComputerMcpConfigResult;
   computer_mcp_config_set: ComputerMcpConfigResult;
@@ -5702,6 +5778,7 @@ export type CommandResultMap = {
   task_show: TaskView;
   task_cancel: TaskStateResult;
   task_reopen: TaskStateResult;
+  task_complete: TaskStateResult;
   board_create: BoardResult;
   board_grant_set: BoardResult;
   board_grant_revoke: BoardResult;

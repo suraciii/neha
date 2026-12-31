@@ -207,15 +207,15 @@ impl Conversation {
     /// Sends audio to the open transcription session, counting what a
     /// continuous stream sent for its ledger settlement.
     fn send_stt_audio(&mut self, bytes: &[u8]) {
-        if let Some(session) = &self.stt_session {
-            session.send_pcm16(bytes);
-            if self.stt_continuous {
-                self.utterance.stream.audio_bytes = self
-                    .utterance
-                    .stream
-                    .audio_bytes
-                    .saturating_add(bytes.len() as u64);
-            }
+        if let Some(session) = &self.stt_session
+            && session.send_pcm16(bytes)
+            && self.stt_continuous
+        {
+            self.utterance.stream.audio_bytes = self
+                .utterance
+                .stream
+                .audio_bytes
+                .saturating_add(bytes.len() as u64);
         }
     }
 
@@ -773,8 +773,7 @@ impl Conversation {
                     // Audio kept while the handshake was in flight is the
                     // session's opening audio; the rolling window stays so a
                     // speech start can claim the audio before it too.
-                    if !self.stt_prebuffer.is_empty() {
-                        session.send_pcm16(&self.stt_prebuffer);
+                    if !self.stt_prebuffer.is_empty() && session.send_pcm16(&self.stt_prebuffer) {
                         self.utterance.stream.audio_bytes = self
                             .utterance
                             .stream
@@ -839,8 +838,7 @@ impl Conversation {
     fn accept_streaming_session(&mut self, mut session: RealtimeSttSession, generation: u64) {
         // The session's events reach the loop through a forwarder, so the
         // loop keeps the session itself to feed audio.
-        let mut receiver =
-            std::mem::replace(session.events(), mpsc::unbounded_channel::<SttEvent>().1);
+        let mut receiver = std::mem::replace(session.events(), mpsc::channel::<SttEvent>(1).1);
         let events = self.events.clone();
         tokio::spawn(async move {
             while let Some(event) = receiver.recv().await {
@@ -1014,8 +1012,10 @@ impl Conversation {
             self.utterance.tail_deadline = None;
             if text.trim().is_empty() {
                 self.utterance.reset();
-                self.acknowledge_empty_transcript().await;
-                self.settle_listening().await;
+                if !matches!(self.state, Some("speaking" | "thinking" | "working")) {
+                    self.acknowledge_empty_transcript().await;
+                    self.settle_listening().await;
+                }
                 return;
             }
             if self.state == Some("speaking") {
@@ -1157,8 +1157,10 @@ impl Conversation {
             self.acknowledge_empty_transcript().await;
             self.settle_listening().await;
         } else if self.utterance.continuation_open {
-            self.utterance.continuation_open = false;
             self.utterance.reset();
+            if matches!(self.state, Some("speaking" | "thinking" | "working")) {
+                return;
+            }
             self.acknowledge_empty_transcript().await;
             self.settle_listening().await;
         }

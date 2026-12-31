@@ -1490,6 +1490,8 @@ async fn bot_file_download_contract(fixture: &Fixture) {
             run: private_run,
             acting: base.owner.account.id,
             expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            space_id: String::new(),
+            hard_expires: None,
         });
     let response = bot_file_get(fixture, &private_token, private_file).await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -1528,6 +1530,8 @@ async fn bot_file_download_contract(fixture: &Fixture) {
             run: group_run,
             acting: base.owner.account.id,
             expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            space_id: String::new(),
+            hard_expires: None,
         });
     let response = bot_file_get(fixture, &group_token, group_file).await;
     assert_eq!(response.status(), StatusCode::OK);
@@ -2988,6 +2992,127 @@ async fn group_image_contract(fixture: &Fixture, base: &Base) {
         StatusCode::NOT_FOUND,
         "a Group reader cannot read another User's action picture"
     );
+    let finished = Timestamp::now();
+    let jpeg: Arc<[u8]> = Arc::from([0xff, 0xd8, 0xff, 0xd9]);
+    let preview_computer = Id::new();
+    let insert_preview = |window: &str| {
+        let mut cache = fixture
+            .running()
+            .command_context()
+            .runtime()
+            .lock()
+            .unwrap();
+        cache.window_previews.upsert(
+            run,
+            preview_computer,
+            crate::state::window_preview::WindowPreviewUpdate {
+                app_id: "com.example.notes".to_owned(),
+                app_name: "Notes".to_owned(),
+                window_title: Some(window.to_owned()),
+                window_id: Some(window.to_owned()),
+                fallback_key: format!("com.example.notes:{window}"),
+                state: neha::surface::WindowPreviewState::Acted,
+                picture: Some(Arc::clone(&jpeg)),
+            },
+            finished,
+            crate::state::window_preview::PreviewRunLifetime::Finished(finished),
+        );
+        cache
+            .window_previews
+            .list(run)
+            .into_iter()
+            .find(|preview| preview.window_title.as_deref() == Some(window))
+            .and_then(|preview| preview.id)
+            .expect("the cached window has a picture id")
+    };
+    let preview = insert_preview("Inbox");
+    let preview_path = format!("/api/runs/{run}/window-previews/{preview}");
+    assert_eq!(
+        reqwest::Client::new()
+            .get(format!("{}{preview_path}", fixture.running().url()))
+            .send()
+            .await
+            .unwrap()
+            .status(),
+        StatusCode::UNAUTHORIZED,
+        "the preview route requires a session"
+    );
+    for invalid in [
+        format!("/api/runs/not-an-id/window-previews/{preview}"),
+        format!("/api/runs/{run}/window-previews/not-an-id"),
+        format!("/api/runs/{}/window-previews/{preview}", Id::new()),
+        format!("/api/runs/{run}/window-previews/{}", Id::new()),
+    ] {
+        assert_eq!(
+            http_get(fixture, &base.owner, &invalid).await.status(),
+            StatusCode::NOT_FOUND,
+            "invalid, missing, and unknown previews are indistinguishable"
+        );
+    }
+    let picture = http_get(fixture, &base.owner, &preview_path).await;
+    assert_eq!(picture.status(), StatusCode::OK);
+    assert_eq!(picture.headers()["content-type"], "image/jpeg");
+    assert_eq!(picture.headers()["cache-control"], "private, no-store");
+    assert!(!picture.headers().contains_key("etag"));
+    assert!(!picture.headers().contains_key("accept-ranges"));
+    assert_eq!(picture.bytes().await.unwrap(), jpeg.as_ref());
+    assert_eq!(
+        http_get(fixture, &base.member, &preview_path)
+            .await
+            .status(),
+        StatusCode::NOT_FOUND,
+        "a Group reader cannot read another User's window preview"
+    );
+    let unconditionally = reqwest::Client::new()
+        .get(format!("{}{preview_path}", fixture.running().url()))
+        .bearer_auth(&base.owner.token)
+        .header("range", "bytes=0-1")
+        .header("if-none-match", "\"stale\"")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(unconditionally.status(), StatusCode::OK);
+    assert!(!unconditionally.headers().contains_key("etag"));
+    assert!(!unconditionally.headers().contains_key("content-range"));
+    assert_eq!(unconditionally.bytes().await.unwrap(), jpeg.as_ref());
+    for window in ["Drafts", "Sent", "Archive", "Trash"] {
+        let _ = insert_preview(window);
+    }
+    assert_eq!(
+        http_get(fixture, &base.owner, &preview_path).await.status(),
+        StatusCode::NOT_FOUND,
+        "the fifth window evicts the least-recently-used picture"
+    );
+    let retained = insert_preview("Retained");
+    let retained_path = format!("/api/runs/{run}/window-previews/{retained}");
+    let expired = Timestamp::from_microseconds(
+        finished.as_microseconds()
+            + i64::try_from(crate::state::window_preview::WINDOW_PREVIEW_TTL.as_micros()).unwrap()
+            + 1,
+    )
+    .unwrap();
+    assert!(
+        fixture
+            .running()
+            .command_context()
+            .runtime()
+            .lock()
+            .unwrap()
+            .window_previews
+            .prune(expired, |_| {
+                crate::state::window_preview::PreviewRunLifetime::Finished(finished)
+            })
+            .contains(&run)
+    );
+    assert_eq!(
+        http_get(fixture, &base.owner, &retained_path)
+            .await
+            .status(),
+        StatusCode::NOT_FOUND,
+        "an expired terminal preview is no longer served"
+    );
+    let retained = insert_preview("Retained");
+    let retained_path = format!("/api/runs/{run}/window-previews/{retained}");
     fixture
         .append(
             vec![draft(
@@ -3003,6 +3128,13 @@ async fn group_image_contract(fixture: &Fixture, base: &Base) {
         http_get(fixture, &base.owner, &path).await.status(),
         StatusCode::NOT_FOUND,
         "a deleted Group closes its terminal picture history"
+    );
+    assert_eq!(
+        http_get(fixture, &base.owner, &retained_path)
+            .await
+            .status(),
+        StatusCode::NOT_FOUND,
+        "a deleted Group closes terminal window previews too"
     );
     assert!(
         fixture

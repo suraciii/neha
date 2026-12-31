@@ -11,7 +11,6 @@ import type { SpaceLimitsPatch, SpaceLimitsSaveResult } from "../../model/store"
 import "./ConcurrencyLimitsFold.css";
 
 const HARD_MAX_RUNS_PER_BOT = 64;
-const HARD_MAX_SUBAGENTS = 64;
 const HARD_MAX_AUTOMATIONS = 100;
 
 function parseDraft(draft: string, ceiling: number): number | null {
@@ -31,22 +30,20 @@ export interface ConcurrencyLimitsFoldProps {
   onSetSpaceLimits?: (patch: SpaceLimitsPatch) => Promise<SpaceLimitsSaveResult>;
 }
 
-// The Space's three hot-reloadable concurrency limits plus, for administrators,
+// The Space's hot-reloadable concurrency limits plus, for administrators,
 // live occupancy. The read-only list keeps the everyday surface quiet; edits
 // open inline and send only the fields that changed so two admins never
-// overwrite each other.
+// overwrite each other. The internal background-work limit is not shown here
+// and is never sent, so saving leaves an operator's value untouched.
 export default function ConcurrencyLimitsFold(props: ConcurrencyLimitsFoldProps) {
   const idBase = createUniqueId();
   const runsId = `${idBase}-runs`;
-  const subagentsId = `${idBase}-subagents`;
   const automationsId = `${idBase}-automations`;
 
   const [editing, setEditing] = createSignal(false);
   const [runsDraft, setRunsDraft] = createSignal("");
-  const [subagentsDraft, setSubagentsDraft] = createSignal("");
   const [automationsDraft, setAutomationsDraft] = createSignal("");
   const [runsTouched, setRunsTouched] = createSignal(false);
-  const [subagentsTouched, setSubagentsTouched] = createSignal(false);
   const [automationsTouched, setAutomationsTouched] = createSignal(false);
   const [saving, setSaving] = createSignal(false);
 
@@ -59,21 +56,15 @@ export default function ConcurrencyLimitsFold(props: ConcurrencyLimitsFoldProps)
 
   const limits = () => props.limits;
   const runsEntry = () => limits().max_concurrent_runs_per_bot;
-  const subagentsEntry = () => limits().max_concurrent_subagents;
   const automationsEntry = () => limits().automations_concurrent;
   const canEdit = () => props.canEdit && props.onSetSpaceLimits !== undefined;
 
   const runsValue = () => parseDraft(runsDraft(), runsEntry().ceiling);
-  const subagentsValue = () => parseDraft(subagentsDraft(), subagentsEntry().ceiling);
   const automationsValue = () => parseDraft(automationsDraft(), automationsEntry().ceiling);
 
   const runsError = () =>
     editing() && runsValue() === null
       ? t("settings.concurrency.invalid", { max: runsEntry().ceiling })
-      : undefined;
-  const subagentsError = () =>
-    editing() && subagentsValue() === null
-      ? t("settings.concurrency.invalid", { max: subagentsEntry().ceiling })
       : undefined;
   const automationsError = () =>
     editing() && automationsValue() === null
@@ -82,14 +73,8 @@ export default function ConcurrencyLimitsFold(props: ConcurrencyLimitsFoldProps)
 
   const softWarning = () => {
     const runs = runsValue();
-    const subagents = subagentsValue();
     const automations = automationsValue();
-    return (
-      (runs !== null && runs > 8) ||
-      (subagents !== null && subagents > 8) ||
-      (runs !== null && subagents !== null && runs + subagents > 16) ||
-      (automations !== null && automations > 10)
-    );
+    return (runs !== null && runs > 8) || (automations !== null && automations > 10);
   };
 
   const automationsOverRuns = () => {
@@ -102,11 +87,6 @@ export default function ConcurrencyLimitsFold(props: ConcurrencyLimitsFoldProps)
     t("settings.concurrency.runs.hint", {
       max: runsEntry().ceiling,
       default: runsEntry().default,
-    });
-  const subagentsHint = () =>
-    t("settings.concurrency.subagents.hint", {
-      max: subagentsEntry().ceiling,
-      default: subagentsEntry().default,
     });
   const automationsHint = () => {
     const hint = t("settings.concurrency.automations.hint", {
@@ -124,10 +104,6 @@ export default function ConcurrencyLimitsFold(props: ConcurrencyLimitsFoldProps)
     if (runs !== null && runs !== runsEntry().value) {
       patch.max_concurrent_runs_per_bot = runs;
     }
-    const subagents = subagentsValue();
-    if (subagents !== null && subagents !== subagentsEntry().value) {
-      patch.max_concurrent_subagents = subagents;
-    }
     const automations = automationsValue();
     if (automations !== null && automations !== automationsEntry().value) {
       patch.automations_concurrent = automations;
@@ -137,28 +113,20 @@ export default function ConcurrencyLimitsFold(props: ConcurrencyLimitsFoldProps)
 
   function patchHasFields(patch: SpaceLimitsPatch): boolean {
     return (
-      patch.max_concurrent_runs_per_bot !== undefined ||
-      patch.max_concurrent_subagents !== undefined ||
-      patch.automations_concurrent !== undefined
+      patch.max_concurrent_runs_per_bot !== undefined || patch.automations_concurrent !== undefined
     );
   }
 
   function resetFields(): SpaceLimitsPatch {
     const patch: SpaceLimitsPatch = {};
     if (runsEntry().source === "space") patch.max_concurrent_runs_per_bot = null;
-    if (subagentsEntry().source === "space") patch.max_concurrent_subagents = null;
     if (automationsEntry().source === "space") patch.automations_concurrent = null;
     return patch;
   }
 
   const dirty = () => patchHasFields(changedFields());
   const canSave = () =>
-    !props.busy &&
-    !saving() &&
-    runsValue() !== null &&
-    subagentsValue() !== null &&
-    automationsValue() !== null &&
-    dirty();
+    !props.busy && !saving() && runsValue() !== null && automationsValue() !== null && dirty();
   const hasResetFields = () => patchHasFields(resetFields());
 
   // A concurrent update from another admin refreshes the untouched fields
@@ -167,12 +135,6 @@ export default function ConcurrencyLimitsFold(props: ConcurrencyLimitsFoldProps)
     () => (editing() && !runsTouched() ? runsEntry().value : null),
     (value) => {
       if (value !== null) setRunsDraft(String(value));
-    },
-  );
-  createEffect(
-    () => (editing() && !subagentsTouched() ? subagentsEntry().value : null),
-    (value) => {
-      if (value !== null) setSubagentsDraft(String(value));
     },
   );
   createEffect(
@@ -233,10 +195,8 @@ export default function ConcurrencyLimitsFold(props: ConcurrencyLimitsFoldProps)
   function beginEdit() {
     if (!canEdit() || props.busy) return;
     setRunsTouched(false);
-    setSubagentsTouched(false);
     setAutomationsTouched(false);
     setRunsDraft(String(runsEntry().value));
-    setSubagentsDraft(String(subagentsEntry().value));
     setAutomationsDraft(String(automationsEntry().value));
     setEditing(true);
   }
@@ -279,16 +239,6 @@ export default function ConcurrencyLimitsFold(props: ConcurrencyLimitsFoldProps)
           queued: live.queued_main,
         })
       : t("settings.concurrency.usage.runs", { running: live.running_main });
-  };
-  const subagentsUsage = () => {
-    const live = usage();
-    if (live === undefined) return null;
-    return live.queued_subagents > 0
-      ? t("settings.concurrency.usage.subagentsQueued", {
-          running: live.running_subagents,
-          queued: live.queued_subagents,
-        })
-      : t("settings.concurrency.usage.subagents", { running: live.running_subagents });
   };
   const automationsUsage = () => {
     const live = usage();
@@ -349,7 +299,6 @@ export default function ConcurrencyLimitsFold(props: ConcurrencyLimitsFoldProps)
     const current = limits();
     return t("settings.concurrency.summary", {
       runs: current.max_concurrent_runs_per_bot.value,
-      subagents: current.max_concurrent_subagents.value,
       automations: current.automations_concurrent.value,
     });
   };
@@ -406,18 +355,6 @@ export default function ConcurrencyLimitsFold(props: ConcurrencyLimitsFoldProps)
                   </span>
                 </DetailRow>
                 <DetailRow
-                  label={t("settings.concurrency.subagents.label")}
-                  note={limitNote(subagentsEntry(), HARD_MAX_SUBAGENTS)}
-                  class="detail-row--inline"
-                >
-                  <span class="settings-concurrency__value">
-                    <span class="settings-concurrency__number">{subagentsEntry().value}</span>
-                    <Show when={subagentsUsage()}>
-                      {(text) => <span class="settings-concurrency__usage">{text()}</span>}
-                    </Show>
-                  </span>
-                </DetailRow>
-                <DetailRow
                   label={t("settings.concurrency.automations.label")}
                   note={limitNote(automationsEntry(), HARD_MAX_AUTOMATIONS)}
                   class="detail-row--inline"
@@ -463,28 +400,6 @@ export default function ConcurrencyLimitsFold(props: ConcurrencyLimitsFoldProps)
                   onInput={(event) => {
                     setRunsTouched(true);
                     setRunsDraft(event.currentTarget.value);
-                  }}
-                />
-              </Field>
-              <Field
-                label={t("settings.concurrency.subagents.label")}
-                forId={subagentsId}
-                hint={subagentsHint()}
-                error={subagentsError()}
-              >
-                <Input
-                  id={subagentsId}
-                  type="number"
-                  min={1}
-                  max={subagentsEntry().ceiling}
-                  step="1"
-                  inputmode="numeric"
-                  name="max_concurrent_subagents"
-                  value={subagentsDraft()}
-                  ariaInvalid={subagentsValue() === null}
-                  onInput={(event) => {
-                    setSubagentsTouched(true);
-                    setSubagentsDraft(event.currentTarget.value);
                   }}
                 />
               </Field>

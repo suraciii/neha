@@ -1,12 +1,12 @@
 // The screen panel: a Chat with a Bot on a Hosted Computer offers it, opens on
 // the Bot's screen, and derives safe screen intent from restored Runs.
-import { fireEvent, waitFor } from "@solidjs/testing-library";
+import { fireEvent, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ScreenCallbacks } from "@/pages/chat/model/screen";
 import { emitComputerChanged, space } from "@/test/fakeSpace";
-import { element, openChat, record, useView } from "@/test/view";
+import { desktop, element, openChat, openComputerPanel, record, useView } from "@/test/view";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
@@ -41,6 +41,11 @@ beforeEach(() => {
   screenState.opened.length = 0;
   screenState.closed.length = 0;
   screenState.callbacks.length = 0;
+  const originalWarn = console.warn.bind(console);
+  vi.spyOn(console, "warn").mockImplementation((...args: unknown[]) => {
+    if (args[0] === "[neha:screen]") return;
+    originalWarn(...args);
+  });
 });
 
 describe("the screen panel", () => {
@@ -84,6 +89,39 @@ describe("the screen panel", () => {
     emitComputerChanged(space.hostedComputer.id);
     await waitFor(() => expect(view.container.querySelector(".chat__screen")).toBeNull());
     expect(view.container.querySelector(".screen")).toBeNull();
+  });
+
+  it("reports the Screen phase to the Computer panel and clears it on close", async () => {
+    desktop();
+    space.bot.computer = "p5";
+    const view = await openChat();
+    const panel = await openComputerPanel(view);
+    const openScreen = () => within(panel).getByRole("button", { name: /Open screen/ });
+
+    fireEvent.click(openScreen());
+    await waitFor(() => expect(screenState.callbacks).toHaveLength(1));
+    await waitFor(() => expect(within(panel).getByText("Screen is starting…")).toBeTruthy());
+
+    flush(() => screenState.callbacks[0]?.onState("live", null));
+    await waitFor(() => expect(within(panel).getByText("Screen is open")).toBeTruthy());
+    flush(() => screenState.callbacks[0]?.onState("failed", "disconnected"));
+    await waitFor(() => expect(within(panel).getByText("Screen unavailable")).toBeTruthy());
+
+    fireEvent.click(
+      within(view.getByLabelText("The Bot's screen")).getByRole("button", {
+        name: "Hide the screen",
+      }),
+    );
+    await waitFor(() => expect(view.queryByLabelText("The Bot's screen")).toBeNull());
+    await waitFor(() => expect(within(panel).getByText("Open screen")).toBeTruthy());
+    // A late callback from the closed panel does not repaint the row.
+    flush(() => screenState.callbacks[0]?.onState("live", null));
+    await waitFor(() => expect(within(panel).getByText("Open screen")).toBeTruthy());
+
+    // Reopening starts from the panel's starting phase, never a stale live one.
+    fireEvent.click(openScreen());
+    await waitFor(() => expect(screenState.callbacks).toHaveLength(2));
+    await waitFor(() => expect(within(panel).getByText("Screen is starting…")).toBeTruthy());
   });
 });
 

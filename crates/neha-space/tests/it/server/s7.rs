@@ -61,6 +61,7 @@ async fn answer_background_list(device: &mut Socket, id: u64, session: &str, own
             status: ActionStatus::Succeeded,
             output: ToolOutput::full(serde_json::to_string(&listed).unwrap()),
             picture: None,
+            ui_preview: None,
         },
     )
     .await;
@@ -74,6 +75,7 @@ async fn reply_process(device: &mut Socket, id: u64, reply: &Value) {
             status: ActionStatus::Succeeded,
             output: ToolOutput::full(serde_json::to_string(reply).unwrap()),
             picture: None,
+            ui_preview: None,
         },
     )
     .await;
@@ -357,6 +359,7 @@ async fn a_chat_drives_an_installed_coding_cli_to_build_verify_and_deliver_a_sma
                         status: ActionStatus::Succeeded,
                         output: ToolOutput::full(serde_json::to_string(&listed).unwrap()),
                         picture: None,
+                        ui_preview: None,
                     },
                 )
                 .await;

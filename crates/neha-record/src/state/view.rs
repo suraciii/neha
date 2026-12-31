@@ -512,6 +512,22 @@ pub struct BotUsage {
     pub cache_savings_micro_usd: u64,
 }
 
+/// One application a Local Computer's owner allowed its Bots to observe and
+/// operate.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "state.ts")]
+pub struct ComputerAppGrantView {
+    /// The application's canonical id.
+    pub app_id: String,
+    /// The application's name for its owner.
+    pub app_name: String,
+    /// Whether the grant also allows bringing the application to the
+    /// foreground.
+    pub allow_foreground: bool,
+    /// When the owner first allowed the application.
+    pub granted_at: Timestamp,
+}
+
 /// A Computer.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "state.ts")]
@@ -646,6 +662,20 @@ pub struct ComputerView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub execution_policy: Option<neha::record::LocalExecutionPolicy>,
+    /// The applications this Local Computer's owner allowed its Bots to
+    /// observe and operate.
+    ///
+    /// The projection records the owner's grants. A non-Local Computer, and a
+    /// reader who is not the owner, read it empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub app_grants: Vec<ComputerAppGrantView>,
+    /// Whether bringing an application to the foreground asks first.
+    ///
+    /// The projection records the owner's explicit choice. A record written
+    /// before the choice existed reads `None`, which means asking first.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub require_foreground_consent: Option<bool>,
     /// Whether the Space may update this Local Computer without asking.
     ///
     /// The projection records the owner's explicit choice. A record written
@@ -1084,6 +1114,41 @@ pub struct TaskView {
     pub created: Timestamp,
     /// The record position that last changed it.
     pub changed_seq: Seq,
+    /// Why the Task is in its current state, when the transition gave one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub state_reason: Option<String>,
+    /// The Task's bounded state-change timeline, hydrated by `task_show` only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub state_history: Option<Vec<TaskStateTransition>>,
+}
+
+/// One entry in a Task's state-change timeline.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "state.ts")]
+#[serde(rename_all = "snake_case")]
+pub struct TaskStateTransition {
+    /// The record position of the transition.
+    pub seq: Seq,
+    /// When the Space recorded it.
+    pub at: Timestamp,
+    /// The state before the transition, absent for creation.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub from: Option<neha::record::TaskState>,
+    /// The state after the transition.
+    pub to: neha::record::TaskState,
+    /// Who initiated it.
+    pub source: neha::record::TaskTransitionSource,
+    /// The Bot or User that acted, when the record names one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub actor: Option<Id>,
+    /// Why it changed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub reason: Option<String>,
 }
 
 /// One Board's projected state.
@@ -1806,6 +1871,12 @@ pub struct ApprovalView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub transfer_from: Option<Id>,
+    /// The application this card asks about, when it asks to observe or
+    /// operate one; absent on every other card and in a record written before
+    /// application approvals existed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub app: Option<neha::record::ApprovalApp>,
     /// The Chat.
     pub chat: Id,
     /// The Thread that holds the waiting Run, when its request came from one.
@@ -1986,6 +2057,11 @@ pub struct ApprovalAudienceView {
     #[ts(as = "Option<Id>")]
     #[ts(optional)]
     pub computer: Id,
+    /// The application this card asks about, when it asks to observe or
+    /// operate one; absent on every other card.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub app: Option<neha::record::ApprovalApp>,
     /// The Subagent whose Run asks, when its Run is a Subagent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -2085,6 +2161,10 @@ pub struct ApprovalAudienceView {
     /// answer it. Derived for the reader-safe L3 notice.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub owner_only: bool,
+    /// Whether this reader may give a lasting answer to this card: the
+    /// machine's owner, on an application card that offers a lasting grant.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub can_last: bool,
 }
 
 /// A lasting rule a User gave a Bot.

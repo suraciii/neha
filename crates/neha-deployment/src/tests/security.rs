@@ -35,7 +35,7 @@ impl LocalFixture {
         let address = listener.local_addr().expect("an address");
         let base = format!("http://{address}");
         let origin = format!("http://localhost:{}", address.port());
-        let store = HostStore::open(directory.path())
+        let store = HostStore::open_fast_for_test(directory.path())
             .await
             .expect("the host store");
         let setup_token = "b".repeat(43);

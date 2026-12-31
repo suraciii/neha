@@ -52,3 +52,26 @@ export function computerCanControl(
     localComputerCanControl(computer, bot, accountId, localComputerId)
   );
 }
+
+// Whether a Local Computer takeover wait should present the direct "I've
+// handled it, continue" card instead of remote screen takeover: true when the
+// daemon has no remote screen control, or when the viewer is already sitting at
+// the same Local Computer (where remote viewing/control is intentionally off).
+export function localComputerNeedsDirectAssistance(
+  computer: Computer | null | undefined,
+  bot: Bot | null | undefined,
+  accountId: string,
+  localComputerId: string | null | undefined,
+  isLocalSpacePage = false,
+  accepted = false,
+): boolean {
+  if (computer?.kind !== "local") return false;
+  if (computerCanControl(computer, bot, accountId, localComputerId)) return false;
+  if (computer.owner !== accountId || bot?.owner !== accountId) return false;
+  if (computer.supports_local_control !== true) return true;
+  if (accepted) return false;
+  return (
+    (localComputerId != null && localComputerId === computer.id) ||
+    (isLocalSpacePage && computer.space === true)
+  );
+}

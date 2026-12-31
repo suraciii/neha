@@ -203,7 +203,11 @@ describe("useGroupWorkspace in a one-to-one Chat", () => {
       expect(waitingByThreadMock).not.toHaveBeenCalled();
       setGroup(group);
       flush();
-      expect(waitingByThreadMock).toHaveBeenCalledTimes(1);
+      expect(waitingByThreadMock).toHaveBeenCalled();
+      expect(waitingByThreadMock.mock.calls.at(-1)?.[0]).toMatchObject({
+        group,
+        summaries: expect.any(Array),
+      });
       expect(groupViewRequestMock).toHaveBeenCalledTimes(2);
       expect(reads.unreadThreads).toBeGreaterThan(0);
       expect(reads.messages).toBeGreaterThan(0);

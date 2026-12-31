@@ -22,6 +22,7 @@ final class NativeDirectBridgeFacade implements DirectBridgeFacade {
     private final Method apply;
     private final Method status;
     private final Method forget;
+    private final Method classifyError;
 
     private NativeDirectBridgeFacade(Class<?> nativeClass) throws NoSuchMethodException {
         this.pair = staticMethod(nativeClass, "pair", String.class, String.class, String.class, String.class);
@@ -30,6 +31,7 @@ final class NativeDirectBridgeFacade implements DirectBridgeFacade {
         this.apply = staticMethod(nativeClass, "applyGrant", String.class, String.class);
         this.status = staticMethod(nativeClass, "status");
         this.forget = staticMethod(nativeClass, "forget", String.class);
+        this.classifyError = staticMethod(nativeClass, "classifyError", Throwable.class);
     }
 
     /**
@@ -140,20 +142,28 @@ final class NativeDirectBridgeFacade implements DirectBridgeFacade {
     }
 
     /** Maps safe native error variants to the shell's four user-facing outcomes. */
-    private static DirectException failure(Throwable error) {
+    private DirectException failure(Throwable error) {
         if (error instanceof LinkageError) {
             return new DirectException(Refusal.UNAVAILABLE, "The native direct-access library is unavailable.", error);
         }
-        String variant = error.getClass().getSimpleName();
-        Refusal refusal;
-        if ("PairingRefused".equals(variant) || "InvalidConnectCode".equals(variant)
-            || "InvalidArgument".equals(variant)) {
-            refusal = Refusal.REFUSED;
-        } else if ("Connect".equals(variant) || "Bridge".equals(variant) || "Identity".equals(variant)) {
-            refusal = Refusal.UNREACHABLE;
-        } else {
-            refusal = Refusal.INVALID;
+        String category = null;
+        try {
+            Object answer = classifyError.invoke(null, error);
+            if (answer instanceof String) category = (String) answer;
+        } catch (ReflectiveOperationException | LinkageError ignored) {
+            // Fall through to Refusal.INVALID when classification itself fails.
         }
-        return new DirectException(refusal, "The native direct-access call failed.", error);
+        return new DirectException(
+            refusalForCategory(category),
+            "The native direct-access call failed.",
+            error
+        );
+    }
+
+    static Refusal refusalForCategory(String category) {
+        if ("refused".equals(category)) return Refusal.REFUSED;
+        if ("unreachable".equals(category)) return Refusal.UNREACHABLE;
+        if ("unavailable".equals(category)) return Refusal.UNAVAILABLE;
+        return Refusal.INVALID;
     }
 }

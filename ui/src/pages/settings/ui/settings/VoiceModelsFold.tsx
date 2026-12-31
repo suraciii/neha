@@ -115,9 +115,15 @@ export default function VoiceModelsFold(props: VoiceModelsFoldProps) {
     () => open(),
     (isOpen) => {
       if (!isOpen) return;
+      let cancelled = false;
       void listMicrophones()
-        .then((devices) => setMicrophones(devices))
+        .then((devices) => {
+          if (!cancelled) setMicrophones(devices);
+        })
         .catch(() => undefined);
+      return () => {
+        cancelled = true;
+      };
     },
   );
 

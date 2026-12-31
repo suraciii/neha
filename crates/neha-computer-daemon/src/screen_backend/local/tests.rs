@@ -73,6 +73,20 @@ impl Fixture {
         fs::write(self.install.join("refs.json"), json!({"inner":{"@e1":{"pid":pid,"process_instance":instance,"source_window_id":name}}}).to_string()).unwrap();
         fs::write(self.install.join("generation"), generation).unwrap();
     }
+    fn named_window(&self, name: &str, app_name: &str, pid: u32, instance: &str, generation: &str) {
+        let w = |id, app_name, pid| json!({"id":id,"title":"title","app_name":app_name,"accessible":true,"pid":pid,"process_instance":instance});
+        fs::write(
+            self.install.join("list-windows.json"),
+            json!([
+                w(name, app_name, pid),
+                w("self", "Fixture", std::process::id())
+            ])
+            .to_string(),
+        )
+        .unwrap();
+        fs::write(self.install.join("refs.json"), json!({"inner":{"@e1":{"pid":pid,"process_instance":instance,"source_window_id":name}}}).to_string()).unwrap();
+        fs::write(self.install.join("generation"), generation).unwrap();
+    }
     fn screen(&self) -> LocalApps {
         LocalApps::new(self.root.path())
     }
@@ -361,6 +375,413 @@ fn real_driver_agent_desktop() -> neha::computer::AppControlDriver {
     neha::computer::AppControlDriver::AgentDesktop
 }
 
+fn preview_window(window_id: &str, title: &str) -> Value {
+    json!({
+        "windowId": window_id,
+        "title": title,
+        "bounds": {"x": 0.0, "y": 0.0, "width": 800.0, "height": 600.0},
+        "isOnScreen": true,
+        "onCurrentSpace": true,
+    })
+}
+
+fn preview_png() -> String {
+    use image::ImageEncoder as _;
+    let frame = image::RgbImage::from_pixel(2, 2, image::Rgb([40, 80, 120]));
+    let mut bytes = Vec::new();
+    image::codecs::png::PngEncoder::new(&mut bytes)
+        .write_image(frame.as_raw(), 2, 2, image::ExtendedColorType::Rgb8)
+        .unwrap();
+    base64::Engine::encode(&base64::engine::general_purpose::STANDARD, bytes)
+}
+
+fn preview_handler(
+    windows: Vec<Value>,
+    screen_recording: bool,
+) -> impl Fn(&str, &Value) -> Result<Value, (String, String)> + Send + Sync + 'static {
+    let png = preview_png();
+    move |method, params| match method {
+        "getCapabilities" => Ok(json!({
+            "permissions": {"accessibility": true, "screenRecording": screen_recording},
+        })),
+        "listApps" => Ok(json!([{
+            "id": "app-id-1",
+            "name": "Notes",
+            "identity": "/Applications/Notes.app",
+            "isRunning": true,
+        }])),
+        "getApp" => Ok(json!({
+            "appHandle": "h1",
+            "name": "Notes",
+            "bundleId": "com.apple.Notes",
+            "running": true,
+        })),
+        "listWindows" => Ok(Value::Array(windows.clone())),
+        "getState" => {
+            let window = params
+                .get("windowId")
+                .and_then(Value::as_str)
+                .unwrap_or("w1");
+            Ok(json!({
+                "appHandle": "h1",
+                "windowId": window,
+                "snapshotId": "snap-1",
+                "tree": "AX scope=window\n  - [0] AXWindow \"Doc\"\n    - [4] AXButton \"Save\"",
+                "windows": windows.clone(),
+                "elements": [
+                    {"elementId": "0", "role": "AXWindow", "valueWritable": false},
+                    {"elementId": "4", "role": "AXButton", "actions": ["AXPress"], "valueWritable": false}
+                ],
+                "truncated": false,
+                "hasUnreadableElements": false,
+                "focusedWindowId": window,
+            }))
+        }
+        "takeWindowActivity" => Ok(json!([])),
+        "screenshot" => Ok(json!({
+            "mimeType": "image/png",
+            "data": png,
+            "pixelWidth": 2,
+            "pixelHeight": 2,
+            "bounds": {"x": 0.0, "y": 0.0, "width": 800.0, "height": 600.0},
+            "windowId": params["windowId"],
+            "coordinateSpace": "window-points",
+        })),
+        "click" | "show" | "activate" => {
+            Ok(json!({"dispatched": true, "foregroundChanged": false}))
+        }
+        _ => Err(("UNSUPPORTED".to_owned(), method.to_owned())),
+    }
+}
+
+fn preview_observe(preview: bool, screenshot: bool, authorized: bool) -> ScreenCommand {
+    ScreenCommand::AppObserve {
+        app: Some("app-1".to_owned()),
+        window: Some("w1".to_owned()),
+        query: None,
+        show_diff: false,
+        include_menus: false,
+        screenshot,
+        preview,
+        max_elements: None,
+        authorized_app_id: authorized.then(|| "com.apple.notes".to_owned()),
+    }
+}
+
+#[tokio::test]
+async fn a_denied_screen_recording_permission_never_captures_a_preview() {
+    use super::super::dsh_cua::test_support::FakeHelper;
+    use super::super::dsh_cua::{ClientConfig, DshCua, Install};
+
+    let helper = FakeHelper::start(preview_handler(vec![preview_window("w1", "Doc")], false)).await;
+    let dsh = std::sync::Arc::new(DshCua::new(
+        Install::new(PathBuf::from("/nonexistent-dsh-install")),
+        ClientConfig::platform(),
+    ));
+    dsh.inject_test_connection(helper.connect().await).await;
+    dsh.inject_test_connection(helper.connect().await).await;
+    let (ready, permissions) = dsh.probe().await.unwrap();
+    assert!(ready);
+    assert!(permissions.iter().any(|permission| {
+        permission.kind == "screen_recording" && permission.state == "denied"
+    }));
+    dsh.perform("bot", &ScreenCommand::AppWindows { query: None })
+        .await
+        .unwrap();
+
+    // An old Space neither asks for a preview nor authorizes the target.
+    let crate::screen_backend::ScreenOutput::Observation { preview, .. } = dsh
+        .perform("bot", &preview_observe(true, false, false))
+        .await
+        .unwrap()
+    else {
+        panic!("app_observe is an observation");
+    };
+    assert!(preview.is_none());
+
+    let crate::screen_backend::ScreenOutput::Observation {
+        preview, picture, ..
+    } = dsh
+        .perform("bot", &preview_observe(true, false, true))
+        .await
+        .unwrap()
+    else {
+        panic!("app_observe is an observation");
+    };
+    assert!(picture.is_none());
+    assert!(preview.is_none(), "a denied TCC permission fails closed");
+    assert!(
+        !helper
+            .requests()
+            .iter()
+            .any(|(method, _)| method == "screenshot"),
+        "no pixels were captured"
+    );
+    assert_eq!(
+        helper
+            .requests()
+            .iter()
+            .filter(|(method, _)| method == "getCapabilities")
+            .count(),
+        1,
+        "the permission probe is reused"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_probe_clears_the_screen_recording_cache() {
+    use super::super::dsh_cua::test_support::FakeHelper;
+    use super::super::dsh_cua::{ClientConfig, DshCua, Install};
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let fail = std::sync::Arc::new(AtomicBool::new(false));
+    let fail_for_handler = fail.clone();
+    let base = preview_handler(vec![preview_window("w1", "Doc")], true);
+    let helper = FakeHelper::start(move |method, params| {
+        if method == "getCapabilities" && fail_for_handler.load(Ordering::SeqCst) {
+            return Err(("HELPER_DOWN".to_owned(), "probe failed".to_owned()));
+        }
+        base(method, params)
+    })
+    .await;
+    let dsh = std::sync::Arc::new(DshCua::new(
+        Install::new(PathBuf::from("/nonexistent-dsh-install")),
+        ClientConfig::platform(),
+    ));
+    dsh.inject_test_connection(helper.connect().await).await;
+    dsh.inject_test_connection(helper.connect().await).await;
+    dsh.inject_test_connection(helper.connect().await).await;
+    dsh.probe().await.unwrap();
+    dsh.perform("bot", &ScreenCommand::AppWindows { query: None })
+        .await
+        .unwrap();
+
+    let crate::screen_backend::ScreenOutput::Observation { preview, .. } = dsh
+        .perform("bot", &preview_observe(true, false, true))
+        .await
+        .unwrap()
+    else {
+        panic!("app_observe is an observation");
+    };
+    assert!(preview.is_some(), "a granted probe allows a preview");
+
+    fail.store(true, Ordering::SeqCst);
+    assert!(dsh.probe().await.is_err());
+    let crate::screen_backend::ScreenOutput::Observation { preview, .. } = dsh
+        .perform("bot", &preview_observe(true, false, true))
+        .await
+        .unwrap()
+    else {
+        panic!("app_observe is an observation");
+    };
+    assert!(
+        preview.is_none(),
+        "a failed probe clears the cached permission and fails closed"
+    );
+}
+
+#[tokio::test]
+async fn a_preview_reuses_the_model_capture_and_follows_a_successful_act() {
+    use super::super::dsh_cua::test_support::FakeHelper;
+    use super::super::dsh_cua::{ClientConfig, DshCua, Install};
+    use neha::computer::AppAction;
+
+    let helper = FakeHelper::start(preview_handler(
+        vec![preview_window("w1", "Doc"), preview_window("w2", "Other")],
+        true,
+    ))
+    .await;
+    let dsh = std::sync::Arc::new(DshCua::new(
+        Install::new(PathBuf::from("/nonexistent-dsh-install")),
+        ClientConfig::platform(),
+    ));
+    dsh.inject_test_connection(helper.connect().await).await;
+    dsh.inject_test_connection(helper.connect().await).await;
+    dsh.probe().await.unwrap();
+    dsh.perform("bot", &ScreenCommand::AppWindows { query: None })
+        .await
+        .unwrap();
+
+    // `preview: false` keeps the old Space's Model-only behavior.
+    let crate::screen_backend::ScreenOutput::Observation { preview, .. } = dsh
+        .perform("bot", &preview_observe(false, false, true))
+        .await
+        .unwrap()
+    else {
+        panic!("app_observe is an observation");
+    };
+    assert!(preview.is_none());
+    assert!(
+        !helper
+            .requests()
+            .iter()
+            .any(|(method, _)| method == "screenshot")
+    );
+
+    let crate::screen_backend::ScreenOutput::Observation {
+        text,
+        picture,
+        preview,
+    } = dsh
+        .perform("bot", &preview_observe(true, true, true))
+        .await
+        .unwrap()
+    else {
+        panic!("app_observe is an observation");
+    };
+    assert!(text.contains("Screenshot: window w1"), "{text}");
+    assert!(picture.is_some(), "the Model picture is unchanged");
+    let preview = preview.expect("the same capture made a preview");
+    assert_eq!(preview.window_id, "w1");
+    assert_eq!(preview.app_name, "Notes");
+    assert_eq!(preview.window_title.as_deref(), Some("Doc"));
+    assert!(preview.picture.width <= 640 && preview.picture.height <= 640);
+    assert_eq!(
+        helper
+            .requests()
+            .iter()
+            .filter(|(method, _)| method == "screenshot")
+            .count(),
+        1,
+        "the model screenshot and preview share one native capture"
+    );
+
+    // A different window has its own throttle bucket, so this successful act
+    // captures immediately and keeps the Model picture slot empty.
+    let crate::screen_backend::ScreenOutput::Observation {
+        text,
+        picture,
+        preview,
+    } = dsh
+        .perform(
+            "bot",
+            &ScreenCommand::AppAct {
+                app: Some("app-1".to_owned()),
+                window: Some("w2".to_owned()),
+                action: AppAction::Activate,
+                authorized_app_id: Some("com.apple.notes".to_owned()),
+                allow_foreground: true,
+                preview: true,
+            },
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("a preview turns a successful act into an observation");
+    };
+    assert_eq!(text, "done");
+    assert!(picture.is_none());
+    let preview = preview.expect("a successful act carries its window preview");
+    assert_eq!(preview.window_id, "w2");
+    assert_eq!(preview.window_title.as_deref(), Some("Other"));
+    assert_eq!(
+        helper
+            .requests()
+            .iter()
+            .filter(|(method, _)| method == "screenshot")
+            .count(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn a_preview_timeout_is_silent_and_keeps_the_helper_session_usable() {
+    use super::super::dsh_cua::test_support::FakeHelper;
+    use super::super::dsh_cua::{ClientConfig, DshCua, Install, Platform};
+    use neha::computer::{AppAction, AppMouseButton};
+
+    let (helper, screenshot_gate) = FakeHelper::start_with_screenshot_gate(preview_handler(
+        vec![preview_window("w1", "Doc")],
+        true,
+    ))
+    .await;
+    let mut config = ClientConfig::platform();
+    config.platform = Platform::Windows;
+    let dsh = std::sync::Arc::new(DshCua::new(
+        Install::new(PathBuf::from("/nonexistent-dsh-install")),
+        config,
+    ));
+    dsh.inject_test_connection(helper.connect().await).await;
+    dsh.inject_test_connection(helper.connect().await).await;
+    dsh.perform("bot", &ScreenCommand::AppWindows { query: None })
+        .await
+        .unwrap();
+    dsh.perform("bot", &preview_observe(false, false, true))
+        .await
+        .unwrap();
+
+    let crate::screen_backend::ScreenOutput::Text(done) = dsh
+        .perform(
+            "bot",
+            &ScreenCommand::AppAct {
+                app: Some("app-1".to_owned()),
+                window: Some("w1".to_owned()),
+                action: AppAction::Click {
+                    target: Some("@obs-1:e4".to_owned()),
+                    x: None,
+                    y: None,
+                    relative: false,
+                    button: AppMouseButton::Left,
+                    count: 1,
+                    modifiers: Vec::new(),
+                },
+                authorized_app_id: Some("com.apple.notes".to_owned()),
+                allow_foreground: false,
+                preview: true,
+            },
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("a preview timeout must not fail the successful action");
+    };
+    assert_eq!(done, "done");
+    assert_eq!(
+        helper
+            .requests()
+            .iter()
+            .filter(|(method, _)| method == "screenshot")
+            .count(),
+        1
+    );
+
+    // Release the held screenshot reply after the preview deadline has expired
+    // so the late frame lands deterministically on the socket before the next
+    // request.
+    screenshot_gate.release_and_wait_sent().await;
+
+    // A best-effort preview timeout records the timed-out request id and skips
+    // its late reply on the next request without dropping the SharedConnection
+    // or wiping live handles, so a follow-up click against the same @obs-1
+    // handle still works!
+    let crate::screen_backend::ScreenOutput::Text(follow_up) = dsh
+        .perform(
+            "bot",
+            &ScreenCommand::AppAct {
+                app: Some("app-1".to_owned()),
+                window: Some("w1".to_owned()),
+                action: AppAction::Click {
+                    target: Some("@obs-1:e4".to_owned()),
+                    x: None,
+                    y: None,
+                    relative: false,
+                    button: AppMouseButton::Left,
+                    count: 1,
+                    modifiers: Vec::new(),
+                },
+                authorized_app_id: Some("com.apple.notes".to_owned()),
+                allow_foreground: false,
+                preview: false,
+            },
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("the same helper session must survive a best-effort preview timeout");
+    };
+    assert_eq!(follow_up, "done");
+}
+
 #[tokio::test]
 async fn a_verified_dsh_cua_helper_is_preferred_over_agent_desktop() {
     use super::super::dsh_cua::test_support::FakeHelper;
@@ -440,7 +861,7 @@ async fn a_verified_dsh_cua_helper_is_preferred_over_agent_desktop() {
     };
     assert!(windows.contains("\"window_id\":\"w1\""), "{windows}");
     assert!(windows.contains("\"app\":\"app-1\""), "{windows}");
-    let crate::screen_backend::ScreenOutput::Observation { text, picture } = screen
+    let crate::screen_backend::ScreenOutput::Observation { text, picture, .. } = screen
         .perform(
             "bot",
             &ScreenCommand::AppObserve {
@@ -451,6 +872,8 @@ async fn a_verified_dsh_cua_helper_is_preferred_over_agent_desktop() {
                 include_menus: false,
                 screenshot: false,
                 max_elements: None,
+                authorized_app_id: None,
+                preview: false,
             },
         )
         .await
@@ -476,6 +899,9 @@ async fn a_verified_dsh_cua_helper_is_preferred_over_agent_desktop() {
                     count: 1,
                     modifiers: Vec::new(),
                 },
+                authorized_app_id: None,
+                allow_foreground: false,
+                preview: false,
             },
         )
         .await
@@ -511,6 +937,8 @@ async fn the_agent_desktop_fallback_maps_the_new_tools_to_its_supported_subset()
                 include_menus: false,
                 screenshot: false,
                 max_elements: None,
+                authorized_app_id: None,
+                preview: true,
             },
         )
         .await
@@ -534,6 +962,9 @@ async fn the_agent_desktop_fallback_maps_the_new_tools_to_its_supported_subset()
             count: 1,
             modifiers: Vec::new(),
         },
+        authorized_app_id: None,
+        allow_foreground: false,
+        preview: true,
     };
     let crate::screen_backend::ScreenOutput::Text(done) =
         screen.perform("a", &click("@obs-1:e1")).await.unwrap()
@@ -552,6 +983,9 @@ async fn the_agent_desktop_fallback_maps_the_new_tools_to_its_supported_subset()
             target: Some("@obs-1:e1".into()),
             text: "hello".into(),
         },
+        authorized_app_id: None,
+        allow_foreground: false,
+        preview: false,
     };
     screen.perform("a", &type_action).await.unwrap();
     let set_value = ScreenCommand::AppAct {
@@ -561,6 +995,9 @@ async fn the_agent_desktop_fallback_maps_the_new_tools_to_its_supported_subset()
             target: "@obs-1:e1".into(),
             value: "value".into(),
         },
+        authorized_app_id: None,
+        allow_foreground: false,
+        preview: false,
     };
     screen.perform("a", &set_value).await.unwrap();
     let scroll = ScreenCommand::AppAct {
@@ -574,6 +1011,9 @@ async fn the_agent_desktop_fallback_maps_the_new_tools_to_its_supported_subset()
             delta_x: 0,
             delta_y: 3,
         },
+        authorized_app_id: None,
+        allow_foreground: false,
+        preview: false,
     };
     screen.perform("a", &scroll).await.unwrap();
     let point_scroll = ScreenCommand::AppAct {
@@ -587,6 +1027,9 @@ async fn the_agent_desktop_fallback_maps_the_new_tools_to_its_supported_subset()
             delta_x: 0,
             delta_y: 1,
         },
+        authorized_app_id: None,
+        allow_foreground: false,
+        preview: false,
     };
     assert!(
         screen
@@ -599,6 +1042,9 @@ async fn the_agent_desktop_fallback_maps_the_new_tools_to_its_supported_subset()
         app: None,
         window: None,
         action: AppAction::Wait { ms: 1 },
+        authorized_app_id: None,
+        allow_foreground: false,
+        preview: false,
     };
     let crate::screen_backend::ScreenOutput::Text(done) = screen.perform("a", &wait).await.unwrap()
     else {
@@ -612,6 +1058,9 @@ async fn the_agent_desktop_fallback_maps_the_new_tools_to_its_supported_subset()
             key: "s".into(),
             modifiers: vec![],
         },
+        authorized_app_id: None,
+        allow_foreground: false,
+        preview: false,
     };
     assert!(
         screen
@@ -681,6 +1130,8 @@ async fn the_agent_desktop_fallback_maps_the_new_tools_to_its_supported_subset()
                 include_menus: false,
                 screenshot: true,
                 max_elements: None,
+                authorized_app_id: None,
+                preview: false,
             },
         )
         .await
@@ -814,6 +1265,8 @@ async fn the_agent_desktop_observe_without_refs_uses_the_latest_window() {
         include_menus: false,
         screenshot: false,
         max_elements: None,
+        authorized_app_id: None,
+        preview: false,
     };
     let crate::screen_backend::ScreenOutput::Text(first) = screen
         .perform("a", &observe(None, Some("notes")))
@@ -859,12 +1312,12 @@ async fn a_local_permission_guide_maps_kinds_and_requires_the_dsh_helper() {
         .request_permission("accessibility", false)
         .await
         .unwrap();
-    assert!(guide.contains("permission guide"), "{guide}");
+    assert!(guide.is_empty(), "{guide}");
     let settings = screen
         .request_permission("screen_recording", true)
         .await
         .unwrap();
-    assert!(settings.contains("permission settings"), "{settings}");
+    assert!(settings.is_empty(), "{settings}");
     let unsupported = screen.request_permission("atspi", false).await.unwrap_err();
     assert!(
         unsupported.contains("unsupported permission"),
@@ -929,4 +1382,227 @@ async fn a_local_permission_guide_maps_kinds_and_requires_the_dsh_helper() {
         .await
         .unwrap_err();
     assert!(error.contains("Windows desktop access"), "{error}");
+}
+
+#[tokio::test]
+async fn app_windows_reports_canonical_ids_and_hides_credential_apps() {
+    let fixture = Fixture::new();
+    fixture.window("notes", 1, "first", "snap1");
+    let screen = fixture.screen();
+    let crate::screen_backend::ScreenOutput::Text(listed) = screen
+        .perform("a", &ScreenCommand::AppWindows { query: None })
+        .await
+        .unwrap()
+    else {
+        panic!("windows is text");
+    };
+    let listed: serde_json::Value = serde_json::from_str(&listed).unwrap();
+    assert_eq!(listed.as_array().unwrap().len(), 1);
+    assert_eq!(listed[0]["canonical_app_id"], "name:fixture");
+
+    // A password manager is never listed and never snapshotted or observed.
+    let protected = Fixture::new();
+    protected.named_window("vault", "1Password", 1, "first", "snap1");
+    let screen = protected.screen();
+    let crate::screen_backend::ScreenOutput::Text(listed) = screen
+        .perform("a", &ScreenCommand::AppWindows { query: None })
+        .await
+        .unwrap()
+    else {
+        panic!("windows is text");
+    };
+    assert_eq!(listed, "[]");
+    let observe = |app: Option<&str>, window: Option<&str>| ScreenCommand::AppObserve {
+        app: app.map(ToOwned::to_owned),
+        window: window.map(ToOwned::to_owned),
+        query: None,
+        show_diff: false,
+        include_menus: false,
+        screenshot: false,
+        max_elements: None,
+        authorized_app_id: None,
+        preview: false,
+    };
+    let by_window = screen
+        .perform("a", &observe(None, Some("vault")))
+        .await
+        .unwrap_err();
+    assert!(by_window.starts_with("PROTECTED_APP: "), "{by_window}");
+    let by_app = screen
+        .perform("a", &observe(Some("1Password"), None))
+        .await
+        .unwrap_err();
+    assert!(by_app.starts_with("PROTECTED_APP: "), "{by_app}");
+}
+
+#[tokio::test]
+async fn the_space_authorized_identity_is_rechecked_before_agent_desktop_actions() {
+    use neha::computer::{AppAction, AppMouseButton};
+    let fixture = Fixture::new();
+    fixture.window("notes", 1, "first", "snap1");
+    let screen = fixture.screen();
+    let observe = |authorized: Option<&str>| ScreenCommand::AppObserve {
+        app: None,
+        window: Some("notes".into()),
+        query: None,
+        show_diff: false,
+        include_menus: false,
+        screenshot: false,
+        max_elements: None,
+        authorized_app_id: authorized.map(ToOwned::to_owned),
+        preview: false,
+    };
+    let error = screen
+        .perform("a", &observe(Some("name:other")))
+        .await
+        .unwrap_err();
+    assert!(error.starts_with("APP_NOT_AUTHORIZED: "), "{error}");
+    screen
+        .perform("a", &observe(Some("name:fixture")))
+        .await
+        .unwrap();
+    let click = |authorized: Option<&str>, target: &str| ScreenCommand::AppAct {
+        app: None,
+        window: Some("notes".into()),
+        action: AppAction::Click {
+            target: Some(target.to_owned()),
+            x: None,
+            y: None,
+            relative: false,
+            button: AppMouseButton::Left,
+            count: 1,
+            modifiers: Vec::new(),
+        },
+        authorized_app_id: authorized.map(ToOwned::to_owned),
+        allow_foreground: false,
+        preview: false,
+    };
+    let error = screen
+        .perform("a", &click(Some("name:other"), "@obs-1:e1"))
+        .await
+        .unwrap_err();
+    assert!(error.starts_with("APP_NOT_AUTHORIZED: "), "{error}");
+    screen
+        .perform("a", &click(Some("name:fixture"), "@obs-1:e1"))
+        .await
+        .unwrap();
+    let secret = |authorized: Option<&str>| ScreenCommand::AppTypeSecret {
+        target: "@obs-1:e1".into(),
+        text: "hunter2".into(),
+        authorized_app_id: authorized.map(ToOwned::to_owned),
+    };
+    let error = screen
+        .perform("a", &secret(Some("name:other")))
+        .await
+        .unwrap_err();
+    assert!(error.starts_with("APP_NOT_AUTHORIZED: "), "{error}");
+    screen
+        .perform("a", &secret(Some("name:fixture")))
+        .await
+        .unwrap();
+    // Without the Space's authorization field the old behavior is unchanged.
+    screen.perform("a", &observe(None)).await.unwrap();
+    screen
+        .perform("a", &click(None, "@obs-2:e1"))
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn protected_credential_apps_are_refused_before_reading_the_desktop() {
+    use neha::computer::AppAction;
+    let fixture = Fixture::new();
+    fixture.window("notes", 1, "first", "snap1");
+    let screen = fixture.screen();
+    // Simulate an observation recorded before the application was recognized
+    // as a credential app: the stored identity still refuses input.
+    {
+        let mut all = screen.agent_observations.lock().await;
+        let state = all.entry("a".to_owned()).or_default();
+        state.next_obs = 1;
+        state.entries.insert(
+            "obs-1".to_owned(),
+            AgentObservation {
+                snapshot_id: "snap1".into(),
+                window_id: "notes".into(),
+                app_name: "1Password".into(),
+            },
+        );
+    }
+    let error = screen
+        .perform(
+            "a",
+            &ScreenCommand::AppAct {
+                app: None,
+                window: Some("notes".into()),
+                action: AppAction::Click {
+                    target: Some("@obs-1:e1".into()),
+                    x: None,
+                    y: None,
+                    relative: false,
+                    button: neha::computer::AppMouseButton::Left,
+                    count: 1,
+                    modifiers: Vec::new(),
+                },
+                authorized_app_id: None,
+                allow_foreground: false,
+                preview: false,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(error.starts_with("PROTECTED_APP: "), "{error}");
+    let error = screen
+        .perform(
+            "a",
+            &ScreenCommand::AppTypeSecret {
+                target: "@obs-1:e1".into(),
+                text: "hunter2".into(),
+                authorized_app_id: None,
+            },
+        )
+        .await
+        .unwrap_err();
+    assert!(error.starts_with("PROTECTED_APP: "), "{error}");
+    assert!(
+        !fixture.install.join("delivered").exists(),
+        "nothing reached the desktop driver"
+    );
+}
+
+#[tokio::test]
+async fn foreground_activation_requires_the_space_foreground_consent() {
+    let fixture = Fixture::new();
+    fixture.window("notes", 1, "first", "snap1");
+    let screen = fixture.screen();
+    let activate = |authorized: Option<&str>, allow_foreground: bool| ScreenCommand::AppAct {
+        app: None,
+        window: Some("notes".into()),
+        action: neha::computer::AppAction::Activate,
+        authorized_app_id: authorized.map(ToOwned::to_owned),
+        allow_foreground,
+        preview: false,
+    };
+    let error = screen
+        .perform("a", &activate(Some("name:fixture"), false))
+        .await
+        .unwrap_err();
+    assert!(error.starts_with("FOREGROUND_NOT_ALLOWED: "), "{error}");
+    let unsupported = screen
+        .perform("a", &activate(Some("name:fixture"), true))
+        .await
+        .unwrap_err();
+    assert!(
+        unsupported.contains("legacy agent-desktop driver supports"),
+        "{unsupported}"
+    );
+    // Without a Space authorization field the old unsupported answer stays.
+    let unsupported = screen
+        .perform("a", &activate(None, false))
+        .await
+        .unwrap_err();
+    assert!(
+        unsupported.contains("legacy agent-desktop driver supports"),
+        "{unsupported}"
+    );
 }

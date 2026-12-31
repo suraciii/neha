@@ -1387,6 +1387,11 @@ web_search?: StoredWebSearchConfig,
 updated_at: number, };
 
 /**
+ * A stable Control Plane HTTP error code.
+ */
+export type HostErrorCode = "invalid_argument" | "password_too_short" | "invalid_current_password" | "invalid_email" | "invalid_username" | "invalid_display_name" | "unauthorized" | "forbidden" | "conflict" | "not_found" | "internal" | "rate_limited" | "unavailable" | "gone" | "payload_too_large" | "unsupported_media_type" | "email_failed" | "name_taken" | "email_taken" | "email_unchanged" | "account_exists" | "membership_cleanup_pending" | "invitation_not_pending" | "invitation_already_pending" | "invitation_limit_reached" | "email_unverified" | "already_member" | "direct_invitations_unavailable" | "confirmation_mismatch" | "registration_closed" | "cleanup_pending" | "invalid_authenticator_code" | "oauth_client_url_taken" | "model_exists" | "invalid_email_code" | "schema_upgrade_required" | "freeze_incomplete" | "unfreeze_incomplete" | "space_store_refused" | "space_creation_unavailable" | "notification_pending" | "member_provision_pending" | "space_directory_unavailable" | "account_directory_unavailable" | "password_login_disabled" | "external_sign_in_refused" | "last_sign_in_method" | "identity_taken";
+
+/**
  * One Account invitation, without its bearer token.
  */
 export type HostInvitation = {

@@ -255,13 +255,13 @@ test("bot folder names, File names, ids, and executable extensions follow the sh
   for (const id of [
     "",
     "abc",
-    "../" + FILE_ID,
-    FILE_ID + "?x=1",
-    FILE_ID + "#x",
-    FILE_ID + "&x",
+    `../${FILE_ID}`,
+    `${FILE_ID}?x=1`,
+    `${FILE_ID}#x`,
+    `${FILE_ID}&x`,
     FILE_ID.toUpperCase(),
     "0192a1b2-c3d4-4e5f-8a9b-0c1d2e3f4a5b",
-    FILE_ID + "/x",
+    `${FILE_ID}/x`,
     null,
   ]) {
     assert.equal(isValidFileId(id), false, String(id));
@@ -767,9 +767,9 @@ test("opening a Space File uses only the active Space's own origin and session",
   for (const badId of [
     "",
     "abc",
-    "../" + FILE_ID,
-    FILE_ID + "?x=1",
-    FILE_ID + "/x",
+    `../${FILE_ID}`,
+    `${FILE_ID}?x=1`,
+    `${FILE_ID}/x`,
     FILE_ID.toUpperCase(),
   ]) {
     const result = await open(eventOf(acme), badId, "Report.pdf");

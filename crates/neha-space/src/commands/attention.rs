@@ -1321,6 +1321,7 @@ fn full_card(view: &ApprovalView) -> ApprovalCardFull {
         arguments: Some(view.arguments.clone()),
         summary: view.summary.clone(),
         reason: view.reason,
+        app: view.app.clone(),
         ambiguous: Some(view.ambiguous),
         rule: view.rule,
         cautions: Some(view.cautions.clone()),

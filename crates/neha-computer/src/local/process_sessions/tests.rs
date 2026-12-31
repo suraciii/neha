@@ -1272,32 +1272,33 @@ async fn a_terminal_request_runs_on_windows_conpty() {
 #[cfg(windows)]
 #[tokio::test]
 async fn an_ended_windows_session_ends_its_descendants() {
-    use base64::Engine as _;
-
     let (directory, runtime) = workspace();
     let manager = ProcessManager::new();
     let owner = Owner {
         bot: "bot-1",
         run: "run-1",
     };
-    let pid_file = directory.path().join("pid");
-    // The inner PowerShell starts a background ping and names it. Its
-    // encoded form is one plain word, so it reads the same through
-    // whichever shell this Computer resolved.
-    let script = format!(
-        "$p = Start-Process cmd -ArgumentList '/C','ping -n 30 127.0.0.1' -WindowStyle Hidden -PassThru; \
-         Set-Content -Path '{}' -Value $p.Id; exit 0",
-        pid_file.display()
-    );
-    let units: Vec<u8> = script
-        .encode_utf16()
-        .flat_map(|unit| unit.to_le_bytes())
-        .collect();
+    let pid_file = directory.path().join("grandchild.pid");
+    let helper = directory.path().join("grandchild.ps1");
+    let quoted_pid = format!("'{}'", pid_file.display().to_string().replace('\'', "''"));
+    std::fs::write(
+        &helper,
+        format!(
+            "[IO.File]::WriteAllText({quoted_pid}, [string]$PID)\n\
+             Start-Sleep -Seconds 60\n"
+        ),
+    )
+    .expect("write grandchild helper");
+    // `start "" /b` detaches the grandchild so the session's leader exits at
+    // once after the grandchild records its PID, leaving only the closed Job
+    // to end the descendant.
     let command = format!(
-        "powershell -NoProfile -EncodedCommand {}",
-        base64::engine::general_purpose::STANDARD.encode(units)
+        "cmd.exe /d /c start \"\" /b pwsh.exe -NoLogo -NoProfile -File \"{}\"; \
+         while (-not (Test-Path -LiteralPath {quoted_pid})) {{ Start-Sleep -Milliseconds 20 }}; \
+         exit 0",
+        helper.display()
     );
-    manager
+    let started = manager
         .start_now(
             &runtime,
             StartRequest {
@@ -1324,7 +1325,9 @@ async fn an_ended_windows_session_ends_its_descendants() {
     while !manager.list(owner).await.sessions[0].exited {
         assert!(
             tokio::time::Instant::now() < deadline,
-            "the session's leader exits at once"
+            "the session's leader exits at once (stdout={:?}, stderr={:?})",
+            started.stdout.text,
+            started.stderr.text
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
@@ -1720,10 +1723,15 @@ async fn a_stop_that_times_out_keeps_the_record_of_a_live_leader() {
     // More unreadable answers than the stop and the supervisor ask for
     // within the grace.
     let fail_queries = manager.fail_next_identity_queries(1_000);
+    // Advance the stop grace deterministically under paused Tokio time once
+    // the child pid is live so this test does not spend 2s sleeping on wall
+    // clock.
+    tokio::time::pause();
     let stopped = manager
         .stop(owner, &started.session, Cursors::default())
         .await
         .expect("the stop answers");
+    tokio::time::resume();
     assert!(!stopped.exited, "no signal reached the leader");
     assert!(super::process_alive(pid));
     assert_eq!(

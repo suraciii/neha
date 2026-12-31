@@ -268,7 +268,7 @@ async function serve(t, handler) {
 }
 
 function bytesServer(t, bytes, status = 200) {
-  return serve(t, (request, response) => {
+  return serve(t, (_request, response) => {
     response.writeHead(status, { "content-type": "application/octet-stream" });
     response.end(bytes);
   });
@@ -1095,12 +1095,12 @@ test("falls back from a failed or timed-out official uv download to the domestic
   const fixture = await writeFixture(base, { binary: Buffer.from("fake-uv-fallback") });
   const archive = fixture.artifact.archive;
   const events = [];
-  const official = await serve(t, (request, response) => {
+  const official = await serve(t, (_request, response) => {
     events.push("official");
     response.writeHead(503, { "content-type": "text/plain" });
     response.end("unavailable");
   });
-  const mirror = await serve(t, (request, response) => {
+  const mirror = await serve(t, (_request, response) => {
     events.push("mirror");
     response.writeHead(200, { "content-type": "application/octet-stream" });
     response.end(fixture.archive);
@@ -1185,7 +1185,7 @@ test("walks redirects by hand, refusing an HTTP downgrade, a loop, or a 3xx with
 
   // A redirect inside the loopback test hook is followed to its body.
   const bytes = await bytesServer(t, fixture.archive);
-  const redirecting = await serve(t, (request, response) => {
+  const redirecting = await serve(t, (_request, response) => {
     response.writeHead(302, { location: bytes.url(`/${archive}`) });
     response.end();
   });
@@ -1407,7 +1407,7 @@ test("NEHA_UV_MIRROR overrides the uv archive mirror and prefers it directly", a
   const runtimeRoot = path.join(base, "runtime");
   const fixture = await writeFixture(base, { binary: Buffer.from("fake-uv-envmirror") });
   const official = await bytesServer(t, fixture.archive);
-  const custom = await serve(t, (request, response) => {
+  const custom = await serve(t, (_request, response) => {
     response.writeHead(200, { "content-type": "application/octet-stream" });
     response.end(fixture.archive);
   });
@@ -1635,7 +1635,7 @@ test("cancels an in-flight install cleanly and refuses to start when aborted", a
     signal: controller.signal,
     runCommand: async (_command, _args, runOptions) => {
       markStarted();
-      await new Promise((resolve, reject) => {
+      await new Promise((_resolve, reject) => {
         if (runOptions.signal?.aborted) {
           reject(new Error("aborted"));
           return;
@@ -2053,7 +2053,7 @@ test("a same-URL download failure is reported cleanly", async (t) => {
   const home = path.join(base, "home");
   const runtimeRoot = path.join(base, "runtime");
   const fixture = await writeFixture(base, { name: "same-url.json", binary: Buffer.from("uv") });
-  const failing = await serve(t, (request, response) => {
+  const failing = await serve(t, (_request, response) => {
     response.writeHead(500);
     response.end("unavailable");
   });

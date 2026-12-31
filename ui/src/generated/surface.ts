@@ -1151,7 +1151,23 @@ computer: string,
 /**
  * The policy the owner chose.
  */
-policy: LocalExecutionPolicy, } } | { "name": "computer_permission_request", "args": {
+policy: LocalExecutionPolicy, } } | { "name": "computer_app_grant_revoke", "args": {
+/**
+ * The Local Computer whose application grant is withdrawn.
+ */
+computer: string,
+/**
+ * The application's canonical id.
+ */
+app_id: string, } } | { "name": "computer_app_foreground_policy_set", "args": {
+/**
+ * The Local Computer whose foreground policy changes.
+ */
+computer: string,
+/**
+ * Whether foreground consent is required before an application takes focus.
+ */
+require_foreground_consent: boolean, } } | { "name": "computer_permission_request", "args": {
 /**
  * The Local Computer.
  */
@@ -1423,13 +1439,17 @@ needs?: Array<string> | null, } } | { "name": "task_set_state", "args": {
  */
 task: string,
 /**
- * Target state (`draft` or `ready`).
+ * Target state (`draft`, `ready`, `in_progress`, or `blocked`).
  */
 state: TaskState,
 /**
  * Optional updated title applied alongside the transition.
  */
-title?: string, } } | { "name": "task_list", "args": {
+title?: string,
+/**
+ * Why the Task enters `blocked` (1 to 160 characters, no control characters).
+ */
+reason?: string, } } | { "name": "task_list", "args": {
 /**
  * A threaded container, when listing its own Tasks.
  */
@@ -1457,7 +1477,15 @@ task: string, } } | { "name": "task_reopen", "args": {
 /**
  * The Task.
  */
-task: string, } } | { "name": "board_create", "args": {
+task: string, } } | { "name": "task_complete", "args": {
+/**
+ * The Task.
+ */
+task: string,
+/**
+ * An optional short completion summary (1 to 160 characters).
+ */
+summary?: string, } } | { "name": "board_create", "args": {
 /**
  * Its name.
  */
@@ -1809,7 +1837,14 @@ request: string,
  * continues the run without them; after an acceptance it withdraws
  * the request and continues the run the same way.
  */
-take_control: boolean, } } | { "name": "control_release", "args": {
+take_control: boolean,
+/**
+ * Explicit same-machine Local assistance completion: when true on a
+ * Local Computer the owner is sitting in front of, records that the
+ * User handled the request directly and resumes without waiting for a
+ * remote screen claim.
+ */
+handled?: boolean, } } | { "name": "control_release", "args": {
 /**
  * The Bot whose screen the caller controls.
  */
@@ -4413,7 +4448,15 @@ computer: string, } | { "type": "background_processes_changed",
 /**
  * The Computer whose processes changed.
  */
-computer: string, } | { "type": "read_state_changed",
+computer: string, } | { "type": "window_previews_changed",
+/**
+ * The Run whose current, complete preview list changed.
+ */
+run: string,
+/**
+ * The current metadata, newest first.
+ */
+window_previews: Array<WindowPreviewView>, } | { "type": "read_state_changed",
 /**
  * The Conversation whose read state changed.
  */
@@ -5351,4 +5394,42 @@ result_count: number,
 error?: string, };
 
 /** The protocol version this client states in its hello frame. */
-export const PROTOCOL_VERSION = 50;
+export const PROTOCOL_VERSION = 52;
+
+/** Stable error token emitted when a native desktop-app action yields to User activity. */
+export const USER_ACTIVE_ERROR_CODE = "USER_ACTIVE";
+
+/**
+ * What the Computer was doing when it last reported one application window.
+ */
+export type WindowPreviewState = "observing" | "acted";
+
+/**
+ * One process-local application window preview.
+ *
+ * The picture is deliberately absent: clients fetch its opaque identifier
+ * through the authenticated window-preview route. A metadata-only update has
+ * no identifier, so the client can still name the application without showing
+ * a broken image.
+ */
+export type WindowPreviewView = {
+/**
+ * The opaque picture identifier, when this update carries a picture.
+ */
+id?: string,
+/**
+ * The cleaned application display name.
+ */
+app_name: string,
+/**
+ * The cleaned window title, when the Computer reported one.
+ */
+window_title?: string,
+/**
+ * Whether the Bot was observing or acting.
+ */
+state: WindowPreviewState,
+/**
+ * When this window last changed.
+ */
+updated_at: string, };

@@ -292,6 +292,27 @@ pub enum CommandCall {
         /// The policy the owner chose.
         policy: LocalExecutionPolicy,
     },
+    /// Withdraws one application's grant on one of the caller's Local Computers.
+    ///
+    /// Only the Computer's owner may revoke an application grant. Revoking an
+    /// application that is not granted succeeds without writing another event.
+    ComputerAppGrantRevoke {
+        /// The Local Computer whose application grant is withdrawn.
+        computer: Id,
+        /// The application's canonical id.
+        app_id: String,
+    },
+    /// Chooses whether bringing an allowed application to the foreground asks
+    /// first on one of the caller's Local Computers.
+    ///
+    /// Only the Computer's owner may set this policy. Repeating the current
+    /// value succeeds without writing another event.
+    ComputerAppForegroundPolicySet {
+        /// The Local Computer whose foreground policy changes.
+        computer: Id,
+        /// Whether foreground consent is required before an application takes focus.
+        require_foreground_consent: bool,
+    },
     /// Asks one of the caller's Local Computers to show its permission guide
     /// or open the operating system's permission settings for a permission
     /// the Computer reported as missing.
@@ -613,12 +634,16 @@ pub enum CommandCall {
     TaskSetState {
         /// The Task.
         task: Id,
-        /// Target state (`draft` or `ready`).
+        /// Target state (`draft`, `ready`, `in_progress`, or `blocked`).
         state: TaskState,
         /// Optional updated title applied alongside the transition.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[ts(optional)]
         title: Option<String>,
+        /// Why the Task enters `blocked` (1 to 160 characters, no control characters).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        reason: Option<String>,
     },
     /// Lists Tasks in a Group or Board.
     TaskList {
@@ -651,6 +676,15 @@ pub enum CommandCall {
     TaskReopen {
         /// The Task.
         task: Id,
+    },
+    /// Explicitly marks one Task completed.
+    TaskComplete {
+        /// The Task.
+        task: Id,
+        /// An optional short completion summary (1 to 160 characters).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        summary: Option<String>,
     },
     /// Creates a Board.
     BoardCreate {
@@ -1076,6 +1110,13 @@ pub enum CommandCall {
         /// continues the run without them; after an acceptance it withdraws
         /// the request and continues the run the same way.
         take_control: bool,
+        /// Explicit same-machine Local assistance completion: when true on a
+        /// Local Computer the owner is sitting in front of, records that the
+        /// User handled the request directly and resumes without waiting for a
+        /// remote screen claim.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        handled: Option<bool>,
     },
     /// Gives back control of one Bot's screen.
     ///

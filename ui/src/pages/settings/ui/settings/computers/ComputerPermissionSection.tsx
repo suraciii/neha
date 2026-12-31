@@ -1,11 +1,13 @@
 // A Local Computer's device permissions: whether the machine answered, what
 // each permission currently holds, and the native guides the shell can open.
-import { For, Show } from "solid-js";
+import { createEffect, createSignal, For, Show } from "solid-js";
 import type { Computer } from "@/shared/api";
 import { permissionKind, permissionState, t } from "@/shared/i18n";
 import { isWindowsComputer } from "@/shared/lib/computers";
 import { invalidArgumentReason } from "@/shared/lib/errors";
 import Icon from "@/shared/ui/Icon";
+import InlineConfirm from "@/shared/ui/InlineConfirm";
+import SwitchRow from "@/shared/ui/SwitchRow";
 import { deviceSummary } from "./presentation";
 import type { ComputersSectionProps, PermissionDetailState } from "./types";
 
@@ -17,11 +19,17 @@ interface ComputerPermissionSectionProps {
   permission: PermissionDetailState;
   localAppControlEnabled?: boolean;
   onRequestPermission?: ComputersSectionProps["onRequestPermission"];
+  onSetAppForegroundPolicy?: ComputersSectionProps["onSetAppForegroundPolicy"];
+  onRevokeAppGrant?: ComputersSectionProps["onRevokeAppGrant"];
 }
 
 export default function ComputerPermissionSection(props: ComputerPermissionSectionProps) {
   const { permissionBusy, setPermissionBusy, permissionFeedback, setPermissionFeedback } =
     props.permission;
+  const [armedAppRevoke, setArmedAppRevoke] = createSignal<string | null>(null);
+  const [appAccessError, setAppAccessError] = createSignal<string | null>(null);
+  const [appAccessSaved, setAppAccessSaved] = createSignal(false);
+  const [foregroundDraft, setForegroundDraft] = createSignal<boolean | null>(null);
   // Read the parent's Computer through an accessor so the detail follows a
   // refreshed record instead of pinning the first object it was rendered with.
   const computer = () => props.computer;
@@ -31,6 +39,71 @@ export default function ComputerPermissionSection(props: ComputerPermissionSecti
     computer.online === true &&
     permission.state !== "granted" &&
     (permission.kind === "accessibility" || permission.kind === "screen_recording");
+
+  createEffect(
+    () => computer().id,
+    () => {
+      setArmedAppRevoke(null);
+      setAppAccessError(null);
+      setAppAccessSaved(false);
+      setForegroundDraft(null);
+    },
+  );
+
+  const appPolicyKey = (computer: Computer) => `${computer.id}:app-foreground-policy`;
+  const appRevokeKey = (computer: Computer, appId: string) => `${computer.id}:app:${appId}`;
+  const foregroundConsent = () =>
+    foregroundDraft() ?? computer().require_foreground_consent !== false;
+
+  async function setForegroundPolicy(computer: Computer, requireForegroundConsent: boolean) {
+    if (props.onSetAppForegroundPolicy === undefined || permissionBusy() !== null) return;
+    const key = appPolicyKey(computer);
+    setPermissionBusy(key);
+    setPermissionFeedback(null);
+    setAppAccessError(null);
+    setAppAccessSaved(false);
+    setForegroundDraft(requireForegroundConsent);
+    try {
+      const saved = await props.onSetAppForegroundPolicy(computer, requireForegroundConsent);
+      if (props.selectedId() !== computer.id) return;
+      if (saved) setAppAccessSaved(true);
+      else setAppAccessError(t("settings.computers.apps.error"));
+    } catch {
+      if (props.selectedId() === computer.id) {
+        setAppAccessError(t("settings.computers.apps.error"));
+      }
+    } finally {
+      if (props.selectedId() === computer.id) {
+        setPermissionBusy(null);
+        setForegroundDraft(null);
+      }
+    }
+  }
+
+  async function revokeAppGrant(computer: Computer, appId: string) {
+    if (props.onRevokeAppGrant === undefined || permissionBusy() !== null) return;
+    const key = appRevokeKey(computer, appId);
+    setPermissionBusy(key);
+    setPermissionFeedback(null);
+    setAppAccessError(null);
+    setAppAccessSaved(false);
+    try {
+      const saved = await props.onRevokeAppGrant(computer, appId);
+      if (props.selectedId() !== computer.id) return;
+      if (saved) {
+        setArmedAppRevoke(null);
+        setAppAccessSaved(true);
+      } else {
+        setAppAccessError(t("settings.computers.apps.error"));
+      }
+    } catch {
+      if (props.selectedId() === computer.id) {
+        setAppAccessError(t("settings.computers.apps.error"));
+      }
+    } finally {
+      if (props.selectedId() === computer.id) setPermissionBusy(null);
+    }
+  }
 
   async function requestPermission(computer: Computer, permission: string, openSettings: boolean) {
     if (props.onRequestPermission === undefined || permissionBusy() !== null) return;
@@ -145,6 +218,95 @@ export default function ComputerPermissionSection(props: ComputerPermissionSecti
                       {feedback()}
                     </p>
                   )}
+                </Show>
+              </Show>
+              {/* App policy belongs to the permission detail once local app
+                  control is enabled or standing app grants already exist. */}
+              <Show
+                when={
+                  props.localAppControlEnabled === true || (computer().app_grants?.length ?? 0) > 0
+                }
+              >
+                <SwitchRow
+                  class="computer-device__app-policy"
+                  name={`computer_app_foreground_policy_${computer().id}`}
+                  label={t("settings.computers.apps.foregroundPolicy")}
+                  checked={foregroundConsent()}
+                  status={t(
+                    foregroundConsent()
+                      ? "settings.computers.apps.foregroundOn"
+                      : "settings.computers.apps.foregroundOff",
+                  )}
+                  showStatus
+                  disabled={permissionBusy() !== null}
+                  onChange={
+                    props.onSetAppForegroundPolicy === undefined
+                      ? undefined
+                      : (checked) => void setForegroundPolicy(computer(), checked)
+                  }
+                />
+                <Show when={(computer().app_grants?.length ?? 0) > 0}>
+                  <section class="computer-device__apps" aria-labelledby="computer-apps-title">
+                    <h4 class="computer-device__apps-title" id="computer-apps-title">
+                      {t("settings.computers.apps.title")}
+                    </h4>
+                    <ul class="computer-device__app-list">
+                      <For each={computer().app_grants ?? []}>
+                        {(grant) => (
+                          <li class="computer-device__app-row">
+                            <span class="computer-device__app-text">
+                              <span class="computer-device__app-name">{grant.app_name}</span>
+                              <span class="computer-device__app-state">
+                                {t(
+                                  grant.allow_foreground
+                                    ? "settings.computers.apps.foreground"
+                                    : "settings.computers.apps.background",
+                                )}
+                              </span>
+                            </span>
+                            <Show when={props.onRevokeAppGrant !== undefined}>
+                              <InlineConfirm
+                                armed={armedAppRevoke() === grant.app_id}
+                                label={t("settings.computers.apps.revoke")}
+                                ariaLabel={t("settings.computers.apps.revokeLabel", {
+                                  name: grant.app_name,
+                                })}
+                                confirmLabel={t("settings.computers.apps.revoke")}
+                                hint={t("settings.computers.apps.revokeHint", {
+                                  name: grant.app_name,
+                                })}
+                                actionVariant="quiet"
+                                actionSize="sm"
+                                disabled={permissionBusy() !== null}
+                                working={
+                                  permissionBusy() === appRevokeKey(computer(), grant.app_id)
+                                }
+                                onArm={() => {
+                                  setAppAccessError(null);
+                                  setAppAccessSaved(false);
+                                  setArmedAppRevoke(grant.app_id);
+                                }}
+                                onCancel={() => setArmedAppRevoke(null)}
+                                onConfirm={() => revokeAppGrant(computer(), grant.app_id)}
+                              />
+                            </Show>
+                          </li>
+                        )}
+                      </For>
+                    </ul>
+                  </section>
+                </Show>
+                <Show when={appAccessError()}>
+                  {(message) => (
+                    <p class="computer-device__app-error" role="alert">
+                      {message()}
+                    </p>
+                  )}
+                </Show>
+                <Show when={appAccessSaved()}>
+                  <p class="computer-device__app-saved" role="status">
+                    {t("settings.computers.apps.saved")}
+                  </p>
                 </Show>
               </Show>
               <Show when={props.localAppControlEnabled === true}>

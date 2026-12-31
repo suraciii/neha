@@ -33,6 +33,7 @@ impl TaskSpace {
         };
         let (scout, helper, outsider, group, board) =
             (Id::new(), Id::new(), Id::new(), Id::new(), Id::new());
+        let primary = Id::new();
         let by = Author::User(owner.id);
         let mut drafts = vec![EventDraft::new(
             EventKind::UserJoined,
@@ -51,6 +52,21 @@ impl TaskSpace {
                 EventKind::BotCreated,
                 by,
                 json!({"bot": bot, "owner": owner.id, "name": name, "computer": computer,
+                       "chat": Id::new()}),
+            ));
+        }
+        {
+            let computer = Id::new();
+            drafts.push(EventDraft::new(
+                EventKind::ComputerCreated,
+                by,
+                json!({"computer": computer, "owner": owner.id, "kind": "hosted",
+                       "workspace": "/tmp/workspace"}),
+            ));
+            drafts.push(EventDraft::new(
+                EventKind::BotCreated,
+                by,
+                json!({"bot": primary, "owner": owner.id, "name": "Neha", "computer": computer,
                        "chat": Id::new()}),
             ));
         }
@@ -80,6 +96,12 @@ impl TaskSpace {
         space
             .record(Id::new(), "board-tasks:seed", drafts, json!({}))
             .await;
+        space
+            .state
+            .write()
+            .unwrap()
+            .primary_bots
+            .insert(owner.id, primary);
         Self {
             space,
             owner,
@@ -1067,6 +1089,7 @@ async fn draft_tasks_never_auto_claim_and_support_start_run_attach_set_state_and
             task: parked_view.task,
             state: neha::record::TaskState::Ready,
             title: Some("Implement unified Group/Board".to_owned()),
+            reason: None,
         })
         .await
         .unwrap();
@@ -1081,6 +1104,7 @@ async fn draft_tasks_never_auto_claim_and_support_start_run_attach_set_state_and
             task: parked_view.task,
             state: neha::record::TaskState::Draft,
             title: None,
+            reason: None,
         })
         .await
         .unwrap();
@@ -1088,8 +1112,113 @@ async fn draft_tasks_never_auto_claim_and_support_start_run_attach_set_state_and
     assert_eq!(stepped_back.state, neha::record::TaskState::Draft);
     assert_eq!(stepped_back.active_run, None);
 
-    // 4. Bot task_attach attaches a Draft Task in place on the current Group
-    //    Thread without copying into a new Thread, and is idempotent.
+    // 3b. User task_promote accepts `in_progress` in place without requiring an
+    //     assignee or posting an "Assigned to the Bot." message.
+    let promote_root = Id::new();
+    scope
+        .space
+        .record(
+            Id::new(),
+            "seed-group-thread-for-in-progress-promote",
+            vec![EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(scope.owner.id),
+                json!({
+                    "message": promote_root,
+                    "chat": scope.group,
+                    "text": "Investigate checkout latency",
+                    "mentions": [],
+                    "all_bots": false,
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+    let promoted_ip = scope
+        .user(CommandCall::TaskPromote {
+            message: promote_root,
+            board: None,
+            title: Some("Checkout latency".to_owned()),
+            state: Some(neha::record::TaskState::InProgress),
+            assignee: None,
+            tags: Vec::new(),
+            needs: Vec::new(),
+        })
+        .await
+        .expect("in-place task_promote as in_progress without assignee must succeed");
+    assert_eq!(promoted_ip["state"], json!("in_progress"));
+    let promoted_ip_view = scope.task(&promoted_ip["task"]).await;
+    assert_eq!(promoted_ip_view.state, neha::record::TaskState::InProgress);
+    assert_eq!(promoted_ip_view.assignee, None);
+    assert_eq!(promoted_ip_view.active_run, None);
+
+    // 3c. In-place assigned `in_progress` promotion does not post an
+    //     "Assigned to the Bot." reply, and cross-Board promotion rejects `in_progress`.
+    let assigned_promote_root = Id::new();
+    scope
+        .space
+        .record(
+            Id::new(),
+            "seed-group-thread-for-assigned-in-progress-promote",
+            vec![EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(scope.owner.id),
+                json!({
+                    "message": assigned_promote_root,
+                    "chat": scope.group,
+                    "text": "Audit webhook retries",
+                    "mentions": [],
+                    "all_bots": false,
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+    let cross_board_err = scope
+        .user(CommandCall::TaskPromote {
+            message: assigned_promote_root,
+            board: Some(scope.board),
+            title: Some("Audit retries".to_owned()),
+            state: Some(neha::record::TaskState::InProgress),
+            assignee: Some(scope.scout),
+            tags: Vec::new(),
+            needs: Vec::new(),
+        })
+        .await
+        .expect_err("cross-Board task_promote must reject in_progress");
+    assert_eq!(
+        cross_board_err.code(),
+        neha::error::ErrorCode::InvalidArgument
+    );
+    let assigned_ip = scope
+        .user(CommandCall::TaskPromote {
+            message: assigned_promote_root,
+            board: None,
+            title: Some("Audit retries".to_owned()),
+            state: Some(neha::record::TaskState::InProgress),
+            assignee: Some(scope.scout),
+            tags: Vec::new(),
+            needs: Vec::new(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(assigned_ip["state"], json!("in_progress"));
+    let thread_summary = scope
+        .space
+        .plane
+        .store
+        .reader()
+        .thread(Some(scope.group), assigned_promote_root)
+        .await
+        .unwrap()
+        .expect("promoted thread exists");
+    assert_eq!(
+        thread_summary.reply_count, 0,
+        "in-place in_progress promote must not post an Assigned to the Bot. reply"
+    );
+
+    // 4. Bot task_attach attaches an InProgress Task in place on the current Group
+    //    Thread by default without copying into a new Thread, and is idempotent.
     let existing_root = Id::new();
     let run_id = Id::new();
     scope
@@ -1129,6 +1258,10 @@ async fn draft_tasks_never_auto_claim_and_support_start_run_attach_set_state_and
         scope.write(),
         scope.board_run(run_id),
         scope.group,
+        Id::new(),
+        None,
+        None,
+        false,
         Some("Caching strategy".to_owned()),
         None,
         vec!["perf".to_owned()],
@@ -1137,17 +1270,24 @@ async fn draft_tasks_never_auto_claim_and_support_start_run_attach_set_state_and
     )
     .await
     .unwrap();
-    assert!(queued.is_empty(), "default Draft attach does not schedule");
+    assert!(
+        queued.is_empty(),
+        "default InProgress attach does not schedule"
+    );
     assert_eq!(attached.get("will_claim_after_turn"), None);
     let attached_view = scope.task(&attached["task"]).await;
     assert_eq!(attached_view.root_message, existing_root);
     assert_eq!(attached_view.thread, existing_root);
-    assert_eq!(attached_view.state, neha::record::TaskState::Draft);
+    assert_eq!(attached_view.state, neha::record::TaskState::InProgress);
     assert_eq!(attached_view.title.as_deref(), Some("Caching strategy"));
     let (repeat, _) = crate::commands::attach_from_bot(
         scope.write(),
         scope.board_run(run_id),
         scope.group,
+        Id::new(),
+        None,
+        None,
+        false,
         Some("Duplicate".to_owned()),
         None,
         Vec::new(),
@@ -1159,6 +1299,55 @@ async fn draft_tasks_never_auto_claim_and_support_start_run_attach_set_state_and
     assert_eq!(repeat["task"], attached["task"]);
     assert_eq!(repeat["existing"], json!(true));
 
+    // 4a-bis. Stepping back to Draft and moving Draft -> InProgress directly
+    //         works in place without triggering a self-claim handoff.
+    let (back_to_draft, _) = crate::commands::set_state_from_bot(
+        scope.write(),
+        scope.board_run(run_id),
+        scope.group,
+        Id::new(),
+        false,
+        attached_view.task,
+        neha::record::TaskState::Draft,
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(back_to_draft["state"], json!("draft"));
+    let (direct_in_progress, direct_ip_queued) = crate::commands::set_state_from_bot(
+        scope.write(),
+        scope.board_run(run_id),
+        scope.group,
+        Id::new(),
+        false,
+        attached_view.task,
+        neha::record::TaskState::InProgress,
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(direct_ip_queued.is_empty());
+    assert_eq!(direct_in_progress["state"], json!("in_progress"));
+    assert_eq!(direct_in_progress.get("will_claim_after_turn"), None);
+    crate::commands::set_state_from_bot(
+        scope.write(),
+        scope.board_run(run_id),
+        scope.group,
+        Id::new(),
+        false,
+        attached_view.task,
+        neha::record::TaskState::Draft,
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+
     // 4b. Bot set_state_from_bot moves a Draft Task to Ready (signaling
     //     will_claim_after_turn while the current Run holds the Thread lane),
     //     and a claiming Run can step its own Claimed Task back to Draft.
@@ -1166,9 +1355,12 @@ async fn draft_tasks_never_auto_claim_and_support_start_run_attach_set_state_and
         scope.write(),
         scope.board_run(run_id),
         scope.group,
+        Id::new(),
+        false,
         attached_view.task,
         neha::record::TaskState::Ready,
         Some("Caching rollout".to_owned()),
+        None,
         None,
     )
     .await
@@ -1230,6 +1422,10 @@ async fn draft_tasks_never_auto_claim_and_support_start_run_attach_set_state_and
         scope.write(),
         scope.board_run(direct_ready_run),
         scope.group,
+        Id::new(),
+        None,
+        None,
+        false,
         Some("Ship login fix".to_owned()),
         Some(neha::record::TaskState::Ready),
         Vec::new(),
@@ -1265,8 +1461,11 @@ async fn draft_tasks_never_auto_claim_and_support_start_run_attach_set_state_and
         scope.write(),
         scope.board_run(direct_ready_run),
         scope.group,
+        Id::new(),
+        false,
         other_thread_task.task,
         neha::record::TaskState::Ready,
+        None,
         None,
         None,
     )
@@ -1314,6 +1513,10 @@ async fn draft_tasks_never_auto_claim_and_support_start_run_attach_set_state_and
         scope.write(),
         scope.board_run(handoff_run),
         scope.group,
+        Id::new(),
+        None,
+        None,
+        false,
         Some("Helper work".to_owned()),
         Some(neha::record::TaskState::Ready),
         Vec::new(),
@@ -1333,8 +1536,11 @@ async fn draft_tasks_never_auto_claim_and_support_start_run_attach_set_state_and
             scope.write(),
             scope.board_run(claiming_run),
             scope.group,
+            Id::new(),
+            false,
             attached_view.task,
             neha::record::TaskState::Draft,
+            None,
             None,
             None,
         )
@@ -1403,6 +1609,7 @@ async fn draft_tasks_never_auto_claim_and_support_start_run_attach_set_state_and
                 task: parked_view.task,
                 state: neha::record::TaskState::Ready,
                 title: None,
+                reason: None,
             })
             .await
             .is_err(),
@@ -1912,6 +2119,10 @@ async fn revoking_board_bot_stops_active_run_releases_bound_task_and_blocks_bot_
         scope.write(),
         scope.board_run(active_group_run),
         scope.board,
+        Id::new(),
+        None,
+        None,
+        false,
         Some("Blocked attach".to_owned()),
         Some(neha::record::TaskState::Draft),
         Vec::new(),
@@ -1926,8 +2137,11 @@ async fn revoking_board_bot_stops_active_run_releases_bound_task_and_blocks_bot_
         scope.write(),
         scope.board_run(active_group_run),
         scope.board,
+        Id::new(),
+        false,
         task_id,
         neha::record::TaskState::Draft,
+        None,
         None,
         None,
     )
@@ -2004,8 +2218,11 @@ async fn bot_set_state_in_two_bot_plain_group_self_assigns_or_delegates() {
         scope.write(),
         scope.board_run(self_run),
         scope.group,
+        Id::new(),
+        false,
         self_task.task,
         neha::record::TaskState::Ready,
+        None,
         None,
         None,
     )
@@ -2041,10 +2258,13 @@ async fn bot_set_state_in_two_bot_plain_group_self_assigns_or_delegates() {
         scope.write(),
         scope.board_run(self_run),
         scope.group,
+        Id::new(),
+        false,
         delegate_task.task,
         neha::record::TaskState::Ready,
         Some("Docs pass".to_owned()),
         Some(scope.helper),
+        None,
     )
     .await
     .unwrap();
@@ -2222,4 +2442,1229 @@ async fn vault_listing_and_attention_include_thread_for_board_and_omit_for_chat(
 
 fn done_id_string(id: Id) -> String {
     id.to_string()
+}
+
+/// T5/T6/T7/T8: explicit completion, the Bot gate, unbound blocked reply, and
+/// task_list vs task_show history payloads.
+mod honest_lifecycle {
+    use super::*;
+    use neha_record_sql::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
+
+    async fn create_ready(scope: &TaskSpace, needs: Vec<Id>) -> (Id, Id) {
+        create_ready_in(scope, scope.group, needs).await
+    }
+
+    async fn create_ready_in(scope: &TaskSpace, group: Id, needs: Vec<Id>) -> (Id, Id) {
+        let created = scope
+            .user(CommandCall::TaskCreate {
+                group,
+                title: None,
+                text: "Ship the release".to_owned(),
+                state: None,
+                start_run: None,
+                assignee: Some(scope.scout),
+                tags: Vec::new(),
+                needs,
+                file_ids: None,
+                source_chat: None,
+            })
+            .await
+            .unwrap();
+        let task: Id = serde_json::from_value(created["task"].clone()).unwrap();
+        let root: Id = serde_json::from_value(created["message"].clone()).unwrap();
+        (task, root)
+    }
+
+    /// The active Run bound to `task`, or a fresh live Run in the Group.
+    async fn bot_run_for(scope: &TaskSpace, task: Id) -> Id {
+        if let Some(run) = task_view(scope, task).await.active_run {
+            return run;
+        }
+        scope.run_in(scope.group).await
+    }
+
+    async fn task_view(scope: &TaskSpace, task: Id) -> TaskView {
+        scope
+            .space
+            .plane
+            .store
+            .reader()
+            .task_by_id(task)
+            .await
+            .unwrap()
+            .expect("the Task exists")
+    }
+
+    #[tokio::test]
+    async fn bot_task_complete_refuses_while_background_process_runs_and_completes_after() {
+        let scope = TaskSpace::open().await;
+        let (task, root) = create_ready(&scope, Vec::new()).await;
+        let run = bot_run_for(&scope, task).await;
+        let computer = {
+            let state = scope.space.plane.state.read().unwrap();
+            state.bots[&scope.scout].computer
+        };
+        let owner_key =
+            neha_bot::process_events::owner_key(scope.group, Some(root), scope.owner.id);
+        let row = |notify_on_exit: bool, status: BackgroundProcessStatus| BackgroundProcessRow {
+            computer_id: computer,
+            session_id: "bg-complete".to_owned(),
+            bot_id: scope.scout,
+            chat_id: scope.group,
+            thread_id: Some(root),
+            origin_message_id: root,
+            origin_run_id: None,
+            externally_tainted: false,
+            acting_user_id: scope.owner.id,
+            owner_key: owner_key.clone(),
+            label: "codex · release".to_owned(),
+            command_summary: "codex exec 'release'".to_owned(),
+            cwd: "/tmp/workspace".to_owned(),
+            pty: false,
+            notify_on_exit,
+            watch_id: None,
+            watch_idle_secs: None,
+            watch_max_secs: None,
+            consecutive_auto_wakes: 0,
+            status,
+            exit_code: None,
+            created_at: 1_000,
+            updated_at: 1_000,
+            exited_at: None,
+            expires_at: None,
+            agent_tool: None,
+            agent_session_id: None,
+            conversation_snapshot: None,
+        };
+        scope
+            .space
+            .plane
+            .store
+            .processes()
+            .insert_background_process(row(true, BackgroundProcessStatus::Running))
+            .await
+            .unwrap();
+        let before = task_view(&scope, task).await;
+        let refused = crate::commands::complete_from_bot(
+            scope.write(),
+            scope.board_run(run),
+            scope.group,
+            task,
+            Some("done".to_owned()),
+        )
+        .await
+        .expect_err("a running notify_on_exit process must refuse task_complete");
+        assert!(
+            refused.test_message().contains("cannot complete Task")
+                && refused.test_message().contains("background process"),
+            "{}",
+            refused.test_message()
+        );
+        assert_eq!(task_view(&scope, task).await.state, before.state);
+
+        scope
+            .space
+            .plane
+            .store
+            .processes()
+            .mark_background_process_exited(computer, "bg-complete".to_owned(), Some(0), 2_000)
+            .await
+            .unwrap();
+        let (result, _queued) = crate::commands::complete_from_bot(
+            scope.write(),
+            scope.board_run(run),
+            scope.group,
+            task,
+            Some("delivered".to_owned()),
+        )
+        .await
+        .expect("completion succeeds once no child work remains");
+        assert_eq!(result["state"], json!("completed"));
+        let done = task_view(&scope, task).await;
+        assert_eq!(done.state, neha::record::TaskState::Completed);
+        assert_eq!(done.state_reason.as_deref(), Some("delivered"));
+        let last = done.state_history.as_ref().unwrap().last().unwrap();
+        assert_eq!(last.source, neha::record::TaskTransitionSource::Bot);
+        assert_eq!(last.reason.as_deref(), Some("delivered"));
+    }
+
+    #[tokio::test]
+    async fn explicit_completion_unlocks_dependents_and_human_complete_records_user_source() {
+        let scope = TaskSpace::open().await;
+        let (upstream, _) = create_ready(&scope, Vec::new()).await;
+        let (downstream, _) = create_ready(&scope, vec![upstream]).await;
+        assert_eq!(
+            task_view(&scope, downstream).await.state,
+            neha::record::TaskState::Waiting
+        );
+        let run = bot_run_for(&scope, upstream).await;
+        crate::commands::complete_from_bot(
+            scope.write(),
+            scope.board_run(run),
+            scope.group,
+            upstream,
+            Some("upstream delivered".to_owned()),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            task_view(&scope, upstream).await.state,
+            neha::record::TaskState::Completed
+        );
+        let unlocked = task_view(&scope, downstream).await;
+        assert!(
+            matches!(
+                unlocked.state,
+                neha::record::TaskState::Ready | neha::record::TaskState::Claimed
+            ),
+            "completing upstream unlocks its dependent: {:?}",
+            unlocked.state
+        );
+
+        let (manual, _) = create_ready(&scope, Vec::new()).await;
+        let result = scope
+            .user(CommandCall::TaskComplete {
+                task: manual,
+                summary: Some("checked by owner".to_owned()),
+            })
+            .await
+            .unwrap();
+        assert_eq!(result["state"], json!("completed"));
+        let done = task_view(&scope, manual).await;
+        assert_eq!(done.state, neha::record::TaskState::Completed);
+        let last = done.state_history.as_ref().unwrap().last().unwrap();
+        assert_eq!(last.source, neha::record::TaskTransitionSource::User);
+        assert_eq!(last.reason.as_deref(), Some("checked by owner"));
+    }
+
+    #[tokio::test]
+    async fn unbound_blocked_survives_unrelated_settle_and_user_reply_auto_unblocks() {
+        let scope = TaskSpace::open().await;
+        let (task, root) = create_ready(&scope, Vec::new()).await;
+        let blocked = scope
+            .user(CommandCall::TaskSetState {
+                task,
+                state: neha::record::TaskState::Blocked,
+                title: None,
+                reason: Some("待拍板 D1–D2".to_owned()),
+            })
+            .await
+            .unwrap();
+        assert_eq!(blocked["state"], json!("blocked"));
+        let view = task_view(&scope, task).await;
+        assert_eq!(view.state, neha::record::TaskState::Blocked);
+        assert_eq!(view.active_run, None);
+        assert_eq!(view.state_reason.as_deref(), Some("待拍板 D1–D2"));
+        // A restart/background settle pass must leave an unbound blocked Task
+        // untouched (is_bound_task checks active_run).
+        assert!(
+            !crate::board::settle_thread_tasks(&scope.space.plane.store, scope.group, root)
+                .await
+                .unwrap()
+        );
+        assert_eq!(
+            task_view(&scope, task).await.state,
+            neha::record::TaskState::Blocked
+        );
+        // A User reply in the Task's Thread atomically lifts it to in_progress.
+        scope
+            .user(CommandCall::MessageSend(neha::surface::MessageSend {
+                chat: scope.group,
+                text: "D1–D2 已拍板，继续".to_owned(),
+                file: None,
+                files: Vec::new(),
+                cwd: None,
+                cwd_writable: None,
+                mentions: Vec::new(),
+                all_bots: false,
+                reply_to: Some(root),
+                in_flight_mode: None,
+                app_context: Vec::new(),
+                locale: None,
+            }))
+            .await
+            .unwrap();
+        let resumed = task_view(&scope, task).await;
+        assert_eq!(resumed.state, neha::record::TaskState::InProgress);
+        let last = resumed.state_history.as_ref().unwrap().last().unwrap();
+        assert_eq!(last.source, neha::record::TaskTransitionSource::User);
+        assert_eq!(last.from, Some(neha::record::TaskState::Blocked));
+        assert_eq!(last.to, neha::record::TaskState::InProgress);
+
+        // A standalone Board Task follows the same reply auto-unblock.
+        let (board_task, board_root) = create_ready_in(&scope, scope.board, Vec::new()).await;
+        scope
+            .user(CommandCall::TaskSetState {
+                task: board_task,
+                state: neha::record::TaskState::Blocked,
+                title: None,
+                reason: Some("waiting on owner".to_owned()),
+            })
+            .await
+            .unwrap();
+        scope
+            .user(CommandCall::MessageSend(neha::surface::MessageSend {
+                chat: scope.board,
+                text: "resume the board task".to_owned(),
+                file: None,
+                files: Vec::new(),
+                cwd: None,
+                cwd_writable: None,
+                mentions: Vec::new(),
+                all_bots: false,
+                reply_to: Some(board_root),
+                in_flight_mode: None,
+                app_context: Vec::new(),
+                locale: None,
+            }))
+            .await
+            .unwrap();
+        let board_resumed = task_view(&scope, board_task).await;
+        assert_eq!(board_resumed.state, neha::record::TaskState::InProgress);
+        let last = board_resumed
+            .state_history
+            .as_ref()
+            .unwrap()
+            .last()
+            .unwrap();
+        assert_eq!(last.source, neha::record::TaskTransitionSource::User);
+        assert_eq!(last.from, Some(neha::record::TaskState::Blocked));
+        assert_eq!(last.to, neha::record::TaskState::InProgress);
+    }
+
+    #[tokio::test]
+    async fn task_list_omits_history_while_task_show_returns_it() {
+        let scope = TaskSpace::open().await;
+        let (task, _) = create_ready(&scope, Vec::new()).await;
+        scope
+            .user(CommandCall::TaskComplete {
+                task,
+                summary: Some("done".to_owned()),
+            })
+            .await
+            .unwrap();
+        let listed = scope
+            .user(CommandCall::TaskList {
+                group: Some(scope.group),
+                board: None,
+                after_task: None,
+                limit: None,
+            })
+            .await
+            .unwrap();
+        let rows = listed.as_array().unwrap();
+        let row = rows
+            .iter()
+            .find(|row| row["task"] == json!(task))
+            .expect("the listed Task");
+        assert!(row.get("state_history").is_none(), "task_list stays flat");
+        assert_eq!(row["state_reason"], json!("done"));
+        let shown = scope.user(CommandCall::TaskShow { task }).await.unwrap();
+        let history = shown["state_history"].as_array().unwrap();
+        assert!(!history.is_empty());
+        assert_eq!(history.last().unwrap()["source"], json!("user"));
+        assert_eq!(history.last().unwrap()["to"], json!("completed"));
+    }
+
+    #[tokio::test]
+    async fn human_completion_unlocks_dependent_with_user_author_and_runtime_history() {
+        let scope = TaskSpace::open().await;
+        let (upstream, _) = create_ready(&scope, Vec::new()).await;
+        let (downstream, _) = create_ready(&scope, vec![upstream]).await;
+        assert_eq!(
+            task_view(&scope, downstream).await.state,
+            neha::record::TaskState::Waiting
+        );
+        scope
+            .user(CommandCall::TaskComplete {
+                task: upstream,
+                summary: Some("done".to_owned()),
+            })
+            .await
+            .unwrap();
+        let events = scope
+            .space
+            .plane
+            .store
+            .reader()
+            .events_from(neha::seq::Seq::ZERO, 500)
+            .await
+            .unwrap()
+            .events;
+        let event = events
+            .iter()
+            .find(|event| {
+                event.kind == EventKind::TaskStateChanged
+                    && event.data["task"] == json!(downstream)
+                    && event.data["state"] == json!("ready")
+            })
+            .expect("the dependent ready event");
+        assert_eq!(
+            event.author,
+            Author::User(scope.owner.id),
+            "a human completion unlocks dependents under the human author"
+        );
+        assert_eq!(event.data["source"], json!("runtime"));
+        let unlocked = task_view(&scope, downstream).await;
+        assert!(
+            matches!(
+                unlocked.state,
+                neha::record::TaskState::Ready | neha::record::TaskState::Claimed
+            ),
+            "downstream unlocked: {:?}",
+            unlocked.state
+        );
+        let history = unlocked.state_history.as_ref().unwrap();
+        let transition = history
+            .iter()
+            .rev()
+            .find(|transition| {
+                transition.from == Some(neha::record::TaskState::Waiting)
+                    && transition.to == neha::record::TaskState::Ready
+            })
+            .unwrap_or_else(|| panic!("downstream timeline records waiting -> ready: {history:?}"));
+        assert_eq!(
+            transition.source,
+            neha::record::TaskTransitionSource::Runtime
+        );
+        assert_eq!(transition.actor, None);
+    }
+
+    #[tokio::test]
+    async fn bot_task_complete_refuses_in_progress_task_with_undelivered_thread_work() {
+        let scope = TaskSpace::open().await;
+        let (task, root) = create_ready(&scope, Vec::new()).await;
+        scope
+            .user(CommandCall::TaskSetState {
+                task,
+                state: neha::record::TaskState::InProgress,
+                title: None,
+                reason: None,
+            })
+            .await
+            .unwrap();
+        let run = scope.run_in(scope.group).await;
+        let (parent, child, subagent) = (Id::new(), Id::new(), Id::new());
+        let bot = scope.scout;
+        let owner = scope.owner.id;
+        let group = scope.group;
+        let drafts = vec![
+            EventDraft::new(
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                json!({"run": parent, "chat": group, "bot": bot, "command": parent,
+                       "message": root, "settles_command": false, "origin": "user"}),
+            )
+            .acting(owner),
+            EventDraft::new(
+                EventKind::RunStarted,
+                Author::Bot(bot),
+                json!({"run": parent, "chat": group, "bot": bot, "command": parent,
+                       "message": root}),
+            )
+            .acting(owner),
+            EventDraft::new(
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                json!({"run": child, "chat": group, "bot": bot, "command": child,
+                       "message": root, "settles_command": false, "origin": "subagent",
+                       "subagent_parent": parent, "subagent": subagent,
+                       "subagent_title": "Worker"}),
+            )
+            .acting(owner),
+            EventDraft::new(
+                EventKind::RunStarted,
+                Author::Bot(bot),
+                json!({"run": child, "chat": group, "bot": bot, "command": child,
+                       "message": root, "subagent": subagent}),
+            )
+            .acting(owner),
+            EventDraft::new(
+                EventKind::RunFinished,
+                Author::Bot(bot),
+                json!({"run": child, "status": "succeeded", "subagents_pending": false}),
+            )
+            .acting(owner),
+        ];
+        scope
+            .space
+            .record(Id::new(), "pending-thread-delivery", drafts, json!({}))
+            .await;
+        let refused = crate::commands::complete_from_bot(
+            scope.write(),
+            scope.board_run(run),
+            scope.group,
+            task,
+            Some("done".to_owned()),
+        )
+        .await
+        .expect_err("an undelivered child in an in-progress Task thread must refuse completion");
+        assert!(
+            refused.test_message().contains("cannot complete Task")
+                && refused.test_message().contains("undelivered"),
+            "{}",
+            refused.test_message()
+        );
+        assert_eq!(
+            task_view(&scope, task).await.state,
+            neha::record::TaskState::InProgress
+        );
+    }
+
+    #[tokio::test]
+    async fn bot_task_complete_refuses_in_progress_task_with_unanswered_thread_approval() {
+        let scope = TaskSpace::open().await;
+        let (task, root) = create_ready(&scope, Vec::new()).await;
+        scope
+            .user(CommandCall::TaskSetState {
+                task,
+                state: neha::record::TaskState::InProgress,
+                title: None,
+                reason: None,
+            })
+            .await
+            .unwrap();
+        let run = scope.run_in(scope.group).await;
+        let waiting_run = Id::new();
+        let approval = Id::new();
+        let bot = scope.scout;
+        let owner = scope.owner.id;
+        let group = scope.group;
+        let computer = {
+            let state = scope.space.plane.state.read().unwrap();
+            state.bots[&bot].computer
+        };
+        let drafts = vec![
+            EventDraft::new(
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                json!({"run": waiting_run, "chat": group, "bot": bot,
+                       "command": waiting_run, "message": root,
+                       "settles_command": false, "origin": "user"}),
+            )
+            .acting(owner),
+            EventDraft::new(
+                EventKind::RunStarted,
+                Author::Bot(bot),
+                json!({"run": waiting_run, "chat": group, "bot": bot,
+                       "command": waiting_run, "message": root}),
+            )
+            .acting(owner),
+            EventDraft::new(
+                EventKind::ApprovalRequested,
+                Author::Bot(bot),
+                json!({"approval": approval, "run": waiting_run, "bot": bot,
+                       "computer": computer, "chat": group, "acting": owner,
+                       "action": Id::new(), "index": 0, "step": 1,
+                       "call": "call-approval", "tool": "shell",
+                       "arguments": {"command": "true"},
+                       "summary": "run a shell command", "reason": "rule",
+                       "cautions": [], "expires_at": "2030-01-01T00:00:00Z"}),
+            )
+            .acting(owner),
+        ];
+        scope
+            .space
+            .record(Id::new(), "pending-thread-approval", drafts, json!({}))
+            .await;
+        let refused = crate::commands::complete_from_bot(
+            scope.write(),
+            scope.board_run(run),
+            scope.group,
+            task,
+            Some("done".to_owned()),
+        )
+        .await
+        .expect_err("an unanswered approval in an in-progress Task thread must refuse completion");
+        assert!(
+            refused.test_message().contains("cannot complete Task")
+                && refused.test_message().contains("unanswered wait"),
+            "{}",
+            refused.test_message()
+        );
+        assert_eq!(
+            task_view(&scope, task).await.state,
+            neha::record::TaskState::InProgress
+        );
+    }
+
+    #[tokio::test]
+    async fn human_state_changes_cascade_stop_bound_run_and_subagents() {
+        for target in [
+            neha::record::TaskState::InProgress,
+            neha::record::TaskState::Blocked,
+        ] {
+            let scope = TaskSpace::open().await;
+            let (task, root) = create_ready(&scope, Vec::new()).await;
+            let (parent, child, subagent) = (Id::new(), Id::new(), Id::new());
+            let bot = scope.scout;
+            let owner = scope.owner.id;
+            let group = scope.group;
+            let drafts = vec![
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({"run": parent, "chat": group, "bot": bot, "command": parent,
+                           "message": root, "settles_command": false, "origin": "board_task"}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({"run": parent, "chat": group, "bot": bot, "command": parent,
+                           "message": root}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({"run": child, "chat": group, "bot": bot, "command": child,
+                           "message": root, "settles_command": false, "origin": "subagent",
+                           "subagent_parent": parent, "subagent": subagent,
+                           "subagent_title": "Child"}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({"run": child, "chat": group, "bot": bot, "command": child,
+                           "message": root, "subagent": subagent}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::TaskStateChanged,
+                    Author::Bot(bot),
+                    json!({"task": task, "state": "claimed", "run": parent, "bot": bot,
+                           "by": owner, "source": "runtime"}),
+                )
+                .acting(owner),
+            ];
+            scope
+                .space
+                .record(Id::new(), "claimed-with-subagent", drafts, json!({}))
+                .await;
+            let bound = task_view(&scope, task).await;
+            assert_eq!(bound.state, neha::record::TaskState::Claimed);
+            assert_eq!(bound.active_run, Some(parent));
+            let result = scope
+                .user(CommandCall::TaskSetState {
+                    task,
+                    state: target,
+                    title: None,
+                    reason: if target == neha::record::TaskState::Blocked {
+                        Some("pause".to_owned())
+                    } else {
+                        None
+                    },
+                })
+                .await
+                .unwrap();
+            let wire = if target == neha::record::TaskState::InProgress {
+                "in_progress"
+            } else {
+                "blocked"
+            };
+            assert_eq!(result["state"], json!(wire));
+            let changed = task_view(&scope, task).await;
+            assert_eq!(changed.state, target);
+            assert_eq!(changed.active_run, None);
+            assert_eq!(changed.claimed_by, None);
+            let events = scope
+                .space
+                .plane
+                .store
+                .reader()
+                .events_from(neha::seq::Seq::ZERO, 500)
+                .await
+                .unwrap()
+                .events;
+            for stopped in [parent, child] {
+                assert!(
+                    events.iter().any(|event| {
+                        event.kind == EventKind::RunFinished
+                            && event.data["run"] == json!(stopped)
+                            && event.data["status"] == json!("cancelled")
+                    }),
+                    "Run {stopped} stops with the claim"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn bot_task_complete_checks_group_run_ownership_and_manager_branch() {
+        let scope = TaskSpace::open().await;
+        let (task, _) = create_ready(&scope, Vec::new()).await;
+        let bound = task_view(&scope, task)
+            .await
+            .active_run
+            .expect("bound claim run");
+        let other = scope.run_in(scope.group).await;
+        let wrong_group = crate::commands::complete_from_bot(
+            scope.write(),
+            scope.board_run(bound),
+            scope.board,
+            task,
+            None,
+        )
+        .await
+        .expect_err("a Run cannot complete a Task in another container");
+        assert_eq!(wrong_group.code(), neha::error::ErrorCode::NotFound);
+        let other_run = crate::commands::complete_from_bot(
+            scope.write(),
+            scope.board_run(other),
+            scope.group,
+            task,
+            None,
+        )
+        .await
+        .expect_err("another active Run cannot complete a Task bound elsewhere");
+        assert!(
+            other_run
+                .test_message()
+                .contains("another active Run owns this Task"),
+            "{}",
+            other_run.test_message()
+        );
+
+        // A Group manager may complete a Task owned by another User.
+        let other_owner = Id::new();
+        let managed = Id::new();
+        scope
+            .space
+            .record(
+                Id::new(),
+                "manager-owned-task",
+                vec![EventDraft::new(
+                    EventKind::TaskCreated,
+                    Author::User(scope.owner.id),
+                    json!({
+                        "task": managed,
+                        "group": scope.group,
+                        "root_message": root_for(&scope, managed).await,
+                        "owner": other_owner,
+                        "assignee": scope.scout,
+                        "state": "ready",
+                    }),
+                )],
+                json!({}),
+            )
+            .await;
+        let run = scope.run_in(scope.group).await;
+        let (result, _) = crate::commands::complete_from_bot(
+            scope.write(),
+            scope.board_run(run),
+            scope.group,
+            managed,
+            Some("manager completed".to_owned()),
+        )
+        .await
+        .expect("a Group manager completes another User's Task");
+        assert_eq!(result["state"], json!("completed"));
+        assert_eq!(
+            task_view(&scope, managed).await.state,
+            neha::record::TaskState::Completed
+        );
+    }
+
+    async fn root_for(scope: &TaskSpace, _task: Id) -> Id {
+        // A Task needs a root Message in its Group; any existing Group Message
+        // is enough for the manager fixture.
+        let root = Id::new();
+        scope
+            .space
+            .record(
+                Id::new(),
+                &format!("manager-root:{root}"),
+                vec![EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(scope.owner.id),
+                    json!({"message": root, "chat": scope.group, "text": "manager root"}),
+                )],
+                json!({}),
+            )
+            .await;
+        root
+    }
+
+    #[tokio::test]
+    async fn unbound_blocked_task_returns_to_ready_for_user_and_bot() {
+        let scope = TaskSpace::open().await;
+        let (human_task, _) = create_ready(&scope, Vec::new()).await;
+        scope
+            .user(CommandCall::TaskSetState {
+                task: human_task,
+                state: neha::record::TaskState::Blocked,
+                title: None,
+                reason: Some("paused".to_owned()),
+            })
+            .await
+            .unwrap();
+        let resumed = scope
+            .user(CommandCall::TaskSetState {
+                task: human_task,
+                state: neha::record::TaskState::Ready,
+                title: None,
+                reason: None,
+            })
+            .await
+            .expect("an unbound blocked Task returns to ready for its User");
+        assert!(
+            matches!(
+                resumed["state"].as_str(),
+                Some("ready" | "waiting" | "claimed")
+            ),
+            "{}",
+            resumed
+        );
+
+        let (bot_task, _) = create_ready(&scope, Vec::new()).await;
+        scope
+            .user(CommandCall::TaskSetState {
+                task: bot_task,
+                state: neha::record::TaskState::Blocked,
+                title: None,
+                reason: Some("paused".to_owned()),
+            })
+            .await
+            .unwrap();
+        let run = scope.run_in(scope.group).await;
+        let (bot_ready, _) = crate::commands::set_state_from_bot(
+            scope.write(),
+            scope.board_run(run),
+            scope.group,
+            Id::new(),
+            false,
+            bot_task,
+            neha::record::TaskState::Ready,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("an unbound blocked Task returns to ready for its Bot");
+        assert!(
+            matches!(
+                bot_ready["state"].as_str(),
+                Some("ready" | "waiting" | "claimed")
+            ),
+            "{}",
+            bot_ready
+        );
+    }
+
+    #[tokio::test]
+    async fn bot_task_fail_rejects_invalid_reason_as_invalid_argument() {
+        let scope = TaskSpace::open().await;
+        let (task, _) = create_ready(&scope, Vec::new()).await;
+        let bound_run = task_view(&scope, task)
+            .await
+            .active_run
+            .expect("bound claim run");
+
+        for invalid in [
+            "   ".to_owned(),
+            "line1\nline2".to_owned(),
+            "x".repeat(neha::record::MAX_TASK_REASON_CHARS + 1),
+        ] {
+            let err = crate::commands::settle_from_bot(
+                scope.write(),
+                scope.board_run(bound_run),
+                task,
+                neha::record::TaskState::Failed,
+                Some(invalid.clone()),
+            )
+            .await
+            .expect_err("invalid task_fail reason must fail before write");
+            assert_eq!(
+                err.code(),
+                neha::error::ErrorCode::InvalidArgument,
+                "invalid reason {invalid:?} must return 400 InvalidArgument, got: {}",
+                err.test_message()
+            );
+        }
+        assert_eq!(
+            task_view(&scope, task).await.state,
+            neha::record::TaskState::Claimed
+        );
+    }
+
+    #[tokio::test]
+    async fn unbound_blocked_task_excluded_from_bound_tasks_and_survives_archive_and_grant_revoke()
+    {
+        let scope = TaskSpace::open().await;
+        let member = crate::identity::Account {
+            id: Id::new(),
+            display_name: "Member".to_owned(),
+            role: neha::role::Role::Member,
+            is_admin: false,
+        };
+        scope
+            .space
+            .record(
+                Id::new(),
+                "board-tasks:member-join",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(member.id),
+                        json!({"display_name": "Member", "is_admin": false}),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotAccessChanged,
+                        Author::User(scope.owner.id),
+                        json!({
+                            "bot": scope.scout,
+                            "access": {"kind": "everyone"},
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BoardGrantSet,
+                        Author::User(scope.owner.id),
+                        json!({
+                            "board": scope.board,
+                            "principal": {"kind": "user", "id": member.id},
+                            "role": "post",
+                        }),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+
+        let session = crate::identity::Session {
+            id: Id::new(),
+            kind: "web".to_owned(),
+            name: String::new(),
+            created_at: 0,
+            last_seen: 0,
+            credential_source: None,
+            channel_kind: None,
+        };
+        let created = crate::commands::execute(
+            &scope.space.context(),
+            &member,
+            &session,
+            Id::new(),
+            CommandCall::TaskCreate {
+                group: scope.board,
+                title: None,
+                text: "Wait on product sign-off".to_owned(),
+                state: None,
+                start_run: None,
+                assignee: Some(scope.scout),
+                tags: Vec::new(),
+                needs: Vec::new(),
+                file_ids: None,
+                source_chat: None,
+            },
+        )
+        .await
+        .unwrap()
+        .result;
+        let task: Id = serde_json::from_value(created["task"].clone()).unwrap();
+
+        scope
+            .user(CommandCall::TaskSetState {
+                task,
+                state: neha::record::TaskState::Blocked,
+                title: None,
+                reason: Some("waiting on decision".to_owned()),
+            })
+            .await
+            .unwrap();
+        let blocked = task_view(&scope, task).await;
+        assert_eq!(blocked.state, neha::record::TaskState::Blocked);
+        assert_eq!(blocked.active_run, None);
+        assert_eq!(blocked.state_reason.as_deref(), Some("waiting on decision"));
+
+        let bound = scope
+            .space
+            .plane
+            .store
+            .reader()
+            .bound_tasks(Some(scope.board), None)
+            .await
+            .unwrap();
+        assert!(
+            bound.is_empty(),
+            "unbound blocked Task must not appear in bound_tasks: {bound:?}"
+        );
+
+        scope
+            .user(CommandCall::BoardGrantRevoke {
+                board: scope.board,
+                principal: neha::record::GroupPrincipal::User { id: member.id },
+            })
+            .await
+            .unwrap();
+        let after_revoke = task_view(&scope, task).await;
+        assert_eq!(after_revoke.state, neha::record::TaskState::Blocked);
+        assert_eq!(
+            after_revoke.state_reason.as_deref(),
+            Some("waiting on decision")
+        );
+
+        scope
+            .user(CommandCall::BoardArchive {
+                board: scope.board,
+                archived: true,
+            })
+            .await
+            .unwrap();
+        let after_archive = task_view(&scope, task).await;
+        assert_eq!(after_archive.state, neha::record::TaskState::Blocked);
+        assert_eq!(
+            after_archive.state_reason.as_deref(),
+            Some("waiting on decision")
+        );
+    }
+
+    #[tokio::test]
+    async fn task_set_state_rejects_disallowed_transitions_and_allows_in_progress_or_blocked_to_waiting()
+     {
+        let scope = TaskSpace::open().await;
+        let run = scope.run_in(scope.group).await;
+
+        // 1. Draft -> Blocked still fails with 400 for both User and Bot,
+        //    while Draft -> InProgress succeeds for both without scheduling.
+        let draft = serde_json::from_value::<Id>(
+            scope
+                .user(CommandCall::TaskCreate {
+                    group: scope.group,
+                    title: None,
+                    text: "Draft task".to_owned(),
+                    state: Some(neha::record::TaskState::Draft),
+                    start_run: None,
+                    assignee: Some(scope.scout),
+                    tags: Vec::new(),
+                    needs: Vec::new(),
+                    file_ids: None,
+                    source_chat: None,
+                })
+                .await
+                .unwrap()["task"]
+                .clone(),
+        )
+        .unwrap();
+        let user_err = scope
+            .user(CommandCall::TaskSetState {
+                task: draft,
+                state: neha::record::TaskState::Blocked,
+                title: None,
+                reason: Some("waiting".to_owned()),
+            })
+            .await
+            .expect_err("Draft -> Blocked must be rejected for User");
+        assert_eq!(user_err.code(), neha::error::ErrorCode::InvalidArgument);
+
+        let bot_err = crate::commands::set_state_from_bot(
+            scope.write(),
+            scope.board_run(run),
+            scope.group,
+            Id::new(),
+            false,
+            draft,
+            neha::record::TaskState::Blocked,
+            None,
+            None,
+            Some("waiting".to_owned()),
+        )
+        .await
+        .expect_err("Draft -> Blocked must be rejected for Bot");
+        assert_eq!(bot_err.code(), neha::error::ErrorCode::InvalidArgument);
+
+        scope
+            .user(CommandCall::TaskSetState {
+                task: draft,
+                state: neha::record::TaskState::InProgress,
+                title: None,
+                reason: None,
+            })
+            .await
+            .expect("User may move Draft directly to InProgress");
+        assert_eq!(
+            task_view(&scope, draft).await.state,
+            neha::record::TaskState::InProgress
+        );
+        scope
+            .user(CommandCall::TaskSetState {
+                task: draft,
+                state: neha::record::TaskState::Draft,
+                title: None,
+                reason: None,
+            })
+            .await
+            .unwrap();
+        crate::commands::set_state_from_bot(
+            scope.write(),
+            scope.board_run(run),
+            scope.group,
+            Id::new(),
+            false,
+            draft,
+            neha::record::TaskState::InProgress,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("Bot may move Draft directly to InProgress");
+        assert_eq!(
+            task_view(&scope, draft).await.state,
+            neha::record::TaskState::InProgress
+        );
+
+        // 2. Completed -> Blocked fails with 400 for both User and Bot.
+        let (completed_task, _) = create_ready(&scope, Vec::new()).await;
+        scope
+            .user(CommandCall::TaskComplete {
+                task: completed_task,
+                summary: None,
+            })
+            .await
+            .unwrap();
+        let user_err = scope
+            .user(CommandCall::TaskSetState {
+                task: completed_task,
+                state: neha::record::TaskState::Blocked,
+                title: None,
+                reason: Some("blocked".to_owned()),
+            })
+            .await
+            .expect_err("Completed -> Blocked must be rejected for User");
+        assert_eq!(user_err.code(), neha::error::ErrorCode::InvalidArgument);
+        let bot_err = crate::commands::set_state_from_bot(
+            scope.write(),
+            scope.board_run(run),
+            scope.group,
+            Id::new(),
+            false,
+            completed_task,
+            neha::record::TaskState::Blocked,
+            None,
+            None,
+            Some("blocked".to_owned()),
+        )
+        .await
+        .expect_err("Completed -> Blocked must be rejected for Bot");
+        assert_eq!(bot_err.code(), neha::error::ErrorCode::InvalidArgument);
+
+        // 3. Failed -> Blocked fails with 400 for both User and Bot.
+        let (failed_task, _) = create_ready(&scope, Vec::new()).await;
+        let bound_run = task_view(&scope, failed_task)
+            .await
+            .active_run
+            .expect("bound run");
+        crate::commands::settle_from_bot(
+            scope.write(),
+            scope.board_run(bound_run),
+            failed_task,
+            neha::record::TaskState::Failed,
+            Some("failed build".to_owned()),
+        )
+        .await
+        .unwrap();
+        let user_err = scope
+            .user(CommandCall::TaskSetState {
+                task: failed_task,
+                state: neha::record::TaskState::Blocked,
+                title: None,
+                reason: Some("blocked".to_owned()),
+            })
+            .await
+            .expect_err("Failed -> Blocked must be rejected for User");
+        assert_eq!(user_err.code(), neha::error::ErrorCode::InvalidArgument);
+        let bot_err = crate::commands::set_state_from_bot(
+            scope.write(),
+            scope.board_run(run),
+            scope.group,
+            Id::new(),
+            false,
+            failed_task,
+            neha::record::TaskState::Blocked,
+            None,
+            None,
+            Some("blocked".to_owned()),
+        )
+        .await
+        .expect_err("Failed -> Blocked must be rejected for Bot");
+        assert_eq!(bot_err.code(), neha::error::ErrorCode::InvalidArgument);
+
+        // 4. InProgress and unbound Blocked with an incomplete dependency
+        // cleanly transition to Waiting when set to Ready (both User and Bot).
+        let (prereq, _) = create_ready(&scope, Vec::new()).await;
+        scope
+            .user(CommandCall::TaskComplete {
+                task: prereq,
+                summary: None,
+            })
+            .await
+            .unwrap();
+        let (dep_in_progress, _) = create_ready(&scope, vec![prereq]).await;
+        let (dep_blocked, _) = create_ready(&scope, vec![prereq]).await;
+        scope
+            .user(CommandCall::TaskSetState {
+                task: dep_in_progress,
+                state: neha::record::TaskState::InProgress,
+                title: None,
+                reason: None,
+            })
+            .await
+            .unwrap();
+        scope
+            .user(CommandCall::TaskSetState {
+                task: dep_blocked,
+                state: neha::record::TaskState::Blocked,
+                title: None,
+                reason: Some("waiting on prereq".to_owned()),
+            })
+            .await
+            .unwrap();
+        // Reopen prereq so the dependency is incomplete again.
+        scope
+            .user(CommandCall::TaskSetState {
+                task: prereq,
+                state: neha::record::TaskState::InProgress,
+                title: None,
+                reason: None,
+            })
+            .await
+            .unwrap();
+
+        let res_ip = scope
+            .user(CommandCall::TaskSetState {
+                task: dep_in_progress,
+                state: neha::record::TaskState::Ready,
+                title: None,
+                reason: None,
+            })
+            .await
+            .expect("InProgress -> Waiting succeeds when a dependency is incomplete");
+        assert_eq!(res_ip["state"], json!("waiting"));
+        assert_eq!(
+            task_view(&scope, dep_in_progress).await.state,
+            neha::record::TaskState::Waiting
+        );
+
+        let (res_blocked, _) = crate::commands::set_state_from_bot(
+            scope.write(),
+            scope.board_run(run),
+            scope.group,
+            Id::new(),
+            false,
+            dep_blocked,
+            neha::record::TaskState::Ready,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("unbound Blocked -> Waiting succeeds when a dependency is incomplete");
+        assert_eq!(res_blocked["state"], json!("waiting"));
+        assert_eq!(
+            task_view(&scope, dep_blocked).await.state,
+            neha::record::TaskState::Waiting
+        );
+    }
 }

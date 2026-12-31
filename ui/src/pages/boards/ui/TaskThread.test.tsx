@@ -387,6 +387,38 @@ describe("TaskThread approval stack", () => {
     expect(dangerous.view.queryByRole("button", { name: "Allow all" })).toBeNull();
   });
 
+  it("keeps app-access and foreground consent out of Allow all", async () => {
+    for (const reason of ["app_access", "app_foreground"] as const) {
+      const run = renderThread(messages, {
+        approvals: [
+          approvalFixture("a1"),
+          approvalFixture("app", {
+            reason,
+            tool: "app_act",
+            summary: "app_act: activate",
+            app: {
+              app_id: "com.apple.Safari",
+              app_name: "Safari",
+              also_allow_local: false,
+            },
+            lasting_scope: {
+              app_grant: {
+                computer: "p1",
+                app_id: "com.apple.Safari",
+                app_name: "Safari",
+                allow_foreground: reason === "app_foreground",
+                also_allow_local: false,
+              },
+            },
+          }),
+        ],
+      });
+      await waitFor(() => expect(run.view.getByText("1 of 2")).toBeTruthy());
+      expect(run.view.queryByRole("button", { name: "Allow all" })).toBeNull();
+      run.view.unmount();
+    }
+  });
+
   it("bulk-allows only waiting cards, skips an already denied card, and disables repeats while submitting", async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {

@@ -1,0 +1,55 @@
+@layer pages {
+  .group-board-filter__body {
+    display: grid;
+    gap: var(--gap-group);
+    min-width: 0;
+  }
+
+  .group-board-filter__field {
+    display: grid;
+    gap: var(--gap-cluster);
+    min-width: 0;
+    color: var(--ink-2);
+    font-size: var(--text-md);
+    font-weight: 500;
+  }
+
+  .group-board-filter__tags {
+    display: grid;
+    gap: var(--gap-cluster);
+    min-width: 0;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .group-board-filter__tags legend {
+    padding: 0;
+    color: var(--ink-2);
+    font-size: var(--text-md);
+    font-weight: 500;
+  }
+
+  .group-board-filter__chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--gap-cluster);
+    min-width: 0;
+  }
+
+  .group-board-filter__actions {
+    display: grid;
+    gap: var(--gap-cluster);
+    min-width: 0;
+    margin-top: var(--sp-1);
+  }
+
+  .group-board-filter__clear {
+    justify-content: flex-start;
+  }
+
+  .group-board-filter__apply {
+    width: 100%;
+    min-height: var(--h-ctl-lg);
+  }
+}

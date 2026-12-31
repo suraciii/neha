@@ -466,7 +466,7 @@ struct Turn {
     audio: mpsc::Sender<AudioEvent>,
     commands: mpsc::UnboundedReceiver<TurnCommand>,
     session: Option<CosyVoiceSession>,
-    session_events: Option<mpsc::UnboundedReceiver<TtsEvent>>,
+    session_events: Option<mpsc::Receiver<TtsEvent>>,
     state: TaskState,
     prewarm_wanted: bool,
     pause_wanted: bool,
@@ -633,6 +633,12 @@ impl Turn {
                 if self.stop {
                     return false;
                 }
+                if self.fallback {
+                    break;
+                }
+            }
+            if self.fallback {
+                continue;
             }
             if self.end_wanted {
                 if self.state == TaskState::Active {
@@ -713,7 +719,7 @@ impl Turn {
             return Err(ConnectFailure::Epoch);
         }
         let mut session = connected.map_err(ConnectFailure::Model)?;
-        let events = std::mem::replace(session.events(), mpsc::unbounded_channel::<TtsEvent>().1);
+        let events = std::mem::replace(session.events(), mpsc::channel::<TtsEvent>(1).1);
         self.session = Some(session);
         self.session_events = Some(events);
         self.state = TaskState::Active;
@@ -764,11 +770,18 @@ impl Turn {
         let Some(billing) = self.admit(input.seq, &input.text).await else {
             return;
         };
-        self.billings.insert(input.seq, billing);
-        self.map.push(input.seq, input.text.clone());
-        if let Some(session) = &self.session {
-            session.send_text(&input.text);
+        let sent = self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.send_text(&input.text));
+        if !sent {
+            self.on_session_failure(None).await;
+            self.billings.insert(input.seq, billing);
+            self.fallback_jobs.push_back(input);
+            return;
         }
+        self.billings.insert(input.seq, billing);
+        self.map.push(input.seq, input.text);
         if self.state == TaskState::Idle {
             self.state = TaskState::Active;
         }
@@ -1055,9 +1068,7 @@ impl Turn {
     }
 }
 
-async fn next_turn_event(
-    events: &mut Option<mpsc::UnboundedReceiver<TtsEvent>>,
-) -> Option<TtsEvent> {
+async fn next_turn_event(events: &mut Option<mpsc::Receiver<TtsEvent>>) -> Option<TtsEvent> {
     match events.as_mut() {
         Some(events) => events.recv().await,
         None => std::future::pending::<Option<TtsEvent>>().await,

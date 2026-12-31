@@ -3,7 +3,13 @@
 // name the same Computer, so one rule names its kind, its sharing and its
 // label wherever it appears.
 
-import type { Computer, ComputerSharing } from "@/shared/api";
+import {
+  type ChatStatus,
+  type Computer,
+  type ComputerCapability,
+  type ComputerSharing,
+  computerComputeSupported,
+} from "@/shared/api";
 import { t } from "@/shared/i18n";
 import {
   computerCanControl,
@@ -12,6 +18,7 @@ import {
   isCurrentComputer,
   localComputerCanControl,
   localComputerCanWatch,
+  localComputerNeedsDirectAssistance,
   sshStatusText,
 } from "@/shared/lib/computers";
 import { isComputerTool } from "@/shared/lib/tools";
@@ -22,6 +29,7 @@ export {
   isComputerTool,
   localComputerCanControl,
   localComputerCanWatch,
+  localComputerNeedsDirectAssistance,
 };
 
 // The account, host, and port the Space signs in to an SSH Computer with. The
@@ -111,5 +119,29 @@ export function localComputerIsHere(
 ): boolean {
   return (
     computer?.kind === "local" && localComputerId !== undefined && localComputerId === computer.id
+  );
+}
+
+// Whether the owner may stop this Hosted Computer from the Chat, which is
+// also the Screen's restart path. The Chat must be idle; the Screen passes
+// `allowWaiting` because a Run waiting for the User to take control holds no
+// execution demand and the Space accepts the stop while it waits.
+export function canStopHostedComputer(
+  computer: Computer | null | undefined,
+  accountId: string | null | undefined,
+  capability: ComputerCapability | null | undefined,
+  options: { status: ChatStatus; allowWaiting?: boolean },
+): boolean {
+  if (computer?.kind !== "hosted") return false;
+  if (computer.owner !== accountId) return false;
+  const settled =
+    options.status === "idle" || (options.allowWaiting === true && options.status === "waiting");
+  if (!settled) return false;
+  if (capability === null || capability === undefined) return false;
+  if (!computerComputeSupported(capability)) return false;
+  if (capability.always_on === true) return false;
+  return (
+    computer.restoring === true ||
+    (computer.asleep !== true && (computer.online === true || computer.starting === true))
   );
 }

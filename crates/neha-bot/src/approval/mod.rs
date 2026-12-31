@@ -577,6 +577,19 @@ pub fn display_scope(scope: &ApprovalScope) -> ApprovalScope {
         ApprovalScope::ReadGrant { folder } => ApprovalScope::ReadGrant {
             folder: sanitize_text(folder),
         },
+        ApprovalScope::AppGrant {
+            computer,
+            app_id,
+            app_name,
+            allow_foreground,
+            also_allow_local,
+        } => ApprovalScope::AppGrant {
+            computer: *computer,
+            app_id: sanitize_text(app_id),
+            app_name: sanitize_text(app_name),
+            allow_foreground: *allow_foreground,
+            also_allow_local: *also_allow_local,
+        },
         other => other.clone(),
     }
 }

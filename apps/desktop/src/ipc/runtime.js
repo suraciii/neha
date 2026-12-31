@@ -576,7 +576,7 @@ function createIpcRuntime({ ctx, electron, lib }) {
       if (stillWanted !== null && !stillWanted()) return { ok: false };
       try {
         const result = await ctx.pairDirectSpace(classified.code, stillWanted);
-        if (!result || result.ok !== true) return { ok: false };
+        if (result?.ok !== true) return { ok: false };
         return { ok: true };
       } catch (error) {
         ctx.log("could not connect to the direct Space:", messageOf(error));

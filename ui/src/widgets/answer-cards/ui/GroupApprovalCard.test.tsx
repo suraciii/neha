@@ -60,6 +60,97 @@ const destructive: ApprovalAudienceView = {
 };
 
 describe("GroupApprovalCard", () => {
+  it("names the app on access and foreground cards without exposing the raw tool summary", () => {
+    for (const reason of ["app_access", "app_foreground"] as const) {
+      const app: ApprovalAudienceView = {
+        ...review,
+        reason,
+        tool: "app_act",
+        summary: "app_act: activate",
+        review_reason: undefined,
+        app: {
+          app_id: "com.apple.Safari",
+          app_name: "Safari",
+          window_title: "Release notes",
+          also_allow_local: false,
+        },
+      };
+      const view = render(() => (
+        <GroupApprovalCard approval={app} botName="Scout" waitingName="Ada" canAnswer />
+      ));
+      expect(view.getByRole("heading", { level: 2 }).textContent).toBe(
+        reason === "app_access" ? "Allow Safari" : "Bring Safari to the front",
+      );
+      expect(view.container.textContent).not.toContain("app_act: activate");
+      if (reason === "app_access") {
+        expect(view.getByRole("button", { name: "Allow once" })).toBeTruthy();
+        expect(view.getByRole("button", { name: "Deny" })).toBeTruthy();
+      } else {
+        expect(view.getByRole("button", { name: "Bring to front and continue" })).toBeTruthy();
+        expect(view.getByRole("button", { name: "I'll do it myself" })).toBeTruthy();
+      }
+      view.unmount();
+    }
+  });
+
+  it("lets the machine owner give a lasting app grant from a shared card", () => {
+    const decisions: Array<[boolean, boolean | undefined]> = [];
+    const lasting = {
+      app_grant: {
+        computer: "c1",
+        app_id: "com.apple.Safari",
+        app_name: "Safari",
+        allow_foreground: false,
+        also_allow_local: false,
+      },
+    } as unknown as ApprovalAudienceView["lasting_scope"];
+    for (const reason of ["app_access", "app_foreground"] as const) {
+      decisions.length = 0;
+      const app: ApprovalAudienceView = {
+        ...review,
+        reason,
+        tool: "app_act",
+        app: {
+          app_id: "com.apple.Safari",
+          app_name: "Safari",
+          window_title: "Release notes",
+          also_allow_local: false,
+        },
+        lasting_scope: lasting,
+        can_last: true,
+      };
+      const view = render(() => (
+        <GroupApprovalCard
+          approval={app}
+          botName="Scout"
+          waitingName="Ada"
+          canAnswer
+          onDecide={(_approval, allow, _draft, lastingAnswer) => {
+            decisions.push([allow, lastingAnswer]);
+          }}
+        />
+      ));
+      if (reason === "app_access") {
+        view.getByRole("button", { name: "Allow this app" }).click();
+        expect(decisions).toEqual([[true, true]]);
+        decisions.length = 0;
+        view.getByRole("button", { name: "Allow once" }).click();
+        expect(decisions).toEqual([[true, false]]);
+        view.getByRole("button", { name: "Deny" }).click();
+        expect(decisions.at(-1)).toEqual([false, undefined]);
+      } else {
+        view.getByRole("button", { name: "Bring to front and continue" }).click();
+        expect(decisions).toEqual([[true, false]]);
+        decisions.length = 0;
+        view.getByRole("button", { name: "Allow this app in front" }).click();
+        expect(decisions).toEqual([[true, true]]);
+        view.getByRole("button", { name: "I'll do it myself" }).click();
+        expect(decisions.at(-1)).toEqual([false, undefined]);
+      }
+      view.unmount();
+    }
+  });
+
   it("draws no L1 wait notice and distinguishes cover, owner, manager, and ordinary L3 notices", () => {
     const base: ApprovalAudienceView = { ...review, waiting_on: "u2", can_answer: true };
     const direct = render(() => (
@@ -381,6 +472,11 @@ describe("GroupApprovalCard", () => {
       />
     ));
     expect(view.container.querySelector("h2")?.textContent).toBe("Email draft");
+    expect(
+      view.container
+        .querySelector("[data-approval]")
+        ?.classList.contains("approval--group-readonly"),
+    ).toBe(true);
     expect(view.container.textContent).toContain("Waiting for Ada");
     const to = view.container.querySelector<HTMLInputElement>('[name="outgoing_draft_to"]');
     const body = view.container.querySelector<HTMLTextAreaElement>('[name="outgoing_draft_body"]');
@@ -407,6 +503,11 @@ describe("GroupApprovalCard", () => {
         onDecide={onDecide}
       />
     ));
+    expect(
+      view.container
+        .querySelector("[data-approval]")
+        ?.classList.contains("approval--group-readonly"),
+    ).toBe(false);
     const to = view.container.querySelector<HTMLInputElement>('[name="outgoing_draft_to"]');
     const body = view.container.querySelector<HTMLTextAreaElement>('[name="outgoing_draft_body"]');
     expect(to?.readOnly).toBe(false);
@@ -510,5 +611,138 @@ describe("GroupApprovalCard", () => {
     expect(waiting.container.textContent).toContain("Waiting for Ada to approve");
     expect(waiting.container.textContent).not.toContain("you can also respond");
     expect(labels(waiting.container)).toEqual(["Copy"]);
+  });
+
+  it("renders a read-only waiting approval flat and keeps an answerable one raised", () => {
+    const readOnly = render(() => (
+      <GroupApprovalCard approval={routine} botName="Scout" waitingName="Ada" canAnswer={false} />
+    ));
+    expect(
+      readOnly.container
+        .querySelector("[data-approval]")
+        ?.classList.contains("approval--group-readonly"),
+    ).toBe(true);
+    expect(readOnly.container.querySelector('[class~="approval__actions"]')).toBeNull();
+    readOnly.unmount();
+
+    const answerable = render(() => (
+      <GroupApprovalCard approval={routine} botName="Scout" waitingName="Ada" canAnswer />
+    ));
+    expect(
+      answerable.container
+        .querySelector("[data-approval]")
+        ?.classList.contains("approval--group-readonly"),
+    ).toBe(false);
+    expect(answerable.container.querySelector('[class~="approval__actions"]')).toBeTruthy();
+  });
+});
+
+describe("GroupApprovalCard Thread attribution", () => {
+  it("renders the source row on an active card and falls back without a title", () => {
+    const onOpen = vi.fn();
+    const active = render(() => (
+      <GroupApprovalCard
+        approval={routine}
+        botName="Scout"
+        waitingName="Ada"
+        canAnswer
+        threadSource={{ title: "Launch notes", onOpen }}
+      />
+    ));
+    const link = active.getByRole("button", { name: "Open source Thread: Launch notes" });
+    expect(link.textContent).toBe("From Thread: Launch notes");
+    expect(link.getAttribute("title")).toBeNull();
+    expect(link.closest("header")?.querySelector("h2")?.textContent).toContain("Scout");
+    flush(() => fireEvent.click(link));
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    active.unmount();
+
+    const fallback = render(() => (
+      <GroupApprovalCard
+        approval={routine}
+        botName="Scout"
+        waitingName="Ada"
+        canAnswer
+        threadSource={{ title: null, onOpen }}
+      />
+    ));
+    expect(
+      fallback.getByRole("button", { name: "Open source Thread: From its Thread" }).textContent,
+    ).toBe("From its Thread");
+  });
+
+  it("renders no source row when threadSource is absent", () => {
+    const view = render(() => (
+      <GroupApprovalCard approval={routine} botName="Scout" waitingName="Ada" canAnswer />
+    ));
+    expect(view.queryByRole("button", { name: /^Open source Thread:/ })).toBeNull();
+  });
+
+  it("keeps the settled row minimal and shows the source row at the top of expanded details", () => {
+    const onOpen = vi.fn();
+    const settledApproval: ApprovalAudienceView = {
+      ...routine,
+      approval: "a-settled",
+      summary: "",
+      cwd: undefined,
+      arguments: undefined,
+      cautions: [],
+      decided: true,
+    };
+    const view = render(() => (
+      <GroupApprovalCard
+        approval={settledApproval}
+        botName="Scout"
+        waitingName="Ada"
+        canAnswer={false}
+        threadSource={{ title: "Launch notes", onOpen }}
+      />
+    ));
+    const article = element<HTMLElement>(view.container, "[data-approval]");
+    expect(article.classList.contains("approval--settled")).toBe(true);
+    expect(view.queryByRole("button", { name: /^Open source Thread:/ })).toBeNull();
+    const toggle = view.getByRole("button", { name: "Details" });
+    const detailsId = toggle.getAttribute("aria-controls");
+    expect(detailsId).toBeTruthy();
+    flush(() => fireEvent.click(toggle));
+    const link = view.getByRole("button", { name: "Open source Thread: Launch notes" });
+    expect(link.parentElement?.id).toBe(detailsId);
+    expect(link.parentElement?.firstElementChild).toBe(link);
+    expect(link.textContent).toBe("From Thread: Launch notes");
+    flush(() => fireEvent.click(link));
+    expect(onOpen).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders the source row in an outgoing draft header", () => {
+    const onOpen = vi.fn();
+    const draftApproval: ApprovalAudienceView = {
+      ...routine,
+      tool: "send_email",
+      summary: "mail: send_email",
+      outgoing_draft: {
+        source: "email",
+        kind: "email",
+        values: {
+          to: "ada@example.com",
+          subject: "Weekly update",
+          body: "Hello from the Group.",
+        },
+        binding: { flags: { to: "--to", subject: "--subject", body: "--body" } },
+      },
+    };
+    const view = render(() => (
+      <GroupApprovalCard
+        approval={draftApproval}
+        botName="Scout"
+        waitingName="Ada"
+        canAnswer
+        threadSource={{ title: "Launch notes", onOpen }}
+      />
+    ));
+    const link = view.getByRole("button", { name: "Open source Thread: Launch notes" });
+    expect(link.textContent).toBe("From Thread: Launch notes");
+    expect(link.closest("header")?.querySelector("h2")?.textContent).toBe("Email draft");
+    flush(() => fireEvent.click(link));
+    expect(onOpen).toHaveBeenCalledTimes(1);
   });
 });

@@ -58,6 +58,27 @@ fn local_approval_computers<S: StateAccess>(state: &S, view: &ApprovalView) -> V
         .collect()
 }
 
+/// Returns the application one Approval names, from its card or its lasting
+/// application scope, and whether its answer also allows local first use.
+fn app_approval_target(view: &ApprovalView) -> (Option<String>, bool) {
+    let scope = match &view.lasting_scope {
+        Some(neha::record::ApprovalScope::AppGrant {
+            app_id,
+            also_allow_local,
+            ..
+        }) => Some((app_id.clone(), *also_allow_local)),
+        _ => None,
+    };
+    let app_id = view
+        .app
+        .as_ref()
+        .map(|app| app.app_id.clone())
+        .or_else(|| scope.as_ref().map(|(app_id, _)| app_id.clone()));
+    let also_allow_local = view.app.as_ref().is_some_and(|app| app.also_allow_local)
+        || scope.is_some_and(|(_, also_allow_local)| also_allow_local);
+    (app_id, also_allow_local)
+}
+
 /// Derives why a `Review` card asked for confirmation from its Run's origin
 /// and resolved external taint.
 pub fn review_context_for_run_with_taint(
@@ -179,6 +200,7 @@ where
         bot: data.bot,
         computer: data.computer,
         transfer_from: data.transfer_from,
+        app: data.app,
         chat: data.chat,
         thread: None,
         subagent_title,
@@ -409,6 +431,11 @@ where
         "a decided approval must belong to a started run",
     )?;
     let quiet_watcher = run.quiet;
+    let (app_id, also_allow_local) = cold
+        .approvals()
+        .find(|view| view.approval == data.approval)
+        .map(app_approval_target)
+        .unwrap_or((None, false));
     // Version 3 is the answer that retires a Bot's first-use consent from an
     // owner wake. Historical v1/v2 answers keep their one-Run scope, so a
     // rebuilt projection matches the one loaded from the hydrated consent
@@ -514,6 +541,33 @@ where
             // rules carry the consent for later runs.
             state.insert_screen_run(data.run);
         }
+        if reason == ApprovalReason::AppAccess {
+            // The answer admits this Run to the application it named; a
+            // lasting answer's Computer grant covers later Runs.
+            if let Some(app_id) = app_id.as_deref() {
+                state.insert_run_app_access((data.run, computer, app_id.to_owned()));
+            }
+            // "Also let this Bot run on the machine": the owner's lasting
+            // answer on their own solo Run settles the Bot's first use there
+            // without writing a machine policy, and a one-time answer covers
+            // this Run only.
+            if also_allow_local {
+                let owner = state.computer(&computer).map(|view| view.owner);
+                if data.lasting && solo && owner == Some(acting) {
+                    state.insert_first_use_allowed((bot, acting, computer));
+                } else {
+                    state.insert_local_run(data.run);
+                }
+            }
+        }
+        if reason == ApprovalReason::AppForeground {
+            // The answer lets this Run bring the application to the
+            // foreground once; a lasting answer's Computer grant covers later
+            // Runs.
+            if let Some(app_id) = app_id.as_deref() {
+                state.insert_run_app_foreground((data.run, computer, app_id.to_owned()));
+            }
+        }
         if matches!(reason, ApprovalReason::Grant | ApprovalReason::ReadGrant) && !group {
             // The owner answered a grant or read card, which names the Bot,
             // the folder, and the machine: that also answers the first use of
@@ -550,11 +604,16 @@ where
     {
         // The action never runs. Its resumed step reads this exact tool result
         // and records the call as skipped, so the Model continues without it.
+        let skip_text = if reason == ApprovalReason::AppForeground {
+            FOREGROUND_DENIED_TOOL_RESULT
+        } else {
+            DENIED_TOOL_RESULT
+        };
         state
             .wait_skip_entry(data.run)
             .push(neha::record::SkippedCall {
                 call,
-                text: DENIED_TOOL_RESULT.to_owned(),
+                text: skip_text.to_owned(),
                 index: Some(index),
             });
         let denied_arguments =
@@ -579,6 +638,11 @@ where
 /// The result a denied action's call carries into the resumed step.
 pub const DENIED_TOOL_RESULT: &str = "The user denied this action. Do not retry the exact same action; continue without it or \
      explain to the user.";
+
+/// The result a denied foreground-switch (`AppForeground`) card carries into
+/// the resumed step when the user chooses to handle it themselves.
+pub const FOREGROUND_DENIED_TOOL_RESULT: &str = "The user chose to handle this themselves rather than bringing the application to the \
+     foreground. Do not retry activate; wait for the user or continue in the background.";
 
 /// The result an expired unattended Approval's call carries into the resumed step.
 pub const EXPIRED_TOOL_RESULT: &str = "The approval request expired before the user answered \
@@ -1001,6 +1065,28 @@ impl State {
         self.screen_runs.contains(&run)
     }
 
+    /// Returns whether a Run's User already allowed this application on this
+    /// Local Computer.
+    #[must_use]
+    pub fn app_run_allowed(&self, run: Id, computer: Id, app_id: &str) -> bool {
+        self.run_app_access
+            .iter()
+            .any(|(allowed_run, allowed_computer, allowed_app)| {
+                *allowed_run == run && *allowed_computer == computer && allowed_app == app_id
+            })
+    }
+
+    /// Returns whether a Run's User already allowed this application to come
+    /// to the foreground on this Local Computer.
+    #[must_use]
+    pub fn app_foreground_run_allowed(&self, run: Id, computer: Id, app_id: &str) -> bool {
+        self.run_app_foreground
+            .iter()
+            .any(|(allowed_run, allowed_computer, allowed_app)| {
+                *allowed_run == run && *allowed_computer == computer && allowed_app == app_id
+            })
+    }
+
     /// Returns whether one Approval card's owner-local fields are hidden from
     /// `account`.
     fn hides_approval_path(&self, view: &ApprovalView, account: Id) -> bool {
@@ -1158,12 +1244,22 @@ impl State {
             && view.decided.is_none()
             && !view.expired;
         let owner_only = !local_approval_computers(self, view).is_empty();
+        let can_last = can_answer
+            && self
+                .computers
+                .get(&view.computer)
+                .is_some_and(|computer| computer.owner == account)
+            && matches!(
+                view.lasting_scope,
+                Some(neha::record::ApprovalScope::AppGrant { .. })
+            );
         Some(ApprovalAudienceView {
             approval: view.approval,
             conversation: view.chat,
             thread: Some(self.run_thread_id(run).unwrap_or(run.message)),
             bot: view.bot,
             computer: view.computer,
+            app: visible.app.clone(),
             subagent_title: view.subagent_title.clone(),
             action: view.action,
             tool: view.tool.clone(),
@@ -1187,6 +1283,7 @@ impl State {
             expires_at: view.expires_at,
             expired: view.expired,
             can_answer,
+            can_last,
             direct: can_answer && self.approval_direct(view, account),
             owner_only,
         })

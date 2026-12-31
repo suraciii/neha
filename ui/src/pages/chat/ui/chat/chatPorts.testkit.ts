@@ -60,7 +60,9 @@ import type { BotTemplateCardReference, BotTemplateCardStatus } from "../../mode
 import type { ChatQuote } from "../../model/chatQuote";
 import type { GroupMembersRequest } from "../../model/groupView";
 import type { ChatLocateRequest } from "../../model/libraryOrigin";
+import type { ConversationLoadState } from "../../model/store";
 import type { DigestCardView } from "../../model/surface";
+import type { BackgroundWorkItem } from "../../model/workStop";
 import type { GroupAction } from "../GroupActionDialog";
 
 import type {
@@ -75,6 +77,8 @@ export interface ChatFlatProps {
   // The Conversation this mounted view belongs to. The timeline resets its
   // landing and follow state when this identity changes.
   conversationId: string;
+  // The visual load state of the open Conversation.
+  conversationLoadState?: ConversationLoadState;
   // The first authoritative Message and Card read has landed.
   conversationLoaded: boolean;
   // Whether older Messages exist before the oldest loaded Message in this view.
@@ -195,6 +199,16 @@ export interface ChatFlatProps {
   busy: boolean;
   // The working or waiting target can be stopped.
   canStop: boolean;
+  // The current Conversation's or Thread's active background work.
+  background?: readonly BackgroundWorkItem[];
+  // The work row may offer Stop for the current snapshot of work.
+  canStopWork?: boolean;
+  // A work-row Stop is on its way to the Space.
+  workStopping?: boolean;
+  // The last work-row Stop could not finish everything it locked.
+  workStopError?: "failed" | "partial" | null;
+  onStopWork?: () => void;
+  onRetryWorkStop?: () => void;
   // The followed Run's stop is on its way to the Space.
   stopping: boolean;
   // Moves when the record reports an invitation or member change, so an
@@ -225,6 +239,7 @@ export interface ChatFlatProps {
   // Saves the Model and thinking level of this Chat's Bot in place, from the
   // composer's value. Only the Bot's owner writes it.
   onBotModel?: (model: string | null, thinking: ThinkingLevel | null) => Promise<boolean>;
+  onRetryConversation?: () => void;
   // The followed Run's tool activity, while it has any.
   activity: RunActivity | null;
   // The last Run this Chat stopped, if any: one quiet row that shows the end.
@@ -469,6 +484,15 @@ export function chatPortsFromFlat(flat: Record<string, unknown>): ChatViewProps 
   return {
     session: {
       conversationId: read("conversationId"),
+      conversationLoadState: () => {
+        const explicit = flat.conversationLoadState;
+        if (explicit !== undefined) {
+          return typeof explicit === "function"
+            ? (explicit as () => ConversationLoadState)()
+            : (explicit as ConversationLoadState);
+        }
+        return flat.conversationLoaded ? "ready" : "loading";
+      },
       conversationLoaded: read("conversationLoaded"),
       hasEarlierMessages: read("hasEarlierMessages"),
       detachedMessageIds: read("detachedMessageIds"),
@@ -499,6 +523,12 @@ export function chatPortsFromFlat(flat: Record<string, unknown>): ChatViewProps 
       queue: read("queue"),
       busy: read("busy"),
       canStop: read("canStop"),
+      background: read("background"),
+      canStopWork: read("canStopWork"),
+      workStopping: read("workStopping"),
+      workStopError: read("workStopError"),
+      onStopWork: () => (flat.onStopWork as (() => void) | undefined)?.(),
+      onRetryWorkStop: () => (flat.onRetryWorkStop as (() => void) | undefined)?.(),
       stopping: read("stopping"),
       activity: read("activity"),
       stopped: read("stopped"),
@@ -545,6 +575,7 @@ export function chatPortsFromFlat(flat: Record<string, unknown>): ChatViewProps 
       onAllowAll: fn("onAllowAll"),
       onStop: fn("onStop"),
       onBotModel: fn("onBotModel"),
+      onRetryConversation: fn("onRetryConversation"),
       onRefreshConversation: fn("onRefreshConversation"),
       onSend: fn("onSend"),
       onDecide: fn("onDecide"),
@@ -638,6 +669,7 @@ export function chatPortsFromFlat(flat: Record<string, unknown>): ChatViewProps 
       onDigestDismiss: fn("onDigestDismiss"),
       onDigestOpenSheet: fn("onDigestOpenSheet"),
       screenOpen: read("screenOpen"),
+      onScreenPhaseChange: fn("onScreenPhaseChange"),
       onScreenToggle: fn("onScreenToggle"),
       sidebarOpen: read("sidebarOpen"),
       retiring: read("retiring"),
@@ -663,6 +695,7 @@ const TIMELINE_VIEW_FIELDS = [
   "playback",
   "billingSupportUrl",
   "deploymentCredit",
+  "connectionAvailable",
   "hasDeploymentModels",
   "deploymentModelBlocked",
   "quotaBannerShown",

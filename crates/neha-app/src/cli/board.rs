@@ -89,15 +89,25 @@ pub(super) enum TaskCommand {
     Cancel { task: Id },
     /// Return a completed or failed Task to ready.
     Reopen { task: Id },
-    /// Move a Task between draft and ready, optionally setting its title.
+    /// Move a Task between states, optionally setting its title.
     SetState {
         task: Id,
-        /// Target state (`draft` or `ready`).
-        #[arg(value_parser = ["draft", "ready"])]
+        /// Target state (`draft`, `ready`, `in_progress`, or `blocked`).
+        #[arg(value_parser = ["draft", "ready", "in_progress", "blocked"])]
         state: String,
         /// Optional updated title.
         #[arg(long)]
         title: Option<String>,
+        /// Why the Task enters `blocked` (required for `blocked`).
+        #[arg(long)]
+        reason: Option<String>,
+    },
+    /// Explicitly mark a Task completed.
+    Complete {
+        task: Id,
+        /// Optional short completion summary.
+        #[arg(long)]
+        summary: Option<String>,
     },
     /// Change a Task's title, assignee, tags, or needs.
     Update {
@@ -329,7 +339,7 @@ pub(super) async fn task(command: TaskCommand) -> Result<()> {
             TaskCommand::List { group, board, json } => {
                 if group.is_some() || board.is_some() {
                     bail!(
-                        "a Bot's shell lists the Tasks of its own Container; omit --group and --board"
+                        "a Bot's shell reads only its own Container; omit --group and --board, or use the Bot's built-in task_list or group_read tool in a 1:1 Chat"
                     );
                 }
                 let result = bot.task_list().await?;
@@ -468,17 +478,43 @@ pub(super) async fn task(command: TaskCommand) -> Result<()> {
                 client::command_typed(&credential, CommandCall::TaskReopen { task }).await?;
             show_task(&credential, task).await?;
         }
-        TaskCommand::SetState { task, state, title } => {
+        TaskCommand::SetState {
+            task,
+            state,
+            title,
+            reason,
+        } => {
             let state = match state.as_str() {
                 "draft" => neha::record::TaskState::Draft,
                 "ready" => neha::record::TaskState::Ready,
-                other => bail!("unsupported state {other}; use draft or ready"),
+                "in_progress" => neha::record::TaskState::InProgress,
+                "blocked" => neha::record::TaskState::Blocked,
+                other => {
+                    bail!("unsupported state {other}; use draft, ready, in_progress, or blocked")
+                }
             };
+            if state == neha::record::TaskState::Blocked && reason.is_none() {
+                bail!("--reason is required with state `blocked`");
+            }
+            if reason.is_some() && state != neha::record::TaskState::Blocked {
+                bail!("--reason is only valid with state `blocked`");
+            }
             let _: TaskStateResult = client::command_typed(
                 &credential,
-                CommandCall::TaskSetState { task, state, title },
+                CommandCall::TaskSetState {
+                    task,
+                    state,
+                    title,
+                    reason,
+                },
             )
             .await?;
+            show_task(&credential, task).await?;
+        }
+        TaskCommand::Complete { task, summary } => {
+            let _: TaskStateResult =
+                client::command_typed(&credential, CommandCall::TaskComplete { task, summary })
+                    .await?;
             show_task(&credential, task).await?;
         }
         TaskCommand::Update {
@@ -1017,6 +1053,32 @@ fn validate_board_update(
 
 fn print_task(task: &TaskView) -> Result<()> {
     println!("{}  {}", task.task, task.state.as_str());
+    if let Some(reason) = &task.state_reason {
+        println!("  reason: {}", escape_text(reason));
+    }
+    if let Some(history) = &task.state_history {
+        for transition in history {
+            let from = transition
+                .from
+                .map(|state| state.as_str())
+                .unwrap_or("none");
+            let source = match transition.source {
+                neha::record::TaskTransitionSource::Runtime => "runtime",
+                neha::record::TaskTransitionSource::Bot => "bot",
+                neha::record::TaskTransitionSource::User => "user",
+            };
+            let mut line = format!(
+                "  {} {} -> {} ({source})",
+                transition.seq.as_i64(),
+                from,
+                transition.to.as_str()
+            );
+            if let Some(reason) = &transition.reason {
+                line.push_str(&format!(": {}", escape_text(reason)));
+            }
+            println!("{line}");
+        }
+    }
     Ok(())
 }
 

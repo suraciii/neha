@@ -280,6 +280,10 @@ pub struct BotTaskView {
     pub needs: Vec<Id>,
     /// When it was created.
     pub created: Timestamp,
+    /// Why the Task is in its current state, when the transition gave one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub state_reason: Option<String>,
 }
 
 /// The Tasks one Container holds, as a Bot's `neha task list` reads them.
@@ -316,6 +320,60 @@ pub struct BotThreadReadResult {
     /// Whether the answer dropped older Messages to stay bounded.
     #[serde(default)]
     pub truncated: bool,
+}
+
+/// One Thread as a Bot's `neha thread list` reads it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct BotThreadSummary {
+    /// The Thread's identifier, which is its Root Message.
+    pub thread: Id,
+    /// The Root Message's bounded preview.
+    pub preview: String,
+    /// How many replies the Thread holds.
+    pub reply_count: u32,
+    /// When the Thread last received a Message.
+    pub last_activity: Timestamp,
+    /// The cursor of the Thread's last Message.
+    pub last_activity_seq: i64,
+    /// The Root Message's writer kind, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub author_kind: Option<String>,
+    /// The Root Message's writer display name, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub author_name: Option<String>,
+    /// When the Root Message was recorded, when known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub created: Option<Timestamp>,
+    /// The Task whose work log this Thread is, when one names it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub task: Option<Id>,
+    /// That Task's live state.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub task_state: Option<TaskState>,
+    /// That Task's live title, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub task_title: Option<String>,
+}
+
+/// The Threads one Container holds, as a Bot's `neha thread list` reads them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct BotThreadListResult {
+    /// The Threads, most recently active first.
+    pub threads: Vec<BotThreadSummary>,
+    /// Whether older Threads exist beyond this page.
+    pub has_more: bool,
+    /// The cursor to pass as `before_seq` for the next page.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub next_before_seq: Option<i64>,
 }
 
 /// The File removed from one Board's Library.

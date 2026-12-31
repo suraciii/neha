@@ -21,13 +21,24 @@ use neha_record::state::{ControlRequestRefusal, RunStatus, RunWaitView, State, S
 use neha_record_sql::store::AppendRequest;
 use neha_space_api::responses::{ControlDecision, ControlDecisionStatus, ControlReleaseResult};
 
+/// The User's Chat sentence when they completed a Local task that has no
+/// screen-control channel.
+const LOCAL_ASSISTANCE_HANDLED_MESSAGE: &str = "I've handled it, continue.";
+
+/// The recovery instruction for that answer. The User may have changed the
+/// app, so the Run observes it again before choosing its next action.
+const LOCAL_ASSISTANCE_HANDLED_NOTE: &str =
+    "The User has handled the local task; observe the app again before continuing.";
+
 /// Answers one run's takeover request.
 ///
 /// Take control records the User's acceptance and changes nothing else: the
 /// request stays answerable and visible until a claim for that User takes the
 /// screen, which turns it into a wait for control. Not now records the
 /// answer and resumes the run with the sentence that says the User could not
-/// take over; after an acceptance the same answer withdraws it.
+/// take over; after an acceptance the same answer withdraws it. On a Local
+/// Computer without screen control, Take control means the User handled the
+/// requested task directly, so it records that sentence and resumes at once.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn control_decide(
     context: &ApprovalsEnv<'_>,
@@ -37,6 +48,7 @@ pub(crate) async fn control_decide(
     run: Id,
     request: Id,
     take_control: bool,
+    handled: bool,
     source_channel: Option<neha::record::MessageSourceChannel>,
 ) -> Result<Outcome, ApiError> {
     if let Some(outcome) =
@@ -114,22 +126,33 @@ pub(crate) async fn control_decide(
         .map_err(|_| ApiError::internal("state lock"))?;
     // One answer per request, even when two clients answer at once.
     let _decisions = context.core.locks.approvals().await;
+    let local_assistance = if take_control {
+        let state = context
+            .core
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        match state.computers.get(&computer) {
+            Some(machine) if machine.kind == "local" => {
+                if machine.owner != account.id
+                    || state.owned_bot(first.bot, account.id).is_none()
+                    || !state.is_solo_owner_container(first.chat, account.id)
+                {
+                    return Err(ApiError::invalid_argument("this Local screen is read-only"));
+                }
+                handled || !context.computers.links.supports_local_control(computer)
+            }
+            _ => false,
+        }
+    } else {
+        false
+    };
     let hot_view = {
         let state = context
             .core
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        if take_control
-            && let Some(machine) = state.computers.get(&computer)
-            && machine.kind == "local"
-            && (machine.owner != account.id
-                || state.owned_bot(first.bot, account.id).is_none()
-                || !state.is_solo_owner_container(first.chat, account.id)
-                || !context.computers.links.supports_local_control(computer))
-        {
-            return Err(ApiError::invalid_argument("this Local screen is read-only"));
-        }
         // Only the Bot's owner can open, claim, or release its Screen; letting
         // a non-owner accept Take control would strand the Run in taking_control.
         if take_control && state.owned_bot(first.bot, account.id).is_none() {
@@ -190,7 +213,48 @@ pub(crate) async fn control_decide(
         message: None,
         text: None,
     };
-    if take_control {
+    if take_control && local_assistance {
+        // This Local Computer exposes app control but no Screen a client can
+        // claim. The User completed the requested task directly, so record
+        // their sentence and resume immediately instead of waiting for a claim
+        // that can never arrive.
+        let message = Id::new();
+        drafts.push(
+            MessageDraft::user_reply(
+                account.id,
+                view.chat,
+                message,
+                LOCAL_ASSISTANCE_HANDLED_MESSAGE.to_owned(),
+                run,
+            )
+            .with_source_channel(source_channel)
+            .into_draft(),
+        );
+        drafts.push(
+            EventDraft::new(
+                EventKind::RunWaiting,
+                Author::User(account.id),
+                json!({
+                    "run": run,
+                    "reason": neha::record::RunWaitReason::ControlRequest,
+                    "text": waiting.text,
+                    "answer": neha::record::ControlAnswer::NotNow,
+                    "request": request,
+                }),
+            )
+            .acting(account.id),
+        );
+        drafts.push(crate::screens::run_resumed_draft(
+            &view,
+            neha::record::RunResumeReason::ControlRequestDeclined,
+            LOCAL_ASSISTANCE_HANDLED_NOTE,
+        ));
+        decision.status = ControlDecisionStatus::Declined;
+        decision.message = Some(message);
+        decision.text = Some(LOCAL_ASSISTANCE_HANDLED_MESSAGE.to_owned());
+        decision.run_status = Some(neha_record::state::RunStatus::Running);
+        decision.waiting = Some(None);
+    } else if take_control {
         // A second Take control for the same request is the same acceptance:
         // it records nothing new and answers with the state it found.
         if waiting.answer.is_some() {
@@ -296,7 +360,7 @@ pub(crate) async fn control_decide(
         decision.waiting = Some(None);
     }
     let result = serde_json::to_value(decision).map_err(json_error)?;
-    let queued = if take_control {
+    let queued = if take_control && !local_assistance {
         Vec::new()
     } else {
         vec![view.bot]
@@ -1767,8 +1831,173 @@ mod tests {
         }));
     }
 
+    async fn control_request_space(kind: &str) -> (TestSpace, Account, Id, Id, Id, Id, Id) {
+        let space = TestSpace::open().await;
+        let owner = account(true);
+        let (computer, bot, chat, root, run, request) = (
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+            Id::new(),
+        );
+        space
+            .record(
+                Id::new(),
+                "control-request-setup",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner.id),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner.id),
+                        json!({
+                            "computer": computer,
+                            "owner": owner.id,
+                            "kind": kind,
+                            "workspace": "/tmp/workspace",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner.id),
+                        json!({
+                            "bot": bot,
+                            "owner": owner.id,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner.id),
+                        json!({"chat": chat, "owner": owner.id, "bot": bot}),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner.id),
+                        json!({"message": root, "chat": chat, "text": "help me sign in"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": run,
+                            "message": root,
+                        }),
+                    )
+                    .acting(owner.id),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": run,
+                            "message": root,
+                        }),
+                    )
+                    .acting(owner.id),
+                    EventDraft::new(
+                        EventKind::RunWaiting,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "reason": RunWaitReason::ControlRequest,
+                            "text": "Sign in to Notes.",
+                            "request": request,
+                        }),
+                    )
+                    .acting(owner.id),
+                ],
+                json!({}),
+            )
+            .await;
+        (space, owner, computer, bot, chat, run, request)
+    }
+
     #[tokio::test]
-    async fn standalone_board_takeover_keeps_local_read_only_and_supports_cold_run() {
+    async fn local_request_without_screen_control_records_handled_and_resumes() {
+        let (space, owner, computer, _bot, _chat, run, request) =
+            control_request_space("local").await;
+        let handled = control_decide(
+            &space.context().approvals_env(),
+            &owner,
+            Id::new(),
+            "local-handled".to_owned(),
+            run,
+            request,
+            true,
+            false,
+            None,
+        )
+        .await
+        .expect("a Local request without screen control resumes as handled");
+
+        assert_eq!(handled.result["status"], json!("declined"));
+        assert_eq!(handled.result["run_status"], json!("running"));
+        assert_eq!(handled.result["waiting"], json!(null));
+        assert_eq!(
+            handled.result["text"],
+            json!(super::LOCAL_ASSISTANCE_HANDLED_MESSAGE)
+        );
+        assert!(handled.events.iter().any(|event| {
+            event.kind == EventKind::MessageAdded
+                && event.data["text"] == json!(super::LOCAL_ASSISTANCE_HANDLED_MESSAGE)
+        }));
+        assert!(handled.events.iter().any(|event| {
+            event.kind == EventKind::RunWaiting && event.data["answer"] == json!("not_now")
+        }));
+        assert!(handled.events.iter().any(|event| {
+            event.kind == EventKind::RunResumed
+                && event.data["instruction"] == json!(super::LOCAL_ASSISTANCE_HANDLED_NOTE)
+        }));
+        let state = space.state.read().unwrap();
+        assert_eq!(state.runs[&run].status, RunStatus::Running);
+        assert!(state.runs[&run].waiting.is_none());
+        assert!(!space.plane.screens.holds(computer, _bot, owner.id));
+    }
+
+    #[tokio::test]
+    async fn hosted_request_still_waits_for_a_screen_claim() {
+        let (space, owner, _computer, _bot, _chat, run, request) =
+            control_request_space("hosted").await;
+        let accepted = control_decide(
+            &space.context().approvals_env(),
+            &owner,
+            Id::new(),
+            "hosted-take-control".to_owned(),
+            run,
+            request,
+            true,
+            false,
+            None,
+        )
+        .await
+        .expect("a Hosted request still accepts a Screen claim");
+
+        assert_eq!(accepted.result["status"], json!("taking_control"));
+        assert_eq!(accepted.result["run_status"], json!("waiting"));
+        assert_eq!(accepted.result["waiting"]["answer"], json!("take_control"));
+        assert!(
+            accepted
+                .events
+                .iter()
+                .all(|event| event.kind != EventKind::RunResumed)
+        );
+    }
+
+    #[tokio::test]
+    async fn standalone_board_local_request_supports_cold_run() {
         let space = TestSpace::open().await;
         let (owner, computer, bot, chat, board, root, run, request) = (
             Id::new(),
@@ -1870,28 +2099,6 @@ mod tests {
             role: neha::role::Role::Owner,
             is_admin: true,
         };
-        // Without a channel that opts into Local control the screen stays
-        // read-only, even for the Computer's owner in a solo Board.
-        let Err(refused) = control_decide(
-            &space.context().approvals_env(),
-            &owner_account,
-            Id::new(),
-            "take-control-board".to_owned(),
-            run,
-            request,
-            true,
-            None,
-        )
-        .await
-        else {
-            panic!("Local screen takeover without a local-control channel must be refused");
-        };
-        assert_eq!(refused.code(), neha::error::ErrorCode::InvalidArgument);
-        assert!(
-            refused.message().contains("read-only"),
-            "unexpected error: {refused:?}"
-        );
-
         // Declining while active succeeds, and after the Run finishes and leaves
         // Hot `state.runs`, a late takeover decision still resolves the cold
         // Standalone Board Run via SQL (`stale_request`) instead of NotFound.
@@ -1902,6 +2109,7 @@ mod tests {
             "not-now-live-board".to_owned(),
             run,
             request,
+            false,
             false,
             None,
         )
@@ -1936,6 +2144,7 @@ mod tests {
             "not-now-cold-board".to_owned(),
             run,
             request,
+            false,
             false,
             None,
         )
@@ -2084,12 +2293,59 @@ mod tests {
             run,
             request,
             true,
+            false,
             None,
         )
         .await
         .expect("a solo Standalone Board accepts Local screen takeover");
         assert_eq!(accepted.result["status"], json!("taking_control"));
         assert_eq!(accepted.result["waiting"]["answer"], json!("take_control"));
+
+        // A same-machine caller on a controllable Local Computer passes
+        // `handled = true` and resolves directly instead of entering an
+        // unclaimable `taking_control` wait.
+        let handled = control_decide(
+            &space.context().approvals_env(),
+            &owner_account,
+            Id::new(),
+            "solo-board-same-machine-handled".to_owned(),
+            run,
+            request,
+            true,
+            true,
+            None,
+        )
+        .await
+        .expect("same-machine handled resolves a controllable Local Computer");
+        assert_eq!(handled.result["status"], json!("declined"));
+        assert_eq!(handled.result["run_status"], json!("running"));
+        assert_eq!(
+            handled.result["text"],
+            json!(super::LOCAL_ASSISTANCE_HANDLED_MESSAGE)
+        );
+        // Put the Run back into ControlRequest so the shared-board assertion
+        // below exercises the live wait.
+        let second_request = Id::new();
+        space
+            .record(
+                Id::new(),
+                "solo-board-re-wait",
+                vec![
+                    EventDraft::new(
+                        EventKind::RunWaiting,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "reason": RunWaitReason::ControlRequest,
+                            "text": "Please sign in again.",
+                            "request": second_request,
+                        }),
+                    )
+                    .acting(owner),
+                ],
+                json!({}),
+            )
+            .await;
 
         // Adding a second human makes the Board shared; even an already
         // answerable request can no longer take Local control.
@@ -2115,8 +2371,9 @@ mod tests {
             Id::new(),
             "shared-board-take-control".to_owned(),
             run,
-            request,
+            second_request,
             true,
+            false,
             None,
         )
         .await

@@ -164,6 +164,7 @@ const spaceEndpoints = Object.freeze({
   botTasks: "/api/bot/tasks",
   /** @param {string} task */
   botTasksByTask: (task) => `/api/bot/tasks/${encodeURIComponent(task)}`,
+  botThreads: "/api/bot/threads",
   /** @param {string} thread */
   botThreadsByThread: (thread) => `/api/bot/threads/${encodeURIComponent(thread)}`,
   channels: "/api/channels",
@@ -235,6 +236,11 @@ const spaceEndpoints = Object.freeze({
    * @param {string} action
    */
   runsByRunActionsByActionImage: (run, action) => `/api/runs/${encodeURIComponent(run)}/actions/${encodeURIComponent(action)}/image`,
+  /**
+   * @param {string} run
+   * @param {string} preview
+   */
+  runsByRunWindowPreviewsByPreview: (run, preview) => `/api/runs/${encodeURIComponent(run)}/window-previews/${encodeURIComponent(preview)}`,
   /** @param {string} bot */
   screensByBot: (bot) => `/api/screens/${encodeURIComponent(bot)}`,
   shell: "/api/shell",
@@ -272,4 +278,15 @@ const spaceEndpoints = Object.freeze({
   widgetsByMessageIdPromote: (messageId) => `/api/widgets/${encodeURIComponent(messageId)}/promote`,
 });
 
-module.exports = Object.freeze({ hostEndpoints, spaceEndpoints });
+const pushRelayEndpoints = Object.freeze({
+  channels: "/channels",
+  /** @param {string} channelId */
+  channelsByChannelId: (channelId) => `/channels/${encodeURIComponent(channelId)}`,
+  /** @param {string} channelId */
+  pushByChannelId: (channelId) => `/push/${encodeURIComponent(channelId)}`,
+  stream: "/stream",
+  poll: "/poll",
+  ack: "/ack",
+});
+
+module.exports = Object.freeze({ hostEndpoints, spaceEndpoints, pushRelayEndpoints });

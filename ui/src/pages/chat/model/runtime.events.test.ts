@@ -4,6 +4,7 @@ import { createRecordFeed } from "@/app/model/record";
 import type {
   Account,
   Approval,
+  Bot,
   Chat,
   Commands,
   FileSummary,
@@ -35,6 +36,7 @@ function runtime(
     runShow?: RunView;
     messages?: Message[];
     files?: FileSummary[];
+    boardCheckThrows?: boolean;
   } = {},
 ) {
   const command = vi.fn(async (name: string) => {
@@ -55,6 +57,9 @@ function runtime(
     if (name === "vault_list") return { entries: [], requests: [] };
     if (name === "run_show" && options.runShow) return options.runShow;
     if (name === "run_stop") return {};
+    if (name === "subagent_stop") {
+      return { subagent: "s1", status: "cancelled", runs: ["sub1"] };
+    }
     throw new Error(`unexpected command ${name}`);
   });
   let handlers!: SubscriptionHandlers;
@@ -101,7 +106,10 @@ function runtime(
       setTaskEvents: vi.fn(),
       setBoardEvents,
       setBoardContentEvents,
-      isBoardConversation: (conversation) => options.boards?.includes(conversation) ?? false,
+      isBoardConversation: (conversation) => {
+        if (options.boardCheckThrows === true) throw new Error("board check failed");
+        return options.boards?.includes(conversation) ?? false;
+      },
       setView: vi.fn(),
       settingsOpen: () => false,
       searchOpen: () => false,
@@ -121,6 +129,7 @@ function runtime(
   return {
     value,
     command,
+    commands,
     readComputers,
     chatState,
     handlers: () => handlers,
@@ -796,6 +805,15 @@ describe("the runtime's run_show restore", () => {
         },
       ],
       plan: [{ title: "整理结果", state: "doing" }],
+      window_previews: [
+        {
+          id: "w1",
+          app_name: "Notes",
+          window_title: "Inbox",
+          state: "observing",
+          updated_at: "2026-01-01T00:00:02.000Z",
+        },
+      ],
     } as unknown as RunView;
     const { value, record } = runtime({ state: { chats: [chat] }, runShow });
     await value.selectChat(chat);
@@ -815,6 +833,15 @@ describe("the runtime's run_show restore", () => {
       summary: "/tmp",
       resultHint: "2 entries",
     });
+    expect(restored?.windowPreviews).toEqual([
+      {
+        id: "w1",
+        app_name: "Notes",
+        window_title: "Inbox",
+        state: "observing",
+        updated_at: "2026-01-01T00:00:02.000Z",
+      },
+    ]);
 
     record().handleRecordEvent(
       event(
@@ -863,6 +890,78 @@ describe("the runtime's run_show restore", () => {
     );
     flush();
     expect(value.shownActivity()?.subagents?.[0]?.status).toBe("stopped");
+  });
+
+  it("a run_show snapshot requested after the live frame replaces previews", async () => {
+    const chat = {
+      id: "h1",
+      owner: "u1",
+      bot: "b1",
+      status: "working",
+      active_run: "r1",
+      plan: null,
+      full_access: false,
+      grants: [],
+      read_grants: [],
+    } as unknown as Chat;
+    const runShow = {
+      id: "r1",
+      chat: "h1",
+      bot: "b1",
+      acting: "u1",
+      command: "c1",
+      origin: "user",
+      quiet: false,
+      message: "m1",
+      delivered: true,
+      seq: "1",
+      status: "running",
+      reply: null,
+      usage: null,
+      usage_seq: "1",
+      error: null,
+      approval: null,
+      vault_request: null,
+      question: null,
+      cwd: null,
+      once_grant: null,
+      steps: [],
+      actions: [],
+      plan: [],
+      window_previews: [
+        {
+          id: "w1",
+          app_name: "Notes",
+          window_title: "Old",
+          state: "observing",
+          updated_at: "2026-01-01T00:00:01.000Z",
+        },
+      ],
+    } as unknown as RunView;
+    const { value, commands } = runtime({ state: { chats: [chat] }, runShow });
+    await value.selectChat(chat);
+    await vi.waitFor(() => expect(value.shownActivity()?.windowPreviews).toHaveLength(1));
+
+    commands.onWindowPreviewsChanged?.("r1", [
+      {
+        id: "w1",
+        app_name: "Notes",
+        window_title: "Live",
+        state: "acted",
+        updated_at: "2026-01-01T00:00:05.000Z",
+      },
+    ]);
+    flush();
+    expect(value.shownActivity()?.windowPreviews?.[0]?.window_title).toBe("Live");
+
+    // The snapshot request starts after the live frame, so the Space's list is
+    // authoritative: an evicted window must not linger on the card.
+    await value.refreshConversation();
+    expect(value.shownActivity()?.windowPreviews?.[0]).toMatchObject({
+      id: "w1",
+      window_title: "Old",
+      updated_at: "2026-01-01T00:00:01.000Z",
+    });
   });
 });
 
@@ -978,7 +1077,7 @@ describe("stopping a Conversation's remaining work", () => {
       rule: null,
     }) as unknown as Approval;
 
-  it("stops a live Subagent after its main Run failed and clears its Card", async () => {
+  it("stops every actionable Subagent in the snapshot after its main Run failed and clears their Cards", async () => {
     const fixture = runtime({
       state: {
         chats: [chat],
@@ -989,19 +1088,15 @@ describe("stopping a Conversation's remaining work", () => {
     });
     await fixture.value.selectChat(chat);
     flush();
-    expect(fixture.value.canStop()).toBe(true);
-    await fixture.value.stopRun();
-    await vi.waitFor(() =>
-      expect(fixture.command).toHaveBeenCalledWith("run_stop", { run: "sub1" }),
-    );
-    expect(
-      fixture.chatState.pending.a1,
-      "the stopped Subagent's Card leaves with the stop answer",
-    ).toBeUndefined();
-    expect(
-      fixture.chatState.pending.a2,
-      "a live sibling Subagent is another branch and keeps its Card",
-    ).toBeDefined();
+    expect(fixture.value.canStop()).toBe(false);
+    await fixture.value.workStop.stop();
+    await vi.waitFor(() => {
+      expect(fixture.command).toHaveBeenCalledWith("subagent_stop", { subagent: "s1" });
+      expect(fixture.command).toHaveBeenCalledWith("subagent_stop", { subagent: "s2" });
+    });
+    expect(fixture.command).not.toHaveBeenCalledWith("run_stop", expect.anything());
+    expect(fixture.chatState.pending.a1).toBeUndefined();
+    expect(fixture.chatState.pending.a2).toBeUndefined();
   });
 
   it("clears the Cards of the Subagents a stopped main Run cascades", async () => {
@@ -2259,5 +2354,103 @@ describe("the runtime's approval wait boundary", () => {
       status: "succeeded",
       waited: true,
     });
+  });
+});
+
+describe("the runtime's Conversation load state", () => {
+  const bot = { id: "b1", owner: "u1", name: "Beta", computer: "c1", chat: "ch1" } as Bot;
+  const chat: Chat = {
+    id: "h1",
+    bot: "b1",
+    owner: "u1",
+    status: "idle",
+    active_run: null,
+    bot_usable: true,
+  } as Chat;
+  const other: Chat = { ...chat, id: "h2" } as Chat;
+
+  it("prefills activeBot and marks a failed cold read failed without an empty chat", async () => {
+    const fixture = runtime({ state: { chats: [chat], bots: [bot] } });
+    const original = fixture.command.getMockImplementation();
+    fixture.command.mockImplementation(async (name: string, args?: unknown) => {
+      if (name === "chat_read") throw new Error("offline");
+      return original ? original(name) : [];
+    });
+    await fixture.value.selectChat(chat);
+    expect(fixture.chatState.conversationLoadState).toBe("failed");
+    expect(fixture.chatState.conversationLoaded).toBe(false);
+    expect(fixture.chatState.activeBot?.id).toBe("b1");
+
+    // Retrying from failed is not blocked by the ready no-op, and lands ready.
+    fixture.command.mockImplementation(original!);
+    await fixture.value.selectChat(chat);
+    expect(fixture.chatState.conversationLoadState).toBe("ready");
+    expect(fixture.chatState.conversationLoaded).toBe(true);
+    expect(fixture.chatState.activeBot?.id).toBe("b1");
+  });
+
+  it("treats re-selecting the ready Conversation as a no-op", async () => {
+    const fixture = runtime({ state: { chats: [chat], bots: [bot] } });
+    await fixture.value.selectChat(chat);
+    const reads = fixture.command.mock.calls.filter(([name]) => name === "chat_read").length;
+    await fixture.value.selectChat(chat);
+    expect(fixture.command.mock.calls.filter(([name]) => name === "chat_read")).toHaveLength(reads);
+    expect(fixture.chatState.conversationLoadState).toBe("ready");
+  });
+
+  it("settles failed when the synchronous reset section throws", async () => {
+    const fixture = runtime({
+      state: { chats: [chat], bots: [bot] },
+      boardCheckThrows: true,
+    });
+    await fixture.value.selectChat(chat);
+    expect(fixture.chatState.conversationLoadState).toBe("failed");
+    expect(fixture.chatState.conversationLoaded).toBe(false);
+    expect(fixture.chatState.activeBot?.id).toBe("b1");
+  });
+
+  it("wakes a backing-off socket and re-reads the failed Conversation on retry", async () => {
+    const fixture = runtime({ state: { chats: [chat], bots: [bot] } });
+    const original = fixture.command.getMockImplementation()!;
+    fixture.command.mockImplementation(async (name: string, args?: unknown) => {
+      if (name === "chat_read") throw new Error("offline");
+      return original(name);
+    });
+    await fixture.value.selectChat(chat);
+    expect(fixture.chatState.conversationLoadState).toBe("failed");
+    const reconnectNow = vi.fn();
+    Object.assign(fixture.commands as unknown as Record<string, unknown>, { reconnectNow });
+    fixture.command.mockImplementation(original);
+    await fixture.value.retryConversation();
+    expect(reconnectNow).toHaveBeenCalledTimes(1);
+    expect(fixture.chatState.conversationLoadState).toBe("ready");
+  });
+
+  it("ignores a stale selection's late failure and keeps the newer Conversation ready", async () => {
+    let rejectFirst!: (reason: Error) => void;
+    const fixture = runtime({ state: { chats: [chat, other], bots: [bot] } });
+    const original = fixture.command.getMockImplementation();
+    let firstReadStarted!: () => void;
+    const started = new Promise<void>((resolve) => {
+      firstReadStarted = resolve;
+    });
+    fixture.command.mockImplementation((name: string, args?: unknown) => {
+      if (name === "chat_read" && (args as { chat?: string } | undefined)?.chat === "h1") {
+        firstReadStarted();
+        return new Promise((_resolve, reject) => {
+          rejectFirst = reject;
+        });
+      }
+      return original ? original(name) : Promise.resolve([]);
+    });
+    const first = fixture.value.selectChat(chat);
+    await started;
+    await fixture.value.selectChat(other);
+    expect(fixture.chatState.conversationLoadState).toBe("ready");
+    expect(fixture.chatState.activeChat?.id).toBe("h2");
+    rejectFirst(new Error("late failure"));
+    await first;
+    expect(fixture.chatState.conversationLoadState).toBe("ready");
+    expect(fixture.chatState.activeChat?.id).toBe("h2");
   });
 });

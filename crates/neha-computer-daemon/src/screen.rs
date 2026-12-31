@@ -193,10 +193,12 @@ fn vnc_socket_path(display: u16) -> PathBuf {
 
 /// The scratch `HOME` directory openbox uses for one desktop display.
 ///
-/// Kept beside the other per-display files so both startup and `clean_display`
-/// derive the same path from the display number alone.
-fn manager_home_path(display: u16) -> PathBuf {
-    std::env::temp_dir().join(format!("neha-window-manager-{display}"))
+/// Kept under the manager's workspace root so scratch files never spill into
+/// the host temporary directory and are removed alongside the display or its
+/// workspace root.
+fn manager_home_path(root: &Path, display: u16) -> PathBuf {
+    root.join(".window-manager")
+        .join(format!("display-{display}"))
 }
 
 /// The byte stream a viewer receives for one desktop.
@@ -450,6 +452,15 @@ pub struct Desktops {
     /// before the next browser command; a synchronous control or screen
     /// action only records the mark, so it never waits for a browser call.
     browser_stale: Mutex<std::collections::HashSet<String>>,
+    /// One-shot test pause inside `replace_browser_locked` after releasing
+    /// `self.inner` and taking the old browser out of the table.
+    #[cfg(test)]
+    browser_replace_pause: Mutex<
+        Option<(
+            tokio::sync::oneshot::Sender<()>,
+            tokio::sync::oneshot::Receiver<()>,
+        )>,
+    >,
 }
 
 impl Desktops {
@@ -468,6 +479,8 @@ impl Desktops {
             resize_override: None,
             browser_sessions: Mutex::new(HashMap::new()),
             browser_stale: Mutex::new(std::collections::HashSet::new()),
+            #[cfg(test)]
+            browser_replace_pause: Mutex::new(None),
         }
     }
 
@@ -714,7 +727,7 @@ impl Desktops {
         let started = match self.spawn(bot, &folder, &address).await {
             Ok(started) => started,
             Err(error) => {
-                clean_display(display).await;
+                clean_display(&self.root, display).await;
                 return Err(error);
             }
         };
@@ -722,7 +735,8 @@ impl Desktops {
         // must not enter the table after the drain, or it would outlive the
         // channel that owns it.
         if self.closed.load(Ordering::SeqCst) {
-            let mut guard = StartGuard::new();
+            let manager_home = manager_home_path(&self.root, display);
+            let mut guard = StartGuard::for_display(manager_home.clone());
             let mut children = vec![started.server, started.manager, started.browser];
             #[cfg(target_os = "linux")]
             if let Some(ibus) = started.ibus {
@@ -734,7 +748,8 @@ impl Desktops {
             #[cfg(target_os = "linux")]
             let mut input = InputGuard::new(started.input);
             end(children).await;
-            clean_display(display).await;
+            clean_display(&self.root, display).await;
+            let _ = std::fs::remove_dir_all(&manager_home);
             #[cfg(target_os = "linux")]
             input.discard();
             guard.disarm();
@@ -826,7 +841,12 @@ impl Desktops {
             if manager_exited.is_some() {
                 kill_group(manager_pid);
                 desktop.manager = start(
-                    manager_command(&self.settings, &display, desktop.address.display),
+                    manager_command(
+                        &self.root,
+                        &self.settings,
+                        &display,
+                        desktop.address.display,
+                    ),
                     "the window manager",
                 )?;
             }
@@ -900,6 +920,19 @@ impl Desktops {
         };
         let (old_browser, browser_pid, already_exited, address, display, x_pid, ibus_address) =
             taken;
+
+        #[cfg(test)]
+        {
+            let pause = self
+                .browser_replace_pause
+                .lock()
+                .expect("the pause lock is not poisoned")
+                .take();
+            if let Some((entered, release)) = pause {
+                let _ = entered.send(());
+                let _ = release.await;
+            }
+        }
 
         kill_browser_and_reap(
             old_browser,
@@ -1091,7 +1124,7 @@ impl Desktops {
             if taken.contains(&display) {
                 continue;
             }
-            if !claim_display(&display_files(display)).await {
+            if !claim_display(&display_files(&self.root, display)).await {
                 continue;
             }
             return Ok(display);
@@ -1487,11 +1520,12 @@ impl Desktops {
             .remove(bot);
         if let Some(desktop) = desktop {
             let display = desktop.address.display;
+            let manager_home = manager_home_path(&self.root, display);
             // The desktop is already out of the table, so a cancelled stop (an
             // eviction dropped inside an action) must still kill its groups:
             // otherwise Xvnc, openbox, Chromium, and the input method outlive
             // the bound by name.
-            let mut guard = StopGuard::watch(&desktop);
+            let mut guard = StopGuard::watch(&desktop, manager_home.clone());
             let mut children = vec![desktop.server, desktop.manager];
             if let Some(browser) = desktop.browser {
                 children.push(browser);
@@ -1505,7 +1539,8 @@ impl Desktops {
             end(children).await;
             // Keep the input method's display lock until its directory is
             // cleaned, so a replacement start cannot race this teardown.
-            clean_display(display).await;
+            clean_display(&self.root, display).await;
+            let _ = std::fs::remove_dir_all(&manager_home);
             #[cfg(target_os = "linux")]
             input.discard();
             guard.disarm();
@@ -1545,7 +1580,8 @@ impl Desktops {
         let guarded: Vec<StoppingDesktop> = desktops
             .into_iter()
             .map(|desktop| {
-                let guard = StopGuard::watch(&desktop);
+                let manager_home = manager_home_path(&self.root, desktop.address.display);
+                let guard = StopGuard::watch(&desktop, manager_home);
                 let mut children = vec![desktop.server, desktop.manager];
                 if let Some(browser) = desktop.browser {
                     children.push(browser);
@@ -1570,7 +1606,8 @@ impl Desktops {
             let display = desktop.display;
             // Hold the input method's display lock until the directory is
             // cleaned, so a replacement start cannot race this teardown.
-            clean_display(display).await;
+            clean_display(&self.root, display).await;
+            let _ = std::fs::remove_dir_all(manager_home_path(&self.root, display));
             #[cfg(target_os = "linux")]
             desktop.input.discard();
             let mut guard = desktop.guard;
@@ -1627,7 +1664,8 @@ impl Desktops {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
-        let mut guard = StartGuard::new();
+        let manager_home = manager_home_path(&self.root, address.display);
+        let mut guard = StartGuard::for_display(manager_home.clone());
         let mut x_server = start(server, "the X server")?;
         guard.watch(&x_server);
         let x_pid = x_server.id().unwrap_or_default();
@@ -1638,6 +1676,8 @@ impl Desktops {
             wait_ready(address, self.settings.ready_limit, &mut x_server, self).await
         {
             end(vec![x_server]).await;
+            clean_display(&self.root, address.display).await;
+            let _ = std::fs::remove_dir_all(&manager_home);
             return Err(error);
         }
         #[cfg(target_os = "linux")]
@@ -1649,7 +1689,7 @@ impl Desktops {
         #[cfg(target_os = "linux")]
         let mut input = InputGuard::new(input);
         let manager = match start(
-            manager_command(&self.settings, &display, address.display),
+            manager_command(&self.root, &self.settings, &display, address.display),
             "the window manager",
         ) {
             Ok(child) => {
@@ -1672,6 +1712,8 @@ impl Desktops {
                 #[cfg(target_os = "linux")]
                 input.discard();
                 end(children).await;
+                clean_display(&self.root, address.display).await;
+                let _ = std::fs::remove_dir_all(&manager_home);
                 return Err(error);
             }
         };
@@ -1704,6 +1746,8 @@ impl Desktops {
                 #[cfg(target_os = "linux")]
                 input.discard();
                 end(children).await;
+                clean_display(&self.root, address.display).await;
+                let _ = std::fs::remove_dir_all(&manager_home);
                 return Err(error);
             }
         };
@@ -1735,6 +1779,8 @@ impl Desktops {
                 #[cfg(target_os = "linux")]
                 input.discard();
                 end(children).await;
+                clean_display(&self.root, address.display).await;
+                let _ = std::fs::remove_dir_all(&manager_home);
                 Err(error)
             }
         }
@@ -1844,6 +1890,7 @@ async fn settle_browser(display: &str, browser: &mut Child) -> Result<(), Screen
 /// start had already begun, so an abandoned start owns nothing.
 struct StartGuard {
     pids: Vec<u32>,
+    manager_home: Option<PathBuf>,
     armed: bool,
 }
 
@@ -1851,6 +1898,15 @@ impl StartGuard {
     fn new() -> Self {
         Self {
             pids: Vec::new(),
+            manager_home: None,
+            armed: true,
+        }
+    }
+
+    fn for_display(manager_home: PathBuf) -> Self {
+        Self {
+            pids: Vec::new(),
+            manager_home: Some(manager_home),
             armed: true,
         }
     }
@@ -1882,6 +1938,9 @@ impl Drop for StartGuard {
             #[cfg(not(unix))]
             let _ = pid;
         }
+        if let Some(manager_home) = &self.manager_home {
+            let _ = std::fs::remove_dir_all(manager_home);
+        }
     }
 }
 
@@ -1896,12 +1955,13 @@ impl Drop for StartGuard {
 /// disarms it first.
 struct StopGuard {
     pids: Vec<u32>,
+    manager_home: Option<PathBuf>,
     armed: bool,
 }
 
 impl StopGuard {
     /// Copies the process groups of one stopped desktop's programs.
-    fn watch(desktop: &Desktop) -> Self {
+    fn watch(desktop: &Desktop, manager_home: PathBuf) -> Self {
         let mut pids: Vec<u32> = [&desktop.server, &desktop.manager]
             .into_iter()
             .filter_map(Child::id)
@@ -1913,7 +1973,11 @@ impl StopGuard {
         if let Some(ibus) = desktop.ibus.as_ref().and_then(Child::id) {
             pids.push(ibus);
         }
-        Self { pids, armed: true }
+        Self {
+            pids,
+            manager_home: Some(manager_home),
+            armed: true,
+        }
     }
 
     /// The graceful teardown finished: the groups are already gone.
@@ -1936,6 +2000,9 @@ impl Drop for StopGuard {
             #[cfg(not(unix))]
             let _ = pid;
         }
+        if let Some(manager_home) = &self.manager_home {
+            let _ = std::fs::remove_dir_all(manager_home);
+        }
     }
 }
 
@@ -1945,8 +2012,8 @@ impl Drop for StopGuard {
 /// Openbox keeps its session and configuration under `HOME`. A worker's real
 /// home is read-only or absent, and a manager that cannot initialize does not
 /// map the browser window, so each desktop gets a scratch home of its own.
-fn manager_command(settings: &DesktopSettings, display: &str, number: u16) -> Command {
-    let manager_home = manager_home_path(number);
+fn manager_command(root: &Path, settings: &DesktopSettings, display: &str, number: u16) -> Command {
+    let manager_home = manager_home_path(root, number);
     let _ = std::fs::create_dir_all(&manager_home);
     let mut manager = Command::new(&settings.window_manager);
     manager
@@ -2474,12 +2541,12 @@ struct DisplayFiles {
 }
 
 /// Returns the files one display number owns.
-fn display_files(display: u16) -> DisplayFiles {
+fn display_files(root: &Path, display: u16) -> DisplayFiles {
     DisplayFiles {
         lock: PathBuf::from(format!("/tmp/.X{display}-lock")),
         x11: PathBuf::from(format!("/tmp/.X11-unix/X{display}")),
         vnc: vnc_socket_path(display),
-        manager_home: manager_home_path(display),
+        manager_home: manager_home_path(root, display),
         #[cfg(target_os = "linux")]
         ibus: crate::ibus_input::bus_path(display)
             .parent()
@@ -2660,17 +2727,16 @@ async fn kill_browser_and_reap(
 
 #[allow(unsafe_code)]
 async fn end(mut children: Vec<Child>) {
-    for child in &mut children {
+    let pgids: Vec<u32> = children.iter().filter_map(Child::id).collect();
+    for &pid in &pgids {
         #[cfg(unix)]
-        if let Some(pid) = child.id() {
+        unsafe {
             // The child leads its own process group, so this reaches the
             // windows and helpers it forked.
-            unsafe {
-                libc::kill(-(pid as i32), libc::SIGTERM);
-            }
+            libc::kill(-(pid as i32), libc::SIGTERM);
         }
         #[cfg(not(unix))]
-        let _ = child;
+        let _ = pid;
     }
     // Give the X server and its clients a moment to remove their sockets
     // themselves before the process groups are killed.
@@ -2701,11 +2767,16 @@ async fn end(mut children: Vec<Child>) {
     for child in &mut children {
         let _ = child.wait().await;
     }
+    // Wait for every process-group member (not just the leaders) to exit so
+    // dying children cannot recreate scratch files after cleanup removes them.
+    for pid in pgids {
+        kill_group_and_wait(Some(pid), Duration::from_millis(500)).await;
+    }
 }
 
 /// Removes the display files a stopped X server left behind.
-async fn clean_display(display: u16) {
-    clean_display_files(&display_files(display)).await;
+async fn clean_display(root: &Path, display: u16) {
+    clean_display_files(&display_files(root, display)).await;
 }
 
 /// Removes one display's files after a stop, but never a live server's.
@@ -2825,7 +2896,7 @@ pub(crate) mod tests {
     /// Reserves one display number, or returns `None` when the host or another
     /// test already holds it.
     fn reserve_display(display: u16) -> Option<DisplayReservation> {
-        let files = super::display_files(display);
+        let files = super::display_files(std::path::Path::new(""), display);
         if super::lock_is_held(&files.lock) || files.x11.exists() || files.vnc.exists() {
             return None;
         }
@@ -3568,7 +3639,7 @@ while True:
     #[cfg(unix)]
     fn listen_on() -> ListeningDisplay {
         for display in 200u16..=60_000 {
-            let files = super::display_files(display);
+            let files = super::display_files(std::path::Path::new(""), display);
             if super::lock_is_held(&files.lock) || files.x11.exists() {
                 continue;
             }
@@ -4179,7 +4250,9 @@ while True:
             "a failed input-method start is killed and reaped"
         );
         assert!(
-            !super::display_files(served.display).ibus.exists(),
+            !super::display_files(root.path(), served.display)
+                .ibus
+                .exists(),
             "the failed input method removes its private directory"
         );
         desktops.stop("bot-1").await;
@@ -4330,7 +4403,9 @@ while True:
             "the cancelled attempt's daemon is cleaned"
         );
         assert!(
-            super::display_files(served.display).ibus.exists(),
+            super::display_files(root.path(), served.display)
+                .ibus
+                .exists(),
             "the old cleanup does not remove the retry's private directory"
         );
         assert!(
@@ -4423,7 +4498,9 @@ while True:
             "the cancelled repair daemon is cleaned"
         );
         assert!(
-            super::display_files(served.display).ibus.exists(),
+            super::display_files(root.path(), served.display)
+                .ibus
+                .exists(),
             "the retried repair keeps its private directory"
         );
         desktops.stop("bot-1").await;
@@ -4976,6 +5053,7 @@ while True:
             // drop it, so only the armed guard can end the group.
             let _guard = super::StopGuard {
                 pids: vec![pid],
+                manager_home: None,
                 armed: true,
             };
         }
@@ -5001,6 +5079,7 @@ while True:
         {
             let mut guard = super::StopGuard {
                 pids: vec![pid],
+                manager_home: None,
                 armed: true,
             };
             guard.disarm();
@@ -5053,7 +5132,7 @@ while True:
         // window-manager scratch homes explicitly so the test leaves nothing in
         // `TMPDIR`.
         for display in reserved.range() {
-            super::clean_display(display).await;
+            super::clean_display(root.path(), display).await;
         }
     }
 
@@ -5269,39 +5348,42 @@ while True:
         desktops.ensure("bot-1").await.expect("the desktop starts");
         let (x_pid, old_browser_pid) = desktops.pids("bot-1").expect("running");
 
+        let (entered_tx, entered_rx) = tokio::sync::oneshot::channel();
+        let (release_tx, release_rx) = tokio::sync::oneshot::channel();
+        *desktops
+            .browser_replace_pause
+            .lock()
+            .expect("the pause lock is not poisoned") = Some((entered_tx, release_rx));
+
         let restarting = tokio::spawn({
             let desktops = Arc::clone(&desktops);
             async move { desktops.restart_browser("bot-1").await }
         });
 
-        // While `replace_browser_locked` reaps the old browser and runs
-        // `settle_browser` (at least `BROWSER_LIVENESS` = 75ms without an X
-        // server), `desktop.browser` is `None` and `self.inner` must remain
-        // unlocked for concurrent table readers.
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
-        let mut observed_unlocked_mid_restart = false;
-        while !restarting.is_finished() {
-            if let Ok(inner) = desktops.inner.try_lock()
-                && inner
-                    .get("bot-1")
-                    .is_some_and(|desktop| desktop.browser.is_none())
-            {
-                observed_unlocked_mid_restart = true;
-                drop(inner);
-                assert!(desktops.address("bot-1").is_some());
-                assert_eq!(desktops.running_bots(), vec!["bot-1".to_owned()]);
-                break;
-            }
+        // `replace_browser_locked` has taken `desktop.browser` out of the
+        // table and released `self.inner`; it stays parked at the test gate
+        // until we verify concurrent readers can inspect the table without
+        // blocking.
+        tokio::time::timeout(Duration::from_secs(5), entered_rx)
+            .await
+            .expect("timed out waiting for browser replacement to release table lock")
+            .expect("browser replacement reached mid-restart pause");
+        {
+            let inner = desktops
+                .inner
+                .try_lock()
+                .expect("table lock must be unlocked while browser replacement is in flight");
             assert!(
-                tokio::time::Instant::now() < deadline,
-                "timed out waiting to observe unlocked table mid-restart"
+                inner
+                    .get("bot-1")
+                    .is_some_and(|desktop| desktop.browser.is_none()),
+                "desktop.browser is absent while replacement is in flight"
             );
-            tokio::time::sleep(Duration::from_millis(2)).await;
         }
-        assert!(
-            observed_unlocked_mid_restart,
-            "table lock was never observed unlocked while browser replacement was in flight"
-        );
+        assert!(desktops.address("bot-1").is_some());
+        assert_eq!(desktops.running_bots(), vec!["bot-1".to_owned()]);
+
+        let _ = release_tx.send(());
 
         restarting
             .await

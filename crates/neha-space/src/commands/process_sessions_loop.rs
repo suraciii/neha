@@ -5,11 +5,56 @@
 //! periodic sweep, Computer calibration, and Run-end notification.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use neha::id::Id;
 use tokio::sync::broadcast;
 
 use crate::commands::plane::CommandPlane;
+
+/// How long one background calibrate or process-event sweep pass may run
+/// before the single-flight guard cancels it so a stalled Computer RPC cannot
+/// pile up overlapping tasks.
+const BACKGROUND_TASK_DEADLINE: Duration = Duration::from_secs(30);
+
+struct FlightGuard(Arc<AtomicBool>);
+
+impl Drop for FlightGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Runs `task` in a detached Tokio task if no earlier pass on `in_flight` is
+/// still active, cancelling the pass after `deadline` so a stalled RPC cannot
+/// accumulate overlapping background work.
+fn spawn_single_flight<F>(
+    in_flight: &Arc<AtomicBool>,
+    deadline: Duration,
+    label: &'static str,
+    task: F,
+) -> bool
+where
+    F: std::future::Future<Output = ()> + Send + 'static,
+{
+    if in_flight.swap(true, Ordering::SeqCst) {
+        return false;
+    }
+    let guard = FlightGuard(Arc::clone(in_flight));
+    tokio::spawn(async move {
+        let _guard = guard;
+        if tokio::time::timeout(deadline, task).await.is_err() {
+            tracing::warn!(
+                target: "neha::process",
+                task = label,
+                deadline_secs = deadline.as_secs(),
+                "background process session task timed out"
+            );
+        }
+    });
+    true
+}
 
 /// Ends the sessions of every Run that has finished.
 ///
@@ -24,6 +69,8 @@ pub(crate) fn spawn(
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let holder = plane.plane_holder();
+        let calibrate_flight = Arc::new(AtomicBool::new(false));
+        let sweep_flight = Arc::new(AtomicBool::new(false));
         let mut events = plane.events.subscribe();
         let mut sweep_intervals = plane.links.process_session_sweep_interval();
         let initial = *sweep_intervals.borrow_and_update();
@@ -50,11 +97,21 @@ pub(crate) fn spawn(
                     // the sweep still asks every Computer that has active
                     // sessions what it really runs, so a missed notice cannot
                     // keep a Worker awake for the rest of the Run.
-                    tokio::spawn(calibrate(Arc::clone(&plane)));
+                    spawn_single_flight(
+                        &calibrate_flight,
+                        BACKGROUND_TASK_DEADLINE,
+                        "calibrate",
+                        calibrate(Arc::clone(&plane)),
+                    );
                     // Hosted lifetimes and exited tombstones are enforced here
                     // as well as on the Computer: a Worker this Space failed to
                     // stop must not keep billing for a forgotten process.
-                    tokio::spawn(neha_bot::process_events::sweep(Arc::clone(&holder)));
+                    spawn_single_flight(
+                        &sweep_flight,
+                        BACKGROUND_TASK_DEADLINE,
+                        "process_events_sweep",
+                        neha_bot::process_events::sweep(Arc::clone(&holder)),
+                    );
                 }
                 event = events.recv() => match event {
                     Ok(event) => {
@@ -71,7 +128,12 @@ pub(crate) fn spawn(
                     // A sweep catches every Run whose end the task missed.
                     Err(broadcast::error::RecvError::Lagged(_)) => {
                         sweep_finished(&plane);
-                        tokio::spawn(calibrate(Arc::clone(&plane)));
+                        spawn_single_flight(
+                            &calibrate_flight,
+                            BACKGROUND_TASK_DEADLINE,
+                            "calibrate",
+                            calibrate(Arc::clone(&plane)),
+                        );
                     }
                     Err(broadcast::error::RecvError::Closed) => break,
                 },
@@ -406,5 +468,66 @@ mod tests {
             vec![active_run],
             "every finished and evicted/deleted Run must be swept in one pass"
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn single_flight_suppresses_overlap_and_releases_after_deadline() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::time::Duration;
+
+        let in_flight = Arc::new(AtomicBool::new(false));
+        let started = Arc::new(AtomicUsize::new(0));
+        let entered = Arc::new(tokio::sync::Notify::new());
+
+        let entered_first = Arc::clone(&entered);
+        let started_first = Arc::clone(&started);
+        assert!(super::spawn_single_flight(
+            &in_flight,
+            Duration::from_secs(5),
+            "test_first",
+            async move {
+                started_first.fetch_add(1, Ordering::SeqCst);
+                entered_first.notify_one();
+                std::future::pending::<()>().await;
+            },
+        ));
+        entered.notified().await;
+
+        let started_overlap = Arc::clone(&started);
+        assert!(
+            !super::spawn_single_flight(
+                &in_flight,
+                Duration::from_secs(5),
+                "test_overlap",
+                async move {
+                    started_overlap.fetch_add(1, Ordering::SeqCst);
+                },
+            ),
+            "a second spawn must be skipped while the first pass is still in flight"
+        );
+        assert_eq!(started.load(Ordering::SeqCst), 1);
+
+        tokio::time::advance(Duration::from_secs(6)).await;
+        tokio::task::yield_now().await;
+        assert!(
+            !in_flight.load(Ordering::SeqCst),
+            "expiring the deadline must release the single-flight guard"
+        );
+
+        let done = Arc::new(tokio::sync::Notify::new());
+        let done_next = Arc::clone(&done);
+        let started_next = Arc::clone(&started);
+        assert!(super::spawn_single_flight(
+            &in_flight,
+            Duration::from_secs(5),
+            "test_next",
+            async move {
+                started_next.fetch_add(1, Ordering::SeqCst);
+                done_next.notify_one();
+            },
+        ));
+        done.notified().await;
+        assert_eq!(started.load(Ordering::SeqCst), 2);
     }
 }

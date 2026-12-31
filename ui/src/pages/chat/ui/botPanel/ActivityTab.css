@@ -58,4 +58,83 @@
     color: var(--ink-4);
     font-size: var(--text-lg);
   }
+
+  /* What a Run is doing now, and why it stopped. */
+
+  .bot-status {
+    font-weight: 500;
+  }
+
+  .bot-status--working {
+    color: var(--accent-2);
+  }
+
+  .bot-status--waiting {
+    color: var(--attention);
+  }
+
+  .bot-status--failed {
+    color: var(--danger);
+  }
+
+  .bot-status--idle {
+    color: var(--ink-4);
+  }
+
+  /* A Run's plan: one line per entry, its mark, its title and its state. */
+
+  .bot-plan {
+    display: grid;
+    list-style: none;
+    padding: 0;
+  }
+
+  .bot-plan__entry {
+    display: grid;
+    grid-template-columns: 16px minmax(0, 1fr) auto;
+    gap: var(--sp-3);
+    align-items: baseline;
+    padding: 9px 0;
+  }
+
+  .bot-plan__entry + .bot-plan__entry {
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .bot-plan__mark {
+    display: grid;
+    place-items: center;
+    width: 16px;
+    height: 16px;
+    color: var(--accent-2);
+  }
+
+  .bot-plan__entry--pending .bot-plan__mark::before,
+  .bot-plan__entry--doing .bot-plan__mark::before {
+    content: "";
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+  }
+
+  .bot-plan__entry--pending .bot-plan__mark::before {
+    background: var(--line-strong);
+  }
+
+  .bot-plan__entry--doing .bot-plan__mark::before {
+    background: var(--accent);
+  }
+
+  .bot-plan__title {
+    font-size: var(--text-md);
+  }
+
+  .bot-plan__entry--done .bot-plan__title {
+    color: var(--ink-3);
+  }
+
+  .bot-plan__state {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+  }
 }

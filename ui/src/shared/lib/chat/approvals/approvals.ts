@@ -3,6 +3,7 @@
 
 import type {
   Approval,
+  ApprovalApp,
   ApprovalAudienceView,
   ApprovalReason,
   ApprovalScope,
@@ -54,7 +55,11 @@ export function approvalNoticeKind(
   if (card.can_answer === true) return "cover";
   if (
     card.owner_only === true ||
-    (card.owner_only === undefined && card.reason === "first_use_local")
+    (card.owner_only === undefined &&
+      (card.reason === "first_use_local" ||
+        card.reason === "computer_permission" ||
+        card.reason === "app_access" ||
+        card.reason === "app_foreground"))
   )
     return "owner";
   if (card.reason === "space_management") return "manager";
@@ -154,6 +159,8 @@ const APPROVAL_REASONS = new Set<ApprovalReason>([
   "cross_computer_pivot",
   "ssh_action",
   "computer_permission",
+  "app_access",
+  "app_foreground",
 ]);
 
 const REVIEW_CONTEXTS = new Set<string>([
@@ -169,6 +176,26 @@ function readReviewContext(value: unknown): Approval["review_context"] {
   return typeof value === "string" && REVIEW_CONTEXTS.has(value)
     ? (value as Approval["review_context"])
     : undefined;
+}
+
+function readApprovalApp(value: unknown): ApprovalApp | null {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return null;
+  const app = value as Record<string, unknown>;
+  if (
+    typeof app.app_id !== "string" ||
+    app.app_id === "" ||
+    typeof app.app_name !== "string" ||
+    app.app_name === "" ||
+    typeof app.also_allow_local !== "boolean"
+  ) {
+    return null;
+  }
+  return {
+    app_id: app.app_id,
+    app_name: app.app_name,
+    ...(typeof app.window_title === "string" ? { window_title: app.window_title } : {}),
+    also_allow_local: app.also_allow_local,
+  };
 }
 
 export function approvalRequested(event: RecordEvent): Approval | null {
@@ -205,6 +232,8 @@ export function approvalRequested(event: RecordEvent): Approval | null {
     ambiguous: data.ambiguous === true,
     rule: text("rule"),
   };
+  const app = readApprovalApp(data.app);
+  if (app !== null) card.app = app;
   const arguments_ = data.arguments;
   if (arguments_ !== null && typeof arguments_ === "object" && !Array.isArray(arguments_)) {
     card.arguments = arguments_ as Record<string, unknown>;
@@ -302,6 +331,9 @@ export function approvalAudience(event: RecordEvent): ApprovalAudienceView | nul
   };
   if (data.direct === true) view.direct = true;
   if (data.owner_only === true) view.owner_only = true;
+  if (data.can_last === true) view.can_last = true;
+  const app = readApprovalApp(data.app);
+  if (app !== null) view.app = app;
   // The server's bounded projection names the same machine, action, and
   // scrubbed arguments the full ask carries. Passing them through keeps a
   // live Group Card identical to the history a refresh reads.
@@ -468,6 +500,7 @@ export interface ApprovalPresentationFacts {
   summary?: string | null;
   arguments?: Record<string, unknown> | null;
   reason?: string | null;
+  app?: ApprovalApp | null;
   ambiguous?: boolean | null;
   cautions?: Caution[] | null;
   cwd?: string | null;
@@ -1250,6 +1283,21 @@ function localizeRawDetailClauses(tool: string, text: string, external: boolean)
       t("tool.summary.typeSecret", { entry }),
     );
   }
+  if (!external && (tool === "app_act" || tool === "app_observe")) {
+    const formatMode = (key: MessageKey) => {
+      const label = t(key);
+      return label.startsWith("（") ? label : ` ${label}`;
+    };
+    out = out
+      .replace(/ \(background\)(?=$| · )/, () => formatMode("tool.summary.mode.background"))
+      .replace(/ \(foreground\)(?=$| · )/, () => formatMode("tool.summary.mode.foreground"))
+      .replace(/ \(with screenshot\)(?=$| · )/, () =>
+        formatMode("tool.summary.mode.withScreenshot"),
+      )
+      .replace(/ \(background view\)(?=$| · )/, () =>
+        formatMode("tool.summary.mode.backgroundView"),
+      );
+  }
   return localizeAppActionFallback(tool, out, external) ?? out;
 }
 
@@ -1811,6 +1859,27 @@ export function shouldShowDetailsByDefault(
 // personal UI state, never the record itself.
 export const APPROVAL_EXPAND_DETAILS_KEY = "neha.approval.expandDetails";
 
+// A personal, local reminder: the first AppAccess answer retires the three
+// reassurances on later cards. It is not an authorization and never reaches
+// the Space; the recorded decision remains the only authority.
+export const APP_ACCESS_INTRO_SEEN_KEY = "neha.appAccessIntroSeen";
+
+export function readAppAccessIntroSeen(): boolean {
+  try {
+    return localStorage.getItem(APP_ACCESS_INTRO_SEEN_KEY) === "true";
+  } catch {
+    return false;
+  }
+}
+
+export function rememberAppAccessIntroSeen(): void {
+  try {
+    localStorage.setItem(APP_ACCESS_INTRO_SEEN_KEY, "true");
+  } catch {
+    // Storage can refuse writes; the current card still dismisses its intro.
+  }
+}
+
 // The remembered fold preference, folded by default when storage is absent.
 export function readApprovalExpandDetails(): boolean {
   try {
@@ -1836,6 +1905,7 @@ export function rememberApprovalExpandDetails(expanded: boolean): void {
 // typed it, exactly as the Space does; a component that survives that trim
 // keeps every character it was given, so `logs ` stays `logs `.
 export function localScope(approval: Approval): Scope | null {
+  if (approval.reason === "app_access" || approval.reason === "app_foreground") return null;
   if (approval.tool === "shell") {
     const raw =
       typeof approval.arguments?.command === "string"

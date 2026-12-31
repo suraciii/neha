@@ -11,12 +11,39 @@ use std::sync::{Arc, Mutex};
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
 use tokio::net::{UnixListener, UnixStream};
+use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
 use super::connection::{JsonConnection, SharedConnection};
 use super::protocol::ClientConfig;
 
 type Handler = dyn Fn(&str, &Value) -> Result<Value, (String, String)> + Send + Sync;
+
+/// Deterministic barrier holding `screenshot` replies in [`FakeHelper`] until
+/// the test releases them.
+#[derive(Clone)]
+pub(crate) struct ScreenshotGate {
+    release: Arc<Notify>,
+    sent: Arc<Notify>,
+}
+
+impl ScreenshotGate {
+    fn new() -> Self {
+        Self {
+            release: Arc::new(Notify::new()),
+            sent: Arc::new(Notify::new()),
+        }
+    }
+
+    /// Releases one held `screenshot` reply and waits until it has been written
+    /// and flushed to the helper socket.
+    pub(crate) async fn release_and_wait_sent(&self) {
+        self.release.notify_one();
+        tokio::time::timeout(std::time::Duration::from_secs(5), self.sent.notified())
+            .await
+            .expect("timed out waiting for fake helper to flush held screenshot reply");
+    }
+}
 
 /// One running fake helper accepting connections on a temp Unix socket.
 pub(crate) struct FakeHelper {
@@ -29,6 +56,28 @@ pub(crate) struct FakeHelper {
 impl FakeHelper {
     /// Starts a helper answering each request with `handler`.
     pub(crate) async fn start<F>(handler: F) -> Self
+    where
+        F: Fn(&str, &Value) -> Result<Value, (String, String)> + Send + Sync + 'static,
+    {
+        Self::start_inner(handler, None).await
+    }
+
+    /// Starts a helper whose `screenshot` replies wait on a deterministic gate
+    /// until the caller releases them.
+    ///
+    /// The gate lives in the fake transport, not in production behavior, so a
+    /// preview timeout test exercises the real request deadline and late-reply
+    /// skipping without racing wall-clock timers.
+    pub(crate) async fn start_with_screenshot_gate<F>(handler: F) -> (Self, ScreenshotGate)
+    where
+        F: Fn(&str, &Value) -> Result<Value, (String, String)> + Send + Sync + 'static,
+    {
+        let gate = ScreenshotGate::new();
+        let helper = Self::start_inner(handler, Some(gate.clone())).await;
+        (helper, gate)
+    }
+
+    async fn start_inner<F>(handler: F, screenshot_gate: Option<ScreenshotGate>) -> Self
     where
         F: Fn(&str, &Value) -> Result<Value, (String, String)> + Send + Sync + 'static,
     {
@@ -45,8 +94,9 @@ impl FakeHelper {
                 };
                 let recorded = Arc::clone(&recorded);
                 let handler = Arc::clone(&handler);
+                let screenshot_gate = screenshot_gate.clone();
                 tokio::spawn(async move {
-                    let _ = serve_connection(stream, handler, recorded).await;
+                    let _ = serve_connection(stream, handler, recorded, screenshot_gate).await;
                 });
             }
         });
@@ -84,6 +134,7 @@ async fn serve_connection(
     stream: UnixStream,
     handler: Arc<Handler>,
     requests: Arc<Mutex<Vec<(String, Value)>>>,
+    screenshot_gate: Option<ScreenshotGate>,
 ) -> std::io::Result<()> {
     let (reader, mut writer) = stream.into_split();
     let mut reader = BufReader::new(reader);
@@ -120,7 +171,21 @@ async fn serve_connection(
             Ok(result) => json!({"id": id, "result": result}),
             Err((code, message)) => json!({"id": id, "error": {"code": code, "message": message}}),
         };
-        writer.write_all(format!("{}\n", frame).as_bytes()).await?;
-        writer.flush().await?;
+        if method == "screenshot"
+            && let Some(gate) = &screenshot_gate
+        {
+            gate.release.notified().await;
+        }
+        let write_result = async {
+            writer.write_all(format!("{}\n", frame).as_bytes()).await?;
+            writer.flush().await
+        }
+        .await;
+        if method == "screenshot"
+            && let Some(gate) = &screenshot_gate
+        {
+            gate.sent.notify_one();
+        }
+        write_result?;
     }
 }

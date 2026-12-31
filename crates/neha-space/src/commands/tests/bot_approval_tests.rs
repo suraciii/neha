@@ -17,7 +17,7 @@ use neha_bot::process_events::owner_key;
 use neha_bot::run::process_wake::{ENDED_WAKE_TAG, WakeKind, WakeOutcome, enqueue, wake_command};
 use neha_bot::run::{
     HistoryScope, McpCatalog, THREAD_PREVIEW_BYTES_FOR_TEST, answer, chat_closed_refusal_for_test,
-    chat_group_refusal_for_test, group_refusal_for_test,
+    group_refusal_for_test,
 };
 use neha_record::state::{LocalTrustTier, SharedState, State};
 use neha_record_sql::store::{AppendRequest, ProjectedStore, Store};
@@ -464,6 +464,7 @@ async fn a_group_thread_read_names_a_page_deliverable() {
     let read = ask(
         &space,
         MemoryCall::GroupRead(GroupReadCall {
+            group: None,
             thread: Some(space.root),
             limit: 50,
             before: None,
@@ -516,6 +517,7 @@ async fn a_group_thread_read_hides_page_titles_the_acting_member_cannot_read() {
         ask(
             &space,
             MemoryCall::GroupRead(GroupReadCall {
+                group: None,
                 thread: Some(space.root),
                 limit: 50,
                 before: None,
@@ -548,6 +550,7 @@ async fn a_group_thread_read_hides_page_titles_the_acting_member_cannot_read() {
         &space,
         owner_scope,
         MemoryCall::GroupRead(GroupReadCall {
+            group: None,
             thread: Some(space.root),
             limit: 50,
             before: None,
@@ -610,6 +613,7 @@ async fn a_group_read_lists_threads_with_their_task_and_bounded_preview() {
     let listed = ask(
         &space,
         MemoryCall::GroupRead(GroupReadCall {
+            group: None,
             thread: None,
             limit: 20,
             before: None,
@@ -651,6 +655,7 @@ async fn a_group_read_returns_one_thread_oldest_first_with_its_file_line() {
     let read = ask(
         &space,
         MemoryCall::GroupRead(GroupReadCall {
+            group: None,
             thread: Some(space.root),
             limit: 50,
             before: None,
@@ -683,6 +688,7 @@ async fn a_group_search_finds_a_message_in_another_thread() {
     let searched = ask(
         &space,
         MemoryCall::GroupSearch(GroupSearchCall {
+            group: None,
             terms: vec!["release".to_owned(), "notes".to_owned()],
             limit: 10,
         }),
@@ -724,6 +730,7 @@ async fn a_group_search_reports_a_canvas_hit_until_access_closes() {
         .unwrap();
     let search = || {
         MemoryCall::GroupSearch(GroupSearchCall {
+            group: None,
             terms: vec!["launch".to_owned()],
             limit: 10,
         })
@@ -806,11 +813,13 @@ async fn the_group_tools_refuse_a_chat() {
     };
     for request in [
         MemoryCall::GroupRead(GroupReadCall {
+            group: None,
             thread: None,
             limit: 20,
             before: None,
         }),
         MemoryCall::GroupSearch(GroupSearchCall {
+            group: None,
             terms: vec!["release".to_owned()],
             limit: 10,
         }),
@@ -824,7 +833,7 @@ async fn the_group_tools_refuse_a_chat() {
         )
         .await
         .unwrap();
-        assert_eq!(answer, chat_group_refusal_for_test());
+        assert_eq!(answer, neha_record::state::CROSS_CONTAINER_GROUP_GUIDANCE);
     }
 }
 
@@ -879,6 +888,7 @@ async fn search_history_keeps_its_old_thread_row_while_group_read_enriches_it() 
     let listed = ask(
         &space,
         MemoryCall::GroupRead(GroupReadCall {
+            group: None,
             thread: None,
             limit: 20,
             before: None,
@@ -1051,6 +1061,7 @@ async fn a_group_search_reports_a_standalone_board_canvas_hit() {
         &space,
         board_scope,
         MemoryCall::GroupSearch(GroupSearchCall {
+            group: None,
             terms: vec!["canary".to_owned(), "rollback".to_owned()],
             limit: 10,
         }),

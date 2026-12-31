@@ -106,6 +106,11 @@ pub fn recorded_computer(
         // A hydrated snapshot may predate the removal of Paused; the view it
         // feeds never exposes the retired value.
         execution_policy: execution_policy.map(neha::record::LocalExecutionPolicy::effective),
+        // Application grants and the foreground policy come from their own
+        // columns; a record without them allows no application and asks
+        // before bringing one to the foreground.
+        app_grants: Vec::new(),
+        require_foreground_consent: None,
         // A new Computer starts asking before every update; only a stored
         // policy or a recorded update sets one below.
         update_policy: None,
@@ -596,6 +601,31 @@ fn hydrate_hot_projections(
                 )?;
                 state.app_control_runs.insert((run_id, computer_id));
             }
+            ActiveRunEntryRow::KIND_RUN_APP_ACCESS | ActiveRunEntryRow::KIND_RUN_APP_FOREGROUND => {
+                require_parent()?;
+                let (computer_id, app_id): (Id, String) = serde_json::from_str(&row.entry_key)
+                    .map_err(|error| {
+                        invalid(
+                            "active_run_entries",
+                            &entry_label,
+                            format!("app consent entry_key: {error}"),
+                        )
+                    })?;
+                if row.entry_key != ActiveRunEntryRow::app_key(computer_id, &app_id) {
+                    return Err(invalid(
+                        "active_run_entries",
+                        &entry_label,
+                        "app consent identity disagrees with primary key".to_owned(),
+                    ));
+                }
+                if row.entry_kind == ActiveRunEntryRow::KIND_RUN_APP_ACCESS {
+                    state.run_app_access.insert((run_id, computer_id, app_id));
+                } else {
+                    state
+                        .run_app_foreground
+                        .insert((run_id, computer_id, app_id));
+                }
+            }
             other => {
                 return Err(invalid(
                     "active_run_entries",
@@ -1008,6 +1038,23 @@ fn hydrate_hot_projections(
                 "only a Local Computer has an update policy".to_owned(),
             ));
         }
+        // Application grants and the foreground policy belong only to a Local
+        // Computer. A NULL or unreadable grant list reads as no grants, so a
+        // corrupt row can never widen what a Bot may operate.
+        let local = row.kind == "local";
+        let app_grants: Vec<crate::state::ComputerAppGrantView> = if local {
+            row.app_grants_json
+                .as_deref()
+                .and_then(|text| serde_json::from_str(text).ok())
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let require_foreground_consent = if local {
+            row.require_foreground_consent.map(|value| value != 0)
+        } else {
+            None
+        };
         let mut view = recorded_computer(
             id,
             owner,
@@ -1024,6 +1071,8 @@ fn hydrate_hot_projections(
         // The stored policy is the owner's choice; a NULL column predates the
         // setting and keeps the default `Ask`.
         view.update_policy = update_policy;
+        view.app_grants = app_grants;
+        view.require_foreground_consent = require_foreground_consent;
         if state.computers.insert(id, view).is_some() {
             return Err(invalid(
                 "computers",
@@ -2915,6 +2964,16 @@ pub fn verify_hot_state_parity(hydrated: &State, replayed: &State) -> Result<(),
         replayed.app_control_runs
     );
     check_eq!(
+        "run_app_access",
+        hydrated.run_app_access,
+        replayed.run_app_access
+    );
+    check_eq!(
+        "run_app_foreground",
+        hydrated.run_app_foreground,
+        replayed.run_app_foreground
+    );
+    check_eq!(
         "owner_computer_allowed",
         hydrated.owner_computer_allowed,
         replayed.owner_computer_allowed
@@ -3618,5 +3677,107 @@ mod tests {
         }))
         .expect("ChatListEntry decodes legacy dice");
         assert_eq!(entry.bot_picture, expected_picture);
+    }
+
+    #[test]
+    fn computer_application_policy_hydrates_and_degrades_safely() {
+        let owner = Id::new();
+        let computer = Id::new();
+        let mut replayed = State::default();
+        for ev in [
+            event(
+                EventKind::UserJoined,
+                Author::User(owner),
+                serde_json::json!({"display_name": "Ada", "is_admin": false}),
+                1,
+            ),
+            event(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                serde_json::json!({
+                    "computer": computer,
+                    "owner": owner,
+                    "kind": "local",
+                    "workspace": "/tmp/laptop",
+                    "name": "Laptop",
+                    "sharing": "shared",
+                }),
+                2,
+            ),
+            event(
+                EventKind::ComputerAppGrantSet,
+                Author::User(owner),
+                serde_json::json!({
+                    "computer": computer,
+                    "app_id": "com.example.notes",
+                    "app_name": "Notes",
+                    "allow_foreground": true,
+                }),
+                3,
+            ),
+            event(
+                EventKind::ComputerAppForegroundPolicySet,
+                Author::User(owner),
+                serde_json::json!({
+                    "computer": computer,
+                    "require_foreground_consent": false,
+                }),
+                4,
+            ),
+        ] {
+            apply_event(&mut replayed, &mut crate::state::ColdStore::complete(), &ev)
+                .expect("the replay event applies");
+        }
+        let seq = |value| Seq::from_i64(value).unwrap();
+        let row =
+            crate::projection::ComputerRow::from_view(&replayed.computers[&computer]).unwrap();
+        assert!(row.app_grants_json.is_some());
+        assert_eq!(row.require_foreground_consent, Some(0));
+        let hot = HotProjectionRows {
+            space_settings: vec![SpaceSettingsRow::from_state(&replayed, seq(4)).unwrap()],
+            space_users: vec![SpaceUserRow::from_view(&replayed.users[&owner], seq(1)).unwrap()],
+            computers: vec![row.clone()],
+            ..Default::default()
+        };
+        let hydrated = hydrate_hot_state(&hot).expect("application policy rows hydrate");
+        assert_eq!(hydrated.computers[&computer], replayed.computers[&computer]);
+        verify_hot_state_parity(&hydrated, &replayed)
+            .expect("hydrated application policy matches full replay");
+
+        // A corrupt grant list reads as no grants, and any non-zero integer
+        // reads as asking first.
+        let mut degraded = row.clone();
+        degraded.app_grants_json = Some("not json".to_owned());
+        degraded.require_foreground_consent = Some(2);
+        let hot = HotProjectionRows {
+            space_settings: vec![SpaceSettingsRow::from_state(&replayed, seq(4)).unwrap()],
+            space_users: vec![SpaceUserRow::from_view(&replayed.users[&owner], seq(1)).unwrap()],
+            computers: vec![degraded],
+            ..Default::default()
+        };
+        let hydrated = hydrate_hot_state(&hot).expect("a corrupt grant list falls back empty");
+        assert!(hydrated.computers[&computer].app_grants.is_empty());
+        assert_eq!(
+            hydrated.computers[&computer].require_foreground_consent,
+            Some(true)
+        );
+
+        // NULL columns are the schema-80 row: no grants and the default
+        // foreground policy.
+        let mut legacy = row;
+        legacy.app_grants_json = None;
+        legacy.require_foreground_consent = None;
+        let hot = HotProjectionRows {
+            space_settings: vec![SpaceSettingsRow::from_state(&replayed, seq(4)).unwrap()],
+            space_users: vec![SpaceUserRow::from_view(&replayed.users[&owner], seq(1)).unwrap()],
+            computers: vec![legacy],
+            ..Default::default()
+        };
+        let hydrated = hydrate_hot_state(&hot).expect("NULL application policy columns hydrate");
+        assert!(hydrated.computers[&computer].app_grants.is_empty());
+        assert_eq!(
+            hydrated.computers[&computer].require_foreground_consent,
+            None
+        );
     }
 }

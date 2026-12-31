@@ -914,6 +914,7 @@ async fn a_worker_is_created_and_started_on_demand() {
         status: neha_computer::ActionStatus::Succeeded,
         output: neha_computer::ToolOutput::full("dispatched"),
         picture: None,
+        ui_preview: None,
     };
     device
         .send(Message::Text(serde_json::to_string(&reply).unwrap().into()))
@@ -2478,6 +2479,8 @@ async fn admin_inventory_lists_every_managed_computer() {
         supports_full_access: true,
         supports_cwd: true,
         execution_policy: None,
+        app_grants: Vec::new(),
+        require_foreground_consent: None,
         update_policy: None,
         path_style: Default::default(),
         update_status: None,
@@ -2977,6 +2980,8 @@ async fn desktops_can_be_renamed() {
         supports_full_access: true,
         supports_cwd: true,
         execution_policy: None,
+        app_grants: Vec::new(),
+        require_foreground_consent: None,
         update_policy: None,
         path_style: Default::default(),
         update_status: None,
@@ -3520,6 +3525,8 @@ fn hosted_view(computer: Id, owner: Id, name: &str) -> neha_space::ComputerView 
         supports_full_access: true,
         supports_cwd: true,
         execution_policy: None,
+        app_grants: Vec::new(),
+        require_foreground_consent: None,
         update_policy: None,
         path_style: Default::default(),
         update_status: None,
@@ -5322,6 +5329,7 @@ async fn a_draining_computer_waits_for_its_pending_action() {
         status: neha_computer::ActionStatus::Succeeded,
         output: neha_computer::ToolOutput::full("dispatched"),
         picture: None,
+        ui_preview: None,
     };
     device
         .send(Message::Text(serde_json::to_string(&reply).unwrap().into()))
@@ -5652,6 +5660,7 @@ async fn reply_shell(socket: &mut Socket, id: u64, stdout: &str) {
         status: neha_computer::ActionStatus::Succeeded,
         output: shell_output(stdout),
         picture: None,
+        ui_preview: None,
     };
     socket
         .send(Message::Text(serde_json::to_string(&reply).unwrap().into()))
@@ -5666,6 +5675,7 @@ async fn reply_succeeded(socket: &mut Socket, id: u64, text: &str) {
         status: neha_computer::ActionStatus::Succeeded,
         output: neha_computer::ToolOutput::full(text),
         picture: None,
+        ui_preview: None,
     };
     socket
         .send(Message::Text(serde_json::to_string(&reply).unwrap().into()))

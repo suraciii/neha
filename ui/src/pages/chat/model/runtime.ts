@@ -82,8 +82,9 @@ import { createRuntimeEpochs } from "./runtimeEpochs";
 import { createRunUsage } from "./runUsage";
 import { createChatSelectors } from "./selectors";
 import type { AttentionIdentities, ChatState, DigestTrigger, SpacePolicyState } from "./store";
-import { compareTimestamps, setDraft, setPreview, setWait } from "./store";
+import { compareTimestamps, forgetRunAttention, setDraft, setPreview, setWait } from "./store";
 import { createVaultRuntime } from "./vaultRuntime";
+import { createWorkStopController } from "./workStop";
 
 // The answer a full-access switch carries: the version of the risk the owner
 // agreed to. A client that names an older one cannot widen a Bot's access.
@@ -350,7 +351,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // machine's policy even in a shared container.
   const machineOwnerFirstUse = (card: Approval | ApprovalAudienceView): boolean =>
     "reason" in card &&
-    card.reason === "first_use_local" &&
+    (card.reason === "first_use_local" ||
+      card.reason === "app_access" ||
+      card.reason === "app_foreground") &&
     chatState.computers.some(
       (computer) => computer.id === card.computer && computer.owner === account()?.id,
     );
@@ -697,6 +700,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     computerChangeGeneration += 1;
     void refreshComputer(computer);
   };
+  commands.onWindowPreviewsChanged = (run, previews) => {
+    runActivity.noteWindowPreviews(run, previews);
+  };
   // Opening a Conversation is a lease change of its own: report it now rather
   // than waiting for the next renewal tick.
   createEffect(
@@ -857,6 +863,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   const {
     screenOpen,
     setScreenOpen,
+    screenState,
+    reportScreenState,
+    clearScreenState,
     controlRequestClaim,
     setControlRequestClaim,
     controlRequestIntent,
@@ -974,6 +983,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     noteStartedAt: runActivity.noteStartedAt,
     noteWaiting: runActivity.noteWaiting,
     startedAtOf: runActivity.startedAtOf,
+    restoreWindowPreviews: runActivity.restoreWindowPreviews,
+    windowPreviewRevision: runActivity.windowPreviewRevision,
     setActivity,
     setStoppedActivity,
     activity,
@@ -1007,6 +1018,55 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     refreshActive,
     isCurrentChat,
   } = runRuntime;
+
+  // The work row's Stop ends the click-time snapshot of this Conversation's
+  // background work, after the existing main-lane stop and its cascade.
+  const workStop = createWorkStopController({
+    stopSubagent: async (subagent) => {
+      const item = chatState.activeChat?.background?.find((known) => known.subagent === subagent);
+      const answer = await stopSubagent(commands, subagent);
+      const runs = answer.runs ?? (item === undefined ? [] : [item.run]);
+      if (item !== undefined) forgetRunAttention(setChatState, item.run, runs);
+      return answer;
+    },
+    scopeKey: () => activeId() ?? "",
+    background: () => (chatState.activeGroup ? undefined : chatState.activeChat?.background),
+    mainRuns: () => {
+      if (chatState.activeGroup) return [];
+      const target = runRuntime.stopTarget();
+      return target === null ? [] : [target];
+    },
+    stopMain: (run) => stopRun(run),
+    refresh: async () => {
+      const chatId = activeId();
+      if (!chatId || chatState.activeGroup) return [];
+      const list = await commands.command("chat_list");
+      const fresh = list.find((known) => known.id === chatId);
+      const background = fresh?.background ?? [];
+      if (chatState.activeChat?.id === chatId) {
+        seedBackground(chatId, background);
+        updateChat({
+          activeChat: { ...chatState.activeChat, background },
+          chats: chatState.chats.map((known) =>
+            known.id === chatId ? { ...known, background } : known,
+          ),
+        });
+      }
+      return background;
+    },
+  });
+
+  // Window-preview frames are ephemeral. A replacement socket cannot replay
+  // the ones missed while it was down, so a reconnect re-reads the active Run
+  // and merges its snapshot without replacing newer live metadata.
+  const beforePreviewReconnect = commands.onConnectionChange;
+  commands.onConnectionChange = (connected) => {
+    beforePreviewReconnect?.(connected);
+    if (!connected || (commands.connectionRevision?.() ?? 0) <= 1) return;
+    if (commands.supportsWindowPreviews?.() !== true) return;
+    const chat = activeConversation();
+    if (chat) void runRuntime.refreshActive(chat, epochs.run(), { run: true });
+  };
 
   const composer = createComposer({
     commands,
@@ -1217,6 +1277,15 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     backToList,
     closeChat,
   } = conversation;
+
+  // Retries the open Conversation's first read: a backoff is flushed first so
+  // the re-read rides a live connection instead of waiting out its timer.
+  function retryConversation(): Promise<void> {
+    const current = activeConversation();
+    if (!current) return Promise.resolve();
+    commands.reconnectNow?.();
+    return selectConversation(current);
+  }
 
   // Withdraws a takeover acceptance when the page cannot reach the Bot's
   // Chat, so the Run resumes instead of waiting for a claim this page cannot
@@ -2149,6 +2218,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     vault.reset();
     takeover.reset();
     runRuntime.resetSession();
+    workStop.reset();
     reset();
     vendorsRead = false;
     setVendors([]);
@@ -2187,6 +2257,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     runRuntime.dispose();
     commands.onConnectionChange = null;
     commands.onComputerChanged = null;
+    commands.onWindowPreviewsChanged = null;
     computers.dispose();
     scheduler.dispose();
     paneHandoff.dispose();
@@ -2303,6 +2374,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     seedGroups,
     activeConversation,
     activeId,
+    conversationLoadState: () => chatState.conversationLoadState,
+    conversationGeneration: () => epochs.run(),
     isMobile,
     remember,
     selectConversation,
@@ -2411,6 +2484,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     refreshGroups,
     refreshComputers,
     refreshConversation,
+    retryConversation,
     refreshVault,
     saveMemory: botPage.saveMemory,
     removeMemory: botPage.removeMemory,
@@ -2426,6 +2500,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     saveCredential,
     runAutomation: automation.run,
     screenOpen,
+    screenState,
+    reportScreenState,
+    clearScreenState,
     selectChat,
     selectGroup,
     loadEarlierMessages,
@@ -2448,6 +2525,13 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     shownActivities,
     startFollowing: () => record().startFollowing(),
     stopRun,
+    workStop: {
+      stopping: workStop.stopping,
+      error: workStop.error,
+      stop: workStop.stop,
+      retry: workStop.retry,
+      reset: workStop.reset,
+    },
     stoppedActivity,
     controlRequestClaim,
     controlRequestIntent,

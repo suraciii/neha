@@ -110,6 +110,11 @@ import PreferencesSection from "./settings/PreferencesSection";
 import type { SectionNote } from "./settings/SectionProps";
 import { createSettingsSectionState, disarmSettingsConfirmations } from "./settings/sectionState";
 import type { UsageModelPriceTarget } from "./settings/usagePrice";
+import {
+  createLegacySettingsPorts,
+  SettingsPortsProvider,
+  useSettingsPorts,
+} from "./settingsContext";
 import UsageWorkbench from "./UsageWorkbench";
 import "./SettingsDialog.css";
 
@@ -328,6 +333,13 @@ export interface SettingsDialogActions {
   onReset: (computer: string) => Promise<boolean>;
   /** From createSettings().setComputerExecutionPolicy. */
   onSetExecutionPolicy: (computer: Computer, policy: LocalExecutionPolicy) => Promise<boolean>;
+  /** From createSettings().setComputerAppForegroundPolicy; absent in older fixtures. */
+  onSetAppForegroundPolicy?: (
+    computer: Computer,
+    requireForegroundConsent: boolean,
+  ) => Promise<boolean>;
+  /** From createSettings().revokeComputerAppGrant; absent in older fixtures. */
+  onRevokeAppGrant?: (computer: Computer, appId: string) => Promise<boolean>;
   /** From createSettings().setComputerUpdatePolicy. */
   onSetComputerUpdatePolicy: (computer: Computer, policy: ComputerUpdatePolicy) => Promise<boolean>;
   /** From createSettings().applyComputerUpdate; null when the Space refused. */
@@ -476,17 +488,13 @@ export interface SettingsDialogActions {
   onRetryFlags?: () => Promise<void>;
 }
 
-export interface SettingsDialogProps {
+export interface SettingsDialogShellProps {
   vaultPanel: () => JSX.Element;
   /**
    * The Vault section owns its subpages, so the page it renders names the open
    * one, one action for it, and what Back does. Both widths read this head.
    */
   sectionHead?: () => SettingsSectionHead | null;
-  /** Property getters preserve Solid's original per-read reactivity. */
-  state: SettingsDialogState;
-  /** Callbacks keep their original identities and invocation timing. */
-  actions: SettingsDialogActions;
   /** From SettingsPage's shell-owned section accessor. */
   section: SettingsSection | null;
   /** From SettingsPage's shell-owned section writer. */
@@ -515,6 +523,13 @@ export interface SettingsDialogProps {
   channelsEnabled?: boolean;
   boards?: BoardView[];
   groups?: Group[];
+}
+
+export interface SettingsDialogProps extends SettingsDialogShellProps {
+  /** Property getters preserve Solid's original per-read reactivity. */
+  state: SettingsDialogState;
+  /** Callbacks keep their original identities and invocation timing. */
+  actions: SettingsDialogActions;
 }
 
 // Keep section feedback and scrolling on the content side of the split. The
@@ -554,6 +569,48 @@ function SettingsPane(props: {
 }
 
 export default function SettingsDialog(props: SettingsDialogProps) {
+  const ports = createLegacySettingsPorts(
+    () => props.state,
+    () => props.actions,
+  );
+  return (
+    <SettingsPortsProvider value={ports}>
+      <SettingsDialogContent
+        vaultPanel={props.vaultPanel}
+        sectionHead={props.sectionHead}
+        section={props.section}
+        onSection={props.onSection}
+        mobile={props.mobile}
+        devicePush={props.devicePush}
+        soloLocal={props.soloLocal}
+        memberCount={props.memberCount}
+        hostIdentity={props.hostIdentity}
+        onHostIdentityChange={props.onHostIdentityChange}
+        commands={props.commands}
+        lockedOutIfSignedOut={props.lockedOutIfSignedOut}
+        notificationMuted={props.notificationMuted}
+        notificationBusy={props.notificationBusy}
+        onNotificationMute={props.onNotificationMute}
+        channelsEnabled={props.channelsEnabled}
+        boards={props.boards}
+        groups={props.groups}
+      />
+    </SettingsPortsProvider>
+  );
+}
+
+export function SettingsDialogContent(props: SettingsDialogShellProps) {
+  const {
+    core,
+    preferences,
+    approvals: approvalsPort,
+    usage,
+    models,
+    computers,
+    members,
+    account,
+    shell,
+  } = useSettingsPorts();
   // Section state belongs to the dialog, so a phone's Back can unmount the
   // pane without losing a one-time invitation or an unfinished form.
   const sections = createSettingsSectionState();
@@ -609,21 +666,21 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // What the signed-in account may do here: the Space Owner and the Admins make
   // and revoke invitations, and only the Space Owner changes a role or
   // transfers the Space.
-  const administers = () => props.state.account.is_admin;
-  const ownerViewer = () => props.state.account.role === "owner";
+  const administers = () => core.account().is_admin;
+  const ownerViewer = () => core.account().role === "owner";
   // Invitations need both the management right and the Deployment's own
   // answer: until that answer lands, the pane offers no invitation entry.
-  const managesInvitations = () => administers() && props.state.deployment != null;
+  const managesInvitations = () => administers() && core.deployment() != null;
   // A Local Deployment runs no Control Plane billing, so the priced Hosted
   // Compute surfaces stay hidden there. Newer Hosts name the mode; an older
   // answer leaves the surfaces in their default state.
-  const localDeployment = () => isLocalDeployment(props.state.deployment);
+  const localDeployment = () => isLocalDeployment(core.deployment());
   // The SSH form warns only when the Space's effective egress policy refuses
   // private endpoints; a Local Space, or a Hosted one with the override on,
   // keeps the neutral wording.
   const publicSshOnly = () => {
-    const deployment = props.state.deployment as
-      | (typeof props.state.deployment & { allow_private_endpoints?: boolean })
+    const deployment = core.deployment() as
+      | (DeploymentConfig & { allow_private_endpoints?: boolean })
       | null;
     return deployment?.allow_private_endpoints === false;
   };
@@ -857,7 +914,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
             }
           : usageHead();
       case "models":
-        return props.state.providers.length > 0 ? modelsHead : null;
+        return core.providers().length > 0 ? modelsHead : null;
       case "channels":
         return channelsHead();
       case "account":
@@ -918,12 +975,12 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // a single Back would only return to the previous subpage.
   function closeDialogNow() {
     if (props.mobile && pushedSteps > 0) {
-      props.actions.requestAccountFocus();
+      shell.requestAccountFocus();
       closingAll = true;
       history.go(-(pushedSteps + (settingsHasEntry ? 1 : 0)));
       return;
     }
-    props.actions.onClose();
+    shell.onClose();
   }
 
   // Close asks the same discard question Back does: a rule the User typed is
@@ -937,10 +994,10 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // Settings entry would sit under the Chat and Back would reopen it.
   function openDesktopFromSubpage(bot: string) {
     if (!props.mobile || pushedSteps === 0) {
-      props.actions.onOpenDesktop(bot);
+      computers.onOpenDesktop(bot);
       return;
     }
-    pendingLeave = () => props.actions.onOpenDesktop(bot);
+    pendingLeave = () => computers.onOpenDesktop(bot);
     history.go(-pushedSteps);
   }
 
@@ -1072,16 +1129,16 @@ export default function SettingsDialog(props: SettingsDialogProps) {
   // Computers or Invitations section: those lists belong to the accounts that
   // administer the Space.
   const derivedMemberCount = () =>
-    props.state.usersStatus === "ready"
-      ? props.state.users.length
-      : Math.max(props.state.users.length, props.state.knownMemberCount ?? 0);
+    core.usersStatus() === "ready"
+      ? core.users().length
+      : Math.max(core.users().length, core.knownMemberCount() ?? 0);
   const memberCount = () => props.memberCount ?? derivedMemberCount();
   const multiMember = () => memberCount() > 1;
   // The one derived state for every personal-Local subtraction in this dialog.
   // A historical Local Space with more Members, and every Hosted Deployment,
   // keep their collaboration sections.
-  const soloLocal = () => props.soloLocal ?? isSoloLocal(props.state.deployment, memberCount());
-  const allowPersonal = () => props.state.allowPersonalProviders ?? true;
+  const soloLocal = () => props.soloLocal ?? isSoloLocal(core.deployment(), memberCount());
+  const allowPersonal = () => models.allowPersonalProviders() ?? true;
 
   // A bill can outlive its Provider. Never resolve an old charge against a
   // different connection just because its display name happens to match.
@@ -1089,16 +1146,18 @@ export default function SettingsDialog(props: SettingsDialogProps) {
     (UsageModelPriceTarget & { modelId: string }) | null
   >(null);
   function priceSource(target: UsageModelPriceTarget) {
-    const provider = props.state.providers.find(
-      (p) => p.id === target.providerId && (p.scope ?? "space") === target.scope,
-    );
+    const provider = core
+      .providers()
+      .find((p) => p.id === target.providerId && (p.scope ?? "space") === target.scope);
     if (!provider) return null;
-    const model = props.state.models.find(
-      (m) =>
-        m.provider === provider.id &&
-        m.name === target.modelName &&
-        (m.scope ?? provider.scope ?? "space") === target.scope,
-    );
+    const model = core
+      .models()
+      .find(
+        (m) =>
+          m.provider === provider.id &&
+          m.name === target.modelName &&
+          (m.scope ?? provider.scope ?? "space") === target.scope,
+      );
     if (!model || isVoiceOnlyModel(model)) return null;
     const editable =
       target.scope === "personal" ? allowPersonal() : target.scope === "space" && administers();
@@ -1120,12 +1179,12 @@ export default function SettingsDialog(props: SettingsDialogProps) {
     return source?.editable && source.model.id === target?.modelId ? source : null;
   }
   const hasSpaceComputers = () =>
-    props.state.computersCapability.hosted_computers || props.state.adminComputers.length > 0;
+    computers.computersCapability().hosted_computers || computers.adminComputers().length > 0;
   // Hosted Deployments keep the Account and its security in the Console, so the
   // navigation links there instead of managing it inline here. A Local
   // Deployment has no Console and keeps the Account pane this dialog renders.
   const consoleAccountUrl = () => {
-    const deployment = props.state.deployment;
+    const deployment = core.deployment();
     if (!deployment || localDeployment()) return null;
     return consoleUrl(deployment, "account");
   };
@@ -1433,7 +1492,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
       }${shown() === "approvals" && !props.mobile ? " settings--approvals-wide" : ""}${
         approvalsLifted() ? " settings--lifted" : ""
       }${sectionHead()?.centered ? " settings--centered" : ""}`}
-      busy={props.state.busy}
+      busy={core.busy()}
       closeDisabled={shown() === "approvals" && (approvals.saving() || discardOpen())}
       rawBody
       escapeLayer={false}
@@ -1546,7 +1605,7 @@ export default function SettingsDialog(props: SettingsDialogProps) {
           <SettingsPane
             title={titleOf(shown())}
             section={shown()}
-            error={props.state.error}
+            error={core.error()}
             note={note()}
             onClose={closeDialog}
           >
@@ -1557,71 +1616,71 @@ export default function SettingsDialog(props: SettingsDialogProps) {
             </Show>
             <PreferencesSection
               shown={shown() === "preferences"}
-              inFlightMode={props.state.inFlightMode}
-              busy={props.state.busy}
-              onInFlightMode={props.actions.onInFlightMode}
+              inFlightMode={preferences.inFlightMode()}
+              busy={core.busy()}
+              onInFlightMode={preferences.onInFlightMode}
               onNote={noteFor("preferences")}
               soloLocal={soloLocal()}
               memberCount={memberCount()}
-              spaceLimits={props.state.spaceLimits}
+              spaceLimits={preferences.spaceLimits()}
               canEditSpaceLimits={administers()}
-              onSetSpaceLimits={props.actions.onSetSpaceLimits}
-              labs={props.state.labs ?? []}
-              flagsStatus={props.state.flagsStatus ?? "ready"}
-              labCopy={props.state.labCopy}
-              onSetLab={props.actions.onSetLab}
-              onRetryFlags={props.actions.onRetryFlags}
+              onSetSpaceLimits={preferences.onSetSpaceLimits}
+              labs={preferences.labs()}
+              flagsStatus={preferences.flagsStatus()}
+              labCopy={preferences.labCopy()}
+              onSetLab={preferences.onSetLab}
+              onRetryFlags={preferences.onRetryFlags}
               armedDisable={sections.labs.armedDisable}
               setArmedDisable={sections.labs.setArmedDisable}
               focusAnchor={preferencesAnchor()}
               focusAnchorRequest={requestedPreferencesAnchor()?.request ?? 0}
               notificationsState={sections.notifications}
-              spaceMuted={props.state.spaceMuted}
-              onSpaceMuted={props.actions.onSpaceMuted}
+              spaceMuted={preferences.spaceMuted()}
+              onSpaceMuted={preferences.onSpaceMuted}
               devicePush={props.devicePush}
-              deployment={props.state.deployment}
-              bots={props.state.bots}
+              deployment={core.deployment()}
+              bots={core.bots()}
               boards={props.boards}
               groups={props.groups}
               notificationMuted={props.notificationMuted}
               notificationBusy={props.notificationBusy}
               onNotificationMute={props.onNotificationMute}
-              spaceName={props.state.deployment?.space_name ?? null}
+              spaceName={core.deployment()?.space_name ?? null}
               spaceNameDraft={sections.members.spaceNameDraft}
               onSpaceNameDraft={sections.members.setSpaceNameDraft}
               canRenameSpace={
-                soloLocal() && ownerViewer() && props.actions.onRenameSpace !== undefined
+                soloLocal() && ownerViewer() && preferences.onRenameSpace !== undefined
               }
-              onRenameSpace={props.actions.onRenameSpace}
+              onRenameSpace={preferences.onRenameSpace}
             />
 
             <ApprovalsSection
               shown={shown() === "approvals"}
-              account={props.state.account}
-              busy={props.state.busy}
-              approvalMode={props.state.approvalMode}
-              autoReviewAvailable={props.state.autoReviewAvailable}
-              reviewModelConfigured={props.state.reviewModelConfigured}
-              reviewModelEffective={props.state.reviewModelEffective}
-              approvalExceptions={props.state.approvalExceptions}
-              providers={props.state.providers}
-              models={props.state.models}
-              computers={props.state.computers}
-              bots={props.state.bots}
-              users={props.state.users}
-              rules={props.state.rules}
-              rulesStatus={props.state.rulesStatus}
+              account={core.account()}
+              busy={core.busy()}
+              approvalMode={approvalsPort.approvalMode()}
+              autoReviewAvailable={approvalsPort.autoReviewAvailable()}
+              reviewModelConfigured={approvalsPort.reviewModelConfigured()}
+              reviewModelEffective={approvalsPort.reviewModelEffective()}
+              approvalExceptions={approvalsPort.approvalExceptions()}
+              providers={core.providers()}
+              models={core.models()}
+              computers={core.computers()}
+              bots={core.bots()}
+              users={core.users()}
+              rules={approvalsPort.rules()}
+              rulesStatus={approvalsPort.rulesStatus()}
               soloLocal={soloLocal()}
-              onApprovalMode={props.actions.onApprovalMode}
-              onReviewModel={props.actions.onReviewModel}
-              onAddException={props.actions.onAddException}
-              onRemoveException={props.actions.onRemoveException}
-              onToggleException={props.actions.onToggleException}
-              onAddRule={props.actions.onAddRule}
+              onApprovalMode={approvalsPort.onApprovalMode}
+              onReviewModel={approvalsPort.onReviewModel}
+              onAddException={approvalsPort.onAddException}
+              onRemoveException={approvalsPort.onRemoveException}
+              onToggleException={approvalsPort.onToggleException}
+              onAddRule={approvalsPort.onAddRule}
               onOpenComputer={openComputerFromApprovals}
-              onSetExecutionPolicy={props.actions.onSetExecutionPolicy}
-              onRefreshRules={props.actions.onRefreshRules}
-              onRemoveRules={props.actions.onRemoveRules}
+              onSetExecutionPolicy={approvalsPort.onSetExecutionPolicy}
+              onRefreshRules={approvalsPort.onRefreshRules}
+              onRemoveRules={approvalsPort.onRemoveRules}
               toolsOpen={approvals.toolsOpen()}
               onOpenTools={() => guardedApprovalsLeave(openApprovalsTools)}
               onDraftChange={(state) => {
@@ -1641,49 +1700,49 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 soloLocal={soloLocal()}
                 administers={administers()}
                 multiMember={multiMember()}
-                account={props.state.account}
-                computeSupported={computerComputeSupported(props.state.computersCapability)}
+                account={core.account()}
+                computeSupported={computerComputeSupported(computers.computersCapability())}
                 isLocalDeployment={localDeployment()}
-                billingUrl={consoleUrl(props.state.deployment, "billing")}
-                busy={props.state.busy}
-                usagePeriod={props.state.usagePeriod ?? "month"}
-                myUsageKind={props.state.myUsageKind ?? "all"}
-                myUsage={props.state.myUsage ?? null}
-                myUsageStatus={props.state.myUsageStatus ?? "idle"}
+                billingUrl={consoleUrl(core.deployment(), "billing")}
+                busy={core.busy()}
+                usagePeriod={usage.usagePeriod()}
+                myUsageKind={usage.myUsageKind()}
+                myUsage={usage.myUsage()}
+                myUsageStatus={usage.myUsageStatus()}
                 onRefreshMyUsage={async (period, kind) => {
                   // Forward only the arguments the caller named, so a plain
                   // retry keeps using the current period and the action's own
                   // spy-visible call shape stays one call per choice.
                   if (period === undefined && kind === undefined) {
-                    await props.actions.onRefreshMyUsage?.();
+                    await usage.onRefreshMyUsage?.();
                   } else if (kind === undefined) {
-                    await props.actions.onRefreshMyUsage?.(period);
+                    await usage.onRefreshMyUsage?.(period);
                   } else {
-                    await props.actions.onRefreshMyUsage?.(period, kind);
+                    await usage.onRefreshMyUsage?.(period, kind);
                   }
                 }}
                 onOpenPersonalModels={
-                  personalModelsAvailable(props.state.providers, allowPersonal(), memberCount())
+                  personalModelsAvailable(core.providers(), allowPersonal(), memberCount())
                     ? () => openSectionFromSubpage("personal-models")
                     : undefined
                 }
-                spaceUsagePeriod={props.state.spaceUsagePeriod ?? "month"}
-                spaceUsage={props.state.spaceUsage ?? null}
-                spaceUsageStatus={props.state.spaceUsageStatus ?? "idle"}
-                spaceQuota={props.state.spaceQuota ?? null}
-                spaceQuotaStatus={props.state.spaceQuotaStatus ?? "idle"}
+                spaceUsagePeriod={usage.spaceUsagePeriod()}
+                spaceUsage={usage.spaceUsage()}
+                spaceUsageStatus={usage.spaceUsageStatus()}
+                spaceQuota={usage.spaceQuota()}
+                spaceQuotaStatus={usage.spaceQuotaStatus()}
                 onRefreshSpaceUsage={async (period) => {
-                  if (period === undefined) await props.actions.onRefreshSpaceUsage?.();
-                  else await props.actions.onRefreshSpaceUsage?.(period);
+                  if (period === undefined) await usage.onRefreshSpaceUsage?.();
+                  else await usage.onRefreshSpaceUsage?.(period);
                 }}
                 onRefreshSpaceQuota={async () => {
-                  await props.actions.onRefreshSpaceQuota?.();
+                  await usage.onRefreshSpaceQuota?.();
                 }}
                 onSetSpaceQuotaDefault={async (limit) =>
-                  (await props.actions.onSetSpaceQuotaDefault?.(limit)) ?? false
+                  (await usage.onSetSpaceQuotaDefault?.(limit)) ?? false
                 }
                 onSetSpaceQuotaMember={async (userId, mode, limit) =>
-                  (await props.actions.onSetSpaceQuotaMember?.(userId, mode, limit)) ?? false
+                  (await usage.onSetSpaceQuotaMember?.(userId, mode, limit)) ?? false
                 }
                 onOpenModels={() => openSectionFromSubpage("models")}
                 modelPrice={modelPrice}
@@ -1696,16 +1755,16 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                     vendor={source().provider.vendor}
                     providerName={modelProviderSource(
                       source().model,
-                      props.state.models,
-                      props.state.providers,
-                      props.state.vendors,
+                      core.models(),
+                      core.providers(),
+                      models.vendors(),
                     )}
                     protocol={source().provider.protocol}
-                    busy={props.state.busy}
-                    failure={props.state.error}
+                    busy={core.busy()}
+                    failure={core.error()}
                     onClose={() => setEditingPrice(null)}
-                    onSet={props.actions.onSet}
-                    onReset={props.actions.onResetModel}
+                    onSet={usage.onSet}
+                    onReset={usage.onResetModel}
                   />
                 )}
               </Show>
@@ -1721,40 +1780,40 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                       ? "personal"
                       : undefined
                   }
-                  lastProviderDefault={props.state.lastProviderDefault}
-                  lastProviderId={props.state.lastProviderId}
-                  failure={props.state.error}
+                  lastProviderDefault={models.lastProviderDefault()}
+                  lastProviderId={models.lastProviderId()}
+                  failure={core.error()}
                   state={sections.models}
-                  providers={props.state.providers}
-                  models={props.state.models}
-                  catalogLoadStatus={props.state.catalogLoadStatus}
-                  providersStatus={props.state.providersStatus}
-                  deploymentCredit={props.state.quotaStatus?.deployment_credit ?? null}
-                  defaultThinking={props.state.defaultThinking}
-                  vendors={props.state.vendors}
-                  catalog={props.state.catalog}
+                  providers={core.providers()}
+                  models={core.models()}
+                  catalogLoadStatus={models.catalogLoadStatus()}
+                  providersStatus={models.providersStatus()}
+                  deploymentCredit={models.deploymentCredit()}
+                  defaultThinking={models.defaultThinking()}
+                  vendors={models.vendors()}
+                  catalog={models.catalog()}
                   commands={props.commands}
-                  admin={props.state.account.is_admin}
-                  busy={props.state.busy}
-                  policiesStatus={props.state.policiesStatus}
-                  policiesLoaded={props.state.spaceSettingsLoaded}
-                  onAllowPersonalProviders={props.actions.onAllowPersonalProviders}
-                  onRefreshPolicies={props.actions.onRefreshPolicies}
-                  onConnect={props.actions.onConnect}
-                  onProvider={props.actions.onProvider}
-                  onProviderEdit={props.actions.onProviderEdit}
-                  onRefresh={props.actions.onRefresh}
-                  onTest={props.actions.onProviderTest}
-                  onTestProvider={props.actions.onProviderTestDraft}
-                  onRefreshCatalog={props.actions.onRefreshCatalog}
-                  onRefreshProviders={props.actions.onRefreshProviders}
-                  onRemove={props.actions.onRemove}
-                  onDefault={props.actions.onDefault}
-                  onSet={props.actions.onSet}
-                  onReset={props.actions.onResetModel}
-                  onSearchCatalog={props.actions.onSearchCatalog}
-                  onPreviewProvider={props.actions.onPreviewProvider}
-                  onCatalog={props.actions.onCatalog}
+                  admin={core.account().is_admin}
+                  busy={core.busy()}
+                  policiesStatus={models.policiesStatus()}
+                  policiesLoaded={models.spaceSettingsLoaded()}
+                  onAllowPersonalProviders={models.onAllowPersonalProviders}
+                  onRefreshPolicies={models.onRefreshPolicies}
+                  onConnect={models.onConnect}
+                  onProvider={models.onProvider}
+                  onProviderEdit={models.onProviderEdit}
+                  onRefresh={models.onRefresh}
+                  onTest={models.onProviderTest}
+                  onTestProvider={models.onProviderTestDraft}
+                  onRefreshCatalog={models.onRefreshCatalog}
+                  onRefreshProviders={models.onRefreshProviders}
+                  onRemove={models.onRemove}
+                  onDefault={models.onDefault}
+                  onSet={models.onSet}
+                  onReset={models.onResetModel}
+                  onSearchCatalog={models.onSearchCatalog}
+                  onPreviewProvider={models.onPreviewProvider}
+                  onCatalog={models.onCatalog}
                   onNote={noteFor("models")}
                 />
               </div>
@@ -1769,67 +1828,68 @@ export default function SettingsDialog(props: SettingsDialogProps) {
                 computersHead={computersHead()}
                 initialScope={initialComputerScope()}
                 spaceComputersState={sections.spaceComputers}
-                adminComputers={props.state.adminComputers}
-                adminComputersStatus={props.state.adminComputersStatus}
-                onRefreshAdminComputers={props.actions.onRefreshAdminComputers}
-                onSetDesktopQuotas={props.actions.onSetDesktopQuotas}
-                onStopAdminComputer={props.actions.onStopAdminComputer}
+                adminComputers={computers.adminComputers()}
+                adminComputersStatus={computers.adminComputersStatus()}
+                onRefreshAdminComputers={computers.onRefreshAdminComputers}
+                onSetDesktopQuotas={computers.onSetDesktopQuotas}
+                onStopAdminComputer={computers.onStopAdminComputer}
                 soloLocal={soloLocal()}
-                localAppControlEnabled={
-                  props.state.labs?.some((lab) => lab.key === "local_app_control" && lab.enabled) ??
-                  false
-                }
-                account={props.state.account}
+                localAppControlEnabled={preferences
+                  .labs()
+                  .some((lab) => lab.key === "local_app_control" && lab.enabled)}
+                account={core.account()}
                 mobile={props.mobile}
                 onHead={setComputersHead}
-                spaceName={props.state.deployment?.space_name ?? null}
-                externalOrigin={props.state.deployment?.external_origin}
-                deployment={props.state.deployment}
-                computers={props.state.computers}
-                bots={props.state.bots}
-                computersCapability={props.state.computersCapability}
+                spaceName={core.deployment()?.space_name ?? null}
+                externalOrigin={core.deployment()?.external_origin}
+                deployment={core.deployment()}
+                computers={core.computers()}
+                bots={core.bots()}
+                computersCapability={computers.computersCapability()}
                 isLocalDeployment={localDeployment()}
                 publicHostsOnly={publicSshOnly()}
-                status={props.state.computersStatus}
-                onRefresh={props.actions.onRefreshComputers}
-                busy={props.state.busy}
-                onCreate={props.actions.onCreate}
-                onRename={props.actions.onRename}
+                status={computers.computersStatus()}
+                onRefresh={computers.onRefreshComputers}
+                busy={core.busy()}
+                onCreate={computers.onCreate}
+                onRename={computers.onRename}
                 onOpenDesktop={openDesktopFromSubpage}
-                onWake={props.actions.onWake}
-                onStop={props.actions.onStop}
-                onDelete={props.actions.onDelete}
-                onShare={props.actions.onShare}
-                onReset={props.actions.onReset}
-                onSetExecutionPolicy={props.actions.onSetExecutionPolicy}
-                onSetComputerUpdatePolicy={props.actions.onSetComputerUpdatePolicy}
-                onApplyComputerUpdate={props.actions.onApplyComputerUpdate}
-                onReadComputer={props.actions.onReadComputer}
-                onSetWorkspace={props.actions.onSetWorkspace}
-                onGetMcpConfig={props.actions.onGetMcpConfig}
-                onSetMcpConfig={props.actions.onSetMcpConfig}
-                onTestMcp={props.actions.onTestMcp}
-                onSetScreenGeometry={props.actions.onSetScreenGeometry}
-                onRequestPermission={props.actions.onRequestPermission}
-                onRunningProcesses={props.actions.onRunningProcesses}
-                onWatchProcessChanges={props.actions.onWatchProcessChanges}
-                onAdd={props.actions.onAdd}
-                onRevoke={props.actions.onRevoke}
-                onGrantBot={props.actions.onGrantBot}
-                onRevokeBotGrant={props.actions.onRevokeBotGrant}
-                onProbeSsh={props.actions.onProbeSsh}
-                onCreateSsh={props.actions.onCreateSsh}
-                onUpdateSsh={props.actions.onUpdateSsh}
-                onCreatePairToken={props.actions.onCreatePairToken}
-                onStartSshUpgrade={props.actions.onStartSshUpgrade}
-                onSshUpgradeStatus={props.actions.onSshUpgradeStatus}
+                onWake={computers.onWake}
+                onStop={computers.onStop}
+                onDelete={computers.onDelete}
+                onShare={computers.onShare}
+                onReset={computers.onReset}
+                onSetExecutionPolicy={computers.onSetExecutionPolicy}
+                onSetAppForegroundPolicy={computers.onSetAppForegroundPolicy}
+                onRevokeAppGrant={computers.onRevokeAppGrant}
+                onSetComputerUpdatePolicy={computers.onSetComputerUpdatePolicy}
+                onApplyComputerUpdate={computers.onApplyComputerUpdate}
+                onReadComputer={computers.onReadComputer}
+                onSetWorkspace={computers.onSetWorkspace}
+                onGetMcpConfig={computers.onGetMcpConfig}
+                onSetMcpConfig={computers.onSetMcpConfig}
+                onTestMcp={computers.onTestMcp}
+                onSetScreenGeometry={computers.onSetScreenGeometry}
+                onRequestPermission={computers.onRequestPermission}
+                onRunningProcesses={computers.onRunningProcesses}
+                onWatchProcessChanges={computers.onWatchProcessChanges}
+                onAdd={computers.onAdd}
+                onRevoke={computers.onRevoke}
+                onGrantBot={computers.onGrantBot}
+                onRevokeBotGrant={computers.onRevokeBotGrant}
+                onProbeSsh={computers.onProbeSsh}
+                onCreateSsh={computers.onCreateSsh}
+                onUpdateSsh={computers.onUpdateSsh}
+                onCreatePairToken={computers.onCreatePairToken}
+                onStartSshUpgrade={computers.onStartSshUpgrade}
+                onSshUpgradeStatus={computers.onSshUpgradeStatus}
                 onNote={noteFor("computers")}
               />
             </Show>
 
             <ChannelsSection
               shown={shown() === "channels"}
-              bots={props.state.bots}
+              bots={core.bots()}
               onHead={setChannelsHead}
             />
 
@@ -1838,32 +1898,32 @@ export default function SettingsDialog(props: SettingsDialogProps) {
             <MembersSection
               state={sections.members}
               shown={shown() === "members"}
-              account={props.state.account}
-              members={props.state.members}
-              status={props.state.usersStatus}
-              canManage={administers() && props.state.deployment !== null}
-              busy={props.state.busy}
-              onSetRole={props.actions.onSetRole}
-              onTransfer={props.actions.onTransfer}
-              onRemoveImpact={props.actions.onRemoveImpact}
-              onRemove={props.actions.onRemoveMember}
-              onLeaveImpact={props.actions.onLeaveImpact}
-              onLeave={props.actions.onLeave}
-              onLeaveSpace={props.actions.onLeaveSpace}
-              deployment={props.state.deployment}
-              spaceName={props.state.deployment?.space_name ?? null}
-              onRenameSpace={props.actions.onRenameSpace}
+              account={core.account()}
+              members={members.members()}
+              status={core.usersStatus()}
+              canManage={administers() && core.deployment() !== null}
+              busy={core.busy()}
+              onSetRole={members.onSetRole}
+              onTransfer={members.onTransfer}
+              onRemoveImpact={members.onRemoveImpact}
+              onRemove={members.onRemoveMember}
+              onLeaveImpact={members.onLeaveImpact}
+              onLeave={members.onLeave}
+              onLeaveSpace={members.onLeaveSpace}
+              deployment={core.deployment()}
+              spaceName={core.deployment()?.space_name ?? null}
+              onRenameSpace={members.onRenameSpace}
               memberCount={memberCount()}
-              onRefresh={props.actions.onRefreshPeople}
+              onRefresh={members.onRefreshPeople}
               onNote={noteFor("members")}
               invitationsState={sections.invitations}
               onInvitationHead={setInvitationHead}
               canManageInvitations={managesInvitations()}
-              invitations={props.state.invitations}
-              invitationsStatus={props.state.invitationsStatus}
-              onRefreshInvitations={props.actions.onRefreshInvitations}
-              onInvite={props.actions.onInvite}
-              onRevokeInvitation={props.actions.onRevokeInvitation}
+              invitations={members.invitations()}
+              invitationsStatus={members.invitationsStatus()}
+              onRefreshInvitations={members.onRefreshInvitations}
+              onInvite={members.onInvite}
+              onRevokeInvitation={members.onRevokeInvitation}
             />
 
             <AccountSection
@@ -1875,25 +1935,25 @@ export default function SettingsDialog(props: SettingsDialogProps) {
               state={sections.account}
               shown={shown() === "account"}
               onHead={setAccountHead}
-              account={props.state.account}
-              deployment={props.state.deployment}
-              users={props.state.users}
-              sessions={props.state.sessions}
-              sessionsStatus={props.state.sessionsStatus}
-              busy={props.state.busy}
-              error={props.state.error}
-              onAuthenticatorStart={props.actions.onAuthenticatorStart}
-              onAuthenticatorConfirm={props.actions.onAuthenticatorConfirm}
-              onAuthenticatorRemove={props.actions.onAuthenticatorRemove}
-              onRevokeSession={props.actions.onRevokeSession}
-              onRevokeOtherSessions={props.actions.onRevokeOtherSessions}
-              onRefreshSessions={props.actions.onRefreshSessions}
-              onSignOut={props.actions.onSignOut}
-              onSessionExpired={props.actions.onSessionExpired}
-              onEnterDeviceCode={props.actions.onEnterDeviceCode}
-              autoOpenPhoneConnect={props.state.autoOpenPhoneConnect}
-              onSignOutEverywhere={props.actions.onSignOutEverywhere}
-              onChangePassword={props.actions.onChangePassword}
+              account={core.account()}
+              deployment={core.deployment()}
+              users={core.users()}
+              sessions={account.sessions()}
+              sessionsStatus={account.sessionsStatus()}
+              busy={core.busy()}
+              error={core.error()}
+              onAuthenticatorStart={account.onAuthenticatorStart}
+              onAuthenticatorConfirm={account.onAuthenticatorConfirm}
+              onAuthenticatorRemove={account.onAuthenticatorRemove}
+              onRevokeSession={account.onRevokeSession}
+              onRevokeOtherSessions={account.onRevokeOtherSessions}
+              onRefreshSessions={account.onRefreshSessions}
+              onSignOut={account.onSignOut}
+              onSessionExpired={account.onSessionExpired}
+              onEnterDeviceCode={account.onEnterDeviceCode}
+              autoOpenPhoneConnect={account.autoOpenPhoneConnect()}
+              onSignOutEverywhere={account.onSignOutEverywhere}
+              onChangePassword={account.onChangePassword}
               onNote={noteFor("account")}
               onOpenChannels={
                 props.channelsEnabled ? () => openSectionFromSubpage("channels") : undefined

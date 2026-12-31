@@ -1,0 +1,551 @@
+@layer pages {
+  .group-threads {
+    display: flex;
+    flex: 1;
+    min-height: 0;
+    flex-direction: column;
+  }
+
+  .group-reading__bar {
+    position: relative;
+    display: flex;
+    flex: none;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--gap-cluster);
+    min-height: calc(var(--h-ctl-lg) + var(--sp-1));
+    padding: 0 var(--gutter-page);
+    background: var(--bg);
+    color: var(--ink-2);
+    font-size: var(--text-md);
+    font-weight: 600;
+    line-height: round(nearest, 1em * var(--lh-snug), var(--sp-1));
+  }
+
+  .group-reading__bar::after {
+    position: absolute;
+    right: 0;
+    bottom: 0;
+    left: 0;
+    height: 1px;
+    background: var(--line);
+    content: "";
+    pointer-events: none;
+  }
+
+  .group-reading__order {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    font-weight: 400;
+    line-height: var(--lh-base);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .group-reading__actions {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: var(--gap-cluster);
+  }
+
+  .group-reading__count {
+    flex: none;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    line-height: var(--lh-base);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .group-reading__choice {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: var(--gap-detail);
+    min-height: var(--h-ctl-sm);
+    padding: 0 var(--sp-3);
+    border: 0;
+    border-radius: var(--r-pill);
+    background: transparent;
+    color: var(--ink-2);
+    font: inherit;
+    font-size: var(--text-sm);
+    font-weight: 500;
+    line-height: var(--lh-base);
+    white-space: nowrap;
+    transition: background-color var(--dur-fast) var(--ease-soft);
+  }
+
+  .group-reading__choice:hover {
+    background: var(--sidebar);
+  }
+
+  .group-reading__choice--current {
+    background: var(--accent-wash);
+  }
+
+  .group-reading__choice--current:hover {
+    background: var(--accent-soft);
+  }
+
+  .group-reading__choice--waiting {
+    border: 1px solid var(--line-strong);
+    background: var(--bg);
+    color: var(--warning);
+  }
+
+  .group-reading__choice--waiting:hover {
+    background: var(--ink-hover-soft);
+  }
+
+  .group-reading__choice--waiting .group-reading__count {
+    color: inherit;
+  }
+
+  .group-reading__choice .icon {
+    flex: none;
+  }
+
+  .group-reading__filter {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    gap: var(--gap-detail);
+    min-width: var(--h-ctl-sm);
+    min-height: var(--h-ctl-sm);
+    padding: 0 var(--sp-1);
+    border: 0;
+    border-radius: var(--r-md);
+    background: transparent;
+    color: var(--ink-3);
+    font: inherit;
+    font-size: var(--text-sm);
+    font-weight: 400;
+    line-height: round(nearest, 1em * var(--lh-base), var(--sp-1));
+    white-space: nowrap;
+    transition:
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft);
+  }
+
+  .group-reading__filter:hover {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .group-reading__choice:focus-visible,
+  .group-reading__filter:focus-visible,
+  .group-threads__row:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+  }
+
+  .group-threads__body {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 0 0 var(--sp-6);
+  }
+
+  .group-threads__list {
+    display: grid;
+    gap: 0;
+    width: 100%;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .group-threads__list > li {
+    position: relative;
+    min-width: 0;
+  }
+
+  .group-threads__list > li + li::before {
+    position: absolute;
+    top: 0;
+    right: var(--sp-4);
+    left: var(--sp-4);
+    height: 1px;
+    background: var(--line-soft);
+    content: "";
+    pointer-events: none;
+    z-index: 1;
+  }
+
+  .group-threads__row {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    width: calc(100% - 2 * var(--sp-4));
+    min-height: calc(var(--h-ctl-md) + var(--sp-6));
+    margin-inline: var(--sp-4);
+    padding: var(--sp-3) 0;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    text-align: start;
+    transition: background-color var(--dur-fast) var(--ease-soft);
+  }
+
+  @media (hover: hover) {
+    .group-threads__row:hover {
+      background: var(--sidebar);
+    }
+  }
+
+  .group-threads__row:active,
+  .group-threads__row.is-selected {
+    background: var(--sidebar);
+  }
+
+  .group-threads__row-body {
+    display: flex;
+    flex-direction: column;
+    gap: var(--gap-detail);
+    min-width: 0;
+    width: 100%;
+  }
+
+  .group-threads__title-row {
+    display: flex;
+    align-items: baseline;
+    gap: var(--gap-item);
+    min-width: 0;
+  }
+
+  .group-threads__title {
+    display: -webkit-box;
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    overflow-wrap: anywhere;
+    color: var(--ink);
+    font-size: var(--text-lg);
+    font-weight: 500;
+    line-height: var(--lh-base);
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+
+  .group-threads__row.is-unread .group-threads__title {
+    font-weight: 600;
+  }
+
+  .group-threads__time {
+    flex: none;
+    color: var(--ink-time);
+    font-size: var(--text-sm);
+    font-weight: 400;
+    line-height: round(nearest, 1em * var(--lh-base), var(--sp-1));
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .group-threads__latest {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    min-width: 0;
+    min-height: var(--sp-5);
+    color: var(--ink-3);
+    font-size: var(--text-md);
+    line-height: round(nearest, 1em * var(--lh-snug), var(--sp-1));
+  }
+
+  .group-threads__avatar {
+    display: inline-grid;
+    flex: none;
+    place-items: center;
+    width: var(--sp-5);
+    height: var(--sp-5);
+  }
+
+  .group-threads__avatar .avatar {
+    width: var(--sp-5);
+    height: var(--sp-5);
+    border-radius: 50%;
+  }
+
+  .group-threads__avatar .bav {
+    --bav-size: var(--sp-5);
+  }
+
+  .group-threads__latest-author {
+    flex: none;
+    max-width: 34%;
+    overflow: hidden;
+    color: var(--ink-2);
+    font-weight: 500;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .group-threads__latest-text {
+    min-width: 0;
+    flex: 1 1 auto;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .group-threads__signal {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--gap-detail) var(--gap-item);
+    min-width: 0;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    line-height: var(--lh-base);
+  }
+
+  .group-threads__work,
+  .group-threads__coding,
+  .group-threads__task,
+  .group-threads__draft {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: var(--gap-detail);
+    min-width: 0;
+  }
+
+  .group-threads__work .icon,
+  .group-threads__coding .icon,
+  .group-threads__task .icon,
+  .group-threads__request .icon {
+    flex: none;
+    width: var(--sp-4);
+    height: var(--sp-4);
+  }
+
+  .group-threads__work {
+    color: var(--ink-2);
+  }
+
+  .group-threads__coding {
+    color: var(--ink-2);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .group-threads__task {
+    padding-inline: var(--sp-2);
+    border-radius: var(--r-sm);
+    background: var(--accent-wash);
+    color: var(--ink-3);
+    font-weight: 400;
+  }
+
+  .group-threads__task--danger {
+    padding-inline: 0;
+    background: transparent;
+    color: var(--danger);
+  }
+
+  .group-threads__draft {
+    color: var(--ink-2);
+    font-weight: 500;
+  }
+
+  .group-threads__request {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--gap-detail);
+    min-width: 0;
+    max-width: 100%;
+    color: var(--warning);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    line-height: var(--lh-cjk);
+    text-align: start;
+  }
+
+  .group-threads__request .icon {
+    margin-top: 2px;
+  }
+
+  .group-threads__request-text {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .group-threads__request-word {
+    font-weight: 600;
+  }
+
+  .group-threads__dot {
+    display: inline-block;
+    flex: none;
+    width: var(--sp-2);
+    height: var(--sp-2);
+    margin-inline-end: var(--gap-cluster);
+    border-radius: 50%;
+    background: var(--ink);
+    vertical-align: middle;
+  }
+
+  .group-threads__empty {
+    display: grid;
+    gap: var(--gap-item);
+    width: min(100%, var(--chat-read));
+    margin: 0 auto;
+    padding: calc(2 * var(--sp-8)) var(--gutter-page) var(--sp-7);
+    justify-items: center;
+    color: var(--ink-3);
+    font-size: var(--text-md);
+    text-align: center;
+  }
+
+  .group-threads__empty p {
+    margin: 0;
+  }
+
+  /* A refused refresh keeps the Threads it already read: the refusal sits
+     above them rather than replacing them. */
+  .group-threads__error {
+    width: min(calc(100% - 2 * var(--gutter-page)), var(--chat-read));
+    margin: var(--sp-2) auto;
+  }
+
+  .group-reading__options {
+    display: grid;
+    gap: 0;
+    min-width: 0;
+  }
+
+  .group-reading__option {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-item);
+    width: 100%;
+    min-height: calc(var(--h-ctl-lg) + var(--sp-2));
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: var(--ink);
+    font: inherit;
+    font-size: var(--text-md);
+    font-weight: 400;
+    line-height: var(--lh-base);
+    text-align: start;
+    transition: background-color var(--dur-fast) var(--ease-soft);
+  }
+
+  .group-reading__option + .group-reading__option {
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .group-reading__option:hover,
+  .group-reading__option:active {
+    background: var(--ink-hover-soft);
+  }
+
+  .group-reading__option[aria-pressed="true"],
+  .group-reading__option[aria-current="page"] {
+    font-weight: 600;
+  }
+
+  .group-reading__option-mark {
+    display: grid;
+    flex: none;
+    place-items: center;
+    width: var(--sp-5);
+  }
+
+  .group-reading__option-label {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    flex: 1;
+    min-width: 0;
+  }
+
+  .group-reading__option .group-reading__count {
+    margin-inline-start: auto;
+  }
+
+  @media (max-width: 900px) {
+    .group-reading__filter {
+      min-width: var(--h-ctl-lg);
+      min-height: var(--h-ctl-lg);
+    }
+
+    .group-reading__choice {
+      min-height: var(--h-ctl-lg);
+    }
+  }
+
+  @media (width > 900px) {
+    .group-reading__bar {
+      min-height: calc(var(--h-ctl-lg) + var(--sp-2));
+    }
+
+    .group-threads__list > li + li::before {
+      right: var(--sp-6);
+      left: var(--sp-6);
+    }
+
+    .group-threads__row {
+      width: calc(100% - 2 * var(--sp-3));
+      margin-inline: var(--sp-3);
+      padding-inline: var(--sp-3);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .group-threads__row,
+    .group-reading__filter,
+    .group-reading__option {
+      transition: none;
+    }
+  }
+
+  @media (forced-colors: active) {
+    .group-threads__dot {
+      background: CanvasText;
+      forced-color-adjust: none;
+    }
+
+    .group-reading__bar::after,
+    .group-threads__list > li + li::before {
+      background: CanvasText;
+      forced-color-adjust: none;
+    }
+
+    .group-reading__choice,
+    .group-threads__task {
+      border: 1px solid ButtonText;
+    }
+
+    .group-threads__row.is-selected {
+      outline: 1px solid Highlight;
+      outline-offset: -1px;
+    }
+  }
+
+  @supports not (line-height: round(nearest, 1em, 1px)) {
+    .group-reading__bar {
+      line-height: var(--lh-snug);
+    }
+
+    .group-reading__filter,
+    .group-threads__time {
+      line-height: var(--lh-base);
+    }
+
+    .group-threads__latest {
+      line-height: var(--lh-snug);
+    }
+  }
+}

@@ -331,6 +331,10 @@ pub struct ApprovalCardFull {
     pub summary: String,
     /// Why the run asks.
     pub reason: ApprovalReason,
+    /// The resolved application an AppAccess or AppForeground card asks about.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub app: Option<neha::record::ApprovalApp>,
     /// Whether a command form defeated the rules and forced the ask.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional = nullable)]

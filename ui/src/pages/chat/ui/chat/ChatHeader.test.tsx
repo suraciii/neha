@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -82,17 +82,6 @@ function element<T extends Element>(container: HTMLElement, selector: string): T
   return found;
 }
 
-// The Subagent panel is portaled into the body, outside the rendered view.
-function panel(): HTMLElement | null {
-  return document.querySelector<HTMLElement>(".chat__background-panel");
-}
-
-function inPanel<T extends Element>(selector: string): T {
-  const found = panel()?.querySelector<T>(selector);
-  if (!found) throw new Error(`no ${selector} in the Subagent panel`);
-  return found;
-}
-
 function phoneViewport() {
   vi.stubGlobal("matchMedia", (query: string) => ({
     matches: query === "(max-width: 560px)",
@@ -122,9 +111,6 @@ function groupPhoneViewport() {
 function header(
   options: {
     account?: Account;
-    detailActing?: string;
-    detailError?: string;
-    background?: Chat["background"];
     narrowColumn?: boolean;
     status?: ChatStatus;
     approvals?: Approval[];
@@ -153,7 +139,7 @@ function header(
     onOpenCoding?: () => void;
   } = {},
 ) {
-  const command = vi.fn(async (name: string, args?: { subagent?: string; session_id?: string }) => {
+  const command = vi.fn(async (name: string, args?: { session_id?: string }) => {
     if (name === "background_process_list") {
       return {
         sessions:
@@ -163,31 +149,12 @@ function header(
     if (name === "background_process_stop") {
       return { session_id: args?.session_id ?? "", stopped: true };
     }
-    if (name === "subagent_show") {
-      return {
-        subagent: args?.subagent,
-        title: "Research",
-        status: "running",
-        acting: options.detailActing ?? account.id,
-        chat: "h1",
-        run: "sub1",
-        started_at: "2026-01-01T09:30:00.000Z",
-        steps: 4,
-        plan: 2,
-        can_stop: (options.detailActing ?? account.id) === account.id,
-        output: "Found the answer",
-        error: options.detailError ?? null,
-      };
-    }
-    if (name === "subagent_stop") {
-      return { subagent: args?.subagent, status: "cancelled", runs: ["sub1", "sub2"] };
-    }
     throw new Error(`unexpected command ${name}`);
   });
   const commands = { command } as unknown as Commands;
   const [conversationId, setConversationId] = createSignal("h1");
   const viewer = options.account ?? account;
-  const shownChat = { ...chat, background: options.background ?? chat.background };
+  const shownChat = { ...chat };
   const onGroupView = options.onGroupView ?? vi.fn();
   const onCanvasToggle = options.onCanvasToggle ?? vi.fn();
   const onGroupSettings = options.onGroupSettings ?? vi.fn();
@@ -294,218 +261,6 @@ afterEach(() => {
 
 beforeEach(() => {
   vi.mocked(preloadScreenPanel).mockClear();
-});
-
-describe("ChatHeader Subagent panel", () => {
-  it("uses singular and plural counts and keeps live text outside controls", () => {
-    const view = header();
-    expect(view.container.querySelector(".chat__background-label")?.textContent).toBe(
-      "2 Subagents",
-    );
-    const live = view.container.querySelector("[aria-live='polite']");
-    expect(live?.className).toBe("chat__background-summary");
-    expect(live?.querySelector("button")).toBeNull();
-    view.unmount();
-
-    const first = chat.background?.[0];
-    if (!first) throw new Error("no background fixture");
-    const one = header({ background: [first] });
-    expect(one.container.querySelector(".chat__background-label")?.textContent).toBe("1 Subagent");
-
-    flush(() => setLocale("zh-CN"));
-    expect(t("chat.background.count.other", { count: 2 })).toBe("2 个子智能体");
-    expect(t("approval.subagent", { title: "Research" })).toBe("来自子智能体 Research");
-  });
-
-  it("shows Stop immediately when the background projection grants it", async () => {
-    const view = header({
-      background: [
-        { subagent: "s1", title: "Research", status: "running", run: "sub1", can_stop: true },
-        { subagent: "s2", title: "Review", status: "running", run: "sub2", can_stop: false },
-      ],
-    });
-    flush(() => fireEvent.click(element<HTMLButtonElement>(view.container, ".chat__background")));
-    expect(inPanel("[data-subagent='s1'] .chat__agent-stop")).not.toBeNull();
-    expect(panel()?.querySelector("[data-subagent='s2'] .chat__agent-stop")).toBeNull();
-    expect(view.command).not.toHaveBeenCalledWith("subagent_show", expect.anything());
-    fireEvent.click(inPanel<HTMLButtonElement>("[data-subagent='s1'] .chat__agent-stop"));
-    await waitFor(() =>
-      expect(view.command).toHaveBeenCalledWith("subagent_stop", { subagent: "s1" }),
-    );
-  });
-
-  it("opens read-only acting details and stops one Subagent independently", async () => {
-    const view = header();
-    expect(view.container.querySelector(".chat__stop")).toBeNull();
-    flush(() => fireEvent.click(element<HTMLButtonElement>(view.container, ".chat__background")));
-    await waitFor(() => expect(panel()).not.toBeNull());
-    await waitFor(() => expect(panel()?.querySelectorAll(".chat__agent-stop")).toHaveLength(0));
-    // The row names its state; it carries no isolated dot of its own.
-    expect(inPanel<HTMLElement>(".chat__agent-status").textContent).toBe("Working");
-
-    fireEvent.click(inPanel<HTMLButtonElement>("[data-subagent='s1'] .chat__agent-summary"));
-    await waitFor(() =>
-      expect(panel()?.querySelector(".chat__agent-detail")?.textContent).toContain(
-        "Found the answer",
-      ),
-    );
-    const detail = panel()?.querySelector(".chat__agent-detail")?.textContent ?? "";
-    expect(detail).toContain("sub1");
-    expect(detail).toContain("Steps4");
-    expect(detail).toContain("Plan entries2");
-    expect(view.command).toHaveBeenCalledWith("subagent_show", { subagent: "s1" });
-
-    fireEvent.click(inPanel<HTMLButtonElement>("[data-subagent='s2'] .chat__agent-summary"));
-    await waitFor(() =>
-      expect(panel()?.querySelector("[data-subagent='s2'] .chat__agent-stop")).not.toBeNull(),
-    );
-    fireEvent.click(inPanel<HTMLButtonElement>("[data-subagent='s2'] .chat__agent-stop"));
-    await waitFor(() =>
-      expect(view.command).toHaveBeenCalledWith("subagent_stop", { subagent: "s2" }),
-    );
-    expect(view.command).not.toHaveBeenCalledWith("run_stop", expect.anything());
-    expect(view.container.querySelector(".chat__stop")).toBeNull();
-  });
-
-  it("shows only a summary and no Stop to a non-acting reader", async () => {
-    const view = header({
-      account: { ...account, id: "u2" },
-      detailActing: "u1",
-    });
-    flush(() => fireEvent.click(element<HTMLButtonElement>(view.container, ".chat__background")));
-    expect(panel()).not.toBeNull();
-    expect(panel()?.querySelector(".chat__agent-stop")).toBeNull();
-    fireEvent.click(inPanel<HTMLButtonElement>("[data-subagent='s1'] .chat__agent-summary"));
-    await waitFor(() =>
-      expect(panel()?.querySelector(".chat__agent-heading")?.textContent).toContain("Research"),
-    );
-    const detail = panel()?.querySelector(".chat__agent-detail")?.textContent ?? "";
-    expect(detail).not.toContain("sub1");
-    expect(detail).not.toContain("Found the answer");
-  });
-
-  it("shows the Acting User's failure reason", async () => {
-    const view = header({ detailError: "The tool refused" });
-    flush(() => fireEvent.click(element<HTMLButtonElement>(view.container, ".chat__background")));
-    fireEvent.click(inPanel<HTMLButtonElement>("[data-subagent='s1'] .chat__agent-summary"));
-    await waitFor(() =>
-      expect(panel()?.querySelector(".chat__agent-output--error")?.textContent).toContain(
-        "The tool refused",
-      ),
-    );
-  });
-
-  it("localizes Subagent budget failures without raw English or a continue prompt", async () => {
-    const wallClock =
-      "I stopped this run at its next safe point because it reached its wall-clock limit: 3600s elapsed (limit: 3600s).";
-    const actions =
-      "I stopped this run at its next safe point because it reached its Action limit: actions used: 1000 (limit: 1000).";
-    const cases = [
-      {
-        locale: "zh-CN" as const,
-        raw: wallClock,
-        expected: "这个子智能体达到了单次时长上限（1 小时），已自动停止并通知主 Bot 接手处理。",
-        forbidden: ["wall-clock", "1h", "继续", "continue"],
-      },
-      {
-        locale: "zh-CN" as const,
-        raw: actions,
-        expected: "这个子智能体达到了单次操作上限（1000 步），已自动停止并通知主 Bot 接手处理。",
-        forbidden: ["Action limit", "actions used", "继续", "continue"],
-      },
-      {
-        locale: "en-US" as const,
-        raw: wallClock,
-        expected:
-          "This subagent reached its single-run time limit (1h) and stopped automatically. The parent Bot has been notified to handle the next steps.",
-        forbidden: ["wall-clock", "continue"],
-      },
-      {
-        locale: "en-US" as const,
-        raw: actions,
-        expected:
-          "This subagent reached its single-run action limit (1000) and stopped automatically. The parent Bot has been notified to handle the next steps.",
-        forbidden: ["Action limit", "continue"],
-      },
-    ];
-    for (const item of cases) {
-      flush(() => setLocale(item.locale));
-      const view = header({ detailError: item.raw });
-      const trigger = view.getByRole("button", {
-        name: item.locale === "zh-CN" ? /2 个子智能体/ : /2 Subagents/,
-      });
-      flush(() => fireEvent.click(trigger));
-      const dialog = await screen.findByRole("dialog");
-      fireEvent.click(within(dialog).getByRole("button", { name: /Research/ }));
-      await within(dialog).findByText(item.expected);
-      const text = dialog.textContent ?? "";
-      for (const forbidden of item.forbidden) {
-        expect(text).not.toContain(forbidden);
-      }
-      expect(text).not.toContain("I stopped this run");
-      view.unmount();
-    }
-  });
-
-  it("closes on outside pointer, Escape, and a Conversation switch", () => {
-    const view = header();
-    const trigger = element<HTMLButtonElement>(view.container, ".chat__background");
-    flush(() => fireEvent.click(trigger));
-    const portaled = panel();
-    expect(portaled).not.toBeNull();
-    // The portal keeps the panel outside the header, so a clipped ancestor
-    // cannot cut the Subagent list again.
-    expect(portaled?.closest(".chat__head")).toBeNull();
-    expect(view.container.querySelector(".chat__head .chat__background-panel")).toBeNull();
-    expect(trigger.getAttribute("aria-controls")).toBe(portaled?.id);
-    expect(portaled?.getAttribute("aria-label")).toBe(t("chat.subagent.title"));
-    expect(shortcutLayerCount()).toBeGreaterThan(0);
-    flush(() => fireEvent.pointerDown(document.body));
-    expect(panel()).toBeNull();
-    expect(trigger.getAttribute("aria-expanded")).toBe("false");
-
-    flush(() => fireEvent.click(trigger));
-    expect(panel()).not.toBeNull();
-    // The shell's one Escape dispatcher closes the top layer; the popover must
-    // have registered itself as that layer.
-    flush(() => closeShortcutLayer());
-    expect(panel()).toBeNull();
-
-    flush(() => fireEvent.click(trigger));
-    flush(() => view.setConversationId("h2"));
-    expect(panel()).toBeNull();
-
-    // Focusing an embedded iframe (such as an AppCard) blurs the host window;
-    // the popover must close instead of staying stranded over the iframe.
-    flush(() => fireEvent.click(trigger));
-    expect(panel()).not.toBeNull();
-    const frame = document.createElement("iframe");
-    document.body.append(frame);
-    try {
-      frame.focus();
-      flush(() => window.dispatchEvent(new Event("blur")));
-      expect(panel()).toBeNull();
-    } finally {
-      frame.remove();
-    }
-  });
-});
-
-describe("ChatHeader Subagent control", () => {
-  it("keeps a glyph and a count badge beside a spoken label", () => {
-    const view = header();
-    const trigger = element<HTMLButtonElement>(view.container, ".chat__background");
-    // The phone shape is one 40px control: a branch glyph and the count, both
-    // decoration for the words the control still carries.
-    const glyph = trigger.querySelector(".chat__background-glyph");
-    expect(glyph?.getAttribute("aria-hidden")).toBe("true");
-    expect(glyph?.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-branch");
-    const badge = trigger.querySelector(".chat__background-count");
-    expect(badge?.textContent).toBe("2");
-    expect(badge?.getAttribute("aria-hidden")).toBe("true");
-    expect(trigger.querySelector(".chat__background-label")?.textContent).toBe("2 Subagents");
-    expect(trigger.getAttribute("aria-label")).toBeNull();
-  });
 });
 
 describe("ChatHeader state precedence", () => {
@@ -1083,7 +838,7 @@ describe("ChatHeader narrow controls", () => {
 
     await waitFor(() => expect(item("canvas").textContent).toBe("Canvas"));
     expect(item("screen").textContent).toBe("Screen");
-    expect(item("subagents").querySelector(".action-menu__count")?.textContent).toBe("2");
+    expect(view.baseElement.querySelector('[data-phone-action="subagents"]')).toBeNull();
     expect(item("processes").querySelector(".action-menu__count")?.textContent).toBe("1");
     expect(view.baseElement.querySelector('[data-group-action="threads"]')).toBeTruthy();
     expect(view.baseElement.querySelector('[data-group-action="mute"]')).toBeTruthy();
@@ -1099,18 +854,6 @@ describe("ChatHeader narrow controls", () => {
     expect(preloadScreenPanel).toHaveBeenCalledTimes(1);
 
     flush(() => fireEvent.click(more));
-    await waitFor(() => expect(item("subagents")).toBeTruthy());
-    flush(() => fireEvent.click(item("subagents")));
-    const subagents = await waitFor(() => {
-      const panel = document.querySelector<HTMLElement>(".chat__background-panel");
-      if (!panel) throw new Error("no Subagent panel");
-      return panel;
-    });
-    expect(subagents.querySelectorAll(".chat__agent")).toHaveLength(2);
-    flush(() => closeShortcutLayer());
-    await waitFor(() => expect(document.querySelector(".chat__background-panel")).toBeNull());
-
-    flush(() => fireEvent.click(more));
     await waitFor(() => expect(item("processes")).toBeTruthy());
     flush(() => fireEvent.click(item("processes")));
     const processes = await waitFor(() => {
@@ -1123,9 +866,26 @@ describe("ChatHeader narrow controls", () => {
     await waitFor(() => expect(document.querySelector(".chat__processes-panel")).toBeNull());
   });
 
+  it("uses the action sheet for Group More between the phone and narrow breakpoints", async () => {
+    vi.stubGlobal("matchMedia", (query: string) => ({
+      matches: query === "(max-width: 900px)",
+      media: query,
+      onchange: null,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+      addListener: () => {},
+      removeListener: () => {},
+      dispatchEvent: () => true,
+    }));
+    const view = header({ group });
+    const more = element<HTMLButtonElement>(view.container, ".chat__group-more");
+    flush(() => fireEvent.click(more));
+    await waitFor(() => expect(document.querySelector('[class~="popover--sheet"]')).toBeTruthy());
+  });
+
   it("folds a single Chat's secondary actions into a compact More menu", async () => {
     phoneViewport();
-    const view = header({ computer: screenComputer, background: [] });
+    const view = header({ computer: screenComputer });
     expect(view.container.querySelector(".chat__screen")).toBeNull();
     expect(view.container.querySelector(".chat__group-more")).toBeNull();
     const more = element<HTMLButtonElement>(view.container, ".chat__more");
@@ -1140,16 +900,16 @@ describe("ChatHeader narrow controls", () => {
     expect(view.onScreenToggle).toHaveBeenCalledTimes(1);
   });
 
-  it("keeps background work and Screen reachable in a narrow desktop Chat", async () => {
+  it("keeps background processes and Screen reachable in a narrow desktop Chat", async () => {
     const view = header({ narrowColumn: true, computer: screenComputer, processes: [running] });
     await waitFor(() =>
       expect(view.command).toHaveBeenCalledWith("background_process_list", { chat: "h1" }),
     );
-    expect(
-      view.container.querySelector(".chat__background, .chat__processes, .chat__screen"),
-    ).toBeNull();
+    await waitFor(() =>
+      expect(view.container.querySelector(".chat__processes, .chat__screen")).toBeNull(),
+    );
     flush(() => fireEvent.click(element<HTMLButtonElement>(view.container, ".chat__more")));
-    for (const action of ["subagents", "processes", "screen"]) {
+    for (const action of ["processes", "screen"]) {
       await waitFor(() =>
         expect(view.baseElement.querySelector(`[data-phone-action="${action}"]`)).toBeTruthy(),
       );
@@ -1158,7 +918,7 @@ describe("ChatHeader narrow controls", () => {
 
   it("adds no overflow trigger to a quiet single Chat with no secondary controls", () => {
     phoneViewport();
-    const view = header({ background: [] });
+    const view = header();
     expect(view.container.querySelector(".chat__more")).toBeNull();
     expect(view.container.querySelector(".chat__group-more")).toBeNull();
   });
@@ -1166,7 +926,6 @@ describe("ChatHeader narrow controls", () => {
   it("shows Coding chat in the More menu on a wide desktop single Chat even with zero running processes", async () => {
     const onOpenCoding = vi.fn();
     const view = header({
-      background: [],
       codingAvailable: true,
       onOpenCoding,
     });
@@ -1186,7 +945,6 @@ describe("ChatHeader narrow controls", () => {
     phoneViewport();
     let sessions: CommandResultMap["background_process_list"]["sessions"] = [running];
     const view = header({
-      background: [],
       processes: () => sessions,
     });
 

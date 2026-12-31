@@ -629,6 +629,7 @@ mod tests {
             spawn_responder(Arc::clone(&link), incoming, || Answer::ActionResult {
                 result: ActionResult::succeeded(ToolOutput::full("screenshot 2x2")),
                 picture: Some(jpeg_bytes()),
+                ui_preview: None,
             });
 
         let outcome = inspect_screen(
@@ -907,6 +908,7 @@ mod tests {
         let (_actions, responder) = spawn_responder(link, incoming, || Answer::ActionResult {
             result: ActionResult::failed("/home/secret/window-title"),
             picture: None,
+            ui_preview: None,
         });
         let refused = inspect_screen(
             &space.context().workspace_env(),

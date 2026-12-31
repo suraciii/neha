@@ -758,7 +758,7 @@ async fn a_silent_server_falls_back_to_the_host_name() {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let app = Router::new().fallback(|| async {
-        tokio::time::sleep(Duration::from_secs(30)).await;
+        std::future::pending::<()>().await;
         StatusCode::OK
     });
     let task = tokio::spawn(async move {

@@ -66,6 +66,18 @@ def test_generated_wire_types_runs_ui_and_rust() -> None:
         "rust",
         "platform",
     }
+    assert active(classify_paths(["apps/desktop/src/generated/endpoints.js"])) == {
+        "docs",
+        "desktop",
+        "rust",
+    }
+    assert active(
+        classify_paths(["apps/android/android/app/src/main/java/ai/neha/android/Endpoints.java"])
+    ) == {
+        "docs",
+        "android",
+        "rust",
+    }
 
 
 def test_shared_cross_runtime_fixtures_enable_all_consumers() -> None:
@@ -241,6 +253,10 @@ def test_shells_deploy_and_auxiliary_workflows_stay_scoped() -> None:
         "docs",
         "workflows",
     }
+    assert active(classify_paths([".github/workflows/distribute-cdn.yml"])) == {
+        "docs",
+        "workflows",
+    }
     assert active(classify_paths(["scripts/e2e/smoke.mjs"])) == {
         "docs",
         "workflows",
@@ -320,11 +336,17 @@ def test_ci_infrastructure_and_unknown_paths_fail_closed() -> None:
         classify_paths(
             [
                 "scripts/ci_changed.py",
+                "scripts/distribute_cdn.py",
                 "scripts/doctor.py",
+                "scripts/download_nightly.py",
                 "scripts/install.py",
                 "scripts/release_prep.py",
+                "scripts/test_distribute_cdn.py",
+                "scripts/test_download_nightly.py",
                 "scripts/test_local_dx.py",
                 "scripts/test_release_prep.py",
+                "scripts/test_verify_release_draft.py",
+                "scripts/verify_release_draft.py",
             ]
         )
     ) == {"docs"}

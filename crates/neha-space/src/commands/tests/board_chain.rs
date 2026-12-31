@@ -907,17 +907,19 @@ fn the_last_delivery_the_budget_allows_still_reads_its_results_and_settles_the_t
         process_wake: None,
         budget_exhausted: None,
         resolved: true,
+        expired_wait: false,
+        honest_writable: true,
     };
     let steps = crate::board::continuation_steps(&snapshot);
     assert_eq!(
         steps,
         vec![crate::board::Step::Settle {
-            state: neha::record::TaskState::Completed,
+            state: neha::record::TaskState::InProgress,
             reason: None,
         }],
-        "the settled chain ends the Task"
+        "the settled chain leaves the Task in progress"
     );
-    for draft in crate::board::continuation_drafts(&task, &steps).unwrap() {
+    for draft in crate::board::continuation_drafts(&task, &steps, true).unwrap() {
         apply!(
             &mut state,
             draft.kind,
@@ -928,7 +930,7 @@ fn the_last_delivery_the_budget_allows_still_reads_its_results_and_settles_the_t
     }
     assert_eq!(
         state.task(task_id).unwrap().state,
-        neha::record::TaskState::Completed
+        neha::record::TaskState::InProgress
     );
     assert_eq!(state.task(task_id).unwrap().active_run, None);
 }
@@ -1674,8 +1676,8 @@ async fn a_running_notify_on_exit_background_process_holds_a_board_task_until_it
         .unwrap();
     assert_eq!(
         task.state,
-        neha::record::TaskState::Completed,
-        "Task settles Completed once the bound wake finishes with no active background processes"
+        neha::record::TaskState::InProgress,
+        "Task settles InProgress once the bound wake finishes with no active background processes"
     );
 
     // Ordering 2 (fast background process): process exits and queues its
@@ -1739,7 +1741,7 @@ async fn a_running_notify_on_exit_background_process_holds_a_board_task_until_it
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(task.state, neha::record::TaskState::Completed);
+    assert_eq!(task.state, neha::record::TaskState::InProgress);
 
     // Fire-and-forget process (`notify_on_exit: false`) does NOT hold a Task open.
     let mut detached = ClaimSpace::open().await;
@@ -1811,7 +1813,7 @@ async fn a_running_notify_on_exit_background_process_holds_a_board_task_until_it
         .unwrap();
     assert_eq!(
         task.state,
-        neha::record::TaskState::Completed,
+        neha::record::TaskState::InProgress,
         "a notify_on_exit=false background process must not pin a Board Task open"
     );
 
@@ -2053,7 +2055,7 @@ async fn a_running_notify_on_exit_background_process_holds_a_board_task_until_it
         .unwrap();
     assert_eq!(
         task.state,
-        neha::record::TaskState::Completed,
+        neha::record::TaskState::InProgress,
         "cascade removing a holding background process must settle the bound Board Task"
     );
 
@@ -2192,7 +2194,7 @@ async fn a_running_notify_on_exit_background_process_holds_a_board_task_until_it
         .await
         .unwrap()
         .unwrap();
-    assert_eq!(task.state, neha::record::TaskState::Completed);
+    assert_eq!(task.state, neha::record::TaskState::InProgress);
     let dep = grant_revoke
         .space
         .plane
@@ -2202,12 +2204,10 @@ async fn a_running_notify_on_exit_background_process_holds_a_board_task_until_it
         .await
         .unwrap()
         .unwrap();
-    assert!(
-        matches!(
-            dep.state,
-            neha::record::TaskState::Ready | neha::record::TaskState::Claimed
-        ),
-        "dependent Task must unlock when the revoked-grant background process settles the parent Task: {:?}",
+    assert_eq!(
+        dep.state,
+        neha::record::TaskState::Waiting,
+        "dependent Task must stay Waiting until the parent Task is explicitly completed: {:?}",
         dep.state
     );
 }

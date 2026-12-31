@@ -32,19 +32,8 @@ import type {
   ThreadSummary,
 } from "@/shared/api";
 import { compareBotIds } from "@/shared/lib/domain";
-import {
-  account,
-  bot,
-  botUsageOf,
-  computer,
-  computers,
-  hostedComputer,
-  indexPreview,
-  otherBot,
-  sharedBot,
-  thirdBot,
-} from "./fixtures";
-import { botCounts, botRegistry } from "./harness";
+import { botUsageOf, indexPreview } from "./fixtures";
+import type { FakeHarness } from "./harness";
 import { refuseCommand } from "./protocol";
 import type { FakeSpace } from "./state";
 
@@ -205,8 +194,8 @@ export function installPreview(
       env: (declared as DeclaredServer).env ?? existing?.env ?? {},
       scope: existing?.scope ?? "space",
       user: existing?.user ?? null,
-      by: existing?.by ?? account.id,
-      by_name: existing?.by_name ?? account.display_name,
+      by: existing?.by ?? space.account.id,
+      by_name: existing?.by_name ?? space.account.display_name,
       plugin,
       connected: state.connected,
       credential: existing?.credential ?? (state.connected ? "space" : "none"),
@@ -282,40 +271,41 @@ export function installPreview(
 }
 
 // The Bot that owns a Chat, like the Space answers bot_show.
-export function botFor(space: FakeSpace, id: string): Bot {
+export function botFor(space: FakeSpace, botRegistry: Record<string, Bot>, id: string): Bot {
   const created = botRegistry[id];
   if (created) return created;
-  if (id === otherBot.id) return otherBot;
-  if (id === thirdBot.id) return thirdBot;
-  if (id === sharedBot.id) return sharedBot;
-  return bot;
+  if (id === space.otherBot.id) return space.otherBot;
+  if (id === space.thirdBot.id) return space.thirdBot;
+  if (id === space.sharedBot.id) return space.sharedBot;
+  return space.bot;
 }
 
 // The Computer a Bot works on, like the Space answers bot_show.
 export function computerFor(space: FakeSpace, id: string): Computer {
-  return computers.find((known) => known.id === id) ?? computer;
+  return space.computers.find((known) => known.id === id) ?? space.computer;
 }
 
 // Who may use a Bot besides its owner, exactly as the Space decides it.
-export function canUseBot(known: Bot): boolean {
-  if (known.owner === account.id) return true;
+export function canUseBot(space: FakeSpace, known: Bot): boolean {
+  if (known.owner === space.account.id) return true;
   if (known.access.kind === "everyone") return true;
-  if (known.access.kind === "named") return known.access.users.includes(account.id);
+  if (known.access.kind === "named") return known.access.users.includes(space.account.id);
   return false;
 }
 
 // The Bots this account owns, in the same set bot_list reads.
-export function ownedBots(space: FakeSpace): Bot[] {
-  const known = [...space.chats.map((chat) => botFor(space, chat.bot)), ...space.extraBots].filter(
-    (bot) => bot.owner === account.id,
-  );
+export function ownedBots(space: FakeSpace, botRegistry: Record<string, Bot>): Bot[] {
+  const known = [
+    ...space.chats.map((chat) => botFor(space, botRegistry, chat.bot)),
+    ...space.extraBots,
+  ].filter((bot) => bot.owner === space.account.id);
   return [...new Map(known.map((bot) => [bot.id, bot])).values()];
 }
 
 // The Space resolves the pointer only while it names an owned Bot; otherwise
 // the first owned Bot in the client's identifier order is Primary.
-export function primaryBotId(space: FakeSpace): string | null {
-  const owned = ownedBots(space);
+export function primaryBotId(space: FakeSpace, botRegistry: Record<string, Bot>): string | null {
+  const owned = ownedBots(space, botRegistry);
   if (space.primaryBot !== null && owned.some((bot) => bot.id === space.primaryBot)) {
     return space.primaryBot;
   }
@@ -352,7 +342,11 @@ export function derivedWorkspaceDir(name: string): string {
   return stem === "" ? "bot" : stem;
 }
 
-export function viewerBot(space: FakeSpace, known: Bot): BotListEntry {
+export function viewerBot(
+  space: FakeSpace,
+  botRegistry: Record<string, Bot>,
+  known: Bot,
+): BotListEntry {
   const own = space.chats.find(
     (entry) => entry.bot === known.id && entry.owner === space.account.id,
   );
@@ -380,28 +374,32 @@ export function viewerBot(space: FakeSpace, known: Bot): BotListEntry {
     // A Bot's owner sees its access; anyone else reads the mask BotList applies.
     ...(owned ? {} : { grants: [], full_access: false }),
     viewer_chat: owned ? known.chat : (own?.id ?? null),
-    primary: owned && known.id === primaryBotId(space),
+    primary: owned && known.id === primaryBotId(space, botRegistry),
   };
 }
 
 // Provider setup gives a User without a conversation the same initial Neha Bot
 // the Space creates. The events let the browser exercise its first-open path.
-export function ensureInitialBot(space: FakeSpace, emit: Emit) {
+export function ensureInitialBot(
+  space: FakeSpace,
+  harness: Pick<FakeHarness, "botRegistry" | "botCounts">,
+  emit: Emit,
+) {
   if (
     space.primaryBotInitialized ||
-    primaryBotId(space) !== null ||
+    primaryBotId(space, harness.botRegistry) !== null ||
     !space.models.some((model) => model.is_default)
   ) {
     return;
   }
-  botCounts.initial += 1;
-  const id = `b-initial-${botCounts.initial}`;
-  const chatId = `h-initial-${botCounts.initial}`;
+  harness.botCounts.initial += 1;
+  const id = `b-initial-${harness.botCounts.initial}`;
+  const chatId = `h-initial-${harness.botCounts.initial}`;
   const created: Bot = {
     id,
-    owner: account.id,
+    owner: space.account.id,
     name: "Neha",
-    computer: hostedComputer.id,
+    computer: space.hostedComputer.id,
     chat: chatId,
     created: "2026-01-01T00:00:00.000Z",
     access: { kind: "owner_only" },
@@ -418,36 +416,43 @@ export function ensureInitialBot(space: FakeSpace, emit: Emit) {
     skills: [],
     mcps: [],
   };
-  botRegistry[id] = created;
+  harness.botRegistry[id] = created;
   space.primaryBotInitialized = true;
-  space.chats = [...space.chats, { id: chatId, owner: account.id, bot: id } as unknown as Chat];
+  space.chats = [
+    ...space.chats,
+    { id: chatId, owner: space.account.id, bot: id } as unknown as Chat,
+  ];
   space.primaryBot = id;
   emit("neha.bot.created", {
     bot: id,
-    owner: account.id,
+    owner: space.account.id,
     name: created.name,
     computer: created.computer,
     chat: chatId,
     picture: null,
   });
-  emit("neha.chat.created", { chat: chatId, owner: account.id, bot: id });
-  emit("neha.user.primary_bot_set", { user: account.id, bot: id });
+  emit("neha.chat.created", { chat: chatId, owner: space.account.id, bot: id });
+  emit("neha.user.primary_bot_set", { user: space.account.id, bot: id });
 }
 
 // One Chat as the Space projects it: its own state, and the Run it follows.
-export function project(space: FakeSpace, known: Chat): ChatListEntry {
+export function project(
+  space: FakeSpace,
+  botRegistry: Record<string, Bot>,
+  known: Chat,
+): ChatListEntry {
   const status = space.statuses[known.id];
   const active = space.activeRuns[known.id];
   const plan = active == null ? undefined : space.runs[active]?.plan;
   const waiting = active == null ? undefined : space.waiting[active];
-  const bot = botFor(space, known.bot);
+  const bot = botFor(space, botRegistry, known.bot);
   const messages = known.id === space.chat.id ? space.messages : space.otherMessages;
   const latest = messages.at(-1);
   return {
     ...known,
     bot_name: bot.name,
     bot_picture: bot.picture ?? null,
-    bot_usable: canUseBot(bot),
+    bot_usable: canUseBot(space, bot),
     ...(latest === undefined
       ? {}
       : {
@@ -536,16 +541,18 @@ export function recordGroupThread(space: FakeSpace, group: { id: string }, messa
 export function readsGroup(space: FakeSpace, group: Group): boolean {
   return (
     group.everyone !== undefined ||
-    group.members.some((member) => member.member.kind === "user" && member.member.id === account.id)
+    group.members.some(
+      (member) => member.member.kind === "user" && member.member.id === space.account.id,
+    )
   );
 }
 
 // One Board's role for the caller, using the same Read/Post/Manage order the
 // Space's Grants use. The Board Owner holds Manage implicitly.
 export function boardRole(space: FakeSpace, board: BoardView): GroupRole | null {
-  if (board.owner === account.id) return "manage";
+  if (board.owner === space.account.id) return "manage";
   const member = board.members.find(
-    (known) => known.member.kind === "user" && known.member.id === account.id,
+    (known) => known.member.kind === "user" && known.member.id === space.account.id,
   );
   return member?.role ?? board.everyone ?? null;
 }
@@ -555,9 +562,9 @@ export function boardFor(space: FakeSpace, id: string): BoardView | undefined {
 }
 
 export function groupRole(space: FakeSpace, group: Group): GroupRole | null {
-  if (group.owner === account.id) return "manage";
+  if (group.owner === space.account.id) return "manage";
   const member = group.members.find(
-    (known) => known.member.kind === "user" && known.member.id === account.id,
+    (known) => known.member.kind === "user" && known.member.id === space.account.id,
   );
   return member?.role ?? group.everyone ?? null;
 }
@@ -648,6 +655,7 @@ export interface FakeWaitAudience {
 // Post/Bot, and orphan-escalation rules as the real record.
 export function fakeApprovalAudience(
   space: FakeSpace,
+  botRegistry: Record<string, Bot>,
   card: Approval | (ApprovalAudienceView & { expired?: boolean }),
   viewerId: string,
 ): FakeWaitAudience {
@@ -684,7 +692,7 @@ export function fakeApprovalAudience(
     };
   }
   const acting = card.acting ?? viewerId;
-  const botOwner = botFor(space, bot).owner;
+  const botOwner = botFor(space, botRegistry, bot).owner;
   const role = threaded ? roleInContainer(space, conversation, viewerId) : null;
   const memberPost =
     role !== null &&
@@ -772,7 +780,11 @@ export function fakeQuestionAudience(
 // The L1 attention items the fake Space answers for one viewer. The real
 // server owns this projection; keeping one helper here keeps attention_list,
 // question_list, approval_list, and digest counts aligned.
-export function fakeAttentionItems(space: FakeSpace, viewerId: string): AttentionItem[] {
+export function fakeAttentionItems(
+  space: FakeSpace,
+  botRegistry: Record<string, Bot>,
+  viewerId: string,
+): AttentionItem[] {
   const at = "2026-01-01T00:00:00.000Z";
   const kindOf = (id: string): "group" | "board" | "chat" => {
     if (space.groups.some((group) => group.id === id)) return "group";
@@ -804,7 +816,7 @@ export function fakeAttentionItems(space: FakeSpace, viewerId: string): Attentio
   }
   for (const approval of space.approvals) {
     if (approval.decided != null || approval.expired === true) continue;
-    const audience = fakeApprovalAudience(space, approval, viewerId);
+    const audience = fakeApprovalAudience(space, botRegistry, approval, viewerId);
     if (!audience.direct || !audience.can_answer) continue;
     items.push({
       kind: "approval",
@@ -823,7 +835,7 @@ export function fakeAttentionItems(space: FakeSpace, viewerId: string): Attentio
     if (card.decided != null || card.expired === true) continue;
     const conversation = "conversation" in card ? card.conversation : card.chat;
     if (kindOf(conversation) === "chat") continue;
-    const audience = fakeApprovalAudience(space, card, viewerId);
+    const audience = fakeApprovalAudience(space, botRegistry, card, viewerId);
     if (!audience.direct || !audience.can_answer) continue;
     const approval =
       "conversation" in card
@@ -892,6 +904,7 @@ export function fakeAttentionItems(space: FakeSpace, viewerId: string): Attentio
 
 export function fakeApprovalList(
   space: FakeSpace,
+  botRegistry: Record<string, Bot>,
   viewerId: string,
   chat?: string,
 ): GroupApproval[] {
@@ -902,7 +915,7 @@ export function fakeApprovalList(
   for (const card of space.groupApprovals) {
     const conversation = "conversation" in card ? card.conversation : card.chat;
     if (chat !== undefined && conversation !== chat) continue;
-    const audience = fakeApprovalAudience(space, card, viewerId);
+    const audience = fakeApprovalAudience(space, botRegistry, card, viewerId);
     if (audience.direct && audience.can_answer) {
       groupCards.push({ ...card } as GroupApproval);
       continue;
@@ -943,8 +956,8 @@ export function fakeApprovalList(
 
 // How many requests wait for the caller in the fake Space, for the digest
 // snapshot. It follows the same pending rules `attention_list` applies.
-export function fakeWaitingCount(space: FakeSpace): number {
-  return fakeAttentionItems(space, account.id).length;
+export function fakeWaitingCount(space: FakeSpace, botRegistry: Record<string, Bot>): number {
+  return fakeAttentionItems(space, botRegistry, space.account.id).length;
 }
 
 export function requireGroupPost(space: FakeSpace, group: Group): void {
@@ -974,7 +987,7 @@ export function requireTaskManager(space: FakeSpace, task: TaskView): void {
   if (!group && role !== "post" && role !== "manage") {
     throw refuseCommand("forbidden", "the User cannot post in the Board");
   }
-  if (task.owner !== account.id && role !== "manage") {
+  if (task.owner !== space.account.id && role !== "manage") {
     throw refuseCommand("forbidden", "only the Task owner or a Group manager changes it");
   }
 }
@@ -1001,7 +1014,7 @@ export function addTaskMessage(
   const message: Message = {
     id: `gm${space.groupMessages.length + 1}`,
     chat: group.id,
-    author: { kind: "user", id: account.id },
+    author: { kind: "user", id: space.account.id },
     acting: null,
     text,
     at: "2026-01-01T00:00:00.000Z",

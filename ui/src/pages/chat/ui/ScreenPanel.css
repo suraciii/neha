@@ -250,10 +250,17 @@
   }
 
   .screen__overlay .screen__note {
+    display: flex;
     flex-direction: column;
     align-items: center;
+    gap: 10px;
+    min-width: 0;
+    max-width: 100%;
+    margin: 0;
     padding: 0;
     text-align: center;
+    color: var(--screen-note);
+    font: 400 var(--text-sm) / var(--lh-cjk) var(--font-sans);
   }
 
   /* A restrained monochrome breath while the Space brings the screen up. */
@@ -267,17 +274,67 @@
     animation: screen-pulse var(--dur-pulse) ease-in-out infinite;
   }
 
-  .screen__retry {
+  .screen__message {
+    display: grid;
+    max-inline-size: 360px;
+    text-wrap: balance;
+    overflow-wrap: anywhere;
+    line-break: strict;
+  }
+
+  .screen__message > span {
+    grid-area: 1 / 1;
+    align-self: center;
+  }
+
+  .screen__message .measure-only {
+    visibility: hidden;
+  }
+
+  .screen__actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-2);
+  }
+
+  .screen__actions button {
+    box-sizing: border-box;
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
     min-height: var(--h-ctl-sm);
-    padding: 0 12px;
-    border: 1px solid var(--screen-line);
+    padding: 0 var(--sp-3);
+    border-radius: var(--r-sm);
+    white-space: nowrap;
+    transform: none;
+    font: inherit;
+    font-size: var(--text-sm);
+    letter-spacing: inherit;
+  }
+
+  .screen__retry {
+    box-sizing: border-box;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: var(--h-ctl-sm);
+    padding: 0 var(--sp-3);
+    border: 1px solid color-mix(in srgb, var(--screen-line) 50%, var(--screen-note));
     border-radius: var(--r-sm);
     background: var(--screen-control);
     color: inherit;
+    font: inherit;
+    font-size: var(--text-sm);
     font-weight: 400;
+    letter-spacing: inherit;
     text-decoration: none;
+    white-space: nowrap;
   }
 
+  .screen__actions button:focus-visible,
   .screen__retry:focus-visible {
     outline: 2px solid var(--focus);
     outline-offset: 2px;
@@ -288,6 +345,116 @@
     border-color: var(--screen-note);
     background: var(--screen-control);
     color: inherit;
+  }
+
+  .screen__restart {
+    border: 1px solid transparent;
+    background: transparent;
+    color: color-mix(in srgb, var(--screen-note) 85%, var(--screen-line));
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 4px;
+    text-decoration-color: color-mix(in srgb, var(--screen-note) 50%, var(--screen-line));
+  }
+
+  .screen__restart:hover:not(:disabled) {
+    background: var(--screen-control);
+    color: var(--screen-ink);
+    text-decoration-color: currentColor;
+  }
+
+  .screen__retry:active:not(:disabled),
+  .screen__restart:active:not(:disabled) {
+    background: var(--screen-line);
+    color: var(--screen-ink);
+  }
+
+  .screen__actions button:disabled {
+    opacity: 1;
+    cursor: default;
+    text-decoration: none;
+    color: color-mix(in srgb, var(--screen-note) 70%, var(--screen-line));
+  }
+
+  .screen__restart-confirm {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+    box-sizing: border-box;
+    min-inline-size: 0;
+    width: min(100%, 360px);
+    max-height: 100%;
+    overflow: auto;
+    padding: var(--sp-5);
+    border: 0;
+    border-radius: var(--r-xl);
+    box-shadow: var(--elev-popover);
+    background: var(--raised);
+    color: var(--ink);
+    text-align: start;
+    line-height: var(--lh-cjk);
+    overflow-wrap: anywhere;
+  }
+
+  .screen__restart-confirm h3 {
+    margin: 0;
+    font-size: var(--text-md);
+    font-weight: 600;
+    text-wrap: pretty;
+  }
+
+  .screen__restart-confirm p {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    text-wrap: pretty;
+  }
+
+  :lang(zh) .screen__restart-confirm p {
+    text-wrap: balance;
+  }
+
+  .screen__restart-confirm .screen__actions {
+    justify-content: flex-end;
+    margin-top: var(--sp-2);
+  }
+
+  .screen__restart-confirm button {
+    font-weight: 500;
+    background: var(--raised);
+  }
+
+  .screen__restart-confirm .cancel {
+    color: var(--ink-2);
+    border: 1px solid var(--ink-4);
+  }
+
+  .screen__restart-confirm .cancel:hover:not(:disabled) {
+    background: var(--sunken);
+  }
+
+  .screen__restart-confirm .confirm {
+    color: var(--danger);
+    border: 1px solid var(--danger);
+  }
+
+  .screen__restart-confirm .confirm:hover:not(:disabled) {
+    background: var(--danger-soft);
+  }
+
+  .screen__restart-confirm .screen__actions button:active:not(:disabled) {
+    background: var(--sunken);
+    color: var(--ink);
+  }
+
+  .screen--room .screen__restart-confirm {
+    padding: var(--sp-4);
+  }
+
+  .screen--room .screen__actions button,
+  .screen--room .screen__actions .screen__retry {
+    min-width: var(--h-ctl-lg);
+    min-height: var(--h-ctl-lg);
   }
 
   /* The phone's virtual pointer, the click ripple, and the long-press ring.
@@ -1068,6 +1235,11 @@
       top: calc(60px + var(--safe-top));
     }
 
+    .screen.screen--room .screen__overlay,
+    .screen.screen--expanded .screen__overlay {
+      padding-block: calc(64px + var(--safe-top)) calc(64px + var(--safe-bottom));
+    }
+
     /* The error note floats below the top pill, clear of the bottom capsule,
        and remains readable whichever chrome state is showing. */
 
@@ -1300,6 +1472,38 @@
   }
 
   @media (forced-colors: active) {
+    .screen__overlay .screen__actions button,
+    .screen__actions button:disabled {
+      border: 1px solid ButtonText;
+      forced-color-adjust: auto;
+    }
+
+    .screen__actions button:disabled {
+      color: GrayText;
+    }
+
+    .screen__actions button:focus-visible {
+      outline: 2px solid Highlight;
+      outline-offset: 2px;
+    }
+
+    .screen__restart-confirm,
+    .screen__viewport,
+    .screen__head,
+    .screen__foot,
+    .screen__state {
+      outline: 1px solid CanvasText;
+      outline-offset: -1px;
+    }
+
+    .screen__viewport--failed {
+      background: Canvas;
+    }
+
+    .screen__pulse {
+      background: CanvasText;
+    }
+
     .screen {
       outline: 1px solid CanvasText;
     }

@@ -31,6 +31,35 @@ fn id(value: &Value) -> Id {
     serde_json::from_value(value.clone()).unwrap()
 }
 
+/// Waits for `task` to satisfy `ready`, waking immediately on Space events
+/// rather than spinning WS+SQLite with zero backoff.
+async fn wait_task_until(
+    running: &Running,
+    socket: &mut Socket,
+    task: Id,
+    mut ready: impl FnMut(&Value) -> bool,
+    description: &str,
+) -> Value {
+    let mut events = running.events_sender_for_test().subscribe();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let shown = command(socket, CommandCall::TaskShow { task }).await;
+            if ready(&shown) {
+                return shown;
+            }
+            match tokio::time::timeout(Duration::from_millis(50), events.recv()).await {
+                Ok(Ok(_)) | Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {}
+                Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Err(_) => {}
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting for {description}"))
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn attaching_a_standalone_board_does_not_grant_group_readers_access() {
     let (mut fixture, mut outsider) = group_fixture(&["Scout"], Vec::new()).await;
@@ -694,6 +723,8 @@ async fn bot_file_download_follows_board_grants_not_global_bot_access() {
             run,
             acting: fixture.member_id,
             expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            space_id: String::new(),
+            hard_expires: None,
         });
     let client = crate::server::http_client().clone();
     let url = format!("{}/api/bot/files/{file_id}", fixture.running.url());
@@ -745,6 +776,8 @@ async fn bot_file_download_follows_board_grants_not_global_bot_access() {
             run: other_run,
             acting: fixture.member_id,
             expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            space_id: String::new(),
+            hard_expires: None,
         });
     let other_page_resp = client
         .post(format!(
@@ -774,6 +807,8 @@ async fn bot_file_download_follows_board_grants_not_global_bot_access() {
             run: owner_run,
             acting: fixture.owner_id,
             expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            space_id: String::new(),
+            hard_expires: None,
         });
     let owner_page_resp = client
         .post(format!(
@@ -816,6 +851,8 @@ async fn bot_file_download_follows_board_grants_not_global_bot_access() {
             run: subagent_run,
             acting: fixture.member_id,
             expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            space_id: String::new(),
+            hard_expires: None,
         });
     for active_token in [&token, &subagent_token] {
         let lib_resp = client
@@ -1140,6 +1177,8 @@ async fn member_leave_deletes_solo_board_and_its_pages_while_keeping_shared_boar
             run,
             acting: member_id,
             expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            space_id: String::new(),
+            hard_expires: None,
         });
         let url = format!("{}/api/bot/pages", running.url());
         let title = title.to_owned();
@@ -1481,17 +1520,14 @@ async fn member_leave_cancels_a_claimed_task_in_the_stop_transaction() {
         },
     )
     .await["task"]);
-    let claimed = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            let shown = command(&mut fixture.member, CommandCall::TaskShow { task }).await;
-            if shown["state"] == json!("claimed") {
-                return shown;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("the Task is claimed");
+    let claimed = wait_task_until(
+        &fixture.running,
+        &mut fixture.member,
+        task,
+        |shown| shown["state"] == json!("claimed"),
+        "the Task is claimed",
+    )
+    .await;
     let active_run = id(&claimed["active_run"]);
 
     let impact =
@@ -1629,17 +1665,14 @@ async fn member_leave_schedules_surviving_claimant_for_released_board_task() {
         },
     )
     .await["task"]);
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            let shown = command(&mut fixture.owner, CommandCall::TaskShow { task }).await;
-            if shown["state"] == json!("claimed") && fixture.provider.requests() >= 1 {
-                return;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("member_bot claims the Task and holds mid-turn");
+    wait_task_until(
+        &fixture.running,
+        &mut fixture.owner,
+        task,
+        |shown| shown["state"] == json!("claimed") && fixture.provider.requests() >= 1,
+        "member_bot claims the Task and holds mid-turn",
+    )
+    .await;
 
     // Add surviving owner_bot as a Board claimant before Member departs.
     command(
@@ -1677,17 +1710,146 @@ async fn member_leave_schedules_surviving_claimant_for_released_board_task() {
         .await
         .unwrap();
 
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            let shown = command(&mut fixture.owner, CommandCall::TaskShow { task }).await;
-            if shown["state"] == json!("completed") {
-                return;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("surviving claimant claims and completes the released Task");
+    wait_task_until(
+        &fixture.running,
+        &mut fixture.owner,
+        task,
+        |shown| shown["state"] == json!("in_progress"),
+        "surviving claimant claims and completes the released Task",
+    )
+    .await;
+
+    fixture.close().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn member_leave_cancels_in_progress_and_unbound_blocked_tasks() {
+    let (mut fixture, _outsider) = group_fixture(
+        &["Scout"],
+        vec![
+            GroupReply::Text("step 1 done".to_owned()),
+            GroupReply::Text("step 2 done".to_owned()),
+        ],
+    )
+    .await;
+    let bot = fixture.bots[0];
+
+    let in_progress_task = id(&command(
+        &mut fixture.member,
+        CommandCall::TaskCreate {
+            group: fixture.group,
+            title: None,
+            text: "member in-progress task".to_owned(),
+            state: None,
+            start_run: None,
+            assignee: Some(bot),
+            tags: Vec::new(),
+            needs: Vec::new(),
+            file_ids: None,
+            source_chat: None,
+        },
+    )
+    .await["task"]);
+    let blocked_task = id(&command(
+        &mut fixture.member,
+        CommandCall::TaskCreate {
+            group: fixture.group,
+            title: None,
+            text: "member unbound blocked task".to_owned(),
+            state: None,
+            start_run: None,
+            assignee: Some(bot),
+            tags: Vec::new(),
+            needs: Vec::new(),
+            file_ids: None,
+            source_chat: None,
+        },
+    )
+    .await["task"]);
+
+    // Wait for both Runs to finish so both Tasks sit unbound in `in_progress`.
+    for task in [in_progress_task, blocked_task] {
+        wait_task_until(
+            &fixture.running,
+            &mut fixture.member,
+            task,
+            |shown| shown["state"] == json!("in_progress") && shown["active_run"].is_null(),
+            "the Task reaches unbound in_progress",
+        )
+        .await;
+    }
+
+    // Move the second Task into unbound `blocked`.
+    command(
+        &mut fixture.member,
+        CommandCall::TaskSetState {
+            task: blocked_task,
+            state: neha::record::TaskState::Blocked,
+            title: None,
+            reason: Some("waiting on sign-off".to_owned()),
+        },
+    )
+    .await;
+    let blocked_view = command(
+        &mut fixture.member,
+        CommandCall::TaskShow { task: blocked_task },
+    )
+    .await;
+    assert_eq!(blocked_view["state"], json!("blocked"));
+    assert_eq!(blocked_view["active_run"], json!(null));
+
+    let impact =
+        neha_space::test_support::server::departure_impact(&fixture.running, fixture.member_id)
+            .await;
+    assert_eq!(
+        impact.open_tasks_to_cancel,
+        Some(2),
+        "both InProgress and unbound Blocked Tasks count toward departure impact: {impact:?}"
+    );
+
+    let leaving = neha_space::identity::Account {
+        id: fixture.member_id,
+        display_name: "Member".to_owned(),
+        role: neha::role::Role::Member,
+        is_admin: false,
+    };
+    neha_space::test_support::server::remove_account(&fixture.running, &leaving, 1)
+        .await
+        .unwrap();
+
+    for task in [in_progress_task, blocked_task] {
+        let shown = command(&mut fixture.owner, CommandCall::TaskShow { task }).await;
+        assert_eq!(shown["state"], json!("canceled"), "{shown}");
+        assert_eq!(shown["assignee"], json!(null), "{shown}");
+        assert_eq!(shown["active_run"], json!(null), "{shown}");
+    }
+
+    let events = fixture
+        .running
+        .test_fields()
+        .store
+        .events_from(neha::seq::Seq::ZERO, 100_000)
+        .await
+        .unwrap()
+        .events;
+    let removed_seq = events
+        .iter()
+        .find(|event| event.kind == EventKind::UserRemoved)
+        .expect("the departure commits UserRemoved")
+        .seq;
+    for task in [in_progress_task, blocked_task] {
+        let canceled = events
+            .iter()
+            .rev()
+            .find(|event| {
+                event.kind == EventKind::TaskStateChanged
+                    && event.data["task"] == json!(task)
+                    && event.data["state"] == json!("canceled")
+            })
+            .expect("the departing member's Task is canceled");
+        assert_eq!(canceled.data["reason"], json!("owner left the Space"));
+        assert!(canceled.seq < removed_seq, "cancel precedes UserRemoved");
+    }
 
     fixture.close().await;
 }

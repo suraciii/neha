@@ -6,6 +6,7 @@
 //! fatal and drop the connection so a stale reply can never answer a later
 //! request.
 
+use std::collections::VecDeque;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,12 +19,17 @@ use super::protocol::{
     parse_connection_ready,
 };
 
+/// Bounded queue of timed-out best-effort request ids whose late replies are
+/// skipped rather than terminating the helper connection.
+const MAX_CANCELLED_IDS: usize = 16;
+
 /// One framed JSONL connection over a byte stream.
 pub(crate) struct JsonConnection<S: AsyncRead + AsyncWrite + Unpin> {
     reader: tokio::io::ReadHalf<S>,
     writer: tokio::io::WriteHalf<S>,
     pending: Vec<u8>,
     next_id: u64,
+    cancelled_ids: VecDeque<String>,
     max_request_bytes: usize,
     max_response_bytes: usize,
 }
@@ -36,8 +42,29 @@ impl<S: AsyncRead + AsyncWrite + Unpin> JsonConnection<S> {
             writer,
             pending: Vec::new(),
             next_id: 1,
+            cancelled_ids: VecDeque::new(),
             max_request_bytes: config.max_request_bytes,
             max_response_bytes: config.max_response_bytes,
+        }
+    }
+
+    fn record_cancelled_id(&mut self, id: String) {
+        if self.cancelled_ids.len() >= MAX_CANCELLED_IDS {
+            self.cancelled_ids.pop_front();
+        }
+        self.cancelled_ids.push_back(id);
+    }
+
+    fn take_cancelled_id(&mut self, id: &str) -> bool {
+        if let Some(position) = self
+            .cancelled_ids
+            .iter()
+            .position(|cancelled| cancelled == id)
+        {
+            self.cancelled_ids.remove(position);
+            true
+        } else {
+            false
         }
     }
 
@@ -158,6 +185,27 @@ impl<S: AsyncRead + AsyncWrite + Unpin> JsonConnection<S> {
         params: Value,
         timeout_ms: u64,
     ) -> Result<Value, NativeError> {
+        self.request_inner(method, params, timeout_ms, false).await
+    }
+
+    /// Sends a best-effort request whose timeout cancels the request without
+    /// breaking the connection or invalidating live helper handles.
+    pub(crate) async fn request_best_effort(
+        &mut self,
+        method: &str,
+        params: Value,
+        timeout_ms: u64,
+    ) -> Result<Value, NativeError> {
+        self.request_inner(method, params, timeout_ms, true).await
+    }
+
+    async fn request_inner(
+        &mut self,
+        method: &str,
+        params: Value,
+        timeout_ms: u64,
+        best_effort: bool,
+    ) -> Result<Value, NativeError> {
         let id = format!("r{}", self.next_id);
         self.next_id = self.next_id.wrapping_add(1);
         let frame = json!({"id": id, "method": method, "params": params});
@@ -169,14 +217,27 @@ impl<S: AsyncRead + AsyncWrite + Unpin> JsonConnection<S> {
                 format!("the {method} request exceeded the configured byte limit"),
             ));
         }
-        let max_response = self.max_response_bytes;
-        let wait = tokio::time::timeout(Duration::from_millis(timeout_ms), async {
-            if let Err(error) = self.write_all(&encoded).await {
+        match tokio::time::timeout(Duration::from_millis(timeout_ms), self.write_all(&encoded))
+            .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => {
                 return Err(NativeError::fatal(
                     "NATIVE_IO",
                     format!("writing the native request failed: {error}"),
                 ));
             }
+            Err(_) => {
+                return Err(NativeError::fatal(
+                    "NATIVE_TIMEOUT",
+                    format!(
+                        "writing the native {method} request exceeded {timeout_ms}ms; observe fresh state before retrying input"
+                    ),
+                ));
+            }
+        }
+        let max_response = self.max_response_bytes;
+        let wait = tokio::time::timeout(Duration::from_millis(timeout_ms), async {
             loop {
                 let value = self
                     .read_frame(max_response.saturating_add(1024), "NATIVE_RESPONSE_LIMIT")
@@ -213,7 +274,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin> JsonConnection<S> {
                     }
                     _ => {}
                 }
-                if object.get("id").and_then(Value::as_str) != Some(id.as_str()) {
+                let reply_id = object.get("id").and_then(Value::as_str);
+                if reply_id != Some(id.as_str()) {
+                    if let Some(late_id) = reply_id
+                        && self.take_cancelled_id(late_id)
+                    {
+                        continue;
+                    }
                     return Err(NativeError::fatal(
                         "NATIVE_PROTOCOL",
                         "the native helper reply has no matching request id",
@@ -242,6 +309,16 @@ impl<S: AsyncRead + AsyncWrite + Unpin> JsonConnection<S> {
         .await;
         match wait {
             Ok(result) => result,
+            Err(_) if best_effort => {
+                // Record the timed-out request id so its late reply is skipped
+                // on the next request without closing the helper session or
+                // sending an unsupported frame.
+                self.record_cancelled_id(id);
+                Err(NativeError::refused(
+                    "PREVIEW_TIMEOUT",
+                    format!("the native {method} preview exceeded {timeout_ms}ms"),
+                ))
+            }
             Err(_) => Err(NativeError::fatal(
                 "NATIVE_TIMEOUT",
                 format!(
@@ -329,6 +406,29 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SharedConnection<S> {
         params: Value,
         timeout_ms: u64,
     ) -> Result<Value, NativeError> {
+        self.request_with_mode(method, params, timeout_ms, false)
+            .await
+    }
+
+    /// Runs a best-effort request serially on this connection without dropping
+    /// the connection on a timeout.
+    pub(crate) async fn request_best_effort(
+        &self,
+        method: &str,
+        params: Value,
+        timeout_ms: u64,
+    ) -> Result<Value, NativeError> {
+        self.request_with_mode(method, params, timeout_ms, true)
+            .await
+    }
+
+    async fn request_with_mode(
+        &self,
+        method: &str,
+        params: Value,
+        timeout_ms: u64,
+        best_effort: bool,
+    ) -> Result<Value, NativeError> {
         let inner = Arc::clone(&self.inner);
         let method = method.to_owned();
         let task = tokio::spawn(async move {
@@ -339,7 +439,13 @@ impl<S: AsyncRead + AsyncWrite + Unpin + Send + 'static> SharedConnection<S> {
                     "the native connection closed; call app_windows again",
                 ));
             };
-            let result = connection.request(&method, params, timeout_ms).await;
+            let result = if best_effort {
+                connection
+                    .request_best_effort(&method, params, timeout_ms)
+                    .await
+            } else {
+                connection.request(&method, params, timeout_ms).await
+            };
             if let Err(error) = &result
                 && error.fatal
             {

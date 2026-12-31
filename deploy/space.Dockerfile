@@ -113,6 +113,7 @@ ARG CARGO_PROFILE=release
 ARG CARGO_INCREMENTAL=""
 ARG NEHA_BUILD_ID=""
 ARG NEHA_RELEASE_CHANNEL=stable
+ARG NEHA_RELEASE_BASE_URL=""
 WORKDIR /src
 COPY Cargo.toml Cargo.lock ./
 COPY crates ./crates
@@ -127,6 +128,7 @@ RUN --mount=type=cache,id=neha-cargo-registry-${TARGETARCH},target=/usr/local/ca
     if [ -z "${CARGO_INCREMENTAL}" ]; then unset CARGO_INCREMENTAL; fi; \
     NEHA_BUILD_ID="${NEHA_BUILD_ID}" \
     NEHA_RELEASE_CHANNEL="${NEHA_RELEASE_CHANNEL}" \
+    NEHA_RELEASE_BASE_URL="${NEHA_RELEASE_BASE_URL}" \
     cargo build --locked --profile "${CARGO_PROFILE}" -p neha-app --bin neha --features postgres; \
     profile_dir="${CARGO_PROFILE}"; \
     if [ "${profile_dir}" = "dev" ]; then profile_dir="debug"; fi; \

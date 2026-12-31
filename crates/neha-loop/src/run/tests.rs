@@ -759,6 +759,12 @@ struct TestRecorder {
     /// The sentences `one_shot_note` returns, in order; `None` once it runs
     /// out.
     one_shot_notes: VecDeque<Option<String>>,
+    /// The reminders `step_reminder` returns, in order; `None` once it runs
+    /// out.
+    step_reminders: VecDeque<Option<String>>,
+    /// Optional reminder queued by `compact` when a compaction succeeds,
+    /// mirroring `RunRecorder::compact` calling `task_reminder.note_compacted()`.
+    step_reminder_on_compaction: Option<String>,
     /// The answers `cancelled` returns, in order; `false` once it runs out.
     stops: VecDeque<bool>,
     /// The answers `draining` returns, in order; `false` once it runs out.
@@ -908,6 +914,10 @@ impl Recorder for TestRecorder {
 
     async fn one_shot_note(&mut self) -> Result<Option<String>, LoopError> {
         Ok(self.one_shot_notes.pop_front().flatten())
+    }
+
+    async fn step_reminder(&mut self) -> Result<Option<String>, LoopError> {
+        Ok(self.step_reminders.pop_front().flatten())
     }
 
     async fn may_end_silently(&mut self) -> bool {
@@ -1122,7 +1132,13 @@ impl Recorder for TestRecorder {
         self.compacted_retention.push(retain_tokens);
         self.compacted_modes.push(mode);
 
-        Ok(self.compactions.pop_front().unwrap_or(None))
+        let outcome = self.compactions.pop_front().unwrap_or(None);
+        if outcome.is_some()
+            && let Some(reminder) = self.step_reminder_on_compaction.take()
+        {
+            self.step_reminders.push_front(Some(reminder));
+        }
+        Ok(outcome)
     }
 }
 
@@ -6335,6 +6351,133 @@ async fn a_request_keeps_its_instruction_when_the_recorder_has_none() {
     assert_eq!(
         requests[0].messages[0].content.as_deref(),
         Some("the request's instruction")
+    );
+}
+
+#[tokio::test]
+async fn a_step_reminder_merges_into_trailing_user_turn_and_rides_once() {
+    let model = FakeModel::with(vec![
+        call_reply("shell", json!({"command": "true"})),
+        reply("done"),
+    ]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder {
+        step_reminders: VecDeque::from([Some("[Task reminder] check status".to_owned()), None]),
+        ..TestRecorder::default()
+    };
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", vec![Message::user("hello")], 100),
+        )
+        .await,
+    );
+    assert_eq!(text, "done");
+    assert!(succeeded);
+
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 2);
+    // Step 1 merges onto the trailing User turn without creating consecutive User messages.
+    assert_eq!(requests[0].messages.len(), 2);
+    assert_eq!(requests[0].messages[0].content.as_deref(), Some("system"));
+    assert_eq!(
+        requests[0].messages[1].content.as_deref(),
+        Some("hello\n\n[Task reminder] check status")
+    );
+    // Step 2 keeps history clean: the reminder rode step 1 only.
+    assert!(
+        requests[1].messages.iter().all(|msg| !msg
+            .content
+            .as_deref()
+            .unwrap_or_default()
+            .contains("[Task reminder]")),
+        "a step reminder must not persist into later steps"
+    );
+}
+
+#[tokio::test]
+async fn a_compaction_step_reminder_rides_the_compacted_request_immediately() {
+    let model = FakeModel::with(vec![reply("done")]);
+    let runtime = FakeRuntime::default();
+    let mut recorder = TestRecorder {
+        compactions: VecDeque::from([Some(compaction(vec![Message::user("summary")]))]),
+        step_reminder_on_compaction: Some("[Task reminder] re-anchored after compact".to_owned()),
+        ..TestRecorder::default()
+    };
+    let request =
+        RunRequest::new("system", vec![Message::user("go")], 100).with_context_window(200);
+
+    let (text, _, succeeded) = reply_outcome(run(&runtime, &model, &mut recorder, request).await);
+    assert_eq!(text, "done");
+    assert!(succeeded);
+    assert_eq!(recorder.compacted.len(), 1);
+
+    let requests = model.requests.lock().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0]
+            .messages
+            .last()
+            .and_then(|m| m.content.as_deref()),
+        Some("summary\n\n[Task reminder] re-anchored after compact"),
+        "post-compaction reminder must ride the compacted request itself"
+    );
+}
+
+#[tokio::test]
+async fn a_step_reminder_is_suppressed_when_tools_are_disabled() {
+    let model = FakeModel::with(vec![
+        call_reply("shell", json!({"command": "false"})),
+        call_reply("shell", json!({"command": "false"})),
+        call_reply("shell", json!({"command": "false"})),
+        call_reply("shell", json!({"command": "false"})),
+        call_reply("shell", json!({"command": "false"})),
+        call_reply("shell", json!({"command": "false"})),
+        reply("wrapped up"),
+    ]);
+    let runtime = FakeRuntime {
+        shell_results: Mutex::new(VecDeque::from(vec![shell_result(ActionStatus::Failed); 6])),
+        ..FakeRuntime::default()
+    };
+    let mut recorder = TestRecorder {
+        // Steps 1..=6 return None; the 7th entry would fire on the tool-free
+        // wrap-up turn if `disable_tools` did not suppress `step_reminder`.
+        step_reminders: VecDeque::from([
+            None,
+            None,
+            None,
+            None,
+            None,
+            None,
+            Some("[Task reminder] must not fire when tools disabled".to_owned()),
+        ]),
+        ..TestRecorder::default()
+    };
+
+    let (text, _, succeeded) = reply_outcome(
+        run(
+            &runtime,
+            &model,
+            &mut recorder,
+            RunRequest::new("system", vec![Message::user("go")], 100),
+        )
+        .await,
+    );
+    assert_eq!(text, "wrapped up");
+    assert!(succeeded);
+    let requests = model.requests.lock().unwrap();
+    let wrap_up = requests.last().expect("wrap-up request");
+    assert!(wrap_up.disable_tools);
+    assert!(
+        wrap_up.messages.iter().all(|msg| !msg
+            .content
+            .as_deref()
+            .unwrap_or_default()
+            .contains("[Task reminder]")),
+        "step_reminder must not fire on a tool-disabled wrap-up turn"
     );
 }
 

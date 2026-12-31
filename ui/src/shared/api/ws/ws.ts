@@ -6,7 +6,7 @@ import { ProtocolError } from "@/shared/lib/errors";
 import { effectiveSessionTimeZone, subscribeEffectiveTimeZone } from "@/shared/lib/format";
 import { uuidv7 } from "@/shared/lib/primitives";
 import type { ClientFrame, CommandCall, CommandResultMap, RecordEvent, ServerFrame } from "../wire";
-import { PROTOCOL_VERSION } from "../wire";
+import { PROTOCOL_VERSION, windowPreviewsOf } from "../wire";
 
 interface Pending {
   resolve: (value: unknown) => void;
@@ -139,6 +139,8 @@ const ARGUMENT_COMMAND_NAMES = [
   "computer_ssh_update",
   "computer_update",
   "computer_execution_policy_set",
+  "computer_app_grant_revoke",
+  "computer_app_foreground_policy_set",
   "computer_set_update_policy",
   "computer_apply_update",
   "computer_permission_request",
@@ -187,6 +189,7 @@ const ARGUMENT_COMMAND_NAMES = [
   "task_show",
   "task_cancel",
   "task_reopen",
+  "task_complete",
   "board_create",
   "board_grant_set",
   "board_grant_revoke",
@@ -416,6 +419,16 @@ interface Following {
   limit: number;
 }
 
+// The session probe is bounded: a stalled fetch must never hold reconnecting
+// open forever. The server sends a heartbeat every 30 seconds, so a socket
+// silent past the stale threshold is a half-open zombie that must be rebuilt.
+export const PROBE_TIMEOUT_MS = 6_000;
+export const SERVER_HEARTBEAT_MS = 30_000;
+export const HEARTBEAT_STALE_MS = 75_000;
+export const FOREGROUND_FRAME_GRACE_MS = 15_000;
+export const VISIBILITY_AWAY_MS = 5_000;
+const WAKE_DEBOUNCE_MS = 1_000;
+
 export class Commands {
   private socket: WebSocket | null = null;
   private connecting: Promise<void> | null = null;
@@ -461,6 +474,17 @@ export class Commands {
   private timeZoneRefreshTimer: number | null = null;
   // The lazily registered listener, held only while this session is open.
   private unsubscribeTimeZone: (() => void) | null = null;
+  // The last server frame on the current socket, including the periodic
+  // heartbeat. A socket that stays silent past the stale threshold is rebuilt.
+  private lastFrameAt = 0;
+  private staleTimer: number | null = null;
+  private foregroundTimer: number | null = null;
+  // When the page went hidden, so a return after a real absence can check
+  // whether the socket still receives frames.
+  private hiddenAt: number | null = null;
+  private online = true;
+  private lastWakeAt = 0;
+  private unsubscribeConnectivity: (() => void) | null = null;
 
   /**
    * Runs when the Space refuses this client's session, so the page can leave
@@ -480,6 +504,11 @@ export class Commands {
   // Computer change it is ephemeral and carries no record cursor, so a client
   // that misses it reads the list again on its next open.
   onBackgroundProcessesChanged: ((computer: string) => void) | null = null;
+  // A Run's complete process-local window metadata list changed. The list is
+  // ephemeral and carries no record cursor; an empty list clears that Run.
+  onWindowPreviewsChanged:
+    | ((run: string, previews: ReturnType<typeof windowPreviewsOf>) => void)
+    | null = null;
   // Another session of the same Account advanced a read watermark or toggled manual unread.
   onReadStateChanged: ((change: ReadStateChangeEvent) => void) | null = null;
   // The Space refused this build's protocol; the page is done until it reloads.
@@ -491,6 +520,8 @@ export class Commands {
   private connected = false;
   /** Bumps once per successful hello; process surfaces depend on it. */
   private readonly connectionEpoch = createSignal(0);
+  /** Reactive connection state for views that must hide banners while down. */
+  private readonly connectionStateSignal = createSignal(false);
   // Successful hellos, so a reconnect can re-read the ephemeral projections
   // whose change frames it missed while the socket was down.
   private connectionGeneration = 0;
@@ -502,6 +533,7 @@ export class Commands {
   private subscribeTail = false;
   // The Space advertises persisted read watermarks (`read_state_v1`).
   private readStateSupported = false;
+  private windowPreviewsSupported = false;
 
   /** Whether the Space's hello has landed, so it speaks this build's protocol. */
   supportsAutomations(): boolean {
@@ -591,6 +623,11 @@ export class Commands {
     return this.readStateSupported;
   }
 
+  /** Whether the Space advertises process-local window previews. */
+  supportsWindowPreviews(): boolean {
+    return this.windowPreviewsSupported;
+  }
+
   /**
    * A reactive hello count. A surface mounted before the greeting reads this
    * to wait for it, and an older Space is then never asked for a command it
@@ -603,6 +640,7 @@ export class Commands {
   private setConnected(connected: boolean): void {
     if (this.connected === connected) return;
     this.connected = connected;
+    this.connectionStateSignal[1](connected);
     if (connected) this.connectionEpoch[1]((value) => value + 1);
     this.onConnectionChange?.(connected);
     this.onConnectionState?.(connected);
@@ -613,6 +651,11 @@ export class Commands {
     return this.connected;
   }
 
+  /** Reactive connection state for views that must hide banners while down. */
+  connectionState(): boolean {
+    return this.connectionStateSignal[0]();
+  }
+
   async close(): Promise<void> {
     this.closed = true;
     this.setConnected(false);
@@ -621,6 +664,12 @@ export class Commands {
     this.handlerReconnect = false;
     this.reconnectAttempt = 0;
     this.clearReconnectTimer();
+    this.clearStaleTimer();
+    this.clearForegroundTimer();
+    this.unsubscribeConnectivity?.();
+    this.unsubscribeConnectivity = null;
+    this.lastFrameAt = 0;
+    this.hiddenAt = null;
     this.reconnecting = false;
     this.unsubscribeTimeZone?.();
     this.unsubscribeTimeZone = null;
@@ -844,6 +893,9 @@ export class Commands {
         this.handleTimeZoneChanged(next),
       );
     }
+    if (this.unsubscribeConnectivity === null) {
+      this.installConnectivityListeners();
+    }
     if (this.socket?.readyState === WebSocket.OPEN) {
       // OPEN is not connected: the Space has not answered hello yet, and a
       // command sent now would race the greeting. Await it; the closing socket
@@ -940,7 +992,10 @@ export class Commands {
           return;
         }
         if (this.following) this.following.frameSent = false;
-        // The client names only the four push opt-ins it reads; the Space's
+        this.lastFrameAt = Date.now();
+        this.clearForegroundTimer();
+        this.scheduleStaleCheck();
+        // The client names only the push opt-ins it reads; the Space's
         // hello advertises the rest of the protocol vocabulary, and it
         // tolerates capability strings it does not know.
         const hello: ClientFrame = {
@@ -951,6 +1006,7 @@ export class Commands {
             "computer_changes",
             "read_state_v1",
             "space_limits",
+            "window_previews",
           ],
         };
         const release = pageRelease();
@@ -977,6 +1033,8 @@ export class Commands {
                 Array.isArray(frame.capabilities) && frame.capabilities.includes("subscribe_tail");
               this.readStateSupported =
                 Array.isArray(frame.capabilities) && frame.capabilities.includes("read_state_v1");
+              this.windowPreviewsSupported =
+                Array.isArray(frame.capabilities) && frame.capabilities.includes("window_previews");
               const serverRelease =
                 typeof frame.release === "string" && frame.release.trim() !== ""
                   ? frame.release.trim()
@@ -1055,6 +1113,7 @@ export class Commands {
         if (this.socket !== socket || socketFailed || socket.readyState !== WebSocket.OPEN) return;
         const frame = parse(event);
         if (!frame) return;
+        this.touchFrame();
         switch (frame.type) {
           case "hello":
           case "accepted":
@@ -1069,6 +1128,15 @@ export class Commands {
           case "background_processes_changed":
             if (typeof frame.computer === "string" && frame.computer !== "") {
               this.onBackgroundProcessesChanged?.(frame.computer);
+            }
+            return;
+          case "window_previews_changed":
+            if (
+              typeof frame.run === "string" &&
+              frame.run !== "" &&
+              Array.isArray(frame.window_previews)
+            ) {
+              this.onWindowPreviewsChanged?.(frame.run, windowPreviewsOf(frame.window_previews));
             }
             return;
           case "read_state_changed":
@@ -1226,6 +1294,9 @@ export class Commands {
         }
         this.socket = null;
         this.connecting = null;
+        this.clearStaleTimer();
+        this.clearForegroundTimer();
+        this.lastFrameAt = 0;
         this.setConnected(false);
         // A command already waiting on this socket's hello must not wait for a
         // socket that is gone.
@@ -1276,14 +1347,205 @@ export class Commands {
 
   // Asks the Space whether this browser still has a session. A refused
   // upgrade or a socket that closed without a frame is ambiguous on its own:
-  // only the Space's answer tells a lost session from a lost connection.
+  // only the Space's answer tells a lost session from a lost connection. The
+  // probe is bounded so a stalled fetch cannot leave reconnecting stuck.
   private async probeRefusedSession(): Promise<boolean> {
+    const controller = new AbortController();
+    let timer: number | null = null;
+    const timeout = new Promise<boolean>((resolve) => {
+      timer = window.setTimeout(() => {
+        timer = null;
+        controller.abort(new DOMException("The session probe timed out.", "TimeoutError"));
+        resolve(false);
+      }, PROBE_TIMEOUT_MS);
+    });
     try {
-      const response = await fetch(spaceEndpoints.me, { credentials: "same-origin" });
-      return response.status === 401;
-    } catch {
-      return false;
+      const probe = fetch(spaceEndpoints.me, {
+        credentials: "same-origin",
+        signal: controller.signal,
+      }).then(
+        (response) => response.status === 401,
+        () => false,
+      );
+      return await Promise.race([probe, timeout]);
+    } finally {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
     }
+  }
+
+  // The page came back online or returned to the foreground, or the reader
+  // pressed Retry. Flush any backoff at once and rebuild a half-open socket.
+  private wakeConnection(source: "online" | "foreground" | "manual"): void {
+    if (this.closed || this.authLost || this.outdated !== null) return;
+    if (!this.following && !this.hasResendable()) return;
+    if (source !== "manual") {
+      const now = Date.now();
+      if (now - this.lastWakeAt < WAKE_DEBOUNCE_MS) return;
+      this.lastWakeAt = now;
+    }
+    if (this.reconnectTimer !== null) {
+      const shouldProbe = this.reconnectProbe;
+      window.clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+      this.reconnectProbe = false;
+      this.reconnecting = true;
+      this.runReconnect(shouldProbe);
+      return;
+    }
+    if (this.connecting !== null) return;
+    const socket = this.socket;
+    if (socket !== null) {
+      if (socket.readyState === WebSocket.OPEN) {
+        if (!this.connected) return;
+        if (source === "foreground") {
+          this.startForegroundFrameCheck();
+        } else if (
+          source === "online" ||
+          source === "manual" ||
+          Date.now() - this.lastFrameAt >= HEARTBEAT_STALE_MS
+        ) {
+          this.dropZombieSocket();
+        }
+        return;
+      }
+      if (socket.readyState === WebSocket.CLOSING) {
+        this.immediateReconnect = true;
+      }
+      return;
+    }
+    // No socket and no backoff timer: start the next attempt immediately.
+    this.reconnecting = true;
+    this.immediateReconnect = true;
+    this.scheduleReconnect(false);
+  }
+
+  /** Cancels any reconnect backoff and checks or rebuilds the connection now. */
+  reconnectNow(): void {
+    this.lastWakeAt = 0;
+    this.wakeConnection("manual");
+  }
+
+  private installConnectivityListeners(): void {
+    if (this.unsubscribeConnectivity !== null) return;
+    if (typeof window === "undefined" || typeof document === "undefined") return;
+    this.online = typeof navigator === "undefined" ? true : navigator.onLine !== false;
+    const onOffline = () => {
+      this.online = false;
+    };
+    const onOnline = () => {
+      const wasOffline = !this.online;
+      this.online = true;
+      if (!wasOffline) return;
+      this.wakeConnection("online");
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") {
+        this.hiddenAt = Date.now();
+        return;
+      }
+      if (document.visibilityState !== "visible") return;
+      const hiddenAt = this.hiddenAt;
+      this.hiddenAt = null;
+      if (hiddenAt === null || Date.now() - hiddenAt < VISIBILITY_AWAY_MS) return;
+      this.wakeConnection("foreground");
+    };
+    window.addEventListener("offline", onOffline);
+    window.addEventListener("online", onOnline);
+    document.addEventListener("visibilitychange", onVisibility);
+    this.unsubscribeConnectivity = () => {
+      window.removeEventListener("offline", onOffline);
+      window.removeEventListener("online", onOnline);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }
+
+  private clearStaleTimer(): void {
+    if (this.staleTimer !== null) {
+      window.clearTimeout(this.staleTimer);
+      this.staleTimer = null;
+    }
+  }
+
+  private clearForegroundTimer(): void {
+    if (this.foregroundTimer !== null) {
+      window.clearTimeout(this.foregroundTimer);
+      this.foregroundTimer = null;
+    }
+  }
+
+  private scheduleStaleCheck(): void {
+    this.clearStaleTimer();
+    if (this.closed) return;
+    const elapsed = Date.now() - this.lastFrameAt;
+    const delay = Math.max(0, HEARTBEAT_STALE_MS - elapsed);
+    this.staleTimer = window.setTimeout(() => {
+      this.staleTimer = null;
+      if (this.closed || this.authLost || this.outdated !== null) return;
+      const socket = this.socket;
+      if (!socket || socket.readyState !== WebSocket.OPEN || !this.connected) return;
+      if (Date.now() - this.lastFrameAt >= HEARTBEAT_STALE_MS) this.dropZombieSocket();
+      else this.scheduleStaleCheck();
+    }, delay);
+  }
+
+  private touchFrame(): void {
+    this.lastFrameAt = Date.now();
+    this.clearForegroundTimer();
+    this.scheduleStaleCheck();
+  }
+
+  private startForegroundFrameCheck(): void {
+    this.clearForegroundTimer();
+    const socket = this.socket;
+    if (!socket || socket.readyState !== WebSocket.OPEN || !this.connected) return;
+    const elapsed = Date.now() - this.lastFrameAt;
+    if (elapsed >= HEARTBEAT_STALE_MS) {
+      this.dropZombieSocket();
+      return;
+    }
+    // Wait for the next normal server heartbeat before granting the silent
+    // grace, so returning to a healthy idle Chat never kills the socket before
+    // the 30-second heartbeat can arrive. A socket already silent past a full
+    // heartbeat period still gets only the short grace.
+    const remainingToHeartbeat = Math.max(0, SERVER_HEARTBEAT_MS - elapsed);
+    const waitMs = Math.min(
+      remainingToHeartbeat + FOREGROUND_FRAME_GRACE_MS,
+      HEARTBEAT_STALE_MS - elapsed,
+    );
+    const seenAt = this.lastFrameAt;
+    this.foregroundTimer = window.setTimeout(() => {
+      this.foregroundTimer = null;
+      if (this.closed || this.authLost || this.outdated !== null) return;
+      const current = this.socket;
+      if (!current || current.readyState !== WebSocket.OPEN) return;
+      if (this.lastFrameAt === seenAt) this.dropZombieSocket();
+    }, waitMs);
+  }
+
+  // A socket that stayed open without a server frame is half-open: unbind it
+  // immediately (a real half-open TCP close can sit in CLOSING for a long
+  // time), fail commands that cannot be repeated, and rebuild at once.
+  private dropZombieSocket(): void {
+    const socket = this.socket;
+    if (!socket) return;
+    this.socket = null;
+    this.connecting = null;
+    this.hello = null;
+    if (this.following) this.following.frameSent = false;
+    this.setConnected(false);
+    this.rejectHello(new ProtocolError("closed", "The Space connection closed."));
+    this.rejectUncertain(new ProtocolError("closed", "The Space connection closed."));
+    this.clearStaleTimer();
+    this.clearForegroundTimer();
+    this.lastFrameAt = 0;
+    this.immediateReconnect = true;
+    if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) {
+      socket.close();
+    }
+    this.scheduleReconnect(false);
   }
 
   // The Space refused this build's protocol: tell the page once. The page stays
@@ -1387,29 +1649,35 @@ export class Commands {
       this.reconnectTimer = null;
       const shouldProbe = this.reconnectProbe;
       this.reconnectProbe = false;
-      if (this.closed || this.authLost || this.outdated !== null) {
-        this.reconnecting = false;
-        this.immediateReconnect = false;
-        return;
-      }
-      if (!this.following && !this.hasResendable()) {
-        this.reconnecting = false;
-        this.immediateReconnect = false;
-        return;
-      }
-      const connect = () => {
-        // A constructed socket schedules the next attempt from its close
-        // handler (with the right session-probe flag). Only a socket the
-        // browser refused to construct never emits close.
-        void this.ensureConnected().catch(() => {
-          if (this.socket === null) this.scheduleReconnect(false);
-        });
-      };
-      if (!shouldProbe) {
-        connect();
-        return;
-      }
-      void this.probeRefusedSession().then((refused) => {
+      this.runReconnect(shouldProbe);
+    }, delay);
+  }
+
+  private runReconnect(shouldProbe: boolean): void {
+    if (this.closed || this.authLost || this.outdated !== null) {
+      this.reconnecting = false;
+      this.immediateReconnect = false;
+      return;
+    }
+    if (!this.following && !this.hasResendable()) {
+      this.reconnecting = false;
+      this.immediateReconnect = false;
+      return;
+    }
+    const connect = () => {
+      // A constructed socket schedules the next attempt from its close
+      // handler (with the right session-probe flag). Only a socket the
+      // browser refused to construct never emits close.
+      void this.ensureConnected().catch(() => {
+        if (this.socket === null) this.scheduleReconnect(false);
+      });
+    };
+    if (!shouldProbe) {
+      connect();
+      return;
+    }
+    void this.probeRefusedSession()
+      .then((refused) => {
         if (this.closed || this.authLost || this.outdated !== null) {
           this.reconnecting = false;
           this.immediateReconnect = false;
@@ -1422,8 +1690,20 @@ export class Commands {
         }
         if (refused) this.refuseSession();
         else connect();
+      })
+      .catch(() => {
+        if (this.closed || this.authLost || this.outdated !== null) {
+          this.reconnecting = false;
+          this.immediateReconnect = false;
+          return;
+        }
+        if (!this.following && !this.hasResendable()) {
+          this.reconnecting = false;
+          this.immediateReconnect = false;
+          return;
+        }
+        connect();
       });
-    }, delay);
   }
 
   // The wait before the next attempt: a short first retry and exponentially

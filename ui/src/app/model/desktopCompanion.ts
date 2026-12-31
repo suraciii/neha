@@ -7,8 +7,6 @@ import { createEffect, createSignal, onCleanup, untrack } from "solid-js";
 import { type ChatState, liveActionSummary } from "@/pages/chat";
 import type { Chat, Commands, InFlightMode, RecordEvent, VoiceModelOption } from "@/shared/api";
 import {
-  COMPANION_START_DICTATION_EVENT,
-  COMPANION_START_VOICE_EVENT,
   type CompanionAttachment,
   type CompanionBot,
   type CompanionBotState,
@@ -19,6 +17,8 @@ import {
   type CompanionPendingKind,
   type CompanionReply,
   type CompanionSnapshotPayload,
+  type CompanionStartKind,
+  requestCompanionStart,
   setDesktopVoicePreflight,
   spacePageBridge,
 } from "@/shared/desktop";
@@ -41,11 +41,6 @@ import type { ShellState } from "./store";
 
 const MAX_PENDING_RUN_EVENTS = 64;
 const MAX_COMPANION_HISTORY = 3;
-// The Companion may ask to start voice before the newly opened Chat's Composer
-// has mounted. Re-dispatch the start event until it acknowledges, bounded so a
-// Space without a listening Composer never retries forever.
-const COMPANION_START_RETRY_MS = 20;
-const COMPANION_START_TIMEOUT_MS = 500;
 
 export interface DesktopCompanionDeps {
   commands: Commands;
@@ -196,12 +191,12 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
   let lastCompanionSnapshot: CompanionSnapshotPayload | null = null;
   let dictationAbortController: AbortController | null = null;
   let disposed = false;
-  const startTokens: Record<"voice" | "dictation", number> = { voice: 0, dictation: 0 };
-  const cancelPendingStart: Record<"voice" | "dictation", (() => void) | null> = {
+  const startTokens: Record<CompanionStartKind, number> = { voice: 0, dictation: 0 };
+  const cancelPendingStart: Record<CompanionStartKind, (() => void) | null> = {
     voice: null,
     dictation: null,
   };
-  function cancelCompanionStart(kind: "voice" | "dictation"): void {
+  function cancelCompanionStart(kind: CompanionStartKind): void {
     startTokens[kind] += 1;
     const cancel = cancelPendingStart[kind];
     cancelPendingStart[kind] = null;
@@ -213,41 +208,21 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
     cancelCompanionStart("dictation");
   });
 
-  function dispatchCompanionStart(
-    kind: "voice" | "dictation",
-    eventName: string,
-    botId: string,
-  ): void {
+  function dispatchCompanionStart(kind: CompanionStartKind, botId: string): void {
     const prior = cancelPendingStart[kind];
     cancelPendingStart[kind] = null;
     prior?.();
-    let settled = false;
-    let attempts = 0;
-    let timer: ReturnType<typeof setTimeout> | null = null;
-    const finish = () => {
-      if (settled) return;
-      settled = true;
-      if (timer !== null) {
-        clearTimeout(timer);
-        timer = null;
-      }
-      if (cancelPendingStart[kind] === finish) {
-        cancelPendingStart[kind] = null;
-      }
-    };
-    cancelPendingStart[kind] = finish;
-    const attempt = () => {
-      if (settled) return;
-      attempts += 1;
-      window.dispatchEvent(new CustomEvent(eventName, { detail: { botId, onHandled: finish } }));
-      if (settled) return;
-      if (attempts * COMPANION_START_RETRY_MS >= COMPANION_START_TIMEOUT_MS) {
-        finish();
-        return;
-      }
-      timer = setTimeout(attempt, COMPANION_START_RETRY_MS);
-    };
-    attempt();
+    let handled = false;
+    let cancel: (() => void) | null = null;
+    cancel = requestCompanionStart(kind, botId, {
+      onHandled: () => {
+        handled = true;
+        if (cancel !== null && cancelPendingStart[kind] === cancel) {
+          cancelPendingStart[kind] = null;
+        }
+      },
+    });
+    if (!handled) cancelPendingStart[kind] = cancel;
   }
 
   function findChatForBot(botId: string): Chat | null {
@@ -834,11 +809,7 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
       return;
     }
     if (command.type === "startVoice" || command.type === "startDictation") {
-      const kind = command.type === "startVoice" ? "voice" : "dictation";
-      const eventName =
-        command.type === "startVoice"
-          ? COMPANION_START_VOICE_EVENT
-          : COMPANION_START_DICTATION_EVENT;
+      const kind: CompanionStartKind = command.type === "startVoice" ? "voice" : "dictation";
       cancelCompanionStart(kind);
       const token = startTokens[kind];
       const isStale = () =>
@@ -848,7 +819,7 @@ export function installDesktopCompanion(deps: DesktopCompanionDeps): DesktopComp
         if (isStale()) return;
         if (chat) await deps.openChat(chat, null);
         if (isStale()) return;
-        dispatchCompanionStart(kind, eventName, command.botId);
+        dispatchCompanionStart(kind, command.botId);
       })();
       return;
     }

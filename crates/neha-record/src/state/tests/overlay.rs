@@ -770,6 +770,8 @@ fn cold_read_set_gates_page_acls_tasks_terminal_runs_and_historical_questions() 
         claimed_by: Some(bot),
         created: Timestamp::UNIX_EPOCH,
         changed_seq: Seq::from_i64(8).unwrap(),
+        state_reason: None,
+        state_history: None,
     };
     let page = Id::new();
     let acl = PageAcl {
@@ -1063,6 +1065,8 @@ fn representative_success_prefixes_match_including_cascades() {
             claimed_by: Some(bot),
             created: Timestamp::from_microseconds(0).unwrap(),
             changed_seq: Seq::from_i64(0).unwrap(),
+            state_reason: None,
+            state_history: None,
         },
     );
     let question = Id::new();
@@ -2436,6 +2440,8 @@ fn multiple_tasks_for_one_run_keep_btree_selection_order() {
                 claimed_by: Some(bot),
                 created: Timestamp::from_microseconds(0).unwrap(),
                 changed_seq: Seq::from_i64(0).unwrap(),
+                state_reason: None,
+                state_history: None,
             },
         );
     }
@@ -2798,4 +2804,71 @@ fn a_computer_grant_projects_the_same_way_in_state_and_overlay() {
         ),
     );
     assert!(!direct.has_computer_grant(computer, bot));
+}
+
+#[test]
+fn application_grants_and_foreground_policy_project_the_same_way_in_state_and_overlay() {
+    let (base, owner, _bot, _chat) = vault_state();
+    let computer = Id::new();
+    let mut direct = base.clone();
+    let mut overlay = OverlayState::new(&base);
+    apply_both_ok(
+        &mut direct,
+        &mut overlay,
+        &event(
+            EventKind::ComputerCreated,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": computer,
+                "owner": owner,
+                "kind": "local",
+                "workspace": "/tmp/laptop",
+                "name": "Laptop",
+            }),
+            4,
+        ),
+    );
+    apply_both_ok(
+        &mut direct,
+        &mut overlay,
+        &event(
+            EventKind::ComputerAppGrantSet,
+            Author::User(owner),
+            serde_json::json!({
+                "computer": computer,
+                "app_id": "com.example.notes",
+                "app_name": "Notes",
+                "allow_foreground": false,
+            }),
+            5,
+        ),
+    );
+    apply_both_ok(
+        &mut direct,
+        &mut overlay,
+        &event(
+            EventKind::ComputerAppForegroundPolicySet,
+            Author::User(owner),
+            serde_json::json!({"computer": computer, "require_foreground_consent": false}),
+            6,
+        ),
+    );
+    assert_eq!(direct.computers[&computer].app_grants.len(), 1);
+    assert_eq!(
+        direct.computers[&computer].require_foreground_consent,
+        Some(false)
+    );
+    assert_eq!(&overlay.materialize(), direct.hot());
+    apply_both_ok(
+        &mut direct,
+        &mut overlay,
+        &event(
+            EventKind::ComputerAppGrantRevoked,
+            Author::User(owner),
+            serde_json::json!({"computer": computer, "app_id": "com.example.notes"}),
+            7,
+        ),
+    );
+    assert!(direct.computers[&computer].app_grants.is_empty());
+    assert_eq!(&overlay.materialize(), direct.hot());
 }

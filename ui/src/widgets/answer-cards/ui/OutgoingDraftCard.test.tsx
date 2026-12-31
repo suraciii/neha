@@ -338,9 +338,47 @@ describe("OutgoingDraftCard", () => {
     expect(field(view.container, "outgoing_draft_body").value).toBe("Next post.");
     expect(button(view.container, "Publish")).toBeTruthy();
   });
+
+  it("renders a source Thread row in its own header only when provided", () => {
+    const onOpen = vi.fn();
+    const view = render(() => (
+      <OutgoingDraftCard
+        draft={draft()}
+        botName="Scout"
+        threadSource={{ title: "Launch notes", onOpen }}
+      />
+    ));
+    const link = view.getByRole("button", { name: "Open source Thread: Launch notes" });
+    expect(link.textContent).toBe("From Thread: Launch notes");
+    expect(link.closest("header")?.querySelector("h2")?.textContent).toBe("Email draft");
+    solidFlush(() => fireEvent.click(link));
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    view.unmount();
+
+    const plain = render(() => <OutgoingDraftCard draft={draft()} botName="Scout" />);
+    expect(plain.queryByRole("button", { name: /^Open source Thread:/ })).toBeNull();
+  });
 });
 
 describe("ApprovalCard outgoing draft integration", () => {
+  it("renders the source Thread row in the draft header", () => {
+    const onOpen = vi.fn();
+    const view = render(() => (
+      <ApprovalCard
+        approval={approval()}
+        botName="Scout"
+        pending={false}
+        onDecide={() => undefined}
+        threadSource={{ title: "Launch notes", onOpen }}
+      />
+    ));
+    const link = view.getByRole("button", { name: "Open source Thread: Launch notes" });
+    expect(link.textContent).toBe("From Thread: Launch notes");
+    expect(link.closest("header")?.querySelector("h2")?.textContent).toBe("Email draft");
+    solidFlush(() => fireEvent.click(link));
+    expect(onOpen).toHaveBeenCalledTimes(1);
+  });
+
   it("routes an outgoing draft approval to the editable draft card without Always allow", () => {
     const onDecide = vi.fn();
     const view = render(() => (

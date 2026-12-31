@@ -1,0 +1,70 @@
+@layer pages {
+  /* One kind of memory on a Bot's page: the entries it holds, and the room it has
+   left. The rules come first, then the notes the Bot keeps for itself. */
+
+  .memory {
+    display: grid;
+    gap: var(--sp-5);
+  }
+
+  .memory__group {
+    display: grid;
+    gap: var(--sp-3);
+  }
+
+  .memory__head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--sp-3);
+  }
+
+  .memory__kind {
+    font-size: var(--text-sm);
+    font-weight: 600;
+  }
+
+  /* One scope of a kind, titled with both so the two groupings read together. */
+
+  .memory__scope {
+    display: grid;
+    gap: var(--sp-2);
+  }
+
+  .memory__scope-title {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-weight: 500;
+  }
+
+  /* An entry's text keeps the line breaks the Bot wrote. */
+
+  .memory__text {
+    white-space: pre-wrap;
+  }
+
+  /* The form that adds a rule: fields on one row, then its action. */
+
+  /* A recorded rule whose Computer is gone or no longer granted stays in the
+   list and says why it cannot act; a restored authorization removes the line
+   again. */
+
+  .row__warning {
+    display: flex;
+    align-items: flex-start;
+    gap: 4px;
+    color: var(--warning);
+  }
+
+  .row__warning .icon {
+    flex: none;
+    margin-top: 1px;
+  }
+
+  .bot-form {
+    display: grid;
+    gap: var(--sp-3);
+    margin-top: var(--sp-2);
+  }
+}

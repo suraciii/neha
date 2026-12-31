@@ -10,7 +10,6 @@ import {
   failureLooksLikeQueueExhausted,
   failureLooksLikeWakeTimeout,
   isTransientRunFailure,
-  localizedFailureText,
   offlineFailureBelongsToComputer,
   quotaFailureKey,
   quotaFailureOf,
@@ -492,7 +491,7 @@ describe("budgetFailureOf and budgetFailureCopy", () => {
     expect(failureCodeOf(null, `I could not answer: I could not answer: ${wallClock}`)).toBeNull();
   });
 
-  it("routes Subagent budget copy to the honest parent-Bot handoff keys", () => {
+  it("routes background work budget copy to the honest Bot handoff keys", () => {
     const wallClock =
       "I stopped this run at its next safe point because it reached its wall-clock limit: 3600s elapsed (limit: 3600s).";
     expect(budgetFailureCopy(wallClock, "zh-CN", { subagent: true })).toEqual({
@@ -527,21 +526,4 @@ describe("budgetFailureOf and budgetFailureCopy", () => {
     });
   });
 
-  it("localizes common failures for Subagent surfaces and falls back to raw text", () => {
-    const wallClock =
-      "I stopped this run at its next safe point because it reached its wall-clock limit: 3600s elapsed (limit: 3600s).";
-    expect(localizedFailureText(wallClock, "zh-CN", { subagent: true })).toBe(
-      "这个子智能体达到了单次时长上限（1 小时），已自动停止并通知主 Bot 接手处理。",
-    );
-    expect(localizedFailureText(wallClock, "en-US", { subagent: true })).toBe(
-      "This subagent reached its single-run time limit (1h) and stopped automatically. The parent Bot has been notified to handle the next steps.",
-    );
-    expect(
-      localizedFailureText("the Provider filtered the reply", "zh-CN", { subagent: true }),
-    ).toBe("回复被提供商的内容过滤拦截了。请调整提问内容后重试。");
-    expect(localizedFailureText("The tool refused", "zh-CN", { subagent: true })).toBe(
-      "The tool refused",
-    );
-    expect(localizedFailureText(null, "zh-CN", { subagent: true })).toBe("");
-  });
 });

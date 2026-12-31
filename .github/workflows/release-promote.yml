@@ -31,6 +31,8 @@ jobs:
       contents: write
       packages: write
       actions: read
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
     steps:
       - name: Resolve and validate the release tag
         id: tag
@@ -187,133 +189,13 @@ jobs:
 
           gh release view "$TAG" --repo "$GH_REPO" \
             --json isDraft,isPrerelease,body,assets > "$RUNNER_TEMP/neha-release.json"
-          python3 - "$RUNNER_TEMP/neha-release.json" "$TAG" "$VERSION" "$PRERELEASE" "$BUILD_ID" "$manifest_dir/manifest.json" <<'PY'
-          import json
-          import sys
-
-          with open(sys.argv[1], encoding="utf-8") as source:
-              release = json.load(source)
-          tag, version, prerelease, build_id, manifest_path = sys.argv[2:]
-          expected_prerelease = prerelease == "true"
-          if not release["isDraft"]:
-              raise SystemExit(f"release {tag} is not a draft; refusing to re-promote an already published release")
-          if release["isPrerelease"] != expected_prerelease:
-              raise SystemExit(
-                  f"release {tag} isPrerelease={release['isPrerelease']}, "
-                  f"but the tag is {prerelease}"
-              )
-          expected = {
-              f"Neha-Setup-{version}.exe",
-              f"Neha-Setup-{version}.exe.blockmap",
-              "latest.yml",
-              f"Neha-{version}-mac-arm64.dmg",
-              f"Neha-{version}-mac-arm64.zip",
-              f"Neha-{version}-mac-arm64.zip.blockmap",
-              "latest-mac.yml",
-              f"Neha-{version}-release.apk",
-              "android-latest.json",
-              f"neha-v{version}-linux-x86_64.tar.gz",
-              f"neha-v{version}-linux-x86_64.tar.gz.sha256",
-              f"neha-v{version}-linux-aarch64.tar.gz",
-              f"neha-v{version}-linux-aarch64.tar.gz.sha256",
-              f"neha-v{version}-darwin-arm64.tar.gz",
-              f"neha-v{version}-darwin-arm64.tar.gz.sha256",
-              f"neha-v{version}-windows-x86_64.tar.gz",
-              f"neha-v{version}-windows-x86_64.tar.gz.sha256",
-              f"neha-relay-v{version}-linux-x86_64.tar.gz",
-              f"neha-relay-v{version}-linux-x86_64.tar.gz.sha256",
-              f"neha-relay-v{version}-linux-aarch64.tar.gz",
-              f"neha-relay-v{version}-linux-aarch64.tar.gz.sha256",
-              "manifest.json",
-              "manifest.json.sig",
-          }
-          assets = {asset["name"]: asset for asset in release["assets"]}
-          missing = sorted(expected - set(assets))
-          unexpected = sorted(set(assets) - expected)
-          if missing or unexpected:
-              raise SystemExit(
-                  f"release assets differ from the contract: missing={missing}, unexpected={unexpected}"
-              )
-          unavailable = sorted(
-              name
-              for name in expected
-              if assets[name].get("state") != "uploaded" or assets[name].get("size", 0) <= 0
-          )
-          if unavailable:
-              raise SystemExit(f"release assets are not fully uploaded: {unavailable}")
-          with open(manifest_path, encoding="utf-8") as source:
-              manifest = json.load(source)
-          if manifest.get("version") != version or manifest.get("build_id") != build_id:
-              raise SystemExit(
-                  f"manifest.json identity mismatch: expected version={version!r} build_id={build_id!r}, "
-                  f"got version={manifest.get('version')!r} build_id={manifest.get('build_id')!r}"
-              )
-          artifacts = manifest.get("artifacts")
-          if not isinstance(artifacts, dict) or not artifacts:
-              raise SystemExit("manifest.json has no artifacts map")
-          required_artifacts = {
-              "x86_64-unknown-linux-gnu/cli": f"neha-v{version}-linux-x86_64.tar.gz",
-              "aarch64-unknown-linux-gnu/cli": f"neha-v{version}-linux-aarch64.tar.gz",
-              "aarch64-apple-darwin/cli": f"neha-v{version}-darwin-arm64.tar.gz",
-              "x86_64-pc-windows-msvc/cli": f"neha-v{version}-windows-x86_64.tar.gz",
-              "desktop/latest.yml": "latest.yml",
-              f"desktop/Neha-Setup-{version}.exe": f"Neha-Setup-{version}.exe",
-              f"desktop/Neha-Setup-{version}.exe.blockmap": f"Neha-Setup-{version}.exe.blockmap",
-              "desktop/latest-mac.yml": "latest-mac.yml",
-              f"desktop/Neha-{version}-mac-arm64.zip": f"Neha-{version}-mac-arm64.zip",
-              f"desktop/Neha-{version}-mac-arm64.zip.blockmap": f"Neha-{version}-mac-arm64.zip.blockmap",
-              "client/macos-arm64": f"Neha-{version}-mac-arm64.dmg",
-              "client/android": f"Neha-{version}-release.apk",
-          }
-          for key, expected_filename in required_artifacts.items():
-              entry = artifacts.get(key)
-              if not isinstance(entry, dict):
-                  raise SystemExit(f"manifest.json is missing the {key} artifact")
-              if entry.get("filename") != expected_filename:
-                  raise SystemExit(
-                      f"manifest.json artifact {key} names {entry.get('filename')!r}, "
-                      f"expected {expected_filename!r}"
-                  )
-          for key, entry in artifacts.items():
-              if not isinstance(entry, dict):
-                  raise SystemExit(f"manifest.json artifact {key} is not an object")
-              filename = entry.get("filename")
-              if not isinstance(filename, str) or filename not in assets:
-                  raise SystemExit(
-                      f"manifest.json artifact {key} references missing draft asset {filename!r}"
-                  )
-              asset = assets[filename]
-              expected_size = entry.get("size")
-              actual_size = asset.get("size")
-              if (
-                  type(expected_size) is not int
-                  or type(actual_size) is not int
-                  or actual_size != expected_size
-              ):
-                  raise SystemExit(
-                      f"draft asset {filename} size mismatch for {key}: "
-                      f"draft={actual_size!r}, manifest={expected_size!r}"
-                  )
-              expected_sha256 = entry.get("sha256")
-              actual_digest = asset.get("digest")
-              if (
-                  not isinstance(expected_sha256, str)
-                  or not isinstance(actual_digest, str)
-                  or actual_digest.lower() != f"sha256:{expected_sha256.lower()}"
-              ):
-                  raise SystemExit(
-                      f"draft asset {filename} digest mismatch for {key}: "
-                      f"draft={actual_digest!r}, manifest=sha256:{expected_sha256!r}"
-                  )
-          body = release.get("body") or ""
-          if expected_prerelease and "neha deployment backup" not in body:
-              raise SystemExit(
-                  "a Beta release needs the preview backup warning and neha deployment backup command"
-              )
-          if not body.strip():
-              raise SystemExit(f"release {tag} has no release notes")
-          print(f"verified {len(expected)} assets, signed manifest, and release notes for {tag}")
-          PY
+          python3 scripts/verify_release_draft.py \
+            --release-json "$RUNNER_TEMP/neha-release.json" \
+            --manifest "$manifest_dir/manifest.json" \
+            --tag "$TAG" \
+            --version "$VERSION" \
+            --prerelease "$PRERELEASE" \
+            --build-id "$BUILD_ID"
 
       - name: Set up Buildx
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -464,3 +346,20 @@ jobs:
             echo "- Channel flags: \`latest=$LATEST\`, \`beta=$BETA\`"
             echo "- Deployment dispatch requested: \`$NOTIFY_DEPLOY\`"
           } >> "$GITHUB_STEP_SUMMARY"
+
+  distribute-cdn:
+    name: Distribute release to CDN
+    needs: [promote]
+    if: vars.NEHA_RELEASE_BASE_URL != ''
+    permissions:
+      contents: read
+      actions: read
+    uses: $/.github/workflows/distribute-cdn.yml
+    with:
+      tag: ${{ needs.promote.outputs.tag }}
+      update_latest: true
+    secrets:
+      RELEASE_R2_BUCKET: ${{ secrets.RELEASE_R2_BUCKET }}
+      RELEASE_R2_ENDPOINT: ${{ secrets.RELEASE_R2_ENDPOINT }}
+      RELEASE_R2_ACCESS_KEY_ID: ${{ secrets.RELEASE_R2_ACCESS_KEY_ID }}
+      RELEASE_R2_SECRET_ACCESS_KEY: ${{ secrets.RELEASE_R2_SECRET_ACCESS_KEY }}

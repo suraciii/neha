@@ -6,9 +6,9 @@
 //! that keep a Computer consistent with the Bots assigned to it.
 
 use neha::record::{
-    Author, ComputerCreated, ComputerDeleted, ComputerGrantAdded, ComputerGrantRemoved,
-    ComputerRenamed, ComputerSharing, ComputerUpdated, Event, LocalExecutionPolicy,
-    LocalExecutionPolicySet,
+    Author, ComputerAppForegroundPolicySet, ComputerAppGrantRevoked, ComputerAppGrantSet,
+    ComputerCreated, ComputerDeleted, ComputerGrantAdded, ComputerGrantRemoved, ComputerRenamed,
+    ComputerSharing, ComputerUpdated, Event, LocalExecutionPolicy, LocalExecutionPolicySet,
 };
 
 use super::*;
@@ -218,6 +218,8 @@ where
     state.retain_first_use_allowed(|(_, _, computer)| *computer != data.computer);
     state.retain_owner_computer_allowed(|(_, computer)| *computer != data.computer);
     state.retain_screen_generations(|(computer, _), _| *computer != data.computer);
+    state.retain_run_app_access(|(_, computer, _)| *computer != data.computer);
+    state.retain_run_app_foreground(|(_, computer, _)| *computer != data.computer);
     // Every folder name reserved on the removed Computer goes with it; a
     // permanent row would keep a future Computer with the same identifier from
     // reusing its folders.
@@ -366,6 +368,91 @@ pub(super) fn apply_execution_policy_set<S: StateAccess>(
             !(*acting == owner && *computer == data.computer)
         });
     }
+    Ok(())
+}
+
+/// Records that a Local Computer's owner allowed one application on it.
+///
+/// A later set for the same application replaces its name and foreground
+/// reach while keeping the time the owner first allowed it. Only the owner of
+/// a Local Computer records one.
+pub(super) fn apply_app_grant_set<S: StateAccess>(
+    state: &mut S,
+    event: &Event,
+    data: ComputerAppGrantSet,
+) -> Result<(), String> {
+    let computer = state
+        .computer(&data.computer)
+        .ok_or("an application grant names an existing Computer")?;
+    if !matches!(event.author, Author::User(author) if author == computer.owner) {
+        return Err("a Computer's application grant comes from its owner".to_owned());
+    }
+    if computer.kind != "local" {
+        return Err("only a Local Computer records application grants".to_owned());
+    }
+    let view = state
+        .computer_mut(&data.computer)
+        .ok_or("an application grant names an existing Computer")?;
+    if let Some(grant) = view
+        .app_grants
+        .iter_mut()
+        .find(|grant| grant.app_id == data.app_id)
+    {
+        grant.app_name = data.app_name;
+        grant.allow_foreground = data.allow_foreground;
+    } else {
+        view.app_grants.push(ComputerAppGrantView {
+            app_id: data.app_id,
+            app_name: data.app_name,
+            allow_foreground: data.allow_foreground,
+            granted_at: event.at,
+        });
+    }
+    Ok(())
+}
+
+/// Records that a Local Computer's owner withdrew one application's grant.
+///
+/// Revoking an application with no grant changes nothing.
+pub(super) fn apply_app_grant_revoked<S: StateAccess>(
+    state: &mut S,
+    event: &Event,
+    data: ComputerAppGrantRevoked,
+) -> Result<(), String> {
+    let computer = state
+        .computer(&data.computer)
+        .ok_or("an application grant names an existing Computer")?;
+    if !matches!(event.author, Author::User(author) if author == computer.owner) {
+        return Err("a Computer's application grant removal comes from its owner".to_owned());
+    }
+    if computer.kind != "local" {
+        return Err("only a Local Computer records application grants".to_owned());
+    }
+    if let Some(view) = state.computer_mut(&data.computer) {
+        view.app_grants.retain(|grant| grant.app_id != data.app_id);
+    }
+    Ok(())
+}
+
+/// Records a Local Computer owner's choice of foreground consent policy.
+pub(super) fn apply_app_foreground_policy_set<S: StateAccess>(
+    state: &mut S,
+    event: &Event,
+    data: ComputerAppForegroundPolicySet,
+) -> Result<(), String> {
+    let computer = state
+        .computer(&data.computer)
+        .ok_or("a foreground policy names an existing Computer")?;
+    if !matches!(event.author, Author::User(author) if author == computer.owner) {
+        return Err("a Computer's foreground policy comes from its owner".to_owned());
+    }
+    if computer.kind != "local" {
+        return Err("only a Local Computer has a foreground consent policy".to_owned());
+    }
+    state
+        .computer_mut(&data.computer)
+        .ok_or("a foreground policy names an existing Computer")?
+        .require_foreground_consent = Some(data.require_foreground_consent);
     Ok(())
 }
 

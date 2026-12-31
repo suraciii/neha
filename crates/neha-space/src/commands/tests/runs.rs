@@ -1989,6 +1989,8 @@ fn screen_tools_need_a_worker_and_a_model_that_reads_images() {
         supports_full_access: false,
         supports_cwd: false,
         execution_policy: None,
+        app_grants: Vec::new(),
+        require_foreground_consent: None,
         update_policy: None,
         path_style: Default::default(),
         sandboxed: None,
@@ -4105,6 +4107,7 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
         web_search: None,
         visible_text_seen: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         steer_preempt_debounce: neha_bot::run::journal::DEFAULT_STEER_PREEMPT_DEBOUNCE,
+        task_reminder: Default::default(),
     };
     let action = Id::new();
     recorder
@@ -11189,6 +11192,7 @@ async fn non_owner_acting_user_cannot_accept_take_control_but_can_decline_not_no
             run: run_id,
             request: control_request,
             take_control: true,
+            handled: None,
         },
     )
     .await
@@ -11218,6 +11222,7 @@ async fn non_owner_acting_user_cannot_accept_take_control_but_can_decline_not_no
             run: run_id,
             request: control_request,
             take_control: false,
+            handled: None,
         },
     )
     .await

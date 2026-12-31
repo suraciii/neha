@@ -12,7 +12,7 @@ import type {
   Model,
   Provider,
 } from "@/shared/api";
-import { COMPANION_START_VOICE_EVENT } from "@/shared/desktop";
+import { cancelCompanionStartRequest, requestCompanionStart } from "@/shared/desktop";
 import { api } from "@/shared/http";
 import { setLocale, t } from "@/shared/i18n";
 import type {
@@ -349,6 +349,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  cancelCompanionStartRequest("voice");
+  cancelCompanionStartRequest("dictation");
   cleanup();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();
@@ -844,31 +846,19 @@ describe("the composer's voice conversation entry", () => {
     expect(screen.view.queryByRole("button", { name: "Stop" })).toBeNull();
   });
 
-  it("acknowledges a Companion start event after opening the Dock", async () => {
+  it("acknowledges a Companion start request after opening the Dock", async () => {
     const screen = mount();
     const handled = vi.fn();
-    flush(() =>
-      window.dispatchEvent(
-        new CustomEvent(COMPANION_START_VOICE_EVENT, {
-          detail: { botId: "b1", onHandled: handled },
-        }),
-      ),
-    );
+    flush(() => requestCompanionStart("voice", "b1", { onHandled: handled }));
     await waitFor(() => expect(handled).toHaveBeenCalledTimes(1));
     expect(opened).toHaveLength(1);
     expect(screen.view.getByRole("button", { name: "Hang up" })).toBeTruthy();
   });
 
-  it("restarts a failed voice session on a Companion start event while leaving a live session alone", async () => {
+  it("restarts a failed voice session on a Companion start request while leaving a live session alone", async () => {
     const screen = mount();
     const firstHandled = vi.fn();
-    flush(() =>
-      window.dispatchEvent(
-        new CustomEvent(COMPANION_START_VOICE_EVENT, {
-          detail: { botId: "b1", onHandled: firstHandled },
-        }),
-      ),
-    );
+    flush(() => requestCompanionStart("voice", "b1", { onHandled: firstHandled }));
     await waitFor(() => expect(firstHandled).toHaveBeenCalledTimes(1));
     expect(opened).toHaveLength(1);
     const first = latestSession();
@@ -877,13 +867,7 @@ describe("the composer's voice conversation entry", () => {
     // A live session stays untouched when another Companion start arrives.
     flush(() => callbacks.onPhase?.("listening"));
     const liveHandled = vi.fn();
-    flush(() =>
-      window.dispatchEvent(
-        new CustomEvent(COMPANION_START_VOICE_EVENT, {
-          detail: { botId: "b1", onHandled: liveHandled },
-        }),
-      ),
-    );
+    flush(() => requestCompanionStart("voice", "b1", { onHandled: liveHandled }));
     expect(liveHandled).toHaveBeenCalledTimes(1);
     expect(opened).toHaveLength(1);
     expect(first.session.hangUp).not.toHaveBeenCalled();
@@ -900,17 +884,39 @@ describe("the composer's voice conversation entry", () => {
     );
 
     const retryHandled = vi.fn();
-    flush(() =>
-      window.dispatchEvent(
-        new CustomEvent(COMPANION_START_VOICE_EVENT, {
-          detail: { botId: "b1", onHandled: retryHandled },
-        }),
-      ),
-    );
+    flush(() => requestCompanionStart("voice", "b1", { onHandled: retryHandled }));
     await waitFor(() => expect(opened).toHaveLength(2));
     expect(retryHandled).toHaveBeenCalledTimes(1);
     expect(first.session.hangUp).toHaveBeenCalled();
     expect(opened[1]?.session.start).toHaveBeenCalledTimes(1);
+    expect(screen.view.getByRole("button", { name: "Hang up" })).toBeTruthy();
+  });
+
+  it("delivers a queued Companion start for Bot B after switching away from Bot A without cancelling it", async () => {
+    const screen = mount();
+    // Start an active voice session on Bot A first so switching to Bot B triggers
+    // conversationKey cleanup in the same reactive flush.
+    const firstHandled = vi.fn();
+    flush(() => requestCompanionStart("voice", "b1", { onHandled: firstHandled }));
+    await waitFor(() => expect(firstHandled).toHaveBeenCalledTimes(1));
+    expect(opened).toHaveLength(1);
+    const botASession = latestSession().session;
+
+    // Queue a Companion start for Bot B while Composer still shows Bot A.
+    const secondHandled = vi.fn();
+    requestCompanionStart("voice", "b2", { onHandled: secondHandled });
+    expect(secondHandled).not.toHaveBeenCalled();
+
+    // Switch the same mounted Composer from Bot A -> Bot B.
+    flush(() => {
+      screen.setBot({ ...baseBot, id: "b2", name: "Beta", chat: "c2" });
+      screen.setChat({ ...baseChat, id: "c2", bot: "b2" });
+    });
+
+    await waitFor(() => expect(secondHandled).toHaveBeenCalledTimes(1));
+    expect(botASession.hangUp).toHaveBeenCalled();
+    expect(opened).toHaveLength(2);
+    expect(opened[1]?.options.chatId).toBe("c2");
     expect(screen.view.getByRole("button", { name: "Hang up" })).toBeTruthy();
   });
 

@@ -29,11 +29,12 @@ pub use bots::{
 };
 pub use collaboration::{
     BoardFileDeleteResult, BoardLibraryResult, BoardResult, BotBoardReadResult, BotCanvas,
-    BotContainerKind, BotTaskListResult, BotTaskReadResult, BotTaskView, BotThreadReadResult,
-    ChatOpenResult, GroupArchiveResult, GroupBotSubscribeResult, GroupCanvasSaveResult,
-    GroupCreateResult, GroupDeleteResult, GroupGrantRevokeResult, GroupGrantSetResult,
-    GroupLeaveResult, GroupMemberResult, GroupUpdateResult, LibraryPinSetResult, PageDeleteResult,
-    PageWriteResult, TaskCreateResult, TaskPromoteResult, TaskStateResult, TaskUpdateResult,
+    BotContainerKind, BotTaskListResult, BotTaskReadResult, BotTaskView, BotThreadListResult,
+    BotThreadReadResult, BotThreadSummary, ChatOpenResult, GroupArchiveResult,
+    GroupBotSubscribeResult, GroupCanvasSaveResult, GroupCreateResult, GroupDeleteResult,
+    GroupGrantRevokeResult, GroupGrantSetResult, GroupLeaveResult, GroupMemberResult,
+    GroupUpdateResult, LibraryPinSetResult, PageDeleteResult, PageWriteResult, TaskCreateResult,
+    TaskPromoteResult, TaskStateResult, TaskUpdateResult,
 };
 pub use mcp::{
     BotMcpResult, McpAddResult, McpAppAuthStatus, McpAppCallResult, McpAppConfirmationStatus,
@@ -153,6 +154,8 @@ macro_rules! with_command_results {
             "computer_set_update_policy" => $crate::state::ComputerView,
             "computer_apply_update" => $crate::state::ComputerView,
             "computer_execution_policy_set" => $crate::state::ComputerView,
+            "computer_app_grant_revoke" => $crate::state::ComputerView,
+            "computer_app_foreground_policy_set" => $crate::state::ComputerView,
             "computer_permission_request" => $crate::responses::ComputerPermissionRequestResult,
             "computer_mcp_config_get" => $crate::responses::ComputerMcpConfigResult,
             "computer_mcp_config_set" => $crate::responses::ComputerMcpConfigResult,
@@ -213,6 +216,7 @@ macro_rules! with_command_results {
             "task_show" => $crate::state::TaskView,
             "task_cancel" => $crate::responses::TaskStateResult,
             "task_reopen" => $crate::responses::TaskStateResult,
+            "task_complete" => $crate::responses::TaskStateResult,
             "board_create" => $crate::responses::BoardResult,
             "board_grant_set" => $crate::responses::BoardResult,
             "board_grant_revoke" => $crate::responses::BoardResult,

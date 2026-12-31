@@ -379,6 +379,7 @@ async fn load_hot_runtime_entities(
         .collect::<Result<Vec<_>, sqlx::Error>>()?;
 
     let has_update_policy = computers_have_update_policy_column(exec).await?;
+    let has_app_policy = computers_have_app_policy_columns(exec).await?;
     let mut computers_q = exec.sql();
     computers_q
         .push(
@@ -387,6 +388,11 @@ async fn load_hot_runtime_entities(
         )
         .push(if has_update_policy {
             ", update_policy"
+        } else {
+            ""
+        })
+        .push(if has_app_policy {
+            ", app_grants_json, require_foreground_consent"
         } else {
             ""
         })
@@ -411,6 +417,16 @@ async fn load_hot_runtime_entities(
                 screen_geometry: row.get_opt_str("screen_geometry")?,
                 update_policy: if has_update_policy {
                     row.get_opt_str("update_policy")?
+                } else {
+                    None
+                },
+                app_grants_json: if has_app_policy {
+                    row.get_opt_str("app_grants_json")?
+                } else {
+                    None
+                },
+                require_foreground_consent: if has_app_policy {
+                    row.get_opt_int("require_foreground_consent")?
                 } else {
                     None
                 },
@@ -1292,6 +1308,39 @@ async fn computers_have_update_policy_column(exec: &mut DbExec<'_>) -> Result<bo
         q.push(
             "SELECT EXISTS (SELECT 1 FROM pragma_table_info('computers') \
              WHERE name = 'update_policy')",
+        );
+    }
+    Ok(exec.fetch_bool(q).await?)
+}
+
+/// Whether `computers` carries the schema 82 `app_grants_json` and
+/// `require_foreground_consent` columns.
+///
+/// The offline migrator reads schema 81 sources with this build. A missing
+/// column pair means every Computer keeps no application grants and asks
+/// before bringing an application to the foreground until a new policy event
+/// is projected; it must not force a rebuild or refuse the source.
+async fn computers_have_app_policy_columns(exec: &mut DbExec<'_>) -> Result<bool, StoreError> {
+    let mut q = exec.sql();
+    if exec.dialect().is_postgres() {
+        q.push(
+            "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a \
+             JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = current_schema() AND c.relname = 'computers' \
+             AND a.attname = 'app_grants_json' AND NOT a.attisdropped) \
+             AND EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a \
+             JOIN pg_catalog.pg_class c ON c.oid = a.attrelid \
+             JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+             WHERE n.nspname = current_schema() AND c.relname = 'computers' \
+             AND a.attname = 'require_foreground_consent' AND NOT a.attisdropped)",
+        );
+    } else {
+        q.push(
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_info('computers') \
+             WHERE name = 'app_grants_json') \
+             AND EXISTS (SELECT 1 FROM pragma_table_info('computers') \
+             WHERE name = 'require_foreground_consent')",
         );
     }
     Ok(exec.fetch_bool(q).await?)

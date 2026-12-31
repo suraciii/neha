@@ -454,6 +454,16 @@ impl RunSpace {
             .expect("a Run identifier")
     }
 
+    /// Adjusts the Bot's configured Model window so compaction tests can cross
+    /// the soft line without allocating hundreds of kilobytes of filler.
+    fn set_model_window(&self, context_limit: u32, max_output: u32) {
+        let mut state = self.space.plane.state.write().unwrap();
+        let model = state.bots[&self.bot].model.expect("the Bot has a Model");
+        let view = state.models.get_mut(&model).expect("the Model exists");
+        view.context_limit = context_limit;
+        view.max_output = max_output;
+    }
+
     async fn shutdown(self) {
         self.space.plane.runs.stop();
         self.space.plane.runs.shutdown().await;
@@ -518,14 +528,29 @@ async fn a_message_locale_reaches_its_queued_run_and_unknown_tags_are_ignored() 
 /// Waits until a Run reaches a terminal status and returns its view.
 async fn wait_run_terminal(space: &TestSpace, run: Id) -> RunView {
     let reader = space.plane.store.reader();
+    let changed = Arc::new(tokio::sync::Notify::new());
+    let signal = Arc::clone(&changed);
+    space
+        .plane
+        .store
+        .add_commit_observer(Arc::new(move |events: &[neha::record::Event]| {
+            if events.iter().any(|event| {
+                event.kind == EventKind::RunFinished && event.data.get("run") == Some(&json!(run))
+            }) {
+                signal.notify_one();
+            }
+        }));
     let outcome = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
+            let notified = changed.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             if let Some(view) = reader.run_by_id(run).await.ok().flatten()
                 && view.status.is_terminal()
             {
                 return view;
             }
-            tokio::task::yield_now().await;
+            let _ = tokio::time::timeout(Duration::from_millis(5), notified).await;
         }
     })
     .await;
@@ -609,7 +634,7 @@ async fn a_panicking_pump_clears_its_active_run_and_the_next_message_starts_a_ne
             if running && marker_cleared && pump_finished {
                 return;
             }
-            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await
@@ -709,7 +734,7 @@ async fn immediate_wake_during_or_right_after_pump_panic_never_strands_the_next_
                 if started && marker_cleared {
                     return;
                 }
-                tokio::task::yield_now().await;
+                tokio::time::sleep(Duration::from_millis(5)).await;
             }
         })
         .await
@@ -834,8 +859,24 @@ async fn tool_call_then_answer_provider() -> (String, Arc<AtomicUsize>, tokio::t
 
 /// Waits until a Run holds `wanted` in Hot state and returns its view.
 async fn wait_run_status(space: &TestSpace, run: Id, wanted: RunStatus) -> RunView {
+    let changed = Arc::new(tokio::sync::Notify::new());
+    let signal = Arc::clone(&changed);
+    space
+        .plane
+        .store
+        .add_commit_observer(Arc::new(move |events: &[neha::record::Event]| {
+            if events
+                .iter()
+                .any(|event| event.data.get("run") == Some(&json!(run)))
+            {
+                signal.notify_one();
+            }
+        }));
     let outcome = tokio::time::timeout(Duration::from_secs(10), async {
         loop {
+            let notified = changed.notified();
+            tokio::pin!(notified);
+            notified.as_mut().enable();
             let found = {
                 space
                     .plane
@@ -848,7 +889,7 @@ async fn wait_run_status(space: &TestSpace, run: Id, wanted: RunStatus) -> RunVi
             if let Some(view) = found {
                 return view;
             }
-            tokio::task::yield_now().await;
+            let _ = tokio::time::timeout(Duration::from_millis(5), notified).await;
         }
     })
     .await;
@@ -1473,10 +1514,13 @@ async fn subagent_stop_aborts_an_in_flight_subagent_stream() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_successful_run_triggers_a_background_pre_compaction_that_commits_a_summary() {
     let fixture = RunSpace::open().await;
-    // ~40k tokens per turn: the second request stays below the 102,400-token
-    // pressure threshold while the post-run history crosses the 79,872-token
-    // soft line (78% of it).
-    let filler = "context ".repeat(20_000);
+    // Shrink the window (32k context / 2,048 max_output -> 25,600 pressure
+    // threshold, 19,968 soft line). With the ~6k system-prompt + built-in tool
+    // baseline, ~7.5k tokens per turn keeps turn 1 (~13.5k) well below the soft
+    // line and turn 2 (~21k) strictly between the soft line and pressure
+    // threshold while shrinking filler ~5.3x from 160 KB to 30 KB per turn.
+    fixture.set_model_window(32_000, 2_048);
+    let filler = "context ".repeat(3_750);
     let first = fixture.send(&format!("first turn {filler}")).await;
     wait_run_terminal(&fixture.space, first).await;
     fixture
@@ -1531,7 +1575,8 @@ async fn a_successful_run_triggers_a_background_pre_compaction_that_commits_a_su
 #[tokio::test(flavor = "multi_thread")]
 async fn a_background_pre_compaction_records_the_notes_its_silent_flush_found() {
     let fixture = RunSpace::open_with_note_flush().await;
-    let filler = "context ".repeat(20_000);
+    fixture.set_model_window(32_000, 2_048);
+    let filler = "context ".repeat(3_750);
     let first = fixture.send(&format!("first turn {filler}")).await;
     wait_run_terminal(&fixture.space, first).await;
     fixture
@@ -2303,8 +2348,8 @@ async fn a_frozen_delegated_account_drops_staged_and_skips_background_compaction
         "id": model,
         "provider": provider,
         "name": "atlas",
-        "context_limit": 128_000,
-        "max_output": 8_192,
+        "context_limit": 32_000,
+        "max_output": 2_048,
         "reads_images": false,
         "thinks": false,
         "tools": true,
@@ -2333,7 +2378,7 @@ async fn a_frozen_delegated_account_drops_staged_and_skips_background_compaction
     };
 
     // Turn 1: completes while Account is active.
-    let filler = "context ".repeat(20_000);
+    let filler = "context ".repeat(3_750);
     let first = fixture.send(&format!("first turn {filler}")).await;
     wait_run_terminal(&fixture.space, first).await;
     fixture

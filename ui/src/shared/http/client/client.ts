@@ -272,7 +272,20 @@ export interface UploadFileOptions {
 interface TransportOptions {
   /** Repeat the request on a handoff or a network failure; only for safe requests. */
   retry?: boolean;
+  /**
+   * Per-attempt timeout. Omitted uses the ordinary 15-second default; `null`
+   * leaves the request without a fixed total timeout (for file uploads, whose
+   * progress path owns its own idle timeout instead).
+   */
+  timeoutMs?: number | null;
 }
+
+/** A Boot read must answer quickly so an unreachable Space reaches Offline. */
+export const BOOT_REQUEST_TIMEOUT_MS = 8_000;
+/** An ordinary request is bounded so a stalled connection cannot hang forever. */
+export const REQUEST_TIMEOUT_MS = 15_000;
+/** A file upload may take as long as it makes progress; this is the quiet gap that fails it. */
+export const UPLOAD_IDLE_TIMEOUT_MS = 30_000;
 
 // A rolling deployment may answer with one of these while another node takes
 // over; none of them carries the request's outcome.
@@ -315,27 +328,79 @@ function isAbortError(error: unknown): boolean {
   );
 }
 
+interface AttemptSignal {
+  signal: AbortSignal | undefined;
+  timedOut: () => boolean;
+  cleanup: () => void;
+}
+
+// One attempt's signal: the caller's signal and this attempt's timeout combined,
+// so a slow attempt aborts without cancelling the caller's own work.
+function attemptSignal(
+  caller: AbortSignal | null | undefined,
+  timeoutMs: number | null,
+): AttemptSignal {
+  if (timeoutMs === null) {
+    return { signal: caller ?? undefined, timedOut: () => false, cleanup: () => {} };
+  }
+  if (caller?.aborted) {
+    return { signal: caller, timedOut: () => false, cleanup: () => {} };
+  }
+  const controller = new AbortController();
+  let timedOut = false;
+  const onAbort = () => controller.abort(abortReason(caller as AbortSignal));
+  caller?.addEventListener("abort", onAbort, { once: true });
+  const timer = setTimeout(() => {
+    timedOut = true;
+    controller.abort(new DOMException("The request timed out.", "TimeoutError"));
+  }, timeoutMs);
+  return {
+    signal: controller.signal,
+    timedOut: () => timedOut,
+    cleanup: () => {
+      clearTimeout(timer);
+      caller?.removeEventListener("abort", onAbort);
+    },
+  };
+}
+
 /**
  * Fetches, repeating a request the Space can safely answer twice when a
- * handoff status or a network failure interrupts it. The final response is
- * returned untouched, so its parsing and `ApiError` stay the caller's.
+ * handoff status or a network failure interrupts it. Each attempt has its own
+ * timeout combined with the caller's signal; the timeout stays active while
+ * the caller consumes the response body and is released by its cleanup.
  */
-async function fetchWithRetry(path: string, init: RequestInit, retries: number): Promise<Response> {
-  const signal = init.signal;
-  let attempt = 0;
-  for (;;) {
+async function fetchWithRetry(
+  path: string,
+  init: RequestInit,
+  retries: number,
+  timeoutMs: number | null,
+): Promise<{ response: Response; cleanup: () => void }> {
+  const caller = init.signal;
+  for (let attempt = 0; ; attempt += 1) {
+    if (caller?.aborted) throw abortReason(caller);
+    const gate = attemptSignal(caller, timeoutMs);
+    let response: Response;
     try {
-      const response = await fetch(path, init);
-      if (attempt >= retries || !RETRYABLE_STATUS.has(response.status)) return response;
+      response = await fetch(path, { ...init, signal: gate.signal });
+    } catch (error) {
+      gate.cleanup();
+      // A cancelled or timed-out request is the caller's decision, not a handoff.
+      if (attempt >= retries || caller?.aborted || gate.timedOut() || isAbortError(error)) {
+        throw error;
+      }
+      await pause(retryDelayMs(), caller);
+      continue;
+    }
+    if (attempt < retries && RETRYABLE_STATUS.has(response.status)) {
       // Release the discarded handoff response body before retrying or failing.
       void response.body?.cancel().catch(() => undefined);
-    } catch (error) {
-      // A cancelled or timed-out request is the caller's decision, not a handoff.
-      if (attempt >= retries || signal?.aborted || isAbortError(error)) throw error;
+      gate.cleanup();
+      if (caller?.aborted) throw abortReason(caller);
+      await pause(retryDelayMs(), caller);
+      continue;
     }
-    if (signal?.aborted) throw abortReason(signal);
-    attempt += 1;
-    await pause(retryDelayMs(), signal);
+    return { response, cleanup: gate.cleanup };
   }
 }
 
@@ -352,7 +417,24 @@ function sendFileXhr(
     xhr.open("POST", path, true);
     xhr.withCredentials = true;
     xhr.setRequestHeader("content-type", mediaType);
+    let idleTimer: ReturnType<typeof setTimeout> | null = null;
+    let timedOut = false;
+    const clearIdle = () => {
+      if (idleTimer !== null) {
+        clearTimeout(idleTimer);
+        idleTimer = null;
+      }
+    };
+    const resetIdle = () => {
+      clearIdle();
+      idleTimer = setTimeout(() => {
+        idleTimer = null;
+        timedOut = true;
+        xhr.abort();
+      }, UPLOAD_IDLE_TIMEOUT_MS);
+    };
     const cleanup = () => {
+      clearIdle();
       signal?.removeEventListener("abort", onAbort);
     };
     const onAbort = () => {
@@ -361,12 +443,15 @@ function sendFileXhr(
       reject(abortReason(signal as AbortSignal));
     };
     signal?.addEventListener("abort", onAbort, { once: true });
+    resetIdle();
     xhr.upload.addEventListener("progress", (event) => {
+      resetIdle();
       const total = event.lengthComputable && event.total > 0 ? event.total : file.size;
       if (total > 0) {
         options.onProgress?.({ loaded: Math.min(event.loaded, total), total });
       }
     });
+    xhr.addEventListener("progress", resetIdle);
     xhr.addEventListener("load", () => {
       cleanup();
       resolve({ status: xhr.status, text: xhr.responseText ?? "" });
@@ -378,9 +463,11 @@ function sendFileXhr(
     xhr.addEventListener("abort", () => {
       cleanup();
       reject(
-        signal?.aborted
-          ? abortReason(signal)
-          : new DOMException("The operation was aborted.", "AbortError"),
+        timedOut
+          ? new DOMException("The upload timed out.", "TimeoutError")
+          : signal?.aborted
+            ? abortReason(signal)
+            : new DOMException("The operation was aborted.", "AbortError"),
       );
     });
     xhr.send(file);
@@ -444,7 +531,8 @@ export async function apiRequest<T>(
   // default. A method with side effects only repeats when its caller says the
   // Space dedupes it.
   const retries = (options?.retry ?? (method === "GET" || method === "HEAD")) ? MAX_RETRIES : 0;
-  const response = await fetchWithRetry(
+  const timeoutMs = options?.timeoutMs === undefined ? REQUEST_TIMEOUT_MS : options.timeoutMs;
+  const { response, cleanup } = await fetchWithRetry(
     path,
     {
       ...init,
@@ -452,20 +540,28 @@ export async function apiRequest<T>(
       headers,
     },
     retries,
+    timeoutMs,
   );
-  if (!response.ok) {
-    let body: ApiErrorBody = { code: "http_error", message: `Request failed (${response.status})` };
-    try {
-      body = (await response.json()) as ApiErrorBody;
-    } catch {
-      // The auth endpoints can answer with a plain-text rejection.
+  try {
+    if (!response.ok) {
+      let body: ApiErrorBody = {
+        code: "http_error",
+        message: `Request failed (${response.status})`,
+      };
+      try {
+        body = (await response.json()) as ApiErrorBody;
+      } catch {
+        // The auth endpoints can answer with a plain-text rejection.
+      }
+      throw new ApiError(response.status, body.code, body.message, body);
     }
-    throw new ApiError(response.status, body.code, body.message, body);
+    if (response.status === 204) return null as T;
+    const text = await response.text();
+    if (text === "") return null as T;
+    return JSON.parse(text) as T;
+  } finally {
+    cleanup();
   }
-  if (response.status === 204) return null as T;
-  const text = await response.text();
-  if (text === "") return null as T;
-  return JSON.parse(text) as T;
 }
 
 export async function apiRequestVoid(path: string, init?: RequestInit): Promise<void> {
@@ -475,19 +571,31 @@ export async function apiRequestVoid(path: string, init?: RequestInit): Promise<
   if (method !== "GET" && method !== "HEAD" && typeof window !== "undefined") {
     headers.set("Origin", window.location.origin);
   }
-  const response = await fetch(path, {
-    ...init,
-    credentials: "include",
-    headers,
-  });
-  if (!response.ok) {
-    let body: ApiErrorBody = { code: "http_error", message: `Request failed (${response.status})` };
-    try {
-      body = (await response.json()) as ApiErrorBody;
-    } catch {
-      // A refusal without a body still carries its status.
+  const { response, cleanup } = await fetchWithRetry(
+    path,
+    {
+      ...init,
+      credentials: "include",
+      headers,
+    },
+    0,
+    REQUEST_TIMEOUT_MS,
+  );
+  try {
+    if (!response.ok) {
+      let body: ApiErrorBody = {
+        code: "http_error",
+        message: `Request failed (${response.status})`,
+      };
+      try {
+        body = (await response.json()) as ApiErrorBody;
+      } catch {
+        // A refusal without a body still carries its status.
+      }
+      throw new ApiError(response.status, body.code, body.message, body);
     }
-    throw new ApiError(response.status, body.code, body.message, body);
+  } finally {
+    cleanup();
   }
 }
 
@@ -536,12 +644,16 @@ let prefetchedMe: Promise<Account> | null = null;
 
 export function prefetchSpaceBoot(includeMe: boolean): void {
   if (prefetchedSpaceBootstrap === null) {
-    const request = apiRequest<SpaceBootstrap>(spaceEndpoints.spaceBootstrap);
+    const request = apiRequest<SpaceBootstrap>(spaceEndpoints.spaceBootstrap, undefined, {
+      timeoutMs: BOOT_REQUEST_TIMEOUT_MS,
+    });
     void request.catch(() => {});
     prefetchedSpaceBootstrap = request;
   }
   if (includeMe && prefetchedMe === null) {
-    const request = apiRequest<Account>(spaceEndpoints.me);
+    const request = apiRequest<Account>(spaceEndpoints.me, undefined, {
+      timeoutMs: BOOT_REQUEST_TIMEOUT_MS,
+    });
     void request.catch(() => {});
     prefetchedMe = request;
   }
@@ -559,7 +671,9 @@ export const api = {
       prefetchedMe = null;
       return pending;
     }
-    return apiRequest<Account>(spaceEndpoints.me);
+    return apiRequest<Account>(spaceEndpoints.me, undefined, {
+      timeoutMs: BOOT_REQUEST_TIMEOUT_MS,
+    });
   },
   spaceBootstrap: () => {
     if (prefetchedSpaceBootstrap !== null) {
@@ -567,9 +681,14 @@ export const api = {
       prefetchedSpaceBootstrap = null;
       return pending;
     }
-    return apiRequest<SpaceBootstrap>(spaceEndpoints.spaceBootstrap);
+    return apiRequest<SpaceBootstrap>(spaceEndpoints.spaceBootstrap, undefined, {
+      timeoutMs: BOOT_REQUEST_TIMEOUT_MS,
+    });
   },
-  deploymentConfig: () => apiRequest<DeploymentConfig>(hostEndpoints.config),
+  deploymentConfig: () =>
+    apiRequest<DeploymentConfig>(hostEndpoints.config, undefined, {
+      timeoutMs: BOOT_REQUEST_TIMEOUT_MS,
+    }),
   hostMe: () => apiRequest<HostMe>(hostEndpoints.me),
   // The external identities this Account linked, oldest first. Linking one is
   // a browser navigation: the answer names the provider URL to hand the
@@ -880,8 +999,8 @@ export const api = {
     options?: UploadFileOptions,
   ): Promise<FileSummary> => {
     const path = `${spaceEndpoints.chatsByChatFiles(chat)}?${new URLSearchParams({ name, media_type: mediaType })}`;
-    if (options?.onProgress !== undefined && typeof XMLHttpRequest !== "undefined") {
-      return uploadFileWithProgress(path, file, mediaType, options);
+    if (typeof XMLHttpRequest !== "undefined") {
+      return uploadFileWithProgress(path, file, mediaType, options ?? {});
     }
     return apiRequest<FileSummary>(
       path,
@@ -892,8 +1011,10 @@ export const api = {
         ...(options?.signal === undefined ? {} : { signal: options.signal }),
       },
       // The Space records an upload by (sha256, name, media_type), so repeating
-      // one is safe even though the method is POST.
-      { retry: true },
+      // one is safe even though the method is POST. A file upload is not bound
+      // by the ordinary 15-second request timeout: the progress path above owns
+      // the idle-progress timeout, and a large file may legitimately take long.
+      { retry: true, timeoutMs: null },
     );
   },
   // The Space resolves which speech-to-text Models this reader can use. The

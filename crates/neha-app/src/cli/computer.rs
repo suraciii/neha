@@ -16,6 +16,7 @@ use neha_space_api::responses::{
     ComputerAdminInventory, ComputerAdminRow, ComputerCapability, ComputerDeleteResult,
     ComputerGrantResult, ComputerMachineResult, ComputerResetResult, ControlReleaseResult,
 };
+use serde_json::{Value, json};
 
 use super::resolve::{confirm_destructive, resolve_bot, resolve_computer};
 use super::{escape_text, format_compute_credits_price, format_compute_price, format_duration};
@@ -47,6 +48,37 @@ impl From<PolicyValue> for LocalExecutionPolicy {
             PolicyValue::AskEvery => Self::AskEvery,
         }
     }
+}
+
+/// Per-application consent operations under `neha computer apps`.
+#[derive(Subcommand)]
+pub(super) enum AppsCommand {
+    /// List the applications you allowed on a Local Computer.
+    List {
+        /// The Local Computer identifier or exact name.
+        computer: String,
+        /// Print the application grants as JSON.
+        #[arg(long)]
+        json: bool,
+    },
+    /// Withdraw one application's standing grant.
+    Revoke {
+        /// The Local Computer identifier or exact name.
+        computer: String,
+        /// The application's canonical id from `apps list`.
+        app_id: String,
+    },
+    /// Choose whether allowed applications ask before taking focus.
+    Foreground {
+        /// The Local Computer identifier or exact name.
+        computer: String,
+        /// Ask before bringing an application to the foreground.
+        #[arg(long, conflicts_with = "allow")]
+        ask: bool,
+        /// Let already-allowed applications come to the foreground without asking.
+        #[arg(long, conflicts_with = "ask")]
+        allow: bool,
+    },
 }
 
 /// One Hosted Computer desktop resolution named on the command line.
@@ -193,6 +225,11 @@ pub(super) enum ComputerCommand {
         /// allow | ask-first | ask-every
         #[arg(value_name = "POLICY")]
         policy: PolicyValue,
+    },
+    /// List or revoke application grants, or choose foreground consent.
+    Apps {
+        #[command(subcommand)]
+        command: AppsCommand,
     },
     /// Rename a Computer you own.
     Rename {
@@ -741,6 +778,61 @@ pub(super) async fn run(command: ComputerCommand) -> Result<()> {
                 policy.as_str()
             );
         }
+        ComputerCommand::Apps { command } => {
+            let credential = Credential::load()?;
+            match command {
+                AppsCommand::List { computer, json } => {
+                    let computer = resolve_computer(&credential, &computer).await?;
+                    let view = load_computer_view(&credential, computer).await?;
+                    if json {
+                        println!("{}", serde_json::to_string_pretty(&apps_list_json(&view))?);
+                    } else {
+                        print!("{}", apps_list_text(&view));
+                    }
+                }
+                AppsCommand::Revoke { computer, app_id } => {
+                    let computer = resolve_computer(&credential, &computer).await?;
+                    let result: ComputerView = client::command_typed(
+                        &credential,
+                        CommandCall::ComputerAppGrantRevoke {
+                            computer,
+                            app_id: app_id.clone(),
+                        },
+                    )
+                    .await?;
+                    println!(
+                        "Revoked application {} on Computer {} ({}).",
+                        escape_text(&app_id),
+                        result.id,
+                        escape_text(&result.name)
+                    );
+                }
+                AppsCommand::Foreground {
+                    computer,
+                    ask,
+                    allow,
+                } => {
+                    if ask == allow {
+                        bail!("computer apps foreground needs exactly one of --ask or --allow");
+                    }
+                    let computer = resolve_computer(&credential, &computer).await?;
+                    let result: ComputerView = client::command_typed(
+                        &credential,
+                        CommandCall::ComputerAppForegroundPolicySet {
+                            computer,
+                            require_foreground_consent: ask,
+                        },
+                    )
+                    .await?;
+                    println!(
+                        "Computer {} ({}) will {} before an allowed application comes to the foreground.",
+                        result.id,
+                        escape_text(&result.name),
+                        if ask { "ask" } else { "not ask" }
+                    );
+                }
+            }
+        }
         ComputerCommand::Ssh { command } => ssh::run(command).await?,
         ComputerCommand::Service { command } => service::run(command)?,
         ComputerCommand::Reset { computer } => {
@@ -1030,6 +1122,72 @@ fn local_computer_lines(view: &ComputerView) -> Vec<String> {
         .execution_policy
         .unwrap_or(LocalExecutionPolicy::AskFirst);
     vec![format!("  Execution policy: {}", policy.as_str())]
+}
+
+/// Loads the owner's current Computer view after name resolution.
+async fn load_computer_view(credential: &Credential, computer: Id) -> Result<ComputerView> {
+    let computers: Vec<ComputerView> =
+        client::command_typed(credential, CommandCall::ComputerList).await?;
+    computers
+        .into_iter()
+        .find(|view| view.id == computer)
+        .context("the Computer is no longer listed")
+}
+
+/// The status word one application grant shows in a terminal.
+fn app_grant_status(allow_foreground: bool) -> &'static str {
+    if allow_foreground {
+        "foreground"
+    } else {
+        "background"
+    }
+}
+
+/// The structured `apps list --json` answer, including the derived status.
+fn apps_list_json(view: &ComputerView) -> Value {
+    json!({
+        "computer": view.id,
+        "computer_name": view.name,
+        "require_foreground_consent": view.require_foreground_consent.unwrap_or(true),
+        "apps": view.app_grants.iter().map(|grant| json!({
+            "app_id": grant.app_id,
+            "app_name": grant.app_name,
+            "status": app_grant_status(grant.allow_foreground),
+            "allow_foreground": grant.allow_foreground,
+            "granted_at": grant.granted_at.to_string(),
+        })).collect::<Vec<_>>(),
+    })
+}
+
+/// The human-readable `apps list` answer.
+fn apps_list_text(view: &ComputerView) -> String {
+    let policy_line = if view.require_foreground_consent.unwrap_or(true) {
+        "Foreground policy: ask before switching\n"
+    } else {
+        "Foreground policy: allow without asking\n"
+    };
+    if view.app_grants.is_empty() {
+        return format!(
+            "No applications are allowed on Computer {} ({}).\n{policy_line}",
+            view.id,
+            escape_text(&view.name)
+        );
+    }
+    let mut text = format!(
+        "Allowed applications on Computer {} ({}):\n{policy_line}",
+        view.id,
+        escape_text(&view.name)
+    );
+    for grant in &view.app_grants {
+        text.push_str(&format!(
+            "  {} [{}] · {} · granted {}\n",
+            escape_text(&grant.app_name),
+            escape_text(&grant.app_id),
+            app_grant_status(grant.allow_foreground),
+            grant.granted_at
+        ));
+    }
+    text
 }
 
 /// Formats one line per background process.
@@ -1443,6 +1601,7 @@ mod tests {
     use neha::time::Timestamp;
     use neha_record::state::{ComputerView, SshStatus};
     use neha_space_api::responses::ComputerCapability;
+    use serde_json::json;
 
     use super::{
         ComputerCommand, LocalExecutionPolicy, ProcessCommand, computer_phase, computer_row,
@@ -1489,6 +1648,8 @@ mod tests {
             supports_full_access: true,
             supports_cwd: true,
             execution_policy: None,
+            app_grants: Vec::new(),
+            require_foreground_consent: None,
             update_policy: None,
             path_style: PathStyle::Posix,
             sandboxed: None,
@@ -2216,5 +2377,134 @@ mod tests {
         assert!(!stdout.contains('\u{fffd}'), "{stdout}");
         assert!(stderr.contains("12 bytes"), "{stderr}");
         assert!(stderr.contains("end of the retained output"), "{stderr}");
+    }
+
+    #[test]
+    fn application_commands_parse_and_list_shows_each_grants_reach() {
+        let mut view = computer("local", "Laptop");
+        let computer = Id::new();
+        let Top::Computer {
+            command: ComputerCommand::Apps { command },
+        } = Cli::try_parse_from([
+            "neha",
+            "computer",
+            "apps",
+            "list",
+            &computer.to_string(),
+            "--json",
+        ])
+        .unwrap()
+        .command
+        else {
+            panic!("expected an apps list command");
+        };
+        assert!(matches!(
+            command,
+            super::AppsCommand::List { json: true, .. }
+        ));
+
+        let Top::Computer {
+            command: ComputerCommand::Apps { command },
+        } = Cli::try_parse_from([
+            "neha",
+            "computer",
+            "apps",
+            "revoke",
+            &computer.to_string(),
+            "com.example.notes",
+        ])
+        .unwrap()
+        .command
+        else {
+            panic!("expected an apps revoke command");
+        };
+        assert!(matches!(
+            command,
+            super::AppsCommand::Revoke { app_id, .. } if app_id == "com.example.notes"
+        ));
+
+        for flag in ["--ask", "--allow"] {
+            let Top::Computer {
+                command: ComputerCommand::Apps { command },
+            } = Cli::try_parse_from([
+                "neha",
+                "computer",
+                "apps",
+                "foreground",
+                &computer.to_string(),
+                flag,
+            ])
+            .unwrap()
+            .command
+            else {
+                panic!("expected an apps foreground command");
+            };
+            assert!(matches!(
+                command,
+                super::AppsCommand::Foreground { ask, allow, .. }
+                    if ask == (flag == "--ask") && allow == (flag == "--allow")
+            ));
+        }
+        assert!(
+            Cli::try_parse_from([
+                "neha",
+                "computer",
+                "apps",
+                "foreground",
+                &computer.to_string(),
+                "--ask",
+                "--allow",
+            ])
+            .is_err()
+        );
+
+        view.app_grants = vec![
+            neha_record::state::ComputerAppGrantView {
+                app_id: "com.example.notes".to_owned(),
+                app_name: "Notes".to_owned(),
+                allow_foreground: false,
+                granted_at: Timestamp::UNIX_EPOCH,
+            },
+            neha_record::state::ComputerAppGrantView {
+                app_id: "com.example.chrome".to_owned(),
+                app_name: "Chrome".to_owned(),
+                allow_foreground: true,
+                granted_at: Timestamp::UNIX_EPOCH,
+            },
+        ];
+        let text = super::apps_list_text(&view);
+        assert!(
+            text.contains("Notes [com.example.notes] · background"),
+            "{text}"
+        );
+        assert!(
+            text.contains("Chrome [com.example.chrome] · foreground"),
+            "{text}"
+        );
+        assert!(text.contains("granted "), "{text}");
+        assert_eq!(
+            super::apps_list_json(&view),
+            json!({
+                "computer": view.id,
+                "computer_name": "Laptop",
+                "require_foreground_consent": true,
+                "apps": [
+                    {
+                        "app_id": "com.example.notes",
+                        "app_name": "Notes",
+                        "status": "background",
+                        "allow_foreground": false,
+                        "granted_at": Timestamp::UNIX_EPOCH.to_string(),
+                    },
+                    {
+                        "app_id": "com.example.chrome",
+                        "app_name": "Chrome",
+                        "status": "foreground",
+                        "allow_foreground": true,
+                        "granted_at": Timestamp::UNIX_EPOCH.to_string(),
+                    },
+                ],
+            })
+        );
     }
 }

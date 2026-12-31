@@ -1,6 +1,6 @@
 import { flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { RunActivity, ToolAction, Usage } from "@/shared/api";
+import type { RunActivity, ToolAction, Usage, WindowPreviewView } from "@/shared/api";
 import { createRunActivity } from "./runActivity";
 import { failActivity, outcomeFrom, stopActivity } from "./runs";
 import { screenIntentOf } from "./screenIntent";
@@ -45,6 +45,105 @@ function shellAction(overrides: Partial<ToolAction> = {}): ToolAction {
     ...overrides,
   };
 }
+
+function preview(
+  id: string | null,
+  app_name: string,
+  updated_at: string,
+  window_title?: string,
+): WindowPreviewView {
+  return {
+    ...(id ? { id } : {}),
+    app_name,
+    ...(window_title ? { window_title } : {}),
+    state: "acted",
+    updated_at,
+  };
+}
+
+describe("window previews in Run activity", () => {
+  it("replaces the live list, sorts and bounds it, and clears on an empty frame", () => {
+    const run = runtime();
+    run.setActivity(emptyActivity());
+    run.setGroupActivities({ r1: emptyActivity() });
+    run.noteWindowPreviews("r1", [
+      preview("w1", "Notes", "2026-01-01T00:00:01.000Z"),
+      preview("w2", "Safari", "2026-01-01T00:00:04.000Z"),
+      preview("w1", "Notes", "2026-01-01T00:00:05.000Z", "Inbox"),
+      preview("w3", "Mail", "2026-01-01T00:00:03.000Z"),
+      preview("w4", "Calendar", "2026-01-01T00:00:02.000Z"),
+    ]);
+    flush();
+    expect(run.activity()?.windowPreviews?.map((item) => item.id)).toEqual([
+      "w1",
+      "w2",
+      "w3",
+      "w4",
+    ]);
+    expect(run.activity()?.windowPreviews?.[0]?.window_title).toBe("Inbox");
+    expect(run.groupActivities().r1?.windowPreviews).toEqual(run.activity()?.windowPreviews);
+
+    run.noteWindowPreviews("r1", []);
+    flush();
+    expect(run.activity()?.windowPreviews).toEqual([]);
+    expect(run.groupActivities().r1?.windowPreviews).toEqual([]);
+  });
+
+  it("merges a run_show snapshot when a live frame arrived after the request started", () => {
+    const run = runtime();
+    run.setActivity(emptyActivity());
+    const live = preview("w1", "Notes", "2026-01-01T00:00:05.000Z", "Live");
+    run.noteWindowPreviews("r1", [live]);
+    run.restoreWindowPreviews(
+      "r1",
+      [
+        preview("w1", "Notes", "2026-01-01T00:00:01.000Z", "Stale"),
+        preview("w2", "Safari", "2026-01-01T00:00:03.000Z"),
+      ],
+      0,
+    );
+    flush();
+    expect(run.activity()?.windowPreviews).toEqual([
+      live,
+      preview("w2", "Safari", "2026-01-01T00:00:03.000Z"),
+    ]);
+  });
+
+  it("a run_show snapshot clears previews evicted while disconnected", () => {
+    const run = runtime();
+    run.setActivity(emptyActivity());
+    run.noteWindowPreviews("r1", [preview("w1", "Notes", "2026-01-01T00:00:01.000Z")]);
+    run.restoreWindowPreviews("r1", [], run.windowPreviewRevision("r1"));
+    flush();
+    expect(run.activity()?.windowPreviews).toEqual([]);
+  });
+
+  it("clears stamped previews when a Run falls out of the preview LRU", () => {
+    const run = runtime();
+    run.setActivity(emptyActivity());
+    run.noteWindowPreviews("r1", [preview("w1", "Notes", "2026-01-01T00:00:01.000Z")]);
+    for (let index = 2; index <= 65; index += 1) {
+      run.noteWindowPreviews(`r${index}`, [
+        preview(`w${index}`, "Notes", "2026-01-01T00:00:01.000Z"),
+      ]);
+    }
+    flush();
+    expect(run.activity()?.windowPreviews).toBeUndefined();
+  });
+
+  it("stamps future cards and forgets previews with reset or Conversation cleanup", () => {
+    const run = runtime();
+    const noted = preview("w1", "Notes", "2026-01-01T00:00:01.000Z");
+    run.noteWindowPreviews("r1", [noted]);
+    expect(run.attachRunState(emptyActivity()).windowPreviews).toEqual([noted]);
+    run.clearGroupActivities(["r1"]);
+    expect(run.attachRunState(emptyActivity()).windowPreviews).toBeUndefined();
+
+    run.noteWindowPreviews("r1", [noted]);
+    run.reset();
+    expect(run.attachRunState(emptyActivity()).windowPreviews).toBeUndefined();
+  });
+});
 
 describe("screen intents in Run activity", () => {
   it("keeps a running screen intent on the followed activity and the group row", () => {

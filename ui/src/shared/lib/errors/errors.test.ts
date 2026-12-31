@@ -135,12 +135,11 @@ describe("invitation refusals", () => {
 });
 
 describe("MCP domain allowlist refusals", () => {
-  it("names a Deployment domain allowlist refusal instead of generic permission copy", () => {
-    const reason = "this Deployment does not allow connecting to that MCP server domain";
-    expect(messageFor(new ProtocolError("forbidden", reason))).toBe(
+  it("names a Deployment domain allowlist refusal by its typed code instead of message text", () => {
+    expect(messageFor(new ProtocolError("mcp_domain_not_allowed", "any detail"))).toBe(
       "This Deployment does not allow connecting to that MCP server domain.",
     );
-    expect(messageFor(new ApiError(403, "forbidden", reason))).toBe(
+    expect(messageFor(new ApiError(403, "mcp_domain_not_allowed", "any detail"))).toBe(
       "This Deployment does not allow connecting to that MCP server domain.",
     );
     expect(messageFor(new ProtocolError("forbidden", "only the Admin installs a package"))).toBe(
@@ -195,5 +194,22 @@ describe("actionable protocol and API error mapping", () => {
     expect(messageFor(new ProtocolError("unsupported_version", "old"))).toBe(
       "当前 Space 需要更新后才能完成此操作。",
     );
+  });
+
+  it("maps an HTTP TimeoutError to the unreachable copy", () => {
+    expect(messageFor(new DOMException("The request timed out.", "TimeoutError"))).toBe(
+      "Can’t connect right now. Check your connection and try again.",
+    );
+  });
+
+  it("ignores Object.prototype keys in untrusted error codes", () => {
+    for (const code of ["toString", "constructor", "valueOf", "__proto__"]) {
+      expect(messageFor(new ProtocolError(code, "raw"))).toBe(
+        "The Space cannot complete this request.",
+      );
+      expect(messageFor(new ApiError(500, code, "raw"))).toBe(
+        "The Space cannot complete this request.",
+      );
+    }
   });
 });

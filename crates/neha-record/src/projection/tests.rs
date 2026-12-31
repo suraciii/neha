@@ -55,6 +55,8 @@ fn sample_rows() -> Vec<(Box<dyn ProjectionRow>, Value)> {
             execution_policy: Some("execution_policy-32".to_owned()),
             screen_geometry: None,
             update_policy: None,
+            app_grants_json: Some("app_grants_json-33".to_owned()),
+            require_foreground_consent: Some(93),
         }),
         sample(ComputerGrantRow {
             computer_id: "computer_id-34".to_owned(),
@@ -583,6 +585,8 @@ fn sample_rows() -> Vec<(Box<dyn ProjectionRow>, Value)> {
             needs_json: "needs_json-467".to_owned(),
             external_taint: None,
             origin_message_id: None,
+            state_reason: None,
+            state_history_json: None,
         }),
         sample(AutomationFiringRow {
             work_id: "work_id-468".to_owned(),

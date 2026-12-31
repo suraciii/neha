@@ -33,6 +33,20 @@ const WATCHDOG: Duration = Duration::from_millis(500);
 const LEASE_TTL: Duration = Duration::from_secs(1);
 const LEASE_REQUEST_TIMEOUT: Duration = Duration::from_millis(250);
 
+/// One process-wide loopback HTTP client for leader-election tests.
+///
+/// Using an empty root cert store avoids reloading `/etc/ssl/certs` per test
+/// while still failing closed on any HTTPS request.
+fn http_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
+        reqwest::Client::builder()
+            .tls_certs_only(std::iter::empty())
+            .build()
+            .expect("loopback HTTP client")
+    });
+    &CLIENT
+}
+
 struct Replica {
     id: &'static str,
     addr: SocketAddr,
@@ -562,7 +576,7 @@ async fn two_replicas_are_ready_and_a_standby_forwards_to_the_leader() {
     let b = Replica::spawn(&mock, "supervisor-b", None).await;
     let tasks_a = a.supervisor.start_leader();
     let tasks_b = b.supervisor.start_leader();
-    let client = reqwest::Client::new();
+    let client = http_client().clone();
     let a_is_leader = wait_for_leader(&a, &b).await;
     let (leader, standby) = if a_is_leader { (&a, &b) } else { (&b, &a) };
 
@@ -668,7 +682,7 @@ async fn a_standby_forwards_capacity_and_a_queued_start_body_to_the_leader() {
     let tasks_b = b.supervisor.start_leader();
     let a_is_leader = wait_for_leader(&a, &b).await;
     let (leader, standby) = if a_is_leader { (&a, &b) } else { (&b, &a) };
-    let client = reqwest::Client::new();
+    let client = http_client().clone();
     let snapshot = wait_for_capacity(
         &client,
         standby.addr,
@@ -889,7 +903,7 @@ async fn a_shutdown_deadline_aborts_locked_reads_and_releases_the_lease() {
         &pvc_name(COMPUTER),
         "neha.start-intent",
     );
-    let client = reqwest::Client::new();
+    let client = http_client().clone();
     let start_client = client.clone();
     let start_request = tokio::spawn(async move {
         start_client
@@ -1082,7 +1096,7 @@ async fn a_standby_forwards_with_the_anti_loop_header_and_original_headers() {
     );
     let a = Replica::spawn(&mock, "supervisor-a", None).await;
     let tasks = a.supervisor.start_leader();
-    let client = reqwest::Client::new();
+    let client = http_client().clone();
     let body = worker_body(COMPUTER);
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
@@ -1192,7 +1206,7 @@ async fn a_missing_lease_retries_without_creating_it_and_returns_retryable_503()
     let a = Replica::spawn(&mock, "supervisor-a", None).await;
     let tasks = a.supervisor.start_leader();
     wait_until(|| lease_reads(&mock) >= 1, "the first Lease read").await;
-    let client = reqwest::Client::new();
+    let client = http_client().clone();
 
     let ready = send(
         &client,
@@ -1247,7 +1261,7 @@ async fn a_promoted_leader_serves_only_after_its_reflector_resync() {
     let (reached, release) = mock.pause_after_list("pods");
     let tasks = a.supervisor.start_leader();
     await_reached(&reached).await;
-    let client = reqwest::Client::new();
+    let client = http_client().clone();
 
     let response = send(
         &client,
@@ -1340,7 +1354,7 @@ async fn sigterm_drains_releases_the_lease_and_the_standby_takes_over_with_a_res
     let b = Replica::spawn(&mock, "supervisor-b", None).await;
     let mut tasks_a = Some(a.supervisor.start_leader());
     let mut tasks_b = Some(b.supervisor.start_leader());
-    let client = reqwest::Client::new();
+    let client = http_client().clone();
     let a_is_leader = wait_for_leader(&a, &b).await;
     let (leader, standby) = if a_is_leader { (&a, &b) } else { (&b, &a) };
     assert_eq!(

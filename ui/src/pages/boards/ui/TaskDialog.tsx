@@ -21,6 +21,7 @@ import type {
   ThreadSummary,
 } from "@/shared/api";
 import {
+  applyDictationRestore,
   DICTATION_WAVE_BAR_FACTORS,
   dictationBarHeight,
   dictationPolishEnabled,
@@ -36,6 +37,8 @@ import {
   type TaskTarget,
   taskDisplayTitle,
   taskExecutor,
+  taskStateLabelKey,
+  taskStateTone,
 } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import { plainPreview } from "@/shared/lib/format";
@@ -57,6 +60,7 @@ import {
 import { BackgroundProcessesPill } from "@/widgets/background-processes";
 import PageViewer from "@/widgets/page-viewer";
 import TaskFormSheet from "@/widgets/task-form-sheet";
+import { TaskStateHistory } from "@/widgets/task-lanes";
 import { boardCommandError } from "../model/errors";
 import type { TaskDialogProps } from "../model/taskDialog";
 import { taskDraftKey, taskPermissions, taskTargetKey } from "../model/taskDialogData";
@@ -109,6 +113,7 @@ export default function TaskDialog(props: TaskDialogProps) {
   const [editing, setEditing] = createSignal(false);
   const [editThenSetReady, setEditThenSetReady] = createSignal(false);
   const [cancelArmed, setCancelArmed] = createSignal(false);
+  const [completeArmed, setCompleteArmed] = createSignal(false);
 
   function closeEdit() {
     setEditing(false);
@@ -353,14 +358,11 @@ export default function TaskDialog(props: TaskDialogProps) {
   }
 
   function taskPillState(state: TaskView["state"]): PillState {
-    switch (state) {
-      case "blocked":
-        return "attention";
-      case "claimed":
-      case "completed":
+    switch (taskStateTone(state)) {
+      case "success":
         return "connected";
-      case "failed":
-        return "failed";
+      case "danger":
+        return state === "blocked" ? "attention" : "failed";
       default:
         return "idle";
     }
@@ -467,6 +469,7 @@ export default function TaskDialog(props: TaskDialogProps) {
       setMenuOpen(false);
       closeEdit();
       setCancelArmed(false);
+      setCompleteArmed(false);
       setTask(null);
       setReadError(null);
       setContainerLost(false);
@@ -686,6 +689,7 @@ export default function TaskDialog(props: TaskDialogProps) {
     setMenuOpen(false);
     closeEdit();
     setCancelArmed(false);
+    setCompleteArmed(false);
     setActionError(null);
     setReadError(null);
     setContainerLost(false);
@@ -714,6 +718,7 @@ export default function TaskDialog(props: TaskDialogProps) {
     setMenuOpen(false);
     closeEdit();
     setCancelArmed(false);
+    setCompleteArmed(false);
     setActionError(null);
     setReadError(null);
     setContainerLost(false);
@@ -898,12 +903,43 @@ export default function TaskDialog(props: TaskDialogProps) {
       await props.commands.command("task_cancel", { task: current.task });
       if (taskTargetKey(currentTarget()) !== key) return;
       setCancelArmed(false);
+      setCompleteArmed(false);
       refreshAfterAction(target);
     } catch (reason) {
       if (taskTargetKey(currentTarget()) === key) setActionError(transactionError(reason));
     } finally {
       setTaskBusy(false);
     }
+  }
+
+  async function completeTask(): Promise<void> {
+    const current = shownTask();
+    if (current === null || taskBusy()) return;
+    const target = resolvedTarget();
+    const key = taskTargetKey(currentTarget());
+    setTaskBusy(true);
+    setActionError(null);
+    try {
+      await props.commands.command("task_complete", { task: current.task });
+      if (taskTargetKey(currentTarget()) !== key) return;
+      setCompleteArmed(false);
+      refreshAfterAction(target);
+    } catch (reason) {
+      if (taskTargetKey(currentTarget()) === key) setActionError(transactionError(reason));
+    } finally {
+      setTaskBusy(false);
+    }
+  }
+
+  function requestComplete(): void {
+    const current = shownTask();
+    if (current === null || taskBusy()) return;
+    if (current.active_run === null) {
+      void completeTask();
+      return;
+    }
+    setCancelArmed(false);
+    setCompleteArmed(true);
   }
 
   async function reopenTask(): Promise<void> {
@@ -914,7 +950,14 @@ export default function TaskDialog(props: TaskDialogProps) {
     setTaskBusy(true);
     setActionError(null);
     try {
-      await props.commands.command("task_reopen", { task: current.task });
+      if (current.state === "failed") {
+        await props.commands.command("task_reopen", { task: current.task });
+      } else {
+        await props.commands.command("task_set_state", {
+          task: current.task,
+          state: "in_progress",
+        });
+      }
       if (taskTargetKey(currentTarget()) !== key) return;
       refreshAfterAction(target);
     } catch (reason) {
@@ -996,23 +1039,15 @@ export default function TaskDialog(props: TaskDialogProps) {
   function restoreDictation(): boolean {
     const info = restore();
     if (info === null) return false;
-    if (info.key !== draftKey()) {
-      setRestore(null);
-      return false;
-    }
-    const current = drafts.get(info.key) ?? "";
-    if (current.slice(info.start, info.end) !== info.inserted) {
-      setRestore(null);
-      return false;
-    }
-    const value = `${current.slice(0, info.start)}${info.rawText}${current.slice(info.end)}`;
     setRestore(null);
-    writeDraft(value);
-    const caret = info.start + info.rawText.length;
+    if (info.key !== draftKey()) return false;
+    const restored = applyDictationRestore(drafts.get(info.key) ?? "", info);
+    if (restored === null) return false;
+    writeDraft(restored.value);
     queueMicrotask(() => {
       if (!replyInput) return;
       replyInput.focus();
-      replyInput.setSelectionRange(caret, caret);
+      replyInput.setSelectionRange(restored.caret, restored.caret);
     });
     return true;
   }
@@ -1289,6 +1324,15 @@ export default function TaskDialog(props: TaskDialogProps) {
         },
       });
     }
+    if (policy.canComplete) {
+      items.push({
+        id: "complete",
+        label: t("task.complete"),
+        icon: "check",
+        disabled: taskBusy(),
+        onSelect: requestComplete,
+      });
+    }
     if (policy.canStop) {
       items.push({
         id: "stop",
@@ -1314,7 +1358,10 @@ export default function TaskDialog(props: TaskDialogProps) {
         icon: "trash",
         danger: true,
         disabled: taskBusy(),
-        onSelect: () => setCancelArmed(true),
+        onSelect: () => {
+          setCompleteArmed(false);
+          setCancelArmed(true);
+        },
       });
     }
     return items;
@@ -1364,7 +1411,7 @@ export default function TaskDialog(props: TaskDialogProps) {
           </span>
           <StatePill
             state={taskPillState(current().state)}
-            label={t(`task.state.${current().state}`)}
+            label={t(taskStateLabelKey(current().state))}
           />
           <For each={current().tags}>{(tag) => <Badge class="task-dialog__tag">{tag}</Badge>}</For>
           <Show when={!props.soloLocal}>
@@ -1377,6 +1424,15 @@ export default function TaskDialog(props: TaskDialogProps) {
             chat={containerId()}
             thread={current().thread}
             onStopped={() => setRefreshTick((value) => value + 1)}
+          />
+          <TaskStateHistory
+            class="task-dialog__history"
+            history={current().state_history}
+            bots={props.bots}
+            users={props.users}
+            deletedBots={deletedBots()}
+            accountId={props.account.id}
+            hideWhenEmpty
           />
         </div>
       )}
@@ -1460,6 +1516,7 @@ export default function TaskDialog(props: TaskDialogProps) {
                   danger={item.danger}
                   disabled={item.disabled}
                   data-task-action={item.id}
+                  data-task-menu-action={item.id === "complete" ? "complete" : undefined}
                   onSelect={item.onSelect}
                 />
               )}
@@ -1488,6 +1545,21 @@ export default function TaskDialog(props: TaskDialogProps) {
           onArm={() => setCancelArmed(true)}
           onCancel={() => setCancelArmed(false)}
           onConfirm={cancelTask}
+        />
+      </div>
+      <div class="task-dialog__confirm" hidden={!completeArmed()}>
+        <InlineConfirm
+          armed={completeArmed()}
+          hiddenTrigger
+          tone="neutral"
+          label={t("task.complete")}
+          confirmLabel={t("task.complete")}
+          hint={t("task.complete.confirmHint")}
+          disabled={taskBusy()}
+          fallback={() => moreTrigger}
+          onArm={() => setCompleteArmed(true)}
+          onCancel={() => setCompleteArmed(false)}
+          onConfirm={completeTask}
         />
       </div>
       <Show when={actionError()}>

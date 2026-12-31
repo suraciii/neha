@@ -570,7 +570,7 @@ final class BuiltInPushManager {
             }
             PushHttpClient.HttpResult created = PushHttpClient.httpJson(
                 "POST",
-                relayUrl + "/channels",
+                relayUrl + Endpoints.PushRelay.CHANNELS,
                 relayOrigin,
                 useCustom ? null : relayCookies,
                 "{}",
@@ -621,7 +621,7 @@ final class BuiltInPushManager {
             if (channel == null) {
                 fail(app, normalized, previous, STATUS_FAILED, R.string.error_push_unavailable);
             }
-            if (!channel.pushUrl.equals(relayUrl + "/push/" + channel.channelId)) {
+            if (!channel.pushUrl.equals(relayUrl + Endpoints.PushRelay.pushByChannelId(channel.channelId))) {
                 deleteChannel(relayUrl, relayOrigin, channel.channelId, channel.streamToken);
                 fail(app, normalized, previous, STATUS_FAILED, R.string.error_push_unavailable);
             }
@@ -848,7 +848,7 @@ final class BuiltInPushManager {
     ) {
         PushHttpClient.httpJson(
             "DELETE",
-            relayUrl + "/channels/" + channelId,
+            relayUrl + Endpoints.PushRelay.channelsByChannelId(channelId),
             relayOrigin,
             null,
             PushRelayProtocol.buildDeleteChannelBody(streamToken)
@@ -1137,7 +1137,7 @@ final class BuiltInPushManager {
                 binding ->
                     PushHttpClient.httpJson(
                         "POST",
-                        group.relayUrl + "/poll",
+                        group.relayUrl + Endpoints.PushRelay.POLL,
                         relayOrigin,
                         null,
                         PushRelayProtocol.buildPollBody(Collections.singletonList(binding))
@@ -1207,7 +1207,7 @@ final class BuiltInPushManager {
         if (relayOrigin == null) return;
         PushHttpClient.HttpResult polled = PushHttpClient.httpJson(
             "POST",
-            group.relayUrl + "/poll",
+            group.relayUrl + Endpoints.PushRelay.POLL,
             relayOrigin,
             null,
             PushRelayProtocol.buildPollBody(group.channels)
@@ -1259,7 +1259,7 @@ final class BuiltInPushManager {
         for (String body : PushRelayProtocol.buildAckBodies(acks)) {
             PushHttpClient.HttpResult acked = PushHttpClient.httpJson(
                 "POST",
-                group.relayUrl + "/ack",
+                group.relayUrl + Endpoints.PushRelay.ACK,
                 relayOrigin,
                 null,
                 body

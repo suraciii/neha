@@ -1682,7 +1682,7 @@ async fn a_passkey_challenge_cannot_be_used_on_the_other_origin() {
 #[tokio::test]
 async fn a_host_session_cookie_follows_the_public_origin_without_a_host_header() {
     let directory = tempfile::tempdir().expect("a temporary directory");
-    let store = HostStore::open(directory.path())
+    let store = HostStore::open_fast_for_test(directory.path())
         .await
         .expect("the host store");
     let hosting = Hosting::for_test(

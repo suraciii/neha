@@ -22,6 +22,69 @@
     background: var(--bg);
   }
 
+  /* The live window strip is one quiet paper surface per window, never a
+     nested card. Two rows share the available width and their captions
+     truncate before they can overflow a phone. */
+  .activity__previews {
+    display: flex;
+    align-items: flex-start;
+    gap: var(--sp-2);
+    min-width: 0;
+    margin: 0 var(--sp-2) var(--sp-2);
+  }
+
+  .activity__preview {
+    display: block;
+    flex: 0 1 280px;
+    max-width: 280px;
+    min-width: 0;
+    overflow: hidden;
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-md);
+    background: var(--card-surface);
+    box-shadow: var(--elev-card);
+    color: var(--ink-2);
+    text-align: start;
+    --line: var(--card-line);
+    --line-soft: var(--card-line);
+    --line-strong: var(--control-line);
+    --sunken: var(--card-surface-subtle);
+    --raised: var(--card-surface-subtle);
+    --accent-wash: var(--card-surface-subtle);
+    --accent-soft: var(--card-pill-active);
+    --attention-soft: var(--card-pill-active);
+    --accent-line: var(--card-line);
+    --attention-line: var(--card-line);
+  }
+
+  .activity__preview-image {
+    display: block;
+    width: 100%;
+    aspect-ratio: 16 / 10;
+    object-fit: contain;
+    background: var(--screen-ground);
+  }
+
+  .activity__preview-caption,
+  .activity__preview-chip {
+    display: block;
+    overflow: hidden;
+    padding: var(--sp-2);
+    font-size: var(--text-sm);
+    line-height: var(--lh-snug);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .activity__preview-chip {
+    flex: 0 1 auto;
+    max-width: 100%;
+    border-radius: var(--r-pill);
+    background: var(--card-surface-subtle);
+    color: var(--ink-3);
+  }
+
   /* The quiet row: no pill, no border, no fill. A button exists only when the
      Run holds real process details to expand in place. */
 
@@ -573,6 +636,7 @@
      second, larger frame around it. Forced colors keep the native outline. */
   @media (forced-colors: none) {
     .activity__head:focus-visible,
+    .activity__preview:focus-visible,
     .activity__row:focus-visible,
     .activity__earlier:focus-visible,
     .activity__details:focus-visible,
@@ -583,7 +647,24 @@
     }
   }
 
+  @media (forced-colors: active) {
+    .activity__preview {
+      outline: 1px solid CanvasText;
+      outline-offset: -1px;
+    }
+
+    .activity__preview:focus-visible {
+      outline: 2px solid Highlight;
+      outline-offset: 2px;
+    }
+  }
+
   @media (max-width: 560px) {
+    .activity__preview {
+      flex: 1 1 0;
+      max-width: none;
+    }
+
     .activity__head,
     .activity__row,
     .activity__earlier,

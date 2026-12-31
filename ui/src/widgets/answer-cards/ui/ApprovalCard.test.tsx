@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { type Approval, type Computer, ProtocolError } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
-import { APPROVAL_EXPAND_DETAILS_KEY } from "@/shared/lib/chat";
+import { APP_ACCESS_INTRO_SEEN_KEY, APPROVAL_EXPAND_DETAILS_KEY } from "@/shared/lib/chat";
 import ApprovalCard from "./ApprovalCard";
 
 // The first action of a Bot on the User's own Computer.
@@ -190,6 +190,49 @@ const computerPermission: Approval = {
   lasting_scope: null,
 };
 
+const appGrant = {
+  computer: "c2",
+  app_id: "com.apple.Safari",
+  app_name: "Safari",
+  allow_foreground: false,
+  also_allow_local: true,
+};
+
+const safariApp = {
+  app_id: appGrant.app_id,
+  app_name: appGrant.app_name,
+  window_title: "Release notes",
+  also_allow_local: true,
+} satisfies NonNullable<Approval["app"]>;
+
+const appAccess: Approval = {
+  ...firstUse,
+  approval: "a-app-access",
+  action: "act-app-access",
+  tool: "app_act",
+  summary: "app_act: click → type",
+  reason: "app_access",
+  computer: "c2",
+  arguments: {},
+  cautions: [],
+  path_style: undefined,
+  lasting_scope: { app_grant: appGrant },
+  lasting_scope_display: { app_grant: appGrant },
+  app: safariApp,
+};
+
+const appForeground: Approval = {
+  ...appAccess,
+  approval: "a-app-foreground",
+  action: "act-app-foreground",
+  reason: "app_foreground",
+  lasting_scope: { app_grant: { ...appGrant, allow_foreground: true, also_allow_local: false } },
+  lasting_scope_display: {
+    app_grant: { ...appGrant, allow_foreground: true, also_allow_local: false },
+  },
+  app: { ...safariApp, also_allow_local: false },
+};
+
 function card(
   approval: Approval,
   pending = false,
@@ -293,6 +336,7 @@ function button(container: HTMLElement, text: string): HTMLButtonElement {
 afterEach(() => {
   cleanup();
   localStorage.removeItem(APPROVAL_EXPAND_DETAILS_KEY);
+  localStorage.removeItem(APP_ACCESS_INTRO_SEEN_KEY);
   flush(() => setLocale("en-US"));
 });
 
@@ -415,7 +459,7 @@ describe("ApprovalCard", () => {
       ["process_wake_external", "Background process wake using external content."],
       ["automation", "Automation run requires confirmation."],
       ["automation_external", "Automation run using external content."],
-      ["subagent", "Background subagent run requires confirmation."],
+      ["subagent", "Please confirm this action before work continues."],
       ["external_content", "Uses external content"],
     ] as const;
 
@@ -1786,9 +1830,17 @@ describe("ApprovalCard", () => {
     );
   });
 
-  it("names the Subagent that asks", () => {
+  it("names the purpose of the background work that asks", () => {
     const screen = card({ ...firstUse, subagent_title: "Research" });
-    expect(screen.getByText("From Subagent Research")).toBeTruthy();
+    expect(screen.getByText("For: Research")).toBeTruthy();
+  });
+
+  it("omits an untrustworthy background purpose instead of showing machinery", () => {
+    for (const title of ["", "Subagent", "sub_0123456789", "Retry", "第 3 次"]) {
+      const screen = card({ ...firstUse, subagent_title: title });
+      expect(screen.container.querySelector(".approval__source")).toBeNull();
+      screen.unmount();
+    }
   });
 
   it("names an SSH Home's machine, which the Chat header cannot stand in for", () => {
@@ -2144,9 +2196,21 @@ describe("ApprovalCard", () => {
         { kind: "screen_recording", state: "denied" },
       ],
     };
-    const view = permissionCard(computerPermission, { computers: [mac] });
+    const observeScreenshot: Approval = {
+      ...computerPermission,
+      tool: "app_observe",
+      arguments: { screenshot: true },
+    };
+    const view = permissionCard(observeScreenshot, {
+      computers: [mac],
+      onPermissionGuide: async () => null,
+    });
     expect(view.getByRole("heading", { level: 2, name: "System permission needed" })).toBeTruthy();
-    expect(view.getByText(computerPermission.summary)).toBeTruthy();
+    expect(
+      view.getByText(
+        "Enable Accessibility permission on My MacBook to continue controlling desktop apps.",
+      ),
+    ).toBeTruthy();
     const rows = [...view.container.querySelectorAll<HTMLElement>("[data-permission]")];
     expect(rows.map((row) => row.dataset.permission)).toEqual([
       "accessibility",
@@ -2156,8 +2220,8 @@ describe("ApprovalCard", () => {
     expect(rows[1]?.textContent).toBe("Screen recording permission: Not enabled");
     const actionButtons = buttons(view.container);
     expect(actionButtons.map((item) => item.textContent)).toEqual([
-      "I've enabled it, continue",
       "Open system permission guide",
+      "I've enabled it, continue",
       "Not now",
     ]);
     expect(actionButtons[0]?.classList).toContain("btn--primary");
@@ -2238,7 +2302,7 @@ describe("ApprovalCard", () => {
     expect(bothGuide).toHaveBeenCalledWith(observeScreenshot, "accessibility");
   });
 
-  it("does not send app_act or non-screenshot cards to the screen-recording guide", () => {
+  it("hides screen recording and the guide button when required permissions are already enabled", () => {
     const accessibilityOnly: Computer = {
       ...macBook,
       permissions: [
@@ -2251,12 +2315,17 @@ describe("ApprovalCard", () => {
       computers: [accessibilityOnly],
       onPermissionGuide: appActGuide,
     });
-    const actGuide = button(actView.container, "Open system permission guide") as HTMLButtonElement;
-    expect(actGuide.disabled).toBe(true);
-    expect(actView.getByText(t("approval.permission.guideNotNeeded"))).toBeTruthy();
-    expect(actGuide.getAttribute("aria-describedby")).toBeTruthy();
-    flush(() => fireEvent.click(actGuide));
-    expect(appActGuide).not.toHaveBeenCalled();
+    expect(
+      [...actView.container.querySelectorAll<HTMLElement>("[data-permission]")].map(
+        (row) => row.dataset.permission,
+      ),
+    ).toEqual(["accessibility"]);
+    expect(buttons(actView.container).map((item) => item.textContent)).toEqual([
+      "I've enabled it, continue",
+      "Not now",
+    ]);
+    expect(buttons(actView.container)[0]?.classList).toContain("btn--primary");
+    expect(actView.getByText(t("approval.permission.body.ready"))).toBeTruthy();
     actView.unmount();
 
     const observePlain: Approval = {
@@ -2271,14 +2340,10 @@ describe("ApprovalCard", () => {
       computers: [accessibilityOnly],
       onPermissionGuide: plainGuide,
     });
-    const plainGuideButton = button(
-      plainView.container,
-      "Open system permission guide",
-    ) as HTMLButtonElement;
-    expect(plainGuideButton.disabled).toBe(true);
-    expect(plainView.getByText(t("approval.permission.guideNotNeeded"))).toBeTruthy();
-    flush(() => fireEvent.click(plainGuideButton));
-    expect(plainGuide).not.toHaveBeenCalled();
+    expect(buttons(plainView.container).map((item) => item.textContent)).toEqual([
+      "I've enabled it, continue",
+      "Not now",
+    ]);
     plainView.unmount();
 
     const noScreenRow: Computer = {
@@ -2290,14 +2355,10 @@ describe("ApprovalCard", () => {
       { ...computerPermission, tool: "app_observe", arguments: { screenshot: true } },
       { computers: [noScreenRow], onPermissionGuide: noRowGuide },
     );
-    const noRowButton = button(
-      noRowView.container,
-      "Open system permission guide",
-    ) as HTMLButtonElement;
-    expect(noRowButton.disabled).toBe(true);
-    expect(noRowView.getByText(t("approval.permission.guideNotNeeded"))).toBeTruthy();
-    flush(() => fireEvent.click(noRowButton));
-    expect(noRowGuide).not.toHaveBeenCalled();
+    expect(buttons(noRowView.container).map((item) => item.textContent)).toEqual([
+      "I've enabled it, continue",
+      "Not now",
+    ]);
   });
 
   it("shows a calm inline error when the permission guide fails", async () => {
@@ -2351,9 +2412,14 @@ describe("ApprovalCard", () => {
         permissions: [{ kind: "accessibility", state: "denied" }],
       },
     ]);
+    const observeScreenshot: Approval = {
+      ...computerPermission,
+      tool: "app_observe",
+      arguments: { screenshot: true },
+    };
     const view = render(() => (
       <ApprovalCard
-        approval={computerPermission}
+        approval={observeScreenshot}
         botName="Scout"
         pending={false}
         computers={known()}
@@ -2394,21 +2460,373 @@ describe("ApprovalCard", () => {
     const view = permissionCard(
       {
         ...computerPermission,
-        summary: "要在「My MacBook」上查看和操作桌面应用，请先在系统设置中开启可访问性权限。",
+        summary: "Enable Accessibility permission on My MacBook.",
       },
-      { computers: [denied] },
+      { computers: [denied], onPermissionGuide: async () => null },
     );
     expect(view.getByRole("heading", { level: 2, name: "需要开启系统权限" })).toBeTruthy();
     expect(
-      view.getByText("要在「My MacBook」上查看和操作桌面应用，请先在系统设置中开启可访问性权限。"),
+      view.getByText("请先在「My MacBook」开启「可访问性权限」，开启后再继续操作桌面应用。"),
     ).toBeTruthy();
     expect(view.container.querySelector("[data-permission]")?.textContent).toBe(
       "可访问性权限：未开启",
     );
     expect(buttons(view.container).map((item) => item.textContent)).toEqual([
-      "我已开启，继续",
       "打开系统授权引导",
+      "我已开启，继续",
       "暂不开启",
     ]);
+  });
+
+  it("asks per app with three reassurances once and sends each AppAccess answer shape", () => {
+    localStorage.removeItem(APP_ACCESS_INTRO_SEEN_KEY);
+    const decisions: Array<[Approval, boolean, boolean]> = [];
+    const view = render(() => (
+      <ApprovalCard
+        approval={appAccess}
+        botName="Scout"
+        pending={false}
+        onDecide={(approval, allow, lasting) => decisions.push([approval, allow, lasting])}
+      />
+    ));
+
+    expect(view.getByRole("heading", { level: 2, name: "Allow Safari" })).toBeTruthy();
+    expect(view.getByText("Neha will view and operate “Release notes”.")).toBeTruthy();
+    expect(view.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+      "Confirmed per app",
+      "Runs in the background first, without taking over your mouse and keyboard",
+      "You can stop it at any time in the conversation",
+    ]);
+    expect(view.getByText("Always allow covers: Operate Safari")).toBeTruthy();
+    expect(view.container.textContent).not.toContain("app_act: click → type");
+    const actions = buttons(view.container);
+    expect(actions.map((item) => item.textContent)).toEqual([
+      "Allow this app",
+      "Allow once",
+      "Deny",
+    ]);
+    expect(actions[0]?.className).toContain("btn--primary");
+    expect(actions[2]?.className).toContain("btn--quiet");
+    expect(actions.every((item) => item.hasAttribute("title") === false)).toBe(true);
+
+    for (const label of ["Allow this app", "Allow once", "Deny"]) {
+      flush(() => fireEvent.click(button(view.container, label)));
+    }
+    expect(decisions).toEqual([
+      [appAccess, true, true],
+      [appAccess, true, false],
+      [appAccess, false, false],
+    ]);
+    expect(localStorage.getItem(APP_ACCESS_INTRO_SEEN_KEY)).toBe("true");
+    view.unmount();
+
+    const later = card({ ...appAccess, approval: "a-app-access-later" });
+    expect(later.queryByRole("list")).toBeNull();
+    expect(later.getByText("Neha will view and operate “Release notes”.")).toBeTruthy();
+  });
+
+  it("offers only a one-time answer when the Space sends no lasting application range", () => {
+    const oneTime = card({
+      ...appAccess,
+      approval: "a-app-access-once",
+      lasting_scope: null,
+      lasting_scope_display: null,
+    });
+    expect(buttons(oneTime.container).map((item) => item.textContent)).toEqual([
+      "Allow once",
+      "Deny",
+    ]);
+    expect(oneTime.queryByRole("button", { name: "Allow this app" })).toBeNull();
+    oneTime.unmount();
+
+    const foreground = card({
+      ...appForeground,
+      approval: "a-app-foreground-once",
+      lasting_scope: null,
+      lasting_scope_display: null,
+    });
+    expect(buttons(foreground.container).map((item) => item.textContent)).toEqual([
+      "Bring to front and continue",
+      "I'll do it myself",
+    ]);
+    expect(foreground.queryByRole("button", { name: "Allow this app in front" })).toBeNull();
+    foreground.unmount();
+  });
+
+  it("omits the AppAccess window sentence and intro on settled, historical, and expired cards", () => {
+    const noWindow = card({
+      ...appAccess,
+      app: { ...safariApp, window_title: undefined },
+    });
+    expect(noWindow.queryByText("Neha will view and operate “Release notes”.")).toBeNull();
+    expect(noWindow.getAllByRole("listitem")).toHaveLength(3);
+
+    for (const settled of [
+      { ...appAccess, decided: true, decidedLasting: true },
+      { ...appAccess, decided: false },
+      { ...appAccess, expired: true },
+    ]) {
+      const view = card(settled);
+      expect(view.queryByRole("list")).toBeNull();
+      expect(view.queryByRole("button", { name: "Allow this app" })).toBeNull();
+      expect(view.queryByRole("button", { name: "Deny" })).toBeNull();
+    }
+
+    const allowed = card({ ...appAccess, decided: true, decidedLasting: true });
+    expect(allowed.getByText("Allow Safari")).toBeTruthy();
+    expect(allowed.getByRole("status").textContent).toBe("Allowed · app access saved");
+  });
+
+  it("offers foreground consent once or for the app and keeps the system headline", () => {
+    const decisions: Array<[boolean, boolean]> = [];
+    const view = render(() => (
+      <ApprovalCard
+        approval={appForeground}
+        botName="Scout"
+        pending={false}
+        onDecide={(_approval, allow, lasting) => decisions.push([allow, lasting])}
+      />
+    ));
+    expect(view.getByRole("heading", { level: 2, name: "Bring Safari to the front" })).toBeTruthy();
+    expect(
+      view.getByText(
+        "This action needs window focus. Neha will not keep using your mouse and keyboard after it finishes.",
+      ),
+    ).toBeTruthy();
+    expect(view.queryByRole("list")).toBeNull();
+    expect(view.container.textContent).not.toContain("app_act: click → type");
+    expect(buttons(view.container).map((item) => item.textContent)).toEqual([
+      "Bring to front and continue",
+      "Allow this app in front",
+      "I'll do it myself",
+    ]);
+    for (const label of [
+      "Bring to front and continue",
+      "Allow this app in front",
+      "I'll do it myself",
+    ]) {
+      flush(() => fireEvent.click(button(view.container, label)));
+    }
+    expect(decisions).toEqual([
+      [true, false],
+      [true, true],
+      [false, false],
+    ]);
+
+    const settled = card({ ...appForeground, decided: true, decidedLasting: true });
+    expect(settled.getByText("Bring Safari to the front")).toBeTruthy();
+    expect(settled.getByRole("status").textContent).toBe("Allowed · Safari may come to the front");
+  });
+
+  it("localizes AppAccess and AppForeground cards in Chinese", () => {
+    flush(() => setLocale("zh-CN"));
+    const access = card(appAccess);
+    expect(access.getByRole("heading", { level: 2, name: "允许操作 Safari" })).toBeTruthy();
+    expect(access.getByText("Neha 将查看并操作「Release notes」。")).toBeTruthy();
+    expect(access.getAllByRole("listitem").map((item) => item.textContent)).toEqual([
+      "按应用确认",
+      "优先后台运行，不接管你的鼠标和键盘",
+      "随时可在对话中点击停止",
+    ]);
+    expect(access.getByText("总是允许的范围：允许操作 Safari")).toBeTruthy();
+    expect(buttons(access.container).map((item) => item.textContent)).toEqual([
+      "允许此应用",
+      "仅本次允许",
+      "拒绝",
+    ]);
+
+    const foreground = card(appForeground);
+    expect(
+      foreground.getByRole("heading", { level: 2, name: "需要将 Safari 切到前台" }),
+    ).toBeTruthy();
+    expect(
+      foreground.getByText("当前操作需要窗口焦点，完成后不会继续占用你的鼠标和键盘。"),
+    ).toBeTruthy();
+    expect(buttons(foreground.container).map((item) => item.textContent)).toEqual([
+      "切到前台继续",
+      "允许此应用切前台",
+      "我自己来",
+    ]);
+  });
+
+  it("ignores stale permission guide results after switching approvals and keeps permission row nodes stable", async () => {
+    const firstApproval: Approval = {
+      ...computerPermission,
+      approval: "a-perm-first",
+      action: "act-perm-first",
+    };
+    const secondApproval: Approval = {
+      ...computerPermission,
+      approval: "a-perm-second",
+      action: "act-perm-second",
+    };
+    const deniedComputer: Computer = {
+      ...macBook,
+      permissions: [{ kind: "accessibility", state: "denied" }],
+    };
+    const resolvers = new Map<string, (message: string | null) => void>();
+    const onPermissionGuide = vi.fn(
+      (approval: Approval) =>
+        new Promise<string | null>((resolve) => {
+          resolvers.set(approval.approval, resolve);
+        }),
+    );
+
+    const [activeApproval, setActiveApproval] = createSignal<Approval>(firstApproval);
+    const [activeComputers, setActiveComputers] = createSignal<Computer[]>([deniedComputer]);
+    const view = render(() => (
+      <ApprovalCard
+        approval={activeApproval()}
+        botName="Scout"
+        pending={false}
+        computers={activeComputers()}
+        onPermissionGuide={onPermissionGuide}
+        onDecide={() => {}}
+      />
+    ));
+
+    // Capture the rendered <li> so we can verify <For> does not recreate it.
+    const rowBefore = view.container.querySelector('li[data-permission="accessibility"]');
+    expect(rowBefore).not.toBeNull();
+
+    // Start permission guide for the first approval, then switch in place.
+    flush(() => fireEvent.click(button(view.container, "Open system permission guide")));
+    expect(button(view.container, "Opening…").disabled).toBe(true);
+
+    flush(() => setActiveApproval(secondApproval));
+    expect(button(view.container, "Open system permission guide").disabled).toBe(false);
+
+    // Start permission guide for the second approval, then settle the stale first one.
+    flush(() => fireEvent.click(button(view.container, "Open system permission guide")));
+    expect(button(view.container, "Opening…").disabled).toBe(true);
+
+    resolvers.get("a-perm-first")?.("Stale message from first approval");
+    await Promise.resolve();
+    await Promise.resolve();
+    flush();
+
+    expect(view.queryByText("Stale message from first approval")).toBeNull();
+    expect(button(view.container, "Opening…").disabled).toBe(true);
+
+    // Settling the live second approval shows its feedback and clears busy.
+    resolvers.get("a-perm-second")?.("Guide opened for second approval");
+    await waitFor(() =>
+      expect(view.getByRole("status").textContent).toBe("Guide opened for second approval"),
+    );
+    expect(button(view.container, "Open system permission guide").disabled).toBe(false);
+
+    // Toggling the permission state updates the existing <li> in place.
+    expect(rowBefore?.textContent).toContain(t("approval.permission.notGranted"));
+    expect(
+      rowBefore?.lastElementChild?.classList.contains("approval__permission-state--granted"),
+    ).toBe(false);
+    flush(() =>
+      setActiveComputers([
+        {
+          ...macBook,
+          permissions: [{ kind: "accessibility", state: "granted" }],
+        },
+      ]),
+    );
+    const rowAfter = view.container.querySelector('li[data-permission="accessibility"]');
+    expect(rowAfter).toBe(rowBefore);
+    expect(rowAfter?.textContent).toContain(t("approval.permission.granted"));
+    expect(
+      rowAfter?.lastElementChild?.classList.contains("approval__permission-state--granted"),
+    ).toBe(true);
+  });
+});
+
+describe("ApprovalCard Thread attribution", () => {
+  it("renders a quiet source row on an active card, opens its Thread, and falls back without a title", () => {
+    const onOpen = vi.fn();
+    const active = render(() => (
+      <ApprovalCard
+        approval={byRule}
+        botName="Scout"
+        pending={false}
+        onDecide={() => undefined}
+        threadSource={{ title: "Launch notes", onOpen }}
+      />
+    ));
+    const link = active.getByRole("button", { name: "Open source Thread: Launch notes" });
+    expect(link.textContent).toBe("From Thread: Launch notes");
+    expect(link.getAttribute("title")).toBeNull();
+    expect(link.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-message");
+    expect(link.closest("header")?.querySelector("h2")?.textContent).toContain("Allow Scout");
+    flush(() => fireEvent.click(link));
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    active.unmount();
+
+    const fallback = render(() => (
+      <ApprovalCard
+        approval={byRule}
+        botName="Scout"
+        pending={false}
+        onDecide={() => undefined}
+        threadSource={{ title: null, onOpen }}
+      />
+    ));
+    const fallbackLink = fallback.getByRole("button", {
+      name: "Open source Thread: From its Thread",
+    });
+    expect(fallbackLink.textContent).toBe("From its Thread");
+    flush(() => fireEvent.click(fallbackLink));
+    expect(onOpen).toHaveBeenCalledTimes(2);
+  });
+
+  it("renders no source row when threadSource is absent", () => {
+    const view = card(byRule);
+    expect(view.queryByRole("button", { name: /^Open source Thread:/ })).toBeNull();
+  });
+
+  it("keeps the settled row minimal and shows the source row at the top of expanded details", () => {
+    const onOpen = vi.fn();
+    const settledApproval: Approval = {
+      ...byRule,
+      approval: "a-settled",
+      tool: "screenshot",
+      summary: "",
+      cautions: [],
+      decided: true,
+    };
+    const view = render(() => (
+      <ApprovalCard
+        approval={settledApproval}
+        botName="Scout"
+        pending={false}
+        onDecide={() => undefined}
+        threadSource={{ title: "Launch notes", onOpen }}
+      />
+    ));
+    const article = element<HTMLElement>(view.container, "[data-approval]");
+    expect(article.classList.contains("approval--settled")).toBe(true);
+    expect(view.queryByRole("button", { name: /^Open source Thread:/ })).toBeNull();
+    expect(article.textContent).not.toContain("From Thread");
+    const toggle = view.getByRole("button", { name: "Details" });
+    const detailsId = toggle.getAttribute("aria-controls");
+    expect(detailsId).toBeTruthy();
+    flush(() => fireEvent.click(toggle));
+    const link = view.getByRole("button", { name: "Open source Thread: Launch notes" });
+    expect(link.parentElement?.id).toBe(detailsId);
+    expect(link.parentElement?.firstElementChild).toBe(link);
+    expect(link.textContent).toBe("From Thread: Launch notes");
+    flush(() => fireEvent.click(link));
+    expect(onOpen).toHaveBeenCalledTimes(1);
+  });
+
+  it("localizes the source row in Chinese and escapes control characters", () => {
+    flush(() => setLocale("zh-CN"));
+    const view = render(() => (
+      <ApprovalCard
+        approval={byRule}
+        botName="Scout"
+        pending={false}
+        onDecide={() => undefined}
+        threadSource={{ title: "发布\u202e计划", onOpen: () => undefined }}
+      />
+    ));
+    const link = view.getByRole("button", { name: "打开所属话题：发布\\u{202e}计划" });
+    expect(link.textContent).toBe("来自话题：发布\\u{202e}计划");
   });
 });

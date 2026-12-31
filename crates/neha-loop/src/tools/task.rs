@@ -2,7 +2,10 @@
 //! with, their strict schemas, and the calls they parse into.
 
 use neha::id::Id;
-use neha::record::{MAX_TASK_TITLE_CHARS, TaskState, validate_task_title};
+use neha::record::{
+    MAX_TASK_REASON_CHARS, MAX_TASK_TITLE_CHARS, TaskState, validate_task_reason,
+    validate_task_title,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
@@ -12,8 +15,10 @@ use neha::tool::TASK_LIST;
 pub const TASK_CREATE: &str = "task_create";
 /// The Board tool that attaches a Task in place to the current Group Thread.
 pub const TASK_ATTACH: &str = "task_attach";
-/// The Board tool that moves a Task between Draft (Backlog) and Ready.
+/// The Board tool that moves a Task between states.
 pub const TASK_SET_STATE: &str = "task_set_state";
+/// The Board tool that explicitly marks a Task completed.
+pub const TASK_COMPLETE: &str = "task_complete";
 /// The Board tool that creates several dependent Tasks at once.
 pub const TASK_PLAN: &str = "task_plan";
 /// The Board tool that returns its Task to ready.
@@ -51,6 +56,54 @@ pub(super) fn task_backlog_state_schema() -> serde_json::Value {
     })
 }
 
+/// The optional `state` property (`in_progress`, `draft`, or `ready`) of `task_attach`.
+pub(super) fn task_attach_state_schema() -> serde_json::Value {
+    json!({
+        "type": "string",
+        "enum": ["in_progress", "draft", "ready"],
+        "description": "Defaults to \"in_progress\" when you are already working on this Thread; use \"draft\" only to park for later, or \"ready\" to hand off to another Bot or wait on needs."
+    })
+}
+
+/// The optional `state` property of `task_set_state`.
+pub(super) fn task_set_state_schema() -> serde_json::Value {
+    json!({
+        "type": "string",
+        "enum": ["draft", "ready", "in_progress", "blocked"],
+        "description": "Use \"draft\" to park in Backlog, \"in_progress\" when actively working (or reopening), \"ready\" to queue for autonomous claim, or \"blocked\" with a reason when waiting on a person's decision."
+    })
+}
+
+/// The optional `reason` property of `task_set_state`, `task_complete`, and `task_fail`.
+fn task_reason_schema() -> serde_json::Value {
+    json!({
+        "type": "string",
+        "minLength": 1,
+        "maxLength": MAX_TASK_REASON_CHARS,
+        "description": "One-line reason or completion summary (1-160 chars, no control characters)."
+    })
+}
+
+/// Validates and trims an optional Task reason or completion summary.
+pub(super) fn normalize_task_reason(raw: Option<String>) -> Result<Option<String>, String> {
+    let Some(raw) = raw else {
+        return Ok(None);
+    };
+    let trimmed = raw.trim().to_owned();
+    validate_task_reason(Some(&trimmed)).map_err(|error| error.to_string())?;
+    Ok(Some(trimmed))
+}
+
+/// Ensures an explicit target state is one of the settable states.
+pub(super) fn check_settable_state(state: TaskState) -> Result<TaskState, String> {
+    match state {
+        TaskState::Draft | TaskState::Ready | TaskState::InProgress | TaskState::Blocked => {
+            Ok(state)
+        }
+        _ => Err("state must be \"draft\", \"ready\", \"in_progress\", or \"blocked\"".to_owned()),
+    }
+}
+
 /// Validates and trims an optional Task title.
 pub(super) fn normalize_task_title(raw: Option<String>) -> Result<Option<String>, String> {
     let Some(raw) = raw else {
@@ -69,6 +122,77 @@ pub(super) fn check_draft_or_ready(state: TaskState) -> Result<TaskState, String
     }
 }
 
+/// Ensures an explicit `task_attach` initial state is `in_progress`, `draft`, or `ready`.
+pub(super) fn check_attach_state(state: TaskState) -> Result<TaskState, String> {
+    match state {
+        TaskState::InProgress | TaskState::Draft | TaskState::Ready => Ok(state),
+        _ => Err("state must be \"in_progress\", \"draft\", or \"ready\"".to_owned()),
+    }
+}
+
+/// Schema of `task_attach`.
+#[must_use]
+pub fn task_attach_spec() -> ToolSpec {
+    ToolSpec {
+        name: TASK_ATTACH.to_owned(),
+        description: "Track the current Group Thread in place as a Task (keeps replies and \
+                      files). Defaults to state=\"in_progress\" while working; pass \
+                      state=\"draft\" to park, or state=\"ready\" to hand off or wait on needs. \
+                      In a 1:1 Chat pass `group` and `thread`."
+            .to_owned(),
+        parameters: json!({
+            "type": "object",
+            "properties": {
+                "group": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Target Group or Board in a 1:1 Chat; omit in a Group or Board."
+                },
+                "thread": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Untracked Thread root in that target Group or Board, in a 1:1 Chat."
+                },
+                "title": task_title_schema(),
+                "state": task_attach_state_schema(),
+                "tags": {"type": "array", "items": {"type": "string"}},
+                "needs": {"type": "array", "items": {"type": "string"}},
+                "assignee": task_assignee_schema()
+            },
+            "additionalProperties": false
+        }),
+    }
+}
+
+/// Schema of `task_set_state`.
+#[must_use]
+pub fn task_set_state_spec() -> ToolSpec {
+    ToolSpec {
+        name: TASK_SET_STATE.to_owned(),
+        description: "Move a Task between \"draft\" (parked), \"in_progress\" (underway / \
+                      reopen), \"ready\" (queue for claim), and \"blocked\" (waiting on a \
+                      person; needs reason), optionally refining title or assignee. In a 1:1 \
+                      Chat pass `group`."
+            .to_owned(),
+        parameters: json!({
+            "type": "object",
+            "properties": {
+                "group": {
+                    "type": "string",
+                    "format": "uuid",
+                    "description": "Target Group or Board in a 1:1 Chat; omit in a Group or Board."
+                },
+                "task": {"type": "string"},
+                "state": task_set_state_schema(),
+                "title": task_title_schema(),
+                "assignee": task_assignee_schema(),
+                "reason": task_reason_schema()
+            },
+            "required": ["task", "state"],
+            "additionalProperties": false
+        }),
+    }
+}
 /// Returns the Board Task tool schemas.
 pub(super) fn task_specs() -> Vec<ToolSpec> {
     vec![
@@ -97,40 +221,22 @@ pub(super) fn task_specs() -> Vec<ToolSpec> {
                 "additionalProperties": false
             }),
         },
+        task_attach_spec(),
+        task_set_state_spec(),
         ToolSpec {
-            name: TASK_ATTACH.to_owned(),
-            description: "Track the current Group Thread in place as a Task (keeps replies and \
-                          files). Defaults to state=\"draft\"; when state=\"ready\" hands work to \
-                          yourself here, confirm briefly and end your turn."
-                .to_owned(),
-            parameters: json!({
-                "type": "object",
-                "properties": {
-                    "title": task_title_schema(),
-                    "state": task_backlog_state_schema(),
-                    "tags": {"type": "array", "items": {"type": "string"}},
-                    "needs": {"type": "array", "items": {"type": "string"}},
-                    "assignee": task_assignee_schema()
-                },
-                "additionalProperties": false
-            }),
-        },
-        ToolSpec {
-            name: TASK_SET_STATE.to_owned(),
-            description: "Move a Task between \"draft\" (Backlog alignment) and \"ready\" \
-                          (autonomous execution), optionally refining its title or assignee. When \
-                          setting this Thread's Task to \"ready\" for yourself, confirm briefly \
-                          and end your turn."
+            name: TASK_COMPLETE.to_owned(),
+            description: "Explicitly mark a Task completed once its deliverables are verified. \
+                          Rejected while any Subagent, undelivered result, unanswered wait, or \
+                          running notify_on_exit background process remains. Ending a Run does \
+                          NOT complete a Task."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "task": {"type": "string"},
-                    "state": task_backlog_state_schema(),
-                    "title": task_title_schema(),
-                    "assignee": task_assignee_schema()
+                    "summary": task_reason_schema()
                 },
-                "required": ["task", "state"],
+                "required": ["task"],
                 "additionalProperties": false
             }),
         },
@@ -176,10 +282,19 @@ pub(super) fn task_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: TASK_LIST.to_owned(),
-            description: "List the Tasks in the current Group that the User may read.".to_owned(),
+            description: "List the Tasks in the current Group or Board that the User may read. \
+                          In a 1:1 Chat pass `group` (from `list_my_groups`) to read another \
+                          readable Group or Board."
+                .to_owned(),
             parameters: json!({
                 "type": "object",
-                "properties": {},
+                "properties": {
+                    "group": {
+                        "type": "string",
+                        "format": "uuid",
+                        "description": "Target Group or Board in a 1:1 Chat; omit in a Group or Board."
+                    }
+                },
                 "additionalProperties": false
             }),
         },
@@ -201,7 +316,7 @@ pub(super) fn task_specs() -> Vec<ToolSpec> {
                 "type": "object",
                 "properties": {
                     "task": {"type": "string"},
-                    "reason": {"type": "string"}
+                    "reason": task_reason_schema()
                 },
                 "required": ["task"],
                 "additionalProperties": false
@@ -232,9 +347,13 @@ pub enum TaskCall {
     },
     /// Attaches a Task in place to the current Group Thread.
     Attach {
+        /// A Group or Board to attach in from a 1:1 Chat, when the call names one.
+        group: Option<Id>,
+        /// The untracked Thread root to attach in a 1:1 Chat, when the call names one.
+        thread: Option<Id>,
         /// Optional concise readable title.
         title: Option<String>,
-        /// Initial state (`draft` or `ready`), defaulting to `draft`.
+        /// Initial state (`in_progress`, `draft`, or `ready`), defaulting to `in_progress`.
         state: Option<TaskState>,
         /// Its labels.
         tags: Vec<String>,
@@ -243,16 +362,27 @@ pub enum TaskCall {
         /// The Bot that works it, defaulting to the calling Bot.
         assignee: Option<Id>,
     },
-    /// Moves a Task between `draft` and `ready` (optionally refining its title or assignee).
+    /// Moves a Task among the settable states (optionally refining its title or assignee).
     SetState {
+        /// A Group or Board holding the Task from a 1:1 Chat, when the call names one.
+        group: Option<Id>,
         /// The Task to update.
         task: Id,
-        /// Target state (`draft` or `ready`).
+        /// Target state (`draft`, `ready`, `in_progress`, or `blocked`).
         state: TaskState,
         /// Optional updated title.
         title: Option<String>,
         /// Optional Bot assignee to set before changing state.
         assignee: Option<Id>,
+        /// Why the Task enters `blocked`.
+        reason: Option<String>,
+    },
+    /// Explicitly completes a Task.
+    Complete {
+        /// The Task to complete.
+        task: Id,
+        /// Optional short completion summary.
+        summary: Option<String>,
     },
     /// Creates several dependent Tasks in the current Group or Board at once.
     Plan {
@@ -264,8 +394,11 @@ pub enum TaskCall {
         /// The Tasks, in the order the Model wrote them.
         tasks: Vec<PlannedTask>,
     },
-    /// Lists the current Group's Tasks.
-    List,
+    /// Lists the current Group's Tasks, or another readable container's from a 1:1 Chat.
+    List {
+        /// A Group or Board to list from a 1:1 Chat, when the call names one.
+        group: Option<Id>,
+    },
     /// Returns this Run's Task to ready.
     Release {
         /// The Task.
@@ -304,6 +437,10 @@ pub(super) struct TaskCreateArguments {
 #[serde(deny_unknown_fields)]
 pub(super) struct TaskAttachArguments {
     #[serde(default)]
+    pub(super) group: Option<Id>,
+    #[serde(default)]
+    pub(super) thread: Option<Id>,
+    #[serde(default)]
     pub(super) title: Option<String>,
     #[serde(default)]
     pub(super) state: Option<TaskState>,
@@ -319,12 +456,25 @@ pub(super) struct TaskAttachArguments {
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct TaskSetStateArguments {
+    #[serde(default)]
+    pub(super) group: Option<Id>,
     pub(super) task: Id,
     pub(super) state: TaskState,
     #[serde(default)]
     pub(super) title: Option<String>,
     #[serde(default)]
     pub(super) assignee: Option<Id>,
+    #[serde(default)]
+    pub(super) reason: Option<String>,
+}
+
+/// Parses the arguments of a `task_complete` call.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TaskCompleteArguments {
+    pub(super) task: Id,
+    #[serde(default)]
+    pub(super) summary: Option<String>,
 }
 
 /// One Task of a `task_plan` call, as the Model wrote it.
@@ -370,4 +520,12 @@ pub(super) struct TaskArguments {
     pub(super) task: Id,
     #[serde(default)]
     pub(super) reason: Option<String>,
+}
+
+/// Parses the arguments of a `task_list` call.
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct TaskListArguments {
+    #[serde(default)]
+    pub(super) group: Option<Id>,
 }

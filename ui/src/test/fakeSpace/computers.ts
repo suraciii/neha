@@ -11,14 +11,26 @@ import type {
   SshProbeResult,
 } from "@/shared/api";
 import type { FakeContext } from "./context";
-import { type AdminComputer, computer, computers, type DesktopCapability } from "./fixtures";
+import {
+  type AdminComputer,
+  type DesktopCapability,
+  defaultComputer,
+  defaultHostedComputer,
+  defaultOtherComputer,
+} from "./fixtures";
 import type { FakeSpace } from "./state";
 
-export function computersState() {
+export function computersState(
+  initialComputers: Computer[] = [
+    defaultComputer(),
+    defaultOtherComputer(),
+    defaultHostedComputer(),
+  ],
+) {
   return {
     // The Computers the Space knows, like computer_list answers. A Bot may move
     // between the paired Local ones.
-    computers: computers,
+    computers: initialComputers,
     // Whether this Space runs managed Desktops. The fake starts without them so
     // the many Settings tests keep their Computers section.
     computersCapability: {
@@ -54,6 +66,11 @@ export function computersState() {
     }[],
     // The execution policies a Local Computer was asked to adopt.
     computerPolicies: [] as { computer: string; policy: LocalExecutionPolicy }[],
+    computerAppGrantRevokes: [] as { computer: string; app_id: string }[],
+    computerAppForegroundPolicies: [] as {
+      computer: string;
+      require_foreground_consent: boolean;
+    }[],
     // The SSH probes, creates, and updates the client sent, and the answer a
     // test makes every probe give; null answers from the inputs alone.
     sshProbes: [] as ComputerSshProbe[],
@@ -89,6 +106,8 @@ export function resetComputers(space: FakeSpace): void {
   space.computer.supports_local_control = false;
   space.computer.screen_viewers = undefined;
   space.computer.app_control = false;
+  space.computer.app_grants = [];
+  space.computer.require_foreground_consent = undefined;
   space.computer.permissions = [];
   space.computer.asleep = false;
   space.computer.starting = false;
@@ -108,6 +127,8 @@ export function resetComputers(space: FakeSpace): void {
   space.otherComputer.supports_local_control = false;
   space.otherComputer.screen_viewers = undefined;
   space.otherComputer.app_control = false;
+  space.otherComputer.app_grants = [];
+  space.otherComputer.require_foreground_consent = undefined;
   space.otherComputer.permissions = [];
   space.otherComputer.asleep = false;
   space.otherComputer.starting = false;
@@ -132,12 +153,14 @@ export function resetComputers(space: FakeSpace): void {
   space.hostedComputer.supports_local_control = false;
   space.hostedComputer.screen_viewers = undefined;
   space.hostedComputer.app_control = false;
+  space.hostedComputer.app_grants = [];
+  space.hostedComputer.require_foreground_consent = undefined;
   space.hostedComputer.permissions = [];
   space.hostedComputer.online = true;
   space.hostedComputer.asleep = false;
   space.hostedComputer.starting = false;
   delete space.hostedComputer.restoring;
-  space.computers = computers;
+  space.computers = [space.computer, space.otherComputer, space.hostedComputer];
   space.computerCreates = [];
   space.computerAdds = [];
   space.computerRenames = [];
@@ -149,6 +172,8 @@ export function resetComputers(space: FakeSpace): void {
   space.computerDeletes = [];
   space.computerUpdates = [];
   space.computerPolicies = [];
+  space.computerAppGrantRevokes = [];
+  space.computerAppForegroundPolicies = [];
   space.sshProbes = [];
   space.sshCreates = [];
   space.sshUpdates = [];
@@ -231,7 +256,7 @@ export function computersCommand(ctx: FakeContext, name: string, args: unknown):
       known.asleep = true;
       space.adminStops.push(asked.computer);
       return {
-        computer: { ...(space.computers.find((entry) => entry.id === known.id) ?? computer) },
+        computer: { ...(space.computers.find((entry) => entry.id === known.id) ?? space.computer) },
       } satisfies CommandResultMap["computer_admin_stop"];
     }
     case "computer_wake": {
@@ -540,6 +565,42 @@ export function computersCommand(ctx: FakeContext, name: string, args: unknown):
       });
       return { ...known } satisfies CommandResultMap["computer_execution_policy_set"];
     }
+    case "computer_app_grant_revoke": {
+      const asked = args as { computer: string; app_id: string };
+      const known = space.computers.find((entry) => entry.id === asked.computer);
+      if (!known || known.owner !== space.account.id) {
+        throw refuseCommand("not_found", "no such Computer");
+      }
+      if (known.kind !== "local") {
+        throw refuseCommand("invalid_argument", "only a Local Computer has app grants");
+      }
+      space.computerAppGrantRevokes.push(asked);
+      known.app_grants = (known.app_grants ?? []).filter((grant) => grant.app_id !== asked.app_id);
+      emit("neha.computer.app_grant_revoked", {
+        computer: known.id,
+        app_id: asked.app_id,
+      });
+      ctx.onComputerChanged(known.id);
+      return { ...known } satisfies CommandResultMap["computer_app_grant_revoke"];
+    }
+    case "computer_app_foreground_policy_set": {
+      const asked = args as { computer: string; require_foreground_consent: boolean };
+      const known = space.computers.find((entry) => entry.id === asked.computer);
+      if (!known || known.owner !== space.account.id) {
+        throw refuseCommand("not_found", "no such Computer");
+      }
+      if (known.kind !== "local") {
+        throw refuseCommand("invalid_argument", "only a Local Computer has an app policy");
+      }
+      space.computerAppForegroundPolicies.push(asked);
+      known.require_foreground_consent = asked.require_foreground_consent;
+      emit("neha.computer.foreground_policy_set", {
+        computer: known.id,
+        require_foreground_consent: asked.require_foreground_consent,
+      });
+      ctx.onComputerChanged(known.id);
+      return { ...known } satisfies CommandResultMap["computer_app_foreground_policy_set"];
+    }
     case "computer_mcp_config_get": {
       const asked = args as { computer: string };
       const known = space.computers.find((entry) => entry.id === asked.computer);
@@ -681,7 +742,7 @@ export function computersCommand(ctx: FakeContext, name: string, args: unknown):
     case "computer_revoke": {
       const asked = args as { computer: string };
       space.revoked.push(asked.computer);
-      const known = space.computers.find((entry) => entry.id === asked.computer) ?? computer;
+      const known = space.computers.find((entry) => entry.id === asked.computer) ?? space.computer;
       // Revocation withdraws the pairing credential, not the record: the
       // Computer keeps its Bots and Workspace but leaves the current list
       // until it pairs again.

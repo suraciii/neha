@@ -54,7 +54,9 @@ pub(crate) fn bot_error(error: ApiError) -> BotError {
             BotError::InvalidArgument(error.message().to_owned())
         }
         neha::error::ErrorCode::NotFound => BotError::NotFound(error.message().to_owned()),
-        neha::error::ErrorCode::Forbidden => BotError::Forbidden(error.message().to_owned()),
+        neha::error::ErrorCode::Forbidden | neha::error::ErrorCode::McpDomainNotAllowed => {
+            BotError::Forbidden(error.message().to_owned())
+        }
         neha::error::ErrorCode::Conflict => BotError::Conflict(error.message().to_owned()),
         neha::error::ErrorCode::Unavailable => BotError::Unavailable(error.message().to_owned()),
         neha::error::ErrorCode::IdempotencyConflict => {
@@ -396,7 +398,7 @@ impl BotHost for CommandPlane {
         name: Option<&'a str>,
     ) -> BoxFuture<'a, Result<Option<(neha::record::PinnedMcpUrlApproval, String)>, BotError>> {
         Box::pin(async move {
-            super::mcp_url_plugin::preflight(
+            super::plugins::mcp_url::preflight(
                 &self.dispatch_context(Id::new()).plugins_env(),
                 acting,
                 bot,

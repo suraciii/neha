@@ -18,8 +18,6 @@ use crate::{
     MAX_SCREEN_FRAME_BYTES, SCREEN_CHANGED_WHILE_READY, ToolOutput, WirePicture,
 };
 use anyhow::Result;
-use base64::Engine as _;
-use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use futures_util::{SinkExt as _, StreamExt as _};
 use neha_computer::channel::{MAX_CONTROL_TEXT_BYTES, MAX_CONTROL_TEXT_CHARS};
 use tokio::io::{AsyncRead, AsyncWrite};
@@ -1033,10 +1031,15 @@ async fn screen_action(
     bot: &str,
     bot_folder: &str,
     command: &crate::screen_driver::ScreenCommand,
-) -> (ActionResult, Option<WirePicture>) {
+) -> (
+    ActionResult,
+    Option<WirePicture>,
+    Option<neha::computer::WindowPreview>,
+) {
     if command.is_browser() && !context.worker {
         return (
             ActionResult::failed("browser tools run only on a Hosted Computer's Worker desktop"),
+            None,
             None,
         );
     }
@@ -1056,29 +1059,38 @@ async fn screen_action(
     };
     match output {
         Ok(ScreenOutput::Picture(picture)) => screenshot_result(picture),
-        Ok(ScreenOutput::Text(text)) => (ActionResult::succeeded(ToolOutput::full(text)), None),
-        Ok(ScreenOutput::Observation { text, picture }) => {
-            let wire = picture.as_ref().map(wire_picture);
-            (ActionResult::succeeded(ToolOutput::full(text)), wire)
+        Ok(ScreenOutput::Text(text)) => {
+            (ActionResult::succeeded(ToolOutput::full(text)), None, None)
         }
-        Err(reason) => (ActionResult::failed(reason), None),
+        Ok(ScreenOutput::Observation {
+            text,
+            picture,
+            preview,
+        }) => {
+            let wire = picture.as_ref().map(wire_picture);
+            (
+                ActionResult::succeeded(ToolOutput::full(text)),
+                wire,
+                preview,
+            )
+        }
+        Err(reason) => (ActionResult::failed(reason), None, None),
     }
 }
 
 /// Encodes one picture for the action result that carries it.
 pub(super) fn wire_picture(picture: &crate::Picture) -> WirePicture {
-    WirePicture {
-        media_type: picture.media_type.to_owned(),
-        bytes: URL_SAFE_NO_PAD.encode(&picture.bytes),
-        width: picture.width,
-        height: picture.height,
-        display_width: picture.display_width,
-        display_height: picture.display_height,
-    }
+    neha_computer::picture::wire_picture(picture)
 }
 
 /// Builds the result and wire picture for one ready screenshot.
-fn screenshot_result(picture: crate::Picture) -> (ActionResult, Option<WirePicture>) {
+fn screenshot_result(
+    picture: crate::Picture,
+) -> (
+    ActionResult,
+    Option<WirePicture>,
+    Option<neha::computer::WindowPreview>,
+) {
     let wire = wire_picture(&picture);
     let output = ToolOutput::full(format!(
         "screenshot {}x{} ({} bytes)",
@@ -1086,7 +1098,7 @@ fn screenshot_result(picture: crate::Picture) -> (ActionResult, Option<WirePictu
         picture.height,
         picture.bytes.len()
     ));
-    (ActionResult::succeeded(output), Some(wire))
+    (ActionResult::succeeded(output), Some(wire), None)
 }
 
 /// Answers one screen action, enforcing control and generation before it
@@ -1114,6 +1126,7 @@ pub(super) async fn execute_screen_action(
             status: ActionStatus::Failed,
             output: ToolOutput::full(USER_USING_SCREEN),
             picture: None,
+            ui_preview: None,
         };
     }
     // A screen that changed hands after the reply's decision moved its
@@ -1127,6 +1140,7 @@ pub(super) async fn execute_screen_action(
             status: ActionStatus::Failed,
             output: ToolOutput::full(SCREEN_CHANGED_WHILE_READY),
             picture: None,
+            ui_preview: None,
         };
     }
     // Admission is settled; now hold the cross-process machine lock for the
@@ -1143,6 +1157,7 @@ pub(super) async fn execute_screen_action(
                     status: ActionStatus::Failed,
                     output: ToolOutput::full(reason),
                     picture: None,
+                    ui_preview: None,
                 };
             }
         }
@@ -1156,6 +1171,7 @@ pub(super) async fn execute_screen_action(
             status: ActionStatus::Failed,
             output: ToolOutput::full(reason),
             picture: None,
+            ui_preview: None,
         };
     }
     // A screen action is Bot activity: the desktop must not stop under it, and
@@ -1174,15 +1190,17 @@ pub(super) async fn execute_screen_action(
             status: ActionStatus::Failed,
             output: ToolOutput::full(reason),
             picture: None,
+            ui_preview: None,
         };
     }
-    let (result, picture) = screen_action(context, bot, bot_folder, command).await;
+    let (result, picture, ui_preview) = screen_action(context, bot, bot_folder, command).await;
     activity.finish().await;
     DeviceFrame::Result {
         id,
         status: result.status,
         output: result.output,
         picture,
+        ui_preview,
     }
 }
 

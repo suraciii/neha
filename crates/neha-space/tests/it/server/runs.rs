@@ -347,7 +347,7 @@ async fn a_restart_answers_an_interrupted_run() {
 
     let directory = tempfile::tempdir().unwrap();
     let home = Home::open(directory.path()).unwrap();
-    let store = Store::open(&home).await.unwrap();
+    let store = Store::open_fast_for_test(&home).await.unwrap();
     let user = Id::new();
     seed_account(&home, user, "Ada").await;
     let bot = Id::new();
@@ -448,7 +448,7 @@ async fn recovered_empty_reply_error_matches_message_text() {
 
     let directory = tempfile::tempdir().unwrap();
     let home = Home::open(directory.path()).unwrap();
-    let store = Store::open(&home).await.unwrap();
+    let store = Store::open_fast_for_test(&home).await.unwrap();
     let user = Id::new();
     seed_account(&home, user, "Ada").await;
     let bot = Id::new();
@@ -592,7 +592,7 @@ async fn a_restart_notifies_about_the_run_it_fails() {
 
     let directory = tempfile::tempdir().unwrap();
     let home = Home::open(directory.path()).unwrap();
-    let store = Store::open(&home).await.unwrap();
+    let store = Store::open_fast_for_test(&home).await.unwrap();
     let user = Id::new();
     seed_account(&home, user, "Ada").await;
     // A push registration belongs to a Control Plane Session; this projected
@@ -844,7 +844,9 @@ async fn two_clients_on_one_chat_take_turns() {
     second.close(None).await.unwrap();
     provider_task.abort();
     running.shutdown().await;
-    let store = Store::open(&Home::open(&root).unwrap()).await.unwrap();
+    let store = Store::open_fast_for_test(&Home::open(&root).unwrap())
+        .await
+        .unwrap();
     let events = store.events_from(Seq::ZERO, 1000).await.unwrap().events;
     store.close().await.unwrap();
     let seq_of = |kind: EventKind, run: Id| {
@@ -1668,7 +1670,9 @@ async fn a_shutdown_rejects_a_late_command() {
     }
 
     provider_task.abort();
-    let store = Store::open(&Home::open(&root).unwrap()).await.unwrap();
+    let store = Store::open_fast_for_test(&Home::open(&root).unwrap())
+        .await
+        .unwrap();
     let page = store.events_from(before, 10).await.unwrap();
     assert!(
         page.events.is_empty(),
@@ -1700,7 +1704,7 @@ async fn a_failed_start_leaves_the_queue_untouched() {
         .await
         .unwrap();
     std::fs::create_dir_all(home.bot_workspace_dir(computer, bot)).unwrap();
-    let store = Store::open(&home).await.unwrap();
+    let store = Store::open_fast_for_test(&home).await.unwrap();
     let drafts = vec![
         EventDraft::new(
             EventKind::ProviderAdded,
@@ -1768,7 +1772,7 @@ async fn a_failed_start_leaves_the_queue_untouched() {
     assert!(result.is_err(), "a taken port must refuse the start");
     drop(occupied);
 
-    let store = Store::open(&home).await.unwrap();
+    let store = Store::open_fast_for_test(&home).await.unwrap();
     for _ in 0..30 {
         let page = store.events_from(seed_end, 100).await.unwrap();
         assert!(

@@ -300,7 +300,7 @@ function createWindowShell({ ctx, electron, lib, state, permissions, api }) {
     const activeKey = ctx.activeKey;
     if (activeKey === null) return;
     const entry = ctx.spaces.get(activeKey);
-    if (!entry || !entry.view || !ctx.mainWindow) return;
+    if (!entry?.view || !ctx.mainWindow) return;
     // The label rides along: a User who renames the Space on screen sees the chip
     // and the window title change without the page reloading.
     entry.view.webContents.send(CHANNELS.spaceAttention, {

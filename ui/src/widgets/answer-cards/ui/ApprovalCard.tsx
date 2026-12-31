@@ -1,4 +1,12 @@
-import { createEffect, createSignal, createUniqueId, For, Show, untrack } from "solid-js";
+import {
+  createEffect,
+  createSignal,
+  createUniqueId,
+  For,
+  onCleanup,
+  Show,
+  untrack,
+} from "solid-js";
 import { BotAvatar } from "@/entities/bot";
 import type {
   Approval,
@@ -22,7 +30,9 @@ import {
   localScope,
   oneLine,
   rawApprovalDetail,
+  readAppAccessIntroSeen,
   readApprovalExpandDetails,
+  rememberAppAccessIntroSeen,
   rememberApprovalExpandDetails,
   shouldShowDetailsByDefault,
   splitShellCommandSteps,
@@ -30,9 +40,14 @@ import {
   visibleApprovalCautions,
   visibleExternalHosts,
 } from "@/shared/lib/chat";
-import { computerDisplayName, computerKind, computerNameOf } from "@/shared/lib/computers";
+import {
+  computerDisplayName,
+  computerKind,
+  computerNameOf,
+  isWindowsComputer,
+} from "@/shared/lib/computers";
 import { invalidArgumentReason } from "@/shared/lib/errors";
-import { escapeControls } from "@/shared/lib/format";
+import { cleanWorkTitle, escapeControls } from "@/shared/lib/format";
 import { selectElementText } from "@/shared/lib/interaction";
 import { toolDisplayName } from "@/shared/lib/tools";
 import Button from "@/shared/ui/Button";
@@ -40,8 +55,15 @@ import CopyButton from "@/shared/ui/CopyButton";
 import type { IconName } from "@/shared/ui/Icon";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
+import {
+  AppApprovalActions,
+  AppApprovalBody,
+  appApprovalBody,
+  appApprovalKind,
+} from "./AppApproval";
 import ApprovalAttribution, { hasReviewAttribution } from "./ApprovalAttribution";
 import OutgoingDraftCard from "./OutgoingDraftCard";
+import ThreadSourceLink, { type ApprovalThreadSource } from "./ThreadSourceLink";
 import "./ApprovalCard.css";
 
 interface ApprovalCardProps {
@@ -100,6 +122,9 @@ interface ApprovalCardProps {
   // Whether this Space can accept edited outgoing draft values. An older Space
   // keeps the draft read-only and only sends it as written.
   draftEditable?: boolean;
+  // The source Thread a Group main-stream card belongs to. Absent in a
+  // one-to-one Chat, inside a Thread, and on a Board, so those draw nothing.
+  threadSource?: ApprovalThreadSource;
   // Opens the native permission guide for an approval that needs a system
   // permission. Absent when this surface cannot reach the Computer, so the
   // card disables the guide button and explains why.
@@ -139,6 +164,10 @@ const CAUTION_ICONS: Record<VisibleApprovalCaution, IconName> = {
 
 const SHELL_COMMAND_TOOLS = new Set(["shell", "process_start"]);
 
+const PERMISSION_KEYS_ACCESSIBILITY = ["accessibility"] as const;
+const PERMISSION_KEYS_WITH_SCREEN_RECORDING = ["accessibility", "screen_recording"] as const;
+type PermissionRowKey = (typeof PERMISSION_KEYS_WITH_SCREEN_RECORDING)[number];
+
 function isReadOnlyFirstUse(approval: Approval): boolean {
   if (
     approval.reason !== "first_use_local" ||
@@ -160,6 +189,10 @@ function isReadOnlyFirstUse(approval: Approval): boolean {
 function headlineOf(approval: Approval, namedTarget: boolean): MessageKey {
   if (approval.server) return "approval.headline.callTool";
   if (approval.reason === "computer_permission") return "approval.permission.title";
+  if (approval.reason === "app_access" && approval.app) return "approval.headline.appAccess";
+  if (approval.reason === "app_foreground" && approval.app) {
+    return "approval.headline.appForeground";
+  }
   if (approval.reason === "first_app_control") return "approval.headline.controlApps";
   // The first use of a Local Computer names everything the Bot may touch there,
   // whatever tool the first action happens to be.
@@ -200,6 +233,9 @@ function scopeText(scope: ApprovalScope | string): string {
     return t("approval.scope.server", { server: escapeControls(scope.server.server) });
   if ("screen" in scope) return t("approval.scope.screen");
   if ("app_control" in scope) return t("approval.scope.appControl");
+  if ("app_grant" in scope) {
+    return t("approval.scope.appGrant", { app_name: escapeControls(scope.app_grant.app_name) });
+  }
   if ("local_computer" in scope) return t("approval.scope.localComputer");
   if ("computer_update" in scope) return t("approval.scope.computerUpdate");
   if ("read_grant" in scope)
@@ -251,7 +287,13 @@ export default function ApprovalCard(props: ApprovalCardProps) {
   const [copyFailed, setCopyFailed] = createSignal(false);
   const [guideBusy, setGuideBusy] = createSignal(false);
   const [guideFeedback, setGuideFeedback] = createSignal<string | null>(null);
+  const [appAccessIntroDismissed, setAppAccessIntroDismissed] = createSignal(false);
+  let guideGeneration = 0;
   let commandElement: HTMLElement | undefined;
+
+  onCleanup(() => {
+    guideGeneration += 1;
+  });
 
   // The stream shows one waiting card at a time, in the same component: reset
   // local fold state when the displayed approval changes.
@@ -259,11 +301,13 @@ export default function ApprovalCard(props: ApprovalCardProps) {
     () => ({ id: props.approval.approval, openByDefault: defaultOpen() }),
     (next, previous) => {
       if (previous !== undefined && previous.id !== next.id) {
+        guideGeneration += 1;
         setDetailsOpen(next.openByDefault || readApprovalExpandDetails());
         setSettledOpen(false);
         setCopyFailed(false);
         setGuideBusy(false);
         setGuideFeedback(null);
+        setAppAccessIntroDismissed(false);
       }
     },
   );
@@ -292,6 +336,10 @@ export default function ApprovalCard(props: ApprovalCardProps) {
 
   const firstUse = () => props.approval.reason === "first_use_local";
   const computerPermission = () => props.approval.reason === "computer_permission";
+  const appKind = () => appApprovalKind(props.approval.reason);
+  const appAccess = () => appKind() === "access";
+  const appForeground = () => appKind() === "foreground";
+  const appApproval = () => appKind() !== null;
   const computerUpdate = () =>
     props.approval.tool === "space_update_computer" ||
     isComputerUpdateScope(props.approval.lasting_scope);
@@ -347,40 +395,30 @@ export default function ApprovalCard(props: ApprovalCardProps) {
   };
   const targetIsSsh = () => targetComputer()?.kind === "ssh";
 
-  // The live permission rows a system-permission card shows. A Computer the
-  // page has not read yet, or a permission it did not report, stays not
-  // granted rather than guessing.
+  // The live permission rows a system-permission card shows. Only show Screen
+  // recording when this action actually requested a screenshot, so an app_act
+  // card never shows a red "Not enabled" row alongside "No guide needed".
   const permissionGranted = (kinds: readonly string[]): boolean =>
     (targetComputer()?.permissions ?? []).some(
       (permission) => kinds.includes(permission.kind) && permission.state === "granted",
     );
   const accessibilityGranted = () => permissionGranted(["accessibility", "atspi"]);
-  const permissionRows = () => {
-    const permissions = targetComputer()?.permissions ?? [];
-    const rows = [
-      {
-        key: "accessibility",
-        label: t("approval.permission.accessibility"),
-        granted: accessibilityGranted(),
-      },
-    ];
-    if (permissions.some((permission) => permission.kind === "screen_recording")) {
-      rows.push({
-        key: "screen_recording",
-        label: t("approval.permission.screenRecording"),
-        granted: permissionGranted(["screen_recording"]),
-      });
-    }
-    return rows;
-  };
-  // The permission the card actually needs from the system: accessibility
-  // first; screen recording only for a screenshot observation when the
-  // Computer reports that permission. A plain app_act/app_windows card never
-  // asks for screen recording.
   const needsScreenRecording = () =>
     props.approval.tool === "app_observe" &&
     props.approval.arguments?.screenshot === true &&
-    permissionRows().some((row) => row.key === "screen_recording");
+    (targetComputer()?.permissions ?? []).some(
+      (permission) => permission.kind === "screen_recording",
+    );
+  const permissionKeys = (): readonly PermissionRowKey[] =>
+    needsScreenRecording() ? PERMISSION_KEYS_WITH_SCREEN_RECORDING : PERMISSION_KEYS_ACCESSIBILITY;
+  const permissionRowLabel = (key: PermissionRowKey) =>
+    t(
+      key === "screen_recording"
+        ? "approval.permission.screenRecording"
+        : "approval.permission.accessibility",
+    );
+  const permissionRowGranted = (key: PermissionRowKey) =>
+    key === "screen_recording" ? permissionGranted(["screen_recording"]) : accessibilityGranted();
   const requiredPermission = (): string | null => {
     if (!accessibilityGranted()) return "accessibility";
     if (needsScreenRecording() && !permissionGranted(["screen_recording"])) {
@@ -388,37 +426,65 @@ export default function ApprovalCard(props: ApprovalCardProps) {
     }
     return null;
   };
-  // A calm inline note when the guide cannot open, either because the surface
-  // has no guide or because every needed permission is already enabled.
+  const targetIsWindows = () => {
+    const known = targetComputer();
+    return known !== null && isWindowsComputer(known);
+  };
+  const showPermissionGuideButton = () => !targetIsWindows() && requiredPermission() !== null;
+  // A calm inline note when the guide cannot open from this surface.
   const permissionGuideNote = (): string | null => {
-    if (props.readOnly) return null;
-    if (requiredPermission() === null) return t("approval.permission.guideNotNeeded");
+    if (props.readOnly || !showPermissionGuideButton()) return null;
     if (!props.onPermissionGuide) return t("approval.permission.guideUnavailable");
     return null;
   };
-  const permissionBody = () =>
-    rawApprovalDetail(props.approval, tool()).trim() || (props.approval.summary ?? "").trim();
+  // Localize the system-permission guide sentence from structured permission
+  // state rather than displaying the server's English fallback sentence verbatim.
+  const permissionBody = () => {
+    const computer = targetName();
+    const missing = requiredPermission();
+    if (missing === null) return t("approval.permission.body.ready");
+    if (targetIsWindows()) {
+      return computer
+        ? t("approval.permission.body.windowsNamed", { computer })
+        : t("approval.permission.body.windows");
+    }
+    if (missing === "screen_recording") {
+      return computer
+        ? t("approval.permission.body.screenRecordingNamed", { computer })
+        : t("approval.permission.body.screenRecording");
+    }
+    return computer
+      ? t("approval.permission.body.accessibilityNamed", { computer })
+      : t("approval.permission.body.accessibility");
+  };
   const requestPermissionGuide = async () => {
+    const approval = props.approval;
     const permission = requiredPermission();
     if (
       permission === null ||
       guideBusy() ||
       props.pending ||
-      !isAnswerable(props.approval) ||
+      !isAnswerable(approval) ||
       !props.onPermissionGuide
     ) {
       return;
     }
+    const approvalId = approval.approval;
+    const generation = ++guideGeneration;
     setGuideBusy(true);
     setGuideFeedback(null);
     try {
-      const message = await props.onPermissionGuide(props.approval, permission);
+      const message = await props.onPermissionGuide(approval, permission);
+      if (generation !== guideGeneration || props.approval.approval !== approvalId) return;
       const trimmed = typeof message === "string" ? message.trim() : "";
       setGuideFeedback(trimmed !== "" ? trimmed : t("computer.permissions.guideOpened"));
     } catch (reason) {
+      if (generation !== guideGeneration || props.approval.approval !== approvalId) return;
       setGuideFeedback(invalidArgumentReason(reason) ?? t("computer.permissions.failed"));
     } finally {
-      setGuideBusy(false);
+      if (generation === guideGeneration && props.approval.approval === approvalId) {
+        setGuideBusy(false);
+      }
     }
   };
 
@@ -429,6 +495,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
       name: props.botName,
       tool: tool(),
       computer: targetName() ?? "",
+      app_name: escapeControls(props.approval.app?.app_name ?? ""),
     });
 
   // On routine low-risk personal cards, promote a clean model-authored intent
@@ -443,6 +510,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
     !props.group &&
     !firstUse() &&
     !computerPermission() &&
+    !appApproval() &&
     !computerUpdate() &&
     props.approval.reason !== "read_grant" &&
     props.approval.reason !== "grant";
@@ -451,12 +519,27 @@ export default function ApprovalCard(props: ApprovalCardProps) {
     usesIntentHeadline() ? (intent() ?? fallbackHeadline()) : fallbackHeadline();
   const attributedQuote = () => (usesIntentHeadline() || computerPermission() ? null : intent());
 
+  const appBody = () => appApprovalBody(appKind(), props.approval.app);
+  const showAppAccessIntro = () =>
+    appAccess() &&
+    !props.readOnly &&
+    isAnswerable(props.approval) &&
+    !appAccessIntroDismissed() &&
+    !readAppAccessIntroSeen();
+  const decideApp = (allow: boolean, lasting: boolean) => {
+    if (appAccess()) {
+      setAppAccessIntroDismissed(true);
+      rememberAppAccessIntroSeen();
+    }
+    props.onDecide(props.approval, allow, lasting);
+  };
+
   const factLine = () => approvalFactLine(props.approval);
   const displayFact = () => factLine() ?? tool();
   const cwd = () => props.approval.cwd || null;
   const shortCwd = () => formatApprovalCwd(cwd());
   const detailText = () => rawApprovalDetail(props.approval, tool());
-  const hasDetails = () => detailText() !== "" || cwd() !== null;
+  const hasDetails = () => !appApproval() && (detailText() !== "" || cwd() !== null);
   const shellCommand = () => !server() && SHELL_COMMAND_TOOLS.has(props.approval.tool);
   const commandSteps = () => {
     const text = detailText();
@@ -480,6 +563,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
   // Why the Bot asks.
   const deterministicReason = () => {
     const approval = props.approval;
+    if (appApproval()) return appBody();
     if (approval.reason === "cross_computer_pivot") {
       const computer = targetName();
       return computer
@@ -584,6 +668,8 @@ export default function ApprovalCard(props: ApprovalCardProps) {
         approval.reason !== "first_mcp_call" &&
         approval.reason !== "first_screen_use" &&
         approval.reason !== "first_app_control" &&
+        approval.reason !== "app_access" &&
+        approval.reason !== "app_foreground" &&
         approval.reason !== "ssh_action" &&
         approval.reason !== "space_management") ||
       shownScope === null
@@ -605,7 +691,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
     Boolean(props.homeComputer) && props.approval.computer === props.homeComputer;
 
   const targetLine = () => {
-    if (computerPermission()) return null;
+    if (computerPermission() || appApproval()) return null;
     const name = targetName();
     if (name === null) return null;
     if (firstUse()) return null;
@@ -618,10 +704,10 @@ export default function ApprovalCard(props: ApprovalCardProps) {
 
   const lastingOffered = () =>
     !pivot() &&
-    (!props.group || props.machineOwnerFirstUse === true) &&
+    (!props.group || props.machineOwnerFirstUse === true || appApproval()) &&
     !props.readOnly &&
-    props.approval.path_style !== undefined &&
-    props.approval.path_style !== null &&
+    (appApproval() ||
+      (props.approval.path_style !== undefined && props.approval.path_style !== null)) &&
     scope() !== null &&
     ((props.approval.reason !== "grant" && props.approval.reason !== "read_grant") ||
       props.canLasting !== false);
@@ -654,6 +740,18 @@ export default function ApprovalCard(props: ApprovalCardProps) {
   const outcome = () => {
     if (props.approval.expired) return t("approval.outcome.expired");
     if (props.approval.decided === true) {
+      if (appAccess()) {
+        return props.approval.decidedLasting === true
+          ? t("approval.appAccess.allowed")
+          : t("approval.outcome.firstUseOnce");
+      }
+      if (appForeground()) {
+        return props.approval.decidedLasting === true
+          ? t("approval.appForeground.allowed", {
+              app_name: escapeControls(props.approval.app?.app_name ?? ""),
+            })
+          : t("approval.outcome.firstUseOnce");
+      }
       if (firstUse()) {
         const computer = targetName();
         if (props.approval.decidedLasting === true) {
@@ -702,6 +800,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
 
   const settledTitle = () =>
     (computerPermission() ? t("approval.permission.title") : null) ??
+    (appApproval() ? fallbackHeadline() : null) ??
     intent() ??
     (hasReadableApprovalFact(props.approval) ? factLine() : null) ??
     (!firstUse() && detailText() ? clippedText(oneLine(detailText()), 48) : null) ??
@@ -709,12 +808,14 @@ export default function ApprovalCard(props: ApprovalCardProps) {
 
   const hasSettledDetails = () =>
     hasDetails() ||
+    appBody() !== "" ||
     hasReviewAttribution(props.approval) ||
-    Boolean(props.approval.subagent_title) ||
+    cleanWorkTitle(props.approval.subagent_title) !== "" ||
     otherCautions().length > 0 ||
     sharesData() ||
     externalHosts().length > 0 ||
-    httpFillWarning() !== null;
+    httpFillWarning() !== null ||
+    props.threadSource !== undefined;
 
   const settingsButton = () => (
     <Show when={!props.readOnly && props.onOpenApprovalsSettings}>
@@ -725,6 +826,20 @@ export default function ApprovalCard(props: ApprovalCardProps) {
         label={t("approval.manageSettings")}
         onClick={() => props.onOpenApprovalsSettings?.()}
       />
+    </Show>
+  );
+
+  const appActions = () => (
+    <Show when={appKind()}>
+      {(kind) => (
+        <AppApprovalActions
+          kind={kind()}
+          lasting={lastingOffered()}
+          disabled={props.pending || !isAnswerable(props.approval)}
+          onAllow={(lasting) => decideApp(true, lasting)}
+          onDeny={() => decideApp(false, false)}
+        />
+      )}
     </Show>
   );
 
@@ -872,20 +987,23 @@ export default function ApprovalCard(props: ApprovalCardProps) {
 
   const permissionStatusList = () => (
     <ul class="approval__permissions" aria-label={t("approval.permission.status")}>
-      <For each={permissionRows()}>
-        {(row) => (
-          <li class="approval__permission" data-permission={row.key}>
-            <span class="approval__permission-label">{row.label}</span>
-            <span class="approval__permission-sep">{t("approval.permission.separator")}</span>
-            <span
-              class={`approval__permission-state${
-                row.granted ? " approval__permission-state--granted" : ""
-              }`}
-            >
-              {t(row.granted ? "approval.permission.granted" : "approval.permission.notGranted")}
-            </span>
-          </li>
-        )}
+      <For each={permissionKeys()}>
+        {(key) => {
+          const granted = () => permissionRowGranted(key);
+          return (
+            <li class="approval__permission" data-permission={key}>
+              <span class="approval__permission-label">{permissionRowLabel(key)}</span>
+              <span class="approval__permission-sep">{t("approval.permission.separator")}</span>
+              <span
+                class={`approval__permission-state${
+                  granted() ? " approval__permission-state--granted" : ""
+                }`}
+              >
+                {t(granted() ? "approval.permission.granted" : "approval.permission.notGranted")}
+              </span>
+            </li>
+          );
+        }}
       </For>
     </ul>
   );
@@ -917,6 +1035,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
             props.allowAllOffered !== false &&
             !pivot() &&
             !computerPermission() &&
+            !appApproval() &&
             httpFillWarning() === null
           }
         >
@@ -981,12 +1100,26 @@ export default function ApprovalCard(props: ApprovalCardProps) {
               </div>
               <Show when={settledOpen() && hasSettledDetails()}>
                 <div id={summaryId} class="approval__settled-details">
+                  <Show when={props.threadSource}>
+                    {(source) => <ThreadSourceLink source={source()} />}
+                  </Show>
                   <Show
-                    when={!computerPermission()}
+                    when={!computerPermission() && !appApproval()}
                     fallback={
                       <>
-                        <p class="approval__permission-body">{permissionBody()}</p>
-                        {permissionStatusList()}
+                        <Show
+                          when={appApproval()}
+                          fallback={
+                            <>
+                              <p class="approval__permission-body">{permissionBody()}</p>
+                              {permissionStatusList()}
+                            </>
+                          }
+                        >
+                          <Show when={appBody()}>
+                            {(body) => <p class="approval__app-body">{body()}</p>}
+                          </Show>
+                        </Show>
                       </>
                     }
                   >
@@ -1003,7 +1136,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
                         <Show when={detailText()}>{copyControl()}</Show>
                       </div>
                     </Show>
-                    <Show when={props.approval.subagent_title}>
+                    <Show when={cleanWorkTitle(props.approval.subagent_title)}>
                       {(title) => (
                         <p class="approval__source">
                           {t("approval.subagent", { title: escapeControls(title()) })}
@@ -1056,6 +1189,9 @@ export default function ApprovalCard(props: ApprovalCardProps) {
                     </p>
                   )}
                 </Show>
+                <Show when={props.threadSource}>
+                  {(source) => <ThreadSourceLink source={source()} />}
+                </Show>
                 <Show when={targetLine()}>
                   {(line) => (
                     <p class="approval__computer">
@@ -1067,7 +1203,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
                 <Show when={server()}>
                   <p class="approval__source">{t("approval.server")}</p>
                 </Show>
-                <Show when={props.approval.subagent_title}>
+                <Show when={cleanWorkTitle(props.approval.subagent_title)}>
                   {(title) => (
                     <p class="approval__source">
                       {t("approval.subagent", { title: escapeControls(title()) })}
@@ -1097,7 +1233,11 @@ export default function ApprovalCard(props: ApprovalCardProps) {
               </Show>
             </Show>
 
-            <Show when={!computerPermission() && detailsOpen() && hasDetails()}>
+            <Show when={appApproval()}>
+              <AppApprovalBody body={appBody()} showIntro={showAppAccessIntro()} />
+            </Show>
+
+            <Show when={!computerPermission() && !appApproval() && detailsOpen() && hasDetails()}>
               <div class="approval__action">
                 <div class="approval__fact-row">
                   <span class={`approval__fact${server() ? " mono" : ""}`}>
@@ -1142,12 +1282,12 @@ export default function ApprovalCard(props: ApprovalCardProps) {
               </div>
             </Show>
 
-            <Show when={!computerPermission()}>
+            <Show when={!computerPermission() && !appApproval()}>
               {cautionsList()}
               {attributionLine()}
             </Show>
 
-            <Show when={!computerPermission() && !detailsOpen() && hasDetails()}>
+            <Show when={!computerPermission() && !appApproval() && !detailsOpen() && hasDetails()}>
               <div class="approval__disclosure">
                 <Button
                   variant="link"
@@ -1178,84 +1318,107 @@ export default function ApprovalCard(props: ApprovalCardProps) {
                 <Show
                   when={computerPermission()}
                   fallback={
-                    <>
-                      <Show
-                        when={firstUse()}
-                        fallback={
-                          <>
+                    <Show
+                      when={appApproval()}
+                      fallback={
+                        <>
+                          <Show
+                            when={firstUse()}
+                            fallback={
+                              <>
+                                <Button
+                                  variant="primary"
+                                  disabled={props.pending || !isAnswerable(props.approval)}
+                                  onClick={() => props.onDecide(props.approval, true, false)}
+                                >
+                                  {props.approval.reason === "read_grant"
+                                    ? t("chat.approval.allowReadOnce")
+                                    : computerUpdate()
+                                      ? t("chat.approval.updateComputer")
+                                      : t("chat.approval.allowOnce")}
+                                </Button>
+                                <Show when={lastingOffered()}>
+                                  <Button
+                                    disabled={props.pending || !isAnswerable(props.approval)}
+                                    onClick={() => props.onDecide(props.approval, true, true)}
+                                  >
+                                    {lastingLabel()}
+                                  </Button>
+                                </Show>
+                              </>
+                            }
+                          >
                             <Button
                               variant="primary"
                               disabled={props.pending || !isAnswerable(props.approval)}
                               onClick={() => props.onDecide(props.approval, true, false)}
                             >
-                              {props.approval.reason === "read_grant"
-                                ? t("chat.approval.allowReadOnce")
-                                : computerUpdate()
-                                  ? t("chat.approval.updateComputer")
-                                  : t("chat.approval.allowOnce")}
+                              {firstUsePrimaryLabel()}
                             </Button>
                             <Show when={lastingOffered()}>
                               <Button
                                 disabled={props.pending || !isAnswerable(props.approval)}
                                 onClick={() => props.onDecide(props.approval, true, true)}
                               >
-                                {lastingLabel()}
+                                {allowAllBotsLabel()}
                               </Button>
                             </Show>
-                          </>
-                        }
-                      >
+                          </Show>
+                          <Button
+                            variant="quiet"
+                            class="approval__deny"
+                            disabled={props.pending || !isAnswerable(props.approval)}
+                            onClick={() => props.onDecide(props.approval, false, false)}
+                          >
+                            {t("chat.approval.deny")}
+                          </Button>
+                        </>
+                      }
+                    >
+                      {appActions()}
+                    </Show>
+                  }
+                >
+                  <Show
+                    when={showPermissionGuideButton() && props.onPermissionGuide}
+                    fallback={
+                      <>
                         <Button
                           variant="primary"
                           disabled={props.pending || !isAnswerable(props.approval)}
                           onClick={() => props.onDecide(props.approval, true, false)}
                         >
-                          {firstUsePrimaryLabel()}
+                          {t("approval.permission.continue")}
                         </Button>
-                        <Show when={lastingOffered()}>
+                        <Show when={showPermissionGuideButton()}>
                           <Button
-                            disabled={props.pending || !isAnswerable(props.approval)}
-                            onClick={() => props.onDecide(props.approval, true, true)}
+                            disabled
+                            ariaDescribedBy={
+                              permissionGuideNote() !== null ? permissionGuideNoteId : undefined
+                            }
                           >
-                            {allowAllBotsLabel()}
+                            {t("approval.permission.guide")}
                           </Button>
                         </Show>
-                      </Show>
-                      <Button
-                        variant="quiet"
-                        class="approval__deny"
-                        disabled={props.pending || !isAnswerable(props.approval)}
-                        onClick={() => props.onDecide(props.approval, false, false)}
-                      >
-                        {t("chat.approval.deny")}
-                      </Button>
-                    </>
-                  }
-                >
-                  <Button
-                    variant="primary"
-                    disabled={props.pending || !isAnswerable(props.approval)}
-                    onClick={() => props.onDecide(props.approval, true, false)}
-                  >
-                    {t("approval.permission.continue")}
-                  </Button>
-                  <Button
-                    disabled={
-                      props.pending ||
-                      !isAnswerable(props.approval) ||
-                      guideBusy() ||
-                      requiredPermission() === null ||
-                      !props.onPermissionGuide
+                      </>
                     }
-                    ariaDescribedBy={
-                      permissionGuideNote() !== null ? permissionGuideNoteId : undefined
-                    }
-                    onClick={() => void requestPermissionGuide()}
                   >
-                    {guideBusy()
-                      ? t("approval.permission.guideOpening")
-                      : t("approval.permission.guide")}
-                  </Button>
+                    <Button
+                      variant="primary"
+                      disabled={props.pending || !isAnswerable(props.approval) || guideBusy()}
+                      onClick={() => void requestPermissionGuide()}
+                    >
+                      {guideBusy()
+                        ? t("approval.permission.guideOpening")
+                        : t("approval.permission.guide")}
+                    </Button>
+                    <Button
+                      disabled={props.pending || !isAnswerable(props.approval)}
+                      onClick={() => props.onDecide(props.approval, true, false)}
+                    >
+                      {t("approval.permission.continue")}
+                    </Button>
+                  </Show>
                   <Button
                     variant="quiet"
                     class="approval__deny"
@@ -1294,6 +1457,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
             botName={props.botName}
             botPicture={props.botPicture}
             subagentTitle={props.approval.subagent_title}
+            threadSource={props.threadSource}
             headerAction={settingsButton()}
             onSend={(values) =>
               props.onDecide(

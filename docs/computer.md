@@ -576,7 +576,7 @@ Each Local Computer has one execution policy, which only its owner sets on the C
 
 | Policy | What happens |
 | --- | --- |
-| Run directly | Routine mutations run directly in the owner's watched solo work — their 1:1 Chat, attended Subagents and deliveries, solo Board Tasks, and background process wakes in their solo containers on their Hosted or Local Computers — and in their own clean Automations, whatever the Run itself read before; under Auto review, a review Model checks a change after external content, while reads and proven read-only shell pipelines stay direct. |
+| Run directly | Routine mutations run directly in the owner's watched solo work — their 1:1 Chat, attended Subagents and deliveries, solo Board Tasks, and background process wakes in their solo containers on their Hosted or Local Computers — and in their own clean Automations under Standard and Minimal prompts; watched work runs whatever the Run itself read before, while an externally tainted Automation loses its scheduled trust. Under Auto review, a review Model checks a change after external content, while reads and proven read-only shell pipelines stay direct. |
 | Ask once | Each Bot asks once on this machine, then runs; the owner's lasting answer can allow every Bot they have there. Minimal prompts skips that once in your own watched solo work. |
 | Ask every time | Reads run; each execution or write asks, unless an Approval rule or the global mode allows it. |
 
@@ -901,7 +901,7 @@ An SSH Computer has no folders and no Local execution policy; it has its own two
 
 Open a machine in **Settings → Computers** to see the Bots that run there and those granted access from another Home. Check a Bot's access on its row. A machine's system permissions are separate from the Space's Grants. The grant action appears only when another Bot you own can be granted access.
 
-`neha computer ungrant "$LAPTOP_ID" "$BOT_ID"` revokes it, and revoking takes effect at the next action that names that machine and stops background processes the Bot kept there. A grant works only when you own both the Bot and the Computer, and only in your own solo containers — your 1:1 Chat, a single-owner Group, or a solo Board — including a Board Task there and a background-process wake; a shared container, another User's Run, an Automation, or a Subagent cannot use it. An exclusive Computer still holds only one Bot, counting the Bot that lives on it and the Bot a grant lets use it; make it shared first or choose another Computer.
+`neha computer ungrant "$LAPTOP_ID" "$BOT_ID"` revokes it, and revoking takes effect at the next action that names that machine and stops background processes the Bot kept there. A grant works only when you own both the Bot and the Computer, and only in your own solo containers — your 1:1 Chat, a single-owner Group, or a solo Board — including a Board Task there, a background-process wake, and your own clean Schedule Automations; a shared container, another User's Run, a Watcher, a Webhook firing, an externally tainted Automation, or a Subagent's own Run cannot use it. An exclusive Computer still holds only one Bot, counting the Bot that lives on it and the Bot a grant lets use it; make it shared first or choose another Computer.
 
 Ask the Bot to work on the second machine by naming it:
 
@@ -925,7 +925,7 @@ neha computer policy "$LAPTOP_ID" ask-every
 
 A Hosted Computer serves no execution policy, so the command applies to a Local or SSH Computer.
 
-A granted Local Computer follows the same execution policy as a Home Local Computer: once you have consented for that Bot, or the machine is set to Run directly, its actions there follow that policy, an owner-watched Subagent in a solo container may inherit that already-allowed granted Local Computer (never SSH or unapproved machines), and moving between the Home Computer and the granted machine adds no card, because your own Computers in the Space never count as external content for each other. The grant itself already limits that machine to your own solo containers and owner-watched Runs. A granted SSH Computer keeps its own two-tier policy: Ask every time or Run directly, reset to Ask every time when its endpoint changes. [Approvals](approvals.md#tainted-runs) covers what does count as external content and how Auto review checks a change after it.
+A granted Local Computer follows the same execution policy as a Home Local Computer: once you have consented for that Bot, or the machine is set to Run directly, its actions there follow that policy, an owner-watched Subagent in a solo container may inherit that already-allowed granted Local Computer (never SSH or unapproved machines), and moving between the Home Computer and the granted machine adds no card, because your own Computers in the Space never count as external content for each other. The grant itself already limits that machine to your own solo containers, owner-watched Runs, and your own clean Schedule Automations. A granted SSH Computer keeps its own two-tier policy: Ask every time or Run directly, reset to Ask every time when its endpoint changes. [Approvals](approvals.md#tainted-runs) covers what does count as external content and how Auto review checks a change after it.
 
 ## Moving a Bot
 

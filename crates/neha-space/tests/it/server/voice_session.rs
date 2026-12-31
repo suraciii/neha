@@ -4640,6 +4640,184 @@ async fn a_continuation_final_after_the_tail_window_dispatches_without_a_new_spe
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn empty_continuation_final_while_speaking_with_aec_preserves_speech() {
+    let mut fixture = fixture(&["gpt-4o-transcribe"], &["tts-1"]).await;
+    fixture
+        .upstream
+        .set_reply(&["This is the first sentence, and it is long enough.", " "]);
+    let (_arrived, release_reply) = fixture.upstream.hold_reply_after(1);
+    let (_speech_arrived, release_speech) = fixture.upstream.hold_speech_after_first_chunk();
+    fixture.upstream.script_vad(vec![
+        (openai_bytes(20), vad_started("hello")),
+        (
+            openai_bytes(300),
+            vad_finished("hello from the streaming words"),
+        ),
+        (
+            openai_bytes(640),
+            vec![json!({
+                "type": "conversation.item.input_audio_transcription.completed",
+                "transcript": "   ",
+            })],
+        ),
+        (
+            openai_bytes(740),
+            vec![json!({
+                "type": "conversation.item.input_audio_transcription.completed",
+                "transcript": "late ignored continuation",
+            })],
+        ),
+    ]);
+    let (mut voice, ready) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
+    assert_eq!(ready["server_vad"], json!(true));
+    voice
+        .send(json!({ "type": "client_info", "aec_active": true }))
+        .await;
+
+    voice.send_pcm(pcm(600)).await;
+    let (transcript, _) = voice.until("final_transcript").await;
+    assert_eq!(transcript["text"], json!("hello from the streaming words"));
+    let (speaking, _) = voice.until("speaking").await;
+    assert_eq!(speaking["seq"], json!(1));
+    let frame = voice.next().await;
+    assert!(matches!(frame, Frame::Audio(1, _)), "{frame:?}");
+    tokio::time::timeout_at(
+        wait_deadline(),
+        fixture.upstream.state.realtime_vad_completed.notified(),
+    )
+    .await
+    .expect("the first VAD utterance completed");
+
+    // A whitespace continuation Final while speaking with AEC active must not
+    // overwrite the speaking state to listening, emit transcript_empty, or
+    // interrupt active TTS playback; it must also close continuation_open so a
+    // subsequent unprompted Final cannot barge in either.
+    voice.send_pcm(pcm(100)).await;
+    tokio::time::timeout_at(
+        wait_deadline(),
+        fixture.upstream.state.realtime_vad_completed.notified(),
+    )
+    .await
+    .expect("the empty continuation Final arrived");
+    voice.send_pcm(pcm(100)).await;
+    tokio::time::timeout_at(
+        wait_deadline(),
+        fixture.upstream.state.realtime_vad_completed.notified(),
+    )
+    .await
+    .expect("the post-reset continuation Final arrived");
+
+    release_speech.notify_one();
+    release_reply.notify_one();
+    let (_, before_done) = voice.until("done").await;
+    assert!(
+        before_done
+            .iter()
+            .any(|frame| matches!(frame, Frame::Audio(1, _))),
+        "remaining TTS audio completes uninterrupted: {before_done:?}"
+    );
+    assert!(
+        !has_state(&before_done, "listening"),
+        "empty continuation must not switch active speaking state to listening: {before_done:?}"
+    );
+    assert!(
+        before_done.iter().all(|frame| !matches!(
+            frame,
+            Frame::Text(value)
+                if value["type"] == "transcript_empty" || value["type"] == "final_transcript"
+        )),
+        "empty continuation must not emit transcript_empty or barge in: {before_done:?}"
+    );
+    let messages = chat_messages(&mut fixture.socket, fixture.chat).await;
+    assert_eq!(user_messages(&messages).len(), 1, "{messages:?}");
+
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn continuation_item_failed_while_speaking_with_aec_preserves_speech() {
+    let mut fixture = fixture(&["gpt-4o-transcribe"], &["tts-1"]).await;
+    fixture
+        .upstream
+        .set_reply(&["This is the first sentence, and it is long enough.", " "]);
+    let (_arrived, release_reply) = fixture.upstream.hold_reply_after(1);
+    let (_speech_arrived, release_speech) = fixture.upstream.hold_speech_after_first_chunk();
+    fixture.upstream.script_vad(vec![
+        (openai_bytes(20), vad_started("hello")),
+        (
+            openai_bytes(300),
+            vad_finished("hello from the streaming words"),
+        ),
+        (openai_bytes(640), vad_item_failed("background noise")),
+        (
+            openai_bytes(740),
+            vec![json!({
+                "type": "conversation.item.input_audio_transcription.completed",
+                "transcript": "late ignored continuation",
+            })],
+        ),
+    ]);
+    let (mut voice, ready) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
+    assert_eq!(ready["server_vad"], json!(true));
+    voice
+        .send(json!({ "type": "client_info", "aec_active": true }))
+        .await;
+
+    voice.send_pcm(pcm(600)).await;
+    let (transcript, _) = voice.until("final_transcript").await;
+    assert_eq!(transcript["text"], json!("hello from the streaming words"));
+    let (speaking, _) = voice.until("speaking").await;
+    assert_eq!(speaking["seq"], json!(1));
+    let frame = voice.next().await;
+    assert!(matches!(frame, Frame::Audio(1, _)), "{frame:?}");
+    tokio::time::timeout_at(
+        wait_deadline(),
+        fixture.upstream.state.realtime_vad_completed.notified(),
+    )
+    .await
+    .expect("the first VAD utterance completed");
+
+    // An ItemFailed while continuation_open is set during active speech must
+    // close continuation_open without emitting transcript_empty or switching
+    // state to listening.
+    voice.send_pcm(pcm(200)).await;
+    tokio::time::timeout_at(
+        wait_deadline(),
+        fixture.upstream.state.realtime_vad_completed.notified(),
+    )
+    .await
+    .expect("the post-reset continuation Final arrived after ItemFailed");
+
+    release_speech.notify_one();
+    release_reply.notify_one();
+    let (_, before_done) = voice.until("done").await;
+    assert!(
+        before_done
+            .iter()
+            .any(|frame| matches!(frame, Frame::Audio(1, _))),
+        "remaining TTS audio completes uninterrupted: {before_done:?}"
+    );
+    assert!(
+        !has_state(&before_done, "listening"),
+        "failed continuation must not switch active speaking state to listening: {before_done:?}"
+    );
+    assert!(
+        before_done.iter().all(|frame| !matches!(
+            frame,
+            Frame::Text(value)
+                if value["type"] == "transcript_empty" || value["type"] == "final_transcript"
+        )),
+        "failed continuation must not emit transcript_empty or barge in: {before_done:?}"
+    );
+    let messages = chat_messages(&mut fixture.socket, fixture.chat).await;
+    assert_eq!(user_messages(&messages).len(), 1, "{messages:?}");
+
+    voice.close().await;
+    shutdown(fixture).await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn closing_a_continuous_session_bills_its_streamed_audio() {
     let fixture = fixture(&["gpt-4o-transcribe"], &["tts-1"]).await;
     let (mut voice, ready) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
@@ -9913,6 +10091,7 @@ async fn answer_screen_action(device: &mut Socket) -> WireAction {
                         status: ActionStatus::Succeeded,
                         output: ToolOutput::full("screenshot 2x2 (a JPEG)"),
                         picture: Some(worker_picture()),
+                        ui_preview: None,
                     },
                 )
                 .await;
@@ -10511,6 +10690,7 @@ async fn native_barge_during_inspect_delivers_the_late_output_without_a_response
             status: ActionStatus::Succeeded,
             output: ToolOutput::full("screenshot 2x2 (a JPEG)"),
             picture: Some(worker_picture()),
+            ui_preview: None,
         },
     )
     .await;

@@ -12,7 +12,7 @@ const { loadErrorPage } = require("./policies");
 /**
  * @param {import("../shell-context").ShellDeps & { api: Record<string, any> }} deps
  */
-function createWindowErrors({ ctx, electron, lib, api }) {
+function createWindowErrors({ ctx, electron, api }) {
   const { nativeTheme } = electron;
   const ERROR_PAGE_URL = "data:text/html;charset=utf-8,";
 

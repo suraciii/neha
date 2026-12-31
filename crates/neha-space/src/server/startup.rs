@@ -198,7 +198,7 @@ async fn settle_board_tasks(store: &ProjectedStore) -> Result<(), ServerError> {
         bound_tasks
             .into_iter()
             .filter(|task| {
-                crate::board::is_bound(task.state)
+                crate::board::is_bound_task(task)
                     && neha_record::state::StateAccess::is_threaded_container(&*state, task.group)
             })
             .collect::<Vec<_>>()
@@ -242,8 +242,8 @@ async fn settle_board_tasks(store: &ProjectedStore) -> Result<(), ServerError> {
         if steps.is_empty() {
             continue;
         }
-        let mut drafts =
-            crate::board::continuation_drafts(&task, &steps).map_err(ServerError::Store)?;
+        let mut drafts = crate::board::continuation_drafts(&task, &steps, snapshot.honest_writable)
+            .map_err(ServerError::Store)?;
         // A settling Task ends every live participant of its claim with it.
         if steps
             .iter()
@@ -1095,7 +1095,10 @@ impl SpaceServer {
         let space_id = space_id.unwrap_or_else(|| store.space_scope().to_owned());
         let runtime = SharedRuntime::default();
         let bot_runtime = Arc::new(Mutex::new(
-            neha_bot::runtime::RuntimeEphemeralState::with_clock(Arc::clone(&clock)),
+            neha_bot::runtime::RuntimeEphemeralState::with_clock_and_space(
+                Arc::clone(&clock),
+                space_id.clone(),
+            ),
         ));
         let local_process_managers =
             Arc::new(crate::commands::bot_ports::SpaceProcessManagers::default());
@@ -1998,6 +2001,10 @@ impl SpaceServer {
                 ep::RUNS_BY_RUN_ACTIONS_BY_ACTION_IMAGE,
                 get(run_action_image),
             )
+            .route(
+                ep::RUNS_BY_RUN_WINDOW_PREVIEWS_BY_PREVIEW,
+                get(super::files::run_window_preview),
+            )
             .route(ep::BOT_MESSAGES, post(bot_message))
             .route(
                 ep::BOT_AUDIO_TRANSCRIBE,
@@ -2010,6 +2017,7 @@ impl SpaceServer {
             .route(ep::BOT_BOARD, get(bot_board_read))
             .route(ep::BOT_TASKS, get(bot_task_list))
             .route(ep::BOT_TASKS_BY_TASK, get(bot_task_get))
+            .route(ep::BOT_THREADS, get(bot_thread_list))
             .route(ep::BOT_THREADS_BY_THREAD, get(bot_thread_read))
             .route(
                 ep::BOT_FILES,
@@ -3980,6 +3988,97 @@ mod space_options_tests {
         assert!(
             events.is_empty(),
             "settle_board_tasks must not append events for deleted containers"
+        );
+    }
+
+    #[tokio::test]
+    async fn settle_board_tasks_keeps_an_unbound_blocked_task_after_restart() {
+        use crate::commands::fixtures::TestSpace;
+        let space = TestSpace::open().await;
+        let owner = Id::new();
+        let group = Id::new();
+        let root = Id::new();
+        let task = Id::new();
+        let by = Author::User(owner);
+        space
+            .record(
+                Id::new(),
+                "unbound-blocked-seed",
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        by,
+                        serde_json::json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupCreated,
+                        by,
+                        serde_json::json!({"group": group, "owner": owner, "name": "Team"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        by,
+                        serde_json::json!({"message": root, "chat": group, "text": "root"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::TaskCreated,
+                        by,
+                        serde_json::json!({
+                            "task": task,
+                            "group": group,
+                            "root_message": root,
+                            "owner": owner,
+                            "state": "ready",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::TaskStateChanged,
+                        by,
+                        serde_json::json!({
+                            "task": task,
+                            "state": "blocked",
+                            "by": owner,
+                            "reason": "waiting on owner",
+                        }),
+                    ),
+                ],
+                serde_json::json!({}),
+            )
+            .await;
+        let before = space
+            .plane
+            .store
+            .reader()
+            .events_from(Seq::ZERO, 100)
+            .await
+            .unwrap()
+            .events
+            .len();
+        settle_board_tasks(space.plane.store.as_ref())
+            .await
+            .expect("restart settle succeeds");
+        let view = space
+            .plane
+            .store
+            .reader()
+            .task_by_id(task)
+            .await
+            .unwrap()
+            .expect("the Task");
+        assert_eq!(view.state, neha::record::TaskState::Blocked);
+        assert_eq!(view.active_run, None);
+        let after = space
+            .plane
+            .store
+            .reader()
+            .events_from(Seq::ZERO, 100)
+            .await
+            .unwrap()
+            .events
+            .len();
+        assert_eq!(
+            after, before,
+            "restart must not rewrite an unbound blocked Task"
         );
     }
 }

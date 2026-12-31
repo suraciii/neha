@@ -29,4 +29,20 @@ public final class EndpointsTest {
             Endpoints.Space.widgetsAssetsByName("\u4e2d\u6587+?#%")
         );
     }
+
+    @Test
+    public void exposesPushRelaySubRoutesAndEncodesChannelIds() {
+        assertEquals("/channels", Endpoints.PushRelay.CHANNELS);
+        assertEquals("/stream", Endpoints.PushRelay.STREAM);
+        assertEquals("/poll", Endpoints.PushRelay.POLL);
+        assertEquals("/ack", Endpoints.PushRelay.ACK);
+        assertEquals(
+            "/channels/chan%201%2F2",
+            Endpoints.PushRelay.channelsByChannelId("chan 1/2")
+        );
+        assertEquals(
+            "/push/chan%201%2F2",
+            Endpoints.PushRelay.pushByChannelId("chan 1/2")
+        );
+    }
 }

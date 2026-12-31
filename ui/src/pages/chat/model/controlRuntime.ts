@@ -11,6 +11,7 @@ import { messageFor } from "@/shared/lib/errors";
 import { computerCanControl } from "./computer";
 import type { RunStep } from "./runs";
 import type { RuntimeEpochs } from "./runtimeEpochs";
+import type { ScreenState } from "./screen";
 import type { ChatState } from "./store";
 
 export interface TakeoverDeps {
@@ -32,6 +33,11 @@ export interface TakeoverDeps {
 export interface ControlRuntime {
   screenOpen: Accessor<boolean>;
   setScreenOpen: Setter<boolean>;
+  // The phase the mounted Screen panel last reported, separate from whether
+  // the panel is open. Null while no Screen is open or before its first report.
+  screenState: Accessor<ScreenState | null>;
+  reportScreenState(state: ScreenState): void;
+  clearScreenState(): void;
   controlRequestClaim: Accessor<boolean>;
   setControlRequestClaim: Setter<boolean>;
   controlRequestIntent: Accessor<{ run: string; request: string } | null>;
@@ -60,6 +66,7 @@ export interface ControlRuntime {
     takeControl: boolean,
     localComputerId?: string | null,
     unavailable?: boolean,
+    localAssistance?: boolean,
   ): Promise<void>;
   cancelControlRequest(
     run: string,
@@ -71,7 +78,25 @@ export interface ControlRuntime {
 
 export function createControlRuntime(deps: TakeoverDeps): ControlRuntime {
   // The Bot's screen, open beside the Messages of the Chat on screen.
-  const [screenOpen, setScreenOpen] = createSignal(false);
+  const [screenOpen, setScreenOpenSignal] = createSignal(false);
+  // What the open panel reports it is doing, so the Computer panel states the
+  // real screen phase. Opening or closing the panel forgets the last report,
+  // and a late report from a closed panel is ignored.
+  const [screenState, setScreenState] = createSignal<ScreenState | null>(null);
+  const setScreenOpen: Setter<boolean> = (value) => {
+    const current = untrack(screenOpen);
+    const next =
+      typeof value === "function" ? (value as (previous: boolean) => boolean)(current) : value;
+    if (next !== current) setScreenState(null);
+    return setScreenOpenSignal(next);
+  };
+  const reportScreenState = (next: ScreenState): void => {
+    if (!untrack(screenOpen)) return;
+    setScreenState(next);
+  };
+  const clearScreenState = (): void => {
+    setScreenState(null);
+  };
   // The User accepted a takeover request: the panel claims the screen once its
   // picture is live, and the page forgets the request once it holds it.
   const [controlRequestClaim, setControlRequestClaim] = createSignal(false);
@@ -96,6 +121,7 @@ export function createControlRuntime(deps: TakeoverDeps): ControlRuntime {
       if (key === screenComputer) return;
       screenComputer = key;
       setScreenOpen(false);
+      setScreenState(null);
       setControlRequestClaim(false);
       setControlRequestIntent(null);
     },
@@ -168,11 +194,13 @@ export function createControlRuntime(deps: TakeoverDeps): ControlRuntime {
     takeControl: boolean,
     generation: number,
     unavailable = false,
+    handled = false,
   ): Promise<ControlDecision | null> {
     const decision = await deps.commands.command("control_decide", {
       run,
       request,
       take_control: takeControl,
+      ...(handled ? { handled: true } : {}),
     });
     if (generation !== deps.epochs.run()) return null;
     applyControlRequestState(run, decision);
@@ -181,13 +209,15 @@ export function createControlRuntime(deps: TakeoverDeps): ControlRuntime {
   }
 
   // Answers one takeover request. The answer names the request it answers, so
-  // a delayed press cannot answer a later Card. Take control also opens the
-  // Bot's screen and claims it once its picture is live.
+  // a delayed press cannot answer a later Card. Hosted or controllable Local
+  // Take control also opens the Bot's screen and claims it once its picture is
+  // live; Local assistance records that the User finished the task directly.
   async function decideControlRequest(
     run: string,
     takeControl: boolean,
     localComputerId?: string | null,
     unavailable = false,
+    localAssistance = false,
   ): Promise<void> {
     if (deps.chat.takeover) return;
     const request = deps.chat.waits[run]?.request ?? null;
@@ -199,19 +229,40 @@ export function createControlRuntime(deps: TakeoverDeps): ControlRuntime {
     }
     // The Space refuses a Local screen that lost control, but accepting first
     // would leave the Run waiting for a claim this client cannot make.
-    if (takeControl && !controlRequestCanControl(localComputerId)) {
+    if (takeControl && !localAssistance && !controlRequestCanControl(localComputerId)) {
       deps.updateShell({ error: controlRequestUnavailableError() });
       return;
     }
     const generation = deps.epochs.run();
     const chat = deps.chat.activeChat;
     controlRequestCancellation.current = null;
-    if (takeControl) setControlRequestIntent({ run, request });
+    if (takeControl && !localAssistance) setControlRequestIntent({ run, request });
     deps.updateChat({ takeover: { run, request, takeControl } });
     deps.updateShell({ error: null });
     try {
-      const decision = await sendControlAnswer(run, request, takeControl, generation, unavailable);
+      const decision = await sendControlAnswer(
+        run,
+        request,
+        takeControl,
+        generation,
+        unavailable,
+        localAssistance && takeControl,
+      );
       if (!decision) return;
+      if (localAssistance) {
+        // The Space resolves a Local request without screen control as
+        // handled. If an older or racing Space still accepted a claim, withdraw
+        // it rather than leaving the Run waiting for a Screen this client
+        // cannot open.
+        if (takeControl && decision.status === "taking_control") {
+          const waiting = deps.chat.waits[run];
+          if (waiting?.request === request && waiting.answer === "take_control") {
+            await sendControlAnswer(run, request, false, generation, true);
+          }
+          deps.updateShell({ error: controlRequestUnavailableError() });
+        }
+        return;
+      }
       // Claim the screen only for the answer the User pressed on a request
       // that is still taking control.
       if (takeControl && decision.status === "taking_control") {
@@ -303,6 +354,9 @@ export function createControlRuntime(deps: TakeoverDeps): ControlRuntime {
   return {
     screenOpen,
     setScreenOpen,
+    screenState,
+    reportScreenState,
+    clearScreenState,
     controlRequestClaim,
     setControlRequestClaim,
     controlRequestIntent,
@@ -324,6 +378,7 @@ export function createControlRuntime(deps: TakeoverDeps): ControlRuntime {
     reset: () => {
       controlRequestRevisions.clear();
       controlRequestRevision = 0;
+      setScreenState(null);
     },
   };
 }

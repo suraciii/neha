@@ -2,6 +2,10 @@
 
 use super::*;
 use crate::computer::roster::computer_users;
+use crate::state::window_preview::{
+    MAX_PREVIEW_APP_NAME_CHARS, MAX_PREVIEW_TITLE_CHARS, PreviewRunLifetime, WindowPreviewUpdate,
+};
+use neha::surface::WindowPreviewState;
 
 /// Returns why one end of an answered action no longer matches the runtime
 /// dispatch bound for it.
@@ -44,6 +48,92 @@ enum AppResultKind {
     Observe,
 }
 
+/// The handle-free application identity one app command acts on.
+struct AppPreviewTarget {
+    app_id: String,
+    app_name: String,
+    window_title: Option<String>,
+    fallback_key: String,
+}
+
+impl AppPreviewTarget {
+    fn of(
+        link: &crate::computer_link::ComputerLink,
+        bot: Id,
+        command: &neha_computer::ScreenCommand,
+    ) -> Option<Self> {
+        let resolved = link.resolve_command_target(bot, command)?;
+        let window = match command {
+            neha_computer::ScreenCommand::AppObserve { window, .. }
+            | neha_computer::ScreenCommand::AppAct { window, .. } => window.as_deref(),
+            _ => return None,
+        };
+        let fallback_key = window.map_or_else(
+            || resolved.canonical_app_id.clone(),
+            |window| format!("{}\nwindow:{window}", resolved.canonical_app_id),
+        );
+        Some(Self {
+            app_id: resolved.canonical_app_id,
+            app_name: resolved.app_name,
+            window_title: resolved.window_title,
+            fallback_key,
+        })
+    }
+}
+
+/// Whether a failed app action yielded to the User's own interaction.
+fn user_active_refusal(result: &neha_computer::ActionResult) -> bool {
+    result
+        .error
+        .as_deref()
+        .is_some_and(neha::computer::is_user_active_error)
+}
+
+/// Removes password-manager and credential-application records from a
+/// successful `app_windows` answer before it reaches the Model or the record.
+///
+/// Current daemons already omit these records. This second filter protects
+/// older daemons too, while a response that is not a complete JSON array keeps
+/// its original text rather than inventing a shape the daemon did not return.
+fn filter_protected_app_windows(result: &mut neha_computer::ActionResult) {
+    if result.status != neha_computer::ActionStatus::Succeeded {
+        return;
+    }
+    let Ok(serde_json::Value::Array(records)) = serde_json::from_str(&result.output.text) else {
+        return;
+    };
+    let original_len = records.len();
+    let records = records
+        .into_iter()
+        .filter(|record| {
+            let Some(record) = record.as_object() else {
+                return true;
+            };
+            let text = |key: &str| {
+                record
+                    .get(key)
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+            };
+            let app_name = text("app_name")
+                .or_else(|| text("name"))
+                .unwrap_or_default();
+            let canonical = text("canonical_app_id");
+            let bundle = text("bundle_id").or_else(|| text("bundleId"));
+            let executable = text("executable");
+            let protected =
+                neha::computer::protected_credential_app(canonical, canonical, app_name).is_some()
+                    || neha::computer::protected_credential_app(bundle, executable, app_name)
+                        .is_some();
+            !protected
+        })
+        .collect::<Vec<_>>();
+    if records.len() != original_len {
+        result.output.text = serde_json::Value::Array(records).to_string();
+    }
+}
+
 impl AppResultKind {
     /// Returns the cache an app action's result feeds, when it feeds one.
     fn of(action: &neha_computer::Action) -> Option<Self> {
@@ -73,11 +163,19 @@ fn record_app_result(
     let Some(kind) = kind else {
         return;
     };
-    if result.status != neha_computer::ActionStatus::Succeeded || result.output.truncated {
+    if result.status != neha_computer::ActionStatus::Succeeded {
         return;
     }
     match kind {
-        AppResultKind::Windows => link.record_app_windows(bot, &result.output.text),
+        // `app_windows` returns a JSON array that cannot be parsed when cut.
+        AppResultKind::Windows => {
+            if !result.output.truncated {
+                link.record_app_windows(bot, &result.output.text);
+            }
+        }
+        // `app_observe` always prints its `app: ... window: ... snapshot: obs-N`
+        // header on line 1, so large trees that truncate still register their
+        // observation handle for downstream `app_act` calls.
         AppResultKind::Observe => link.record_app_observe(bot, &result.output.text),
     }
 }
@@ -101,6 +199,86 @@ fn record_app_result_if_live(
         .is_some_and(|current| Arc::ptr_eq(&current, ran_on))
     {
         record_app_result(ran_on, bot, kind, result);
+    }
+}
+
+/// Records one successful app result's process-local window preview.
+///
+/// The daemon's native window id stays inside the cache. Clients receive only
+/// an opaque `Id`, the cleaned application name, and the cleaned title.
+fn record_window_preview_if_live(
+    runtime: &RedactingRuntime<'_>,
+    target: Id,
+    link_before: Option<&Arc<crate::computer_link::ComputerLink>>,
+    app_target: Option<&AppPreviewTarget>,
+    ui_preview: Option<neha::computer::WindowPreview>,
+    state: WindowPreviewState,
+    scrubbed: &Scrubbed,
+) {
+    let (Some(plane), Some(link_before)) = (runtime.plane, link_before) else {
+        return;
+    };
+    if !plane
+        .links
+        .link(target)
+        .is_some_and(|current| Arc::ptr_eq(&current, link_before))
+    {
+        return;
+    }
+    let (app_id, app_name, window_title, fallback_key) = match (app_target, &ui_preview) {
+        (Some(app_target), _) => (
+            app_target.app_id.clone(),
+            app_target.app_name.clone(),
+            app_target.window_title.clone(),
+            app_target.fallback_key.clone(),
+        ),
+        (None, Some(preview)) => (
+            preview.app_name.clone(),
+            preview.app_name.clone(),
+            preview.window_title.clone(),
+            format!("app:{}", preview.app_name),
+        ),
+        (None, None) => return,
+    };
+    let clean = |text: &str, limit| sanitize_summary(text, scrubbed, limit);
+    let app_name = ui_preview
+        .as_ref()
+        .and_then(|preview| clean(&preview.app_name, MAX_PREVIEW_APP_NAME_CHARS))
+        .or_else(|| clean(&app_name, MAX_PREVIEW_APP_NAME_CHARS))
+        .unwrap_or_else(|| "Application".to_owned());
+    let window_title = ui_preview
+        .as_ref()
+        .and_then(|preview| preview.window_title.as_deref())
+        .or(window_title.as_deref())
+        .and_then(|title| clean(title, MAX_PREVIEW_TITLE_CHARS));
+    let (window_id, picture) = ui_preview.map_or((None, None), |preview| {
+        let picture = if preview.picture.media_type == "image/jpeg" {
+            base64::engine::general_purpose::URL_SAFE_NO_PAD
+                .decode(preview.picture.bytes)
+                .ok()
+                .map(|bytes| Arc::from(bytes.into_boxed_slice()))
+        } else {
+            None
+        };
+        (Some(preview.window_id), picture)
+    });
+    let now = plane.expiry.clock().now();
+    if let Ok(mut shared) = plane.runtime.lock() {
+        shared.window_previews.upsert(
+            runtime.run,
+            target,
+            WindowPreviewUpdate {
+                app_id,
+                app_name,
+                window_title,
+                window_id,
+                fallback_key,
+                state,
+                picture,
+            },
+            now,
+            PreviewRunLifetime::Active,
+        );
     }
 }
 
@@ -403,7 +581,19 @@ impl RedactingRuntime<'_> {
         target: Option<Id>,
         action: neha_computer::Action,
     ) -> neha_computer::ActionResult {
-        self.run_action_inner(target, action, None).await
+        self.run_action_with_preview_state(target, action, None, None)
+            .await
+    }
+
+    pub(super) async fn run_action_with_preview_state(
+        &self,
+        target: Option<Id>,
+        action: neha_computer::Action,
+        secret_screen: Option<(Id, SecretText)>,
+        preview_state_override: Option<WindowPreviewState>,
+    ) -> neha_computer::ActionResult {
+        self.run_action_inner_with_preview(target, action, secret_screen, preview_state_override)
+            .await
     }
 
     pub(super) async fn run_action_inner(
@@ -411,6 +601,17 @@ impl RedactingRuntime<'_> {
         target: Option<Id>,
         action: neha_computer::Action,
         secret_screen: Option<(Id, SecretText)>,
+    ) -> neha_computer::ActionResult {
+        self.run_action_inner_with_preview(target, action, secret_screen, None)
+            .await
+    }
+
+    async fn run_action_inner_with_preview(
+        &self,
+        target: Option<Id>,
+        mut action: neha_computer::Action,
+        secret_screen: Option<(Id, SecretText)>,
+        preview_state_override: Option<WindowPreviewState>,
     ) -> neha_computer::ActionResult {
         let target = target.unwrap_or(self.computer);
         if self.is_closed() {
@@ -472,6 +673,12 @@ impl RedactingRuntime<'_> {
         }
         if self.is_closed() {
             return neha_computer::ActionResult::failed("the Space is closed");
+        }
+        // The planner's application answer is not the last word: dispatch
+        // resolves the normalized command again and re-checks the current
+        // grant before Vault use or a frame can leave.
+        if let Err(reason) = self.authorize_app_action(target, &mut action).await {
+            return neha_computer::ActionResult::failed(reason);
         }
         let accepts_vault = crate::remote::action_accepts_vault_delivery(&action);
         // One selection decides the environment, the audit, and the scrubber
@@ -589,6 +796,12 @@ impl RedactingRuntime<'_> {
         {
             return neha_computer::ActionResult::failed(refusal.to_string());
         }
+        // Binding, Vault selection, geometry, and lease acquisition can all
+        // wait. Re-resolve under the final fence so a revoked app grant or a
+        // replaced connection cannot authorize the frame that is about to go.
+        if let Err(reason) = self.authorize_app_action(target, &mut action).await {
+            return neha_computer::ActionResult::failed(reason);
+        }
         // Only a shell and a skill script can read the Vault's values: another
         // action receives none and records no use. The selection still scrubs
         // its output, because a File may repeat a value the Computer holds. An
@@ -617,14 +830,47 @@ impl RedactingRuntime<'_> {
         // Capture the channel this action runs on: a reconnect that lands
         // before the result is finalized must not receive its handles.
         let link_before = self.plane.and_then(|plane| plane.links.link(target));
-        let result = if screen_action {
+        let window_preview_state = match &action {
+            neha_computer::Action::Screen {
+                command:
+                    neha_computer::ScreenCommand::AppObserve { .. }
+                    | neha_computer::ScreenCommand::AppAct { .. },
+            } => Some(preview_state_override.unwrap_or(
+                if matches!(
+                    &action,
+                    neha_computer::Action::Screen {
+                        command: neha_computer::ScreenCommand::AppObserve { .. }
+                    }
+                ) {
+                    WindowPreviewState::Observing
+                } else {
+                    WindowPreviewState::Acted
+                },
+            )),
+            _ => None,
+        };
+        let app_preview_target = match &action {
+            neha_computer::Action::Screen { command } if window_preview_state.is_some() => {
+                link_before
+                    .as_ref()
+                    .and_then(|link| AppPreviewTarget::of(link, self.bot, command))
+            }
+            _ => None,
+        };
+        let mut result = if screen_action {
             runtime
                 .execute_screen_bound(action, screen_generation)
                 .await
         } else {
             runtime.execute_screen(action, screen_generation).await
         };
+        // Take the side channel before finalization or any record work. It is
+        // independent of the Model picture and is cleared by the next action.
+        let ui_preview = runtime.take_ui_preview();
         drop(_screen_geometry);
+        if app_result_kind == Some(AppResultKind::Windows) {
+            filter_protected_app_windows(&mut result);
+        }
         let extra: Vec<&str> = secret_screen
             .as_ref()
             .map(|(_, value)| value.as_str())
@@ -633,6 +879,41 @@ impl RedactingRuntime<'_> {
         let result = self
             .finalize_result_with_extra(target, result, &selection, &extra)
             .await;
+        let preview_success = result.status == neha_computer::ActionStatus::Succeeded;
+        let preview_user_active =
+            window_preview_state == Some(WindowPreviewState::Acted) && user_active_refusal(&result);
+        if let Some(state) = window_preview_state
+            && (preview_success || preview_user_active)
+        {
+            // Use the same complete Run scrubber as the action result, including
+            // historical Vault values: a window title may repeat a secret typed
+            // by an earlier step, not only this action's selection.
+            if let Some(values) = redaction_values(
+                self.state,
+                self.store,
+                bot_secrets(self.secrets),
+                self.acting,
+                self.computer,
+                &selection,
+            )
+            .await
+            {
+                let scrubbed = if extra.is_empty() {
+                    self.scrubbed(&values)
+                } else {
+                    Scrubbed::new_with_extra(self.secret.as_deref(), &values, &extra)
+                };
+                record_window_preview_if_live(
+                    self,
+                    target,
+                    link_before.as_ref(),
+                    app_preview_target.as_ref(),
+                    ui_preview,
+                    state,
+                    &scrubbed,
+                );
+            }
+        }
         if self.log.is_some()
             && let Some(link_before) = link_before
             && let Some(plane) = self.plane
@@ -1424,7 +1705,9 @@ mod tests {
                 show_diff: false,
                 include_menus: false,
                 screenshot: false,
+                preview: false,
                 max_elements: None,
+                authorized_app_id: None,
             },
         };
         assert_eq!(AppResultKind::of(&windows), Some(AppResultKind::Windows));

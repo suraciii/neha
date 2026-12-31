@@ -811,6 +811,7 @@ fn a_write_is_acknowledged_with_a_succeeded_result() {
             status: ActionStatus::Succeeded,
             output: ToolOutput::full("wrote 5 bytes to out/report.bin"),
             picture: None,
+            ui_preview: None,
         }
     );
 }
@@ -1005,6 +1006,7 @@ async fn a_bot_screen_action_is_refused_while_a_user_holds_the_screen() {
             status,
             output,
             picture,
+            ui_preview: _,
         } => {
             assert_eq!(id, 41);
             assert_eq!(status, ActionStatus::Failed);

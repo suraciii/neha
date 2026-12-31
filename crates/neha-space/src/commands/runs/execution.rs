@@ -441,6 +441,7 @@ pub(crate) async fn finish_quiet_run(
         web_search: None,
         visible_text_seen: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         steer_preempt_debounce: neha_bot::run::journal::DEFAULT_STEER_PREEMPT_DEBOUNCE,
+        task_reminder: Default::default(),
     };
     let arguments = json!({"command": command});
     let parsed = neha_loop::tools::action(neha_loop::tools::SHELL, &arguments.to_string())
@@ -1852,19 +1853,54 @@ pub(crate) async fn offered_tools_with(
         webhook_triggers,
     )
     .await;
-    // Thread history, Tasks and handoffs are available on Boards too.
-    let in_group = chat.is_some_and(|chat| {
-        state.read().is_ok_and(|state| {
-            neha_record::state::StateAccess::is_threaded_container(&*state, chat)
-        })
-    });
-    if !in_group {
-        offered.tools.retain(|tool| {
-            tool.name != neha_loop::tools::HANDOFF_TO_BOT
-                && !neha_loop::tools::is_task(&tool.name)
-                && !neha_loop::tools::GROUP_NAMES.contains(&tool.name.as_str())
-                && !neha_loop::tools::CANVAS_NAMES.contains(&tool.name.as_str())
+    // Thread history, Tasks and handoffs are available on Boards too. A 1:1
+    // Chat keeps the read-only Group tools directly when cross-container reads
+    // are allowed, and offers `list_my_groups` to a non-Primary Bot so it can
+    // find its own Groups and Boards without a `load_tools` turn.
+    let (in_group, cross_container_read, manages_space) =
+        chat.map_or((false, false, false), |chat| {
+            state.read().map_or((false, false, false), |state| {
+                let in_group =
+                    neha_record::state::StateAccess::is_threaded_container(&*state, chat);
+                let cross_container_read = !in_group
+                    && run.is_some_and(|run| {
+                        state.runs.get(&run).is_some_and(|view| {
+                            neha_record::state::cross_container_read_allowed(
+                                &state, bot, acting, chat, view,
+                            )
+                        })
+                    });
+                (
+                    in_group,
+                    cross_container_read,
+                    state.manages_space(bot, acting),
+                )
+            })
         });
+    if !in_group {
+        if cross_container_read {
+            offered.tools.retain(|tool| {
+                tool.name != neha_loop::tools::HANDOFF_TO_BOT
+                    && tool.name != neha_loop::tools::CANVAS_EDIT
+                    && !(neha_loop::tools::is_task(&tool.name)
+                        && tool.name != neha_loop::tools::TASK_LIST)
+            });
+            if !manages_space
+                && !offered
+                    .tools
+                    .iter()
+                    .any(|tool| tool.name == neha_loop::tools::LIST_MY_GROUPS)
+            {
+                offered.tools.push(neha_loop::tools::list_my_groups_spec());
+            }
+        } else {
+            offered.tools.retain(|tool| {
+                tool.name != neha_loop::tools::HANDOFF_TO_BOT
+                    && !neha_loop::tools::is_task(&tool.name)
+                    && !neha_loop::tools::GROUP_NAMES.contains(&tool.name.as_str())
+                    && !neha_loop::tools::CANVAS_NAMES.contains(&tool.name.as_str())
+            });
+        }
     }
     // The Skill save and Bot template tools are offered on demand only to an
     // eligible owner 1:1 Chat. Each gate reads Hot state and fails closed; the
@@ -2205,6 +2241,122 @@ mod tests {
                 restored.parameters
             );
         }
+    }
+
+    #[test]
+    fn a_clean_schedule_automation_offers_the_multi_computer_tools_but_a_watcher_does_not() {
+        use crate::commands::fixtures::{bot_view, private_chat, run_view};
+        use neha_record::entities::recorded_computer;
+        use neha_record::state::{SharedState, State, StateCollections as _};
+        use serde_json::json;
+
+        use super::offer_multi_computer_tools;
+
+        fn computer_argument(spec: &neha_loop::ToolSpec) -> Option<&serde_json::Value> {
+            spec.parameters.get("properties")?.get("computer")
+        }
+
+        fn build(trigger: serde_json::Value) -> (SharedState, Id, Id) {
+            let bot = bot_view();
+            let home = recorded_computer(
+                bot.computer,
+                bot.owner,
+                "hosted".to_owned(),
+                "/tmp/workspace".to_owned(),
+                "Space Computer".to_owned(),
+                neha::record::ComputerSharing::Shared,
+                false,
+                None,
+                None,
+                None,
+            )
+            .expect("the Hosted Home Computer");
+            let pluto = recorded_computer(
+                Id::new(),
+                bot.owner,
+                "local".to_owned(),
+                "/data".to_owned(),
+                "pluto".to_owned(),
+                neha::record::ComputerSharing::Shared,
+                false,
+                None,
+                None,
+                None,
+            )
+            .expect("the granted Local Computer");
+            let pluto_id = pluto.id;
+            let mut state = State::default();
+            state.computers.insert(home.id, home);
+            state.computer_order.push(bot.computer);
+            state.computers.insert(pluto_id, pluto);
+            state.computer_order.push(pluto_id);
+            state.insert_computer_grant((pluto_id, bot.id));
+            state.bots.insert(bot.id, bot.clone());
+            state.chats.insert(bot.chat, private_chat(&bot));
+            let work = Id::new();
+            let mut automation: neha_record::state::AutomationView =
+                serde_json::from_value(json!({
+                    "work": work,
+                    "bot": bot.id,
+                    "conversation": bot.chat,
+                    "creator": bot.owner,
+                    "name": "pluto disk check",
+                    "trigger": trigger,
+                    "prompt": "Check pluto's disks.",
+                    "time_zone": "UTC",
+                    "paused": false,
+                    "done": false,
+                    "next_due": null,
+                    "failures": 0,
+                    "seq": "1",
+                }))
+                .expect("the Automation view");
+            automation.prompt_author = Some(bot.owner);
+            state.automation.insert(work, automation);
+            let run = Id::new();
+            let mut view = run_view(None);
+            view.id = run;
+            view.bot = bot.id;
+            view.chat = bot.chat;
+            view.acting = bot.owner;
+            view.origin = neha::record::RunOrigin::Automation;
+            view.automation = Some(work);
+            view.automation_scheduled_at = Some(neha::time::Timestamp::UNIX_EPOCH);
+            view.quiet = false;
+            view.computer = Some(bot.computer);
+            state.runs.insert(run, view);
+            (SharedState::from_state(state), run, bot.id)
+        }
+
+        let (state, run, bot) = build(json!({"kind": "schedule", "every_seconds": 3600}));
+        let mut clean = offered();
+        offer_multi_computer_tools(&mut clean, &state, run, bot);
+        assert!(names(&clean).contains(&neha_loop::tools::LIST_COMPUTERS));
+        assert!(names(&clean).contains(&neha_loop::tools::TRANSFER_FILE));
+        let shell = clean
+            .tools
+            .iter()
+            .find(|tool| tool.name == neha_loop::tools::SHELL)
+            .expect("the shell tool");
+        assert!(
+            computer_argument(shell).is_some(),
+            "the clean Schedule Automation's shell accepts `computer`"
+        );
+
+        let (state, run, bot) =
+            build(json!({"kind": "watch", "command": "df -h", "every_seconds": 300}));
+        let mut watcher = offered();
+        offer_multi_computer_tools(&mut watcher, &state, run, bot);
+        assert!(!names(&watcher).contains(&neha_loop::tools::LIST_COMPUTERS));
+        let shell = watcher
+            .tools
+            .iter()
+            .find(|tool| tool.name == neha_loop::tools::SHELL)
+            .expect("the shell tool");
+        assert!(
+            computer_argument(shell).is_none(),
+            "a Watcher never receives the multi-Computer tool surface"
+        );
     }
 
     #[test]

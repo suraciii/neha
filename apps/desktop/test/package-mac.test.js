@@ -689,6 +689,7 @@ test("supports side-by-side dev flavor packaging for macOS and refuses publishin
     assert.equal(parsed.productName, "Neha Dev");
     assert.equal(parsed.publish, null);
     assert.equal(parsed.mac.icon, "build/dev/icon.icns");
+    // biome-ignore lint/suspicious/noTemplateCurlyInString: electron-builder expands ${version} at package time.
     assert.equal(parsed.dmg.title, "Neha Dev ${version}");
     assert.equal(parsed.dmg.format, "ULFO");
     assert.match(parsed.mac.extendInfo.NSScreenCaptureUsageDescription, /^Neha Dev uses /);

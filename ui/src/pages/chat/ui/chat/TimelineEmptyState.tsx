@@ -188,6 +188,7 @@ export default function TimelineEmptyState(props: {
             vendors={chat.workspace.vendors() ?? []}
             vendorsLoading={chat.workspace.vendorsLoading()}
             deploymentCredit={props.view.deploymentCredit ?? null}
+            connectionAvailable={props.view.connectionAvailable}
             hasDeploymentModels={props.view.hasDeploymentModels === true}
             deploymentModelBlocked={props.view.deploymentModelBlocked === true}
             quotaBannerShown={props.view.quotaBannerShown === true}

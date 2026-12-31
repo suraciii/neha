@@ -51,7 +51,9 @@ it("reads the voice config and posts the recording bytes with query options", as
   expect(init?.method).toBe("POST");
   expect(init?.body).toBe(blob);
   expect(init?.credentials).toBe("include");
-  expect(init?.signal).toBe(controller.signal);
+  // The transport combines the caller's signal with its own request timeout.
+  expect(init?.signal).toBeInstanceOf(AbortSignal);
+  expect(init?.signal?.aborted).toBe(false);
   expect(new Headers(init?.headers).get("content-type")).toBe("audio/webm");
 });
 

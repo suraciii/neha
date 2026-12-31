@@ -2942,6 +2942,7 @@ async fn a_hand_written_managed_start_rule_asks_the_same_command() {
                     status: ActionStatus::Succeeded,
                     output: ToolOutput::full(serde_json::to_string(&reply).unwrap()),
                     picture: None,
+                    ui_preview: None,
                 },
             )
             .await;

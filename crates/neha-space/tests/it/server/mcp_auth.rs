@@ -24,10 +24,7 @@ async fn a_browser_sign_in_connects_a_new_mcp_server() {
     let mut socket = open_socket(&running, token).await;
     // The browser that starts a sign-in is signed in to this Space.
     let session_cookie = browser_session(&running, "Ada").await;
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap();
+    let client = no_redirect_http_client();
     let callback = sign_in_callback(&running, &authorization_server);
     let scope_callback = format!(
         "{}/api/mcp/signin/{}/callback",
@@ -86,7 +83,7 @@ async fn a_browser_sign_in_connects_a_new_mcp_server() {
     // The bind route sets the browser's cookie and sends the browser to the
     // provider with a state the callback must return.
     let (cookie, nonce, authorize_url) =
-        bind_sign_in(&client, &running, sign_in, Some(&session_cookie)).await;
+        bind_sign_in(client, &running, sign_in, Some(&session_cookie)).await;
     assert!(
         authorize_url.starts_with(&format!("{authorization_server}/authorize")),
         "{authorize_url}"
@@ -246,7 +243,7 @@ async fn a_browser_sign_in_connects_a_new_mcp_server() {
     .await;
     let cancelled: Id = serde_json::from_value(started["sign_in"].clone()).unwrap();
     let (cookie, _nonce, authorize_url) =
-        bind_sign_in(&client, &running, cancelled, Some(&session_cookie)).await;
+        bind_sign_in(client, &running, cancelled, Some(&session_cookie)).await;
     let state = query_parameter(&authorize_url, "state").expect("the URL carries a state");
     let refused = client
         .get(&callback)
@@ -296,7 +293,7 @@ async fn a_browser_sign_in_connects_a_new_mcp_server() {
     .await;
     let mixed_up: Id = serde_json::from_value(started["sign_in"].clone()).unwrap();
     let (cookie, _nonce, authorize_url) =
-        bind_sign_in(&client, &running, mixed_up, Some(&session_cookie)).await;
+        bind_sign_in(client, &running, mixed_up, Some(&session_cookie)).await;
     let state = query_parameter(&authorize_url, "state").expect("the URL carries a state");
     // The callback path names the issuer the plan was discovered from. A
     // callback under another issuer's key, a malformed key, and the old
@@ -392,7 +389,7 @@ async fn a_browser_sign_in_connects_a_new_mcp_server() {
     .await;
     let sign_in: Id = serde_json::from_value(started["sign_in"].clone()).unwrap();
     let (cookie, _nonce, authorize_url) =
-        bind_sign_in(&client, &running, sign_in, Some(&session_cookie)).await;
+        bind_sign_in(client, &running, sign_in, Some(&session_cookie)).await;
     let state = query_parameter(&authorize_url, "state").expect("the URL carries a state");
     let page = client
         .get(&callback)
@@ -586,7 +583,7 @@ async fn a_browser_sign_in_connects_a_new_mcp_server() {
     .await;
     let sign_in: Id = serde_json::from_value(started["sign_in"].clone()).unwrap();
     let (cookie, _nonce, authorize_url) =
-        bind_sign_in(&client, &running, sign_in, Some(&session_cookie)).await;
+        bind_sign_in(client, &running, sign_in, Some(&session_cookie)).await;
     let state = query_parameter(&authorize_url, "state").expect("the URL carries a state");
     let page = client
         .get(&callback)
@@ -680,10 +677,7 @@ async fn an_external_origin_sign_in_follows_the_socket_origin() {
         "the bind URL names the origin the browser reached"
     );
 
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap();
+    let client = no_redirect_http_client();
     let flow_cookie_name = test_support::sign_in_cookie_name(sign_in);
     let bind = client
         .get(format!("http://{}/api/mcp/signin/bind", running.addr))
@@ -826,10 +820,7 @@ async fn a_browser_bind_and_callback_must_stay_on_the_origin_that_started_the_fl
         "the bind URL names the origin that started the flow"
     );
 
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap();
+    let client = no_redirect_http_client();
     let bind_path = format!("http://{}/api/mcp/signin/bind", running.addr);
     let callback_path = format!(
         "/api/mcp/signin/{}/callback",
@@ -1054,10 +1045,7 @@ async fn a_command_line_sign_in_finishes_with_the_loopback_code() {
     // browser profile: it holds no Space session at all. The command line
     // is the authenticated initiator, and its finish is an authenticated
     // command.
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap();
+    let client = no_redirect_http_client();
     let loopback = "http://127.0.0.1:4711";
     let loopback_callback = format!(
         "{loopback}/{}/callback",
@@ -1101,7 +1089,7 @@ async fn a_command_line_sign_in_finishes_with_the_loopback_code() {
     );
     // The browser has no cookie jar and needs none: a command line flow
     // binds without a session and without setting a browser cookie.
-    let authorize_url = bind_command_line_sign_in(&client, &running, sign_in).await;
+    let authorize_url = bind_command_line_sign_in(client, &running, sign_in).await;
     assert!(
         authorize_url.starts_with(&format!("{authorization_server}/authorize")),
         "{authorize_url}"
@@ -1145,7 +1133,7 @@ async fn a_command_line_sign_in_finishes_with_the_loopback_code() {
     )
     .await;
     let probe: Id = serde_json::from_value(probe_started["sign_in"].clone()).unwrap();
-    let authorize_url = bind_command_line_sign_in(&client, &running, probe).await;
+    let authorize_url = bind_command_line_sign_in(client, &running, probe).await;
     let probe_state = query_parameter(&authorize_url, "state").expect("the URL carries a state");
     let mixed_up = try_command(
         &mut socket,
@@ -1305,10 +1293,7 @@ async fn a_bind_url_belongs_to_the_account_that_started_the_sign_in() {
     let ada_cookie = browser_session(&running, "Ada").await;
     add_joined_account(&running, "Grace").await;
     let grace_cookie = browser_session(&running, "Grace").await;
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap();
+    let client = no_redirect_http_client();
 
     // The bind URL is the only handle to a flow, but it is handed to a
     // browser: an unauthenticated browser cannot carry it off.
@@ -1374,7 +1359,7 @@ async fn a_bind_url_belongs_to_the_account_that_started_the_sign_in() {
     // The initiating browser binds normally: the session cookie arrives on
     // the first-party navigation and names the account that started it.
     let (_cookie, nonce, authorize_url) =
-        bind_sign_in(&client, &running, sign_in, Some(&ada_cookie)).await;
+        bind_sign_in(client, &running, sign_in, Some(&ada_cookie)).await;
     assert_eq!(nonce.len(), 43);
     assert!(
         authorize_url.contains("state="),
@@ -1393,10 +1378,7 @@ async fn an_expired_command_line_flow_cannot_exchange_its_code() {
         fake_sign_in_landscape().await;
     let (_dir, running, invite) = running().await;
     let mut socket = admin_socket(&running, &invite).await;
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap();
+    let client = no_redirect_http_client();
     // A server the Space already holds, with a credential that a finished
     // sign-in would replace.
     let server = add_mcp_server(&mut socket, "docs", &mcp_url, Some("old-token")).await;
@@ -1418,7 +1400,7 @@ async fn an_expired_command_line_flow_cannot_exchange_its_code() {
     )
     .await;
     let sign_in: Id = serde_json::from_value(started["sign_in"].clone()).unwrap();
-    let authorize_url = bind_command_line_sign_in(&client, &running, sign_in).await;
+    let authorize_url = bind_command_line_sign_in(client, &running, sign_in).await;
     let state = query_parameter(&authorize_url, "state").expect("the URL carries a state");
 
     // Age the flow past its usable life while it is still pending: the
@@ -1481,10 +1463,7 @@ async fn a_browser_callback_must_name_the_issuer_the_advertised_metadata_promise
     let token = session["token"].as_str().unwrap();
     let mut socket = open_socket(&running, token).await;
     let session_cookie = browser_session(&running, "Ada").await;
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap();
+    let client = no_redirect_http_client();
     let callback = sign_in_callback(&running, &authorization_server);
 
     // The authorization server's metadata says every authorization
@@ -1504,7 +1483,7 @@ async fn a_browser_callback_must_name_the_issuer_the_advertised_metadata_promise
     .await;
     let omitted: Id = serde_json::from_value(started["sign_in"].clone()).unwrap();
     let (cookie, _nonce, authorize_url) =
-        bind_sign_in(&client, &running, omitted, Some(&session_cookie)).await;
+        bind_sign_in(client, &running, omitted, Some(&session_cookie)).await;
     let state = query_parameter(&authorize_url, "state").expect("the URL carries a state");
     let cursor = running.test_fields().store.last_seq().await.unwrap();
     let refused = client
@@ -1555,7 +1534,7 @@ async fn a_browser_callback_must_name_the_issuer_the_advertised_metadata_promise
     .await;
     let crossed: Id = serde_json::from_value(started["sign_in"].clone()).unwrap();
     let (cookie, _nonce, authorize_url) =
-        bind_sign_in(&client, &running, crossed, Some(&session_cookie)).await;
+        bind_sign_in(client, &running, crossed, Some(&session_cookie)).await;
     let state = query_parameter(&authorize_url, "state").expect("the URL carries a state");
     let refused = client
         .get(&callback)
@@ -1586,7 +1565,7 @@ async fn a_browser_callback_must_name_the_issuer_the_advertised_metadata_promise
     .await;
     let named: Id = serde_json::from_value(started["sign_in"].clone()).unwrap();
     let (cookie, _nonce, authorize_url) =
-        bind_sign_in(&client, &running, named, Some(&session_cookie)).await;
+        bind_sign_in(client, &running, named, Some(&session_cookie)).await;
     let state = query_parameter(&authorize_url, "state").expect("the URL carries a state");
     let page = client
         .get(&callback)
@@ -1623,10 +1602,7 @@ async fn a_command_line_finish_must_name_the_issuer_the_advertised_metadata_prom
         fake_sign_in_landscape_with(true).await;
     let (_dir, running, invite) = running().await;
     let mut socket = admin_socket(&running, &invite).await;
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap();
+    let client = no_redirect_http_client();
     let loopback = "http://127.0.0.1:4713/api/mcp/signin/callback";
     let cli_path = format!(
         "/{}/callback",
@@ -1649,7 +1625,7 @@ async fn a_command_line_finish_must_name_the_issuer_the_advertised_metadata_prom
     )
     .await;
     let omitted: Id = serde_json::from_value(started["sign_in"].clone()).unwrap();
-    let authorize_url = bind_command_line_sign_in(&client, &running, omitted).await;
+    let authorize_url = bind_command_line_sign_in(client, &running, omitted).await;
     let state = query_parameter(&authorize_url, "state").expect("the URL carries a state");
     let cursor = running.test_fields().store.last_seq().await.unwrap();
     let refused = try_command(
@@ -1690,7 +1666,7 @@ async fn a_command_line_finish_must_name_the_issuer_the_advertised_metadata_prom
     )
     .await;
     let crossed: Id = serde_json::from_value(started["sign_in"].clone()).unwrap();
-    let authorize_url = bind_command_line_sign_in(&client, &running, crossed).await;
+    let authorize_url = bind_command_line_sign_in(client, &running, crossed).await;
     let state = query_parameter(&authorize_url, "state").expect("the URL carries a state");
     let refused = try_command(
         &mut socket,
@@ -1724,7 +1700,7 @@ async fn a_command_line_finish_must_name_the_issuer_the_advertised_metadata_prom
     )
     .await;
     let named: Id = serde_json::from_value(started["sign_in"].clone()).unwrap();
-    let authorize_url = bind_command_line_sign_in(&client, &running, named).await;
+    let authorize_url = bind_command_line_sign_in(client, &running, named).await;
     let state = query_parameter(&authorize_url, "state").expect("the URL carries a state");
     let finished = command(
         &mut socket,
@@ -1817,10 +1793,7 @@ async fn a_replaced_browser_flow_leaves_the_newer_flows_cookie_alone() {
     let token = session["token"].as_str().unwrap();
     let mut socket = open_socket(&running, token).await;
     let session_cookie = browser_session(&running, "Ada").await;
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap();
+    let client = no_redirect_http_client();
     let callback = sign_in_callback(&running, &authorization_server);
     let bind_url = format!("{}/api/mcp/signin/bind", running.browser_url());
 
@@ -1843,7 +1816,7 @@ async fn a_replaced_browser_flow_leaves_the_newer_flows_cookie_alone() {
     .await;
     let first: Id = serde_json::from_value(started["sign_in"].clone()).unwrap();
     let (first_cookie, _first_nonce, first_authorize) =
-        bind_sign_in(&client, &running, first, Some(&session_cookie)).await;
+        bind_sign_in(client, &running, first, Some(&session_cookie)).await;
     let first_state = query_parameter(&first_authorize, "state").expect("the URL carries a state");
 
     let started = command(
@@ -1924,7 +1897,7 @@ async fn a_replaced_browser_flow_leaves_the_newer_flows_cookie_alone() {
     // The newer flow binds under its own cookie name, so both answers can
     // reach one browser without either overwriting the other's binding.
     let (second_cookie, _second_nonce, second_authorize) =
-        bind_sign_in(&client, &running, second, Some(&session_cookie)).await;
+        bind_sign_in(client, &running, second, Some(&session_cookie)).await;
     assert_ne!(
         first_cookie.split('=').next(),
         second_cookie.split('=').next(),
@@ -2025,10 +1998,7 @@ async fn an_older_browsers_bind_cannot_overwrite_the_newer_flows_cookie() {
     let token = session["token"].as_str().unwrap();
     let mut socket = open_socket(&running, token).await;
     let session_cookie = browser_session(&running, "Ada").await;
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap();
+    let client = no_redirect_http_client();
     let callback = sign_in_callback(&running, &authorization_server);
     let bind_url = format!("{}/api/mcp/signin/bind", running.browser_url());
 
@@ -2048,7 +2018,7 @@ async fn an_older_browsers_bind_cannot_overwrite_the_newer_flows_cookie() {
     .await;
     let first: Id = serde_json::from_value(started["sign_in"].clone()).unwrap();
     let (first_cookie, _first_nonce, first_authorize) =
-        bind_sign_in(&client, &running, first, Some(&session_cookie)).await;
+        bind_sign_in(client, &running, first, Some(&session_cookie)).await;
     let first_state = query_parameter(&first_authorize, "state").expect("the URL carries a state");
 
     // Flow B for the same account replaces A and binds. Both answers write
@@ -2067,7 +2037,7 @@ async fn an_older_browsers_bind_cannot_overwrite_the_newer_flows_cookie() {
     .await;
     let second: Id = serde_json::from_value(started["sign_in"].clone()).unwrap();
     let (second_cookie, _second_nonce, second_authorize) =
-        bind_sign_in(&client, &running, second, Some(&session_cookie)).await;
+        bind_sign_in(client, &running, second, Some(&session_cookie)).await;
     let second_state =
         query_parameter(&second_authorize, "state").expect("the URL carries a state");
     assert_ne!(
@@ -2176,10 +2146,7 @@ async fn a_replaced_flow_discards_the_token_its_exchange_returns() {
     let token = session["token"].as_str().unwrap();
     let mut socket = open_socket(&running, token).await;
     let session_cookie = browser_session(&running, "Ada").await;
-    let client = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .build()
-        .unwrap();
+    let client = no_redirect_http_client();
     let callback = sign_in_callback(&running, &authorization_server);
 
     // Flow A starts and binds, then its callback claims the flow and its
@@ -2198,7 +2165,7 @@ async fn a_replaced_flow_discards_the_token_its_exchange_returns() {
     .await;
     let first: Id = serde_json::from_value(started["sign_in"].clone()).unwrap();
     let (first_cookie, _first_nonce, first_authorize) =
-        bind_sign_in(&client, &running, first, Some(&session_cookie)).await;
+        bind_sign_in(client, &running, first, Some(&session_cookie)).await;
     let first_state = query_parameter(&first_authorize, "state").expect("the URL carries a state");
     let first_callback = tokio::spawn({
         let client = client.clone();
@@ -2253,7 +2220,7 @@ async fn a_replaced_flow_discards_the_token_its_exchange_returns() {
 
     // Flow B binds and finishes while A's token request is still held.
     let (second_cookie, _second_nonce, second_authorize) =
-        bind_sign_in(&client, &running, second, Some(&session_cookie)).await;
+        bind_sign_in(client, &running, second, Some(&session_cookie)).await;
     let second_state =
         query_parameter(&second_authorize, "state").expect("the URL carries a state");
     let page = client

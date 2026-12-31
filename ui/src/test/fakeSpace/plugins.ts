@@ -21,14 +21,12 @@ import type {
 import type { FakeContext } from "./context";
 import {
   defaultBrowse,
+  defaultPackages,
+  defaultServers,
+  defaultSkills,
   indexEntry,
   indexPreview,
-  installedPackage,
-  reportServer,
   type SignInFlow,
-  searchServer,
-  spaceSkill,
-  stdioServer,
 } from "./fixtures";
 import { sameHeaders } from "./helpers";
 import type { FakeSpace } from "./state";
@@ -37,13 +35,13 @@ export function pluginsState() {
   return {
     // The MCP servers the Space lists, the packages the Admin installed, and the
     // Space's skills. The commands that change them answer from these.
-    servers: [searchServer, reportServer, stdioServer] as McpServer[],
+    servers: defaultServers(),
     // The OAuth facts `mcp_oauth_info` answers with, keyed by server and merged
     // over the defaults. A test names the redirect URI or the effective client
     // when the defaults are not what it exercises.
     oauthInfo: {} as Record<string, Partial<CommandResultMap["mcp_oauth_info"]>>,
-    packages: [installedPackage] as InstalledPlugin[],
-    skills: [spaceSkill] as Skill[],
+    packages: defaultPackages(),
+    skills: defaultSkills(),
     // The slower capability reads. A test names exact answers when the default
     // connected tools or generated script contents are not what it exercises.
     mcpTools: {} as Record<string, McpTool[]>,
@@ -118,10 +116,10 @@ export function pluginsState() {
 }
 
 export function resetPlugins(space: FakeSpace): void {
-  space.servers = [searchServer, reportServer, stdioServer];
+  space.servers = defaultServers();
   space.oauthInfo = {};
-  space.packages = [installedPackage];
-  space.skills = [spaceSkill];
+  space.packages = defaultPackages();
+  space.skills = defaultSkills();
   space.mcpTools = {};
   space.mcpAppCallReply = null;
   space.mcpAppResourceReply = null;

@@ -1,5 +1,6 @@
-// Test-harness controls shared by the fake Space's state and command handlers:
-// gates that hold one answer open, and the Bots tests created through commands.
+// Test-harness controls shared by one fake Space instance's state and command
+// handlers: gates that hold one answer open, the Bots created through commands,
+// and the active command transport.
 
 import type { Bot, EventKind } from "@/shared/api";
 
@@ -12,97 +13,119 @@ export interface StopEndEvent {
 
 // A send or a decision can be held open, so a test can act while the Space has
 // not answered yet.
-export const gates = {
-  sendGate: null as Promise<void> | null,
-  sendAckGate: null as Promise<void> | null,
-  openSendAck: null as (() => void) | null,
+export interface FakeGates {
+  sendGate: Promise<void> | null;
+  sendAckGate: Promise<void> | null;
+  openSendAck: (() => void) | null;
   // A send whose answer is lost: the Message is recorded, as a Space that took
   // it and never answered records it.
-  sendAckLost: null as unknown,
-  openSend: null as (() => void) | null,
+  sendAckLost: unknown;
+  openSend: (() => void) | null;
   // A create can be held open, so a test can act while the Space has not
   // answered it yet.
-  createGate: null as Promise<void> | null,
-  openCreate: null as (() => void) | null,
-  decideGate: null as Promise<void> | null,
-  openDecide: null as (() => void) | null,
-  approvalGate: null as Promise<void> | null,
-  openApproval: null as (() => void) | null,
-  questionGate: null as Promise<void> | null,
-  openQuestion: null as (() => void) | null,
+  createGate: Promise<void> | null;
+  openCreate: (() => void) | null;
+  decideGate: Promise<void> | null;
+  openDecide: (() => void) | null;
+  approvalGate: Promise<void> | null;
+  openApproval: (() => void) | null;
+  questionGate: Promise<void> | null;
+  openQuestion: (() => void) | null;
   // A rule read for one Bot can be held open, so a test can move to another
   // page while the answer the first page asked for is still in flight.
-  ruleGate: null as { bot: string; gate: Promise<void>; open: () => void } | null,
+  ruleGate: { bot: string; gate: Promise<void>; open: () => void } | null;
   // Memory reads can be held open, so a test can answer two reads in the order
   // it chooses.
-  holdingMemories: false,
+  holdingMemories: boolean;
   // One Bot's details read can be held open, so a test can see the panel before
   // the Space answers it.
-  botShowGate: null as Promise<void> | null,
-  openBotShow: null as (() => void) | null,
-  botShowSnapshot: false,
-  listGate: null as Promise<void> | null,
-  openList: null as (() => void) | null,
+  botShowGate: Promise<void> | null;
+  openBotShow: (() => void) | null;
+  botShowSnapshot: boolean;
+  listGate: Promise<void> | null;
+  openList: (() => void) | null;
   // One package's own page can be held open, so a test can leave the view while
   // the answer its read asked for is still in flight.
-  detailGate: null as Promise<void> | null,
-  openDetail: null as (() => void) | null,
+  detailGate: Promise<void> | null;
+  openDetail: (() => void) | null;
   // One browse entry's preview can be held open, so a test can leave the tab or
   // the view while the answer its read asked for is still in flight.
-  previewGate: null as Promise<void> | null,
-  openPreview: null as (() => void) | null,
+  previewGate: Promise<void> | null;
+  openPreview: (() => void) | null;
   // The browse read can be held open, so a test can switch tabs while the
   // indexes are still being read.
-  browseGate: null as Promise<void> | null,
-  openBrowse: null as (() => void) | null,
+  browseGate: Promise<void> | null;
+  openBrowse: (() => void) | null;
   // A stopped Run's end events can be held back, so a test can read the page
   // between the Stop answer and the record's events.
-  holdStopEvent: false,
-  heldStopEnds: [] as StopEndEvent[],
-};
+  holdStopEvent: boolean;
+  heldStopEnds: StopEndEvent[];
+}
 
-export function resetGates(): void {
+export interface FakeBotCounts {
+  created: number;
+  initial: number;
+}
+
+export interface FakeHarness {
+  gates: FakeGates;
+  // The Bots a test created, which bot_list and bot_show answer like the Space's.
+  botRegistry: Record<string, Bot>;
+  botCounts: FakeBotCounts;
+  // The last FakeCommands instance a constructor created for this Space, which
+  // reset clears so a test's ephemeral command surface does not outlive its case.
+  currentCommands: { current: unknown };
+}
+
+export function createGates(): FakeGates {
+  return {
+    sendGate: null,
+    sendAckGate: null,
+    openSendAck: null,
+    sendAckLost: null,
+    openSend: null,
+    createGate: null,
+    openCreate: null,
+    decideGate: null,
+    openDecide: null,
+    approvalGate: null,
+    openApproval: null,
+    questionGate: null,
+    openQuestion: null,
+    ruleGate: null,
+    holdingMemories: false,
+    botShowGate: null,
+    openBotShow: null,
+    botShowSnapshot: false,
+    listGate: null,
+    openList: null,
+    detailGate: null,
+    openDetail: null,
+    previewGate: null,
+    openPreview: null,
+    browseGate: null,
+    openBrowse: null,
+    holdStopEvent: false,
+    heldStopEnds: [],
+  };
+}
+
+export function resetGates(gates: FakeGates): void {
   gates.openBotShow?.();
-  gates.sendGate = null;
-  gates.sendAckGate = null;
-  gates.openSendAck = null;
-  gates.sendAckLost = null;
-  gates.openSend = null;
-  gates.createGate = null;
-  gates.openCreate = null;
-  gates.decideGate = null;
-  gates.openDecide = null;
-  gates.approvalGate = null;
-  gates.openApproval = null;
-  gates.questionGate = null;
-  gates.openQuestion = null;
-  gates.ruleGate = null;
-  gates.holdingMemories = false;
-  gates.botShowGate = null;
-  gates.openBotShow = null;
-  gates.botShowSnapshot = false;
-  gates.listGate = null;
-  gates.openList = null;
-  gates.detailGate = null;
-  gates.openDetail = null;
-  gates.previewGate = null;
-  gates.openPreview = null;
-  gates.browseGate = null;
-  gates.openBrowse = null;
-  gates.holdStopEvent = false;
-  gates.heldStopEnds = [];
+  Object.assign(gates, createGates());
 }
 
-// The Bots a test created, which bot_list and bot_show answer like the Space's.
-export const botRegistry: Record<string, Bot> = {};
-export const botCounts = { created: 0, initial: 0 };
-
-export function resetBotRegistry(): void {
-  for (const key of Object.keys(botRegistry)) delete botRegistry[key];
-  botCounts.created = 0;
-  botCounts.initial = 0;
+export function createHarness(): FakeHarness {
+  return {
+    gates: createGates(),
+    botRegistry: {},
+    botCounts: { created: 0, initial: 0 },
+    currentCommands: { current: null },
+  };
 }
 
-// The last FakeCommands instance a constructor created, which the reset
-// clears so a test's ephemeral command surface does not outlive its case.
-export const currentCommands: { current: unknown } = { current: null };
+export function resetBotRegistry(harness: Pick<FakeHarness, "botRegistry" | "botCounts">): void {
+  for (const key of Object.keys(harness.botRegistry)) delete harness.botRegistry[key];
+  harness.botCounts.created = 0;
+  harness.botCounts.initial = 0;
+}

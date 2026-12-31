@@ -5,6 +5,7 @@ import { isAudienceApproval } from "@/shared/lib/chat";
 import { isSoloOwnerGroup } from "@/shared/lib/domain";
 import {
   ApprovalCard,
+  type ApprovalThreadSource,
   CredentialCard,
   GroupApprovalCard,
   requestComputerPermissionGuide,
@@ -27,6 +28,7 @@ export default function MessageCardSlot(props: {
   identity: ChatIdentity;
   status: ChatStatusView;
   ephemeralSubmitted: Record<string, boolean>;
+  threadSourceFor?: (approval: GroupApproval) => ApprovalThreadSource | undefined;
   onOpenCredential: (request: VaultRequest, trigger: HTMLButtonElement | undefined) => void;
 }) {
   const chat = useChatView();
@@ -60,6 +62,7 @@ export default function MessageCardSlot(props: {
             pending={false}
             readOnly={unavailable()}
             draftEditable={draftEditable()}
+            threadSource={props.threadSourceFor?.(approval)}
             onOpenApprovalsSettings={chat.actions.onOpenApprovalsSettings}
             onPermissionGuide={(approval, permission) =>
               requestComputerPermissionGuide(chat.workspace.commands, approval, permission)
@@ -76,6 +79,9 @@ export default function MessageCardSlot(props: {
             viewer={chat.workspace.account().id}
             waitingName={props.identity.userNameOf(card().waiting_on)}
             draftEditable={draftEditable()}
+            threadSource={props.threadSourceFor?.(approval)}
+            computer={chat.session.computer()}
+            computers={chat.session.computers()}
           />
         )}
       </Show>

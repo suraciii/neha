@@ -58,6 +58,24 @@ pub(super) async fn dispatch(
             )
             .await
         }
+        CommandCall::ComputerAppGrantRevoke { computer, app_id } => {
+            computer_app_grant_revoke(context, account, command_id, fingerprint, computer, app_id)
+                .await
+        }
+        CommandCall::ComputerAppForegroundPolicySet {
+            computer,
+            require_foreground_consent,
+        } => {
+            computer_app_foreground_policy_set(
+                context,
+                account,
+                command_id,
+                fingerprint,
+                computer,
+                require_foreground_consent,
+            )
+            .await
+        }
         CommandCall::ComputerSetUpdatePolicy { computer, policy } => {
             computer_set_update_policy(context, account, command_id, fingerprint, computer, policy)
                 .await

@@ -823,7 +823,9 @@ pub(super) fn action(name: &str, arguments: &str) -> Result<Action, String> {
                 show_diff,
                 include_menus,
                 screenshot,
+                preview: false,
                 max_elements,
+                authorized_app_id: None,
             }
         }
         APP_ACT => {

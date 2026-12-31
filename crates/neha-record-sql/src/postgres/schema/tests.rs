@@ -10,7 +10,7 @@ use super::{
     V50_SCHEMA, V51_SCHEMA, V52_SCHEMA, V56_SCHEMA, V58_SCHEMA, V59_SCHEMA, V60_SCHEMA, V61_SCHEMA,
     V63_SCHEMA, V64_SCHEMA, V65_SCHEMA, V66_SCHEMA, V67_SCHEMA, V68_SCHEMA, V69_SCHEMA, V70_SCHEMA,
     V71_SCHEMA, V72_SCHEMA, V73_SCHEMA, V74_SCHEMA, V75_SCHEMA, V76_SCHEMA, V77_SCHEMA, V78_SCHEMA,
-    V79_SCHEMA, V80_SCHEMA,
+    V79_SCHEMA, V80_SCHEMA, V81_SCHEMA, V82_SCHEMA,
 };
 
 type RlsSnapshotRow = (String, String, String, bool, bool, String, String, String);
@@ -78,6 +78,7 @@ async fn postgres_version_contracts_guard_expand_and_preserve_legacy_baselines()
     assert_v78_probe_refuses_gaps(&admin).await;
     assert_v79_probe_refuses_gaps(&admin).await;
     assert_v80_probe_refuses_gaps(&admin).await;
+    assert_v82_probe_refuses_gaps(&admin).await;
     assert_v65_probe_refuses_gaps(&admin).await;
     assert_baseline_catalog_probe_refuses_gaps(&runtime, &admin).await;
 
@@ -202,7 +203,8 @@ fn every_space_table_is_selected_for_security_and_starts_with_space_id() {
             .chain(V78_SCHEMA)
             .chain(V79_SCHEMA)
             .chain(V80_SCHEMA)
-            .chain(V80_SCHEMA)
+            .chain(V81_SCHEMA)
+            .chain(V82_SCHEMA)
             .find(|statement| {
                 let prefix = format!("CREATE TABLE IF NOT EXISTS {table} (");
                 statement.starts_with(&prefix)
@@ -391,6 +393,8 @@ async fn sqlite_and_postgres_ddl_have_the_same_portable_shape() {
         .chain(V78_SCHEMA)
         .chain(V79_SCHEMA)
         .chain(V80_SCHEMA)
+        .chain(V81_SCHEMA)
+        .chain(V82_SCHEMA)
         .copied()
         .collect();
     expand_statements.extend(super::indexes::BASELINE_SPACE_INDEXES);
@@ -742,6 +746,8 @@ async fn assert_missing_expanded_objects_require_expand(
         "ALTER TABLE runs DROP COLUMN usage_web_search_requests",
         "ALTER TABLE usage_records DROP COLUMN web_search_requests",
         "ALTER TABLE computers DROP COLUMN update_policy",
+        "ALTER TABLE computers DROP COLUMN app_grants_json",
+        "ALTER TABLE computers DROP COLUMN require_foreground_consent",
     ] {
         sqlx::query(statement)
             .execute(&mut *connection)
@@ -872,6 +878,10 @@ async fn assert_missing_expanded_objects_require_expand(
         !super::v80_schema_present(&mut connection).await.unwrap(),
         "startup must not add the missing schema 80 space limits column"
     );
+    assert!(
+        !super::v82_schema_present(&mut connection).await.unwrap(),
+        "startup must not add the missing schema 82 application policy columns"
+    );
 
     // The explicit owner-side expand remains the repair path. It must not
     // consult the startup presence gate that just refused this database.
@@ -898,6 +908,7 @@ async fn assert_missing_expanded_objects_require_expand(
     assert!(super::v78_schema_present(&mut connection).await.unwrap());
     assert!(super::v79_schema_present(&mut connection).await.unwrap());
     assert!(super::v80_schema_present(&mut connection).await.unwrap());
+    assert!(super::v82_schema_present(&mut connection).await.unwrap());
     assert!(
         super::clean_space_indexes_valid(&mut connection)
             .await
@@ -1343,6 +1354,37 @@ async fn assert_v80_probe_refuses_gaps(admin: &sqlx::PgPool) {
     assert!(
         super::v80_schema_present(&mut connection).await.unwrap(),
         "restored schema 80 space limits column must pass the probe"
+    );
+}
+
+/// The schema 82 probe fails closed on a `computers` table missing either
+/// application policy column and passes once both columns are restored.
+async fn assert_v82_probe_refuses_gaps(admin: &sqlx::PgPool) {
+    let mut connection = admin.acquire().await.unwrap();
+    for (column, data_type) in [
+        ("app_grants_json", "TEXT"),
+        ("require_foreground_consent", "INTEGER"),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE computers DROP COLUMN {column}"
+        )))
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+        assert!(
+            !super::v82_schema_present(&mut connection).await.unwrap(),
+            "schema 82 probe accepted a missing {column} column"
+        );
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "ALTER TABLE computers ADD COLUMN {column} {data_type}"
+        )))
+        .execute(&mut *connection)
+        .await
+        .unwrap();
+    }
+    assert!(
+        super::v82_schema_present(&mut connection).await.unwrap(),
+        "restored schema 82 application policy columns must pass the probe"
     );
 }
 
@@ -2833,9 +2875,89 @@ async fn postgres_gateway_role_fast_path_detects_policy_expression_drift() {
         .unwrap();
 }
 
-/// Per-release PostgreSQL upgrade fixture: an authentic schema 78 or 79 Space
-/// upgrades through the rollout object chain, then opens and hydrates Hot
-/// `State` from its canonical tables at `last_seq` without replaying events.
+/// A schema 81 Space with a pre-policy Computer row upgrades to schema 82
+/// through the owner-side upgrade and expand paths, adding both application
+/// policy columns while leaving the row's policy unset.
+#[tokio::test]
+async fn upgrades_a_v81_database_to_v82_with_application_policy_columns() {
+    use neha::id::Id;
+
+    let Some(url) = crate::postgres::test_database_url() else {
+        return;
+    };
+    let (runtime, schema) = crate::postgres::test_pool(&url).await.unwrap();
+    let admin = crate::postgres::test_admin_pool(&url, &schema)
+        .await
+        .unwrap();
+    let space = Id::new();
+    {
+        let mut connection = admin.acquire().await.unwrap();
+        for column in ["app_grants_json", "require_foreground_consent"] {
+            sqlx::query(sqlx::AssertSqlSafe(format!(
+                "ALTER TABLE computers DROP COLUMN {column}"
+            )))
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        }
+        sqlx::query("UPDATE neha_schema SET version = 81, min_reader_version = 81")
+            .execute(&mut *connection)
+            .await
+            .unwrap();
+        assert!(
+            !super::v82_schema_present(&mut connection).await.unwrap(),
+            "a schema 81 source has no application policy columns"
+        );
+    }
+    // A schema-81 writer inserts a Computer without the new columns.
+    {
+        let mut tx = neha_sql::db::ScopedPgTx::begin_space_tx(&admin, space)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO computers \
+             (space_id, computer_id, owner_id, kind, workspace, name, sharing, is_space) \
+             VALUES ($1, 'legacy-computer', 'owner', 'local', '/tmp', 'Laptop', 'shared', 0)",
+        )
+        .bind(*space.as_uuid())
+        .execute(tx.conn_mut())
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+    }
+    let mut connection = admin.acquire().await.unwrap();
+    super::upgrade_space_tables_in_tx(&mut connection)
+        .await
+        .unwrap();
+    assert!(super::v82_schema_present(&mut connection).await.unwrap());
+    // The explicit expand path also installs them idempotently.
+    super::expand_space_in_tx(&mut connection).await.unwrap();
+    assert!(super::v82_schema_present(&mut connection).await.unwrap());
+    let row: (Option<String>, Option<i32>) = sqlx::query_as(
+        "SELECT app_grants_json, require_foreground_consent FROM computers \
+         WHERE space_id = $1 AND computer_id = 'legacy-computer'",
+    )
+    .bind(*space.as_uuid())
+    .fetch_one(&mut *connection)
+    .await
+    .unwrap();
+    assert_eq!(
+        row,
+        (None, None),
+        "the upgrade preserves the Computer row and leaves the application policy unset"
+    );
+    drop(connection);
+    runtime.close().await;
+    admin.close().await;
+    crate::postgres::drop_test_schema(&url, &schema)
+        .await
+        .unwrap();
+}
+
+/// Per-release PostgreSQL upgrade fixture: an authentic schema 80 or 81 Space
+/// (the supported rolling window) upgrades through the rollout object chain,
+/// then opens and hydrates Hot `State` from its canonical tables at `last_seq`
+/// without replaying events.
 #[tokio::test]
 async fn postgres_per_release_upgrades_open_and_hydrate() {
     use neha::id::Id;
@@ -2846,7 +2968,7 @@ async fn postgres_per_release_upgrades_open_and_hydrate() {
     let Some(url) = crate::postgres::test_database_url() else {
         return;
     };
-    for release in [78_i64, 79_i64] {
+    for release in [80_i64, 81_i64] {
         let (runtime, schema) = crate::postgres::test_pool(&url).await.unwrap();
         let admin = crate::postgres::test_admin_pool(&url, &schema)
             .await
@@ -2964,6 +3086,18 @@ async fn postgres_per_release_upgrades_open_and_hydrate() {
         if release < neha::schema::SPACE_LIMITS_SCHEMA_VERSION {
             statements
                 .push("ALTER TABLE space_settings DROP COLUMN IF EXISTS limits_json".to_owned());
+        }
+        if release < neha::schema::TASK_STATUS_HONESTY_SCHEMA_VERSION {
+            statements.push("ALTER TABLE tasks DROP COLUMN IF EXISTS state_reason".to_owned());
+            statements
+                .push("ALTER TABLE tasks DROP COLUMN IF EXISTS state_history_json".to_owned());
+        }
+        if release < neha::schema::COMPUTER_APP_POLICY_SCHEMA_VERSION {
+            statements
+                .push("ALTER TABLE computers DROP COLUMN IF EXISTS app_grants_json".to_owned());
+            statements.push(
+                "ALTER TABLE computers DROP COLUMN IF EXISTS require_foreground_consent".to_owned(),
+            );
         }
         for statement in statements {
             sqlx::query(sqlx::AssertSqlSafe(statement))

@@ -65,17 +65,23 @@ describe("the API transport's retry", () => {
       .spyOn(globalThis, "fetch")
       .mockResolvedValueOnce(new Response(null, { status: 421 }))
       .mockResolvedValueOnce(json({ name: "a.txt" }));
+    // Exercise the fetch fallback used where XMLHttpRequest is unavailable.
+    const originalXhr = globalThis.XMLHttpRequest;
+    globalThis.XMLHttpRequest = undefined as unknown as typeof XMLHttpRequest;
+    try {
+      const upload = api.uploadFile(
+        "c1",
+        new Blob(["x"], { type: "text/plain" }),
+        "a.txt",
+        "text/plain",
+      );
+      await vi.advanceTimersByTimeAsync(350);
 
-    const upload = api.uploadFile(
-      "c1",
-      new Blob(["x"], { type: "text/plain" }),
-      "a.txt",
-      "text/plain",
-    );
-    await vi.advanceTimersByTimeAsync(350);
-
-    await expect(upload).resolves.toEqual({ name: "a.txt" });
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+      await expect(upload).resolves.toEqual({ name: "a.txt" });
+      expect(fetchMock).toHaveBeenCalledTimes(2);
+    } finally {
+      globalThis.XMLHttpRequest = originalXhr;
+    }
   });
 
   it("does not retry an AbortError or TimeoutError", async () => {

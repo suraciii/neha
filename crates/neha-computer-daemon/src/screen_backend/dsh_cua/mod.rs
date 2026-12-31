@@ -1,10 +1,13 @@
 //! Resident DSH Computer Use helper client for Local application control.
 
+mod actions;
+mod activity;
 pub(crate) mod agent;
 mod connection;
 mod coordinates;
 mod install;
 mod observe;
+mod preview;
 mod protocol;
 #[cfg(all(test, unix))]
 pub(crate) mod test_support;

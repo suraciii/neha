@@ -4,6 +4,7 @@ import type { Computer } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import { space } from "@/test/fakeSpace";
 import {
+  canStopHostedComputer,
   computerCanControl,
   computerKind,
   computerLabel,
@@ -126,5 +127,99 @@ describe("Local Computer control", () => {
     expect(
       localComputerCanControl({ ...computer, supports_local_viewing: false }, bot, accountId, null),
     ).toBe(false);
+  });
+});
+
+describe("Hosted Computer stop eligibility", () => {
+  const capability = {
+    hosted_computers: true,
+    limit: 3,
+    used: 0,
+    space_limit: 5,
+    space_used: 0,
+    always_on: false,
+    compute_supported: true,
+    compute_rate_micro_usd_per_hour: 60_000,
+    compute_paused: false,
+  };
+  const hosted: Computer = {
+    ...computer,
+    id: "p5",
+    owner: accountId,
+    kind: "hosted",
+    online: true,
+    screen: true,
+    asleep: false,
+    starting: false,
+  };
+
+  it("allows the owner while the Chat is idle and keeps the ComputerPanel rule unchanged", () => {
+    expect(canStopHostedComputer(hosted, accountId, capability, { status: "idle" })).toBe(true);
+    expect(canStopHostedComputer(hosted, accountId, capability, { status: "waiting" })).toBe(false);
+  });
+
+  it("lets the Screen restart a Computer while the Chat waits for the User", () => {
+    expect(
+      canStopHostedComputer(hosted, accountId, capability, {
+        status: "waiting",
+        allowWaiting: true,
+      }),
+    ).toBe(true);
+    expect(
+      canStopHostedComputer(hosted, accountId, capability, {
+        status: "working",
+        allowWaiting: true,
+      }),
+    ).toBe(false);
+    expect(
+      canStopHostedComputer(hosted, accountId, capability, {
+        status: "failed",
+        allowWaiting: true,
+      }),
+    ).toBe(false);
+  });
+
+  it("requires a Hosted Computer, its owner, Compute support, and an awake or restoring worker", () => {
+    const options = { status: "idle" as const, allowWaiting: true };
+    expect(
+      canStopHostedComputer({ ...hosted, kind: "local" }, accountId, capability, options),
+    ).toBe(false);
+    expect(canStopHostedComputer(hosted, "u2", capability, options)).toBe(false);
+    expect(canStopHostedComputer(hosted, accountId, null, options)).toBe(false);
+    expect(
+      canStopHostedComputer(
+        hosted,
+        accountId,
+        { ...capability, hosted_computers: false, compute_supported: false },
+        options,
+      ),
+    ).toBe(false);
+    expect(
+      canStopHostedComputer(hosted, accountId, { ...capability, always_on: true }, options),
+    ).toBe(false);
+    expect(
+      canStopHostedComputer(
+        { ...hosted, asleep: true, online: false },
+        accountId,
+        capability,
+        options,
+      ),
+    ).toBe(false);
+    expect(
+      canStopHostedComputer(
+        { ...hosted, asleep: true, online: false, restoring: true },
+        accountId,
+        capability,
+        options,
+      ),
+    ).toBe(true);
+    expect(
+      canStopHostedComputer(
+        { ...hosted, online: false, starting: true },
+        accountId,
+        capability,
+        options,
+      ),
+    ).toBe(true);
   });
 });

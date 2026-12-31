@@ -216,7 +216,7 @@ async fn standalone_board_claims_a_task_replies_in_its_thread_and_answers_a_foll
     wait_status(&mut socket, run, "running").await;
     assert_eq!(task_show(&mut socket, task).await["claimed_by"], json!(bot));
     gates[0].open();
-    wait_task_state(&mut socket, task, "completed").await;
+    wait_task_state(&mut socket, task, "in_progress").await;
     let sent = command(
         &mut socket,
         Id::new(),
@@ -261,7 +261,7 @@ async fn standalone_board_claims_a_task_replies_in_its_thread_and_answers_a_foll
     );
     assert_eq!(
         task_states(&task_state_events(&running, task).await),
-        ["claimed", "completed"]
+        ["claimed", "in_progress"]
     );
     provider.abort();
     socket.close(None).await.unwrap();
@@ -309,7 +309,7 @@ async fn standalone_board_claims_require_its_own_tags_claimants_and_bot_grants()
     let task = id_of(&created["task"]);
     wait_task_state(&mut socket, task, "claimed").await;
     gates[0].open();
-    wait_task_state(&mut socket, task, "completed").await;
+    wait_task_state(&mut socket, task, "in_progress").await;
     for task in untouched {
         assert_eq!(task_show(&mut socket, task).await["state"], "ready");
         assert!(task_state_events(&running, task).await.is_empty());
@@ -363,10 +363,10 @@ async fn standalone_board_archive_stops_parent_and_child_and_restore_reclaims_th
         },
     )
     .await;
-    wait_task_state(&mut socket, task, "completed").await;
+    wait_task_state(&mut socket, task, "in_progress").await;
     assert_eq!(
         task_states(&task_state_events(&running, task).await),
-        ["claimed", "ready", "claimed", "completed"]
+        ["claimed", "ready", "claimed", "in_progress"]
     );
     provider.abort();
     socket.close(None).await.unwrap();
@@ -453,11 +453,20 @@ async fn standalone_board_archive_with_succeeded_parent_and_running_child_return
         },
     )
     .await;
-    wait_task_state(&mut socket, task1, "completed").await;
-    wait_task_state(&mut socket, task2, "completed").await;
+    wait_task_state(&mut socket, task1, "in_progress").await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::TaskComplete {
+            task: task1,
+            summary: None,
+        },
+    )
+    .await;
+    wait_task_state(&mut socket, task2, "in_progress").await;
     assert_eq!(
         task_states(&task_state_events(&running, task1).await),
-        ["claimed", "ready", "claimed", "completed"]
+        ["claimed", "ready", "claimed", "in_progress", "completed"]
     );
     provider.abort();
     socket.close(None).await.unwrap();
@@ -721,12 +730,12 @@ async fn board_task_passive_take_control_keeps_task_claimed_and_completes() {
     assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
 
     let completed = task_show(&mut socket, task).await;
-    assert_eq!(completed["state"], "completed");
+    assert_eq!(completed["state"], "in_progress");
     assert!(completed["active_run"].is_null());
     let events = task_state_events(&running, task).await;
     assert_eq!(
         task_states(&events),
-        vec!["claimed", "completed"],
+        vec!["claimed", "in_progress"],
         "passive Take control never transitions a Task through blocked: {events:?}"
     );
     let resumed = run_events(&running, run, EventKind::RunResumed).await;
@@ -780,6 +789,7 @@ async fn board_task_control_request_take_control_and_done_transitions_and_comple
             run,
             request,
             take_control: true,
+            handled: None,
         },
     )
     .await;
@@ -809,7 +819,7 @@ async fn board_task_control_request_take_control_and_done_transitions_and_comple
     assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
 
     let final_task = task_show(&mut socket, task).await;
-    assert_eq!(final_task["state"], "completed");
+    assert_eq!(final_task["state"], "in_progress");
     assert!(final_task["active_run"].is_null());
 
     let resumed = run_events(&running, run, EventKind::RunResumed).await;
@@ -818,7 +828,7 @@ async fn board_task_control_request_take_control_and_done_transitions_and_comple
     let state_events = task_state_events(&running, task).await;
     assert_eq!(
         task_states(&state_events),
-        vec!["claimed", "blocked", "claimed", "completed"]
+        vec!["claimed", "blocked", "claimed", "in_progress"]
     );
     assert_eq!(
         state_events[2].command, resumed[0].command,
@@ -872,6 +882,7 @@ async fn board_task_control_request_not_now_withdrawal_and_restart_recovery_unbl
             run,
             request: first_request,
             take_control: false,
+            handled: None,
         },
     )
     .await;
@@ -895,6 +906,7 @@ async fn board_task_control_request_not_now_withdrawal_and_restart_recovery_unbl
             run,
             request: second_request,
             take_control: true,
+            handled: None,
         },
     )
     .await;
@@ -922,6 +934,7 @@ async fn board_task_control_request_not_now_withdrawal_and_restart_recovery_unbl
             run,
             request: third_request,
             take_control: true,
+            handled: None,
         },
     )
     .await;
@@ -957,7 +970,7 @@ async fn board_task_control_request_not_now_withdrawal_and_restart_recovery_unbl
     assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
 
     let final_task = task_show(&mut socket, task).await;
-    assert_eq!(final_task["state"], "completed");
+    assert_eq!(final_task["state"], "in_progress");
     assert!(final_task["active_run"].is_null());
 
     let resumed = run_events(&restarted, run, EventKind::RunResumed).await;
@@ -977,7 +990,7 @@ async fn board_task_control_request_not_now_withdrawal_and_restart_recovery_unbl
             "claimed",
             "blocked",
             "claimed",
-            "completed",
+            "in_progress",
         ]
     );
     assert_eq!(state_events[2].command, resumed[0].command);
@@ -1049,14 +1062,14 @@ async fn board_task_question_answered_by_group_message_unblocks_task() {
 
     assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
     let completed = task_show(&mut socket, task).await;
-    assert_eq!(completed["state"], "completed");
+    assert_eq!(completed["state"], "in_progress");
 
     let decided = run_events(&running, run, EventKind::QuestionDecided).await;
     assert_eq!(decided.len(), 1);
     let state_events = task_state_events(&running, task).await;
     assert_eq!(
         task_states(&state_events),
-        vec!["claimed", "blocked", "claimed", "completed"]
+        vec!["claimed", "blocked", "claimed", "in_progress"]
     );
     assert_eq!(
         state_events[2].command, decided[0].command,
@@ -1182,7 +1195,7 @@ async fn board_task_credential_request_blocks_saves_and_declines() {
     );
     assert_eq!(
         task_show(&mut owner_socket, task_save).await["state"],
-        "completed"
+        "in_progress"
     );
     let saved_events = live_record(&running)
         .await
@@ -1195,7 +1208,7 @@ async fn board_task_credential_request_blocks_saves_and_declines() {
     let save_state_events = task_state_events(&running, task_save).await;
     assert_eq!(
         task_states(&save_state_events),
-        vec!["claimed", "blocked", "claimed", "completed"]
+        vec!["claimed", "blocked", "claimed", "in_progress"]
     );
     assert_eq!(save_state_events[2].command, saved_events[0].command);
 
@@ -1223,7 +1236,7 @@ async fn board_task_credential_request_blocks_saves_and_declines() {
         "succeeded"
     );
     let completed_task = task_show(&mut owner_socket, task_decline).await;
-    assert_eq!(completed_task["state"], "completed");
+    assert_eq!(completed_task["state"], "in_progress");
     assert!(completed_task["active_run"].is_null());
 
     let declined_events = run_events(&running, run_decline, EventKind::VaultDeclined).await;
@@ -1240,7 +1253,7 @@ async fn board_task_credential_request_blocks_saves_and_declines() {
     // own transaction, and the completion follows when the Run ends.
     assert_eq!(
         task_states(&decline_state_events),
-        vec!["claimed", "blocked", "claimed", "completed"]
+        vec!["claimed", "blocked", "claimed", "in_progress"]
     );
     assert_eq!(
         decline_state_events[2].command, declined_events[0].command,
@@ -1303,7 +1316,7 @@ async fn board_task_credential_request_blocks_saves_and_declines() {
     );
     assert_eq!(
         task_show(&mut owner_socket, task_grant).await["state"],
-        "completed"
+        "in_progress"
     );
     let granted_events: Vec<Event> = live_record(&running)
         .await
@@ -1317,7 +1330,7 @@ async fn board_task_credential_request_blocks_saves_and_declines() {
     let grant_state_events = task_state_events(&running, task_grant).await;
     assert_eq!(
         task_states(&grant_state_events),
-        vec!["claimed", "blocked", "claimed", "completed"]
+        vec!["claimed", "blocked", "claimed", "in_progress"]
     );
     assert_eq!(
         grant_state_events[2].command, granted_events[0].command,
@@ -1363,13 +1376,13 @@ async fn board_task_space_management_approval_blocks_and_resolves() {
 
     decide_approval(&mut socket, id_of(&approval["approval"]), true, false).await;
     assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
-    assert_eq!(task_show(&mut socket, task).await["state"], "completed");
+    assert_eq!(task_show(&mut socket, task).await["state"], "in_progress");
 
     let decided = run_events(&running, run, EventKind::ApprovalDecided).await;
     let state_events = task_state_events(&running, task).await;
     assert_eq!(
         task_states(&state_events),
-        vec!["claimed", "blocked", "claimed", "completed"]
+        vec!["claimed", "blocked", "claimed", "in_progress"]
     );
     assert_eq!(state_events[2].command, decided[0].command);
 
@@ -1610,7 +1623,7 @@ async fn multiuser_group_board_task_credentials_and_control_request_boundaries()
     );
     assert_eq!(
         task_show(&mut member_socket, task_save).await["state"],
-        "completed"
+        "in_progress"
     );
 
     // 2. User B declines a Credential request on User A's owner_only claimant Bot.
@@ -1638,7 +1651,7 @@ async fn multiuser_group_board_task_credentials_and_control_request_boundaries()
         "succeeded"
     );
     let completed_task = task_show(&mut member_socket, task_decline).await;
-    assert_eq!(completed_task["state"], "completed");
+    assert_eq!(completed_task["state"], "in_progress");
     assert!(completed_task["active_run"].is_null());
 
     // 3. Hosted request_control is NOT offered to non-owner User B (so User B cannot be
@@ -1652,11 +1665,11 @@ async fn multiuser_group_board_task_credentials_and_control_request_boundaries()
     );
     assert_eq!(
         task_show(&mut member_socket, task_takeover).await["state"],
-        "completed"
+        "in_progress"
     );
     assert_eq!(
         task_states(&task_state_events(&running, task_takeover).await),
-        vec!["claimed", "completed"],
+        vec!["claimed", "in_progress"],
         "refused request_control must not block the Task"
     );
     assert!(
@@ -1820,13 +1833,13 @@ async fn board_task_holds_settlement_for_parallel_subagents_and_a_child_approval
 
     // The last answer reclaims it, and the deliveries settle it.
     decide_approval(&mut socket, id_of(&approvals[1]["approval"]), true, false).await;
-    let completed = wait_task_state(&mut socket, task, "completed").await;
+    let completed = wait_task_state(&mut socket, task, "in_progress").await;
     assert_eq!(completed["active_run"], json!(null));
     let state_events = task_state_events(&running, task).await;
     let states = task_states(&state_events);
     assert_eq!(states.first(), Some(&"claimed"));
     assert!(states.contains(&"blocked"));
-    assert_eq!(states.last(), Some(&"completed"));
+    assert_eq!(states.last(), Some(&"in_progress"));
     let claimed_runs: Vec<Option<Id>> = state_events
         .iter()
         .filter(|event| event.data["state"] == json!("claimed"))
@@ -1843,8 +1856,22 @@ async fn board_task_holds_settlement_for_parallel_subagents_and_a_child_approval
     let settled = state_events.last().expect("the Task settled");
     assert_eq!(settled.data["run"], json!(null));
 
-    // The completed need unlocks the Task that waited for it.
-    let dependent = wait_task_state(&mut socket, dependent, "completed").await;
+    // Only explicit completion unlocks the Task that waited for it.
+    assert_eq!(
+        task_show(&mut socket, dependent).await["state"],
+        "waiting",
+        "an in-progress upstream does not unlock its dependent"
+    );
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::TaskComplete {
+            task,
+            summary: None,
+        },
+    )
+    .await;
+    let dependent = wait_task_state(&mut socket, dependent, "in_progress").await;
     assert_eq!(dependent["active_run"], json!(null));
 
     provider_task.abort();
@@ -1880,8 +1907,8 @@ async fn an_assigned_board_task_runs_even_when_its_bot_is_not_a_claimant() {
     .await;
     let task = id_of(&created["task"]);
     // Only a Run the Board scheduled can move the Task to `completed`.
-    let completed = wait_task_state(&mut socket, task, "completed").await;
-    assert_eq!(completed["state"], "completed");
+    let completed = wait_task_state(&mut socket, task, "in_progress").await;
+    assert_eq!(completed["state"], "in_progress");
     provider.abort();
     socket.close(None).await.unwrap();
     running.shutdown().await;
@@ -1937,7 +1964,7 @@ async fn a_grant_a_claimant_or_a_tag_change_wakes_a_ready_board_task() {
         },
     )
     .await;
-    wait_task_state(&mut socket, claimant_task, "completed").await;
+    wait_task_state(&mut socket, claimant_task, "in_progress").await;
 
     command(
         &mut socket,
@@ -1949,7 +1976,7 @@ async fn a_grant_a_claimant_or_a_tag_change_wakes_a_ready_board_task() {
         },
     )
     .await;
-    wait_task_state(&mut socket, grant_task, "completed").await;
+    wait_task_state(&mut socket, grant_task, "in_progress").await;
 
     command(
         &mut socket,
@@ -1964,7 +1991,7 @@ async fn a_grant_a_claimant_or_a_tag_change_wakes_a_ready_board_task() {
         },
     )
     .await;
-    wait_task_state(&mut socket, tag_task, "completed").await;
+    wait_task_state(&mut socket, tag_task, "in_progress").await;
 
     provider.abort();
     socket.close(None).await.unwrap();
@@ -2076,7 +2103,7 @@ async fn a_claimant_busy_elsewhere_claims_the_ready_task_once_its_run_ends() {
                 wait_status(&mut socket, elsewhere, "succeeded").await;
             }
         }
-        wait_task_state(&mut socket, task, "completed").await;
+        wait_task_state(&mut socket, task, "in_progress").await;
         assert_eq!(
             claimers(&running, task).await,
             [json!(bot)],
@@ -2136,7 +2163,7 @@ async fn a_restart_claims_a_ready_task_for_an_idle_claimant() {
     assert_eq!(shown["active_run"], json!(null));
 
     let (running, mut socket) = restart_board_space(running, socket).await;
-    wait_task_state(&mut socket, task, "completed").await;
+    wait_task_state(&mut socket, task, "in_progress").await;
     assert_eq!(claimers(&running, task).await, [json!(bot)]);
     provider.abort();
     socket.close(None).await.unwrap();
@@ -2175,7 +2202,7 @@ async fn a_released_task_goes_to_an_idle_claimant_while_its_run_continues() {
         arguments: json!({"task": task}),
     };
     gates[0].open();
-    wait_task_state(&mut socket, task, "completed").await;
+    wait_task_state(&mut socket, task, "in_progress").await;
     assert_eq!(
         claimers(&running, task).await,
         [holder, json!(other)],
@@ -2247,7 +2274,7 @@ async fn deleting_an_assigned_bot_clears_its_board_task_for_a_claimant() {
     // The delete stops the held Run; release its Provider request so the
     // Space Computer can serve the claimant's Run.
     gates[0].open();
-    let completed = wait_task_state(&mut socket, task, "completed").await;
+    let completed = wait_task_state(&mut socket, task, "in_progress").await;
     assert_eq!(
         completed["assignee"],
         json!(null),
@@ -2344,7 +2371,7 @@ async fn a_replayed_bot_deletion_still_wakes_its_board() {
         CommandCall::BotDelete { bot: victim },
     )
     .await;
-    wait_task_state(&mut socket, task, "completed").await;
+    wait_task_state(&mut socket, task, "in_progress").await;
 
     gates[0].open();
     provider.abort();
@@ -2413,7 +2440,7 @@ async fn a_legacy_attached_board_still_honors_its_tag_filter() {
         )
         .await["task"],
     );
-    wait_task_state(&mut socket, matching, "completed").await;
+    wait_task_state(&mut socket, matching, "in_progress").await;
     assert_eq!(task_show(&mut socket, mismatched).await["state"], "ready");
 
     provider.abort();
@@ -2466,7 +2493,7 @@ async fn a_committed_board_update_wakes_its_task_when_the_retry_runs() {
         "the Board schedule failed after the command committed"
     );
     command(&mut socket, command_id, update()).await;
-    wait_task_state(&mut socket, task, "completed").await;
+    wait_task_state(&mut socket, task, "in_progress").await;
 
     provider.abort();
     socket.close(None).await.unwrap();
@@ -2899,7 +2926,7 @@ async fn a_restart_keeps_a_board_task_claimed_until_its_subagent_delivers() {
 
     // The held child answer arrives after the restart: it delivers and settles.
     gates[0].open();
-    let completed = wait_task_state(&mut socket, task, "completed").await;
+    let completed = wait_task_state(&mut socket, task, "in_progress").await;
     assert_eq!(completed["active_run"], json!(null));
 
     provider_task.abort();
@@ -3048,7 +3075,7 @@ async fn the_last_stopped_subagent_settles_a_board_task_instead_of_stranding_it(
         CommandCall::SubagentStop { subagent },
     )
     .await;
-    let completed = wait_task_state(&mut socket, task, "completed").await;
+    let completed = wait_task_state(&mut socket, task, "in_progress").await;
     assert_eq!(
         completed["active_run"],
         json!(null),
@@ -3228,7 +3255,7 @@ async fn a_restart_keeps_a_blocked_task_blocked_until_its_child_approval_is_answ
 
     decide_approval(&mut socket, id_of(&approval["approval"]), true, false).await;
     assert_eq!(
-        wait_task_state(&mut socket, task, "completed").await["active_run"],
+        wait_task_state(&mut socket, task, "in_progress").await["active_run"],
         json!(null)
     );
     assert_eq!(
@@ -3291,7 +3318,7 @@ async fn stopping_the_last_waiting_subagent_completes_its_board_task() {
         CommandCall::SubagentStop { subagent },
     )
     .await;
-    let completed = wait_task_state(&mut socket, task, "completed").await;
+    let completed = wait_task_state(&mut socket, task, "in_progress").await;
     assert_eq!(
         completed["active_run"],
         json!(null),
@@ -3366,7 +3393,7 @@ async fn an_ordinary_user_message_does_not_consume_the_last_subagent_result() {
     );
     user_pause.release();
 
-    let completed = wait_task_state(&mut socket, task, "completed").await;
+    let completed = wait_task_state(&mut socket, task, "in_progress").await;
     assert_eq!(completed["active_run"], json!(null));
     wait_status(&mut socket, user_run, "succeeded").await;
     // The delivery Run is the consumer, never the User Run that started first.
@@ -3723,13 +3750,13 @@ async fn answering_the_parent_card_first_keeps_the_blocked_task_blocked() {
 
     // The child's answer is the last wait, so the Task reclaims and finishes.
     decide_approval(&mut socket, id_of(&child_card["approval"]), true, false).await;
-    let completed = wait_task_state(&mut socket, task, "completed").await;
+    let completed = wait_task_state(&mut socket, task, "in_progress").await;
     assert_eq!(completed["active_run"], json!(null));
     let state_events = task_state_events(&running, task).await;
     let states = task_states(&state_events);
     assert_eq!(states.first(), Some(&"claimed"));
     assert!(states.contains(&"blocked"));
-    assert_eq!(states.last(), Some(&"completed"));
+    assert_eq!(states.last(), Some(&"in_progress"));
 
     provider_task.abort();
     socket.close(None).await.unwrap();
@@ -3926,7 +3953,7 @@ async fn an_ordinary_run_waiting_in_the_thread_does_not_block_the_task() {
         CommandCall::SubagentStop { subagent },
     )
     .await;
-    let completed = wait_task_state(&mut socket, task, "completed").await;
+    let completed = wait_task_state(&mut socket, task, "in_progress").await;
     assert_eq!(completed["active_run"], json!(null));
 
     provider_task.abort();
@@ -4132,7 +4159,7 @@ async fn a_running_parent_is_claimed_back_when_its_last_child_card_is_answered()
 
     parent_gates[1].open();
     wait_status(&mut socket, run, "succeeded").await;
-    let completed = wait_task_state(&mut socket, task, "completed").await;
+    let completed = wait_task_state(&mut socket, task, "in_progress").await;
     assert_eq!(completed["active_run"], json!(null));
 
     provider_task.abort();
@@ -4294,13 +4321,22 @@ async fn a_reopened_task_gets_a_fresh_delivery_budget() {
     let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
     let (task, _root, _run) = create_assigned_task(&mut socket, group, bot, "research X").await;
 
-    // The first claim spends the only wake-up and completes.
-    wait_task_state(&mut socket, task, "completed").await;
+    // The first claim spends the only wake-up and stops in progress.
+    wait_task_state(&mut socket, task, "in_progress").await;
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::TaskComplete {
+            task,
+            summary: None,
+        },
+    )
+    .await;
 
     // Reopening starts a new claim, whose budget must start with it: the old
     // claim's delivery cannot exhaust the new one.
     command(&mut socket, Id::new(), CommandCall::TaskReopen { task }).await;
-    let completed = wait_task_state(&mut socket, task, "completed").await;
+    let completed = wait_task_state(&mut socket, task, "in_progress").await;
     assert_eq!(completed["active_run"], json!(null));
     assert_eq!(
         live_record(&running)
@@ -4375,8 +4411,17 @@ async fn an_older_undelivered_result_does_not_starve_the_new_claim_delivery() {
 
     // Reopen: the Board claims the Task again with a new Run whose child must
     // reach its own delivery despite the stale result ahead of it.
+    command(
+        &mut socket,
+        Id::new(),
+        CommandCall::TaskComplete {
+            task,
+            summary: None,
+        },
+    )
+    .await;
     command(&mut socket, Id::new(), CommandCall::TaskReopen { task }).await;
-    let completed = wait_task_state(&mut socket, task, "completed").await;
+    let completed = wait_task_state(&mut socket, task, "in_progress").await;
     assert_eq!(completed["active_run"], json!(null));
     let children: Vec<Id> = wait_for_subagents(&running, group, 2).await;
     let store = running.test_fields().store.clone();
@@ -4427,7 +4472,7 @@ async fn an_ordinary_run_consumes_its_own_subagent_after_the_task_ends() {
     let (bot, _chat, _computer) = tool_bot(&mut socket, base).await;
     let group = create_group_with_bot(&mut socket, bot, Vec::new()).await;
     let (task, root, _run) = create_assigned_task(&mut socket, group, bot, "research X").await;
-    wait_task_state(&mut socket, task, "completed").await;
+    wait_task_state(&mut socket, task, "in_progress").await;
     let before_events = task_state_events(&running, task).await;
     let states_before = task_states(&before_events);
 
@@ -4601,7 +4646,7 @@ async fn a_promoted_task_keeps_an_ordinary_run_and_its_child_out_of_the_claim() 
         claim_delivery,
         "the claim's delivery reads the claim's child"
     );
-    let completed = wait_task_state(&mut socket, task, "completed").await;
+    let completed = wait_task_state(&mut socket, task, "in_progress").await;
     assert_eq!(completed["active_run"], json!(null));
     assert_ne!(
         claim_delivery, ordinary_delivery,
@@ -4733,7 +4778,7 @@ async fn a_user_message_resets_a_board_tasks_delivery_budget() {
     let children = wait_for_subagents(&running, group, 2).await;
     wait_status(&mut socket, children[1], "succeeded").await;
 
-    let completed = wait_task_state(&mut socket, task, "completed").await;
+    let completed = wait_task_state(&mut socket, task, "in_progress").await;
     assert_eq!(completed["active_run"], json!(null));
     assert_eq!(
         delivery_runs(&running).await.len(),
@@ -5069,13 +5114,14 @@ async fn a_departing_members_release_does_not_reset_a_task_that_settled_first() 
     let member_id = id_of(&member["account"]["id"]);
     let member_token = member["token"].as_str().unwrap().to_owned();
     let mut member_socket = open_socket(&running, &member_token).await;
-    let (base, provider_task, gates, recorded) = gated_provider(vec![
+    let (base, provider_task, gates, recorded, script) = gated_provider_with_script(vec![
         hold_tool(
             neha_loop::tools::SUBAGENT_SPAWN,
             json!({"title": "Research", "prompt": "Find X"}),
         ),
         text("the parent is done"),
         hold_tool("shell", json!({"command": "printf child"})),
+        text(neha_loop::silent::NO_REPLY),
         text(neha_loop::silent::NO_REPLY),
         text(neha_loop::silent::NO_REPLY),
     ])
@@ -5145,6 +5191,10 @@ async fn a_departing_members_release_does_not_reset_a_task_that_settled_first() 
     )
     .await;
     let task = id_of(&created["task"]);
+    script.lock().unwrap()[4] = ScriptedReply::Tool {
+        name: neha_loop::tools::TASK_COMPLETE.to_owned(),
+        arguments: json!({"task": task}),
+    };
     let parent = wait_task_claimed(&mut member_socket, task).await;
     wait_status(&mut member_socket, parent, "running").await;
     let child_pause = neha_space::test_support::server::pause_start_for_test(bot);
@@ -5579,7 +5629,7 @@ async fn subagent_stop_answers_only_to_the_lanes_own_claim() {
         wait_status(&mut socket, claimed_child, "cancelled").await["status"],
         "cancelled"
     );
-    let completed = wait_task_state(&mut socket, task, "completed").await;
+    let completed = wait_task_state(&mut socket, task, "in_progress").await;
     assert_eq!(completed["active_run"], json!(null));
     command(
         &mut socket,
@@ -5692,7 +5742,7 @@ async fn a_bot_completes_a_board_task_while_conversing_in_chat() {
     )
     .await;
     let task = id_of(&created["task"]);
-    wait_task_state(&mut socket, task, "completed").await;
+    wait_task_state(&mut socket, task, "in_progress").await;
     assert_eq!(claimers(&running, task).await, [json!(bot)]);
     assert_eq!(
         show_run(&mut socket, chat_run).await["status"],
@@ -5756,7 +5806,7 @@ async fn board_spreads_ready_tasks_to_claimant_with_fewest_active_lanes() {
     )
     .await;
     let task2 = id_of(&created2["task"]);
-    wait_task_state(&mut socket, task2, "completed").await;
+    wait_task_state(&mut socket, task2, "in_progress").await;
     assert_eq!(
         claimers(&running, task2).await,
         [json!(bot_a)],
@@ -5764,7 +5814,7 @@ async fn board_spreads_ready_tasks_to_claimant_with_fewest_active_lanes() {
     );
 
     gates[1].open();
-    wait_task_state(&mut socket, task1, "completed").await;
+    wait_task_state(&mut socket, task1, "in_progress").await;
     gates[0].open();
     wait_status(&mut socket, chat_run, "succeeded").await;
 
@@ -5838,7 +5888,7 @@ async fn stopping_a_queued_board_task_run_lets_another_idle_claimant_claim_it() 
     assert_eq!(stopped["status"], "cancelled");
     pause.release();
 
-    wait_task_state(&mut socket, task, "completed").await;
+    wait_task_state(&mut socket, task, "in_progress").await;
     assert_eq!(claimers(&running, task).await, [json!(bot_a), json!(bot_b)]);
 
     provider.abort();
@@ -5940,7 +5990,7 @@ async fn fail_stale_runs_preserves_resumable_run_parked_at_concurrency_cap() {
 
     // Releasing board_run frees the slot and wakes chat_run cleanly to completion.
     gates[0].open();
-    wait_task_state(&mut socket, board_task, "completed").await;
+    wait_task_state(&mut socket, board_task, "in_progress").await;
     wait_status(&mut socket, chat_run, "succeeded").await;
 
     provider.abort();
@@ -6002,10 +6052,10 @@ async fn solo_board_bot_runs_parallel_tasks_up_to_concurrency_limit_and_multi_bo
 
     // Releasing Task 1 settles its slot and wakes Task 3 automatically.
     gates[0].open();
-    wait_task_state(&mut socket, t1, "completed").await;
-    wait_task_state(&mut socket, t3, "completed").await;
+    wait_task_state(&mut socket, t1, "in_progress").await;
+    wait_task_state(&mut socket, t3, "in_progress").await;
     gates[1].open();
-    wait_task_state(&mut socket, t2, "completed").await;
+    wait_task_state(&mut socket, t2, "in_progress").await;
 
     // On a multi-Bot Board, unassigned work still prefers an idle claimant
     // (`total_lanes == 0`) over stacking a second Task on a busy claimant.
@@ -6039,7 +6089,7 @@ async fn solo_board_bot_runs_parallel_tasks_up_to_concurrency_limit_and_multi_bo
     )
     .await;
     let tb = id_of(&created_tb["task"]);
-    wait_task_state(&mut socket, tb, "completed").await;
+    wait_task_state(&mut socket, tb, "in_progress").await;
     assert!(
         task_state_events(&running, tb).await.iter().any(|event| {
             event.data["state"] == json!("claimed") && event.data["bot"] == json!(bot_b)
@@ -6048,7 +6098,7 @@ async fn solo_board_bot_runs_parallel_tasks_up_to_concurrency_limit_and_multi_bo
     );
 
     gates[2].open();
-    wait_task_state(&mut socket, ta, "completed").await;
+    wait_task_state(&mut socket, ta, "in_progress").await;
 
     provider.abort();
     socket.close(None).await.unwrap();
@@ -6199,7 +6249,7 @@ async fn raising_main_limit_claims_a_ready_board_task() {
     assert_eq!(claimed["claimed_by"], json!(bot));
     wait_for_requests(&recorded, 2).await;
     gates[1].open();
-    wait_task_state(&mut socket, task, "completed").await;
+    wait_task_state(&mut socket, task, "in_progress").await;
 
     gates[0].open();
     wait_run(&mut socket, chat_run).await;

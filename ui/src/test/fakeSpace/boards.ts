@@ -67,7 +67,7 @@ export interface BoardTaskState {
     message: string;
     board?: string | null;
     title?: string | null;
-    state?: "draft" | "ready" | null;
+    state?: "in_progress" | "draft" | "ready" | null;
     assignee?: string | null;
     tags: string[];
     needs: string[];
@@ -85,8 +85,9 @@ export interface BoardTaskState {
   }[];
   taskSetStates: {
     task: string;
-    state: "draft" | "ready";
+    state: "draft" | "ready" | "in_progress" | "blocked";
     title?: string | null;
+    reason?: string;
   }[];
   taskCancels: string[];
   taskReopens: string[];
@@ -165,8 +166,9 @@ export function boardState() {
     }[],
     taskSetStates: [] as {
       task: string;
-      state: "draft" | "ready";
+      state: "draft" | "ready" | "in_progress" | "blocked";
       title?: string | null;
+      reason?: string;
     }[],
     taskCancels: [] as string[],
     taskReopens: [] as string[],
@@ -635,7 +637,7 @@ export function boardTaskCommand(
         message: string;
         board?: string | null;
         title?: string | null;
-        state?: "draft" | "ready" | null;
+        state?: "in_progress" | "draft" | "ready" | null;
         assignee?: string | null;
         tags: string[];
         needs: string[];
@@ -660,7 +662,12 @@ export function boardTaskCommand(
         if (!canUseBot(botFor(asked.assignee))) {
           throw refuse("invalid_argument", "the User cannot use the assignee");
         }
-      } else if (!targetBoard && !group.board_id && asked.state !== "draft") {
+      } else if (
+        !targetBoard &&
+        !group.board_id &&
+        asked.state !== "draft" &&
+        asked.state !== "in_progress"
+      ) {
         throw refuse("invalid_argument", "a Task in a Group requires an assignee");
       }
       for (const need of asked.needs) {
@@ -670,14 +677,19 @@ export function boardTaskCommand(
         }
       }
       state.taskPromotes.push(asked);
+      const needsComplete = asked.needs.every((need) =>
+        state.tasks.some((known) => known.task === need && known.state === "completed"),
+      );
       const initialState =
         asked.state === "draft"
           ? "draft"
-          : asked.needs.every((need) =>
-                state.tasks.some((known) => known.task === need && known.state === "completed"),
-              )
-            ? "ready"
-            : "waiting";
+          : asked.state === "in_progress"
+            ? needsComplete
+              ? "in_progress"
+              : "waiting"
+            : needsComplete
+              ? "ready"
+              : "waiting";
       const cleanTitle = asked.title?.trim() || undefined;
       if (targetBoard) {
         const boardRoot = addTaskMessage({ id: targetBoard.board }, root.text);
@@ -751,7 +763,7 @@ export function boardTaskCommand(
         needs: task.needs,
         state: task.state,
       });
-      if (task.assignee && task.state !== "draft") {
+      if (task.assignee && task.state !== "draft" && task.state !== "in_progress") {
         addTaskMessage(group, "Assigned to the Bot.", root.id);
       }
       return {
@@ -839,8 +851,9 @@ export function boardTaskCommand(
     case "task_set_state": {
       const asked = args as {
         task: string;
-        state: "draft" | "ready";
+        state: "draft" | "ready" | "in_progress" | "blocked";
         title?: string | null;
+        reason?: string;
       };
       const known = state.tasks.find((task) => task.task === asked.task);
       if (!known) throw refuse("not_found", "no such Task");
@@ -866,19 +879,21 @@ export function boardTaskCommand(
         }
       }
       const nextState: TaskView["state"] =
-        asked.state === "draft"
-          ? "draft"
+        asked.state === "draft" || asked.state === "in_progress" || asked.state === "blocked"
+          ? asked.state
           : known.needs.every((need) =>
                 state.tasks.some((item) => item.task === need && item.state === "completed"),
               )
             ? "ready"
             : "waiting";
+      const stateReason = nextState === "blocked" ? asked.reason?.trim() || undefined : undefined;
       state.taskSetStates.push(asked);
       const nextTitle = asked.title?.trim() || undefined;
       const next: TaskView = {
         ...known,
         ...(nextTitle ? { title: nextTitle } : {}),
         state: nextState,
+        state_reason: stateReason,
         active_run: null,
         claimed_by: null,
         changed_seq: String(state.seq + 1),

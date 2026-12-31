@@ -25,6 +25,7 @@ import DialogShell from "@/shared/ui/DialogShell";
 import { Field, Input } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
+import "./Groups.css";
 
 interface GroupRowProps {
   group: Group;
@@ -95,11 +96,8 @@ export function GroupRow(props: GroupRowProps) {
     return "";
   };
   const backgroundLabel = () => {
-    const count = props.group.background?.length ?? 0;
-    if (count === 0) return "";
-    return t(count === 1 ? "chat.background.count.one" : "chat.background.count.other", {
-      count,
-    });
+    if ((props.group.background?.length ?? 0) === 0) return "";
+    return t("chat.working");
   };
   const draft = () => props.draft?.trim() ?? "";
   const preview = () => {

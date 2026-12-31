@@ -667,10 +667,10 @@ pub enum HostingError {
     #[error("{0}")]
     UnfreezeIncomplete(String),
     /// The Membership is already left; only idempotent Space cleanup remains.
-    #[error("你已离开，清理将在后台完成")]
+    #[error("you have left this Space; cleanup will finish in the background")]
     CleanupPending,
     /// The Owner removed the Membership; only idempotent Space cleanup remains.
-    #[error("成员已移除，清理将在后台完成")]
+    #[error("the member was removed; cleanup will finish in the background")]
     MemberRemovalCleanupPending,
     /// Another Space Member already uses the requested display name.
     #[error("display name is taken")]

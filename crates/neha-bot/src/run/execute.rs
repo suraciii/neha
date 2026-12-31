@@ -281,10 +281,11 @@ pub async fn compact_history(
     }
     log.attempted.store(true, Ordering::SeqCst);
     let tainted = super::auto_review::run_tainted(store, state, pending.run).await;
-    // The silent turn writes notes first when the Run has not read untrusted
-    // external tool output, so the summary can count on them. A stop that
+    // The silent turn writes notes first when a User-started Run has not read
+    // untrusted external tool output, so the summary can count on them. Non-User
+    // Runs still compact summaries without mutating memory silently. A stop that
     // lands while the turn is in flight ends it, and its notes are not written.
-    if !tainted {
+    if !tainted && crate::memory::origin_may_mutate_memory(pending.origin) {
         let conversation = log
             .flushed_conversation(&history, &offered.mcp.prompt_catalog())
             .await;
@@ -1432,7 +1433,8 @@ pub fn screens_offered(
                     pending.chat.id(),
                     pending.acting,
                 )
-                && links.supports_local_control(view.id),
+                && (links.supports_local_control(view.id)
+                    || links.offers_apps(&state, view, pending.acting)),
         },
         Some(view) => {
             let hosted_images = screens_offered_in(&pending.model, view, links);
@@ -1791,7 +1793,7 @@ struct BackgroundCompactionJob {
     reads_images: bool,
     context_window: u32,
     model_max_output: u32,
-    tainted: bool,
+    allow_note_flush: bool,
     cache_key: Option<String>,
     skills: String,
     mcp_catalog: String,
@@ -1884,7 +1886,8 @@ fn maybe_spawn_background_compaction(
         reads_images: pending.model.reads_images,
         context_window: pending.model.context_limit,
         model_max_output: pending.model.max_output,
-        tainted: recorder.tainted,
+        allow_note_flush: !recorder.tainted
+            && crate::memory::origin_may_mutate_memory(pending.origin),
         cache_key: recorder.compactor.cache_key.clone(),
         skills: offered.skills.clone(),
         mcp_catalog: recorder.mcp.prompt_catalog(),
@@ -2119,7 +2122,7 @@ async fn background_compaction_inner(
         },
         history_cursors: Vec::new(),
     };
-    if !job.tainted {
+    if job.allow_note_flush {
         let conversation = log
             .flushed_conversation(&post_run_history, &job.mcp_catalog)
             .await;
@@ -2635,6 +2638,9 @@ pub async fn execute_run<R: RunActionRuntime>(
                 .map(super::journal::created_bots_in_run)
         })
         .unwrap_or_default();
+    let initial_task_seq = super::prompt::load_thread_task(store.backend(), state, pending.run)
+        .await
+        .map(|task| task.changed_seq);
     let mut recorder = RunRecorder {
         log: log.clone(),
         model_name: pending.model.name.clone(),
@@ -2660,6 +2666,10 @@ pub async fn execute_run<R: RunActionRuntime>(
         }),
         visible_text_seen,
         steer_preempt_debounce: crate::run::journal::DEFAULT_STEER_PREEMPT_DEBOUNCE,
+        task_reminder: super::prompt::TaskReminderState::new(
+            super::prompt::TASK_REMINDER_INTERVAL_STEPS,
+            initial_task_seq,
+        ),
     };
     // The Space's web routing decided which built-in web tools this Run may
     // call; only those stay in the Run's tool table. The catalog behind the
@@ -2961,10 +2971,11 @@ mod tests {
         );
     }
 
-    /// A Bot boundary with no live Computers, for environment rules that never
-    /// reach a channel.
+    /// A Bot boundary with no live channel, for environment and offer rules
+    /// that never reach a Computer.
     struct NoLinks {
         local_control: bool,
+        apps: bool,
         hosted_workers: bool,
         worker_space_url: Option<String>,
     }
@@ -3033,7 +3044,7 @@ mod tests {
             _computer: &neha_record::state::ComputerView,
             _acting: Id,
         ) -> bool {
-            false
+            self.apps
         }
 
         fn supports_local_control(&self, _computer: Id) -> bool {
@@ -3511,6 +3522,7 @@ mod tests {
         let pending = pending_run(&bot, &run, computer);
         let links = NoLinks {
             local_control: false,
+            apps: false,
             hosted_workers: false,
             worker_space_url: None,
         };
@@ -3589,6 +3601,7 @@ mod tests {
 
         let links = NoLinks {
             local_control: false,
+            apps: false,
             hosted_workers: true,
             worker_space_url: Some("http://host.docker.internal:8790".to_owned()),
         };
@@ -3609,6 +3622,7 @@ mod tests {
 
         let fallback = NoLinks {
             local_control: false,
+            apps: false,
             hosted_workers: true,
             worker_space_url: None,
         };
@@ -3698,6 +3712,7 @@ mod tests {
         let shared = shared_state(state);
         let links = NoLinks {
             local_control: true,
+            apps: false,
             hosted_workers: false,
             worker_space_url: None,
         };
@@ -3725,6 +3740,26 @@ mod tests {
         assert!(
             !super::screens_offered(&shared, &board_request, &links).takeover,
             "a shared Board keeps Local takeover read-only"
+        );
+
+        // A Local Home with app tools but no screen-control channel still
+        // offers request_control: the User handles the task directly and the
+        // Space resumes the Run without waiting for a Screen claim.
+        let app_links = NoLinks {
+            local_control: false,
+            apps: true,
+            hosted_workers: false,
+            worker_space_url: None,
+        };
+        let local_offer = super::screens_offered(&shared, &chat_request, &app_links);
+        assert!(local_offer.app_tools);
+        assert!(
+            local_offer.takeover,
+            "a solo Local Home with app tools offers human assistance"
+        );
+        assert!(
+            !super::screens_offered(&shared, &board_request, &app_links).takeover,
+            "a shared Board keeps app-only Local assistance read-only"
         );
 
         // A headless Hosted Home Computer with an eligible granted Local

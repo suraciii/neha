@@ -29,15 +29,15 @@ use super::{
     READ_HISTORY, RECORD_NAMES, REQUEST_CONTROL, REQUEST_CREDENTIAL, RUN_SKILL_SCRIPT,
     ReadHistoryCall, SCREEN_ACT, SCREEN_NAMES, SCREENSHOT, SEARCH_HISTORY, SHELL, SKILL,
     SKILL_SAVE, ScreenBatch, SearchHistoryCall, SkillSaveCall, SkillSaveScript, SpaceCall,
-    TASK_ATTACH, TASK_CREATE, TASK_FAIL, TASK_LIST, TASK_PLAN, TASK_RELEASE, TASK_SET_STATE,
-    TRANSFER_FILE, VaultCall, WRITE_FILE, action, automation_specs, bot_template_specs,
-    control_request_spec, granted_output, is_automation, is_bot_template, is_builtin,
-    is_call_mcp_tool, is_computer, is_control_request, is_credential, is_load_tools, is_memory,
-    is_plan, is_present_action, is_present_card, is_present_widget, is_question, is_screen,
-    is_self_container, is_skill_save, is_space_management, is_web, list_output, load_tools_spec,
-    multi_computer_specs, observes_screen, observes_screen_result, parse, parse_skill_save,
-    plan_output, present_action_spec, request_output, screen_specs, self_container_specs,
-    skill_save_spec, space_management_specs, specs, vault,
+    TASK_ATTACH, TASK_COMPLETE, TASK_CREATE, TASK_FAIL, TASK_LIST, TASK_PLAN, TASK_RELEASE,
+    TASK_SET_STATE, TRANSFER_FILE, VaultCall, WRITE_FILE, action, automation_specs,
+    bot_template_specs, control_request_spec, granted_output, is_automation, is_bot_template,
+    is_builtin, is_call_mcp_tool, is_computer, is_control_request, is_credential, is_load_tools,
+    is_memory, is_plan, is_present_action, is_present_card, is_present_widget, is_question,
+    is_screen, is_self_container, is_skill_save, is_space_management, is_web, list_output,
+    load_tools_spec, multi_computer_specs, observes_screen, observes_screen_result, parse,
+    parse_skill_save, plan_output, present_action_spec, request_output, screen_specs,
+    self_container_specs, skill_save_spec, space_management_specs, specs, vault,
 };
 
 #[test]
@@ -145,6 +145,7 @@ fn only_computer_tools_take_a_lasting_rule() {
                     | TASK_CREATE
                     | TASK_ATTACH
                     | TASK_SET_STATE
+                    | TASK_COMPLETE
                     | TASK_PLAN
                     | TASK_LIST
                     | TASK_RELEASE
@@ -872,9 +873,21 @@ fn the_credential_tools_are_their_own_kind() {
     assert_eq!(
         parse(LIST_MY_GROUPS, "{}").expect("list_my_groups parses"),
         Call::Space(SpaceCall::SelfContainer(
-            super::SelfContainerCall::ListMyGroups
+            super::SelfContainerCall::ListMyGroups {
+                include_archived: false,
+            }
         ))
     );
+    assert_eq!(
+        parse(LIST_MY_GROUPS, r#"{"include_archived":true}"#)
+            .expect("list_my_groups with archived parses"),
+        Call::Space(SpaceCall::SelfContainer(
+            super::SelfContainerCall::ListMyGroups {
+                include_archived: true,
+            }
+        ))
+    );
+    assert!(parse(LIST_MY_GROUPS, r#"{"include_archived":"yes"}"#).is_err());
     let target_group = neha::id::Id::new();
     let created_task = parse(
         CREATE_TASK,
@@ -1058,7 +1071,7 @@ fn skill_save_parses_into_its_space_call() {
 fn every_tool_has_a_strict_schema() {
     use super::{ShellTarget, specs_for};
 
-    assert_eq!(specs().len(), 38);
+    assert_eq!(specs().len(), 39);
     assert_eq!(super::automation_specs().len(), 6);
     assert_eq!(super::document_specs().len(), 3);
     assert_eq!(screen_specs().len(), 2);
@@ -1090,13 +1103,14 @@ fn every_tool_has_a_strict_schema() {
     assert_arrays_define_items(&present.name, &present.parameters);
     let bot_templates = bot_template_specs();
     let skill_save = skill_save_spec();
+    let self_containers = self_container_specs();
     for target in [
         ShellTarget::Posix,
         ShellTarget::PowerShell,
         ShellTarget::Mixed,
     ] {
         let declared = specs_for(target);
-        assert_eq!(declared.len(), 38);
+        assert_eq!(declared.len(), 39);
         for spec in declared
             .iter()
             .chain(screen_specs().iter())
@@ -1105,6 +1119,7 @@ fn every_tool_has_a_strict_schema() {
             .chain(super::automation_specs().iter())
             .chain(super::document_specs().iter())
             .chain(bot_templates.iter())
+            .chain(self_containers.iter())
             .chain(std::iter::once(&skill_save))
         {
             assert_eq!(
@@ -1661,7 +1676,11 @@ fn only_broad_tools_advertise_an_optional_summary() {
             assert_eq!(summary["minLength"], 1, "{}", spec.name);
             assert_eq!(
                 summary["maxLength"],
-                super::MAX_SUMMARY_CHARS,
+                if spec.name == TASK_COMPLETE {
+                    neha::record::MAX_TASK_REASON_CHARS
+                } else {
+                    super::MAX_SUMMARY_CHARS
+                },
                 "{}",
                 spec.name
             );
@@ -1898,6 +1917,7 @@ fn takes_summary_marks_only_the_broad_builtin_tools() {
         SHELL,
         SCREEN_ACT,
         RUN_SKILL_SCRIPT,
+        TASK_COMPLETE,
         APP_WINDOWS,
         APP_OBSERVE,
         APP_ACT,
@@ -2161,6 +2181,24 @@ fn task_plan_parses_whole_or_not_at_all_and_binds_its_call() {
         ),
         Ok(Call::Space(SpaceCall::Task(super::TaskCall::Attach { .. })))
     ));
+    assert!(matches!(
+        parse(
+            TASK_ATTACH,
+            &serde_json::json!({"title": "Underway work", "state": "in_progress"}).to_string()
+        ),
+        Ok(Call::Space(SpaceCall::Task(super::TaskCall::Attach {
+            state: Some(neha::record::TaskState::InProgress),
+            ..
+        })))
+    ));
+    assert!(
+        parse(
+            TASK_ATTACH,
+            &serde_json::json!({"title": "Invalid state", "state": "completed"}).to_string()
+        )
+        .is_err(),
+        "task_attach rejects non-attachable states"
+    );
     let assignee = neha::id::Id::new();
     assert!(matches!(
         parse(
@@ -2196,10 +2234,121 @@ fn task_plan_parses_whole_or_not_at_all_and_binds_its_call() {
 }
 
 #[test]
+fn task_list_parses_no_argument_or_one_group() {
+    assert_eq!(
+        parse(TASK_LIST, "{}").unwrap(),
+        Call::Space(SpaceCall::Task(super::TaskCall::List { group: None }))
+    );
+    let group = Id::new();
+    assert_eq!(
+        parse(TASK_LIST, &serde_json::json!({"group": group}).to_string()).unwrap(),
+        Call::Space(SpaceCall::Task(super::TaskCall::List {
+            group: Some(group)
+        }))
+    );
+    assert!(parse(TASK_LIST, r#"{"unknown":true}"#).is_err());
+    assert!(parse(TASK_LIST, r#"{"group":"not-an-id"}"#).is_err());
+}
+
+#[test]
+fn cross_container_task_and_canvas_arguments_parse_and_stay_within_schema_budget() {
+    let group = Id::new();
+    let thread = Id::new();
+    let task = Id::new();
+    assert_eq!(
+        parse(
+            TASK_ATTACH,
+            &serde_json::json!({
+                "group": group,
+                "thread": thread,
+                "title": "Track alpha",
+                "state": "draft",
+            })
+            .to_string(),
+        )
+        .unwrap(),
+        Call::Space(SpaceCall::Task(super::TaskCall::Attach {
+            group: Some(group),
+            thread: Some(thread),
+            title: Some("Track alpha".to_owned()),
+            state: Some(neha::record::TaskState::Draft),
+            tags: Vec::new(),
+            needs: Vec::new(),
+            assignee: None,
+        }))
+    );
+    assert_eq!(
+        parse(
+            TASK_SET_STATE,
+            &serde_json::json!({
+                "group": group,
+                "task": task,
+                "state": "blocked",
+                "reason": "waiting on API",
+            })
+            .to_string(),
+        )
+        .unwrap(),
+        Call::Space(SpaceCall::Task(super::TaskCall::SetState {
+            group: Some(group),
+            task,
+            state: neha::record::TaskState::Blocked,
+            title: None,
+            assignee: None,
+            reason: Some("waiting on API".to_owned()),
+        }))
+    );
+    assert_eq!(
+        parse(
+            CANVAS_EDIT,
+            &serde_json::json!({
+                "group": group,
+                "expected_revision": 3,
+                "old_text": "old",
+                "new_text": "new",
+            })
+            .to_string(),
+        )
+        .unwrap(),
+        Call::Memory(MemoryCall::CanvasEdit(CanvasEditCall {
+            group: Some(group),
+            expected_revision: 3,
+            old_text: Some("old".to_owned()),
+            new_text: "new".to_owned(),
+        }))
+    );
+    for spec in [
+        super::task_attach_spec(),
+        super::task_set_state_spec(),
+        super::canvas_edit_spec(),
+    ] {
+        assert!(
+            spec.description.len() < 300,
+            "{}: {}",
+            spec.name,
+            spec.description.len()
+        );
+        assert_eq!(spec.parameters["additionalProperties"], false);
+    }
+    assert_eq!(
+        super::task_attach_spec().parameters["properties"]["thread"]["format"],
+        "uuid"
+    );
+    assert_eq!(
+        super::task_set_state_spec().parameters["properties"]["group"]["format"],
+        "uuid"
+    );
+    assert_eq!(
+        super::canvas_edit_spec().parameters["properties"]["group"]["format"],
+        "uuid"
+    );
+}
+
+#[test]
 fn the_renamed_tools_have_no_old_aliases() {
     assert_eq!(
         NAMES.len(),
-        99,
+        100,
         "the built-in vocabulary plus edit_file, space_list_members, space_create_invitation, \
          present_action, present_card, present_widget, library_search, task_plan, task_attach, \
          task_set_state, bot_template_inspect, space_update_computer, bot_template_stage, \
@@ -2533,6 +2682,7 @@ fn a_group_read_call_defaults_and_bounds_its_pages() {
     assert_eq!(
         parse(GROUP_READ, "{}").unwrap(),
         Call::Memory(MemoryCall::GroupRead(GroupReadCall {
+            group: None,
             thread: None,
             limit: DEFAULT_GROUP_THREADS,
             before: None,
@@ -2546,9 +2696,24 @@ fn a_group_read_call_defaults_and_bounds_its_pages() {
         )
         .unwrap(),
         Call::Memory(MemoryCall::GroupRead(GroupReadCall {
+            group: None,
             thread: Some(thread),
             limit: DEFAULT_GROUP_MESSAGES,
             before: Seq::from_i64(7),
+        }))
+    );
+    let target = Id::new();
+    assert_eq!(
+        parse(
+            GROUP_READ,
+            &serde_json::json!({"group": target, "limit": 5}).to_string()
+        )
+        .unwrap(),
+        Call::Memory(MemoryCall::GroupRead(GroupReadCall {
+            group: Some(target),
+            thread: None,
+            limit: 5,
+            before: None,
         }))
     );
     let Call::Memory(MemoryCall::GroupRead(call)) = parse(
@@ -2588,7 +2753,21 @@ fn a_group_search_call_requires_a_bounded_query() {
     assert_eq!(
         parse(GROUP_SEARCH, r#"{"query":"  deploy   notes Deploy "}"#).unwrap(),
         Call::Memory(MemoryCall::GroupSearch(GroupSearchCall {
+            group: None,
             terms: vec!["deploy".to_owned(), "notes".to_owned()],
+            limit: 10,
+        }))
+    );
+    let target = Id::new();
+    assert_eq!(
+        parse(
+            GROUP_SEARCH,
+            &serde_json::json!({"group": target, "query": "deploy"}).to_string()
+        )
+        .unwrap(),
+        Call::Memory(MemoryCall::GroupSearch(GroupSearchCall {
+            group: Some(target),
+            terms: vec!["deploy".to_owned()],
             limit: 10,
         }))
     );
@@ -2673,7 +2852,18 @@ fn the_canvas_tools_are_declared_and_run_as_record_calls() {
 fn a_canvas_edit_carries_a_revision_and_refuses_unbounded_text() {
     assert_eq!(
         parse(CANVAS_READ, "{}").unwrap(),
-        Call::Memory(MemoryCall::CanvasRead)
+        Call::Memory(MemoryCall::CanvasRead { group: None })
+    );
+    let target = Id::new();
+    assert_eq!(
+        parse(
+            CANVAS_READ,
+            &serde_json::json!({"group": target}).to_string()
+        )
+        .unwrap(),
+        Call::Memory(MemoryCall::CanvasRead {
+            group: Some(target),
+        })
     );
     assert_eq!(
         parse(
@@ -2682,6 +2872,7 @@ fn a_canvas_edit_carries_a_revision_and_refuses_unbounded_text() {
         )
         .unwrap(),
         Call::Memory(MemoryCall::CanvasEdit(CanvasEditCall {
+            group: None,
             expected_revision: 0,
             old_text: None,
             new_text: "# Plan".to_owned(),
@@ -2694,6 +2885,7 @@ fn a_canvas_edit_carries_a_revision_and_refuses_unbounded_text() {
         )
         .unwrap(),
         Call::Memory(MemoryCall::CanvasEdit(CanvasEditCall {
+            group: None,
             expected_revision: 12,
             old_text: Some("old".to_owned()),
             new_text: "new".to_owned(),
@@ -2722,6 +2914,7 @@ fn a_canvas_edit_carries_a_revision_and_refuses_unbounded_text() {
     assert_eq!(
         parse(CANVAS_EDIT, r#"{"expected_revision":4,"new_text":""}"#).unwrap(),
         Call::Memory(MemoryCall::CanvasEdit(CanvasEditCall {
+            group: None,
             expected_revision: 4,
             old_text: None,
             new_text: String::new(),
@@ -2729,8 +2922,9 @@ fn a_canvas_edit_carries_a_revision_and_refuses_unbounded_text() {
     );
     assert!(
         parse(CANVAS_READ, r#"{"limit":1}"#).is_err(),
-        "canvas_read takes no argument"
+        "canvas_read takes only group"
     );
+    assert!(parse(CANVAS_READ, r#"{"group":"not-an-id"}"#).is_err());
 }
 
 #[test]
@@ -4394,4 +4588,59 @@ fn the_webhook_trigger_branch_appears_only_when_the_webhook_flag_is_on() {
             auth_mode: neha::record::WebhookAuthMode::StandardWebhooks
         })
     ));
+}
+
+#[test]
+fn task_fail_normalizes_and_bounds_reason() {
+    let fail_spec = specs()
+        .into_iter()
+        .find(|spec| spec.name == TASK_FAIL)
+        .expect("task_fail tool spec");
+    assert_eq!(
+        fail_spec.parameters["properties"]["reason"]["minLength"],
+        serde_json::json!(1)
+    );
+    assert_eq!(
+        fail_spec.parameters["properties"]["reason"]["maxLength"],
+        serde_json::json!(neha::record::MAX_TASK_REASON_CHARS)
+    );
+
+    let task = Id::new();
+    let trimmed = parse(
+        TASK_FAIL,
+        &serde_json::json!({"task": task, "reason": "  build timed out  "}).to_string(),
+    )
+    .expect("valid task_fail reason trims cleanly");
+    assert_eq!(
+        trimmed,
+        Call::Space(SpaceCall::Task(super::TaskCall::Fail {
+            task,
+            reason: Some("build timed out".to_owned()),
+        }))
+    );
+
+    let absent = parse(TASK_FAIL, &serde_json::json!({"task": task}).to_string())
+        .expect("task_fail allows omitted reason");
+    assert_eq!(
+        absent,
+        Call::Space(SpaceCall::Task(super::TaskCall::Fail {
+            task,
+            reason: None,
+        }))
+    );
+
+    for invalid in [
+        "   ".to_owned(),
+        "line1\nline2".to_owned(),
+        "x".repeat(neha::record::MAX_TASK_REASON_CHARS + 1),
+    ] {
+        assert!(
+            parse(
+                TASK_FAIL,
+                &serde_json::json!({"task": task, "reason": invalid}).to_string(),
+            )
+            .is_err(),
+            "task_fail must reject invalid reason {invalid:?}"
+        );
+    }
 }

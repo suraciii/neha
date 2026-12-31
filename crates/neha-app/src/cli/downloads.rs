@@ -79,7 +79,7 @@ pub(super) enum DownloadsCommand {
         #[arg(long, value_name = "SLOT[,SLOT...]")]
         platforms: Option<String>,
         /// The release base URL to sync from.
-        #[arg(long, default_value = DEFAULT_UPSTREAM)]
+        #[arg(long, default_value = build_info::release_base_url())]
         upstream: String,
         /// Keep the installers of earlier versions instead of removing them.
         #[arg(long)]
@@ -574,21 +574,50 @@ async fn resolve_version(
             // GitHub publishes every release, prereleases included, in this
             // feed; `releases/latest` would skip a Beta channel's newest.
             let feed_url = url(&format!("{upstream}.atom"))?;
-            let Some(feed) = fetcher
+            if let Some(feed) = fetcher
                 .document(&feed_url, limits.max_document_bytes)
                 .await
                 .context("cannot read the releases feed")?
+            {
+                let feed =
+                    String::from_utf8(feed).context("the releases feed is not UTF-8 text")?;
+                return channel
+                    .newest(&feed_versions(&feed, upstream))
+                    .ok_or_else(|| {
+                        anyhow::anyhow!("the releases feed names no {} release", channel.name())
+                    });
+            }
+            // CDN mirrors publish static JSON channel pointers under
+            // `<upstream>/latest/<channel>.json` instead of a GitHub Atom feed.
+            let pointer_url = url(&format!("{upstream}/latest/{}.json", channel.name()))?;
+            let Some(pointer) = fetcher
+                .document(&pointer_url, limits.max_document_bytes)
+                .await
+                .context("cannot read the channel pointer")?
             else {
                 bail!("the releases feed {feed_url} does not exist");
             };
-            let feed = String::from_utf8(feed).context("the releases feed is not UTF-8 text")?;
-            channel
-                .newest(&feed_versions(&feed, upstream))
-                .ok_or_else(|| {
-                    anyhow::anyhow!("the releases feed names no {} release", channel.name())
-                })
+            let version = parse_channel_pointer(&pointer)?;
+            channel.newest(&[version]).ok_or_else(|| {
+                anyhow::anyhow!(
+                    "the {} channel pointer names an incompatible version {version}",
+                    channel.name()
+                )
+            })
         }
     }
+}
+
+/// Parses a CDN channel pointer document (`{"version": "<CalVer>", ...}`).
+fn parse_channel_pointer(bytes: &[u8]) -> Result<CalVer> {
+    #[derive(serde::Deserialize)]
+    struct ChannelPointer {
+        version: String,
+    }
+    let parsed: ChannelPointer =
+        serde_json::from_slice(bytes).context("the channel pointer is not valid JSON")?;
+    CalVer::from_str(parsed.version.trim())
+        .map_err(|_| anyhow::anyhow!("the channel pointer names an invalid version"))
 }
 
 /// The release versions a releases feed names, in feed order.
@@ -1476,6 +1505,56 @@ mod tests {
         .await
         .expect_err("a missing feed");
         assert!(error.to_string().contains("does not exist"), "{error}");
+    }
+
+    #[tokio::test]
+    async fn a_channel_falls_back_to_cdn_json_pointer_when_atom_feed_is_absent() {
+        let cdn = "https://dl.example.com/releases";
+        let mut fetcher = MemoryFetcher::release(&ALL);
+        fetcher.files.insert(
+            "/releases/latest/stable.json".to_owned(),
+            br#"{"schema_version":1,"channel":"stable","version":"2026.12.4"}"#.to_vec(),
+        );
+        fetcher.files.insert(
+            "/releases/latest/beta.json".to_owned(),
+            br#"{"schema_version":1,"channel":"beta","version":"2026.12.5-beta.1"}"#.to_vec(),
+        );
+        let stable = resolve_version(
+            VersionRequest::Channel(Channel::Stable),
+            cdn,
+            &fetcher,
+            Limits::default(),
+        )
+        .await
+        .expect("stable pointer resolves");
+        assert_eq!(stable, calver("2026.12.4"));
+
+        let beta = resolve_version(
+            VersionRequest::Channel(Channel::Beta),
+            cdn,
+            &fetcher,
+            Limits::default(),
+        )
+        .await
+        .expect("beta pointer resolves");
+        assert_eq!(beta, calver("2026.12.5-beta.1"));
+
+        fetcher.files.insert(
+            "/releases/latest/stable.json".to_owned(),
+            br#"{"version":"2026.12.5-beta.1"}"#.to_vec(),
+        );
+        let error = resolve_version(
+            VersionRequest::Channel(Channel::Stable),
+            cdn,
+            &fetcher,
+            Limits::default(),
+        )
+        .await
+        .expect_err("stable must reject beta pointer");
+        assert!(
+            error.to_string().contains("incompatible version"),
+            "{error}"
+        );
     }
 
     #[test]

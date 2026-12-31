@@ -4,11 +4,12 @@ import {
   createSignal,
   createUniqueId,
   For,
+  onCleanup,
   Show,
   untrack,
 } from "solid-js";
 import { BotAvatar } from "@/entities/bot";
-import { FileCard } from "@/entities/file";
+import { FileCard, FileLightbox } from "@/entities/file";
 import type {
   BotPicture,
   Computer,
@@ -20,7 +21,9 @@ import type {
   WebActivityRecord,
   WebActivityStep,
   WebSource,
+  WindowPreviewView,
 } from "@/shared/api";
+import { isUserActiveError, windowPreviewUrl } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import {
   computerDisplayName,
@@ -47,7 +50,9 @@ import {
   quotaFailureOffersSupport,
   quotaSupportLabelKey,
 } from "@/shared/lib/errors";
+import { cleanWorkTitle } from "@/shared/lib/format";
 import { createNarrowViewport } from "@/shared/lib/interaction";
+import { createHistoryDialog } from "@/shared/lib/navigation";
 import { toolDisplayName, webActivityTarget, webSourcesOf } from "@/shared/lib/tools";
 import Button from "@/shared/ui/Button";
 import CreditSupportLink from "@/shared/ui/CreditSupportLink";
@@ -404,6 +409,181 @@ function actionSummary(action: ToolAction): string | null {
   return value ? value : null;
 }
 
+// USER_ACTIVE is a cooperative yield, not a failed action. Match only the
+// daemon's stable token (shared from Rust via `neha-wire`); a localized
+// sentence or an arbitrary tool error keeps the ordinary failure presentation.
+function isUserActiveAction(action: ToolAction | undefined): boolean {
+  return (
+    action?.tool === "app_act" &&
+    action.server == null &&
+    action.status === "failed" &&
+    isUserActiveError(action.error)
+  );
+}
+
+// The resolved app summary is `AppName · action chain`. Only a prefix whose
+// tail is a deterministic app chain is safe to read as an application name;
+// model-authored intent phrases fall back to the generic app wording.
+function userActiveSummaryApp(action: ToolAction): string | null {
+  const summary = actionSummary(action);
+  if (!summary) return null;
+  const marker = summary.indexOf(" · ");
+  if (marker <= 0) return null;
+  const app = summary.slice(0, marker).trim();
+  const chain = summary.slice(marker + 3).trim();
+  const rawChain = /^[a-z][a-z0-9_]*(?:\s*→\s*[a-z][a-z0-9_]*)*$/.test(chain);
+  if (
+    app === "" ||
+    chain === "" ||
+    hidesInternalAppSummary(action.tool, app) ||
+    isAppDefaultSummary(action.tool, app) ||
+    (!rawChain && isFreeIntentSummary(action.tool, action.server, chain))
+  ) {
+    return null;
+  }
+  return app;
+}
+
+interface WindowPreviewOpening {
+  run: string;
+  preview: WindowPreviewView;
+  trigger?: HTMLElement;
+}
+
+// ActivityCard unmounts when its Run ends. The viewer therefore lives outside
+// that lifetime: MessageTimeline mounts one stable owner, and an open picture
+// remains until the User closes it.
+let currentWindowPreview: WindowPreviewOpening | null = null;
+const windowPreviewListeners = new Set<(opening: WindowPreviewOpening | null) => void>();
+let showWindowPreview: (() => void) | null = null;
+
+function publishWindowPreview(opening: WindowPreviewOpening | null): void {
+  currentWindowPreview = opening;
+  for (const listener of windowPreviewListeners) listener(opening);
+}
+
+function subscribeWindowPreview(
+  listener: (opening: WindowPreviewOpening | null) => void,
+): () => void {
+  windowPreviewListeners.add(listener);
+  return () => windowPreviewListeners.delete(listener);
+}
+
+export function closeWindowPreview(): void {
+  publishWindowPreview(null);
+}
+
+function openWindowPreview(opening: WindowPreviewOpening): void {
+  publishWindowPreview(opening);
+  showWindowPreview?.();
+}
+
+function windowPreviewName(preview: WindowPreviewView): string {
+  const title = preview.window_title?.trim();
+  return title ? `${preview.app_name} · ${title}` : preview.app_name;
+}
+
+function WindowPreviewCard(props: { run: string; preview: WindowPreviewView }) {
+  const [failed, setFailed] = createSignal(false);
+  createEffect(
+    () => ({
+      run: props.run,
+      preview: props.preview,
+      key: `${props.preview.id ?? ""}:${props.preview.updated_at}`,
+    }),
+    ({ run, preview }) => {
+      setFailed(false);
+      if (
+        currentWindowPreview &&
+        currentWindowPreview.run === run &&
+        preview.id &&
+        currentWindowPreview.preview.id === preview.id &&
+        (currentWindowPreview.preview.updated_at !== preview.updated_at ||
+          currentWindowPreview.preview.window_title !== preview.window_title)
+      ) {
+        publishWindowPreview({
+          ...currentWindowPreview,
+          preview,
+        });
+      }
+    },
+  );
+  const pictured = () => !failed() && Boolean(props.preview.id);
+  const name = () => windowPreviewName(props.preview);
+  return (
+    <Show
+      when={pictured()}
+      fallback={
+        <div class="activity__preview-chip" data-window-preview-chip={props.preview.app_name}>
+          <span>{name()}</span>
+        </div>
+      }
+    >
+      <button
+        type="button"
+        class="activity__preview"
+        aria-label={t("chat.activity.openWindowPreview", { name: name() })}
+        data-window-preview={props.preview.id}
+        onClick={(event) =>
+          openWindowPreview({
+            run: props.run,
+            preview: props.preview,
+            trigger: event.currentTarget,
+          })
+        }
+      >
+        <img
+          class="activity__preview-image"
+          src={windowPreviewUrl(props.run, props.preview.id ?? "", props.preview.updated_at)}
+          alt=""
+          decoding="async"
+          draggable={false}
+          onError={() => setFailed(true)}
+        />
+        <span class="activity__preview-caption">{name()}</span>
+      </button>
+    </Show>
+  );
+}
+
+export function WindowPreviewLightbox() {
+  const narrow = createNarrowViewport();
+  const [opening, setOpening] = createSignal(currentWindowPreview);
+  const unsubscribe = subscribeWindowPreview(setOpening);
+  const dialog = createHistoryDialog({
+    isMobile: narrow,
+    key: "WindowPreview",
+    onClose: closeWindowPreview,
+  });
+  showWindowPreview = dialog.show;
+  queueMicrotask(() => {
+    if (currentWindowPreview) dialog.show();
+  });
+  onCleanup(() => {
+    unsubscribe();
+    if (showWindowPreview === dialog.show) showWindowPreview = null;
+    queueMicrotask(() => {
+      if (currentWindowPreview) closeWindowPreview();
+    });
+  });
+  return (
+    <Show when={dialog.open() ? opening() : null}>
+      {(item) => {
+        const trigger = untrack(() => item().trigger);
+        return (
+          <FileLightbox
+            id={null}
+            src={windowPreviewUrl(item().run, item().preview.id ?? "", item().preview.updated_at)}
+            name={windowPreviewName(item().preview)}
+            restoreFocus={() => (trigger?.isConnected ? trigger : undefined)}
+            onClose={dialog.close}
+          />
+        );
+      }}
+    </Show>
+  );
+}
+
 // The summary a surface displays: a deterministic kind chain is localized,
 // while a model-authored phrase stays as written. A recorded live handle is
 // never shown; the row falls back to the tool's own name.
@@ -634,6 +814,22 @@ export default function ActivityCard(props: ActivityCardProps) {
     return null;
   };
 
+  // Only the newest action can own the gentle state. As soon as the Bot starts
+  // or finishes another action, the ordinary working phrase takes over.
+  const userActiveAction = (): ToolAction | null => {
+    const actions = props.activity.actions;
+    const last = actions.at(-1);
+    return isUserActiveAction(last) ? (last ?? null) : null;
+  };
+  const latestWindowPreview = () => props.activity.windowPreviews?.[0] ?? null;
+  const userActiveLabel = (): string => {
+    const action = userActiveAction();
+    if (!action) return "";
+    const previewApp = latestWindowPreview()?.app_name;
+    const app = previewApp?.trim() || userActiveSummaryApp(action) || t("chat.activity.thisApp");
+    return t("chat.activity.userActive", { app });
+  };
+
   const afterActionSummary = (): string | null => {
     const actions = props.activity.actions;
     const last = actions[actions.length - 1];
@@ -674,6 +870,7 @@ export default function ActivityCard(props: ActivityCardProps) {
         }
         return t("chat.activity.workingTool", { tool: actionToolName(running) });
       }
+      if (userActiveAction()) return userActiveLabel();
       const after = afterActionSummary();
       const doing = plan().find((entry) => entry.state === "doing");
       if (doing && done() > 0) {
@@ -839,7 +1036,9 @@ export default function ActivityCard(props: ActivityCardProps) {
   );
 
   const showLive = () =>
-    working() && !props.activity.actions.some((action) => action.status === "running");
+    working() &&
+    userActiveAction() === null &&
+    !props.activity.actions.some((action) => action.status === "running");
   const liveText = () =>
     props.activity.actions.length === 0 && subagentList().length === 0 && webSteps().length === 0
       ? t("chat.activity.thinking")
@@ -924,6 +1123,11 @@ export default function ActivityCard(props: ActivityCardProps) {
       if (items.some((item) => item.status === "failed")) return "failed";
       return first()?.status ?? "unknown";
     };
+    const yielded = () => row.item.items.length === 1 && isUserActiveAction(first());
+    const userActive = () => yielded() && userActiveAction()?.action === first()?.action;
+    // The recorded failure stays intact for details and data-status; only its
+    // presentation becomes a neutral cooperative-yield state.
+    const displayStatus = (): ToolAction["status"] => (yielded() ? "unknown" : status());
     // The Action the full record lands on: the group's first action, or its
     // latest failure if one ever belongs to the row.
     const focusAction = () => {
@@ -942,6 +1146,12 @@ export default function ActivityCard(props: ActivityCardProps) {
     const label = () => {
       const action = first();
       if (!action) return "";
+      if (userActive()) {
+        const previewApp = latestWindowPreview()?.app_name;
+        const app =
+          previewApp?.trim() || userActiveSummaryApp(action) || t("chat.activity.thisApp");
+        return t("chat.activity.userActive", { app });
+      }
       if (desktopApp()) {
         const name = t("chat.activity.computerActions");
         const count = row.item.items.length;
@@ -955,6 +1165,26 @@ export default function ActivityCard(props: ActivityCardProps) {
               })
             : t("chat.activity.computerActions.intent", { label: name, intent });
         }
+        const rawFallback = displaySummary(action);
+        const defaultName = actionToolName(action);
+        const fallback =
+          rawFallback !== null &&
+          rawFallback !== action.tool &&
+          rawFallback !== defaultName &&
+          rawFallback !== name
+            ? count > 1 && action.tool === "app_act" && rawFallback.includes(" · ")
+              ? rawFallback.slice(0, rawFallback.indexOf(" · ")).trim() || null
+              : rawFallback
+            : null;
+        if (fallback !== null) {
+          return count > 1
+            ? t("chat.activity.computerActions.intentCount", {
+                label: name,
+                count,
+                intent: fallback,
+              })
+            : t("chat.activity.computerActions.intent", { label: name, intent: fallback });
+        }
         return count > 1 ? t("chat.activity.computerActions.count", { label: name, count }) : name;
       }
       if (row.item.items.length > 1) {
@@ -963,6 +1193,7 @@ export default function ActivityCard(props: ActivityCardProps) {
       return actionLabel(action);
     };
     const hint = () => {
+      if (yielded()) return null;
       // A merged row names several actions, so one step's cue would misstate
       // the group; only a single row carries its localized result cue.
       if (row.item.items.length > 1) return null;
@@ -990,8 +1221,9 @@ export default function ActivityCard(props: ActivityCardProps) {
       [
         "activity__row",
         "activity__row--action",
-        status() === "failed" ? "activity__row--failed" : "",
-        status() === "running" ? "activity__row--running" : "",
+        yielded() ? "activity__row--user-active" : "",
+        displayStatus() === "failed" ? "activity__row--failed" : "",
+        displayStatus() === "running" ? "activity__row--running" : "",
       ]
         .filter((name) => name !== "")
         .join(" ");
@@ -1001,16 +1233,16 @@ export default function ActivityCard(props: ActivityCardProps) {
           when={desktopApp()}
           fallback={
             <span
-              class={`activity__mark activity__mark--${markClass(status())}`}
+              class={`activity__mark activity__mark--${markClass(displayStatus())}`}
               role="img"
-              aria-label={statusLabel(status())}
+              aria-label={yielded() ? label() : statusLabel(displayStatus())}
             />
           }
         >
           <span
-            class={`activity__app-mark activity__app-mark--${markClass(status())}`}
+            class={`activity__app-mark activity__app-mark--${markClass(displayStatus())}`}
             role="img"
-            aria-label={statusLabel(status())}
+            aria-label={yielded() ? label() : statusLabel(displayStatus())}
           >
             <Icon name="pointer" size="sm" />
           </span>
@@ -1095,15 +1327,28 @@ export default function ActivityCard(props: ActivityCardProps) {
   };
 
   const SubagentRow = (row: { node: SubagentActivity }) => {
-    const title = () => row.node.title.trim() || row.node.run;
+    const title = () => cleanWorkTitle(row.node.title);
     const status = () => row.node.status;
     const label = () => {
-      if (status() === "running") return t("chat.activity.subagentRunning", { title: title() });
-      if (status() === "succeeded") {
-        return t("chat.activity.subagentSucceeded", { title: title() });
+      const named = title();
+      if (status() === "running") {
+        return named
+          ? t("chat.activity.subagentRunning", { title: named })
+          : t("chat.activity.subagentRunningOnly");
       }
-      if (status() === "failed") return t("chat.activity.subagentFailed", { title: title() });
-      return t("chat.activity.subagentStopped", { title: title() });
+      if (status() === "succeeded") {
+        return named
+          ? t("chat.activity.subagentSucceeded", { title: named })
+          : t("chat.activity.subagentSucceededOnly");
+      }
+      if (status() === "failed") {
+        return named
+          ? t("chat.activity.subagentFailed", { title: named })
+          : t("chat.activity.subagentFailedOnly");
+      }
+      return named
+        ? t("chat.activity.subagentStopped", { title: named })
+        : t("chat.activity.subagentStoppedOnly");
     };
     const rowClass = () =>
       [
@@ -1206,6 +1451,13 @@ export default function ActivityCard(props: ActivityCardProps) {
           </Show>
         </Show>
       </div>
+      <Show when={working() && !observer() && (props.activity.windowPreviews?.length ?? 0) > 0}>
+        <section class="activity__previews" aria-label={t("chat.activity.windowPreviews")}>
+          <For each={(props.activity.windowPreviews ?? []).slice(0, 2)}>
+            {(preview) => <WindowPreviewCard run={props.activity.run} preview={preview} />}
+          </For>
+        </section>
+      </Show>
       <Show when={liveQueueHint()}>
         {(kind) => (
           <QueueHint

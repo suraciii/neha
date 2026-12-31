@@ -31,23 +31,33 @@ function assert(condition, message) {
 
 async function main() {
   const { chromium } = await import("playwright");
-  const distDir = mkdtempSync(join(tmpdir(), "neha-ui-geometry-dist-"));
+  const prebuiltDist = process.env.NEHA_BROWSER_GATE_PREBUILT_DIST
+    ? resolve(process.env.NEHA_BROWSER_GATE_PREBUILT_DIST)
+    : "";
+  const ownsDistDir = !prebuiltDist;
+  const distDir = prebuiltDist || mkdtempSync(join(tmpdir(), "neha-ui-geometry-dist-"));
   let server;
   let browser;
   try {
-    try {
-      execFileSync(
-        "pnpm",
-        ["--dir", "ui", "exec", "vite", "build", "--config", "vite.browser.config.ts"],
-        {
-          cwd: repository,
-          env: { ...process.env, NEHA_BROWSER_GATE_DIST: distDir },
-          stdio: "pipe",
-        },
-      );
-    } catch (buildError) {
-      const stderr = buildError?.stderr?.toString?.().trim();
-      throw new Error(stderr ? `vite build failed:\n${stderr}` : String(buildError));
+    if (prebuiltDist) {
+      if (!existsSync(prebuiltDist)) {
+        throw new Error(`prebuilt browser gate dist does not exist: ${prebuiltDist}`);
+      }
+    } else {
+      try {
+        execFileSync(
+          "pnpm",
+          ["--dir", "ui", "exec", "vite", "build", "--config", "vite.browser.config.ts"],
+          {
+            cwd: repository,
+            env: { ...process.env, NEHA_BROWSER_GATE_DIST: distDir },
+            stdio: "pipe",
+          },
+        );
+      } catch (buildError) {
+        const stderr = buildError?.stderr?.toString?.().trim();
+        throw new Error(stderr ? `vite build failed:\n${stderr}` : String(buildError));
+      }
     }
 
     server = createServer((req, res) => {
@@ -161,7 +171,7 @@ async function main() {
   } finally {
     if (browser) await browser.close();
     if (server) await new Promise((resolveClose) => server.close(resolveClose));
-    rmSync(distDir, { recursive: true, force: true });
+    if (ownsDistDir) rmSync(distDir, { recursive: true, force: true });
   }
 }
 

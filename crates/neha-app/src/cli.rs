@@ -1013,6 +1013,17 @@ fn scope_text(scope: &neha_space_api::responses::ApprovalScopeDisplay) -> Option
             ApprovalScope::ComputerUpdate { .. } => {
                 Some("updating this Local Computer automatically".to_owned())
             }
+            ApprovalScope::AppGrant {
+                app_name,
+                allow_foreground,
+                ..
+            } => {
+                if *allow_foreground {
+                    Some(format!("viewing, operating, and foregrounding {app_name}"))
+                } else {
+                    Some(format!("viewing and operating {app_name}"))
+                }
+            }
             // Screen and app-control scopes never offer Always allow.
             ApprovalScope::Screen {} | ApprovalScope::AppControl { .. } => None,
         },
@@ -1049,7 +1060,8 @@ struct ApprovalCard {
     cwd: Option<String>,
     /// The arguments the action runs with.
     arguments: Value,
-    /// The action belongs to a Group, where an Allow covers one action only.
+    /// The action belongs to a Group, where only the machine owner's
+    /// application grant may last; ordinary Allows cover one action.
     group: bool,
     /// The editable outgoing draft this card asks to send, when it is one.
     outgoing_draft: Option<neha::record::OutgoingDraft>,
@@ -1129,8 +1141,16 @@ impl ApprovalCard {
             return None;
         }
         // A Group Approval never makes a lasting rule, whatever the Space
-        // says about the scope: the answer covers one action.
-        if self.group {
+        // says about the scope: the answer covers one action. Application
+        // grants are the machine owner's exception; the Space repeats the
+        // owner check when the answer arrives.
+        if self.group
+            && !matches!(
+                self.reason,
+                neha::record::ApprovalReason::AppAccess
+                    | neha::record::ApprovalReason::AppForeground
+            )
+        {
             return None;
         }
         // The first use of a Local Computer offers a lasting answer only when
@@ -1149,6 +1169,10 @@ impl ApprovalCard {
                 | neha::record::ApprovalReason::FirstScriptRun
                 | neha::record::ApprovalReason::FirstMcpCall
                 | neha::record::ApprovalReason::FirstScreenUse
+                // Application consent is a machine-owner grant rather than a
+                // tool rule, including the foreground-only follow-up card.
+                | neha::record::ApprovalReason::AppAccess
+                | neha::record::ApprovalReason::AppForeground
                 // An SSH Computer's run or write asks every time until the
                 // User allows it for good; the Space then names the range the
                 // lasting rule covers.
@@ -1239,6 +1263,10 @@ impl ApprovalCard {
             "the Bot asks to use the screen".to_owned()
         } else if self.reason == neha::record::ApprovalReason::ComputerPermission {
             "the operating system has not granted the app-control permission yet".to_owned()
+        } else if self.reason == neha::record::ApprovalReason::AppAccess {
+            "this application has not been allowed on this Computer yet".to_owned()
+        } else if self.reason == neha::record::ApprovalReason::AppForeground {
+            "this allowed application needs to come to the foreground".to_owned()
         } else if self.reason == neha::record::ApprovalReason::SshAction {
             "This action runs or writes on an SSH Computer, which no fence isolates.".to_owned()
         } else {
@@ -1638,6 +1666,7 @@ async fn follow_run(
                             run,
                             request,
                             take_control: false,
+                            handled: None,
                         },
                     )
                     .await?;

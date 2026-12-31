@@ -59,6 +59,7 @@ FULL_CI_FILES = {
 
 WORKFLOW_ONLY_FILES = {
     ".github/dependabot.yml",
+    ".github/workflows/distribute-cdn.yml",
     ".github/workflows/nightly.yml",
     ".github/workflows/release-promote.yml",
     ".github/workflows/release.yml",
@@ -77,14 +78,20 @@ DOCS_SCRIPTS = {
     "scripts/check_specs.py",
     "scripts/check_windows_paths.py",
     "scripts/ci_changed.py",
+    "scripts/distribute_cdn.py",
     "scripts/doctor.py",
+    "scripts/download_nightly.py",
     "scripts/install.py",
     "scripts/release_prep.py",
     "scripts/test_check_specs.py",
     "scripts/test_check_windows_paths.py",
+    "scripts/test_distribute_cdn.py",
+    "scripts/test_download_nightly.py",
     "scripts/test_local_dx.py",
     "scripts/test_release_prep.py",
+    "scripts/test_verify_release_draft.py",
     "scripts/update_models_dev.py",
+    "scripts/verify_release_draft.py",
 }
 
 ARCH_SCRIPTS = {
@@ -264,8 +271,18 @@ def classify_paths(paths: list[str]) -> dict[str, bool]:
             domains["ui"] = True
             continue
 
+        if path == "apps/desktop/src/generated/endpoints.js":
+            domains["desktop"] = True
+            domains["rust"] = True
+            continue
+
         if path.startswith("apps/desktop/"):
             domains["desktop"] = True
+            continue
+
+        if path == "apps/android/android/app/src/main/java/ai/neha/android/Endpoints.java":
+            domains["android"] = True
+            domains["rust"] = True
             continue
 
         if path.startswith("apps/android/") or path in ANDROID_SCRIPTS:

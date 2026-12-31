@@ -870,6 +870,24 @@ pub trait RecordBackend:
         Box::pin(async { Ok(true) })
     }
 
+    /// Whether every reader understands schema 81 Task status honesty writes
+    /// (`min_reader_version >= 81`): `TaskStateChanged.source`,
+    /// `TaskState::InProgress`, and an unbound `Blocked`.
+    fn task_status_honesty_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async { Ok(true) })
+    }
+
+    /// Whether every reader understands schema 82 Local Computer application
+    /// policy writes (`min_reader_version >= 82`).
+    ///
+    /// A schema 81 reader treats `ComputerAppGrantSet`,
+    /// `ComputerAppGrantRevoked`, and `ComputerAppForegroundPolicySet` as
+    /// `UpgradeRequired`, so PostgreSQL waits for `migrate-schema --contract`;
+    /// SQLite migrates synchronously on open and always allows them.
+    fn computer_app_policy_writable(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async { Ok(true) })
+    }
+
     fn put_secret(
         &self,
         name: String,

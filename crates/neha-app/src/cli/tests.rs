@@ -1545,6 +1545,40 @@ fn a_local_computer_scope_reads_as_the_owner_answer() {
 }
 
 #[test]
+fn application_cards_offer_the_named_grant_even_in_a_shared_container() {
+    let scope = json!({"app_grant": {
+        "computer": Id::new(),
+        "app_id": "com.example.notes",
+        "app_name": "Notes",
+        "allow_foreground": false,
+        "also_allow_local": false,
+    }});
+    assert_eq!(
+        super::scope_text(&fixture::<ApprovalScopeDisplay>(scope.clone())).as_deref(),
+        Some("viewing and operating Notes")
+    );
+    for reason in [ApprovalReason::AppAccess, ApprovalReason::AppForeground] {
+        let view = full_approval(
+            "app_act",
+            reason,
+            json!({
+                "summary": "Notes",
+                "lasting_scope": scope,
+                "arguments": {"actions": [{"kind": "activate"}]},
+            }),
+        );
+        let mut card = ApprovalCard::from_view(&view);
+        card.group = true;
+        assert_eq!(
+            card.always_scope().as_deref(),
+            Some("viewing and operating Notes")
+        );
+        assert!(card.options().contains("[A]lways allow"), "{card:?}");
+        assert!(!card.reason_text().is_empty());
+    }
+}
+
+#[test]
 fn a_group_card_never_offers_a_lasting_allow() {
     let card = ApprovalCard {
         group: true,
@@ -3639,6 +3673,97 @@ fn a_bot_shell_reads_threads_before_a_cursor() {
 }
 
 #[test]
+fn a_bot_shell_lists_threads_with_paging_flags() {
+    use neha::seq::Seq;
+
+    let Top::Thread {
+        command:
+            super::chats::ThreadCommand::List {
+                group,
+                group_option,
+                board,
+                limit,
+                before_seq,
+                json,
+            },
+    } = parse(&[
+        "thread",
+        "list",
+        "--limit",
+        "5",
+        "--before-seq",
+        "42",
+        "--json",
+    ])
+    else {
+        panic!("expected thread list");
+    };
+    assert!(group.is_none());
+    assert!(group_option.is_none());
+    assert!(board.is_none());
+    assert_eq!(limit, Some(5));
+    assert_eq!(before_seq, Some(Seq::from_i64(42).unwrap()));
+    assert!(json);
+
+    // The human form may omit the Group in clap and reports the missing
+    // choice at execution time instead.
+    assert!(matches!(
+        parse(&["thread", "list"]),
+        Top::Thread {
+            command: super::chats::ThreadCommand::List {
+                group: None,
+                group_option: None,
+                board: None,
+                ..
+            }
+        }
+    ));
+    let group = Id::new();
+    let board = Id::new();
+    assert!(matches!(
+        parse(&["thread", "list", &group.to_string()]),
+        Top::Thread {
+            command: super::chats::ThreadCommand::List {
+                group: Some(parsed),
+                ..
+            }
+        } if parsed == group
+    ));
+    assert!(matches!(
+        parse(&["thread", "list", "--group", &group.to_string()]),
+        Top::Thread {
+            command: super::chats::ThreadCommand::List {
+                group_option: Some(parsed),
+                ..
+            }
+        } if parsed == group
+    ));
+    assert!(
+        Cli::try_parse_from([
+            "neha",
+            "thread",
+            "list",
+            "--group",
+            &group.to_string(),
+            "--board",
+            &board.to_string(),
+        ])
+        .is_err()
+    );
+    assert!(
+        Cli::try_parse_from([
+            "neha",
+            "thread",
+            "list",
+            &group.to_string(),
+            "--board",
+            &board.to_string(),
+        ])
+        .is_err()
+    );
+}
+
+#[test]
 fn page_save_names_the_html_file_once_as_positional_or_option() {
     use clap::CommandFactory as _;
 
@@ -4654,6 +4779,8 @@ fn cli_exposes_every_user_facing_command_call() {
             ComputerCreate(_),
             ComputerUpdate(_),
             ComputerExecutionPolicySet { .. },
+            ComputerAppGrantRevoke { .. },
+            ComputerAppForegroundPolicySet { .. },
             ComputerRename { .. },
             ComputerReset { .. },
             ComputerRevoke { .. },
@@ -4707,6 +4834,7 @@ fn cli_exposes_every_user_facing_command_call() {
             TaskShow { .. },
             TaskCancel { .. },
             TaskReopen { .. },
+            TaskComplete { .. },
             BoardCreate { .. },
             BoardGrantSet { .. },
             BoardGrantRevoke { .. },

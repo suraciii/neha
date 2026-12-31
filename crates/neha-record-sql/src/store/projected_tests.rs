@@ -31,7 +31,7 @@ async fn meta_value(pool: &sqlx::SqlitePool, key: &str) -> Option<String> {
 async fn sqlite_store() -> (tempfile::TempDir, Arc<Store>, Arc<ProjectedStore>) {
     let directory = tempdir().unwrap();
     let db = sqlite_db_path(directory.path());
-    let record = Arc::new(Store::open(&db).await.unwrap());
+    let record = Arc::new(Store::open_fast_for_test(&db).await.unwrap());
     let projected = record.open_projected().await.unwrap();
     (directory, record, projected)
 }
@@ -40,7 +40,7 @@ async fn sqlite_store() -> (tempfile::TempDir, Arc<Store>, Arc<ProjectedStore>) 
 async fn injected_clock_sets_append_timestamps() {
     let directory = tempdir().unwrap();
     let db = sqlite_db_path(directory.path());
-    let record = Arc::new(Store::open(&db).await.unwrap());
+    let record = Arc::new(Store::open_fast_for_test(&db).await.unwrap());
     let manual = Arc::new(neha_record::clock::ManualClock::default());
     let expected = neha_record::clock::Clock::now(manual.as_ref());
     let clock: Arc<dyn neha_record::clock::Clock> = manual;
@@ -138,7 +138,7 @@ async fn an_automation_attribution_survives_a_cold_open() {
     drop(projected);
 
     let db = sqlite_db_path(directory.path());
-    let record = Arc::new(Store::open(&db).await.unwrap());
+    let record = Arc::new(Store::open_fast_for_test(&db).await.unwrap());
     let reopened = record.open_projected().await.unwrap();
     let messages = reopened
         .reader()
@@ -562,7 +562,7 @@ async fn trusted_open_leaves_pages_cold_and_fails_closed_on_corrupt_sql_page_row
     pool.close().await;
 
     let db = sqlite_db_path(directory.path());
-    let record = Arc::new(Store::open(&db).await.unwrap());
+    let record = Arc::new(Store::open_fast_for_test(&db).await.unwrap());
     let reopened = record.open_projected().await.unwrap();
     assert!(
         reopened.reader().page_by_id(page).await.is_err(),
@@ -2529,7 +2529,7 @@ async fn a_used_bot_folder_stays_reserved_across_a_cold_open() {
     );
     drop(projected);
     let db = sqlite_db_path(directory.path());
-    let record = Arc::new(Store::open(&db).await.unwrap());
+    let record = Arc::new(Store::open_fast_for_test(&db).await.unwrap());
     let reopened = record.open_projected().await.unwrap();
     let after = read(pool).await;
     assert_eq!(
@@ -3396,7 +3396,7 @@ async fn sqlite_open_ignores_legacy_folder_maps() {
     drop(pool);
 
     let db = sqlite_db_path(directory.path());
-    let record = Arc::new(Store::open(&db).await.unwrap());
+    let record = Arc::new(Store::open_fast_for_test(&db).await.unwrap());
     let reopened = record.open_projected().await.unwrap();
     reopened
         .append(AppendRequest::new(
@@ -3679,7 +3679,9 @@ async fn bot_usage_totals_follow_incremental_appends_cascades_and_a_rebuild() {
 #[tokio::test]
 async fn record_usage_clamps_cost_totals_to_match_stored_ledger_row() {
     let dir = tempfile::TempDir::new().unwrap();
-    let store = Store::open(&dir.path().join("record.db")).await.unwrap();
+    let store = Store::open_fast_for_test(&dir.path().join("record.db"))
+        .await
+        .unwrap();
     let user = Id::new();
     let bot = Id::new();
     let provider = Id::new();
@@ -3796,9 +3798,175 @@ async fn golden_legacy_dice_bot_projection_hydrates_on_cold_open() {
 
     // Cold-opening `ProjectedStore` must hydrate without failing on the legacy
     // avatar JSON and deterministically map it to `BotPicture::Gummy`.
-    let record = Arc::new(Store::open(&db).await.unwrap());
+    let record = Arc::new(Store::open_fast_for_test(&db).await.unwrap());
     let reopened = record.open_projected().await.unwrap();
     assert_golden_dice_bot_hydrates(&reopened, bot);
+}
+
+/// Fixed-time replay of the schema 82 application policy events: the live
+/// projection shows the grants and foreground policy, and a cold reopen
+/// hydrates the same Local Computer state with full-replay parity.
+#[tokio::test]
+async fn golden_computer_application_policy_replays_and_hydrates_on_sqlite() {
+    let (_directory, record, projected) = sqlite_store().await;
+    let owner = Id::new();
+    let computer = Id::new();
+    let t0 = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
+    let t1 = Timestamp::from_microseconds(1_700_000_001_000_000).unwrap();
+    let t2 = Timestamp::from_microseconds(1_700_000_002_000_000).unwrap();
+    projected
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "app-policy:grant".to_owned(),
+                vec![
+                    joined(owner, "Ada"),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({
+                            "computer": computer,
+                            "owner": owner,
+                            "kind": "local",
+                            "workspace": "/tmp/app-policy",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerAppGrantSet,
+                        Author::User(owner),
+                        json!({
+                            "computer": computer,
+                            "app_id": "com.example.notes",
+                            "app_name": "Notes",
+                            "allow_foreground": false,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerAppGrantSet,
+                        Author::User(owner),
+                        json!({
+                            "computer": computer,
+                            "app_id": "com.example.mail",
+                            "app_name": "Mail",
+                            "allow_foreground": true,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerAppForegroundPolicySet,
+                        Author::User(owner),
+                        json!({"computer": computer, "require_foreground_consent": true}),
+                    ),
+                ],
+            )
+            .with_at(t0),
+        )
+        .await
+        .unwrap();
+    {
+        let state = projected.shared_state();
+        let guard = state.read().unwrap();
+        let view = &guard.computers[&computer];
+        assert_eq!(view.app_grants.len(), 2);
+        let notes = view
+            .app_grants
+            .iter()
+            .find(|grant| grant.app_id == "com.example.notes")
+            .expect("Notes is granted");
+        assert_eq!(notes.app_name, "Notes");
+        assert!(!notes.allow_foreground);
+        assert_eq!(notes.granted_at, t0);
+        let mail = view
+            .app_grants
+            .iter()
+            .find(|grant| grant.app_id == "com.example.mail")
+            .expect("Mail is granted");
+        assert_eq!(mail.app_name, "Mail");
+        assert!(mail.allow_foreground);
+        assert_eq!(mail.granted_at, t0);
+        assert_eq!(view.require_foreground_consent, Some(true));
+    }
+
+    // Revoke Notes and narrow Mail to background use; the surviving grant
+    // keeps its original grant time.
+    projected
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "app-policy:revoke".to_owned(),
+                vec![
+                    EventDraft::new(
+                        EventKind::ComputerAppGrantRevoked,
+                        Author::User(owner),
+                        json!({"computer": computer, "app_id": "com.example.notes"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerAppGrantSet,
+                        Author::User(owner),
+                        json!({
+                            "computer": computer,
+                            "app_id": "com.example.mail",
+                            "app_name": "Mail Pro",
+                            "allow_foreground": false,
+                        }),
+                    ),
+                ],
+            )
+            .with_at(t1),
+        )
+        .await
+        .unwrap();
+    {
+        let state = projected.shared_state();
+        let guard = state.read().unwrap();
+        let view = &guard.computers[&computer];
+        assert_eq!(view.app_grants.len(), 1);
+        let mail = &view.app_grants[0];
+        assert_eq!(mail.app_id, "com.example.mail");
+        assert_eq!(mail.app_name, "Mail Pro");
+        assert!(!mail.allow_foreground);
+        assert_eq!(
+            mail.granted_at, t0,
+            "a repeated grant keeps its first grant time"
+        );
+        assert_eq!(view.require_foreground_consent, Some(true));
+    }
+    projected
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                "app-policy:foreground".to_owned(),
+                vec![EventDraft::new(
+                    EventKind::ComputerAppForegroundPolicySet,
+                    Author::User(owner),
+                    json!({"computer": computer, "require_foreground_consent": false}),
+                )],
+            )
+            .with_at(t2),
+        )
+        .await
+        .unwrap();
+    {
+        let state = projected.shared_state();
+        let guard = state.read().unwrap();
+        assert_eq!(
+            guard.computers[&computer].require_foreground_consent,
+            Some(false)
+        );
+    }
+
+    drop(projected);
+    let reopened = record.open_projected().await.unwrap();
+    let hydrated = reopened.shared_state().read().unwrap().clone();
+    let view = &hydrated.computers[&computer];
+    assert_eq!(view.app_grants.len(), 1);
+    assert_eq!(view.app_grants[0].app_id, "com.example.mail");
+    assert_eq!(view.app_grants[0].app_name, "Mail Pro");
+    assert!(!view.app_grants[0].allow_foreground);
+    assert_eq!(view.app_grants[0].granted_at, t0);
+    assert_eq!(view.require_foreground_consent, Some(false));
+    let mut replayed = neha_record::state::ReplayState::default();
+    record.replay(&mut replayed).await.unwrap();
+    neha_record::entities::verify_hot_state_parity(&hydrated, &replayed).unwrap();
 }
 
 #[cfg(feature = "postgres")]
@@ -5218,6 +5386,401 @@ mod postgres_tests {
                 .await
                 .unwrap(),
             "min_reader_version == 79 re-enables multipart Workspace archives"
+        );
+
+        drop(projected);
+        let record = Arc::try_unwrap(record).ok().expect("single record handle");
+        record.close().await.unwrap();
+        admin.close().await;
+        pool.close().await;
+        crate::postgres::drop_test_schema(&url, &schema)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn pg_task_status_honesty_gate_blocks_schema_81_events_until_contract() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            return;
+        };
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        let space = Id::new();
+        let record = Arc::new(
+            Store::open_postgres((*pool).clone(), space)
+                .await
+                .expect("open postgres store"),
+        );
+        let projected = record.open_projected().await.unwrap();
+        let (owner, group, root, task) = (Id::new(), Id::new(), Id::new(), Id::new());
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "task-seed".to_owned(),
+                vec![
+                    joined(owner, "Ada"),
+                    EventDraft::new(
+                        EventKind::GroupCreated,
+                        Author::User(owner),
+                        json!({"group": group, "owner": owner, "name": "Team"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({"message": root, "chat": group, "text": "root"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::TaskCreated,
+                        Author::User(owner),
+                        json!({
+                            "task": task,
+                            "group": group,
+                            "root_message": root,
+                            "owner": owner,
+                            "state": "ready",
+                        }),
+                    ),
+                ],
+            ))
+            .await
+            .unwrap();
+        assert!(
+            projected.task_status_honesty_writable().await.unwrap(),
+            "a fresh schema 81 space allows honest lifecycle writes"
+        );
+
+        sqlx::query("UPDATE neha_schema SET min_reader_version = 80")
+            .execute(&admin)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE meta SET value = '80' WHERE key = 'min_reader_version'")
+            .execute(&admin)
+            .await
+            .unwrap();
+        assert!(
+            !projected.task_status_honesty_writable().await.unwrap(),
+            "min_reader_version < 81 must refuse schema 81 Task writes"
+        );
+        // A schema-80-safe transition succeeds with `source` omitted.
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "claim".to_owned(),
+                vec![EventDraft::new(
+                    EventKind::TaskStateChanged,
+                    Author::User(owner),
+                    json!({
+                        "task": task,
+                        "state": "claimed",
+                        "run": Id::new(),
+                        "bot": Id::new(),
+                        "by": owner,
+                        "source": "user",
+                    }),
+                )],
+            ))
+            .await
+            .unwrap();
+        let events = projected
+            .reader()
+            .events_from(Seq::ZERO, 100)
+            .await
+            .unwrap()
+            .events;
+        let claimed = events
+            .iter()
+            .find(|event| event.kind == EventKind::TaskStateChanged)
+            .expect("the claimed event");
+        assert!(
+            claimed.data.get("source").is_none(),
+            "the N-1 window must omit TaskStateChanged.source"
+        );
+        // InProgress (on both TaskCreated and TaskStateChanged) is refused while schema 80 readers still exist.
+        let refused_create = projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "create-in-progress".to_owned(),
+                vec![EventDraft::new(
+                    EventKind::TaskCreated,
+                    Author::User(owner),
+                    json!({
+                        "task": Id::new(),
+                        "group": group,
+                        "root_message": root,
+                        "owner": owner,
+                        "state": "in_progress",
+                    }),
+                )],
+            ))
+            .await
+            .expect_err("schema 80 readers cannot decode TaskCreated(in_progress)");
+        assert!(
+            matches!(refused_create, StoreError::UpgradeRequired { .. }),
+            "{refused_create:?}"
+        );
+        let refused = projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "in-progress".to_owned(),
+                vec![
+                    EventDraft::new(
+                        EventKind::TaskStateChanged,
+                        Author::Bot(Id::new()),
+                        json!({
+                            "task": task,
+                            "state": "in_progress",
+                            "by": owner,
+                            "source": "runtime",
+                        }),
+                    )
+                    .acting(owner),
+                ],
+            ))
+            .await
+            .expect_err("schema 80 readers cannot decode in_progress");
+        assert!(
+            matches!(refused, StoreError::UpgradeRequired { .. }),
+            "{refused:?}"
+        );
+
+        sqlx::query("UPDATE neha_schema SET min_reader_version = 81")
+            .execute(&admin)
+            .await
+            .unwrap();
+        sqlx::query("UPDATE meta SET value = '81' WHERE key = 'min_reader_version'")
+            .execute(&admin)
+            .await
+            .unwrap();
+        assert!(projected.task_status_honesty_writable().await.unwrap());
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "in-progress-after-contract".to_owned(),
+                vec![
+                    EventDraft::new(
+                        EventKind::TaskStateChanged,
+                        Author::Bot(Id::new()),
+                        json!({
+                            "task": task,
+                            "state": "in_progress",
+                            "by": owner,
+                            "source": "runtime",
+                        }),
+                    )
+                    .acting(owner),
+                ],
+            ))
+            .await
+            .unwrap();
+        let view = projected
+            .reader()
+            .task_by_id(task)
+            .await
+            .unwrap()
+            .expect("the Task");
+        assert_eq!(view.state, neha::record::TaskState::InProgress);
+        assert_eq!(
+            view.state_history.as_ref().unwrap().last().unwrap().source,
+            neha::record::TaskTransitionSource::Runtime
+        );
+
+        drop(projected);
+        let record = Arc::try_unwrap(record).ok().expect("single record handle");
+        record.close().await.unwrap();
+        admin.close().await;
+        pool.close().await;
+        crate::postgres::drop_test_schema(&url, &schema)
+            .await
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn pg_golden_computer_application_policy_replays_and_hydrates_on_cold_open() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            return;
+        };
+        let (pool, _schema) = crate::postgres::test_pool_shared_space(&url).await.unwrap();
+        let space = Id::new();
+        let record = Arc::new(
+            Store::open_postgres((*pool).clone(), space)
+                .await
+                .expect("open postgres store"),
+        );
+        let projected = record.open_projected().await.unwrap();
+        let owner = Id::new();
+        let computer = Id::new();
+        let t0 = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
+        let t1 = Timestamp::from_microseconds(1_700_000_001_000_000).unwrap();
+        let t2 = Timestamp::from_microseconds(1_700_000_002_000_000).unwrap();
+        projected
+            .append(
+                AppendRequest::new(
+                    Id::new(),
+                    "pg-app-policy:grant".to_owned(),
+                    vec![
+                        joined(owner, "Ada"),
+                        EventDraft::new(
+                            EventKind::ComputerCreated,
+                            Author::User(owner),
+                            json!({
+                                "computer": computer,
+                                "owner": owner,
+                                "kind": "local",
+                                "workspace": "/tmp/app-policy",
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::ComputerAppGrantSet,
+                            Author::User(owner),
+                            json!({
+                                "computer": computer,
+                                "app_id": "com.example.notes",
+                                "app_name": "Notes",
+                                "allow_foreground": false,
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::ComputerAppGrantSet,
+                            Author::User(owner),
+                            json!({
+                                "computer": computer,
+                                "app_id": "com.example.mail",
+                                "app_name": "Mail",
+                                "allow_foreground": true,
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::ComputerAppForegroundPolicySet,
+                            Author::User(owner),
+                            json!({"computer": computer, "require_foreground_consent": true}),
+                        ),
+                    ],
+                )
+                .with_at(t0),
+            )
+            .await
+            .unwrap();
+        {
+            let state = projected.shared_state();
+            let guard = state.read().unwrap();
+            let view = &guard.computers[&computer];
+            assert_eq!(view.app_grants.len(), 2);
+            assert_eq!(view.app_grants[0].app_id, "com.example.notes");
+            assert_eq!(view.app_grants[0].granted_at, t0);
+            assert_eq!(view.require_foreground_consent, Some(true));
+        }
+        projected
+            .append(
+                AppendRequest::new(
+                    Id::new(),
+                    "pg-app-policy:revoke".to_owned(),
+                    vec![
+                        EventDraft::new(
+                            EventKind::ComputerAppGrantRevoked,
+                            Author::User(owner),
+                            json!({"computer": computer, "app_id": "com.example.notes"}),
+                        ),
+                        EventDraft::new(
+                            EventKind::ComputerAppGrantSet,
+                            Author::User(owner),
+                            json!({
+                                "computer": computer,
+                                "app_id": "com.example.mail",
+                                "app_name": "Mail Pro",
+                                "allow_foreground": false,
+                            }),
+                        ),
+                    ],
+                )
+                .with_at(t1),
+            )
+            .await
+            .unwrap();
+        projected
+            .append(
+                AppendRequest::new(
+                    Id::new(),
+                    "pg-app-policy:foreground".to_owned(),
+                    vec![EventDraft::new(
+                        EventKind::ComputerAppForegroundPolicySet,
+                        Author::User(owner),
+                        json!({"computer": computer, "require_foreground_consent": false}),
+                    )],
+                )
+                .with_at(t2),
+            )
+            .await
+            .unwrap();
+        {
+            let state = projected.shared_state();
+            let guard = state.read().unwrap();
+            let view = &guard.computers[&computer];
+            assert_eq!(view.app_grants.len(), 1);
+            assert_eq!(view.app_grants[0].app_id, "com.example.mail");
+            assert_eq!(view.app_grants[0].app_name, "Mail Pro");
+            assert!(!view.app_grants[0].allow_foreground);
+            assert_eq!(view.app_grants[0].granted_at, t0);
+            assert_eq!(view.require_foreground_consent, Some(false));
+        }
+        drop(projected);
+
+        let reopened = record.open_projected().await.unwrap();
+        let hydrated = reopened.shared_state().read().unwrap().clone();
+        let view = &hydrated.computers[&computer];
+        assert_eq!(view.app_grants.len(), 1);
+        assert_eq!(view.app_grants[0].app_id, "com.example.mail");
+        assert_eq!(view.app_grants[0].app_name, "Mail Pro");
+        assert!(!view.app_grants[0].allow_foreground);
+        assert_eq!(view.app_grants[0].granted_at, t0);
+        assert_eq!(view.require_foreground_consent, Some(false));
+        let mut replayed = neha_record::state::ReplayState::default();
+        record.replay(&mut replayed).await.unwrap();
+        neha_record::entities::verify_hot_state_parity(&hydrated, &replayed).unwrap();
+        drop(reopened);
+        let record = Arc::try_unwrap(record).ok().expect("single record handle");
+        record.close().await.unwrap();
+        pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn pg_computer_app_policy_writable_follows_min_reader_version() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            return;
+        };
+        let (pool, schema) = crate::postgres::test_pool(&url).await.unwrap();
+        let admin = crate::postgres::test_admin_pool(&url, &schema)
+            .await
+            .unwrap();
+        let space = Id::new();
+        let record = Arc::new(
+            Store::open_postgres((*pool).clone(), space)
+                .await
+                .expect("open postgres store"),
+        );
+        let projected = record.open_projected().await.unwrap();
+        assert!(
+            projected.computer_app_policy_writable().await.unwrap(),
+            "a fresh schema 82 space allows application policy writes"
+        );
+
+        sqlx::query("UPDATE neha_schema SET min_reader_version = 81")
+            .execute(&admin)
+            .await
+            .unwrap();
+        assert!(
+            !projected.computer_app_policy_writable().await.unwrap(),
+            "min_reader_version < 82 must refuse application policy writes"
+        );
+
+        sqlx::query("UPDATE neha_schema SET min_reader_version = 82")
+            .execute(&admin)
+            .await
+            .unwrap();
+        assert!(
+            projected.computer_app_policy_writable().await.unwrap(),
+            "min_reader_version == 82 re-enables application policy writes"
         );
 
         drop(projected);

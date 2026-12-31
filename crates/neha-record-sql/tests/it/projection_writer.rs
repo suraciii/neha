@@ -111,7 +111,11 @@ fn sqlite_db_path(directory: &tempfile::TempDir) -> std::path::PathBuf {
 
 async fn sqlite_store() -> (tempfile::TempDir, Arc<Store>, Arc<ProjectedStore>) {
     let directory = tempdir().unwrap();
-    let record = Arc::new(Store::open(sqlite_db_path(&directory)).await.unwrap());
+    let record = Arc::new(
+        Store::open_fast_for_test(sqlite_db_path(&directory))
+            .await
+            .unwrap(),
+    );
     let projected = record.open_projected().await.unwrap();
     (directory, record, projected)
 }
@@ -255,6 +259,7 @@ fn approval_view(id: Id, run: Id) -> ApprovalView {
         bot: Id::new(),
         computer: Id::new(),
         transfer_from: None,
+        app: None,
         chat: Id::new(),
         thread: None,
         subagent_title: None,
@@ -709,7 +714,11 @@ async fn sqlite_append_and_rebuild_follow_the_projection_marker_retirement_gate(
         .close()
         .await
         .unwrap();
-    let record = Arc::new(Store::open(sqlite_db_path(&directory)).await.unwrap());
+    let record = Arc::new(
+        Store::open_fast_for_test(sqlite_db_path(&directory))
+            .await
+            .unwrap(),
+    );
     let projected = record.open_projected().await.unwrap();
     assert_eq!(projected.seq(), Seq::from_i64(2).unwrap());
     assert_eq!(projected.shared_state().read().unwrap().users.len(), 2);
@@ -3508,7 +3517,11 @@ async fn sqlite_subagent_answer_and_finished_fields_survive_a_cold_reopen() {
     drop(projected);
     drop(record);
 
-    let record = Arc::new(Store::open(sqlite_db_path(&directory)).await.unwrap());
+    let record = Arc::new(
+        Store::open_fast_for_test(sqlite_db_path(&directory))
+            .await
+            .unwrap(),
+    );
     let reloaded = record.open_projected().await.unwrap();
     {
         let shared = reloaded.shared_state();
@@ -4075,6 +4088,8 @@ fn task_row(id: Id, group: Id) -> TaskRow {
         title: None,
         external_taint: None,
         origin_message_id: None,
+        state_reason: None,
+        state_history_json: None,
     }
 }
 
@@ -4832,7 +4847,11 @@ async fn sqlite_repeated_scope_cleanup_does_not_erase_a_later_file_write() {
 #[tokio::test]
 async fn bot_deleted_removes_group_compactions_from_compactions() {
     let dir = tempfile::tempdir().unwrap();
-    let record = Arc::new(Store::open(sqlite_db_path(&dir)).await.unwrap());
+    let record = Arc::new(
+        Store::open_fast_for_test(sqlite_db_path(&dir))
+            .await
+            .unwrap(),
+    );
     let projected = record.open_projected().await.unwrap();
 
     let owner = Id::new();

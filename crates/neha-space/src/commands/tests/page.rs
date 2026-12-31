@@ -66,6 +66,8 @@ async fn a_bot_page_save_writes_versions_and_one_card() {
         run,
         acting: owner,
         expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        space_id: space.plane.space_id.clone(),
+        hard_expires: None,
     };
     space.issue_bot_token_for_test(token.clone());
     let command = Id::new();
@@ -445,6 +447,8 @@ async fn a_read_only_page_rejects_bot_saves_and_replay() {
         run,
         acting: page_owner,
         expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        space_id: space.plane.space_id.clone(),
+        hard_expires: None,
     };
     space.issue_bot_token_for_test(token.clone());
     let error = match super::super::bot_page_save(
@@ -580,6 +584,8 @@ async fn public_page_fixture(space: &TestSpace) -> PublicPageFixture {
         run,
         acting: owner,
         expires: std::time::Instant::now() + std::time::Duration::from_secs(600),
+        space_id: space.plane.space_id.clone(),
+        hard_expires: None,
     };
     space.issue_bot_token_for_test(token.clone());
     let saved = super::super::bot_page_save(
@@ -1163,6 +1169,8 @@ async fn pin_fixture(space: &TestSpace) -> PinFixture {
         run,
         acting: owner,
         expires: std::time::Instant::now() + std::time::Duration::from_secs(600),
+        space_id: space.plane.space_id.clone(),
+        hard_expires: None,
     };
     space.issue_bot_token_for_test(token.clone());
     let page = save_page(space, &token, "Private").await;
@@ -1264,6 +1272,8 @@ async fn group_pin_fixture(space: &TestSpace) -> GroupPinFixture {
         run,
         acting: pins.owner,
         expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        space_id: space.plane.space_id.clone(),
+        hard_expires: None,
     };
     space.issue_bot_token_for_test(token.clone());
     let group_page = save_page(space, &token, "Group report").await;

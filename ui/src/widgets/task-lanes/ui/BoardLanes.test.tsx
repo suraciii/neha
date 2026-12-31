@@ -2,7 +2,9 @@
 // container decides both lane order and every stacked visual. Wide columns keep
 // their sticky headings; the stacked list has one persistent current-group bar
 // and ordinary in-flow separators. Cards say only what their state supports.
-import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+
+import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
+import type { JSX } from "@solidjs/web";
 import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Account, BoardView, Bot, Commands, TaskState, TaskView } from "@/shared/api";
@@ -64,6 +66,9 @@ interface HarnessProps {
   onOpen?: (row: TaskView) => void;
   restoreFocus?: string | null;
   onFocusRestored?: () => void;
+  groupReading?: boolean;
+  barActions?: JSX.Element;
+  filterInfo?: JSX.Element;
 }
 
 function Harness(props: HarnessProps) {
@@ -113,6 +118,9 @@ function Harness(props: HarnessProps) {
           onOpen={props.onOpen ?? (() => {})}
           restoreFocus={props.restoreFocus ?? null}
           onFocusRestored={props.onFocusRestored}
+          groupReading={props.groupReading}
+          barActions={props.barActions}
+          filterInfo={props.filterInfo}
         />
       </div>
     </div>
@@ -133,6 +141,68 @@ afterEach(() => {
 });
 
 describe("BoardTaskLanes cards", () => {
+  it("projects in_progress requests into Needs attention, shows blocked reasons, and keeps four lanes", async () => {
+    const rows = [
+      task("waiting-1", "waiting", { needs: ["done-1"] }),
+      task("claimed-1", "claimed", { active_run: "run-1", claimed_by: "bot-a" }),
+      task("progress-1", "in_progress"),
+      task("blocked-reason", "blocked", { state_reason: "Waiting on owner D1–D2" }),
+      task("blocked-fallback", "blocked"),
+      task("progress-approval", "in_progress"),
+      task("done-1", "completed"),
+    ];
+    const requestEntries: Record<string, TaskRequestItem[]> = {
+      "progress-approval": [{ id: "a1", kind: "approval", summary: "Use the browser" }],
+    };
+    const view = render(() => (
+      <Harness tasks={rows} bots={[botOf("bot-a", "Assigned")]} requestEntries={requestEntries} />
+    ));
+    await waitFor(() => expect(view.container.querySelectorAll("[data-lane]")).toHaveLength(4));
+
+    expect(cardsIn(view.container, "todo")).toEqual(["waiting-1"]);
+    expect(cardsIn(view.container, "doing")).toEqual(["claimed-1", "progress-1"]);
+    expect(cardsIn(view.container, "attention")).toEqual([
+      "progress-approval",
+      "blocked-reason",
+      "blocked-fallback",
+    ]);
+    expect(cardsIn(view.container, "done")).toEqual(["done-1"]);
+    expect(view.container.querySelectorAll("[data-lane]")).toHaveLength(4);
+
+    expect(view.container.querySelector('[data-task="blocked-reason"]')?.textContent).toContain(
+      "Waiting on owner D1–D2",
+    );
+    expect(view.container.querySelector('[data-task="blocked-fallback"]')?.textContent).toContain(
+      "Waiting for a reply",
+    );
+    expect(view.container.querySelector('[data-task="progress-1"]')?.textContent).toContain(
+      "Replied this round",
+    );
+    const projected = view.container.querySelector('[data-task="progress-approval"]')?.textContent;
+    expect(projected).toContain("Waiting for your approval");
+    expect(projected).toContain("Use the browser");
+  });
+
+  it("shows the replied subline only for an in_progress Task without an active Run", async () => {
+    const view = render(() => (
+      <Harness
+        tasks={[
+          task("idle-progress", "in_progress"),
+          task("running-progress", "in_progress", { active_run: "run-1" }),
+        ]}
+      />
+    ));
+    await waitFor(() =>
+      expect(view.container.querySelectorAll("button[data-task]")).toHaveLength(2),
+    );
+    expect(view.container.querySelector('[data-task="idle-progress"]')?.textContent).toContain(
+      "Replied this round",
+    );
+    expect(
+      view.container.querySelector('[data-task="running-progress"]')?.textContent,
+    ).not.toContain("Replied this round");
+  });
+
   it("orders ready before waiting, and own requests before failures and other blocks", async () => {
     const rows = [
       task("wait-1", "waiting", { needs: ["ready-1"] }),
@@ -801,6 +871,64 @@ describe("BoardTaskLanes stacked current group", () => {
     expect(document.activeElement).toBe(trigger);
   });
 
+  it("keeps the jump control usable on a Group Board scrolled into the expanded Canceled group", async () => {
+    installNarrow();
+    const layout: LayoutState = {
+      width: 700,
+      boxes: {
+        todo: { top: 0, bottom: 180 },
+        canceled: { top: 200, bottom: 500 },
+      },
+    };
+    installLayout(layout);
+    const scrolling = installScrollIntoView();
+    const view = render(() => (
+      <Harness tasks={[task("todo-1", "ready"), task("canceled-1", "canceled")]} groupReading />
+    ));
+    const details = view.container.querySelector<HTMLDetailsElement>("details");
+    await waitFor(() => expect(details).toBeTruthy());
+    expect(currentLane(view.container)).toBe("todo");
+
+    const summary = details?.querySelector<HTMLElement>("summary");
+    if (!summary) throw new Error("no canceled summary");
+    flush(() => fireEvent.click(summary));
+    await waitFor(() => expect(details?.open).toBe(true));
+    expect(
+      view.container.querySelector("[data-current] button[aria-haspopup='menu']"),
+    ).toBeTruthy();
+
+    const scroller = view.container.querySelector<HTMLElement>("[data-test-scroll]");
+    if (!scroller) throw new Error("no test scroller");
+    installScrollMetrics(scroller);
+    scroller.scrollTop = 600;
+    layout.boxes = {
+      todo: { top: -500, bottom: -20 },
+      canceled: { top: 250, bottom: 650 },
+    };
+    dispatchScroll(view.container);
+    await waitFor(() => expect(currentLane(view.container)).toBe("canceled"));
+    const canceledTrigger = jumpControl(view.container);
+    expect(canceledTrigger.getAttribute("aria-label")).toContain("Canceled");
+    expect(canceledTrigger.getAttribute("aria-label")).toContain("1");
+    expect(canceledTrigger.textContent).toContain("Canceled");
+
+    await openJumpMenu(view.container);
+    const canceledItem = document.querySelector<HTMLButtonElement>('[data-lane-jump="canceled"]');
+    expect(canceledItem?.getAttribute("aria-current")).toBe("page");
+    chooseJump("todo");
+    expect(scrolling).toHaveBeenCalledWith({ block: "start", behavior: "smooth" });
+    expect(scrolling.mock.contexts[0]).toBe(view.container.querySelector('[data-lane="todo"]'));
+
+    layout.boxes = {
+      todo: { top: 0, bottom: 180 },
+      canceled: { top: 400, bottom: 700 },
+    };
+    scroller.scrollTop = 0;
+    dispatchScroll(view.container);
+    await waitFor(() => expect(currentLane(view.container)).toBe("todo"));
+    expect(jumpControl(view.container).getAttribute("aria-label")).toContain("To start");
+  });
+
   it("uses the 56px reading line with a half-pixel boundary tolerance", async () => {
     installNarrow();
     const layout: LayoutState = { width: 700, boxes: defaultBoxes() };
@@ -1028,7 +1156,7 @@ describe("BoardTaskLanes quick menu", () => {
     flush(() => stopCard.dispatchEvent(event));
     expect(event.defaultPrevented).toBe(true);
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
-    expect(actionIds()).toEqual(["open", "set-draft", "edit", "stop", "cancel"]);
+    expect(actionIds()).toEqual(["open", "set-draft", "edit", "complete", "stop", "cancel"]);
     expect(document.querySelector(".action-menu__sep")).toBeTruthy();
     // Choosing Open hands the Task to the dialog and returns focus to the card.
     flush(() => fireEvent.click(document.querySelector('[data-task-menu-action="open"]')!));
@@ -1061,7 +1189,7 @@ describe("BoardTaskLanes quick menu", () => {
 
     flush(() => fireEvent.click(view.container.querySelector('[data-task-menu="retry-me"]')!));
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
-    expect(actionIds()).toEqual(["open", "set-draft", "edit", "retry", "cancel"]);
+    expect(actionIds()).toEqual(["open", "set-draft", "edit", "complete", "retry", "cancel"]);
     expect(document.querySelector('[data-task-menu-action="retry"]')?.textContent).toBe("Retry");
     expect(document.querySelector('[data-task-menu-action="reopen"]')).toBeNull();
   });
@@ -1131,7 +1259,7 @@ describe("BoardTaskLanes quick menu", () => {
     const onTaskChanged = vi.fn();
     const { view } = renderLanes({ rows, commands, onTaskChanged });
     await waitFor(() =>
-      expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(2),
+      expect(view.container.querySelectorAll("button[data-task]")).toHaveLength(2),
     );
 
     flush(() => fireEvent.click(view.container.querySelector('[data-task-menu="stop-me"]')!));
@@ -1145,7 +1273,9 @@ describe("BoardTaskLanes quick menu", () => {
     flush(() => fireEvent.click(view.container.querySelector('[data-task-menu="reopen-me"]')!));
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
     flush(() => fireEvent.click(document.querySelector('[data-task-menu-action="reopen"]')!));
-    await waitFor(() => expect(calls.at(-1)).toEqual(["task_reopen", { task: "reopen-me" }]));
+    await waitFor(() =>
+      expect(calls.at(-1)).toEqual(["task_set_state", { task: "reopen-me", state: "in_progress" }]),
+    );
     await waitFor(() => expect(onTaskChanged).toHaveBeenCalledTimes(2));
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
 
@@ -1207,6 +1337,46 @@ describe("BoardTaskLanes quick menu", () => {
     await waitFor(() => expect(document.querySelector('[role="alertdialog"]')).toBeNull());
   });
 
+  it("marks a Task complete from the menu and confirms first while an active Run exists", async () => {
+    const rows = [
+      task("idle-complete", "in_progress"),
+      task("running-complete", "claimed", { active_run: "run-1" }),
+    ];
+    const { commands, calls } = commandSpy();
+    const onTaskChanged = vi.fn();
+    const { view } = renderLanes({ rows, commands, onTaskChanged });
+    await waitFor(() =>
+      expect(view.container.querySelectorAll(".board-lanes__card")).toHaveLength(2),
+    );
+
+    flush(() => fireEvent.click(view.container.querySelector('[data-task-menu="idle-complete"]')!));
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+    flush(() => fireEvent.click(document.querySelector('[data-task-menu-action="complete"]')!));
+    await waitFor(() => expect(calls).toEqual([["task_complete", { task: "idle-complete" }]]));
+    await waitFor(() => expect(onTaskChanged).toHaveBeenCalledTimes(1));
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+
+    flush(() =>
+      fireEvent.click(view.container.querySelector('[data-task-menu="running-complete"]')!),
+    );
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+    flush(() => fireEvent.click(document.querySelector('[data-task-menu-action="complete"]')!));
+    await waitFor(() => expect(document.querySelector('[role="alertdialog"]')).toBeTruthy());
+    expect(calls).toHaveLength(1);
+    const dialog = document.querySelector<HTMLElement>('[role="alertdialog"]');
+    expect(dialog?.textContent).toContain(
+      "This task is still in progress. Marking it complete will stop work on it.",
+    );
+    if (!dialog) throw new Error("no complete confirmation dialog");
+    const confirm = within(dialog).getByRole("button", { name: "Mark complete" });
+    flush(() => fireEvent.click(confirm));
+    await waitFor(() =>
+      expect(calls.at(-1)).toEqual(["task_complete", { task: "running-complete" }]),
+    );
+    await waitFor(() => expect(document.querySelector('[role="alertdialog"]')).toBeNull());
+    expect(onTaskChanged).toHaveBeenCalledTimes(2);
+  });
+
   it("closes a card menu when the card itself is clicked or removed while open", async () => {
     const [rows, setRows] = createSignal([task("t1", "claimed", { active_run: "r1" })]);
     const { commands } = commandSpy();
@@ -1241,5 +1411,356 @@ describe("BoardTaskLanes quick menu", () => {
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
     flush(() => setRows([]));
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
+  });
+});
+
+describe("BoardTaskLanes Group reading variant", () => {
+  function installNarrow(): void {
+    stubMatchMedia({
+      matches: (query) =>
+        query.includes("prefers-reduced-motion") ? false : query.includes("max-width: 900px"),
+    });
+  }
+
+  function installWide(): void {
+    stubMatchMedia({
+      matches: (query) => (query.includes("prefers-reduced-motion") ? false : false),
+    });
+  }
+
+  function mockWidth(width: number): void {
+    const original = HTMLElement.prototype.getBoundingClientRect;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      const rect = original.call(this);
+      if (this.classList?.contains("board-lanes")) {
+        return { ...rect, width, height: 900, top: 0, bottom: 900 } as DOMRect;
+      }
+      return rect;
+    });
+  }
+
+  function groupTasks() {
+    return [
+      task("direct", "in_progress", { tags: ["design"] }),
+      task("attention", "blocked", { state_reason: "Waiting on owner D1–D2", tags: ["ops"] }),
+      task("doing", "claimed", { claimed_by: "bot-a", tags: ["design"] }),
+      task("todo", "ready", { tags: ["release"] }),
+      task("done", "completed", { tags: ["design"] }),
+    ];
+  }
+
+  const requestEntries: Record<string, TaskRequestItem[]> = {
+    direct: [{ id: "a1", kind: "approval", summary: "Use the browser" }],
+  };
+
+  it("promotes direct requests first on a narrow board and flattens every directory row", async () => {
+    installNarrow();
+    mockWidth(700);
+    const onOpen = vi.fn();
+    const view = render(() => (
+      <Harness
+        tasks={groupTasks()}
+        bots={[botOf("bot-a", "Assigned")]}
+        requestEntries={requestEntries}
+        groupReading
+        barActions={
+          <button type="button" data-test-bar-action>
+            Filter
+          </button>
+        }
+        onOpen={onOpen}
+      />
+    ));
+    await waitFor(() => expect(view.container.querySelector("[data-current]")).toBeTruthy());
+
+    expect(
+      [...view.container.querySelectorAll<HTMLElement>("[data-lane]")].map(
+        (lane) => lane.dataset.lane,
+      ),
+    ).toEqual(["direct", "attention", "doing", "todo", "done"]);
+    expect(cardsIn(view.container, "direct")).toEqual(["direct"]);
+    expect(cardsIn(view.container, "attention")).toEqual(["attention"]);
+    expect(cardsIn(view.container, "doing")).toEqual(["doing"]);
+    expect(cardsIn(view.container, "todo")).toEqual(["todo"]);
+    expect(cardsIn(view.container, "done")).toEqual(["done"]);
+
+    // The current-group bar owns the group name and the board actions.
+    const current = view.container.querySelector<HTMLElement>("[data-current]");
+    expect(current?.querySelector("button[aria-haspopup='menu']")?.textContent).toContain(
+      "Waiting on you",
+    );
+    expect(current?.querySelector("[data-test-bar-action]")).toBeTruthy();
+
+    // The first group is named by the bar, so its heading is only semantic.
+    expect(
+      [...view.container.querySelectorAll("h2")].filter(
+        (heading) => !heading.classList.contains("sr-only"),
+      ),
+    ).toHaveLength(4);
+    const directSection = view.container.querySelector<HTMLElement>('[data-lane="direct"]');
+    expect(directSection?.querySelector("button[aria-expanded]")).toBeNull();
+
+    // No permanent per-row menu on the phone list; the card itself opens the
+    // Thread detail where the task actions live.
+    expect(view.container.querySelector("[data-task-menu]")).toBeNull();
+    const directCard = view.container.querySelector<HTMLButtonElement>('[data-task="direct"]');
+    expect(directCard?.textContent).toContain("Approval needed");
+    expect(directCard?.textContent).toContain("Use the browser");
+    expect(directCard?.classList.contains("board-lanes__card--index")).toBe(true);
+    flush(() => fireEvent.click(directCard!));
+    expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ task: "direct" }));
+
+    const doneCard = view.container.querySelector<HTMLButtonElement>('[data-task="done"]');
+    expect(doneCard?.textContent).toContain("Title done");
+    expect(doneCard?.querySelector("[data-task-meta]")).toBeNull();
+    expect(doneCard?.classList.contains("board-lanes__card--index")).toBe(true);
+
+    // Other groups fold as a whole row and keep their count.
+    const attentionFold = view.container.querySelector<HTMLButtonElement>(
+      '[data-lane="attention"] button[aria-expanded]',
+    );
+    if (!attentionFold) throw new Error("no attention fold");
+    expect(attentionFold.getAttribute("aria-expanded")).toBe("true");
+    flush(() => fireEvent.click(attentionFold));
+    expect(attentionFold.getAttribute("aria-expanded")).toBe("false");
+    expect(cardsIn(view.container, "attention")).toEqual([]);
+    expect(attentionFold.textContent).toContain("1");
+
+    // Jumping to a folded group expands it first.
+    const scroll = stubScrollIntoView();
+    const jump = view.container.querySelector<HTMLButtonElement>(
+      "[data-current] button[aria-haspopup='menu']",
+    );
+    if (!jump) throw new Error("no jump control");
+    flush(() => fireEvent.click(jump));
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+    expect(view.container.querySelector('[role="menu"]')).toBeNull();
+    const directItem = document.querySelector<HTMLButtonElement>('[data-lane-jump="direct"]');
+    if (!directItem) throw new Error("no direct jump row");
+    const directDot = directItem.querySelector<HTMLElement>('[data-reading-dot="direct"]');
+    expect(directDot?.getAttribute("class")).toContain("board-lanes__dot");
+    expect(directDot?.getAttribute("class")).toContain("board-lanes__dot--waiting");
+    const item = document.querySelector<HTMLButtonElement>('[data-lane-jump="attention"]');
+    if (!item) throw new Error("no attention jump row");
+    flush(() => fireEvent.click(item));
+    await waitFor(() => expect(cardsIn(view.container, "attention")).toEqual(["attention"]));
+    expect(scroll.mock).toHaveBeenCalledWith({ block: "start", behavior: "smooth" });
+  });
+
+  it("keeps four wide columns with light work cards, continuous history, and direct requests at the top of Needs attention", async () => {
+    installWide();
+    mockWidth(900);
+    const view = render(() => (
+      <Harness
+        tasks={groupTasks()}
+        bots={[botOf("bot-a", "Assigned")]}
+        requestEntries={requestEntries}
+        groupReading
+        barActions={
+          <button type="button" data-test-bar-action>
+            Filter
+          </button>
+        }
+      />
+    ));
+    await waitFor(() => expect(view.container.querySelector("[data-group-bar]")).toBeTruthy());
+    expect(
+      [...view.container.querySelectorAll<HTMLElement>("[data-lane]")].map(
+        (lane) => lane.dataset.lane,
+      ),
+    ).toEqual(["todo", "doing", "attention", "done"]);
+    expect(view.container.querySelector("[data-current]")).toBeNull();
+    expect(view.container.querySelector("[data-group-bar] [data-test-bar-action]")).toBeTruthy();
+    expect(view.container.querySelector("[data-group-bar]")?.textContent).toContain("Tasks");
+    expect(view.container.querySelector("[data-group-bar]")?.textContent).toContain("5");
+
+    // The direct request is promoted to the top of the Needs attention column,
+    // never into a fifth column, and keeps its Task once.
+    expect(cardsIn(view.container, "attention")).toEqual(["direct", "attention"]);
+    expect(cardsIn(view.container, "doing")).toEqual(["doing"]);
+    expect(view.container.querySelectorAll('[data-task="direct"]')).toHaveLength(1);
+    const attentionHeadings = [
+      ...view.container.querySelectorAll<HTMLElement>('[data-lane="attention"] h2'),
+    ];
+    expect(attentionHeadings.map((heading) => heading.getAttribute("aria-label"))).toEqual([
+      "Waiting on you 1",
+      "Needs attention 1",
+    ]);
+
+    const workCard = view.container.querySelector<HTMLButtonElement>('[data-task="doing"]');
+    expect(workCard?.classList.contains("board-lanes__card--index")).toBe(false);
+    expect(workCard?.querySelector("[data-task-meta]")).toBeTruthy();
+    expect(workCard?.textContent).toContain("Assigned");
+    expect(workCard?.textContent).toContain("design");
+
+    const doneCard = view.container.querySelector<HTMLButtonElement>('[data-task="done"]');
+    expect(doneCard?.querySelector("[data-task-meta]")).toBeNull();
+    expect(doneCard?.textContent).toContain("Title done");
+  });
+
+  it("omits an empty attention heading when the column holds only direct requests", async () => {
+    installWide();
+    mockWidth(900);
+    const view = render(() => (
+      <Harness
+        tasks={[task("direct", "ready"), task("done", "completed")]}
+        requestEntries={{ direct: [{ id: "a1", kind: "question", summary: "Pick one" }] }}
+        groupReading
+      />
+    ));
+    await waitFor(() => expect(view.container.querySelector("[data-group-bar]")).toBeTruthy());
+    expect(cardsIn(view.container, "attention")).toEqual(["direct"]);
+    const attentionHeadings = [
+      ...view.container.querySelectorAll<HTMLElement>('[data-lane="attention"] h2'),
+    ];
+    expect(attentionHeadings).toHaveLength(1);
+    expect(attentionHeadings[0]?.getAttribute("aria-label")).toBe("Waiting on you 1");
+  });
+
+  it("keeps current-group bar actions reachable on an empty Group Board", async () => {
+    installNarrow();
+    mockWidth(700);
+    const view = render(() => (
+      <Harness
+        tasks={[]}
+        groupReading
+        barActions={
+          <button type="button" data-test-bar-action>
+            Filter
+          </button>
+        }
+      />
+    ));
+    await waitFor(() => expect(view.container.querySelector("[data-current]")).toBeTruthy());
+    const current = view.container.querySelector<HTMLElement>("[data-current]");
+    expect(current?.querySelector("[data-test-bar-action]")).toBeTruthy();
+    expect(current?.textContent).toContain("Tasks");
+    expect(view.container.textContent).toContain("No Tasks yet.");
+  });
+
+  it("keeps bar actions and a static Canceled label when only canceled tasks match the filter", async () => {
+    installNarrow();
+    mockWidth(700);
+    const view = render(() => (
+      <Harness
+        tasks={[
+          task("todo", "ready", { tags: ["active"] }),
+          task("gone", "canceled", { tags: ["archived"] }),
+        ]}
+        initialFilter={{ tags: ["archived"], assignee: null }}
+        groupReading
+        barActions={
+          <button type="button" data-test-bar-action>
+            Filter
+          </button>
+        }
+      />
+    ));
+    await waitFor(() => expect(view.container.querySelector("[data-current]")).toBeTruthy());
+    const current = view.container.querySelector<HTMLElement>("[data-current]");
+    expect(current?.querySelector("[data-test-bar-action]")).toBeTruthy();
+    expect(current?.textContent).toContain("Canceled");
+    expect(view.container.querySelector('[data-task="gone"]')).toBeTruthy();
+  });
+
+  it("keeps wide bar actions on an empty Board and never collapses a Group Board to sparse", async () => {
+    installWide();
+    mockWidth(900);
+    const empty = render(() => (
+      <Harness
+        tasks={[]}
+        groupReading
+        barActions={
+          <button type="button" data-test-bar-action>
+            Filter
+          </button>
+        }
+      />
+    ));
+    await waitFor(() => expect(empty.container.querySelector("[data-group-bar]")).toBeTruthy());
+    expect(empty.container.querySelector("[data-group-bar] [data-test-bar-action]")).toBeTruthy();
+    empty.unmount();
+
+    const single = render(() => <Harness tasks={[task("only", "ready")]} groupReading />);
+    await waitFor(() => expect(single.container.querySelector("[data-group-bar]")).toBeTruthy());
+    expect(single.container.querySelector("[class~='board-lanes--sparse']")).toBeNull();
+  });
+
+  it("renders the clearable filter summary under the Group Board bar", async () => {
+    installWide();
+    mockWidth(900);
+    const view = render(() => (
+      <Harness
+        tasks={groupTasks()}
+        groupReading
+        filterInfo={
+          <button type="button" data-test-filter-info>
+            design
+          </button>
+        }
+      />
+    ));
+    await waitFor(() => expect(view.container.querySelector("[data-group-bar]")).toBeTruthy());
+    expect(view.container.querySelector("[data-test-filter-info]")).toBeTruthy();
+  });
+
+  it("restores the Board scroll and finds a visible neighbour by thread id after a task leaves", async () => {
+    installNarrow();
+    mockWidth(700);
+    const [rows, setRows] = createSignal([
+      task("a", "ready"),
+      task("b", "ready"),
+      task("c", "ready"),
+    ]);
+    const [restore, setRestore] = createSignal<string | null>(null);
+    const view = render(() => <Harness tasks={rows()} groupReading restoreFocus={restore()} />);
+    await waitFor(() => expect(view.container.querySelectorAll("[data-task]")).toHaveLength(3));
+    const scroller = view.container.querySelector<HTMLElement>("[data-test-scroll]")!;
+    scroller.scrollTop = 180;
+    flush(() => fireEvent.click(view.container.querySelector('[data-task="b"]')!));
+    flush(() => setRows([task("a", "ready"), task("c", "ready")]));
+    flush(() => setRestore("m-b"));
+    await waitFor(() => expect(document.activeElement?.getAttribute("data-task")).toBe("a"));
+    expect(scroller.scrollTop).toBe(180);
+  });
+
+  it("skips a folded Canceled neighbour when restoring focus", async () => {
+    installNarrow();
+    mockWidth(700);
+    const [rows, setRows] = createSignal([
+      task("a", "ready"),
+      task("b", "ready"),
+      task("c", "canceled"),
+    ]);
+    const [restore, setRestore] = createSignal<string | null>(null);
+    const view = render(() => <Harness tasks={rows()} groupReading restoreFocus={restore()} />);
+    await waitFor(() => expect(view.container.querySelectorAll("[data-task]")).toHaveLength(3));
+    flush(() => fireEvent.click(view.container.querySelector('[data-task="b"]')!));
+    flush(() => setRows([task("a", "ready"), task("c", "canceled")]));
+    flush(() => setRestore("m-b"));
+    await waitFor(() => expect(document.activeElement?.getAttribute("data-task")).toBe("a"));
+  });
+
+  it("returns focus to the nearest visible neighbour when the returned Task changed group", async () => {
+    installNarrow();
+    mockWidth(700);
+    const [rows, setRows] = createSignal([
+      task("a", "ready"),
+      task("b", "ready"),
+      task("c", "ready"),
+    ]);
+    const [restore, setRestore] = createSignal<string | null>(null);
+    const restored = vi.fn();
+    const view = render(() => (
+      <Harness tasks={rows()} groupReading restoreFocus={restore()} onFocusRestored={restored} />
+    ));
+    await waitFor(() => expect(view.container.querySelectorAll("[data-task]")).toHaveLength(3));
+    flush(() => fireEvent.click(view.container.querySelector('[data-task="b"]')!));
+    flush(() => setRows([task("a", "ready"), task("c", "ready")]));
+    flush(() => setRestore("b"));
+    await waitFor(() => expect(document.activeElement?.getAttribute("data-task")).toBe("a"));
+    expect(restored).toHaveBeenCalledTimes(1);
   });
 });

@@ -360,6 +360,10 @@ pub(super) async fn schedule_container_locked(
             return Ok(Vec::new());
         }
     }
+    let task_status_honest = store
+        .task_status_honesty_writable()
+        .await
+        .map_err(store_error)?;
     let mut queued = Vec::new();
     let ready_tasks = store
         .reader()
@@ -540,6 +544,7 @@ pub(super) async fn schedule_container_locked(
                             bot: Some(bot),
                             by: task.owner,
                             reason: None,
+                            source: task_status_honest.then_some(TaskTransitionSource::Runtime),
                         })
                         .map_err(json_error)?,
                     )

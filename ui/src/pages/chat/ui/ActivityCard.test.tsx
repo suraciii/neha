@@ -1,5 +1,5 @@
-import { cleanup, fireEvent, render, within } from "@solidjs/testing-library";
-import { createSignal, flush } from "solid-js";
+import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
+import { createSignal, flush, Show } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   Computer,
@@ -8,11 +8,17 @@ import type {
   SubagentActivity,
   ToolAction,
   Usage,
+  WindowPreviewView,
 } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
 import { computerDisplayName } from "@/shared/lib/computers";
+import { closeShortcutLayer } from "@/shared/lib/interaction";
 import { toolDisplayName } from "@/shared/lib/tools";
-import ActivityCard, { visibleActionCount } from "./ActivityCard";
+import ActivityCard, {
+  closeWindowPreview,
+  visibleActionCount,
+  WindowPreviewLightbox,
+} from "./ActivityCard";
 
 function useLocale(locale: "en-US" | "zh-CN") {
   flush(() => setLocale(locale));
@@ -23,6 +29,7 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  closeWindowPreview();
   cleanup();
   vi.useRealTimers();
   vi.unstubAllGlobals();
@@ -53,6 +60,17 @@ function toolAction(overrides: Partial<ToolAction> = {}): ToolAction {
     status: "succeeded",
     error: null,
     image: null,
+    ...overrides,
+  };
+}
+
+function windowPreview(overrides: Partial<WindowPreviewView> = {}): WindowPreviewView {
+  return {
+    id: "w1",
+    app_name: "Notes",
+    window_title: "Inbox",
+    state: "observing",
+    updated_at: "2026-01-01T00:00:00.000Z",
     ...overrides,
   };
 }
@@ -1321,7 +1339,7 @@ describe("ActivityCard action stream", () => {
     ).toBeNull();
   });
 
-  it("renders all four Subagent states and opens the child Run without a focus action", () => {
+  it("renders all four background-work states and opens the child Run without a focus action", () => {
     const onOpenRun = vi.fn();
     const value = activity({
       subagents: [
@@ -1329,13 +1347,17 @@ describe("ActivityCard action stream", () => {
         subagent({ run: "sub-ok", title: "Builder", status: "succeeded" }),
         subagent({ run: "sub-bad", title: "Checker", status: "failed" }),
         subagent({ run: "sub-stop", title: "", status: "stopped" }),
+        subagent({ run: "sub-raw", title: "sub_0123456789", status: "running" }),
       ],
     });
     const { view } = renderCard(value, { expanded: true, onOpenRun });
     expect(cardText(view)).toContain(t("chat.activity.subagentRunning", { title: "Research" }));
     expect(cardText(view)).toContain(t("chat.activity.subagentSucceeded", { title: "Builder" }));
     expect(cardText(view)).toContain(t("chat.activity.subagentFailed", { title: "Checker" }));
-    expect(cardText(view)).toContain(t("chat.activity.subagentStopped", { title: "sub-stop" }));
+    expect(cardText(view)).toContain(t("chat.activity.subagentStoppedOnly"));
+    expect(cardText(view)).not.toContain("sub-stop");
+    expect(cardText(view)).not.toContain("sub_0123456789");
+    expect(cardText(view)).toContain(t("chat.activity.subagentRunningOnly"));
 
     const row = view.container.querySelector<HTMLButtonElement>('[data-subagent="sub-ok"]');
     fireEvent.click(row as HTMLButtonElement);
@@ -1390,6 +1412,299 @@ describe("ActivityCard action stream", () => {
     ).toBe(false);
     // jsdom cannot prove sprite pixels; the rotation is CSS on this stable
     // symbol, and the real-browser dark-mode pass verifies the drawn chevrons.
+  });
+});
+
+describe("ActivityCard window previews", () => {
+  it("shows the newest two 16:10 cards with truncated single-line captions", () => {
+    const value = activity({
+      windowPreviews: [
+        windowPreview(),
+        windowPreview({ id: "w2", app_name: "Safari", window_title: "Docs" }),
+        windowPreview({ id: "w3", app_name: "Mail", window_title: "Later" }),
+      ],
+    });
+    const { view } = renderCard(value, { expanded: true });
+    const group = view.getByRole("region", { name: "Window previews" });
+    const cards = [...group.querySelectorAll<HTMLButtonElement>("[data-window-preview]")];
+    expect(cards).toHaveLength(2);
+    expect(cards[0]?.querySelector("img")?.getAttribute("src")).toBe(
+      "/api/runs/r1/window-previews/w1?v=2026-01-01T00%3A00%3A00.000Z",
+    );
+    expect(cards[1]?.querySelector("img")?.getAttribute("src")).toBe(
+      "/api/runs/r1/window-previews/w2?v=2026-01-01T00%3A00%3A00.000Z",
+    );
+    expect(cards[0]?.textContent).toBe("Notes · Inbox");
+    expect(cards[1]?.textContent).toBe("Safari · Docs");
+    expect(group.querySelector("[title]")).toBeNull();
+    expect(group.textContent).not.toContain("Later");
+
+    useLocale("zh-CN");
+    const localized = renderCard(value);
+    expect(localized.view.getByRole("region", { name: "窗口预览" })).toBeTruthy();
+    expect(localized.view.getByRole("button", { name: "查看Notes · Inbox的预览" })).toBeTruthy();
+  });
+
+  it("hides the strip from observers and terminal Runs, and degrades missing or failed pictures", () => {
+    const value = activity({ windowPreviews: [windowPreview()] });
+    const observer = renderCard(value, { showBot: true });
+    expect(observer.view.queryByRole("region", { name: "Window previews" })).toBeNull();
+    for (const options of [{ stopped: true }, { failed: true }]) {
+      const terminal = renderCard(value, options);
+      expect(terminal.view.queryByRole("region", { name: "Window previews" })).toBeNull();
+    }
+    const completed = renderCard(activity({ completed: true, windowPreviews: [windowPreview()] }));
+    expect(completed.view.queryByRole("region", { name: "Window previews" })).toBeNull();
+
+    const chip = renderCard(
+      activity({ windowPreviews: [windowPreview({ id: undefined, window_title: undefined })] }),
+    );
+    expect(chip.view.container.querySelector("[data-window-preview-chip]")?.textContent).toBe(
+      "Notes",
+    );
+    expect(chip.view.container.querySelector("[data-window-preview]")).toBeNull();
+
+    const failed = renderCard(value);
+    const image = failed.view.container.querySelector<HTMLImageElement>(
+      "[data-window-preview] img",
+    );
+    expect(image).not.toBeNull();
+    flush(() => fireEvent.error(image as HTMLImageElement));
+    expect(failed.view.container.querySelector("[data-window-preview]")).toBeNull();
+    expect(failed.view.container.querySelector("[data-window-preview-chip]")?.textContent).toBe(
+      "Notes · Inbox",
+    );
+  });
+
+  it("keeps the lightbox open after its Run completes and closes it with Escape", async () => {
+    const [value, setValue] = createSignal(activity({ windowPreviews: [windowPreview()] }));
+    const view = render(() => (
+      <>
+        <Show when={!value().completed}>
+          <ActivityCard
+            activity={value()}
+            expanded
+            onExpandChange={() => {}}
+            botName="Scout"
+            files={{}}
+            failed={false}
+            stopped={false}
+          />
+        </Show>
+        <WindowPreviewLightbox />
+      </>
+    ));
+    flush();
+    fireEvent.click(view.getByRole("button", { name: "Open preview of Notes · Inbox" }));
+    const dialog = await waitFor(() => {
+      const found = document.querySelector('[role="dialog"]');
+      if (!found) throw new Error("no window preview dialog");
+      return found;
+    });
+    expect(dialog.querySelector("img")?.getAttribute("src")).toBe(
+      "/api/runs/r1/window-previews/w1?v=2026-01-01T00%3A00%3A00.000Z",
+    );
+    expect(dialog.querySelector("a")).toBeNull();
+
+    setValue(activity({ completed: true, windowPreviews: [windowPreview()] }));
+    flush();
+    expect(view.container.querySelector("[data-run]")).toBeNull();
+    expect(view.queryByRole("region", { name: "Window previews" })).toBeNull();
+    expect(document.querySelector('[role="dialog"]')).toBeTruthy();
+
+    closeShortcutLayer();
+    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
+  });
+
+  it("gives a phone Back one step that closes only the lightbox", async () => {
+    withNarrowViewport(() => {
+      render(() => (
+        <>
+          <ActivityCard
+            activity={activity({ windowPreviews: [windowPreview()] })}
+            expanded
+            onExpandChange={() => {}}
+            botName="Scout"
+            files={{}}
+            failed={false}
+            stopped={false}
+          />
+          <WindowPreviewLightbox />
+        </>
+      ));
+    });
+    flush();
+    fireEvent.click(
+      document.querySelector<HTMLButtonElement>("[data-window-preview]") as HTMLButtonElement,
+    );
+    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeTruthy());
+    expect(history.state?.nehaWindowPreview).toBe(true);
+    history.back();
+    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
+    expect(history.state?.nehaWindowPreview).not.toBe(true);
+  });
+});
+
+describe("ActivityCard USER_ACTIVE cooperative yield", () => {
+  it("shows a neutral L0 phrase and action row for the stable batch error token", () => {
+    const error =
+      "Completed 1/2 actions; action 2 (left_click) failed: USER_ACTIVE: the User is typing";
+    const value = activity({
+      actions: [
+        toolAction({
+          tool: "app_act",
+          summary: "Google Chrome · click → type",
+          status: "failed",
+          error,
+          resultHint: "failed",
+        }),
+      ],
+    });
+    const { view } = renderCard(value, { expanded: true });
+    const phrase = t("chat.activity.userActive", { app: "Google Chrome" });
+    expect(titleOf(view)).toBe(phrase);
+    const row = flowRows(view)[0];
+    expect(row?.classList).toContain("activity__row--user-active");
+    expect(row?.classList).not.toContain("activity__row--failed");
+    expect(row?.dataset.status).toBe("failed");
+    expect(row?.textContent).toContain(phrase);
+    expect(cardText(view)).not.toContain(error);
+    expect(cardText(view)).not.toContain("USER_ACTIVE");
+    expect(view.container.querySelector('[role="alert"]')).toBeNull();
+    expect(view.container.querySelector('use[href*="#i-alert"]')).toBeNull();
+  });
+
+  it("prefers the latest window preview, then a resolved app prefix, then generic copy", () => {
+    const failed = toolAction({
+      tool: "app_act",
+      summary: "Google Chrome · click → type",
+      status: "failed",
+      error: "USER_ACTIVE: hands on keyboard",
+    });
+    const withPreview = Object.assign(activity({ actions: [failed] }), {
+      windowPreviews: [{ app_name: "Safari" }],
+    });
+    const preview = renderCard(withPreview, { expanded: true });
+    expect(titleOf(preview.view)).toBe(t("chat.activity.userActive", { app: "Safari" }));
+    expect(cardText(preview.view)).not.toContain("Google Chrome");
+
+    const resolved = renderCard(activity({ actions: [failed] }), { expanded: true });
+    expect(titleOf(resolved.view)).toBe(t("chat.activity.userActive", { app: "Google Chrome" }));
+
+    const rawKind = renderCard(
+      activity({
+        actions: [
+          toolAction({
+            tool: "app_act",
+            summary: "Notes · left_click",
+            status: "failed",
+            error: "USER_ACTIVE: hands on keyboard",
+          }),
+        ],
+      }),
+      { expanded: true },
+    );
+    expect(titleOf(rawKind.view)).toBe(t("chat.activity.userActive", { app: "Notes" }));
+
+    const generic = renderCard(
+      activity({
+        actions: [
+          toolAction({
+            tool: "app_act",
+            summary: "click → type",
+            status: "failed",
+            error: "USER_ACTIVE: hands on keyboard",
+          }),
+        ],
+      }),
+      { expanded: true },
+    );
+    expect(titleOf(generic.view)).toBe(
+      t("chat.activity.userActive", { app: t("chat.activity.thisApp") }),
+    );
+  });
+
+  it("keeps ordinary failures and external tools red", () => {
+    for (const action of [
+      toolAction({
+        tool: "app_act",
+        summary: "Google Chrome · click",
+        status: "failed",
+        error: "accessibility permission denied",
+      }),
+      toolAction({
+        tool: "app_act",
+        server: "external",
+        status: "failed",
+        error: "USER_ACTIVE: another person is using the app",
+      }),
+      toolAction({ tool: "shell", status: "failed", error: "USER_ACTIVE: not an app action" }),
+    ]) {
+      const { view } = renderCard(activity({ actions: [action] }), { expanded: true });
+      expect(flowRows(view)[0]?.classList).toContain("activity__row--failed");
+      expect(flowRows(view)[0]?.classList).not.toContain("activity__row--user-active");
+    }
+  });
+
+  it("clears the live gentle phrase when the next action starts or succeeds", () => {
+    const failed = toolAction({
+      tool: "app_act",
+      summary: "Google Chrome · click",
+      status: "failed",
+      error: "USER_ACTIVE: hands on keyboard",
+    });
+    const [value, setValue] = createSignal(activity({ actions: [failed] }));
+    const view = render(() => (
+      <ActivityCard
+        activity={value()}
+        expanded
+        onExpandChange={() => {}}
+        botName="Scout"
+        files={{}}
+        failed={false}
+        stopped={false}
+      />
+    ));
+    flush();
+    expect(titleOf(view)).toBe(t("chat.activity.userActive", { app: "Google Chrome" }));
+
+    setValue(
+      activity({
+        actions: [
+          failed,
+          toolAction({
+            action: "a2",
+            tool: "app_observe",
+            summary: "Observe app",
+            status: "running",
+          }),
+        ],
+      }),
+    );
+    flush();
+    expect(titleOf(view)).not.toContain("You're using");
+    expect(cardText(view)).not.toContain("You're using");
+    expect(flowRows(view)[0]?.classList).not.toContain("activity__row--failed");
+    expect(titleOf(view)).toBe(
+      t("chat.activity.workingTool", { tool: toolDisplayName("app_observe") }),
+    );
+
+    setValue(
+      activity({
+        actions: [
+          failed,
+          toolAction({
+            action: "a2",
+            tool: "app_observe",
+            summary: "Observe app",
+            status: "succeeded",
+          }),
+        ],
+      }),
+    );
+    flush();
+    expect(titleOf(view)).not.toContain("You're using");
+    expect(cardText(view)).toContain(t("chat.activity.thinkingNext"));
   });
 });
 

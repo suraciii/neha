@@ -5,7 +5,6 @@ const path = require("node:path");
 const { test } = require("node:test");
 
 const { CHANNELS } = require("../src/ipc-channels");
-const { parseRelayToken } = require("../src/remote-access");
 const {
   emptyModel,
   emptyRemoteAccess,
@@ -797,39 +796,6 @@ test("a model write refusal rolls the relay token back to its previous state", a
     fresh.logLines.some((line) => line.includes("second-token")),
     false,
   );
-});
-
-test("parseRelayToken bounds length and rejects non-ASCII and control characters", () => {
-  assert.deepEqual(parseRelayToken("  invite-token-123  "), {
-    ok: true,
-    token: "invite-token-123",
-  });
-  assert.equal(
-    parseRelayToken("a".repeat(512)).ok,
-    true,
-    "512 visible ASCII characters are accepted",
-  );
-  for (const [value, pattern, code] of [
-    ["a".repeat(513), /512|too long/, "remote_access.token_invalid"],
-    ["invite\u00e9", /ASCII|control/, "remote_access.token_invalid"],
-    ["邀请码", /ASCII|control/, "remote_access.token_invalid"],
-    ["invite\u007ftoken", /ASCII|control/, "remote_access.token_invalid"],
-    ["invite\u001btoken", /ASCII|control/, "remote_access.token_invalid"],
-    ["invite token", /spaces/, "remote_access.token_invalid"],
-    ["   ", /token/, "remote_access.token_empty"],
-    ["", /token/, "remote_access.token_empty"],
-    [42, /text/, "remote_access.token_invalid"],
-  ]) {
-    const result = parseRelayToken(value);
-    assert.equal(result.ok, false, String(value));
-    assert.match(result.message, pattern, String(value));
-    assert.equal(result.code, code, String(value));
-    assert.equal(
-      result.message.includes("a".repeat(8)) || result.message.includes("invite-token"),
-      false,
-      "a refusal never echoes the token value",
-    );
-  }
 });
 
 test("a relay address change requires a new token and never reuses the old one", async (t) => {

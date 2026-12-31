@@ -537,7 +537,7 @@ async fn a_failed_activation_releases_its_lease_for_the_next_attempt() {
             if lease.is_none_or(|lease| lease.0.is_none()) {
                 break;
             }
-            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await
@@ -851,7 +851,7 @@ async fn a_crashed_owner_wakes_its_due_automation_after_takeover() {
             {
                 return page;
             }
-            tokio::task::yield_now().await;
+            tokio::time::sleep(Duration::from_millis(5)).await;
         }
     })
     .await

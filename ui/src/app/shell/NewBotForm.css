@@ -1,4 +1,24 @@
 @layer pages {
+  .roster-create .create-bot__model-note .icon {
+    flex: none;
+    margin-top: 2px;
+    color: var(--ink-4);
+  }
+
+  /* The New Bot form is one stacked column: every row keeps the same 16px
+     breath, so the roll control never presses against the field it follows
+     or the colour palette it precedes. */
+  .roster-create .dialog__body {
+    display: grid;
+    gap: var(--gap-group);
+  }
+
+  .roster-create__foot {
+    flex: none;
+    padding: var(--sp-3) var(--inset-dialog-inline) calc(var(--sp-3) + var(--safe-bottom));
+    border-top: 1px solid var(--line-soft);
+  }
+
   /* The New Bot form: the picture and name sit side by side, the optional
      description reads as one quiet line under them, and the instruction and
      Computer lines are compact rows that fold their editors open in place. */

@@ -5,29 +5,31 @@
 // carries its own words; the codes below cover the Space's refusals and the
 // network's.
 
+import type { ErrorCode } from "@/generated/error";
+import type { HostErrorCode } from "@/generated/host";
 import { ApiError } from "@/shared/http";
 import { type MessageKey, t } from "@/shared/i18n";
 import { ProtocolError } from "./protocolError";
+
+function ownLookup<T>(table: Partial<Record<string, T>>, key: string): T | undefined {
+  return Object.hasOwn(table, key) ? table[key] : undefined;
+}
+
+const CREDENTIAL_FIELD_MESSAGES: Partial<Record<HostErrorCode, MessageKey>> = {
+  password_too_short: "error.password",
+  invalid_current_password: "error.currentPassword",
+  invalid_email: "error.email",
+  invalid_username: "error.username",
+  invalid_display_name: "error.displayName",
+};
 
 /**
  * Names a credential or sign-up field failure the Control Plane reports with
  * its own code, so the entry forms and the Account page share one sentence.
  */
 export function credentialFieldMessage(code: string): string | null {
-  switch (code) {
-    case "password_too_short":
-      return t("error.password");
-    case "invalid_current_password":
-      return t("error.currentPassword");
-    case "invalid_email":
-      return t("error.email");
-    case "invalid_username":
-      return t("error.username");
-    case "invalid_display_name":
-      return t("error.displayName");
-    default:
-      return null;
-  }
+  const key = ownLookup(CREDENTIAL_FIELD_MESSAGES, code);
+  return key === undefined ? null : t(key);
 }
 
 function failureCode(reason: unknown): string | null {
@@ -60,32 +62,25 @@ export function invalidArgumentReason(reason: unknown): string | null {
   return typeof message === "string" && message.trim() !== "" ? message.trim() : null;
 }
 
+const REFUSAL_MESSAGES: Partial<Record<HostErrorCode, MessageKey>> = {
+  already_member: "error.alreadyMember",
+  invitation_already_pending: "error.invitationAlreadyPending",
+  invitation_not_pending: "error.invitationNotPending",
+  membership_cleanup_pending: "error.membershipCleanupPending",
+  name_taken: "error.nameTaken",
+  email_unverified: "error.emailUnverified",
+  direct_invitations_unavailable: "error.directInvitationsUnavailable",
+  invitation_limit_reached: "error.invitationLimitReached",
+};
+
 /**
  * Names a refusal the Control Plane or a Space reports with its own code.
  * Console errors arrive wrapped in a page-local Error class, so the mapping
  * reads the code structurally and covers every transport that carries one.
  */
 function refusalMessage(code: string): string | null {
-  switch (code) {
-    case "already_member":
-      return t("error.alreadyMember");
-    case "invitation_already_pending":
-      return t("error.invitationAlreadyPending");
-    case "invitation_not_pending":
-      return t("error.invitationNotPending");
-    case "membership_cleanup_pending":
-      return t("error.membershipCleanupPending");
-    case "name_taken":
-      return t("error.nameTaken");
-    case "email_unverified":
-      return t("error.emailUnverified");
-    case "direct_invitations_unavailable":
-      return t("error.directInvitationsUnavailable");
-    case "invitation_limit_reached":
-      return t("error.invitationLimitReached");
-    default:
-      return null;
-  }
+  const key = ownLookup(REFUSAL_MESSAGES, code);
+  return key === undefined ? null : t(key);
 }
 
 /**
@@ -104,18 +99,44 @@ export function providerWriteError(reason: unknown): unknown {
   return code === "invalid_argument" ? t("settings.providers.connect.invalid") : t("error.generic");
 }
 
-const MCP_DOMAIN_NOT_ALLOWED_REASON =
-  "this Deployment does not allow connecting to that MCP server domain";
+const PROTOCOL_ERROR_MESSAGES: Partial<Record<ErrorCode, MessageKey>> = {
+  unauthorized: "error.session",
+  forbidden: "error.permission",
+  mcp_domain_not_allowed: "error.mcpDomainNotAllowed",
+  not_found: "error.record",
+  invalid_argument: "error.invalid",
+  quota: "error.quota",
+  rate_limited: "error.rateLimited",
+  unavailable: "error.unavailable",
+  conflict: "error.conflict",
+  idempotency_conflict: "error.conflict",
+  unsupported_version: "error.unsupportedVersion",
+};
 
-function forbiddenMessage(reason: { message?: unknown }): string {
-  if (
-    typeof reason.message === "string" &&
-    reason.message.trim() === MCP_DOMAIN_NOT_ALLOWED_REASON
-  ) {
-    return t("error.mcpDomainNotAllowed");
-  }
-  return t("error.permission");
-}
+const API_ERROR_MESSAGES: Partial<Record<ErrorCode | HostErrorCode, MessageKey>> = {
+  unauthorized: "error.session",
+  forbidden: "error.permission",
+  mcp_domain_not_allowed: "error.mcpDomainNotAllowed",
+  not_found: "error.record",
+  rate_limited: "error.rate",
+  quota: "error.quota",
+  unavailable: "error.unavailable",
+  conflict: "error.conflict",
+  idempotency_conflict: "error.conflict",
+  unsupported_version: "error.unsupportedVersion",
+  invalid_email_code: "auth.verification.invalid",
+  invalid_argument: "error.invalid",
+  password_login_disabled: "error.passwordLoginDisabled",
+};
+
+const CARRIER_ERROR_MESSAGES: Partial<Record<ErrorCode | HostErrorCode, MessageKey>> = {
+  unauthorized: "error.session",
+  mcp_domain_not_allowed: "error.mcpDomainNotAllowed",
+  rate_limited: "error.rate",
+  quota: "error.quota",
+  invalid_email_code: "auth.verification.invalid",
+  password_login_disabled: "error.passwordLoginDisabled",
+};
 
 /** Names one failure in the User's words. */
 export function messageFor(reason: unknown): string {
@@ -133,17 +154,8 @@ export function messageFor(reason: unknown): string {
     if (field !== null) return field;
     const refusal = refusalMessage(reason.code);
     if (refusal !== null) return refusal;
-    if (reason.code === "unauthorized") return t("error.session");
-    if (reason.code === "forbidden") return forbiddenMessage(reason);
-    if (reason.code === "not_found") return t("error.record");
-    if (reason.code === "invalid_argument") return t("error.invalid");
-    if (reason.code === "quota") return t("error.quota");
-    if (reason.code === "rate_limited") return t("error.rateLimited");
-    if (reason.code === "unavailable") return t("error.unavailable");
-    if (reason.code === "conflict" || reason.code === "idempotency_conflict") {
-      return t("error.conflict");
-    }
-    if (reason.code === "unsupported_version") return t("error.unsupportedVersion");
+    const mapped = ownLookup(PROTOCOL_ERROR_MESSAGES, reason.code);
+    if (mapped !== undefined) return t(mapped);
     if (
       reason.code === "closed" ||
       reason.code === "network" ||
@@ -154,24 +166,20 @@ export function messageFor(reason: unknown): string {
     }
     return t("error.generic");
   }
+  if (
+    (reason instanceof Error ||
+      (typeof DOMException !== "undefined" && reason instanceof DOMException)) &&
+    (reason as { name?: unknown }).name === "TimeoutError"
+  ) {
+    return t("error.unreachable");
+  }
   if (reason instanceof ApiError) {
     const field = credentialFieldMessage(reason.code);
     if (field !== null) return field;
     const refusal = refusalMessage(reason.code);
     if (refusal !== null) return refusal;
-    if (reason.code === "unauthorized") return t("error.session");
-    if (reason.code === "forbidden") return forbiddenMessage(reason);
-    if (reason.code === "not_found") return t("error.record");
-    if (reason.code === "rate_limited") return t("error.rate");
-    if (reason.code === "quota") return t("error.quota");
-    if (reason.code === "unavailable") return t("error.unavailable");
-    if (reason.code === "conflict" || reason.code === "idempotency_conflict") {
-      return t("error.conflict");
-    }
-    if (reason.code === "unsupported_version") return t("error.unsupportedVersion");
-    if (reason.code === "invalid_email_code") return t("auth.verification.invalid");
-    if (reason.code === "invalid_argument") return t("error.invalid");
-    if (reason.code === "password_login_disabled") return t("error.passwordLoginDisabled");
+    const mapped = ownLookup(API_ERROR_MESSAGES, reason.code);
+    if (mapped !== undefined) return t(mapped);
     return t("error.generic");
   }
   // Carrier errors such as the Console's HostError keep their own code and
@@ -184,11 +192,8 @@ export function messageFor(reason: unknown): string {
       if (field !== null) return field;
       const refusal = refusalMessage(code);
       if (refusal !== null) return refusal;
-      if (code === "unauthorized") return t("error.session");
-      if (code === "rate_limited") return t("error.rate");
-      if (code === "quota") return t("error.quota");
-      if (code === "invalid_email_code") return t("auth.verification.invalid");
-      if (code === "password_login_disabled") return t("error.passwordLoginDisabled");
+      const mapped = ownLookup(CARRIER_ERROR_MESSAGES, code);
+      if (mapped !== undefined) return t(mapped);
       if ("status" in reason && typeof (reason as { status?: unknown }).status === "number") {
         const message = reason.message.trim();
         if (message !== "") return message;

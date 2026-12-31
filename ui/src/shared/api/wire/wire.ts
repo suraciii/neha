@@ -40,14 +40,16 @@ import type {
   ThreadReadWatermark,
   UnreadThreadSummary,
 } from "@/generated/commands";
+import { spaceEndpoints } from "@/generated/endpoints";
 import type { ErrorCode } from "@/generated/error";
 import type { FlagReason, FlagStage, LabsScope } from "@/generated/flags";
 import type { PathStyle } from "@/generated/folder";
-import type { DeploymentConfig } from "@/generated/host";
+import type { DeploymentConfig, HostErrorCode } from "@/generated/host";
 import type { Role } from "@/generated/identity";
 import type {
   ActionStatus,
   AppContextEntry,
+  ApprovalApp,
   ApprovalMode,
   ApprovalScope,
   Author,
@@ -275,8 +277,11 @@ import type {
   WebSearchProviderKind,
   WebSearchSettingsView,
   WebSearchTestResult,
+  WindowPreviewState,
+  WindowPreviewView,
   MessageSendResult as WireMessageSendResult,
 } from "@/generated/surface";
+import { USER_ACTIVE_ERROR_CODE } from "@/generated/surface";
 import type {
   BotTemplate,
   BotTemplatePlugin,
@@ -316,13 +321,14 @@ import type {
   UsageSummaryResult,
 } from "@/generated/usage";
 
-export { PROTOCOL_VERSION } from "@/generated/surface";
+export { PROTOCOL_VERSION, USER_ACTIVE_ERROR_CODE } from "@/generated/surface";
 
 export type {
   AccountCreditSummary,
   ActionDetail,
   ActionStatus,
   AppContextEntry,
+  ApprovalApp,
   ApprovalAudienceView,
   ApprovalExceptionView,
   ApprovalMode,
@@ -416,6 +422,7 @@ export type {
   GroupRunSummary,
   GummyMaterial,
   Handoff,
+  HostErrorCode,
   IndexEntryView,
   InFlightMode,
   LabFlagView,
@@ -570,6 +577,8 @@ export type {
   WidgetCardInput,
   WidgetLib,
   WidgetTheme,
+  WindowPreviewState,
+  WindowPreviewView,
 };
 
 export type Provider = Omit<ProviderView, "scope" | "enabled"> & {
@@ -806,6 +815,9 @@ export interface Approval {
   arguments?: Record<string, unknown> | null;
   summary: string;
   reason: ApprovalReason;
+  // The application an AppAccess or AppForeground card asks about. Older
+  // records carry no application and keep their tool-based presentation.
+  app?: ApprovalApp | null;
   // No rule could judge this action's form, so the Space asked instead.
   ambiguous?: boolean | null;
   rule?: string | null;
@@ -1065,6 +1077,84 @@ export interface WebActivityStep {
   activities: WebActivityRecord[];
 }
 
+const USER_ACTIVE_ERROR_PATTERN = new RegExp(`\\b${USER_ACTIVE_ERROR_CODE}(?::|$|\\s)`);
+
+/**
+ * Whether a failed `app_act` error string carries the daemon's cooperative
+ * yield token (`USER_ACTIVE`), generated from Rust's `USER_ACTIVE_ERROR_CODE`.
+ */
+export function isUserActiveError(error: string | null | undefined): boolean {
+  return typeof error === "string" && USER_ACTIVE_ERROR_PATTERN.test(error);
+}
+
+const MAX_WINDOW_PREVIEWS = 4;
+const MAX_WINDOW_PREVIEW_INPUT = 16;
+
+function previewText(value: unknown, limit: number): string | null {
+  if (typeof value !== "string") return null;
+  const text = value.trim();
+  return text === "" ? null : text.slice(0, limit);
+}
+
+function previewTime(value: string | null): number {
+  if (value === null) return 0;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+// Validates, deduplicates, sorts, and bounds untrusted wire window previews
+// directly into the generated `WindowPreviewView` shape. A metadata-only window
+// is keyed by its cleaned name and title; a pictured window is keyed by its
+// stable opaque id.
+export function windowPreviewsOf(value: unknown): WindowPreviewView[] {
+  if (!Array.isArray(value)) return [];
+  const byWindow = new Map<string, WindowPreviewView>();
+  for (const raw of value.slice(0, MAX_WINDOW_PREVIEW_INPUT)) {
+    if (typeof raw !== "object" || raw === null || Array.isArray(raw)) continue;
+    const item = raw as Record<string, unknown>;
+    const app_name = previewText(item.app_name, 200);
+    const updated_at = previewText(item.updated_at, 64);
+    const state = item.state;
+    if (
+      app_name === null ||
+      updated_at === null ||
+      !Number.isFinite(Date.parse(updated_at)) ||
+      (state !== "observing" && state !== "acted")
+    ) {
+      continue;
+    }
+    const id = previewText(item.id, 256);
+    const window_title = previewText(item.window_title, 500);
+    const key = id ?? `${app_name}\u0000${window_title ?? ""}`;
+    const next: WindowPreviewView = {
+      ...(id ? { id } : {}),
+      app_name,
+      ...(window_title ? { window_title } : {}),
+      state,
+      updated_at,
+    };
+    const known = byWindow.get(key);
+    if (!known || previewTime(updated_at) >= previewTime(known.updated_at)) {
+      byWindow.set(key, next);
+    }
+  }
+  return [...byWindow.values()]
+    .sort((left, right) => previewTime(right.updated_at) - previewTime(left.updated_at))
+    .slice(0, MAX_WINDOW_PREVIEWS);
+}
+
+export function normalizeWindowPreviews(
+  previews: readonly WindowPreviewView[],
+): WindowPreviewView[] {
+  return windowPreviewsOf(previews);
+}
+
+/** The authenticated, same-origin picture route for one Run preview. */
+export function windowPreviewUrl(run: string, preview: string, version?: string): string {
+  const base = spaceEndpoints.runsByRunWindowPreviewsByPreview(run, preview);
+  return version ? `${base}?v=${encodeURIComponent(version)}` : base;
+}
+
 // The Run the page follows: its steps, its tool actions, its plan, and the
 // Files it produced, while it has any.
 export interface RunActivity {
@@ -1115,6 +1205,9 @@ export interface RunActivity {
   activeMs?: number;
   // The Subagent key nodes this Run spawned, newest activity last.
   subagents?: SubagentActivity[];
+  // The process-local application windows observed for this Run, newest first.
+  // The Space sends metadata only; pictures use windowPreviewUrl.
+  windowPreviews?: WindowPreviewView[];
   // The Run finished normally while its inline panel stayed open: the panel
   // keeps showing the frozen completed state until the reader closes it.
   completed?: boolean;

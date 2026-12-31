@@ -1,34 +1,19 @@
-import {
-  type Accessor,
-  createEffect,
-  createMemo,
-  createSignal,
-  createUniqueId,
-  For,
-  onCleanup,
-  onSettled,
-  Show,
-} from "solid-js";
+import { createEffect, createMemo, createSignal, onCleanup, onSettled, Show } from "solid-js";
 import {
   BotAvatar,
   type BotAvatarChatCue,
   type BotState as BotAvatarState,
   MemberPictures,
 } from "@/entities/bot";
-import type { Commands, RunStatus } from "@/shared/api";
-import { locale, t } from "@/shared/i18n";
+import { t } from "@/shared/i18n";
 import { createProcessList, type ProcessList } from "@/shared/lib/computers";
 import { canManageGroup } from "@/shared/lib/domain";
-import { localizedFailureText } from "@/shared/lib/errors";
-import { dateTimeLabel } from "@/shared/lib/format";
 import type { AudioPlaybackController, AudioPlaybackInstance } from "@/shared/lib/interaction";
 import { createMediaQuery, createNarrowViewport } from "@/shared/lib/interaction";
-import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import LocaleSwitch from "@/shared/ui/LocaleSwitch";
 import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
-import Popover from "@/shared/ui/Popover";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import StatePill from "@/shared/ui/StatePill";
 import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
@@ -36,19 +21,13 @@ import { BackgroundProcessPill } from "@/widgets/background-processes";
 import { computerCanControl } from "../../model/computer";
 import { type GroupMainView, type GroupView, showGroupViewSwitch } from "../../model/groupView";
 import type { createNotificationMuteToggle } from "../../model/notifications";
-import {
-  readSubagent,
-  type SubagentDetail,
-  type SubagentItem,
-  stopSubagent,
-} from "../../model/runtime";
 import type { GroupAction } from "../GroupActionDialog";
 import { preloadScreenPanel, screenAvailable } from "../preloadScreenPanel";
-import { backgroundItem, backgroundStatus } from "./background";
 import { useChatView } from "./context";
 import { groupViewItems } from "./groupViewTabs";
 import type { ChatStatusView } from "./status";
 import { WaitJumpButton, type WaitJumpSummary } from "./WaitJump";
+import "./ChatHeader.css";
 
 function HeaderScreenButton(props: {
   open: boolean;
@@ -136,331 +115,11 @@ interface ChatHeaderProps {
   onRestoreGroup?: () => Promise<string | null>;
 }
 
-function subagentStatus(status: RunStatus): string {
-  if (status === "queued" || status === "waiting" || status === "running") {
-    return backgroundStatus(status);
-  }
-  if (status === "succeeded") return t("chat.activity.succeeded");
-  if (status === "failed") return t("chat.activity.failed");
-  if (status === "cancelled") return t("chat.stopped");
-  return t("chat.activity.unknown");
-}
-
-function activeSubagent(status: RunStatus): boolean {
-  return status === "queued" || status === "running" || status === "waiting";
-}
-
-function SubagentRow(props: {
-  item: SubagentItem;
-  commands: Commands;
-  accountId: string;
-  onChanged?: () => void;
-}) {
-  const panelId = createUniqueId();
-  const [expanded, setExpanded] = createSignal(false);
-  const [detail, setDetail] = createSignal<SubagentDetail | null>(null);
-  const [loading, setLoading] = createSignal(false);
-  const [failed, setFailed] = createSignal(false);
-  const [stopping, setStopping] = createSignal(false);
-  const [stopFailed, setStopFailed] = createSignal<string | null>(null);
-  let request = 0;
-  const title = () => props.item.title || t("chat.subagent.label");
-
-  async function load() {
-    const current = ++request;
-    setLoading(true);
-    setFailed(false);
-    setDetail(null);
-    try {
-      const answer = await readSubagent(props.commands, props.item.subagent);
-      if (current !== request) return;
-      setDetail(answer);
-    } catch {
-      if (current === request) setFailed(true);
-    } finally {
-      if (current === request) setLoading(false);
-    }
-  }
-
-  createEffect(
-    () =>
-      expanded() ? `${props.item.subagent}/${props.item.run ?? ""}/${props.item.status}` : null,
-    (key) => {
-      if (key !== null) void load();
-    },
-  );
-  onCleanup(() => {
-    request += 1;
-  });
-
-  async function stop() {
-    if (stopping()) return;
-    setStopping(true);
-    setStopFailed(null);
-    try {
-      await stopSubagent(props.commands, props.item.subagent);
-      props.onChanged?.();
-      setExpanded(false);
-    } catch {
-      setStopFailed(t("chat.subagent.stopFailed"));
-    } finally {
-      setStopping(false);
-    }
-  }
-
-  return (
-    <div class="chat__agent" data-subagent={props.item.subagent}>
-      <div class="chat__agent-row">
-        <button
-          class="chat__agent-summary"
-          type="button"
-          aria-expanded={expanded() ? "true" : "false"}
-          aria-controls={panelId}
-          onClick={() => setExpanded((open) => !open)}
-        >
-          <span class="chat__agent-title">{title()}</span>{" "}
-          <span class="chat__agent-status">{subagentStatus(props.item.status)}</span>
-        </button>
-        <Show
-          when={
-            (detail()?.can_stop ?? props.item.can_stop) === true &&
-            activeSubagent(props.item.status)
-          }
-        >
-          <button
-            class="chat__agent-stop"
-            type="button"
-            aria-label={t("chat.subagent.stopAria", { title: title() })}
-            disabled={stopping()}
-            onClick={() => void stop()}
-          >
-            {stopping() ? t("chat.subagent.stopping") : t("chat.subagent.stop")}
-          </button>
-        </Show>
-      </div>
-      <Show when={stopFailed()}>
-        <p class="chat__agent-error" role="alert">
-          {stopFailed()}
-        </p>
-      </Show>
-      <Show when={expanded()}>
-        <div class="chat__agent-detail" id={panelId}>
-          <Show when={loading()}>
-            <p class="chat__agent-note" role="status">
-              {t("chat.subagent.loading")}
-            </p>
-          </Show>
-          <Show when={failed()}>
-            <div class="chat__agent-error" role="alert">
-              <p>{t("chat.subagent.loadFailed")}</p>
-              <Button onClick={() => void load()}>{t("boot.retry")}</Button>
-            </div>
-          </Show>
-          <Show when={detail()}>
-            {(known) => (
-              <>
-                <div class="chat__agent-heading">
-                  <strong>{known().title || t("chat.subagent.label")}</strong>
-                  <span>{subagentStatus(known().status)}</span>
-                </div>
-                <Show when={known().acting === props.accountId}>
-                  <dl class="chat__agent-facts">
-                    <div>
-                      <dt>{t("chat.subagent.run")}</dt>
-                      <dd class="mono">{known().run}</dd>
-                    </div>
-                    <Show when={known().started_at}>
-                      {(started) => (
-                        <div>
-                          <dt>{t("chat.subagent.started")}</dt>
-                          <dd>{dateTimeLabel(started())}</dd>
-                        </div>
-                      )}
-                    </Show>
-                    <div>
-                      <dt>{t("chat.subagent.steps")}</dt>
-                      <dd>{known().steps}</dd>
-                    </div>
-                    <div>
-                      <dt>{t("chat.subagent.plan")}</dt>
-                      <dd>{known().plan}</dd>
-                    </div>
-                  </dl>
-                  <Show when={known().output}>
-                    {(output) => (
-                      <section class="chat__agent-output">
-                        <h4>{t("chat.subagent.output")}</h4>
-                        <p>{output()}</p>
-                      </section>
-                    )}
-                  </Show>
-                  <Show when={known().error}>
-                    {(error) => (
-                      <section class="chat__agent-output chat__agent-output--error">
-                        <h4>{t("chat.subagent.error")}</h4>
-                        <p>{localizedFailureText(error(), locale(), { subagent: true })}</p>
-                      </section>
-                    )}
-                  </Show>
-                </Show>
-              </>
-            )}
-          </Show>
-        </div>
-      </Show>
-    </div>
-  );
-}
-
-export function SubagentList(props: {
-  items: SubagentItem[];
-  commands: Commands;
-  accountId: string;
-  onChanged?: () => void;
-}) {
-  return (
-    <div class="chat__agents">
-      <For each={props.items}>
-        {(item) => (
-          <SubagentRow
-            item={item}
-            commands={props.commands}
-            accountId={props.accountId}
-            onChanged={props.onChanged}
-          />
-        )}
-      </For>
-    </div>
-  );
-}
-
-export function SubagentPanel(props: {
-  items: SubagentItem[];
-  commands: Commands;
-  accountId: string;
-  conversationKey: Accessor<string>;
-  onChanged?: () => void;
-}) {
-  const panelId = createUniqueId();
-  const [open, setOpen] = createSignal(false);
-  let trigger: HTMLButtonElement | undefined;
-  let conversationKey: string | undefined;
-  const count = () =>
-    t(props.items.length === 1 ? "chat.background.count.one" : "chat.background.count.other", {
-      count: props.items.length,
-    });
-
-  createEffect(
-    () => props.conversationKey(),
-    (key) => {
-      if (conversationKey === undefined) {
-        conversationKey = key;
-        return;
-      }
-      if (key === conversationKey) return;
-      conversationKey = key;
-      setOpen(false);
-    },
-  );
-  createEffect(
-    () => props.items.length,
-    (length) => {
-      if (length === 0) setOpen(false);
-    },
-  );
-
-  // The Popover owns the placement, Escape, and the outside press. Closing
-  // gives the keyboard back to the trigger only while the panel holds it, so
-  // a press on another control keeps the focus that control just took.
-  function close() {
-    const panel = document.getElementById(panelId);
-    const restore = panel?.contains(document.activeElement) === true;
-    setOpen(false);
-    if (restore) queueMicrotask(() => trigger?.focus());
-  }
-
-  return (
-    <div class="chat__background-wrap">
-      <button
-        class="chat__background"
-        type="button"
-        ref={trigger}
-        aria-expanded={open() ? "true" : "false"}
-        aria-controls={panelId}
-        onClick={() => setOpen((shown) => !shown)}
-      >
-        {/* A phone has room for a glyph and the count, not for the sentence:
-            the label below the 560px band is visually hidden but still names
-            the control for assistive technology. The glyph and the badge are
-            decoration for the same words. */}
-        <span class="chat__background-glyph" aria-hidden="true">
-          <Icon name="branch" size="sm" />
-        </span>
-        <span class="chat__background-summary" aria-live="polite">
-          <span class="chat__background-label">{count()}</span>
-          <Show when={props.items.at(-1)}>
-            {(item) => <span class="chat__background-item">{backgroundItem(item())}</span>}
-          </Show>
-        </span>
-        <span class="chat__background-count" aria-hidden="true">
-          {props.items.length}
-        </span>
-      </button>
-      <SubagentSurface
-        anchor={trigger}
-        open={open()}
-        onClose={close}
-        id={panelId}
-        items={props.items}
-        commands={props.commands}
-        accountId={props.accountId}
-        onChanged={props.onChanged}
-      />
-    </div>
-  );
-}
-
-// The portaled Subagent list under whichever control opened it: the header's
-// own pill on desktop, or a phone's overflow menu trigger.
-function SubagentSurface(props: {
-  anchor?: HTMLElement;
-  open: boolean;
-  onClose: () => void;
-  id: string;
-  items: SubagentItem[];
-  commands: Commands;
-  accountId: string;
-  onChanged?: () => void;
-}) {
-  return (
-    <Popover
-      anchor={props.anchor}
-      open={props.open}
-      onClose={props.onClose}
-      align="end"
-      minWidth={180}
-      maxWidth={280}
-      role="dialog"
-      label={t("chat.subagent.title")}
-      id={props.id}
-      class="chat__background-panel"
-    >
-      <SubagentList
-        items={props.items}
-        commands={props.commands}
-        accountId={props.accountId}
-        onChanged={props.onChanged}
-      />
-    </Popover>
-  );
-}
-
 // The Chat header: one identity control, Group controls, the waiting pill, and
 // the Run's stop, screen, and failed marks.
 export default function ChatHeader(props: ChatHeaderProps) {
   const view = useChatView();
   const { status, groupNotifications } = props;
-  const background = () => view.team.group()?.background ?? view.team.chat()?.background ?? [];
   // The Conversation's own background processes, read through the Chat filter
   // so a computer owner's redacted rows of other conversations never reach
   // this header. Only a running one earns the pill. The Chat header is not the
@@ -473,23 +132,19 @@ export default function ChatHeader(props: ChatHeaderProps) {
 
   const phoneViewport = createMediaQuery("(max-width: 560px)");
   const groupPhone = createMediaQuery("(max-width: 900px)");
-  // A split desktop Chat can be narrower than a tablet. Give background
-  // work the same menu as on phones, without hiding a lone Screen button.
+  // A split desktop Chat can be narrower than a tablet. Give the secondary
+  // controls the same menu as on phones, without hiding a lone Screen button.
   const compactActions = () =>
     phoneViewport() ||
     (!view.team.group() &&
       props.narrowColumn === true &&
-      (background().length > 0 ||
-        runningProcessesHere().length > 0 ||
-        props.codingAvailable === true));
+      (runningProcessesHere().length > 0 || props.codingAvailable === true));
   // The shell hands the Chat the whole viewport below this width, so the
   // welcome's language choice moves into this header through the same band.
   const narrowViewport = createNarrowViewport();
   const [moreMenu, setMoreMenu] = createSignal(false);
   const [moreMenuTrigger, setMoreMenuTrigger] = createSignal<HTMLButtonElement>();
-  const [phoneSubagentsOpen, setPhoneSubagentsOpen] = createSignal(false);
   const [phoneProcessesOpen, setPhoneProcessesOpen] = createSignal(false);
-  const phoneSubagentsPanelId = createUniqueId();
   let headStartEl: HTMLDivElement | undefined;
   let headEndEl: HTMLDivElement | undefined;
   const [sideWidth, setSideWidth] = createSignal(0);
@@ -650,9 +305,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
     !view.team.group() &&
     ((props.codingAvailable === true && props.onOpenCoding !== undefined) ||
       (compactActions() &&
-        ((available() && view.team.bot() && screenReady()) ||
-          background().length > 0 ||
-          runningProcessesHere().length > 0)));
+        ((available() && view.team.bot() && screenReady()) || runningProcessesHere().length > 0)));
   const menuLabel = () => {
     const group = view.team.group();
     return group ? t("group.more", { name: group.name }) : t("chat.more");
@@ -689,14 +342,12 @@ export default function ChatHeader(props: ChatHeaderProps) {
     (compact, previous) => {
       if (compact || !previous) return;
       setMoreMenu(false);
-      setPhoneSubagentsOpen(false);
       setPhoneProcessesOpen(false);
     },
   );
   createEffect(
-    () => [background().length, runningProcessesHere().length] as const,
-    ([backgroundCount, processCount]) => {
-      if (backgroundCount === 0) setPhoneSubagentsOpen(false);
+    () => runningProcessesHere().length,
+    (processCount) => {
       if (processCount === 0) setPhoneProcessesOpen(false);
     },
   );
@@ -711,17 +362,9 @@ export default function ChatHeader(props: ChatHeaderProps) {
     (key, previous) => {
       if (previous === undefined || key === previous) return;
       setMoreMenu(false);
-      setPhoneSubagentsOpen(false);
       setPhoneProcessesOpen(false);
     },
   );
-
-  function closePhoneSubagents() {
-    const panel = document.getElementById(phoneSubagentsPanelId);
-    const restore = panel?.contains(document.activeElement) === true;
-    setPhoneSubagentsOpen(false);
-    if (restore) queueMicrotask(() => moreMenuTrigger()?.focus());
-  }
 
   // On a phone the same overflow control carries the Group actions on a
   // Group, and the secondary actions a single Chat would otherwise show as
@@ -751,6 +394,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
       <MenuPanel
         anchor={moreMenuTrigger()}
         open={moreMenu()}
+        sheet={groupPhone() && view.team.group() != null}
         onClose={() => setMoreMenu(false)}
         align="end"
         minWidth={180}
@@ -801,15 +445,6 @@ export default function ChatHeader(props: ChatHeaderProps) {
               warmScreen();
               view.chrome.onScreenToggle();
             }}
-          />
-        </Show>
-        <Show when={compactActions() && background().length > 0}>
-          <MenuItem
-            icon="branch"
-            label={t("chat.subagent.title")}
-            count={background().length}
-            data-phone-action="subagents"
-            onSelect={() => setPhoneSubagentsOpen(true)}
           />
         </Show>
         <Show when={compactActions() && runningProcessesHere().length > 0}>
@@ -1029,21 +664,11 @@ export default function ChatHeader(props: ChatHeaderProps) {
       >
         <Show when={groupSwitchVisible() && !groupPhone()}>
           <SegmentedControl<GroupMainView>
-            class="chat__group-switch"
+            class="chat__group-switch segmented--group"
             label={t("group.view.switch")}
             value={mainGroupView()}
             items={groupSwitchItems()}
             onChange={(next) => props.onGroupView(next)}
-          />
-        </Show>
-        <Show when={!compactActions() && background().length > 0}>
-          <SubagentPanel
-            items={background()}
-            commands={view.workspace.commands}
-            accountId={view.workspace.account().id}
-            conversationKey={() =>
-              `${view.session.conversationId()}/${view.team.chat()?.id ?? ""}/${view.team.group()?.id ?? ""}/${view.team.threadRequest()?.thread ?? ""}/${view.team.threadRequest()?.request ?? ""}`
-            }
           />
         </Show>
         {/* The pill hides its trigger and popover when no process is running,
@@ -1069,17 +694,6 @@ export default function ChatHeader(props: ChatHeaderProps) {
             commands={view.workspace.commands}
             onOpen={processList.refresh}
             onChanged={processList.refresh}
-          />
-        </Show>
-        <Show when={compactActions() && background().length > 0}>
-          <SubagentSurface
-            anchor={moreMenuTrigger()}
-            open={phoneSubagentsOpen()}
-            onClose={closePhoneSubagents}
-            id={phoneSubagentsPanelId}
-            items={background()}
-            commands={view.workspace.commands}
-            accountId={view.workspace.account().id}
           />
         </Show>
         <Show

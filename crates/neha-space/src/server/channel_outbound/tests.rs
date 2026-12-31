@@ -1262,6 +1262,7 @@ fn approval_view(
         review_unavailable: false,
         review_failed: false,
         http_fill_origin: None,
+        app: None,
         outgoing_draft: None,
         decided_outgoing_draft: None,
         expired: false,
@@ -2128,6 +2129,8 @@ fn viewed_boards_and_muted_boards_drop_from_a_terminal_batch() {
                 // A later non-state edit advances changed_seq; the notice
                 // must still follow the Task's current terminal state.
                 changed_seq: Seq::from_i64(transition + 1).unwrap(),
+                state_reason: None,
+                state_history: None,
             },
         );
     }
@@ -2198,6 +2201,8 @@ fn a_completed_task_keeps_its_notice_after_a_non_state_edit_and_uses_the_latest_
             claimed_by: None,
             created: Timestamp::UNIX_EPOCH,
             changed_seq: Seq::from_i64(50).unwrap(),
+            state_reason: None,
+            state_history: None,
         },
     );
     let presence = crate::presence::Presence::default();

@@ -5,6 +5,7 @@ import type { MessageKey } from "@/shared/i18n";
 import { t } from "@/shared/i18n";
 import { tokenCount } from "@/shared/lib/format";
 import { formatCredits, formatMicroUsd, formatMixedCost, hasUsage } from "@/shared/lib/usage";
+import "./BotUsageGroup.css";
 
 interface BotUsageGroupProps {
   group: { key: "total" | "last_7_days" | "last_30_days"; label: MessageKey };

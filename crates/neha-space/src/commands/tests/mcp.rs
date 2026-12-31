@@ -11712,7 +11712,7 @@ async fn standard_and_never_ask_send_no_review_request() {
 
 #[tokio::test]
 async fn conversation_mcp_url_never_replaces_a_namesake_or_promotes_a_stale_noop() {
-    use crate::commands::mcp_url_plugin as conversation;
+    use crate::commands::plugins::mcp_url as conversation;
     let space = TestSpace::open().await;
     let (owner, bot, _, _, _) = primary_bot_fixture(&space, Id::new(), "Ada", true, &[]).await;
     let account = space.plane.acting_account(owner).unwrap();
@@ -11736,7 +11736,7 @@ async fn conversation_mcp_url_never_replaces_a_namesake_or_promotes_a_stale_noop
 
 #[tokio::test]
 async fn conversation_mcp_url_ignores_a_non_url_package_using_the_same_source() {
-    use crate::commands::mcp_url_plugin as conversation;
+    use crate::commands::plugins::mcp_url as conversation;
     let space = TestSpace::open().await;
     let (owner, bot, _, _, _) = primary_bot_fixture(&space, Id::new(), "Ada", true, &[]).await;
     let (url, log, server_task) = fake_mcp_server().await;
@@ -11765,7 +11765,7 @@ async fn conversation_mcp_url_ignores_a_non_url_package_using_the_same_source() 
 
 #[tokio::test]
 async fn conversation_mcp_url_refuses_a_member_install_before_probe() {
-    use crate::commands::mcp_url_plugin as conversation;
+    use crate::commands::plugins::mcp_url as conversation;
     let space = TestSpace::open().await;
     let (member, bot, _, _, _) = primary_bot_fixture(&space, Id::new(), "Eve", false, &[]).await;
     let (url, log, server_task) = fake_mcp_server().await;
@@ -12436,7 +12436,7 @@ async fn allowed_mcp_domains_blocks_disallowed_hosts_on_add_and_preview() {
         )
         .await,
     );
-    assert_eq!(add_err.code(), ErrorCode::Forbidden);
+    assert_eq!(add_err.code(), ErrorCode::McpDomainNotAllowed);
 
     let preview_err = refused(
         super::super::mcp_preview_url(
@@ -12452,7 +12452,7 @@ async fn allowed_mcp_domains_blocks_disallowed_hosts_on_add_and_preview() {
         )
         .await,
     );
-    assert_eq!(preview_err.code(), ErrorCode::Forbidden);
+    assert_eq!(preview_err.code(), ErrorCode::McpDomainNotAllowed);
 
     let plugin_preview_err = refused(
         super::super::plugins::plugin_preview_url(
@@ -12472,7 +12472,7 @@ async fn allowed_mcp_domains_blocks_disallowed_hosts_on_add_and_preview() {
         )
         .await,
     );
-    assert_eq!(plugin_preview_err.code(), ErrorCode::Forbidden);
+    assert_eq!(plugin_preview_err.code(), ErrorCode::McpDomainNotAllowed);
 
     // Malformed URL returns InvalidArgument even when allowed_mcp_domains is set.
     let malformed_err = refused(
@@ -12527,7 +12527,7 @@ async fn allowed_mcp_domains_blocks_disallowed_hosts_on_add_and_preview() {
         )
         .await,
     );
-    assert_eq!(builtin_preview.code(), ErrorCode::Forbidden);
+    assert_eq!(builtin_preview.code(), ErrorCode::McpDomainNotAllowed);
 
     let linear_pkg = crate::builtin_plugins::find("linear").unwrap();
     let linear_digest = crate::plugins::digest(&crate::builtin_plugins::files(linear_pkg));
@@ -12545,7 +12545,7 @@ async fn allowed_mcp_domains_blocks_disallowed_hosts_on_add_and_preview() {
         )
         .await,
     );
-    assert_eq!(builtin_install.code(), ErrorCode::Forbidden);
+    assert_eq!(builtin_install.code(), ErrorCode::McpDomainNotAllowed);
 
     // An already-installed plugin whose server matches its recorded URL is
     // grandfathered during an in-place upgrade even after `allowed_mcp_domains`
@@ -12867,7 +12867,7 @@ async fn present_action_add_url_refuses_private_and_localhost_when_private_endpo
 
 #[tokio::test]
 async fn conversation_preflight_strips_bidi_overrides_from_tool_names_and_bot_name() {
-    use crate::commands::mcp_url_plugin as conversation;
+    use crate::commands::plugins::mcp_url as conversation;
     let space = TestSpace::open().await;
     let (owner, bot, _, _, _) = primary_bot_fixture(&space, Id::new(), "Ada", true, &[]).await;
     // Inject BiDi override characters into the Bot's name in state.

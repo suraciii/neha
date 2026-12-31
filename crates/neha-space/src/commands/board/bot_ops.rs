@@ -23,10 +23,57 @@ fn require_bot_can_post(
     if !state
         .bot_container_role(group, bot)
         .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
+        && !state.manages_space(bot, acting)
     {
         return Err(ApiError::forbidden("the Bot cannot post in the Group"));
     }
     Ok(())
+}
+
+/// Checks the one-time approval a cross-container Task write needs.
+///
+/// Returns whether an allowed card matches this call. A shared target always
+/// needs a matching allowed card; a tainted solo target needs a matching card
+/// when one exists, while an Auto review Allow leaves no card. A missing
+/// shared card fails closed.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn task_write_approval(
+    store: &neha_record_sql::store::ProjectedStore,
+    run: Id,
+    action: Id,
+    tool: &str,
+    expected: &neha_loop::tools::TaskCall,
+    cross_container: bool,
+    is_shared: bool,
+    external_taint: bool,
+) -> Result<bool, ApiError> {
+    if !cross_container {
+        return Ok(false);
+    }
+    let approval = store
+        .reader()
+        .approval_for_action(run, action)
+        .await
+        .map_err(store_error)?;
+    let matching = approval.as_ref().is_some_and(|view| {
+        view.decided == Some(true)
+            && view.tool == tool
+            && neha_loop::tools::parse(tool, &view.arguments.to_string())
+                == Ok(neha_loop::tools::Call::Space(
+                    neha_loop::tools::SpaceCall::Task(expected.clone()),
+                ))
+    });
+    if is_shared && !matching {
+        return Err(ApiError::forbidden(
+            neha_record::state::CROSS_CONTAINER_WRITE_APPROVAL_REQUIRED,
+        ));
+    }
+    if external_taint && approval.is_some() && !matching {
+        return Err(ApiError::forbidden(
+            neha_record::state::CROSS_CONTAINER_WRITE_APPROVAL_REQUIRED,
+        ));
+    }
+    Ok(matching)
 }
 
 /// How a Bot's Task write identifies and formats its result.
@@ -380,6 +427,8 @@ async fn write_bot_tasks(
                         claimed_by: None,
                         created: neha::time::Timestamp::UNIX_EPOCH,
                         changed_seq: neha::seq::Seq::ZERO,
+                        state_reason: None,
+                        state_history: None,
                     },
                 )
             })
@@ -630,6 +679,10 @@ pub(crate) async fn attach_from_bot(
     write: BoardWrite<'_>,
     run: BoardRun,
     group: Id,
+    action: Id,
+    explicit_thread: Option<Id>,
+    source_chat: Option<Id>,
+    approved_for_shared: bool,
     title: Option<String>,
     initial_state: Option<TaskState>,
     tags: Vec<String>,
@@ -645,29 +698,73 @@ pub(crate) async fn attach_from_bot(
     } = write;
     let BoardRun { bot, run, acting } = run;
     let title = tasks::normalize_optional_title(title)?;
-    let initial_state = tasks::check_backlog_state(initial_state)?.unwrap_or(TaskState::Draft);
+    let requested_state = initial_state;
+    let initial_state = tasks::check_attach_state(initial_state)?.unwrap_or(TaskState::InProgress);
     let _group_lock = groups.lock_many(&[group]).await;
     let gate = runs.gate(bot).await;
-    let (thread_root, run_message, run_chat, external_taint) = {
+    let (thread_root, run_message, run_chat, external_taint, cross_container, is_shared) = {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
         let view = state
             .runs
             .get(&run)
             .filter(|run| run.status.is_active())
             .ok_or_else(|| ApiError::conflict("the Run already ended"))?;
+        let writable =
+            neha_record::state::resolve_writable_target_container(&state, view, Some(group))
+                .map_err(ApiError::forbidden)?;
+        if writable.cross_container && writable.is_shared && !approved_for_shared {
+            return Err(ApiError::forbidden(
+                neha_record::state::CROSS_CONTAINER_WRITE_APPROVAL_REQUIRED,
+            ));
+        }
         require_bot_can_post(&state, group, bot, acting)?;
-        let thread_root = view.thread_id.ok_or_else(|| {
-            ApiError::invalid_argument(
-                "task_attach can only be called inside a Group or Board Thread",
-            )
-        })?;
+        let thread_root = if writable.cross_container {
+            explicit_thread.ok_or_else(|| {
+                ApiError::invalid_argument(
+                    "In a 1:1 Chat, task_attach needs both `group` and `thread`.",
+                )
+            })?
+        } else {
+            view.thread_id.ok_or_else(|| {
+                ApiError::invalid_argument(
+                    "task_attach can only be called inside a Group or Board Thread",
+                )
+            })?
+        };
         (
             thread_root,
             view.message,
             view.chat,
             neha_record::state::taint::run_external_tainted_hot(&state, run),
+            writable.cross_container,
+            writable.is_shared,
         )
     };
+    let expected = neha_loop::tools::TaskCall::Attach {
+        group: cross_container.then_some(group),
+        thread: explicit_thread,
+        title: title.clone(),
+        state: requested_state,
+        tags: tags.clone(),
+        needs: needs.clone(),
+        assignee,
+    };
+    let verified = task_write_approval(
+        store,
+        run,
+        action,
+        neha_loop::tools::TASK_ATTACH,
+        &expected,
+        cross_container,
+        is_shared,
+        external_taint,
+    )
+    .await?;
+    if approved_for_shared && !verified {
+        return Err(ApiError::forbidden(
+            neha_record::state::CROSS_CONTAINER_WRITE_APPROVAL_REQUIRED,
+        ));
+    }
     let projected_tasks = store
         .reader()
         .tasks_for_groups(&[group], false)
@@ -679,16 +776,18 @@ pub(crate) async fn attach_from_bot(
     {
         drop(gate);
         drop(_group_lock);
-        return Ok((
-            json!({
-                "task": existing.task,
-                "message": existing.root_message,
-                "state": existing.state,
-                "title": existing.title,
-                "existing": true,
-            }),
-            Vec::new(),
-        ));
+        let mut result = json!({
+            "task": existing.task,
+            "message": existing.root_message,
+            "state": existing.state,
+            "title": existing.title,
+            "existing": true,
+        });
+        if cross_container {
+            result["group"] = json!(group);
+            result["thread"] = json!(thread_root);
+        }
+        return Ok((result, Vec::new()));
     }
     let root_msg = store
         .reader()
@@ -697,7 +796,16 @@ pub(crate) async fn attach_from_bot(
         .map_err(store_error)?
         .filter(|message| message.chat == group)
         .ok_or_else(|| ApiError::not_found("no such Thread root Message"))?;
-    let origin_message = if root_msg.author == Author::User(acting) {
+    let origin_message = if cross_container {
+        store
+            .reader()
+            .message_by_id(run_message)
+            .await
+            .map_err(store_error)?
+            .filter(|message| message.chat == run_chat && message.author == Author::User(acting))
+            .map(|_| run_message)
+            .or_else(|| (root_msg.author == Author::User(acting)).then_some(thread_root))
+    } else if root_msg.author == Author::User(acting) {
         Some(thread_root)
     } else {
         store
@@ -711,17 +819,28 @@ pub(crate) async fn attach_from_bot(
     let (effective_assignee, effective_state, claim_after_turn) = {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
         require_bot_can_post(&state, group, bot, acting)?;
-        let effective_state = if initial_state == TaskState::Draft {
-            TaskState::Draft
-        } else if needs.iter().all(|need| {
+        let needs_complete = needs.iter().all(|need| {
             projected_tasks
                 .iter()
                 .find(|task| task.task == *need)
                 .is_some_and(|task| task.state == TaskState::Completed)
-        }) {
-            TaskState::Ready
-        } else {
-            TaskState::Waiting
+        });
+        let effective_state = match initial_state {
+            TaskState::Draft => TaskState::Draft,
+            TaskState::InProgress => {
+                if needs_complete {
+                    TaskState::InProgress
+                } else {
+                    TaskState::Waiting
+                }
+            }
+            _ => {
+                if needs_complete {
+                    TaskState::Ready
+                } else {
+                    TaskState::Waiting
+                }
+            }
         };
         let default_assignee = if assignee.is_none()
             && state
@@ -753,17 +872,25 @@ pub(crate) async fn attach_from_bot(
                 ));
             }
         }
-        let claim_after_turn = effective_state == TaskState::Ready
+        let claim_after_turn = !cross_container
+            && effective_state == TaskState::Ready
             && will_bot_claim_after_turn(&state, group, bot, acting, default_assignee, &tags);
         (default_assignee, effective_state, claim_after_turn)
     };
     let task_id = Id::new();
+    if effective_state == TaskState::InProgress {
+        tasks::require_task_status_honesty_writable(store).await?;
+    }
     let command = Id::new();
     let mut result = json!({
         "task": task_id,
         "message": thread_root,
         "state": effective_state,
     });
+    if cross_container {
+        result["group"] = json!(group);
+        result["thread"] = json!(thread_root);
+    }
     if let Some(title) = &title {
         result["title"] = json!(title);
     }
@@ -780,7 +907,7 @@ pub(crate) async fn attach_from_bot(
             tags,
             needs,
             state: effective_state,
-            source_group: None,
+            source_group: cross_container.then_some(source_chat.unwrap_or(run_chat)),
             source_message: None,
             origin_message,
             external_taint: external_taint.then_some(true),
@@ -798,7 +925,7 @@ pub(crate) async fn attach_from_bot(
     .await?;
     drop(gate);
     drop(_group_lock);
-    let queued = if effective_state != TaskState::Draft {
+    let queued = if effective_state == TaskState::Ready {
         schedule_container(
             store,
             state,
@@ -823,18 +950,21 @@ pub(crate) async fn attach_from_bot(
     Ok((result, queued))
 }
 
-/// Moves a Task in the current Group or Board between `draft` and `ready`
-/// (optionally updating its readable title or Bot assignee) from inside a Bot
-/// Run.
+/// Moves a Task in the current Group or Board between `draft`, `ready`,
+/// `in_progress`, and `blocked` (optionally updating its readable title, Bot
+/// assignee, or blocker reason) from inside a Bot Run.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn set_state_from_bot(
     write: BoardWrite<'_>,
     run: BoardRun,
     group: Id,
+    action: Id,
+    approved_for_shared: bool,
     task_id: Id,
     target: TaskState,
     title: Option<String>,
     assignee: Option<Id>,
+    reason: Option<String>,
 ) -> Result<(serde_json::Value, Vec<Id>), ApiError> {
     let BoardWrite {
         store,
@@ -844,20 +974,77 @@ pub(crate) async fn set_state_from_bot(
         plane,
     } = write;
     let BoardRun { bot, run, acting } = run;
-    tasks::check_backlog_state(Some(target))?;
+    if !matches!(
+        target,
+        TaskState::Draft | TaskState::Ready | TaskState::InProgress | TaskState::Blocked
+    ) {
+        return Err(ApiError::invalid_argument(
+            "task_set_state accepts \"draft\", \"ready\", \"in_progress\", or \"blocked\"",
+        ));
+    }
     let title = tasks::normalize_optional_title(title)?;
+    let reason = tasks::normalize_optional_reason(reason)?;
+    if target == TaskState::Blocked && reason.is_none() {
+        return Err(ApiError::invalid_argument("a blocked Task needs a reason"));
+    }
+    if reason.is_some() && target != TaskState::Blocked {
+        return Err(ApiError::invalid_argument(
+            "a reason is only valid with state=\"blocked\"",
+        ));
+    }
+    if matches!(target, TaskState::InProgress | TaskState::Blocked) {
+        tasks::require_task_status_honesty_writable(store).await?;
+    }
     let _group_lock = groups.lock_many(&[group]).await;
     let gate = runs.gate(bot).await;
-    let (run_chat, run_thread) = {
+    let (run_chat, run_thread, cross_container, is_shared, external_taint) = {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
         let run_view = state
             .runs
             .get(&run)
             .filter(|run| run.status.is_active())
             .ok_or_else(|| ApiError::conflict("the Run already ended"))?;
+        let writable =
+            neha_record::state::resolve_writable_target_container(&state, run_view, Some(group))
+                .map_err(ApiError::forbidden)?;
+        if writable.cross_container && writable.is_shared && !approved_for_shared {
+            return Err(ApiError::forbidden(
+                neha_record::state::CROSS_CONTAINER_WRITE_APPROVAL_REQUIRED,
+            ));
+        }
         require_bot_can_post(&state, group, bot, acting)?;
-        (run_view.chat, run_view.thread_id)
+        (
+            run_view.chat,
+            run_view.thread_id,
+            writable.cross_container,
+            writable.is_shared,
+            neha_record::state::taint::run_external_tainted_hot(&state, run),
+        )
     };
+    let expected = neha_loop::tools::TaskCall::SetState {
+        group: cross_container.then_some(group),
+        task: task_id,
+        state: target,
+        title: title.clone(),
+        assignee,
+        reason: reason.clone(),
+    };
+    let verified = task_write_approval(
+        store,
+        run,
+        action,
+        neha_loop::tools::TASK_SET_STATE,
+        &expected,
+        cross_container,
+        is_shared,
+        external_taint,
+    )
+    .await?;
+    if approved_for_shared && !verified {
+        return Err(ApiError::forbidden(
+            neha_record::state::CROSS_CONTAINER_WRITE_APPROVAL_REQUIRED,
+        ));
+    }
     let view = load_task(store, task_id).await?;
     if view.group != group {
         return Err(ApiError::not_found("no such Task in this Group or Board"));
@@ -895,13 +1082,17 @@ pub(crate) async fn set_state_from_bot(
             }
             None => view.assignee,
         };
-        if target == TaskState::Draft && assignee.is_some() {
+        if matches!(
+            target,
+            TaskState::Draft | TaskState::InProgress | TaskState::Blocked
+        ) && assignee.is_some()
+        {
             validate_task_assignee_reason(
                 &state,
                 view.group,
                 acting,
                 effective_assignee,
-                TaskState::Draft,
+                target,
                 TaskWriter::Bot,
             )
             .map_err(ApiError::invalid_argument)?;
@@ -911,10 +1102,13 @@ pub(crate) async fn set_state_from_bot(
             .flatten();
         (effective_assignee, next_assignee)
     };
-    let effective = if target == TaskState::Draft {
-        TaskState::Draft
+    let effective = if matches!(
+        target,
+        TaskState::Draft | TaskState::InProgress | TaskState::Blocked
+    ) {
+        target
     } else {
-        if matches!(view.state, TaskState::Claimed | TaskState::Blocked) {
+        if crate::board::is_bound_task(&view) {
             return Err(ApiError::invalid_argument(
                 "use task_release to return an active claimed Task to ready",
             ));
@@ -945,6 +1139,13 @@ pub(crate) async fn set_state_from_bot(
             TaskState::Waiting
         }
     };
+    if !view.state.can_transition_to(effective) {
+        return Err(ApiError::invalid_argument(format!(
+            "cannot move a {} Task to {}",
+            view.state.as_str(),
+            effective.as_str()
+        )));
+    }
     let mut drafts = Vec::new();
     if title.is_some() || next_assignee.is_some() {
         drafts.push(tasks::task_updated_event_draft(
@@ -970,11 +1171,21 @@ pub(crate) async fn set_state_from_bot(
             run: None,
             bot: None,
             by: acting,
-            reason: None,
+            reason: if effective == TaskState::Blocked {
+                reason.clone()
+            } else {
+                None
+            },
+            source: Some(TaskTransitionSource::Bot),
         },
     )?);
     let owns_claim = view.active_run == Some(run) && view.claimed_by == Some(bot);
-    if owns_claim && effective == TaskState::Draft {
+    if owns_claim
+        && matches!(
+            effective,
+            TaskState::Draft | TaskState::InProgress | TaskState::Blocked
+        )
+    {
         let chain = resolve_claim(store, state, &view).await?;
         let caller = std::collections::HashSet::from([run]);
         let cascade_ids: Vec<Id> = {
@@ -1017,6 +1228,10 @@ pub(crate) async fn set_state_from_bot(
         false
     };
     let mut result = json!({"task": task_id, "state": effective});
+    if cross_container {
+        result["group"] = json!(group);
+        result["thread"] = json!(view.thread);
+    }
     if let Some(title) = title {
         result["title"] = json!(title);
     }
@@ -1034,7 +1249,13 @@ pub(crate) async fn set_state_from_bot(
         None,
     )
     .await?;
-    if !appended.existing && owns_claim && effective == TaskState::Draft {
+    if !appended.existing
+        && owns_claim
+        && matches!(
+            effective,
+            TaskState::Draft | TaskState::InProgress | TaskState::Blocked
+        )
+    {
         crate::commands::cleanup::release_ended_executions(
             &plane.runs,
             &plane.screens,
@@ -1120,6 +1341,7 @@ pub(crate) async fn settle_from_bot(
         plane,
     } = write;
     let BoardRun { bot, run, acting } = run;
+    let reason = tasks::normalize_optional_reason(reason)?;
     let gate = runs.gate(bot).await;
     {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
@@ -1155,6 +1377,7 @@ pub(crate) async fn settle_from_bot(
                 bot: None,
                 by: owner,
                 reason,
+                source: Some(TaskTransitionSource::Bot),
             })
             .map_err(json_error)?,
         )
@@ -1223,5 +1446,300 @@ pub(crate) async fn settle_from_bot(
     } else {
         Vec::new()
     };
+    Ok((result, queued))
+}
+
+/// Explicitly completes a Task from a Bot tool.
+///
+/// The gate runs inside the Group lock and the Bot's Run gate: an active
+/// Subagent, an undelivered child result, an unanswered wait, or a running
+/// `notify_on_exit` background process refuses the call. A bound claim the
+/// calling Run owns ends its child lanes except the caller's own turn, exactly
+/// as a release does.
+pub(crate) async fn complete_from_bot(
+    write: BoardWrite<'_>,
+    run: BoardRun,
+    group: Id,
+    task_id: Id,
+    summary: Option<String>,
+) -> Result<(serde_json::Value, Vec<Id>), ApiError> {
+    let BoardWrite {
+        store,
+        state,
+        groups,
+        runs,
+        plane,
+    } = write;
+    let BoardRun { bot, run, acting } = run;
+    let summary = tasks::normalize_optional_reason(summary)?;
+    tasks::require_task_status_honesty_writable(store).await?;
+    let _group_lock = groups.lock_many(&[group]).await;
+    let gate = runs.gate(bot).await;
+    let live = {
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .runs
+            .get(&run)
+            .is_some_and(|run| run.status.is_active())
+    };
+    if !live {
+        return Err(ApiError::conflict("the Run already ended"));
+    }
+    let view = load_task(store, task_id).await?;
+    if view.group != group {
+        return Err(ApiError::not_found("no such Task in this Group or Board"));
+    }
+    {
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        require_bot_can_post(&state, group, bot, acting)?;
+        let allowed = acting == view.owner
+            || state
+                .container_role(group, acting)
+                .is_some_and(|role| role.includes(neha::record::GroupRole::Manage));
+        if !allowed {
+            return Err(ApiError::forbidden(
+                "only the Task owner or a Group manager completes it",
+            ));
+        }
+    }
+    if view.state == TaskState::Canceled {
+        return Err(ApiError::invalid_argument(
+            "a canceled Task cannot be completed",
+        ));
+    }
+    if view.state == TaskState::Completed {
+        return Ok((
+            json!({"task": task_id, "state": TaskState::Completed}),
+            Vec::new(),
+        ));
+    }
+    if view.active_run.is_some() && view.active_run != Some(run) {
+        return Err(ApiError::conflict("another active Run owns this Task"));
+    }
+    // Hard gate: reuse the claim snapshot plus the Thread's own work. An
+    // unbound `in_progress` Task has an empty claim chain, so its snapshot
+    // reports no children and no undelivered results; the Thread checks below
+    // close that blind spot for both bound and unbound Tasks.
+    let snapshot = crate::board::snapshot(
+        store.backend(),
+        state,
+        &view,
+        &crate::board::Batch::default(),
+        &HashMap::new(),
+    )
+    .await
+    .map_err(store_error)?;
+    let (subagents, waiting_ids) = {
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        let subagents = state
+            .runs
+            .values()
+            .filter(|run| {
+                run.chat == view.group
+                    && run.thread_id.unwrap_or(run.message) == view.thread
+                    && run.subagent.is_some()
+                    && run.status.is_active()
+            })
+            .count();
+        let waiting: Vec<Id> = state
+            .runs
+            .values()
+            .filter(|run| {
+                run.chat == view.group
+                    && run.thread_id.unwrap_or(run.message) == view.thread
+                    && run.status == neha::record::RunStatus::Waiting
+            })
+            .map(|run| run.id)
+            .collect();
+        (subagents, waiting)
+    };
+    let (approvals, vault_requests) = if waiting_ids.is_empty() {
+        (HashMap::new(), HashMap::new())
+    } else {
+        let reader = store.backend().reader();
+        let approvals = reader
+            .latest_approvals_for_runs(&waiting_ids)
+            .await
+            .map_err(store_error)?;
+        let requests = reader
+            .vault_requests_for_runs(&waiting_ids)
+            .await
+            .map_err(store_error)?;
+        let mut by_id = HashMap::new();
+        for request in requests {
+            by_id.insert(request.request, request);
+        }
+        (approvals, by_id)
+    };
+    let pending_waits = {
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        state
+            .runs
+            .values()
+            .filter(|run| waiting_ids.contains(&run.id))
+            .filter(|run| {
+                if let Some(wait) = &run.waiting {
+                    match (wait.reason, wait.answer) {
+                        (
+                            neha::record::RunWaitReason::ControlRequest,
+                            Some(neha::record::ControlAnswer::NotNow),
+                        ) => {}
+                        (neha::record::RunWaitReason::ControlRequest, _) => return true,
+                        (
+                            neha::record::RunWaitReason::Control,
+                            Some(neha::record::ControlAnswer::TakeControl),
+                        ) => return true,
+                        _ => {}
+                    }
+                }
+                if run.approval.is_some_and(|approval| {
+                    approvals.get(&run.id).is_some_and(|view| {
+                        view.approval == approval && view.decided.is_none() && !view.expired
+                    })
+                }) {
+                    return true;
+                }
+                if run.question.is_some_and(|question| {
+                    state
+                        .questions
+                        .get(&question)
+                        .is_some_and(|view| view.pending())
+                }) {
+                    return true;
+                }
+                run.vault_request.is_some_and(|request| {
+                    vault_requests
+                        .get(&request)
+                        .is_some_and(|view| view.pending())
+                })
+            })
+            .count()
+    };
+    let pending_deliveries = store
+        .backend()
+        .reader()
+        .pending_deliveries(neha_record_sql::store::read::PendingDeliveryQuery {
+            bot,
+            chat: Some(view.group),
+            acting: None,
+            cancelled: false,
+        })
+        .await
+        .map_err(store_error)?
+        .into_iter()
+        .filter(|child| !child.delivered && child.thread_id.unwrap_or(child.message) == view.thread)
+        .count();
+    let running_processes = store
+        .backend()
+        .background_processes_for_bot(bot)
+        .await
+        .map_err(store_error)?
+        .into_iter()
+        .filter(|row| {
+            row.status == neha_record::store::background::BackgroundProcessStatus::Running
+                && row.notify_on_exit
+                && row.chat_id == view.group
+                && row.thread_id.unwrap_or(row.origin_message_id) == view.thread
+                && row.acting_user_id == acting
+        })
+        .count();
+    let active_subagents = snapshot.active_children.max(subagents);
+    let undelivered = snapshot.undelivered.max(pending_deliveries);
+    let unanswered = usize::from(snapshot.waiting).max(pending_waits);
+    if active_subagents > 0 || undelivered > 0 || unanswered > 0 || running_processes > 0 {
+        return Err(ApiError::conflict(format!(
+            "cannot complete Task while {active_subagents} Subagent, {undelivered} undelivered result, {unanswered} unanswered wait, and {running_processes} background process are still active; wait for them or stop them first",
+        )));
+    }
+    let result = json!({"task": task_id, "state": TaskState::Completed});
+    let command = Id::new();
+    let mut drafts = vec![
+        EventDraft::new(
+            EventKind::TaskStateChanged,
+            Author::Bot(bot),
+            serde_json::to_value(TaskStateChanged {
+                task: task_id,
+                state: TaskState::Completed,
+                run: None,
+                bot: Some(bot),
+                by: acting,
+                reason: summary.clone(),
+                source: Some(TaskTransitionSource::Bot),
+            })
+            .map_err(json_error)?,
+        )
+        .acting(acting),
+    ];
+    if view.active_run.is_some() {
+        let chain = resolve_claim(store, state, &view).await?;
+        let caller = std::collections::HashSet::from([run]);
+        let cascade_ids: Vec<Id> = {
+            let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+            chain
+                .ending_runs(&state)
+                .into_iter()
+                .filter(|id| !caller.contains(id))
+                .collect()
+        };
+        let pending_approvals = neha_bot::run::drafts::load_pending_approvals_for_runs(
+            &store.reader(),
+            state,
+            &cascade_ids,
+        )
+        .await
+        .map_err(store_error)?;
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        drafts.extend(claim_cascade_drafts_except(
+            &state,
+            &chain,
+            &caller,
+            &pending_approvals,
+        ));
+    }
+    let mut transitioned = std::collections::HashSet::from([task_id]);
+    let completed = std::collections::HashSet::from([task_id]);
+    drafts.extend(
+        crate::board::ready_dependents(
+            store.backend(),
+            &view,
+            Author::Bot(bot),
+            &mut transitioned,
+            &completed,
+            Some(TaskTransitionSource::Runtime),
+        )
+        .await
+        .map_err(store_error)?,
+    );
+    let appended = append(
+        store,
+        acting,
+        command,
+        format!("board.tool.complete:{command}"),
+        drafts,
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    drop(gate);
+    drop(_group_lock);
+    if !appended.existing {
+        crate::commands::cleanup::release_ended_executions(
+            &plane.runs,
+            &plane.screens,
+            &appended.events,
+        );
+        if let Some(worker) = &plane.worker_runtime {
+            worker.clear_deferred_wakes_for_thread(view.group, view.thread);
+        }
+    }
+    let queued = schedule_container(
+        store,
+        state,
+        groups,
+        runs,
+        view.group,
+        plane.effective_max_concurrent_runs_per_bot(),
+    )
+    .await?;
     Ok((result, queued))
 }

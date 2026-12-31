@@ -471,6 +471,7 @@
     font-size: var(--text-sm);
     line-height: 1.45;
     text-wrap: pretty;
+    overflow-wrap: anywhere;
   }
 
   .computer__machine-state {
@@ -698,7 +699,6 @@
    open. A tool log belongs to the Run's record, never to this overview. */
 
   .computer__work,
-  .computer__subagents,
   .computer__processes {
     display: flex;
     flex-direction: column;

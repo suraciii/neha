@@ -128,6 +128,7 @@ export const spaceEndpoints = {
   botPagesByPage: (page: string) => `/api/bot/pages/${encodeURIComponent(page)}`,
   botTasks: "/api/bot/tasks",
   botTasksByTask: (task: string) => `/api/bot/tasks/${encodeURIComponent(task)}`,
+  botThreads: "/api/bot/threads",
   botThreadsByThread: (thread: string) => `/api/bot/threads/${encodeURIComponent(thread)}`,
   channels: "/api/channels",
   channelsTelegramAuthStart: "/api/channels/telegram/auth/start",
@@ -170,6 +171,7 @@ export const spaceEndpoints = {
   push: "/api/push",
   pushSubscriptions: "/api/push/subscriptions",
   runsByRunActionsByActionImage: (run: string, action: string) => `/api/runs/${encodeURIComponent(run)}/actions/${encodeURIComponent(action)}/image`,
+  runsByRunWindowPreviewsByPreview: (run: string, preview: string) => `/api/runs/${encodeURIComponent(run)}/window-previews/${encodeURIComponent(preview)}`,
   screensByBot: (bot: string) => `/api/screens/${encodeURIComponent(bot)}`,
   shell: "/api/shell",
   socket: "/api/socket",
@@ -196,4 +198,13 @@ export const spaceEndpoints = {
   widgetsSandbox: "/api/widgets/sandbox",
   widgetsByFileIdContent: (fileId: string) => `/api/widgets/${encodeURIComponent(fileId)}/content`,
   widgetsByMessageIdPromote: (messageId: string) => `/api/widgets/${encodeURIComponent(messageId)}/promote`,
+} as const;
+
+export const pushRelayEndpoints = {
+  channels: "/channels",
+  channelsByChannelId: (channelId: string) => `/channels/${encodeURIComponent(channelId)}`,
+  pushByChannelId: (channelId: string) => `/push/${encodeURIComponent(channelId)}`,
+  stream: "/stream",
+  poll: "/poll",
+  ack: "/ack",
 } as const;

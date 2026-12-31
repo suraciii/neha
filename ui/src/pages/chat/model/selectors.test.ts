@@ -690,8 +690,8 @@ describe("chat selectors", () => {
   });
 });
 
-describe("stopping a Conversation's remaining work", () => {
-  it("offers Stop for a live Subagent or Waiting Run after the main Run ended", () => {
+describe("stopping a Conversation's main work", () => {
+  it("offers Stop for a Waiting main Run after the main Run ended, never one arbitrary background item", () => {
     inRoot(
       () => {
         const current = chat("h1", {
@@ -713,8 +713,10 @@ describe("stopping a Conversation's remaining work", () => {
         });
       },
       ({ selectors, setChatState }) => {
-        expect(selectors.canStop()).toBe(true);
-        expect(selectors.canStop("sub1")).toBe(true);
+        // Background work belongs to the work row's own snapshot stop, not
+        // the main Run target; a Group header never picks one item from it.
+        expect(selectors.canStop()).toBe(false);
+        expect(selectors.canStop("sub1")).toBe(false);
         expect(selectors.canStop("ended-main")).toBe(false);
 
         // Another reader's Subagent in a Group is not this reader's target.

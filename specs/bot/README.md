@@ -13,6 +13,7 @@ A Bot is an intimate teammate close to the human. It remembers how the User work
 - **Fixed Kernel, extensible Skills**: Neha's built-in tool Kernel stays small and intentional (Run state, Computer primitives, Record operations). Flexible workflows and specialist tools live in Skills and MCP Plugins, and a coding agent is ordinary Computer software driven through the process tools.
 - **Primary Bot owns Space management**: Every User has one built-in Primary Bot that cannot be deleted, switched, or shared directly; it MAY still join Groups and Boards. Space management belongs to that Bot alone: it spans the owner's Bots, Computers, Groups, and Boards, routes stray ideas to the right Board, and coordinates work while specialist tools run.
 - **Shared authority for Subagents and Automations**: Subagents handle parallel delegation inside a Run, while Schedules, Watchers, and Webhook triggers fire outside the conversation. All stay strictly bounded by their Acting User's authority and [Approvals](approvals.md).
+- **Bounded cross-container work**: In a 1:1 Chat, a Bot MAY read its Groups and Boards within the acting User's and Bot's shared access and perform structured tracking writes there. Solo containers run directly, while shared containers MUST ask for one-time confirmation and a shared Group or Board never reads another container's content.
 
 ## Principles
 

@@ -4,7 +4,7 @@ use neha::entity_ref::{MAX_ENTITY_TITLE_CHARS, sanitize_display_text};
 use neha::id::Id;
 use neha::record::{
     ACTION_CARD_KIND, ActionCardInput, ActionTarget, ApprovalReason, Author, BoardOpen, CardData,
-    GroupPrincipal, GroupRole, INVITATION_CARD_KIND, InvitationCardReference, McpScope, RunStatus,
+    GroupPrincipal, INVITATION_CARD_KIND, InvitationCardReference, McpScope, RunStatus,
     SettingsSection, SkillLibrary, TaskState,
 };
 use neha::surface::{
@@ -35,7 +35,7 @@ use neha_space_api::responses::BoardLibraryResult;
 
 use super::CommandContext;
 use super::board::{BotTaskOrigin, task_create_from_bot};
-use super::mcp_url_plugin;
+use super::plugins::mcp_url as mcp_url_plugin;
 use crate::commands::viewed_computer;
 
 /// Reads the provenance one Bot Run passes to a Task it creates.
@@ -81,6 +81,7 @@ async fn task_origin_for_run(
         origin_message,
         external_taint,
         source_chat: Some(log.chat),
+        require_unshared_target: false,
     })
 }
 
@@ -1509,36 +1510,48 @@ pub(crate) async fn serve_self_container<'a>(
             (outcome.result, queued)
         }
         SelfContainerCall::CreateTask(arguments) => {
-            // Confirm this Bot and the acting User both hold Post in the target
-            // container and that it is not archived.
-            {
+            // Confirm the target is writable for both the User and this Bot,
+            // and that a shared or tainted cross-container write carries the
+            // matching one-time approval.
+            let (cross_container, is_shared) = {
                 let state = plane
                     .state
                     .read()
                     .map_err(|_| ApiError::internal("state lock"))?;
-                if !state.is_threaded_container(arguments.group)
-                    || state.container_archived(arguments.group)
-                {
-                    return Err(ApiError::not_found(
-                        "no such active Group or Board (call list_my_groups first)",
-                    ));
-                }
-                if !state
-                    .bot_container_role(arguments.group, log.bot)
-                    .is_some_and(|role| role.includes(GroupRole::Post))
-                {
+                let run = state
+                    .runs
+                    .get(&log.run)
+                    .ok_or_else(|| ApiError::conflict("the Run already ended"))?;
+                let writable = neha_record::state::resolve_writable_target_container(
+                    &state,
+                    run,
+                    Some(arguments.group),
+                )
+                .map_err(ApiError::forbidden)?;
+                (writable.cross_container, writable.is_shared)
+            };
+            let mut approved_for_shared = false;
+            if cross_container && (is_shared || external_taint) {
+                let approval = plane
+                    .store
+                    .reader()
+                    .approval_for_action(log.run, action)
+                    .await
+                    .map_err(crate::commands::store_error)?;
+                let matching = approval.as_ref().is_some_and(|view| {
+                    view.decided == Some(true)
+                        && view.tool == neha_loop::tools::CREATE_TASK
+                        && neha_loop::tools::parse_self_container(
+                            neha_loop::tools::CREATE_TASK,
+                            &view.arguments.to_string(),
+                        ) == Ok(SelfContainerCall::CreateTask(arguments.clone()))
+                });
+                if (is_shared && !matching) || (external_taint && approval.is_some() && !matching) {
                     return Err(ApiError::forbidden(
-                        "this Bot does not belong to that Group or Board",
+                        neha_record::state::CROSS_CONTAINER_WRITE_APPROVAL_REQUIRED,
                     ));
                 }
-                if !state
-                    .container_role(arguments.group, log.acting)
-                    .is_some_and(|role| role.includes(GroupRole::Post))
-                {
-                    return Err(ApiError::forbidden(
-                        "the User cannot post in that Group or Board",
-                    ));
-                }
+                approved_for_shared = is_shared && matching;
             }
             let assignee = arguments.assignee.or(Some(log.bot));
             let title = arguments.title.clone();
@@ -1577,6 +1590,7 @@ pub(crate) async fn serve_self_container<'a>(
                     origin_message: run_message,
                     external_taint,
                     source_chat: Some(log.chat),
+                    require_unshared_target: cross_container && !approved_for_shared,
                 },
             )
             .await?;
@@ -1639,7 +1653,7 @@ pub(crate) async fn serve_self_container<'a>(
             }
             (result, outcome.queued)
         }
-        SelfContainerCall::ListMyGroups => unreachable!("handled by self_containers"),
+        SelfContainerCall::ListMyGroups { .. } => unreachable!("handled by self_containers"),
     };
 
     for bot in queued {
@@ -2858,6 +2872,39 @@ async fn read(
     action: Id,
     call: SpaceManagementCall,
 ) -> Result<Value, ApiError> {
+    let (shared_container, shared_chat) = {
+        let state = plane
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let chat = state.runs.get(&log.run).map_or(log.chat, |run| run.chat);
+        (
+            neha_record::state::StateAccess::is_shared_container(&*state, chat),
+            chat,
+        )
+    };
+    if shared_container {
+        match &call {
+            SpaceManagementCall::ListGroups
+            | SpaceManagementCall::ListBoards
+            | SpaceManagementCall::AttentionSummary => {
+                return Err(ApiError::forbidden(
+                    "This shared Group or Board cannot read Space-wide overviews; ask the User to return to a 1:1 Chat to inspect them.",
+                ));
+            }
+            SpaceManagementCall::ReadBoard(arguments) if arguments.board != shared_chat => {
+                return Err(ApiError::forbidden(
+                    "This shared Group or Board cannot read another Group or Board; ask the User to return to a 1:1 Chat to inspect it.",
+                ));
+            }
+            SpaceManagementCall::ReadContext(arguments) if arguments.board != shared_chat => {
+                return Err(ApiError::forbidden(
+                    "This shared Group or Board cannot read another Group or Board; ask the User to return to a 1:1 Chat to inspect it.",
+                ));
+            }
+            _ => {}
+        }
+    }
     match call {
         SpaceManagementCall::ListBots => {
             let state = plane
@@ -3086,6 +3133,7 @@ impl BoardTaskCounts {
             TaskState::Waiting => self.waiting += 1,
             TaskState::Ready => self.ready += 1,
             TaskState::Claimed => self.claimed += 1,
+            TaskState::InProgress => self.claimed += 1,
             TaskState::Blocked => self.blocked += 1,
             TaskState::Completed => self.completed += 1,
             TaskState::Failed => self.failed += 1,
@@ -4349,6 +4397,8 @@ mod tests {
             claimed_by: None,
             created: neha::time::Timestamp::UNIX_EPOCH,
             changed_seq: neha::seq::Seq::from_i64(1).unwrap(),
+            state_reason: None,
+            state_history: None,
         };
         let untitled = TaskView {
             task: task_without_title,

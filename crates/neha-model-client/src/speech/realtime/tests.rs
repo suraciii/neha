@@ -18,8 +18,10 @@ use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 
 use super::super::ws::Resampler16To24;
 use super::{
-    CosyVoiceRequest, RealtimeSttRequest, SttDialect, SttEagerness, SttEvent, SttTurnDetection,
-    TtsEvent, default_cosyvoice_voice, stt_endpoint, stt_frame, tts_endpoint,
+    CosyVoiceRequest, CosyVoiceSession, RealtimeSttRequest, RealtimeSttSession,
+    STT_AUDIO_QUEUE_CAPACITY, STT_CONTROL_RESERVE, STT_FINISH_RESERVE, SttCommand, SttDialect,
+    SttEagerness, SttEvent, SttTurnDetection, TTS_CONTROL_RESERVE, TTS_TEXT_QUEUE_CAPACITY,
+    TtsCommand, TtsEvent, default_cosyvoice_voice, stt_endpoint, stt_frame, tts_endpoint,
     turn_detection_settings,
 };
 use crate::{ModelClient, ModelError, TransportKind};
@@ -163,14 +165,14 @@ async fn read_until_close(socket: &mut Socket, seen: &Shared) {
 }
 
 /// The next transcription event; a session that stays silent fails the test.
-async fn next_stt(events: &mut mpsc::UnboundedReceiver<SttEvent>) -> SttEvent {
+async fn next_stt(events: &mut mpsc::Receiver<SttEvent>) -> SttEvent {
     tokio::time::timeout(Duration::from_secs(5), events.recv())
         .await
         .expect("an event in time")
         .expect("the session stays open")
 }
 
-async fn next_tts(events: &mut mpsc::UnboundedReceiver<TtsEvent>) -> TtsEvent {
+async fn next_tts(events: &mut mpsc::Receiver<TtsEvent>) -> TtsEvent {
     tokio::time::timeout(Duration::from_secs(5), events.recv())
         .await
         .expect("an event in time")
@@ -3516,4 +3518,109 @@ async fn deepgram_nova_empty_utterance_end_drops_the_orphan_speech_start() {
     assert_eq!(seen.binary, [ramp(), ramp(), ramp(), ramp()].concat());
     assert_eq!(seen.frames, vec![json!({"type": "CloseStream"})]);
     assert!(seen.closed);
+}
+
+#[test]
+fn stt_audio_queue_is_bounded_and_reserves_control_slots() {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+    let (commands, mut command_rx) = mpsc::channel(STT_AUDIO_QUEUE_CAPACITY + STT_CONTROL_RESERVE);
+    let (_events_tx, events) = mpsc::channel(1);
+    let closed = Arc::new(AtomicBool::new(false));
+    let uncommitted = Arc::new(AtomicU64::new(0));
+    let session = RealtimeSttSession {
+        commands,
+        events,
+        closed: Arc::clone(&closed),
+        finished: AtomicBool::new(false),
+        uncommitted: Arc::clone(&uncommitted),
+    };
+
+    for _ in 0..STT_AUDIO_QUEUE_CAPACITY {
+        assert!(session.send_pcm16(&[0; 32]));
+    }
+    assert_eq!(
+        uncommitted.load(Ordering::SeqCst),
+        (STT_AUDIO_QUEUE_CAPACITY as u64) * 32
+    );
+    assert!(
+        !session.send_pcm16(&[0; 32]),
+        "overflow PCM16 frames must be rejected instead of buffering without bound"
+    );
+    assert_eq!(
+        uncommitted.load(Ordering::SeqCst),
+        (STT_AUDIO_QUEUE_CAPACITY as u64) * 32,
+        "dropped overflow audio must not be counted in uncommitted duration"
+    );
+
+    // Commits fill up to the dedicated Finish reserve; a commit beyond that
+    // drops without clearing uncommitted audio bytes, and single-shot finish()
+    // still fits into its dedicated slot.
+    let commit_slots = STT_CONTROL_RESERVE - STT_FINISH_RESERVE;
+    for _ in 0..commit_slots {
+        session.commit();
+    }
+    uncommitted.store(64, Ordering::SeqCst);
+    session.commit();
+    assert_eq!(
+        uncommitted.load(Ordering::SeqCst),
+        64,
+        "a rejected commit must preserve uncommitted audio bytes"
+    );
+    session.finish();
+    session.finish();
+
+    for _ in 0..STT_AUDIO_QUEUE_CAPACITY {
+        assert!(matches!(command_rx.try_recv(), Ok(SttCommand::Audio(_))));
+    }
+    assert!(matches!(
+        command_rx.try_recv(),
+        Ok(SttCommand::Commit { milliseconds }) if milliseconds == STT_AUDIO_QUEUE_CAPACITY as u64
+    ));
+    for _ in 1..commit_slots {
+        assert!(matches!(
+            command_rx.try_recv(),
+            Ok(SttCommand::Commit { milliseconds: 0 })
+        ));
+    }
+    assert!(matches!(command_rx.try_recv(), Ok(SttCommand::Finish)));
+    assert!(
+        command_rx.try_recv().is_err(),
+        "second finish() must be a single-shot no-op"
+    );
+
+    assert!(session.send_pcm16(&[1, 2]));
+    closed.store(true, Ordering::SeqCst);
+    assert!(!session.send_pcm16(&[1, 2]));
+}
+
+#[test]
+fn cosyvoice_command_queue_is_bounded_and_reserves_finish_slot() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let (commands, mut command_rx) = mpsc::channel(TTS_TEXT_QUEUE_CAPACITY + TTS_CONTROL_RESERVE);
+    let (_events_tx, events) = mpsc::channel(1);
+    let closed = Arc::new(AtomicBool::new(false));
+    let session = CosyVoiceSession {
+        commands,
+        events,
+        closed: Arc::clone(&closed),
+    };
+
+    for _ in 0..TTS_TEXT_QUEUE_CAPACITY {
+        assert!(session.send_text("hello"));
+    }
+    assert!(
+        !session.send_text("overflow"),
+        "overflow text chunks must be rejected once the bounded queue fills"
+    );
+    session.finish();
+
+    for _ in 0..TTS_TEXT_QUEUE_CAPACITY {
+        assert!(matches!(command_rx.try_recv(), Ok(TtsCommand::Text(_))));
+    }
+    assert!(matches!(command_rx.try_recv(), Ok(TtsCommand::Finish)));
+
+    closed.store(true, Ordering::SeqCst);
+    assert!(!session.send_text("after close"));
 }

@@ -1543,10 +1543,11 @@ async fn an_ordinary_create_failure_does_not_end_the_watch_as_an_image_pull() {
             .expect("the watch announces the wake first"),
         "waking"
     );
-    // No image phase and no image-pull failure: the ordinary error leaves the
-    // watch waiting for the ordinary offline outcome.
+    // Confirm the Supervisor answered the ordinary create failure, then verify
+    // no image phase or image-pull failure arrives over a short quiet window.
+    wait_for_worker_requests(&tokens, computer, 1).await;
     assert!(
-        tokio::time::timeout(Duration::from_secs(2), next_viewer_text(&mut viewer))
+        tokio::time::timeout(Duration::from_millis(150), next_viewer_text(&mut viewer))
             .await
             .is_err(),
         "an ordinary create failure ended the watch as an image pull failure"
@@ -2216,6 +2217,7 @@ async fn a_control_request_accepted_while_the_user_holds_the_screen_binds_the_cl
             run,
             request,
             take_control: true,
+            handled: None,
         },
     )
     .await;

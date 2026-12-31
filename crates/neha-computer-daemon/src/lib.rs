@@ -31,7 +31,7 @@ pub use neha_computer::*;
 pub use screen::{DesktopSettings, Desktops, ScreenAddress, ScreenError};
 pub use screen_driver::{DriverError, HeldInput, Pointer, ScreenDriver};
 
-#[cfg(all(test, unix))]
+#[cfg(test)]
 pub(crate) mod test_env {
     use std::ffi::OsString;
     use std::sync::OnceLock;

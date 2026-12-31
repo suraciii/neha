@@ -297,6 +297,25 @@ public class UpdateManifestTest {
         assertEquals(manifest.sha256(), restored.sha256());
     }
 
+    @Test
+    public void buildsApkUrlUnderConfiguredReleaseBaseAndParsesChannelPointer() {
+        UpdateManifest manifest = UpdateManifest.parse(
+            json("2026.12.4", 261200499, 24, "Neha-2026.12.4-release.apk", 8812544, SHA)
+        );
+        assertEquals(
+            "https://dl.example.com/releases/download/v2026.12.4/Neha-2026.12.4-release.apk",
+            manifest.apkUrl("https://dl.example.com/releases/")
+        );
+        assertEquals(
+            "2026.12.5-beta.1",
+            UpdateManifest.parseChannelPointerVersion(
+                "{\"schema_version\":1,\"channel\":\"beta\",\"version\":\"2026.12.5-beta.1\"}"
+            )
+        );
+        assertNull(UpdateManifest.parseChannelPointerVersion("{\"version\":\"0.1.0\"}"));
+        assertNull(UpdateManifest.parseChannelPointerVersion("not json"));
+    }
+
     private static String json(String version, long versionCode, int minSdk, String apk, long size, String sha256) {
         return "{\"version\":\"" + version + "\"," +
             "\"versionCode\":" + versionCode + "," +

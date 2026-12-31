@@ -87,6 +87,8 @@ async fn shared_bot_page_fixture() -> SharedBotPageFixture {
         run,
         acting: member_a_id,
         expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        space_id: String::new(),
+        hard_expires: None,
     });
     let response = http_client()
         .post(format!("{}/api/bot/pages", running.url()))
@@ -239,6 +241,8 @@ async fn a_departing_members_shared_page_loses_its_public_link_before_transfer()
         run,
         acting: member_id,
         expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        space_id: String::new(),
+        hard_expires: None,
     });
     let response = http_client()
         .post(format!("{}/api/bot/pages", running.url()))

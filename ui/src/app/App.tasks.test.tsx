@@ -165,7 +165,7 @@ function taskBarButton(bar: HTMLElement, label: string): HTMLButtonElement {
 }
 
 describe("App Tasks and Boards", () => {
-  it("tracks a Group root in place as a Draft Task, reveals the Group Board tab, and transitions Draft to Ready from ThreadView", async () => {
+  it("tracks a Group root in place as an In Progress Task, reveals the Group Board tab, and transitions Draft to Ready from ThreadView", async () => {
     const root = messageFixture("m1", "Original root text");
     const view = await openGroup({ messages: [root] });
     // A chat-only Group shows Chat and Threads, never Board noise.
@@ -186,7 +186,7 @@ describe("App Tasks and Boards", () => {
         {
           message: "m1",
           title: "Original root text",
-          state: "draft",
+          state: "in_progress",
           assignee: null,
           tags: [],
           needs: [],
@@ -238,9 +238,17 @@ describe("App Tasks and Boards", () => {
       ),
     );
 
-    // Moving Draft -> Ready directly from ThreadView's Task status bar calls task_set_state.
-    flush(() => fireEvent.click(button(view, "Ready · Start")));
-    await waitFor(() => expect(space.taskSetStates).toEqual([{ task: "t1", state: "ready" }]));
+    // Stepping In Progress -> Draft and Draft -> Ready from ThreadView's Task bar calls task_set_state.
+    flush(() => fireEvent.click(button(view, "Move to Draft")));
+    await waitFor(() => expect(space.taskSetStates).toEqual([{ task: "t1", state: "draft" }]));
+    const startButton = await waitFor(() => button(view, "Start"));
+    flush(() => fireEvent.click(startButton));
+    await waitFor(() =>
+      expect(space.taskSetStates).toEqual([
+        { task: "t1", state: "draft" },
+        { task: "t1", state: "ready" },
+      ]),
+    );
 
     // Switching to the Group's Board view renders the Task in its lane with its title.
     const boardTab = [
@@ -424,8 +432,10 @@ describe("App Tasks and Boards", () => {
     const completedBar = await waitFor(() => threadTaskBar(view, "t2"));
     expect(completedBar.textContent).toContain("Completed");
     flush(() => fireEvent.click(taskBarButton(completedBar, "Reopen Task")));
-    await waitFor(() => expect(space.taskReopens).toEqual(["t2"]));
-    await waitFor(() => expect(threadTaskBar(view, "t2").textContent).toContain("Ready"));
+    await waitFor(() =>
+      expect(space.taskSetStates).toContainEqual({ task: "t2", state: "in_progress" }),
+    );
+    await waitFor(() => expect(threadTaskBar(view, "t2").textContent).toContain("In progress"));
   });
 
   it("shows read-only Tasks without mutation controls", async () => {
@@ -697,7 +707,7 @@ describe("App Tasks and Boards", () => {
         {
           message: "m1",
           title: "Redesign the onboarding checklist",
-          state: "draft",
+          state: "in_progress",
           assignee: null,
           tags: [],
           needs: [],
@@ -709,8 +719,8 @@ describe("App Tasks and Boards", () => {
       expect(view.container.querySelector('[aria-label="Group view"]')).toBeTruthy(),
     );
 
-    // With 2 assignable Bots and no assignee yet, clicking "Ready · Start"
-    // inside ThreadView opens the guided editor and one submit assigns + starts.
+    // Park the unassigned Task into Draft, then clicking "Start" with 2 assignable
+    // Bots inside ThreadView opens the guided editor and one submit assigns + starts.
     const threadButton = (label: string) => {
       const pane = view.container.querySelector<HTMLElement>("#thread-pane");
       expect(pane).toBeTruthy();
@@ -721,9 +731,12 @@ describe("App Tasks and Boards", () => {
       expect(found, `no ${label} button inside #thread-pane`).toBeTruthy();
       return found!;
     };
-    flush(() => fireEvent.click(threadButton("Ready · Start")));
+    flush(() => fireEvent.click(threadButton("Move to Draft")));
+    await waitFor(() => expect(space.taskSetStates).toEqual([{ task: "t1", state: "draft" }]));
+    const startBtn = await waitFor(() => threadButton("Start"));
+    flush(() => fireEvent.click(startBtn));
     const dialog = await waitFor(() => taskForm());
-    expect(dialog.textContent).toContain("Ready · Start");
+    expect(dialog.textContent).toContain("Start");
     flush(() =>
       fireEvent.change(dialog.querySelector<HTMLSelectElement>('select[name="task_assignee"]')!, {
         target: { value: "b1" },
@@ -731,7 +744,12 @@ describe("App Tasks and Boards", () => {
     );
     fireEvent.submit(dialog.querySelector("form")!);
     await waitFor(() => expect(space.taskUpdates).toContainEqual({ task: "t1", assignee: "b1" }));
-    await waitFor(() => expect(space.taskSetStates).toEqual([{ task: "t1", state: "ready" }]));
+    await waitFor(() =>
+      expect(space.taskSetStates).toEqual([
+        { task: "t1", state: "draft" },
+        { task: "t1", state: "ready" },
+      ]),
+    );
 
     // Canceling the sole Task in place (via inline confirmation) hides the
     // auto-surfaced Group Board switch.

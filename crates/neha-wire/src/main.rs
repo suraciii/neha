@@ -28,6 +28,7 @@ fn main() {
         neha::record::ActionFinished,
         neha::record::ActionStarted,
         neha::record::ActionStatus,
+        neha::record::ApprovalApp,
         neha::record::ApprovalDecided,
         neha::record::ApprovalExpired,
         neha::record::ApprovalReason,
@@ -94,6 +95,9 @@ fn main() {
         neha::record::ComputerDeleted,
         neha::record::ComputerGrantAdded,
         neha::record::ComputerGrantRemoved,
+        neha::record::ComputerAppGrantSet,
+        neha::record::ComputerAppGrantRevoked,
+        neha::record::ComputerAppForegroundPolicySet,
         neha::record::Event,
         neha::record::EventData,
         neha::record::EventKind,
@@ -120,6 +124,8 @@ fn main() {
         neha::record::TaskUpdated,
         neha::record::TaskStateChanged,
         neha::record::TaskState,
+        neha::record::TaskTransitionSource,
+        neha_space_api::state::TaskStateTransition,
         neha::record::BoardCreated,
         neha::record::BoardUpdated,
         neha::record::BoardArchived,
@@ -465,6 +471,7 @@ fn main() {
         neha::error::ErrorCode,
         neha::usage::Usage,
         // The Space's projections.
+        neha_space_api::ScreenErrorCode,
         neha_space_api::bootstrap::SpaceBootstrap,
         neha_space_api::bootstrap::WebhookReachability,
         neha_space_api::catalog::CatalogRefresh,
@@ -497,6 +504,7 @@ fn main() {
         neha_space_api::state::ChatListEntry,
         neha_space_api::state::ChatView,
         neha_space_api::state::CanvasView,
+        neha_space_api::state::ComputerAppGrantView,
         neha_space_api::state::ComputerAccess,
         neha_space_api::state::ComputerView,
         neha_space_api::state::SshStatus,
@@ -530,6 +538,7 @@ fn main() {
         neha_space_api::channel::ChannelsResponse,
         neha_space_api::channel::TelegramAuthStarted,
         // The Control Plane's host DTOs.
+        neha_host_api::HostErrorCode,
         neha_host_api::RegistrationMode,
         neha_space_api::directory::DepartureImpact,
         neha_host_api::AcceptInvitationResponse,
@@ -649,6 +658,8 @@ fn main() {
         neha_space_api::responses::BotTemplatePublishResult,
         neha_space_api::responses::BotTemplateRevokeResult,
         neha_space_api::responses::BotTemplateStatusResult,
+        neha_space_api::responses::BotThreadListResult,
+        neha_space_api::responses::BotThreadSummary,
         neha_space_api::responses::CatalogModelMatch,
         neha_space_api::responses::CatalogVendor,
         neha_space_api::responses::FeatureFlagDetailView,
@@ -693,8 +704,9 @@ fn main() {
     use std::io::Write as _;
     writeln!(
         file,
-        "\n/** The protocol version this client states in its hello frame. */\nexport const PROTOCOL_VERSION = {};",
-        neha::surface::PROTOCOL_VERSION
+        "\n/** The protocol version this client states in its hello frame. */\nexport const PROTOCOL_VERSION = {};\n\n/** Stable error token emitted when a native desktop-app action yields to User activity. */\nexport const USER_ACTIVE_ERROR_CODE = {:?};",
+        neha::surface::PROTOCOL_VERSION,
+        neha::computer::USER_ACTIVE_ERROR_CODE,
     )
     .unwrap_or_else(|error| panic!("cannot write {}: {error}", surface.display()));
 
@@ -761,8 +773,12 @@ fn export_endpoints(dir: &str) {
 
     let host: &[EndpointRoute] = neha_host_api::with_host_endpoints!(paths);
     let space: &[EndpointRoute] = neha_space_api::with_space_endpoints!(paths);
-    let groups: [(&str, &[EndpointRoute]); 2] =
-        [("hostEndpoints", host), ("spaceEndpoints", space)];
+    let push_relay: &[EndpointRoute] = neha::with_push_relay_endpoints!(paths);
+    let groups: [(&str, &[EndpointRoute]); 3] = [
+        ("hostEndpoints", host),
+        ("spaceEndpoints", space),
+        ("pushRelayEndpoints", push_relay),
+    ];
 
     write_typescript_endpoints(dir, &groups);
     let root = endpoint_root();
@@ -858,7 +874,9 @@ fn write_desktop_endpoints(root: &std::path::Path, groups: &[(&str, &[EndpointRo
         }
         source.push_str("});\n");
     }
-    source.push_str("\nmodule.exports = Object.freeze({ hostEndpoints, spaceEndpoints });\n");
+    source.push_str(
+        "\nmodule.exports = Object.freeze({ hostEndpoints, spaceEndpoints, pushRelayEndpoints });\n",
+    );
     write_generated(
         &root.join("apps/desktop/src/generated/endpoints.js"),
         &source,
@@ -879,13 +897,17 @@ fn write_android_endpoints(root: &std::path::Path, groups: &[(&str, &[EndpointRo
         "    private Endpoints() {}\n",
     ));
     for &(group, routes) in groups {
-        let (label, scope) = if group == "hostEndpoints" {
-            ("Host", "Host")
-        } else {
-            ("Space", "Space")
+        let (doc, scope) = match group {
+            "hostEndpoints" => ("Host routes.", "Host"),
+            "spaceEndpoints" => ("Space routes.", "Space"),
+            "pushRelayEndpoints" => (
+                "Push Relay sub-routes relative to Host.PUSH_RELAY.",
+                "PushRelay",
+            ),
+            other => panic!("unknown endpoint group {other}"),
         };
         source.push_str(&format!(
-            "\n    /** {label} routes. */\n    static final class {scope} {{\n        private {scope}() {{}}\n"
+            "\n    /** {doc} */\n    static final class {scope} {{\n        private {scope}() {{}}\n"
         ));
         for &(key, path, _) in routes {
             source.push_str(&format!(

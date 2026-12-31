@@ -382,11 +382,11 @@ pub(super) fn threaded_context_prompt(container: &str, subagent: bool) -> String
             "Keep casual chat replies short (usually 1–3 sentences) and match the depth needed \
              for design or planning discussions without repeating others or summarizing the whole \
              Thread. Keep quick questions and one-off lookups as ordinary Threads; when a Thread \
-             grows into multi-turn design alignment, a concrete deliverable, or a \
-             tracking/delegation request, call `task_attach` in place with a concise readable \
-             `title` (`state=\"draft\"` while aligning, `state=\"ready\"` once delegated) rather \
-             than asking the User to fill out a form, and read the `neha:doc` reference \
-             `collaboration` for Task rules."
+             grows into real work, multi-turn design, or a tracked deliverable, call \
+             `task_attach` in place with a concise readable `title` (defaults to `in_progress`; \
+             pass `state=\"draft\"` only to park for later, or `state=\"ready\"` to hand off to \
+             another Bot) rather than asking the User to fill out a form, and read the `neha:doc` \
+             reference `collaboration` for Task rules."
         };
         format!(
             "\n\n{container} context: use `canvas_read` / `canvas_edit` for the {container}'s \
@@ -693,7 +693,9 @@ pub(super) fn multi_computer_prompt(
         "\nOmit `computer` to act on your Home Computer (or on the sole granted Local Computer \
          with app control for `app_*` tools). Pass `computer` (exact name or ID) to act on a \
          Granted Computer. Call `list_computers` to check live online status and capabilities. \
-         Filesystems are separate; use `transfer_file` to copy files between Computers.",
+         Filesystems are separate; use `transfer_file` to copy files between Computers. \
+         If a requested Computer is offline or unavailable, report that honestly instead of \
+         substituting another Computer's results.",
     );
     Some(text)
 }

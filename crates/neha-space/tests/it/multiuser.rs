@@ -770,6 +770,8 @@ fn group_bot_token(fixture: &GroupFixture, bot: Id, run: Id) -> String {
             run,
             acting: fixture.owner_id,
             expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            space_id: String::new(),
+            hard_expires: None,
         })
 }
 
@@ -836,6 +838,8 @@ fn delete_bot_token(fixture: &GroupFixture, bot: Id, chat: Id, _run: Id) -> (Str
             run,
             acting: fixture.owner_id,
             expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+            space_id: String::new(),
+            hard_expires: None,
         });
     (token, run)
 }

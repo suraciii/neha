@@ -25,28 +25,35 @@ function emit(kind: EventKind, seq: number, data: Record<string, unknown>) {
   } as unknown as RecordEvent);
 }
 
-// What a Chat at rest shows. A background Subagent must leave all of it alone.
+// What a Chat at rest shows. Background work must leave all of it alone.
 function expectIdle(view: View) {
-  expect(view.container.querySelector(".chat__stop")).toBeNull();
-  expect(view.container.querySelector(".chat__state")).toBeNull();
+  expect(
+    view.container.querySelector('header button[aria-label="Stop work in this chat"]'),
+  ).toBeNull();
+  expect(view.container.querySelector("[data-jobline]")).toBeNull();
+  expect(view.container.querySelector('header [role="status"]')).toBeNull();
   expect(view.container.querySelector(".activity")).toBeNull();
   expect(view.container.querySelector(".composer__queue")).toBeNull();
   expect(view.container.querySelector(".composer__pending")).toBeNull();
 }
 
-// A live background Subagent leaves the Chat at rest, but the reader can still
-// stop the subtree that keeps it alive.
-function expectBackground(view: View) {
-  expect(view.container.querySelector(".chat__stop")).not.toBeNull();
-  expect(view.container.querySelector(".chat__state")).toBeNull();
+// A live background unit adds one work row with Stop, while the Chat header
+// stays at rest and no internal panel or title appears.
+function expectBackground(view: View, label = "Working…") {
+  const row = view.container.querySelector<HTMLElement>('[data-jobline="work"]');
+  expect(row?.textContent).toContain(label);
+  expect(row?.querySelector("button")).not.toBeNull();
+  expect(
+    view.container.querySelector('header button[aria-label="Stop work in this chat"]'),
+  ).toBeNull();
+  expect(view.container.querySelector('header [role="status"]')).toBeNull();
   expect(view.container.querySelector(".activity")).toBeNull();
   expect(view.container.querySelector(".composer__queue")).toBeNull();
   expect(view.container.querySelector(".composer__pending")).toBeNull();
 }
 
-// A live Subagent Run changes the Chat header without a roster read.
-describe("Subagent background", () => {
-  it("adds a working Subagent and removes it when the Run ends", async () => {
+describe("background work", () => {
+  it("shows one work row through queued, running, and a second turn, then clears", async () => {
     const view = await openChat();
     const chat = space.chat.id;
     expectIdle(view);
@@ -62,8 +69,9 @@ describe("Subagent background", () => {
       subagent_parent: "r1",
       input: "Find X",
     });
-    await waitFor(() => expect(view.container.textContent).toContain("Research · Queued"));
-    expectBackground(view);
+    await waitFor(() => expectBackground(view, "Queued"));
+    expect(view.container.textContent).not.toContain("Research");
+    expect(view.container.querySelector(".chat__background")).toBeNull();
 
     emit("neha.run.started", 11, {
       run: "sub1",
@@ -73,13 +81,9 @@ describe("Subagent background", () => {
       message: "m1",
       subagent: "s1",
     });
-    // A started event names no title: the page keeps the queued event's one.
-    await waitFor(() => expect(view.container.textContent).toContain("Research · Working"));
-    expectBackground(view);
+    await waitFor(() => expectBackground(view, "Working…"));
 
-    // A second turn queues behind the working one. The line keeps the Run it
-    // names and its state: waiting outranks running, and running outranks a
-    // newer queued turn.
+    // A second turn queues behind the working one: running still wins.
     emit("neha.run.queued", 13, {
       run: "sub1b",
       chat,
@@ -92,25 +96,14 @@ describe("Subagent background", () => {
       subagent_parent: "r1",
       input: "Find X again",
     });
-    await waitFor(() => expect(view.container.textContent).toContain("Research · Working"));
-    expect(view.container.textContent).not.toContain("Research · Queued");
-    expectBackground(view);
-    flush(() =>
-      fireEvent.click(view.container.querySelector<HTMLButtonElement>(".chat__background")!),
-    );
-    await waitFor(() => {
-      const row = document.querySelector(".chat__background-panel [data-subagent='s1']");
-      expect(row?.querySelector(".chat__agent-title")?.textContent).toBe("Research");
-      // The row names its state; it carries no isolated dot before it.
-      expect(row?.querySelector(".chat__agent-status")?.textContent).toBe("Working");
-    });
+    await waitFor(() => expectBackground(view, "Working…"));
+    expect(view.container.textContent).not.toContain("Queued");
 
     emit("neha.run.finished", 12, { run: "sub1", status: "succeeded" });
-    await waitFor(() => expect(view.container.textContent).not.toContain("Research · Working"));
-    expectIdle(view);
+    await waitFor(() => expectIdle(view));
   });
 
-  it("keeps an idle Chat idle through a Subagent's approval wait and failed end", async () => {
+  it("keeps an idle Chat idle through a background approval wait and failed end", async () => {
     const view = await openChat();
     const chat = space.chat.id;
     expectIdle(view);
@@ -135,11 +128,10 @@ describe("Subagent background", () => {
       message: "m1",
       subagent: "s2",
     });
-    await waitFor(() => expect(view.container.textContent).toContain("Research · Working"));
-    expectBackground(view);
+    await waitFor(() => expectBackground(view, "Working…"));
 
-    // The child asks to run a tool. Its Card is the one thing a Subagent may
-    // add to the stream; the Chat itself stays idle and offers no Stop.
+    // The child asks to run a tool. Its Card is the one thing it may add to
+    // the stream; the work row becomes the gray approval jump.
     emit("neha.approval.requested", 22, {
       approval: "a-sub",
       run: "sub2",
@@ -157,8 +149,16 @@ describe("Subagent background", () => {
       reason: "first_use_local",
     });
     await waitFor(() => expect(view.container.querySelector(".approval")).toBeTruthy());
-    await waitFor(() => expect(view.container.textContent).toContain("Research · Waiting"));
-    expectBackground(view);
+    const row = await waitFor(() => {
+      const found = view.container.querySelector<HTMLElement>('[data-jobline="wait"]');
+      if (!found) throw new Error("no approval work row");
+      return found;
+    });
+    expect(row.textContent).toContain("Approval needed");
+    expect(row.querySelector("button")).toBeTruthy();
+    expect(
+      view.container.querySelector('header button[aria-label="Stop work in this chat"]'),
+    ).toBeNull();
 
     emit("neha.approval.decided", 23, {
       approval: "a-sub",
@@ -168,18 +168,16 @@ describe("Subagent background", () => {
       user: "u1",
       rule: null,
     });
-    await waitFor(() => expect(view.container.textContent).toContain("Research · Working"));
-    expectBackground(view);
+    await waitFor(() => expectBackground(view, "Working…"));
 
     // The child fails. Nothing of its failure reaches the Chat: no failed
     // header mark, no failed Activity card, no Composer notice.
     emit("neha.run.finished", 24, { run: "sub2", status: "failed", error: "the tool refused" });
-    await waitFor(() => expect(view.container.textContent).not.toContain("Research · Working"));
-    expectIdle(view);
+    await waitFor(() => expectIdle(view));
   });
 
-  it("keeps a reloaded Chat idle with an active Subagent and clears it on the end", async () => {
-    // A Snapshot names a Subagent already working when the page loads.
+  it("keeps a reloaded Chat idle with active background work and clears it on the end", async () => {
+    // A Snapshot names background work already running when the page loads.
     space.chats = [
       {
         ...space.chats[0]!,
@@ -189,11 +187,9 @@ describe("Subagent background", () => {
       },
     ];
     const view = await openChat();
-    await waitFor(() => expect(view.container.textContent).toContain("Reloaded Research"));
-    expectBackground(view);
+    await waitFor(() => expectBackground(view, "Working…"));
+    expect(view.container.textContent).not.toContain("Reloaded Research");
 
-    // A started event names no title: the page keeps the one the snapshot
-    // carried instead of falling back to a bare "Subagent".
     emit("neha.run.started", 31, {
       run: "sub3",
       chat: space.chat.id,
@@ -202,20 +198,14 @@ describe("Subagent background", () => {
       message: "m1",
       subagent: "s3",
     });
-    await waitFor(() =>
-      expect(view.container.querySelector(".chat__background-item")?.textContent).toBe(
-        "Reloaded Research · Working",
-      ),
-    );
-    expectBackground(view);
+    await waitFor(() => expectBackground(view, "Working…"));
 
     emit("neha.run.finished", 30, { run: "sub3", status: "succeeded" });
-    await waitFor(() => expect(view.container.textContent).not.toContain("Reloaded Research"));
-    expectIdle(view);
+    await waitFor(() => expectIdle(view));
     expect(element(view, ".chat__name-text").textContent).toBe(space.bot.name);
   });
 
-  it("keeps Stop reachable for a live Subagent after the main Run failed", async () => {
+  it("stops a live background unit from the work row after the main Run failed", async () => {
     space.statuses["h1"] = "failed";
     const view = await openChat();
     const chat = space.chat.id;
@@ -239,13 +229,32 @@ describe("Subagent background", () => {
       message: "m1",
       subagent: "s-live",
     });
-    await waitFor(() => expect(view.container.querySelector(".chat__stop")).not.toBeNull());
+    await waitFor(() => {
+      const row = view.container.querySelector<HTMLElement>('[data-jobline="work"]');
+      expect(row?.textContent).toContain("Working…");
+      expect(row?.querySelector("button")).not.toBeNull();
+    });
     space.runs["sub-live"] = { status: "running" };
-    flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".chat__stop")));
-    await waitFor(() => expect(space.stoppedRuns).toContain("sub-live"));
+    space.chats = [
+      {
+        ...space.chats[0]!,
+        background: [
+          {
+            subagent: "s-live",
+            title: "Research",
+            status: "running",
+            run: "sub-live",
+            can_stop: true,
+          },
+        ],
+      },
+    ];
+    flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".chat__job-stop")));
+    await waitFor(() => expect(space.stoppedSubagents).toContain("s-live"));
+    expect(space.stoppedRuns).not.toContain("sub-live");
   });
 
-  it("keeps a failed Run's card in the stream while a live Subagent keeps Stop", async () => {
+  it("keeps a failed Run's card in the stream while live background work keeps Stop", async () => {
     space.statuses["h1"] = "failed";
     space.activeRuns["h1"] = null;
     space.chats = [
@@ -296,15 +305,83 @@ describe("Subagent background", () => {
     };
 
     const view = await openChat();
-    await waitFor(() =>
-      expect(view.container.querySelector(".chat__stream .activity--failed")).toBeTruthy(),
-    );
+    await waitFor(() => expect(view.container.querySelector('[data-run="r-main"]')).toBeTruthy());
     // The stream shows the failed main Run once; the live strip holds only the
     // work that can still be stopped.
-    expect(view.container.querySelectorAll(".activity")).toHaveLength(1);
-    expect(view.container.querySelector(".chat__live .activity")).toBeNull();
-    expect(view.container.querySelector(".chat__live .chat__jobline--work")).toBeTruthy();
-    expect(view.container.querySelector(".chat__live .chat__stop")).toBeTruthy();
+    expect(view.container.querySelectorAll("[data-run]")).toHaveLength(1);
+    expect(view.container.querySelector('[data-jobline="work"] [data-run]')).toBeNull();
+    expect(view.container.querySelector('[data-jobline="work"]')).toBeTruthy();
+    expect(view.container.querySelector('[data-jobline="work"] button')).toBeTruthy();
+  });
+
+  it("returns focus to the composer when the work row ends without clearing the draft", async () => {
+    const view = await openChat();
+    const input = element<HTMLTextAreaElement>(view, ".composer__input");
+    flush(() => fireEvent.input(input, { target: { value: "Keep this draft" } }));
+    emit("neha.run.queued", 50, {
+      run: "sub-focus",
+      chat: space.chat.id,
+      bot: "b1",
+      command: "sub-focus",
+      message: "m1",
+      origin: "subagent",
+      subagent: "s-focus",
+      subagent_title: "Research",
+      subagent_parent: "r1",
+      input: "Find X",
+    });
+    emit("neha.run.started", 51, {
+      run: "sub-focus",
+      chat: space.chat.id,
+      bot: "b1",
+      command: "sub-focus",
+      message: "m1",
+      subagent: "s-focus",
+    });
+    await waitFor(() => expectBackground(view, "Working…"));
+    const stop = element<HTMLButtonElement>(view, '[data-jobline="work"] button');
+    stop.focus();
+    expect(document.activeElement).toBe(stop);
+
+    emit("neha.run.finished", 52, { run: "sub-focus", status: "succeeded" });
+    await waitFor(() => expect(view.container.querySelector("[data-chat-live]")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(input));
+    expect(input.value).toBe("Keep this draft");
+  });
+
+  it("does not move focus to the composer when the work row ends in reading state", async () => {
+    const view = await openChat();
+    const input = element<HTMLTextAreaElement>(view, ".composer__input");
+    (document.activeElement as HTMLElement | null)?.blur();
+    expect(document.activeElement).toBe(document.body);
+    emit("neha.run.queued", 60, {
+      run: "sub-reading",
+      chat: space.chat.id,
+      bot: "b1",
+      command: "sub-reading",
+      message: "m1",
+      origin: "subagent",
+      subagent: "s-reading",
+      subagent_title: "Research",
+      subagent_parent: "r1",
+      input: "Find X",
+    });
+    emit("neha.run.started", 61, {
+      run: "sub-reading",
+      chat: space.chat.id,
+      bot: "b1",
+      command: "sub-reading",
+      message: "m1",
+      subagent: "s-reading",
+    });
+    await waitFor(() => expectBackground(view, "Working…"));
+    expect(document.activeElement).toBe(document.body);
+
+    emit("neha.run.finished", 62, { run: "sub-reading", status: "succeeded" });
+    await waitFor(() => expect(view.container.querySelector("[data-chat-live]")).toBeNull());
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(document.activeElement).toBe(document.body);
+    expect(input.value).toBe("");
   });
 });
 
@@ -316,7 +393,7 @@ describe("an unavailable Chat with no Messages", () => {
     const view = renderApp();
     await waitFor(() => expect(element(view, ".chat__unavailable")).toBeTruthy());
     expect(view.container.querySelector("form.composer")).toBeNull();
-    const empty = element(view, ".chat__empty");
+    const empty = await waitFor(() => element(view, ".chat__empty"));
     expect(empty.querySelector(".chat__empty-avatar .bav")).toBeTruthy();
     expect(empty.querySelector("button")).toBeNull();
     expect(empty.querySelector("h2")).toBeNull();

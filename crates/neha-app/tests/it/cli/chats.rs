@@ -402,3 +402,61 @@ async fn chat_send_json_group_reads_its_reply_from_the_conversation() {
     assert_eq!(value["runs"][0]["reply_text"], "Group reply.");
     space.abort();
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn thread_list_without_a_container_asks_for_a_group_or_board() {
+    let (url, _commands, space) = fake_space(|_| Ok(json!({})));
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = fake_credential(directory.path(), &url);
+
+    let output = cli(&home, &credential, &["thread", "list"]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("choose a Group or --board"),
+        "unexpected stderr: {stderr}"
+    );
+    space.abort();
+}
+
+#[test]
+fn bot_shell_thread_list_and_read_reject_group_and_board_with_builtin_guidance() {
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = directory.path().join("credential.json");
+    let group = Id::new();
+    let thread = Id::new();
+    let environment = [
+        ("NEHA_BOT_TOKEN", "run-token"),
+        ("NEHA_SPACE_URL", "http://127.0.0.1:1"),
+        ("NEHA_CHAT", "0190a5d0-0000-7000-8000-000000000001"),
+    ];
+    for arguments in [
+        vec!["thread", "list", &group.to_string()],
+        vec!["thread", "list", "--group", &group.to_string()],
+        vec!["thread", "list", "--board", &group.to_string()],
+        vec![
+            "thread",
+            "read",
+            &thread.to_string(),
+            "--group",
+            &group.to_string(),
+        ],
+        vec![
+            "thread",
+            "read",
+            &thread.to_string(),
+            "--board",
+            &group.to_string(),
+        ],
+    ] {
+        let output = cli_with_env(&home, &credential, &arguments, &environment);
+        assert!(!output.status.success(), "{arguments:?} must be refused");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("built-in group_read"),
+            "{arguments:?}: {stderr}"
+        );
+    }
+}

@@ -459,7 +459,7 @@ test("an aborted withAbort attaches rejection handling before throwing", async (
 test("a late load rejection after the render deadline stays handled", async () => {
   const clock = fakeClock();
   let pending = [item(SLOW_PAGE)];
-  const { poller, session, windows, logs } = makePoller({
+  const { poller, windows, logs } = makePoller({
     clock,
     behavior: (index) =>
       index === 0

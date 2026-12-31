@@ -64,12 +64,12 @@ pub(crate) use log::plan_flushed_note;
 pub use mcp::{
     COMPUTER_MCP_DISCOVERY_BUDGET, COMPUTER_MCP_STARTUP_BUDGET, ComputerMcpSource, ExposedMcpTool,
     LOAD_DEFINITIONS_MAX_BYTES, MAX_MCP_DESCRIPTION_BYTES, MAX_MCP_SCHEMA_BYTES, McpCatalog,
-    NEHA_GROUP_SUMMARY, PendingComputerMcp, ToolCatalog, computer_mcp_exposed_tools,
-    mcp_call_identity_matches, validate_mcp_gateway_arguments,
+    NEHA_CHAT_GROUP_SUMMARY, NEHA_GROUP_SUMMARY, PendingComputerMcp, ToolCatalog,
+    computer_mcp_exposed_tools, mcp_call_identity_matches, validate_mcp_gateway_arguments,
 };
 pub use mcp_url::check_mcp_url_for_log;
 #[cfg(feature = "test-support")]
-pub use pause::{memory_pause, subagent_pause};
+pub use pause::{memory_pause, replay_pause, subagent_pause};
 pub use preflight::PAYMENT_CARD_HTTP_REFUSAL;
 pub use recorder::{DEFAULT_STEER_PREEMPT_DEBOUNCE, RunRecorder, deliveries_in_thread};
 pub use state::{ActionIdentity, CallIndex, InstructionState, TrustedMcp};

@@ -383,7 +383,6 @@ COMMAND_SHARED_MODULES: frozenset[str] = frozenset({
     "landing",
     "management",
     "mcp_discovery",
-    "mcp_url_plugin",
     "member_leave",
     "plane",
     "public_links",

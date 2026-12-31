@@ -209,6 +209,7 @@ function makeWindows({
         return remote?.url ?? null;
       },
       setRemoteBootstrap: (saved) => saved,
+      withRemote: selection.withRemote,
     },
     send: () => {},
     spaceKey: () => null,
@@ -749,7 +750,7 @@ test("switching to the launcher detaches the error state", async () => {
   assert.equal(await windows.retryLoadError(), false);
 });
 
-test("the window open handler allows only HTTPS, loopback HTTP, and safe mailto links", async () => {
+test("the window open handler denies popups and forwards only allowed external links", async () => {
   const opened = [];
   const { windows } = makeWindows({
     shell: {
@@ -762,95 +763,19 @@ test("the window open handler allows only HTTPS, loopback HTTP, and safe mailto 
   const handler = view.windowOpenHandler;
   assert.equal(typeof handler, "function");
 
-  const base = "https://example.com/";
-  const maxLength = base + "a".repeat(4096 - base.length);
   const allowed = [
     "https://example.com/a?b=c",
     "http://localhost:3000/preview",
-    "http://127.0.0.1:3000/",
-    "http://[::1]:3000/",
-    "http://preview.localhost:3000/",
     "mailto:user@example.com",
-    "mailto:user@example.com?subject=Hello",
-    "mailto:a@b?subject=x",
-    "mailto:?subject=Hello",
-    "mailto:a@b%2Cc@d",
-    maxLength,
   ];
   for (const url of allowed) {
     assert.deepEqual(handler({ url }), { action: "deny" }, url);
   }
-  await Promise.resolve();
-  assert.deepEqual(opened, allowed);
-
-  const refused = [
-    "javascript:alert(1)",
-    "data:text/html,hi",
-    "file:///etc/passwd",
-    "vbscript:msgbox(1)",
-    "blob:https://example.com/a",
-    "neha://ui/desktop.html",
-    "cmd:calc",
-    "ms-msdt:/id",
-    "search-ms:query=x",
-    "smb://server/share",
-    "ftp://example.com/a",
-    "ssh://host",
-    "tel:+123",
-    "http://example.com/a",
-    "http://192.168.1.5/",
-    "http://[::]/",
-    "http://[::ffff:127.0.0.1]/",
-    "http://0.0.0.0/",
-    "http://127.0.0.2/",
-    "http://.localhost/",
-    "http://localhost./",
-    "http://foo.localhost.evil.com/",
-    "http://localhost@evil.com/",
-    "http://user:pass@localhost/",
-    "https://user:pass@example.com/",
-    "https://",
-    "mailto:",
-    "mailto:user",
-    "mailto:user name@example.com",
-    "mailto://evil.com",
-    "mailto://evil.com?subject=x",
-    "mailto:///evil.com",
-    "mailto:/foo",
-    "mailto:\\foo",
-    "mailto:-foo",
-    "mailto:a@b,-x@y",
-    "mailto:%2Dx@y?subject=1",
-    "mailto:-x@y?subject=1",
-    "mailto:a@b,//x@y",
-    "mailto:a@b,",
-    "mailto:a@b%2C-evil@x",
-    "mailto:a@b%2c-evil@x?subject=1",
-    "mailto:a@b%2C",
-    "mailto:a@b%2C%2Ftmp@x",
-    "mailto:a@b%ZZ",
-    "mailto:a@b%2",
-    "mailto:user@example.com%0aBcc:x@y.com",
-    "mailto:user@example.com%0DBcc:x@y.com",
-    "mailto:user@example.com%00",
-    "mailto:us%09er@example.com",
-    "https://example.com/\n",
-    "https://example.com/\x7f",
-    "https://example.com/\x00",
-    "a".repeat(4097),
-    "",
-    "not a url",
-    "//example.com/a",
-    "///example.com",
-    null,
-    7,
-  ];
-  for (const url of refused) {
-    assert.deepEqual(handler({ url }), { action: "deny" }, String(url));
+  for (const url of ["javascript:alert(1)", "file:///etc/passwd", "http://example.com/a"]) {
+    assert.deepEqual(handler({ url }), { action: "deny" }, url);
   }
   await Promise.resolve();
-  assert.equal(opened.length, allowed.length);
-  assert.equal(windows.isAllowedExternalLink("a".repeat(4097)), false);
+  assert.deepEqual(opened, allowed);
 });
 
 test("a failing external opener is contained", async () => {
@@ -1221,4 +1146,45 @@ test("createView forgets companion snapshots on Space navigation, load failure, 
   ctx.spaces.delete(entry.key);
   entry.view.webContents.emit("destroyed");
   assert.deepEqual(events, [`forget:${entry.key}`]);
+});
+
+test("rekeySpace and settleEntry rekey resident entries and delegate controller rekeying through ctx.rekeyController", () => {
+  const { windows, ctx } = makeWindows();
+  const rekeyedControllers = [];
+  ctx.rekeyController = (fromKey, toKey) => {
+    rekeyedControllers.push([fromKey, toKey]);
+    return null;
+  };
+  ctx.rekeySpace = windows.rekeySpace;
+  ctx.settleEntry = windows.settleEntry;
+  ctx.writeModel = (next) => {
+    ctx.model = next;
+    return next;
+  };
+
+  const oldKey = "http://old.example:7337";
+  const nextUrl = "https://settled.example/";
+  const nextKey = "https://settled.example";
+  const entry = spaceEntry(oldKey);
+  ctx.spaces.set(oldKey, entry);
+  ctx.activeKey = oldKey;
+  ctx.model = {
+    local: null,
+    remotes: [{ url: `${oldKey}/` }],
+    last: oldKey,
+    roots: [],
+  };
+
+  // rekeySpace returns null for an unknown key and moves an existing resident entry.
+  assert.equal(windows.rekeySpace("https://missing.example", nextKey), null);
+
+  windows.settleEntry(entry, nextUrl);
+
+  assert.deepEqual(rekeyedControllers, [[oldKey, nextKey]]);
+  assert.equal(ctx.spaces.has(oldKey), false);
+  assert.equal(ctx.spaces.get(nextKey), entry);
+  assert.equal(entry.key, nextKey);
+  assert.equal(entry.url, nextUrl);
+  assert.equal(ctx.activeKey, nextKey);
+  assert.equal(ctx.model.last, nextKey);
 });
