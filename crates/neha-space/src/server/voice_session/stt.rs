@@ -1014,8 +1014,10 @@ impl Conversation {
             self.utterance.tail_deadline = None;
             if text.trim().is_empty() {
                 self.utterance.reset();
-                self.acknowledge_empty_transcript().await;
-                self.settle_listening().await;
+                if !matches!(self.state, Some("speaking" | "thinking" | "working")) {
+                    self.acknowledge_empty_transcript().await;
+                    self.settle_listening().await;
+                }
                 return;
             }
             if self.state == Some("speaking") {
@@ -1157,8 +1159,10 @@ impl Conversation {
             self.acknowledge_empty_transcript().await;
             self.settle_listening().await;
         } else if self.utterance.continuation_open {
-            self.utterance.continuation_open = false;
             self.utterance.reset();
+            if matches!(self.state, Some("speaking" | "thinking" | "working")) {
+                return;
+            }
             self.acknowledge_empty_transcript().await;
             self.settle_listening().await;
         }

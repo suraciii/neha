@@ -59,8 +59,7 @@ pub fn cross_container_read_allowed(
     }
     if run.origin != RunOrigin::Automation
         || run.quiet
-        || run.external_taint == Some(true)
-        || super::taint::watcher_trigger(run)
+        || super::taint::known_run_external_tainted(state, run) != Some(false)
     {
         return false;
     }

@@ -648,3 +648,126 @@ fn a_closed_1to1_chat_refuses_its_own_library_read_as_closed() {
         Err(CONTAINER_CLOSED_REFUSAL)
     );
 }
+
+#[test]
+fn an_active_schedule_enforces_live_external_taint_and_fails_closed_on_cold_evidence() {
+    let mut fixture = space();
+    let work = Id::new();
+    fixture.state.automation.insert(
+        work,
+        automation(work, fixture.bot, fixture.chat, fixture.owner, schedule()),
+    );
+    let mut scheduled = run_view(
+        Id::new(),
+        fixture.chat,
+        fixture.bot,
+        fixture.owner,
+        RunOrigin::Automation,
+        false,
+    );
+    scheduled.origin_automation = Some(work);
+    scheduled.external_taint = None;
+
+    let finished_action = |tool: &str, arguments: serde_json::Value| {
+        let mut action: crate::state::ActionView = serde_json::from_value(json!({
+            "id": Id::new(),
+            "step": 1,
+            "tool": tool,
+            "arguments": arguments,
+            "status": "succeeded",
+            "output": "ok",
+            "truncated": false,
+            "omitted_bytes": 0,
+        }))
+        .unwrap();
+        action.finished = true;
+        action
+    };
+
+    // An active Schedule with a finished clean Space-internal read stays allowed.
+    let mut clean = scheduled.clone();
+    clean.actions.push(finished_action(
+        "group_read",
+        json!({"group": fixture.group}),
+    ));
+    assert!(cross_container_read_allowed(
+        &fixture.state,
+        fixture.bot,
+        fixture.owner,
+        fixture.chat,
+        &clean
+    ));
+    assert_eq!(
+        resolve_readable_target_container(&fixture.state, &clean, Some(fixture.group), false),
+        Ok(fixture.group)
+    );
+
+    // A finished open-web read taints the active Schedule mid-run.
+    let mut web_tainted = clean.clone();
+    web_tainted.actions.push(finished_action(
+        neha::tool::WEB_FETCH,
+        json!({"url": "https://example.com"}),
+    ));
+    assert!(!cross_container_read_allowed(
+        &fixture.state,
+        fixture.bot,
+        fixture.owner,
+        fixture.chat,
+        &web_tainted
+    ));
+    assert_eq!(
+        resolve_readable_target_container(&fixture.state, &web_tainted, Some(fixture.group), false),
+        Err(NO_SUCH_READABLE_CONTAINER)
+    );
+
+    // A succeeded Library Page read via space_read_context taints the active Schedule.
+    let mut page_tainted = clean.clone();
+    page_tainted.actions.push(finished_action(
+        neha::tool::SPACE_READ_CONTEXT,
+        json!({"page": Id::new()}),
+    ));
+    assert!(!cross_container_read_allowed(
+        &fixture.state,
+        fixture.bot,
+        fixture.owner,
+        fixture.chat,
+        &page_tainted
+    ));
+    assert_eq!(
+        resolve_readable_target_container(
+            &fixture.state,
+            &page_tainted,
+            Some(fixture.group),
+            false
+        ),
+        Err(NO_SUCH_READABLE_CONTAINER)
+    );
+
+    // An evicted consumed delivery leaves external taint cold (None) and fails closed.
+    let evicted_child = Id::new();
+    fixture.state.replies.insert(
+        clean.id,
+        vec![neha::record::RunReply {
+            run: clean.id,
+            step: 1,
+            consumed_steers: Vec::new(),
+            consumed_deliveries: vec![evicted_child],
+            content: None,
+            calls: Vec::new(),
+            usage: None,
+            decision: None,
+            web_activities: Vec::new(),
+        }],
+    );
+    assert!(!cross_container_read_allowed(
+        &fixture.state,
+        fixture.bot,
+        fixture.owner,
+        fixture.chat,
+        &clean
+    ));
+    assert_eq!(
+        resolve_readable_target_container(&fixture.state, &clean, Some(fixture.group), false),
+        Err(NO_SUCH_READABLE_CONTAINER)
+    );
+}
