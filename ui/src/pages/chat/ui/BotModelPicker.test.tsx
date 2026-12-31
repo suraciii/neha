@@ -680,11 +680,11 @@ describe("BotModelPicker", () => {
     const labels = levelRows(surface).map(
       (row) => row.querySelector(".bot-model__name")?.textContent,
     );
-    expect(labels).toEqual(["Turn thinking off", "Low", "Medium", "High"]);
+    expect(labels).toEqual(["Off", "Low", "Medium", "High"]);
     const checks = levelRows(surface).filter((row) => row.querySelector(".bot-model__check"));
     expect(checks).toHaveLength(1);
     expect(checks[0]?.querySelector(".bot-model__name")?.textContent).toBe("Medium");
-    expect(settingsSwitch(surface, "Follow default thinking")?.checked).toBe(true);
+    expect(settingsSwitch(surface, "Follow default thinking level")?.checked).toBe(true);
 
     const high = levelRow(surface, "High");
     flush(() => fireEvent.click(rowInput(high)));
@@ -718,7 +718,8 @@ describe("BotModelPicker", () => {
     // Turning following back on leaves the layer open; turning it off pins
     // the level the default resolves to.
     flush(() => fireEvent.click(surface.querySelector<HTMLButtonElement>(".bot-model__think")!));
-    const follow = () => settingsSwitch(surface, "Follow default thinking") as HTMLInputElement;
+    const follow = () =>
+      settingsSwitch(surface, "Follow default thinking level") as HTMLInputElement;
     flush(() => fireEvent.click(follow()));
     expect(onThinking).toHaveBeenLastCalledWith("");
     expect(follow().checked).toBe(true);
@@ -1121,7 +1122,7 @@ describe("BotModelPicker", () => {
     expect(second.open).toBeUndefined();
   });
 
-  it("uses short Chinese effort words and names the long list in plain language", async () => {
+  it("uses one Chinese thinking-level vocabulary in the segmented control and the long list", async () => {
     setLocale("zh-CN");
     flush();
     renderPicker({
@@ -1134,14 +1135,14 @@ describe("BotModelPicker", () => {
     const items = [
       ...surface.querySelectorAll<HTMLButtonElement>(".bot-model__segmented .segmented__item"),
     ];
-    expect(items.map((item) => item.textContent)).toEqual(["默认", "关闭", "轻度", "标准"]);
+    expect(items.map((item) => item.textContent)).toEqual(["默认", "关闭", "低", "中"]);
     expect(surface.querySelector(".bot-model__default")?.textContent).toBe("Space 默认");
     expect(
       surface.querySelector(".bot-model__setting .switch__input")?.getAttribute("aria-label"),
     ).toBe("跟随 Space 默认模型");
-    expect(surface.querySelector(".bot-model__thinking-head")?.textContent).toContain("标准");
-    expect(surface.querySelector(".bot-model__thinking-head")?.textContent).toContain("思考强度");
-    expect(surface.querySelector('[aria-label="思考强度"]')).toBeTruthy();
+    expect(surface.querySelector(".bot-model__thinking-head")?.textContent).toContain("中");
+    expect(surface.querySelector(".bot-model__thinking-head")?.textContent).toContain("思考等级");
+    expect(surface.querySelector('[aria-label="思考等级"]')).toBeTruthy();
     cleanup();
 
     renderPicker({
@@ -1154,12 +1155,12 @@ describe("BotModelPicker", () => {
     flush(() => fireEvent.click(long.querySelector<HTMLButtonElement>(".bot-model__think")!));
     const rows = levelRows(long);
     expect(rows.map((row) => row.querySelector(".bot-model__name")?.textContent)).toEqual([
-      "关闭思考",
-      "极轻",
-      "轻度",
-      "标准",
-      "深度",
-      "极深",
+      "关闭",
+      "最低",
+      "低",
+      "中",
+      "高",
+      "最高",
     ]);
   });
 
@@ -1177,11 +1178,11 @@ describe("BotModelPicker", () => {
     );
   });
 
-  it("shows the short Chinese effort word on the capsule", async () => {
+  it("shows the Chinese thinking level on the capsule", async () => {
     setLocale("zh-CN");
     flush();
     renderPicker({ variant: "pill", model: "claude", thinking: "high" });
-    expect(trigger().textContent).toContain("Claude Sonnet 4 · 深度");
+    expect(trigger().textContent).toContain("Claude Sonnet 4 · 高");
   });
 
   describe("single-Model compact capsule", () => {

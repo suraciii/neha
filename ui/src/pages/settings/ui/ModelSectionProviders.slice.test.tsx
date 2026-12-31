@@ -405,7 +405,8 @@ describe("ModelSection Providers and Catalog slice", () => {
     expect(scope().querySelector('input[name^="discover_"]')).toBeNull();
     expect(scope().textContent).toContain("Every discovered Model is enabled.");
     expect(scope().textContent).toContain("Context 400,000 · Max output 128,000");
-    expect(scope().textContent).toContain("images · tools · Thinking Low · High");
+    expect(scope().textContent).toContain("images · tools · Thinking levels: Low · High");
+    expect(scope().textContent).toContain("no images · no tools · No thinking");
     expect(scope().textContent).toContain("deprecated");
     expect(space.providerPreviews).toEqual([
       { vendor: "openai", base_url: "", api_key: "sk-live", discover: true },

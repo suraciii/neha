@@ -271,7 +271,7 @@ describe("App management", () => {
     openProvider(view, "api.openai.com");
     await waitFor(() => expect(within(view.baseElement).getByText("Atlas plain")).toBeTruthy());
     openModelConfig(view, "Atlas plain");
-    flush(() => fireEvent.click(configButton("Reasoning")));
+    flush(() => fireEvent.click(configButton("Thinking level")));
     expect(within(configDialog()).getByRole("button", { name: "Custom" })).toBeTruthy();
     flush(() => fireEvent.click(configButton("Cancel")));
     await waitFor(() => expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1));
@@ -283,7 +283,7 @@ describe("App management", () => {
       ).toBeTruthy(),
     );
     openModelConfig(view, "Atlas");
-    flush(() => fireEvent.click(configButton("Reasoning")));
+    flush(() => fireEvent.click(configButton("Thinking level")));
     flush(() => fireEvent.click(configButton("Custom")));
     await waitFor(() => expect(configField<HTMLInputElement>("thinking_api_high")).toBeTruthy());
     expect(configField<HTMLInputElement>("thinking_api_high").value).toBe("high");

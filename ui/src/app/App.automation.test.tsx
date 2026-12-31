@@ -237,14 +237,14 @@ describe("Automations previews", () => {
     const view = await openChat();
     await openBotAutomations(view);
     expect(element(view, ".automation").textContent).toContain(
-      "An admin has paused all Automations in this Space.",
+      "An Admin has paused all Automations in this Space.",
     );
 
     space.automationsPaused = false;
     record("neha.space.updated", { welcome_bot: true, automations_paused: false });
     await waitFor(() =>
       expect(element(view, ".automation").textContent).not.toContain(
-        "An admin has paused all Automations in this Space.",
+        "An Admin has paused all Automations in this Space.",
       ),
     );
   });

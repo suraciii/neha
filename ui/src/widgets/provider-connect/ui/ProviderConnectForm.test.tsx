@@ -1111,6 +1111,44 @@ describe("ProviderConnectForm", () => {
     );
   });
 
+  it("shows a Model with no thinking support as not supporting thinking", async () => {
+    const preview = providerPreview(
+      "acme",
+      [
+        previewModel("acme-thinker", {
+          thinking: {
+            levels: [
+              { level: "low", api: "low" },
+              { level: "high", api: "high" },
+            ],
+          },
+        }),
+        previewModel("acme-plain"),
+      ],
+      "acme-thinker",
+    );
+    const view = form({
+      initialMode: "custom",
+      onPreviewProvider: async () => preview,
+    });
+    input(view.container, "base_url", "https://api.acme.test/v1");
+    input(view.container, "api_key", "sk-live-key-123");
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Fetch available models" })));
+    await waitFor(() =>
+      expect(view.container.textContent).toContain("Found 2 Models · Default: acme-thinker"),
+    );
+    const text = () => view.container.textContent ?? "";
+    expect(text()).toMatch(/acme-thinker.*?Thinking levels: Low · High/);
+    expect(text()).toMatch(/acme-plain.*?no images · tools · No thinking/);
+    expect(text()).not.toMatch(/acme-plain.*?Off/);
+
+    flush(() => setLocale("zh-CN"));
+    await waitFor(() => expect(text()).toMatch(/acme-thinker.*?思考等级：低 · 高/));
+    expect(text()).toMatch(/acme-plain.*?不读图 · 工具 · 不支持思考/);
+    expect(text()).not.toMatch(/acme-plain.*?关闭/);
+    flush(() => setLocale("en-US"));
+  });
+
   it("curates live vendor Models in a collapsed allowlist and sends enabledModels", async () => {
     const onConnect = vi.fn(async () => true);
     const preview: ProviderPreviewResult = {

@@ -138,7 +138,7 @@ describe("SidebarSchedule", () => {
 
   it("shows a paused Space and keeps a failure alongside the preview", () => {
     const paused = view({ standing: standing({ spacePaused: true, rows: [work()] }) });
-    expect(paused.container.textContent).toContain("An admin has paused all Automations");
+    expect(paused.container.textContent).toContain("An Admin has paused all Automations");
     expect(paused.container.querySelector(".computer__schedule-summary")?.textContent).toBe(
       "1 active",
     );
@@ -159,6 +159,6 @@ describe("SidebarSchedule", () => {
       standing: standing({ spacePaused: true, rows: [work()] }),
     });
     expect(paused.container.textContent).toContain("All Automations are paused.");
-    expect(paused.container.textContent).not.toContain("An admin has paused all Automations");
+    expect(paused.container.textContent).not.toContain("An Admin has paused all Automations");
   });
 });

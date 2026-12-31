@@ -732,7 +732,7 @@ describe("ChatView coding conversations", () => {
 
     flush(() => fireEvent.click(element<HTMLButtonElement>(document.body, ".coding-conv__more")));
     const info = await waitFor(() => element<HTMLElement>(document.body, ".coding-conv__info"));
-    expect(info.textContent).toContain("Conversation info");
+    expect(info.textContent).toContain("Chat info");
     expect(info.textContent).toContain("Studio Laptop");
     expect(info.textContent).toContain("Scout");
     expect(info.querySelector(".coding-conv__info-copy")?.textContent).toContain("as1");

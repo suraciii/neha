@@ -1744,7 +1744,7 @@ describe("ComputerPanel activity and details", () => {
     const panel = view({}, null, bot, { commands: { command } as unknown as Commands });
     await waitFor(() =>
       expect(panel.container.querySelector(".computer__ongoing-sub")?.textContent).toMatch(
-        /^Automatic task · Failed · /,
+        /^Automation · Failed · /,
       ),
     );
     const sub = panel.container.querySelector(".computer__ongoing-sub")?.textContent ?? "";

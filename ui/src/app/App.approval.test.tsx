@@ -308,7 +308,7 @@ describe("App with approvals", () => {
 
     flush(() => setLocale("zh-CN"));
     expect(element(view, ".approval__scope").textContent).toBe(
-      '总是允许的范围：shell commands starting with "git"',
+      '始终允许的范围：shell commands starting with "git"',
     );
   });
 
@@ -908,7 +908,7 @@ describe("App with approvals", () => {
     flush(() => setLocale("zh-CN"));
     expect(send.textContent).toBe("排队");
     expect(input.placeholder).toBe("另发一条消息…");
-    expect(element(view, ".composer__pending").textContent).toBe("发送新消息不会批准这项操作。");
+    expect(element(view, ".composer__pending").textContent).toBe("发送新消息不会允许这项操作。");
     flush(() => setLocale("en-US"));
 
     flush(() => fireEvent.input(input, { target: { value: "still there?" } }));

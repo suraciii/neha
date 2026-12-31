@@ -431,7 +431,7 @@ describe("RunDetailSheet", () => {
       },
       { trace },
     );
-    const dialog = await waitFor(() => screen.getByRole("dialog", { name: "Thinking" }));
+    const dialog = await waitFor(() => screen.getByRole("dialog", { name: "Reasoning" }));
     expect(within(dialog).getByText("Step 2")).toBeTruthy();
     expect(within(dialog).getByText("4.9 KB")).toBeTruthy();
     expect(within(dialog).getByText(/thought 1\b/)).toBeTruthy();
@@ -449,7 +449,7 @@ describe("RunDetailSheet", () => {
       step: 1,
       reasoning: { provided: false, redacted: true, inlined: false, bytes: 0, omitted_bytes: 0 },
     });
-    const dialog = await waitFor(() => screen.getByRole("dialog", { name: "Thinking" }));
+    const dialog = await waitFor(() => screen.getByRole("dialog", { name: "Reasoning" }));
     expect(within(dialog).getByText("Reasoning text not provided by the Provider")).toBeTruthy();
     expect(h.detailCalls()).toHaveLength(0);
     expect(within(dialog).getByRole("button", { name: "Copy" }).hasAttribute("disabled")).toBe(
@@ -479,7 +479,7 @@ describe("RunDetailSheet", () => {
         },
       },
     );
-    const dialog = await waitFor(() => screen.getByRole("dialog", { name: "Thinking" }));
+    const dialog = await waitFor(() => screen.getByRole("dialog", { name: "Reasoning" }));
     expect(within(dialog).getByRole("status").textContent).toContain("Loading…");
     expect(h.detailCalls().map((call) => call.args)).toEqual([
       { run: "r1", target: { kind: "step", step: 3 } },
@@ -498,7 +498,7 @@ describe("RunDetailSheet", () => {
     h.close();
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     h.open();
-    const reopened = await waitFor(() => screen.getByRole("dialog", { name: "Thinking" }));
+    const reopened = await waitFor(() => screen.getByRole("dialog", { name: "Reasoning" }));
     expect(within(reopened).getByText("the loaded reasoning")).toBeTruthy();
     expect(within(reopened).queryByRole("status")).toBeNull();
     expect(h.detailCalls()).toHaveLength(1);
@@ -781,7 +781,7 @@ describe("RunDetailSheet", () => {
     setup({ kind: "usage" }, { trace });
     const dialog = await waitFor(() => screen.getByRole("dialog", { name: "Model and usage" }));
     expect(within(dialog).getByText("deepseek-flash")).toBeTruthy();
-    expect(within(dialog).getByText("Thinking: Max")).toBeTruthy();
+    expect(within(dialog).getByText("Thinking level: Max")).toBeTruthy();
     expect(within(dialog).getByText("Total 5.27M")).toBeTruthy();
     expect(within(dialog).getByText("Uncached input")).toBeTruthy();
     expect(within(dialog).getByText("2.71M")).toBeTruthy();

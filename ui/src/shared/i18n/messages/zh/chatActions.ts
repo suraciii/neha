@@ -120,7 +120,7 @@ const chatActions: Record<ChatActionsKey, string> = {
   "chatActions.voiceDock.voiceDelegationBlocked": "请先处理当前待处理事项，再试一次。",
   "chatActions.voiceDock.screenControlledError": "你正在控制屏幕，请先点按“我用完了”。",
   "chatActions.voiceDock.rateLimited": "语音服务正忙，请稍后再试。",
-  "chatActions.voiceDock.quota": "语音额度暂时用完了。",
+  "chatActions.voiceDock.quota": "语音用量暂时用完了。",
   "chatActions.voiceDock.permissionDenied":
     "麦克风被阻止了，请在浏览器或系统设置里允许麦克风访问。",
   "chatActions.voiceDock.unsupported": "当前浏览器或页面无法进行语音对话。",

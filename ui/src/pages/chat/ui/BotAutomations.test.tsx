@@ -88,12 +88,12 @@ describe("BotAutomations preview", () => {
   it("speaks in the personal voice in a personal Local Deployment", () => {
     const solo = renderAutomations({ soloLocal: true, spacePaused: true });
     expect(solo.container.textContent).toContain("All Automations are paused.");
-    expect(solo.container.textContent).not.toContain("An admin has paused all Automations");
+    expect(solo.container.textContent).not.toContain("An Admin has paused all Automations");
     solo.unmount();
 
     // A Hosted or multi-member Local Space keeps naming the admin who paused.
     const shared = renderAutomations({ spacePaused: true });
-    expect(shared.container.textContent).toContain("An admin has paused all Automations");
+    expect(shared.container.textContent).toContain("An Admin has paused all Automations");
   });
 
   it("previews each Automation's status and hands management to Automations", () => {

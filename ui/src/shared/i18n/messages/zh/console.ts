@@ -215,7 +215,7 @@ const console: Record<ConsoleKey, string> = {
   "console.admin.models.setDefault": "设为默认",
   "console.admin.models.testProvider": "测试连接",
   "console.admin.models.testingProvider": "测试中…",
-  "console.admin.models.thinkingSupported": "支持推理 / 思考",
+  "console.admin.models.thinkingSupported": "支持思考等级",
   "console.admin.models.title": "部署模型",
   "console.admin.models.unpublish": "下线",
   "console.admin.models.useSuggestedUrl": "改用 {url}",
