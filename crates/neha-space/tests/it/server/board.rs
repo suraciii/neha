@@ -5110,13 +5110,14 @@ async fn a_departing_members_release_does_not_reset_a_task_that_settled_first() 
     let member_id = id_of(&member["account"]["id"]);
     let member_token = member["token"].as_str().unwrap().to_owned();
     let mut member_socket = open_socket(&running, &member_token).await;
-    let (base, provider_task, gates, recorded) = gated_provider(vec![
+    let (base, provider_task, gates, recorded, script) = gated_provider_with_script(vec![
         hold_tool(
             neha_loop::tools::SUBAGENT_SPAWN,
             json!({"title": "Research", "prompt": "Find X"}),
         ),
         text("the parent is done"),
         hold_tool("shell", json!({"command": "printf child"})),
+        text(neha_loop::silent::NO_REPLY),
         text(neha_loop::silent::NO_REPLY),
         text(neha_loop::silent::NO_REPLY),
     ])
@@ -5186,6 +5187,10 @@ async fn a_departing_members_release_does_not_reset_a_task_that_settled_first() 
     )
     .await;
     let task = id_of(&created["task"]);
+    script.lock().unwrap()[4] = ScriptedReply::Tool {
+        name: neha_loop::tools::TASK_COMPLETE.to_owned(),
+        arguments: json!({"task": task}),
+    };
     let parent = wait_task_claimed(&mut member_socket, task).await;
     wait_status(&mut member_socket, parent, "running").await;
     let child_pause = neha_space::test_support::server::pause_start_for_test(bot);
@@ -5214,7 +5219,7 @@ async fn a_departing_members_release_does_not_reset_a_task_that_settled_first() 
         .await
         .expect("the departure read the claim and paused");
     decide_approval(&mut member_socket, id_of(&card["approval"]), true, false).await;
-    let completed = wait_task_state(&mut member_socket, task, "in_progress").await;
+    let completed = wait_task_state(&mut member_socket, task, "completed").await;
     assert_eq!(completed["active_run"], json!(null));
     pause.release();
     tokio::time::timeout(Duration::from_secs(10), departure)
@@ -5226,7 +5231,7 @@ async fn a_departing_members_release_does_not_reset_a_task_that_settled_first() 
 
     let settled = task_show(&mut owner_socket, task).await;
     assert_eq!(
-        settled["state"], "in_progress",
+        settled["state"], "completed",
         "a claim that settled before the release keeps its settlement"
     );
     assert_eq!(settled["active_run"], json!(null));
@@ -5242,7 +5247,7 @@ async fn a_departing_members_release_does_not_reset_a_task_that_settled_first() 
             json!("claimed"),
             // The delivery Run takes the binding before the completion.
             json!("claimed"),
-            json!("in_progress")
+            json!("completed")
         ],
         "the completed Task records no release: {states:?}"
     );
