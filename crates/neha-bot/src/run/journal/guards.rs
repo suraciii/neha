@@ -109,6 +109,80 @@ pub fn subagent_is_automation_derived(
                 }))
 }
 
+/// Durably resolves whether a Subagent Run derives from an Automation
+/// (Schedule, Watcher, or Webhook) rather than a person or a Group Bot-to-Bot
+/// handoff.
+///
+/// Uses [`subagent_is_automation_derived`] as the Hot fast-path, then checks
+/// an evicted parent Run in the SQL projection and finally the Run's anchor
+/// Message. Because Watcher and Webhook Automations use synthetic anchor
+/// Message IDs (never persisted as User-authored Messages), this catches both
+/// evicted Automation parents and multi-hop Subagents spawned by Watcher or
+/// Webhook Subagents while keeping Group Bot-to-Bot handoff Subagents on the
+/// ordinary Subagent budget.
+pub async fn resolve_subagent_automation_derived(
+    store: &neha_record::store::ProjectedStore,
+    state: neha_record::state::StateRef<'_>,
+    run_id: Id,
+) -> bool {
+    let (chat, message, subagent_parent, parent_in_hot) = {
+        let Ok(state) = state.read() else {
+            return false;
+        };
+        let Some(run) = state.runs.get(&run_id) else {
+            return false;
+        };
+        if run.origin != neha::record::RunOrigin::Subagent {
+            return false;
+        }
+        if subagent_is_automation_derived(&state, run) {
+            return true;
+        }
+        if run.origin_attended {
+            return false;
+        }
+        let parent_in_hot = run
+            .subagent_parent
+            .is_some_and(|parent| state.runs.contains_key(&parent));
+        (run.chat, run.message, run.subagent_parent, parent_in_hot)
+    };
+    let reader = store.reader();
+    if let Some(parent_id) = subagent_parent
+        && !parent_in_hot
+    {
+        match reader.run_by_id(parent_id).await {
+            Err(_) => return true,
+            Ok(Some(parent))
+                if parent.origin == neha::record::RunOrigin::Automation
+                    || parent.origin_automation.is_some()
+                    || parent.automation.is_some() =>
+            {
+                return true;
+            }
+            Ok(_) => {}
+        }
+    }
+    match reader.message_by_id(message).await {
+        Err(_) | Ok(None) => true,
+        Ok(Some(msg)) => {
+            if msg.chat != chat {
+                return true;
+            }
+            if let Some(handoff) = msg.handoff {
+                if handoff.root == msg.id {
+                    return false;
+                }
+                !matches!(
+                    reader.message_by_id(handoff.root).await,
+                    Ok(Some(root)) if root.chat == chat
+                )
+            } else {
+                !matches!(msg.author, neha::record::Author::User(_))
+            }
+        }
+    }
+}
+
 /// Returns the final wrap-up window for one wall-clock budget.
 ///
 /// The window is the last 5% of the budget, clamped to 15s..=2m and bounded

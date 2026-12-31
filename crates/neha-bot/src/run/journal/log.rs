@@ -35,7 +35,7 @@ use crate::run::prompt::HistoryCursor;
 
 use super::PromptParts;
 use super::compaction::{Compactor, FlushedNote};
-use super::guards::{draining_refusal, exceeded_budget, subagent_is_automation_derived};
+use super::guards::{draining_refusal, exceeded_budget, resolve_subagent_automation_derived};
 
 /// Plans one silent-flush note, returning the approvals lock guard that must
 /// stay held while the caller appends the draft, or `Ok(None)` when the plan
@@ -207,10 +207,17 @@ impl<'a> RunLog<'a> {
 
     /// Returns the budget that stops this Run before its next Provider attempt
     /// or Action dispatch.
-    pub fn budget_exceeded(&self) -> Option<BudgetExceeded> {
+    pub async fn budget_exceeded(&self) -> Option<BudgetExceeded> {
+        let automation_derived =
+            resolve_subagent_automation_derived(self.store(), self.state(), self.run).await;
+        self.budget_exceeded_with(automation_derived)
+    }
+
+    /// Returns the budget that stops this Run using a pre-resolved
+    /// `automation_derived` flag (for synchronous attempt-boundary closures).
+    pub fn budget_exceeded_with(&self, automation_derived: bool) -> Option<BudgetExceeded> {
         let state = self.state().read().ok()?;
         let run = state.runs.get(&self.run)?;
-        let automation_derived = subagent_is_automation_derived(&state, run);
         exceeded_budget(
             run.origin,
             automation_derived,
@@ -224,14 +231,15 @@ impl<'a> RunLog<'a> {
 
     /// Returns whether this Run is approaching its Action or wall-clock budget
     /// ceiling so the loop can wrap up cleanly before the hard limit trips.
-    pub fn budget_pressure(&self) -> BudgetPressure {
+    pub async fn budget_pressure(&self) -> BudgetPressure {
+        let automation_derived =
+            resolve_subagent_automation_derived(self.store(), self.state(), self.run).await;
         let Ok(state) = self.state().read() else {
             return BudgetPressure::Normal;
         };
         let Some(run) = state.runs.get(&self.run) else {
             return BudgetPressure::Normal;
         };
-        let automation_derived = subagent_is_automation_derived(&state, run);
         super::guards::budget_pressure(
             run.origin,
             automation_derived,

@@ -27,8 +27,7 @@ use serde_json::{Value, json};
 
 use crate::approval::{cautions_for_call_with_script, skill_script_is_read_only};
 use crate::memory::{
-    MemoryWrite, memory_entries_for_call, origin_may_mutate_memory,
-    plan_memory_with_entries_for_taint,
+    MemoryWrite, memory_entries_for_call, plan_memory_with_entries_for_taint, run_may_mutate_memory,
 };
 use crate::ports::{BotToolFailureStatus, RunWebSearchRefresh};
 
@@ -958,11 +957,11 @@ impl Recorder for RunRecorder<'_, '_> {
     }
 
     async fn budget_exceeded(&mut self) -> Option<BudgetExceeded> {
-        self.log.budget_exceeded()
+        self.log.budget_exceeded().await
     }
 
     async fn budget_pressure(&mut self) -> BudgetPressure {
-        self.log.budget_pressure()
+        self.log.budget_pressure().await
     }
 
     async fn may_end_silently(&mut self) -> bool {
@@ -2725,13 +2724,15 @@ impl Recorder for RunRecorder<'_, '_> {
                 neha_loop::Dispatched::default(),
             ));
         }
-        // Non-User Runs cannot mutate memory; skip auto-review and Approval
-        // cards so `plan_memory_with_entries` returns its deterministic refusal.
+        // Non-User Runs and unattended Bot handoffs cannot mutate Guidelines
+        // (or Notes while externally tainted); skip auto-review and Approval
+        // cards so `plan_memory_with_entries_for_taint` returns its
+        // deterministic refusal.
         let origin_blocked = self.log.state().read().is_ok_and(|state| {
             state
                 .runs
                 .get(&self.log.run)
-                .is_some_and(|run| !origin_may_mutate_memory(run.origin))
+                .is_some_and(|run| !run_may_mutate_memory(run.origin, run.origin_attended))
         });
         if origin_blocked {
             return Ok(neha_loop::Authorization::Allow(
@@ -3205,7 +3206,7 @@ impl Recorder for RunRecorder<'_, '_> {
         if attempted {
             return Ok(None);
         }
-        let (chat, bot, thread, cutoff, group, user_cutoff, origin) = {
+        let (chat, bot, thread, cutoff, group, user_cutoff, origin, origin_attended) = {
             let state = self
                 .log
                 .state()
@@ -3229,6 +3230,7 @@ impl Recorder for RunRecorder<'_, '_> {
                 group,
                 user_cutoff,
                 run.origin,
+                run.origin_attended,
             )
         };
         let prior = if group && thread.is_none() {
@@ -3301,7 +3303,7 @@ impl Recorder for RunRecorder<'_, '_> {
         // Runs that read untrusted external tool output or a tainted Subagent
         // delivery skip silent flush so untrusted or unattended runs never
         // alter memory silently.
-        if !self.tainted && origin_may_mutate_memory(origin) {
+        if !self.tainted && run_may_mutate_memory(origin, origin_attended) {
             let catalog = self.mcp.prompt_catalog();
             // Prune oversized old tool results only when the input exceeds the
             // Model's budget (e.g. during `context_too_large` recovery); inputs

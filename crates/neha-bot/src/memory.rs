@@ -282,32 +282,34 @@ pub(crate) const NON_USER_RUN_RULE_MEMORY_REFUSAL: &str = "the memory write chan
     guidelines can only be changed in a Run started by a User message; save working facts as a \
     note or mention guideline changes in your reply so the User can decide";
 
-/// Returns whether a Run with `origin` may write or remove Guideline (`Rule`)
-/// Memory entries or run silent compaction memory flushes.
+/// Returns whether a Run may write or remove Guideline (`Rule`) Memory entries
+/// or run silent compaction memory flushes.
 ///
-/// Guidelines and silent compaction flushes stay strictly User-initiated so
-/// unattended or delegated Runs never rewrite standing behavioral rules.
+/// Guidelines and silent compaction flushes stay strictly User-initiated and
+/// attended (`origin_attended == true`) so unattended Runs, delegated
+/// Subagents, and Bot-to-Bot handoffs never rewrite standing behavioral rules
+/// or silently mutate durable memory.
 #[must_use]
-pub const fn origin_may_mutate_memory(origin: RunOrigin) -> bool {
-    matches!(origin, RunOrigin::User)
+pub const fn run_may_mutate_memory(origin: RunOrigin, origin_attended: bool) -> bool {
+    matches!(origin, RunOrigin::User) && origin_attended
 }
 
 /// Returns whether `run` may write or forget Bot working Notes (`MemoryKind::Note`).
 ///
-/// User-initiated Runs always pass (subject to external-taint auto-review in
-/// the loop). Non-User Runs may update Notes only when they are non-Subagent,
-/// non-quiet, free of external taint, and hold owner-trusted standing
-/// (`OwnerWatched` or `OwnerSchedule`) — letting clean Schedule Automations,
-/// Board Tasks, and ProcessEvent wakes keep working notes without external
-/// state files while blocking Watchers, Webhooks, Subagents, and externally
-/// tainted runs from altering durable memory.
+/// Attended User-initiated Runs always pass (subject to external-taint
+/// auto-review in the loop). Other Runs may update Notes only when they are
+/// non-Subagent, non-quiet, free of external taint, and hold owner-trusted
+/// standing (`OwnerWatched` or `OwnerSchedule`) — letting clean Schedule
+/// Automations, Board Tasks, and ProcessEvent wakes keep working notes without
+/// external state files while blocking Bot handoffs, Watchers, Webhooks,
+/// Subagents, and externally tainted runs from altering durable memory.
 #[must_use]
 pub fn run_may_mutate_note(
     state: &State,
     run: &neha_record::state::RunView,
     external_taint: bool,
 ) -> bool {
-    if origin_may_mutate_memory(run.origin) {
+    if run_may_mutate_memory(run.origin, run.origin_attended) {
         return true;
     }
     if external_taint
@@ -376,7 +378,9 @@ pub fn plan_memory_with_entries_for_taint(
     if let Some(run_view) = state.runs.get(&run) {
         match request {
             MemoryCall::Remember { kind, .. } => {
-                if *kind == MemoryKind::Rule && !origin_may_mutate_memory(run_view.origin) {
+                if *kind == MemoryKind::Rule
+                    && !run_may_mutate_memory(run_view.origin, run_view.origin_attended)
+                {
                     return MemoryWrite::Nothing(NON_USER_RUN_RULE_MEMORY_REFUSAL.to_owned());
                 }
                 if *kind == MemoryKind::Note
@@ -385,7 +389,9 @@ pub fn plan_memory_with_entries_for_taint(
                     return MemoryWrite::Nothing(NON_USER_RUN_MEMORY_REFUSAL.to_owned());
                 }
             }
-            MemoryCall::Forget { .. } if !origin_may_mutate_memory(run_view.origin) => {
+            MemoryCall::Forget { .. }
+                if !run_may_mutate_memory(run_view.origin, run_view.origin_attended) =>
+            {
                 if !run_may_mutate_note(state, run_view, external_taint) {
                     return MemoryWrite::Nothing(NON_USER_RUN_MEMORY_REFUSAL.to_owned());
                 }
@@ -1114,7 +1120,7 @@ mod tests {
 
         use super::{
             NON_USER_RUN_MEMORY_REFUSAL, NON_USER_RUN_RULE_MEMORY_REFUSAL,
-            origin_may_mutate_memory, plan_memory_with_entries, plan_memory_with_entries_for_taint,
+            plan_memory_with_entries, plan_memory_with_entries_for_taint, run_may_mutate_memory,
         };
 
         let (mut state, owner, bot, chat, _) = owner_chat_state();
@@ -1157,9 +1163,13 @@ mod tests {
             },
         ];
 
-        // Register a clean owner Schedule Automation and a Watcher Automation.
+        // Register a clean owner Schedule Automation, a Watcher Automation, a
+        // User-authored Message (for an attended User Run), and a Bot-authored
+        // Message (for an unattended Bot-handoff User Run).
         let schedule_work = Id::new();
         let watcher_work = Id::new();
+        let user_message = Id::new();
+        let bot_handoff_message = Id::new();
         state
             .apply(&Event {
                 seq: Seq::from_i64(7).unwrap(),
@@ -1202,94 +1212,173 @@ mod tests {
                 }),
             })
             .unwrap();
+        state
+            .apply(&Event {
+                seq: Seq::from_i64(9).unwrap(),
+                kind: EventKind::MessageAdded,
+                version: KIND_VERSION,
+                at: Timestamp::UNIX_EPOCH,
+                author: Author::User(owner),
+                acting: None,
+                command: Some(Id::new()),
+                data: json!({
+                    "message": user_message,
+                    "chat": chat,
+                    "text": "Please remember my preferences.",
+                }),
+            })
+            .unwrap();
+        state
+            .apply(&Event {
+                seq: Seq::from_i64(10).unwrap(),
+                kind: EventKind::MessageAdded,
+                version: KIND_VERSION,
+                at: Timestamp::UNIX_EPOCH,
+                author: Author::Bot(bot),
+                acting: Some(owner),
+                command: Some(Id::new()),
+                data: json!({
+                    "message": bot_handoff_message,
+                    "chat": chat,
+                    "text": "Handoff from another Bot.",
+                }),
+            })
+            .unwrap();
 
-        let cases: &[(&str, RunOrigin, serde_json::Value, bool, bool, bool)] = &[
-            ("user", RunOrigin::User, json!({}), true, true, false),
-            (
-                "board-task-clean",
-                RunOrigin::BoardTask,
-                json!({}),
-                false,
-                true,
-                false,
-            ),
-            (
-                "board-task-tainted",
-                RunOrigin::BoardTask,
-                json!({}),
-                false,
-                false,
-                true,
-            ),
-            (
-                "schedule-clean",
-                RunOrigin::Automation,
-                json!({ "automation": schedule_work }),
-                false,
-                true,
-                false,
-            ),
-            (
-                "schedule-tainted",
-                RunOrigin::Automation,
-                json!({ "automation": schedule_work }),
-                false,
-                false,
-                true,
-            ),
-            (
-                "watcher",
-                RunOrigin::Automation,
-                json!({ "automation": watcher_work }),
-                false,
-                false,
-                false,
-            ),
-            (
-                "process-event-schedule-clean",
-                RunOrigin::ProcessEvent,
-                json!({ "origin_automation": schedule_work, "external_taint": false }),
-                false,
-                true,
-                false,
-            ),
-            (
-                "process-event-unattended",
-                RunOrigin::ProcessEvent,
-                json!({}),
-                false,
-                false,
-                false,
-            ),
-            (
-                "subagent",
-                RunOrigin::Subagent,
-                json!({ "subagent": Id::new(), "subagent_title": "Child" }),
-                false,
-                false,
-                false,
-            ),
-            (
-                "subagent-delivery-unattended",
-                RunOrigin::SubagentDelivery,
-                json!({}),
-                false,
-                false,
-                false,
-            ),
+        struct MemoryGateCase {
+            label: &'static str,
+            origin: RunOrigin,
+            message_id: Option<Id>,
+            extra: serde_json::Value,
+            rule_allowed: bool,
+            note_allowed: bool,
+            live_taint: bool,
+        }
+
+        let cases = [
+            MemoryGateCase {
+                label: "user-attended",
+                origin: RunOrigin::User,
+                message_id: Some(user_message),
+                extra: json!({}),
+                rule_allowed: true,
+                note_allowed: true,
+                live_taint: false,
+            },
+            MemoryGateCase {
+                label: "user-bot-handoff",
+                origin: RunOrigin::User,
+                message_id: Some(bot_handoff_message),
+                extra: json!({}),
+                rule_allowed: false,
+                note_allowed: false,
+                live_taint: false,
+            },
+            MemoryGateCase {
+                label: "board-task-clean",
+                origin: RunOrigin::BoardTask,
+                message_id: None,
+                extra: json!({}),
+                rule_allowed: false,
+                note_allowed: true,
+                live_taint: false,
+            },
+            MemoryGateCase {
+                label: "board-task-tainted",
+                origin: RunOrigin::BoardTask,
+                message_id: None,
+                extra: json!({}),
+                rule_allowed: false,
+                note_allowed: false,
+                live_taint: true,
+            },
+            MemoryGateCase {
+                label: "schedule-clean",
+                origin: RunOrigin::Automation,
+                message_id: None,
+                extra: json!({ "automation": schedule_work }),
+                rule_allowed: false,
+                note_allowed: true,
+                live_taint: false,
+            },
+            MemoryGateCase {
+                label: "schedule-tainted",
+                origin: RunOrigin::Automation,
+                message_id: None,
+                extra: json!({ "automation": schedule_work }),
+                rule_allowed: false,
+                note_allowed: false,
+                live_taint: true,
+            },
+            MemoryGateCase {
+                label: "watcher",
+                origin: RunOrigin::Automation,
+                message_id: None,
+                extra: json!({ "automation": watcher_work }),
+                rule_allowed: false,
+                note_allowed: false,
+                live_taint: false,
+            },
+            MemoryGateCase {
+                label: "process-event-schedule-clean",
+                origin: RunOrigin::ProcessEvent,
+                message_id: None,
+                extra: json!({ "origin_automation": schedule_work, "external_taint": false }),
+                rule_allowed: false,
+                note_allowed: true,
+                live_taint: false,
+            },
+            MemoryGateCase {
+                label: "process-event-unattended",
+                origin: RunOrigin::ProcessEvent,
+                message_id: None,
+                extra: json!({}),
+                rule_allowed: false,
+                note_allowed: false,
+                live_taint: false,
+            },
+            MemoryGateCase {
+                label: "subagent",
+                origin: RunOrigin::Subagent,
+                message_id: None,
+                extra: json!({ "subagent": Id::new(), "subagent_title": "Child" }),
+                rule_allowed: false,
+                note_allowed: false,
+                live_taint: false,
+            },
+            MemoryGateCase {
+                label: "subagent-delivery-unattended",
+                origin: RunOrigin::SubagentDelivery,
+                message_id: None,
+                extra: json!({}),
+                rule_allowed: false,
+                note_allowed: false,
+                live_taint: false,
+            },
         ];
 
-        for (index, &(label, origin, ref extra, rule_allowed, note_allowed, live_taint)) in
-            cases.iter().enumerate()
-        {
-            assert_eq!(origin_may_mutate_memory(origin), rule_allowed, "{label}");
+        for (index, case) in cases.iter().enumerate() {
+            let MemoryGateCase {
+                label,
+                origin,
+                message_id,
+                extra,
+                rule_allowed,
+                note_allowed,
+                live_taint,
+            } = case;
+            let origin = *origin;
+            let message_id = *message_id;
+            let rule_allowed = *rule_allowed;
+            let note_allowed = *note_allowed;
+            let live_taint = *live_taint;
             let run = Id::new();
             let mut data = json!({
                 "run": run,
                 "chat": chat,
                 "bot": bot,
                 "command": Id::new(),
-                "message": Id::new(),
+                "message": message_id.unwrap_or_else(Id::new),
                 "origin": origin,
             });
             if let (Some(target), Some(patch)) = (data.as_object_mut(), extra.as_object()) {
@@ -1309,6 +1398,12 @@ mod tests {
                     data,
                 })
                 .unwrap();
+            let run_view = &state.hot().runs[&run];
+            assert_eq!(
+                run_may_mutate_memory(run_view.origin, run_view.origin_attended),
+                rule_allowed,
+                "{label}"
+            );
 
             // Remember Rule: strictly User only.
             let rule_write = plan_memory_with_entries_for_taint(

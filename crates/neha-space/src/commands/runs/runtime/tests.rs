@@ -964,6 +964,7 @@ async fn pending(
     run.chat = bot.chat;
     run.acting = owner;
     run.computer = Some(home);
+    run.origin_attended = true;
     run.status = RunStatus::Running;
     run.actions.push(ActionView {
         id: Id::new(),
@@ -1025,6 +1026,7 @@ async fn pending(
             .insert(bot.chat, crate::commands::fixtures::private_chat(&bot));
         state.bots.insert(bot.id, bot.clone());
         state.runs.insert(run.id, run.clone());
+        state.attended_runs.insert(run.id);
         state.insert_computer_grant((target, bot.id));
         let mut rule = ask(tool, command_prefix, path_prefix);
         rule.effect = RuleEffect::Allow;

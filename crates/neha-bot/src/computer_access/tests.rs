@@ -185,6 +185,10 @@ fn run(state: &mut State, bot: &BotView, origin: RunOrigin) -> RunView {
     view.chat = bot.chat;
     view.origin = origin;
     view.computer = Some(bot.computer);
+    if origin == RunOrigin::User {
+        view.origin_attended = true;
+        state.attended_runs.insert(view.id);
+    }
     state.runs.insert(view.id, view.clone());
     view
 }
@@ -324,6 +328,7 @@ fn a_grant_needs_the_five_conditions() {
     // Nor does an unattended origin.
     let mut standing = run.clone();
     standing.origin = RunOrigin::Automation;
+    standing.origin_attended = false;
     assert_eq!(
         resolve_run_computer_use(&state, &standing, &bot, other),
         Err(ComputerUseError::RequiresPrivateAttendedChat)
@@ -331,6 +336,7 @@ fn a_grant_needs_the_five_conditions() {
     for origin in [RunOrigin::Subagent, RunOrigin::Automation] {
         let mut refused = run.clone();
         refused.origin = origin;
+        refused.origin_attended = false;
         assert_eq!(
             resolve_run_computer_use(&state, &refused, &bot, other),
             Err(ComputerUseError::RequiresPrivateAttendedChat),
@@ -405,10 +411,11 @@ fn a_grant_needs_the_five_conditions() {
     ] {
         let mut allowed = run.clone();
         allowed.origin = origin;
+        allowed.origin_attended = true;
         assert_eq!(
             resolve_run_computer_use(&state, &allowed, &bot, other),
             Ok(ComputerUseKind::Granted),
-            "{origin:?} in a solo owner Chat carries the grant"
+            "watched {origin:?} in a solo owner Chat carries the grant"
         );
     }
 
@@ -500,15 +507,17 @@ fn eligible_computers_follow_the_origin_and_solo_container_rules() {
     ] {
         let mut allowed = run.clone();
         allowed.origin = origin;
+        allowed.origin_attended = true;
         assert_eq!(
             eligible_granted_computers(&state, &allowed, &bot),
             vec![other],
-            "{origin:?} in a solo owner container"
+            "watched {origin:?} in a solo owner container"
         );
     }
     for origin in [RunOrigin::Subagent, RunOrigin::Automation] {
         let mut refused = run.clone();
         refused.origin = origin;
+        refused.origin_attended = false;
         assert!(
             eligible_granted_computers(&state, &refused, &bot).is_empty(),
             "{origin:?} never sees granted Computers"
@@ -574,6 +583,7 @@ fn computer_mcp_is_owner_watched_then_only_for_user_attended_board_and_delivery(
     let mut delivery = owner_run.clone();
     delivery.id = Id::new();
     delivery.origin = RunOrigin::SubagentDelivery;
+    delivery.origin_attended = false;
     delivery.subagent_parent = Some(parent.id);
     assert!(!owner_watched_for_computer_mcp(&state, &delivery, owner));
     state.attended_runs.insert(parent.id);
@@ -1993,5 +2003,126 @@ fn computer_mcp_refusal_names_low_versions_and_update_state_wording() {
     assert_eq!(
         computer_mcp_refusal(&state, &run, &bot, owner, home, &gone).unwrap(),
         "the Computer's channel is not ready for local MCP tools"
+    );
+}
+
+#[test]
+fn granted_computer_rejects_unattended_wakes_handoffs_and_tainted_schedules() {
+    let mut state = State::default();
+    let owner = Id::new();
+    let home = computer(&mut state, owner, "Home");
+    let granted = computer(&mut state, owner, "Laptop");
+    let bot = bot(&mut state, owner, home);
+    state.computer_grants.insert((granted, bot.id));
+
+    // Register an owner-authored Schedule Automation and a Watcher Automation.
+    let schedule_work = Id::new();
+    let mut schedule_view: neha_record::state::AutomationView = serde_json::from_value(json!({
+        "work": schedule_work,
+        "bot": bot.id,
+        "conversation": bot.chat,
+        "creator": owner,
+        "name": "Nightly",
+        "prompt": "Check repo",
+        "trigger": { "kind": "schedule", "every_seconds": 3600 },
+        "time_zone": "UTC",
+        "paused": false,
+        "done": false,
+        "next_due": null,
+        "failures": 0,
+        "seq": "1",
+    }))
+    .unwrap();
+    schedule_view.prompt_author = Some(owner);
+    state.automation.insert(schedule_work, schedule_view);
+
+    let watcher_work = Id::new();
+    let mut watcher_view: neha_record::state::AutomationView = serde_json::from_value(json!({
+        "work": watcher_work,
+        "bot": bot.id,
+        "conversation": bot.chat,
+        "creator": owner,
+        "name": "Disk watch",
+        "prompt": "Check disk",
+        "trigger": { "kind": "watch", "command": "df -h", "every_seconds": 900 },
+        "time_zone": "UTC",
+        "paused": false,
+        "done": false,
+        "next_due": null,
+        "failures": 0,
+        "seq": "2",
+    }))
+    .unwrap();
+    watcher_view.prompt_author = Some(owner);
+    state.automation.insert(watcher_work, watcher_view);
+
+    // Unattended User (e.g. Bot handoff), SubagentDelivery, and ProcessEvent
+    // runs must never reach granted Computers.
+    let mut handoff_user = run(&mut state, &bot, RunOrigin::User);
+    handoff_user.origin_attended = false;
+    state.attended_runs.remove(&handoff_user.id);
+    assert_eq!(
+        resolve_run_computer_use(&state, &handoff_user, &bot, granted),
+        Err(ComputerUseError::RequiresPrivateAttendedChat),
+        "Bot-handoff User Run must not reach granted Computers"
+    );
+
+    for origin in [RunOrigin::SubagentDelivery, RunOrigin::ProcessEvent] {
+        let mut unattended = run(&mut state, &bot, origin);
+        unattended.origin_attended = false;
+        assert_eq!(
+            resolve_run_computer_use(&state, &unattended, &bot, granted),
+            Err(ComputerUseError::RequiresPrivateAttendedChat),
+            "unattended {origin:?} must not reach granted Computers"
+        );
+        unattended.origin_attended = true;
+        assert_eq!(
+            resolve_run_computer_use(&state, &unattended, &bot, granted),
+            Ok(ComputerUseKind::Granted),
+            "owner-watched {origin:?} may reach granted Computers"
+        );
+    }
+
+    // Clean owner Schedule Automation, Schedule SubagentDelivery, and clean
+    // Schedule ProcessEvent wake may reach granted Computers.
+    let mut schedule_run = run(&mut state, &bot, RunOrigin::Automation);
+    schedule_run.automation = Some(schedule_work);
+    assert_eq!(
+        resolve_run_computer_use(&state, &schedule_run, &bot, granted),
+        Ok(ComputerUseKind::Granted),
+        "clean OwnerSchedule Automation may reach granted Computers"
+    );
+
+    // Once an OwnerSchedule Automation picks up external taint mid-run (for
+    // example reading a Space MCP server), it loses granted Computer access
+    // immediately even before RunFinished records `external_taint`.
+    schedule_run.actions.push(action(None, Some(Id::new())));
+    assert_eq!(
+        resolve_run_computer_use(&state, &schedule_run, &bot, granted),
+        Err(ComputerUseError::RequiresPrivateAttendedChat),
+        "mid-run externally tainted OwnerSchedule must lose granted Computer access"
+    );
+
+    let mut schedule_wake = run(&mut state, &bot, RunOrigin::ProcessEvent);
+    schedule_wake.origin_automation = Some(schedule_work);
+    schedule_wake.external_taint = Some(false);
+    assert_eq!(
+        resolve_run_computer_use(&state, &schedule_wake, &bot, granted),
+        Ok(ComputerUseKind::Granted),
+        "clean OwnerSchedule ProcessEvent wake may reach granted Computers"
+    );
+    schedule_wake.actions.push(action(None, Some(Id::new())));
+    assert_eq!(
+        resolve_run_computer_use(&state, &schedule_wake, &bot, granted),
+        Err(ComputerUseError::RequiresPrivateAttendedChat),
+        "mid-run externally tainted OwnerSchedule ProcessEvent must lose granted Computer access"
+    );
+
+    let mut watcher_run = run(&mut state, &bot, RunOrigin::Automation);
+    watcher_run.automation = Some(watcher_work);
+    assert_eq!(
+        resolve_run_computer_use(&state, &watcher_run, &bot, granted),
+        Err(ComputerUseError::RequiresPrivateAttendedChat),
+        "Watcher Automation must never reach granted Computers"
     );
 }

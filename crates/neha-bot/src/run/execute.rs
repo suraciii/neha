@@ -281,11 +281,12 @@ pub async fn compact_history(
     }
     log.attempted.store(true, Ordering::SeqCst);
     let tainted = super::auto_review::run_tainted(store, state, pending.run).await;
-    // The silent turn writes notes first when a User-started Run has not read
-    // untrusted external tool output, so the summary can count on them. Non-User
-    // Runs still compact summaries without mutating memory silently. A stop that
-    // lands while the turn is in flight ends it, and its notes are not written.
-    if !tainted && crate::memory::origin_may_mutate_memory(pending.origin) {
+    // The silent turn writes notes first when an attended User-started Run has
+    // not read untrusted external tool output, so the summary can count on
+    // them. Non-User Runs and Bot handoffs still compact summaries without
+    // mutating memory silently. A stop that lands while the turn is in flight
+    // ends it, and its notes are not written.
+    if !tainted && crate::memory::run_may_mutate_memory(pending.origin, pending.origin_attended) {
         let conversation = log
             .flushed_conversation(&history, &offered.mcp.prompt_catalog())
             .await;
@@ -1887,7 +1888,7 @@ fn maybe_spawn_background_compaction(
         context_window: pending.model.context_limit,
         model_max_output: pending.model.max_output,
         allow_note_flush: !recorder.tainted
-            && crate::memory::origin_may_mutate_memory(pending.origin),
+            && crate::memory::run_may_mutate_memory(pending.origin, pending.origin_attended),
         cache_key: recorder.compactor.cache_key.clone(),
         skills: offered.skills.clone(),
         mcp_catalog: recorder.mcp.prompt_catalog(),
@@ -2563,6 +2564,8 @@ pub async fn execute_run<R: RunActionRuntime>(
             Ok(())
         }
     };
+    let automation_derived =
+        super::journal::resolve_subagent_automation_derived(store, state, pending.run).await;
     let budget = || {
         // The acting User stopped this Run: a Model attempt or retry starts
         // nothing more; an attempt in flight observes the abort guard.
@@ -2577,7 +2580,7 @@ pub async fn execute_run<R: RunActionRuntime>(
         }
         // Hosted Compute draining refuses Computer tools, not the Model. A
         // textual step keeps its run alive; the next tool answers the refusal.
-        match log.budget_exceeded() {
+        match log.budget_exceeded_with(automation_derived) {
             Some(budget) => Err(budget.message()),
             None if log.is_closed() => Err("the Space is closed".to_owned()),
             None => Ok(()),
@@ -3467,6 +3470,7 @@ mod tests {
             command: run.command,
             allow_silent: false,
             origin: neha::record::RunOrigin::User,
+            origin_attended: run.origin_attended,
             quiet: false,
             automation_command: None,
             cwd: None,

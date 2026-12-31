@@ -8501,6 +8501,7 @@ mod lifecycle {
             command: Id::new(),
             allow_silent: false,
             origin,
+            origin_attended: matches!(origin, RunOrigin::User | RunOrigin::BoardTask),
             quiet: false,
             automation_command: None,
             cwd: None,

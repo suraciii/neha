@@ -56,7 +56,7 @@ pub use compaction::{
 pub(crate) use compaction::{SummaryOutcome, compaction_reply_anchor};
 pub use guards::{
     bound_ssh_decision_holds, budget_limits, draining_refusal, exceeded_budget,
-    subagent_is_automation_derived, wall_clock_final_margin,
+    resolve_subagent_automation_derived, subagent_is_automation_derived, wall_clock_final_margin,
 };
 pub use handoff::{HANDOFF_NOTE, group_bot_members, resolve_handoff_target};
 pub use log::RunLog;
