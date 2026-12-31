@@ -67,7 +67,12 @@
   }
 
   .thread-view__task-state--completed {
-    color: var(--success);
+    display: inline-flex;
+    align-items: center;
+    gap: var(--gap-detail);
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: var(--lh-base);
   }
 
   .thread-view__task-note {

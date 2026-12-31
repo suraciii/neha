@@ -2188,3 +2188,63 @@ describe("ThreadView phone layout", () => {
     expect(contextBar.textContent).not.toContain("[Screen context:");
   });
 });
+
+describe("ThreadView detail task menu", () => {
+  const baseTask: TaskView = {
+    task: "task-1",
+    group: "g1",
+    root_message: "t1",
+    thread: "t1",
+    title: "Align rollout",
+    owner: "u1",
+    assignee: "b1",
+    tags: ["design"],
+    needs: [],
+    state: "draft",
+    active_run: null,
+    claimed_by: null,
+    created: "2026-01-01T09:00:00.000Z",
+    changed_seq: "1",
+  };
+
+  it("opens the Thread More sheet with task actions and sets a Draft Task ready", async () => {
+    const view = threadView({ mobile: true, tasks: [baseTask], messages: [root] });
+    view.command.mockImplementation(async (name: string, args?: Record<string, unknown>) => {
+      if (name === "background_process_list") return { sessions: [] };
+      if (name === "conversation_read") return { messages: [root], has_more: false };
+      if (name === "task_set_state") return { task: args?.task, state: args?.state };
+      throw new Error(`unexpected command ${name}`);
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-thread-task="task-1"]')).toBeTruthy(),
+    );
+    flush(() => fireEvent.click(view.getByRole("button", { name: "More actions" })));
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+    expect(document.querySelector('[class~="popover--sheet"]')).toBeTruthy();
+    expect(document.querySelector('[data-task-menu-action="edit"]')).toBeTruthy();
+    const ready = document.querySelector<HTMLButtonElement>('[data-task-menu-action="set-ready"]');
+    if (!ready) throw new Error("no set-ready task action");
+    flush(() => fireEvent.click(ready));
+    await waitFor(() =>
+      expect(view.command).toHaveBeenCalledWith("task_set_state", {
+        task: "task-1",
+        state: "ready",
+      }),
+    );
+  });
+
+  it("renders a completed Task state as a flat check instead of a green badge", async () => {
+    const view = threadView({
+      tasks: [{ ...baseTask, state: "completed" }],
+      messages: [root],
+    });
+    const state = await waitFor(() => {
+      const found = view.container.querySelector<HTMLElement>('[data-task-state="completed"]');
+      if (!found) throw new Error("no completed task state");
+      return found;
+    });
+    expect(state.className).not.toContain("badge");
+    expect(state.querySelector('[href="/sprite.svg#i-check"]')).toBeTruthy();
+    expect(state.textContent).toContain("Completed");
+  });
+});

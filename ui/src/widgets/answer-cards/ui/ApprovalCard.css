@@ -1320,6 +1320,23 @@
   }
 }
 
+@layer pages {
+  /* A waiting request this reader can only watch is a plain explanation, not
+     a raised decision card; the actionable approval keeps its card. */
+  .approval.approval--group-readonly {
+    padding: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+
+  @media (forced-colors: active) {
+    .approval.approval--group-readonly {
+      outline: none;
+    }
+  }
+}
+
 /* Standalone content shares a single elevation in Chats and Threads. The
    Approval Card keeps the primitives layer it had in the shared sheet so the
    card's own page rules still win where they overlap. */

@@ -286,4 +286,25 @@ describe("SegmentedControl", () => {
     const unreadDot = unread.querySelector("span[aria-hidden='true']");
     expect(unreadDot?.getAttribute("class")).toContain("segmented__dot--default");
   });
+
+  it("forwards the Group fill variant class while keeping the roving tab stop and dot label", () => {
+    const view = render(() => (
+      <SegmentedControl
+        class="segmented--group"
+        items={[
+          { value: "a", label: "Alpha" },
+          { value: "b", label: "Beta", dot: "waiting", dotLabel: "Waiting" },
+        ]}
+        value="a"
+        label="Group view"
+        onChange={() => undefined}
+      />
+    ));
+    const group = view.container.querySelector<HTMLFieldSetElement>("fieldset");
+    expect(group).toBeTruthy();
+    expect(group?.classList.contains("segmented--group")).toBe(true);
+    expect(group?.getAttribute("aria-label")).toBe("Group view");
+    expect(view.getByRole("button", { name: "Alpha" }).getAttribute("tabindex")).toBe("0");
+    expect(view.getByRole("button", { name: "Beta — Waiting" })).toBeTruthy();
+  });
 });

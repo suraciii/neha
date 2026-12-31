@@ -96,6 +96,9 @@ export interface ChatOverlayOptions {
   compactThread: () => boolean;
   loadThreads: (group: string) => Promise<void> | void;
   onCloseThread?: () => void;
+  // Returns true when the host restored focus itself (e.g. the Threads or
+  // Board directory row), so the overlay does not focus the old trigger too.
+  onThreadClosed?: (thread: string) => boolean | undefined;
   onRetiring: () => void;
 }
 
@@ -120,6 +123,7 @@ export function useChatOverlay(ports: ChatViewProps, options: ChatOverlayOptions
     compactThread,
     loadThreads,
     onCloseThread,
+    onThreadClosed,
     onRetiring,
   } = options;
   let threadFocusSerial = 0;
@@ -138,6 +142,7 @@ export function useChatOverlay(ports: ChatViewProps, options: ChatOverlayOptions
   const overlayStack: ChatOverlay[] = [];
   let overlayClosing = false;
   let currentOverlay: ChatOverlay | null = null;
+  let threadRestoreFocus = true;
   // Whether the open Page stands beside the Chat: the viewport is wide, and
   // the workspace left for this Chat has room for two panes. A Thread or the
   // Canvas dialog already takes that place, so a Page covers it instead.
@@ -209,13 +214,23 @@ export function useChatOverlay(ports: ChatViewProps, options: ChatOverlayOptions
   };
   const closeMembersLayer = () => setMembersOpen(false);
   const closeThreadLayer = () => {
+    const closing = threadId();
+    const restoreFocus = threadRestoreFocus;
+    threadRestoreFocus = true;
     setThreadId(null);
     setOpenedThreadFromBoard(false);
     setThreadWide(false);
     setThreadFocusRequest(0);
-    queueMicrotask(() => {
-      if (threadTrigger?.isConnected) threadTrigger.focus();
-    });
+    const restored =
+      closing !== null &&
+      restoreFocus &&
+      ports.chrome.retiring() !== true &&
+      onThreadClosed?.(closing) === true;
+    if (!restored) {
+      queueMicrotask(() => {
+        if (threadTrigger?.isConnected) threadTrigger.focus({ preventScroll: true });
+      });
+    }
   };
   const closeGroupActionLayer = () => setGroupAction(null);
   const closeCanvasLayer = () => setCanvasOpen(false);
@@ -310,6 +325,7 @@ export function useChatOverlay(ports: ChatViewProps, options: ChatOverlayOptions
       return;
     }
     setOpenedThreadFromBoard(fromBoard);
+    threadRestoreFocus = true;
     threadTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setThreadFocusRequest(focus ? ++threadFocusSerial : 0);
     if (currentOverlay?.kind === "thread") {
@@ -332,7 +348,8 @@ export function useChatOverlay(ports: ChatViewProps, options: ChatOverlayOptions
     openOverlay({ kind: "thread", thread });
   }
 
-  function closeThread() {
+  function closeThread(restoreFocus = true) {
+    threadRestoreFocus = restoreFocus;
     onCloseThread?.();
     closeOverlay(closeThreadLayer);
   }

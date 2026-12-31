@@ -111,7 +111,7 @@ function summary(id: string, preview: string, latestText: string): ThreadSummary
 }
 
 describe("GroupThreads and ChatView unread perception", () => {
-  it("sorts unread Threads ahead of read Threads and invokes Mark all read", () => {
+  it("sorts unread Threads ahead of read Threads and invokes Mark all read", async () => {
     const onOpen = vi.fn();
     const onMarkAllRead = vi.fn();
     const unreadThreads: Record<string, UnreadThreadSummary> = {
@@ -150,17 +150,28 @@ describe("GroupThreads and ChatView unread perception", () => {
       />
     ));
 
-    const threadButtons = view
-      .getAllByRole("button")
-      .filter((button) => button.getAttribute("aria-label")?.startsWith("Open Thread"));
+    const threadButtons = [
+      ...view.container.querySelectorAll<HTMLButtonElement>("button[data-thread-id]"),
+    ];
     expect(threadButtons).toHaveLength(2);
     expect(threadButtons[0]?.getAttribute("data-thread-unread")).toBe("true");
     expect(threadButtons[0]?.textContent).toContain("Second topic");
-    expect(threadButtons[0]?.textContent).toContain("New replies");
+    expect(threadButtons[0]?.textContent).not.toContain("New replies");
+    expect(view.container.querySelector('section[data-group="unread"]')?.textContent).toContain(
+      "New replies",
+    );
     expect(threadButtons[1]?.getAttribute("data-thread-unread")).toBeNull();
     expect(threadButtons[1]?.textContent).toContain("First topic");
 
-    fireEvent.click(view.getByRole("button", { name: "Mark all read" }));
+    fireEvent.click(view.getByRole("button", { name: "Filter" }));
+    const mark = await waitFor(() => {
+      const found = [
+        ...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button'),
+      ].find((option) => option.textContent?.includes("Mark all read"));
+      if (!found) throw new Error("no Mark all read option");
+      return found;
+    });
+    fireEvent.click(mark);
     expect(onMarkAllRead).toHaveBeenCalledOnce();
   });
 
