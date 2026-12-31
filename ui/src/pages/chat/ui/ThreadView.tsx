@@ -203,7 +203,7 @@ export default function ThreadView(props: ThreadViewProps) {
     props.summaries.find((known) => known.thread.id === props.thread),
   );
   const background = () => summary()?.background ?? [];
-  const threadActiveMainRuns = createMemo(() => {
+  const ownedThreadRuns = createMemo(() => {
     const viewer = view.workspace.account().id;
     const owned = new Set<string>();
     for (const message of messages()) {
@@ -211,6 +211,10 @@ export default function ThreadView(props: ThreadViewProps) {
       if (message.run) owned.add(message.run);
       for (const run of message.runs ?? []) owned.add(run);
     }
+    return owned;
+  });
+  const threadActiveMainRuns = createMemo(() => {
+    const owned = ownedThreadRuns();
     const runs: string[] = [];
     const seen = new Set<string>();
     for (const run of props.group.active_runs ?? []) {
@@ -230,13 +234,7 @@ export default function ThreadView(props: ThreadViewProps) {
   // read-only cue; a queued Run is not "Working".
   const hasOtherMemberMainRunning = createMemo(() => {
     if (view.chrome.mobile() !== true) return false;
-    const viewer = view.workspace.account().id;
-    const owned = new Set<string>();
-    for (const message of messages()) {
-      if (message.author.kind !== "user" || message.author.id !== viewer) continue;
-      if (message.run) owned.add(message.run);
-      for (const run of message.runs ?? []) owned.add(run);
-    }
+    const owned = ownedThreadRuns();
     return (props.group.active_runs ?? []).some(
       (run) => run.thread_id === props.thread && run.status === "running" && !owned.has(run.run),
     );
