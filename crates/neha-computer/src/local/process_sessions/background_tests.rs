@@ -320,10 +320,17 @@ async fn managed_session_reports_orphan_on_natural_exit_and_stays_quiet_on_inter
     // Case 2: interrupting a live session (`SIGINT` -> wrapper INT trap with
     // `neha_signaled=1`) still reaps an out-of-pgrp `setsid` orphan, preserves
     // exit code 130, and suppresses the orphan-exit warning.
-    let marker = directory.path().join("interrupt-orphan-alive");
+    // Wait until the orphan publishes its PID atomically before emitting
+    // `ready`, and `exec sleep 30` so `dash` has no fork-window between
+    // `echo ready` and spawning `sleep` where `SIGINT` can be deferred.
+    let pid_file = directory.path().join("interrupt-orphan.pid");
+    let pid_tmp = directory.path().join("interrupt-orphan.pid.tmp");
     let command = format!(
-        "setsid sh -c 'sleep 0.6; echo alive > {}' >/dev/null 2>&1 & echo ready; sleep 30",
-        marker.display()
+        "setsid sh -c 'echo $$ > \"{tmp}\" && mv \"{tmp}\" \"{pid}\" && exec sleep 30' >/dev/null 2>&1 & \
+         while [ ! -f \"{pid}\" ]; do sleep 0.01; done; \
+         echo ready; exec sleep 30",
+        tmp = pid_tmp.display(),
+        pid = pid_file.display(),
     );
     let live = manager
         .start_now(&runtime, background("bot-1", "run-1", "owner-1", &command))
@@ -355,6 +362,11 @@ async fn managed_session_reports_orphan_on_natural_exit_and_stays_quiet_on_inter
         cursors.stderr = reply.stderr.next_cursor;
     }
     assert!(out.contains("ready"), "session should emit ready: {out:?}");
+    let orphan_pid: u32 = std::fs::read_to_string(&pid_file)
+        .expect("orphan pid file should exist before ready")
+        .trim()
+        .parse()
+        .expect("orphan pid should be numeric");
     manager
         .write(
             owner,
@@ -393,10 +405,14 @@ async fn managed_session_reports_orphan_on_natural_exit_and_stays_quiet_on_inter
         !err.contains("[neha] terminated "),
         "interrupted session must not emit an orphan-exit notice: {err:?}"
     );
-    tokio::time::sleep(Duration::from_millis(800)).await;
+    let proc_entry = std::path::PathBuf::from(format!("/proc/{orphan_pid}"));
+    let reap_deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while proc_entry.exists() && std::time::Instant::now() < reap_deadline {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
     assert!(
-        !marker.exists(),
-        "interrupted session must still reap its setsid orphan"
+        !proc_entry.exists(),
+        "interrupted session must still reap its setsid orphan (pid {orphan_pid})"
     );
     assert_eq!(manager.shutdown_and_wait().await, 0);
 }
