@@ -11,12 +11,12 @@
     "apk:release": "cap sync android && cd android && ./gradlew assembleRelease"
   },
   "dependencies": {
-    "@capacitor/android": "9.2.0",
-    "@capacitor/core": "9.2.0"
+    "@capacitor/android": "9.2.1",
+    "@capacitor/core": "9.2.1"
   },
   "devDependencies": {
-    "@biomejs/biome": "2.6.11",
-    "@capacitor/cli": "9.2.0"
+    "@biomejs/biome": "2.6.12",
+    "@capacitor/cli": "9.2.1"
   },
   "engines": {
     "node": ">=24.0.0"

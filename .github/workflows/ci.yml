@@ -673,6 +673,11 @@ jobs:
           pnpm --dir apps/android run check
           pnpm --dir apps/android test
 
+      - name: Check Capacitor Gradle settings are in sync
+        run: |
+          set -euo pipefail
+          git diff --exit-code -- apps/android/android/capacitor.settings.gradle
+
       - name: Check Android P2P FFI compilation
         run: |
           set -euo pipefail
