@@ -3231,7 +3231,7 @@ const app = {
   "settings.approvals.tools.count": "{count} rules set.",
   "settings.approvals.tools.manage": "Manage rules",
   "settings.approvals.tools.saved": "Saved rules",
-  "settings.approvals.tools.add": "Add rule",
+  "settings.approvals.tools.add": "Add file or command rule",
   "settings.approvals.tools.bot": "Bot",
   "settings.approvals.tools.computer": "Computer",
   "settings.approvals.tools.action": "Action",

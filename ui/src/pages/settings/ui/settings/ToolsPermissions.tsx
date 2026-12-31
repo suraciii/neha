@@ -92,14 +92,17 @@ export default function ToolsPermissions(props: ToolsPermissionsProps) {
   const [ruleError, setRuleError] = createSignal<MessageKey | null>(null);
 
   const ownerBots = createMemo(() => props.bots.filter((bot) => bot.owner === props.account.id));
+  const defaultBot = () =>
+    ownerBots().find((bot) => ruleTargets(bot, props.computers).length > 0) ??
+    ownerBots()[0] ??
+    null;
   const selectedBot = () =>
-    botId() === ""
-      ? (ownerBots()[0] ?? null)
-      : (ownerBots().find((bot) => bot.id === botId()) ?? null);
+    botId() === "" ? defaultBot() : (ownerBots().find((bot) => bot.id === botId()) ?? null);
   const targets = createMemo(() => {
     const bot = selectedBot();
     return bot === null ? [] : ruleTargets(bot, props.computers);
   });
+  const noComputer = () => selectedBot() !== null && targets().length === 0;
   const selectedComputer = () =>
     computerId() === ""
       ? (targets()[0] ?? null)
@@ -619,86 +622,90 @@ export default function ToolsPermissions(props: ToolsPermissionsProps) {
                 />
               </Show>
             </div>
-            <div class="approvals-row approvals-form-row">
-              <span class="approvals-row__label">{computerLabel()}</span>
-              <Show
-                when={targets().length > 0 || computerUnavailable()}
-                fallback={
-                  <span class="approvals-readonly">{t("settings.approvals.tools.noComputer")}</span>
-                }
-              >
+            <Show when={!noComputer()}>
+              <div class="approvals-row approvals-form-row">
+                <span class="approvals-row__label">{computerLabel()}</span>
+                <Show
+                  when={targets().length > 0 || computerUnavailable()}
+                  fallback={
+                    <span class="approvals-readonly">
+                      {t("settings.approvals.tools.noComputer")}
+                    </span>
+                  }
+                >
+                  <PermissionChoice
+                    label={computerLabel()}
+                    name="rule_computer"
+                    value={computerValue()}
+                    options={computerOptions()}
+                    disabled={savingState() || targets().length === 0}
+                    onChange={(value) => {
+                      const bot = selectedBot();
+                      if (botId() === "" && bot !== null) setBotId(bot.id);
+                      setComputerId(value);
+                      setTouched(true);
+                      setFormError(null);
+                    }}
+                    onOpenChange={(open) => choiceLayer("computer", open)}
+                  />
+                </Show>
+              </div>
+              <div class="approvals-row approvals-form-row">
+                <span class="approvals-row__label">{actionFieldLabel()}</span>
                 <PermissionChoice
-                  label={computerLabel()}
-                  name="rule_computer"
-                  value={computerValue()}
-                  options={computerOptions()}
-                  disabled={savingState() || targets().length === 0}
+                  label={actionFieldLabel()}
+                  name="rule_action"
+                  value={action()}
+                  options={actionOptions()}
+                  disabled={savingState()}
                   onChange={(value) => {
-                    const bot = selectedBot();
-                    if (botId() === "" && bot !== null) setBotId(bot.id);
-                    setComputerId(value);
-                    setTouched(true);
+                    markTouched();
+                    setAction(value);
                     setFormError(null);
                   }}
-                  onOpenChange={(open) => choiceLayer("computer", open)}
+                  onOpenChange={(open) => choiceLayer("action", open)}
                 />
-              </Show>
-            </div>
-            <div class="approvals-row approvals-form-row">
-              <span class="approvals-row__label">{actionFieldLabel()}</span>
-              <PermissionChoice
-                label={actionFieldLabel()}
-                name="rule_action"
-                value={action()}
-                options={actionOptions()}
-                disabled={savingState()}
-                onChange={(value) => {
-                  markTouched();
-                  setAction(value);
-                  setFormError(null);
-                }}
-                onOpenChange={(open) => choiceLayer("action", open)}
-              />
-            </div>
-            <label class="approvals-row approvals-form-row" for="approval-rule-prefix">
-              <span class="approvals-row__label">{prefixLabel()}</span>
-              <Input
-                id="approval-rule-prefix"
-                class="approvals-tool-input"
-                name="rule_prefix"
-                value={prefix()}
-                placeholder={
-                  isShell()
-                    ? t("settings.approvals.tools.commandPlaceholder", { command: "git status" })
-                    : t("settings.approvals.tools.pathPlaceholder")
-                }
-                ariaLabel={prefixLabel()}
-                disabled={savingState()}
-                spellcheck={false}
-                autocapitalize="off"
-                onInput={(event) => {
-                  markTouched();
-                  setPrefixValue(event.currentTarget.value);
-                  setFormError(null);
-                }}
-              />
-            </label>
-            <div class="approvals-row approvals-form-row">
-              <span class="approvals-row__label">{handlingLabel()}</span>
-              <PermissionChoice
-                label={handlingLabel()}
-                name="rule_effect"
-                value={effect()}
-                options={effectOptions()}
-                disabled={savingState()}
-                onChange={(value) => {
-                  markTouched();
-                  setEffect(value as Rule["effect"]);
-                  setFormError(null);
-                }}
-                onOpenChange={(open) => choiceLayer("effect", open)}
-              />
-            </div>
+              </div>
+              <label class="approvals-row approvals-form-row" for="approval-rule-prefix">
+                <span class="approvals-row__label">{prefixLabel()}</span>
+                <Input
+                  id="approval-rule-prefix"
+                  class="approvals-tool-input"
+                  name="rule_prefix"
+                  value={prefix()}
+                  placeholder={
+                    isShell()
+                      ? t("settings.approvals.tools.commandPlaceholder", { command: "git status" })
+                      : t("settings.approvals.tools.pathPlaceholder")
+                  }
+                  ariaLabel={prefixLabel()}
+                  disabled={savingState()}
+                  spellcheck={false}
+                  autocapitalize="off"
+                  onInput={(event) => {
+                    markTouched();
+                    setPrefixValue(event.currentTarget.value);
+                    setFormError(null);
+                  }}
+                />
+              </label>
+              <div class="approvals-row approvals-form-row">
+                <span class="approvals-row__label">{handlingLabel()}</span>
+                <PermissionChoice
+                  label={handlingLabel()}
+                  name="rule_effect"
+                  value={effect()}
+                  options={effectOptions()}
+                  disabled={savingState()}
+                  onChange={(value) => {
+                    markTouched();
+                    setEffect(value as Rule["effect"]);
+                    setFormError(null);
+                  }}
+                  onOpenChange={(open) => choiceLayer("effect", open)}
+                />
+              </div>
+            </Show>
           </div>
           <Show when={botUnavailable()}>
             <p class="approvals-empty" role="alert">
@@ -710,26 +717,30 @@ export default function ToolsPermissions(props: ToolsPermissionsProps) {
               {t("settings.approvals.tools.computerGone")}
             </p>
           </Show>
-          <Show when={selectedBot() !== null && targets().length === 0}>
-            <p class="approvals-empty">{t("settings.approvals.tools.noComputerHint")}</p>
+          <Show when={noComputer()}>
+            <p class="approvals-empty">{t("settings.approvals.tools.noComputer")}</p>
           </Show>
-          <div class="approvals-form-foot">
-            <span
-              class={`approvals-form-foot__note${note().error ? " is-error" : ""}`}
-              aria-live="polite"
-            >
-              {note().text}
-            </span>
-            <Button type="submit" variant="primary" disabled={!canSave()} loading={saving()}>
-              {saving() ? t("settings.approvals.tools.saving") : t("settings.approvals.tools.save")}
-            </Button>
-          </div>
-          <Show when={formError()}>
-            {(key) => (
-              <p class="approvals-error" role="alert">
-                {t(key())}
-              </p>
-            )}
+          <Show when={!noComputer()}>
+            <div class="approvals-form-foot">
+              <span
+                class={`approvals-form-foot__note${note().error ? " is-error" : ""}`}
+                aria-live="polite"
+              >
+                {note().text}
+              </span>
+              <Button type="submit" variant="primary" disabled={!canSave()} loading={saving()}>
+                {saving()
+                  ? t("settings.approvals.tools.saving")
+                  : t("settings.approvals.tools.save")}
+              </Button>
+            </div>
+            <Show when={formError()}>
+              {(key) => (
+                <p class="approvals-error" role="alert">
+                  {t(key())}
+                </p>
+              )}
+            </Show>
           </Show>
         </form>
       </section>

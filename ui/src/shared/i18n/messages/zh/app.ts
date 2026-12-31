@@ -3074,7 +3074,7 @@ const app: Record<AppKey, string> = {
   "settings.approvals.tools.count": "已设置 {count} 条规则。",
   "settings.approvals.tools.manage": "管理规则",
   "settings.approvals.tools.saved": "已有规则",
-  "settings.approvals.tools.add": "添加规则",
+  "settings.approvals.tools.add": "添加文件或命令规则",
   "settings.approvals.tools.bot": "Bot",
   "settings.approvals.tools.computer": "电脑",
   "settings.approvals.tools.action": "操作",

@@ -16,6 +16,7 @@ import type {
 import { type MessageKey, t } from "@/shared/i18n";
 import { computerDisplayName, isCurrentComputer } from "@/shared/lib/computers";
 import { modelUsable } from "@/shared/lib/models";
+import { groupRulesForDisplay } from "@/shared/lib/tools";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import ConfirmDialog from "@/shared/ui/ConfirmDialog";
@@ -426,6 +427,7 @@ export default function ApprovalsSection(props: ApprovalsSectionProps) {
         isCurrentComputer(computer),
     ),
   );
+  const visibleRuleCount = createMemo(() => groupRulesForDisplay(props.rules, props.bots).length);
 
   function policyOf(computer: Computer): LocalExecutionPolicy {
     const draft = policyDraft();
@@ -944,10 +946,10 @@ export default function ApprovalsSection(props: ApprovalsSectionProps) {
                   <span class="approvals-row__copy">
                     <span class="approvals-row__label">{t("settings.approvals.tools.row")}</span>
                     <span class="approvals-row__hint">
-                      {props.rules.length === 1
+                      {visibleRuleCount() === 1
                         ? t("settings.approvals.tools.countOne")
-                        : props.rules.length > 0
-                          ? t("settings.approvals.tools.count", { count: props.rules.length })
+                        : visibleRuleCount() > 0
+                          ? t("settings.approvals.tools.count", { count: visibleRuleCount() })
                           : t("settings.approvals.tools.hint")}
                     </span>
                   </span>

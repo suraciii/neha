@@ -645,10 +645,7 @@ describe("i18n", () => {
         "这个操作需要你确认后才会继续。",
         "This action needs your confirmation before continuing.",
       ],
-      "settings.approvals.tools.add": [
-        "添加文件或命令规则",
-        "Add file or command rule",
-      ],
+      "settings.approvals.tools.add": ["添加文件或命令规则", "Add file or command rule"],
     };
     for (const [key, [zh, en]] of Object.entries(copy)) {
       expect(chinese[key], key).toBe(zh);
