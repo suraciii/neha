@@ -1600,6 +1600,58 @@ describe("ComputerPanel activity and details", () => {
     }
   });
 
+  it("labels a budget-stopped Subagent as background work while a main Run keeps continue copy", async () => {
+    const started = "2026-12-20T01:19:00.000Z";
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(started) });
+    try {
+      const error =
+        "I stopped this run at its next safe point because it reached its Action limit: actions used: 1000 (limit: 1000).";
+      const subagentPanel = view({}, null, bot, {
+        commands: runCommands(
+          runListItem({
+            run: "r13",
+            origin: "subagent",
+            title: "Subagent",
+            status: "failed",
+            started_at: started,
+            error,
+          }),
+        ),
+      });
+      const subagentRow = await waitFor(() =>
+        element<HTMLElement>(subagentPanel.container, ".computer__ongoing"),
+      );
+      const subagentSub = element(subagentRow, ".computer__ongoing-sub").textContent ?? "";
+      expect(subagentSub).toContain(
+        "This background work reached its single-run action limit (1000) and stopped automatically. The Bot has been notified to handle the next steps.",
+      );
+      expect(subagentSub).not.toContain("continue");
+      expect(subagentPanel.container.textContent).not.toContain("Subagent");
+
+      // A main Run keeps the reply "continue" copy.
+      const mainPanel = view({}, null, bot, {
+        commands: runCommands(
+          runListItem({
+            run: "r14",
+            origin: "user",
+            title: "Main work",
+            status: "failed",
+            started_at: started,
+            error,
+          }),
+        ),
+      });
+      const mainRow = await waitFor(() =>
+        element<HTMLElement>(mainPanel.container, ".computer__ongoing"),
+      );
+      expect(element(mainRow, ".computer__ongoing-sub").textContent).toContain(
+        "Work stopped at the limit of 1000 steps. Reply “continue” to resume, or split the task and try again.",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("keeps the status title instead of borrowing another Chat's or a Bot's Message", async () => {
     const cases: { run: Partial<RunListItem>; message: Message }[] = [
       // Last work belonged to another Chat: the current Chat's list is not a
