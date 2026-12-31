@@ -7259,7 +7259,16 @@ fn a_stopped_subagent_history_keeps_error_and_plan_progress_within_two_kib() {
     let history = super::subagent_history_from_snapshot(&snapshot, &current);
     let summary = content(&history[1]);
     assert!(summary.len() <= 2048, "{}", summary.len());
+    assert!(
+        summary.starts_with("(the earlier run stopped before a final answer: "),
+        "{summary}"
+    );
+    assert!(
+        summary.contains("actions used: 1000 (limit: 1000)."),
+        "{summary}"
+    );
     assert!(summary.contains("Plan progress:"), "{summary}");
+    assert!(!summary.contains(": )"), "{summary}");
 
     let mut empty_prior = prior;
     empty_prior.error = None;

@@ -1132,6 +1132,10 @@ pub fn subagent_history_from_snapshot(
 /// that stopped without a final answer, in UTF-8 bytes.
 pub(super) const SUBAGENT_FALLBACK_SUMMARY_BYTES: usize = 2 * 1024;
 
+/// The most bytes the earlier Run's error may take in a fallback summary, so a
+/// long Plan still leaves room for the reason the Run stopped.
+const SUBAGENT_FALLBACK_ERROR_BYTES: usize = 512;
+
 /// Renders one plan's progress lines, oldest entry first.
 pub(super) fn plan_progress_lines(plan: &[PlanEntry]) -> String {
     let mut text = String::from("Plan progress:");
@@ -1171,11 +1175,15 @@ fn subagent_stopped_summary(run: &neha_record::state::RunView) -> String {
         .map(str::trim)
         .filter(|error| !error.is_empty())
     {
-        let plan_extra = if plan.is_empty() { 0 } else { 1 + plan.len() };
+        let plan_break = if plan.is_empty() { 0 } else { 1 };
         let max_error = SUBAGENT_FALLBACK_SUMMARY_BYTES
-            .saturating_sub(summary.len() + ": ".len() + ")".len() + plan_extra);
-        summary.push_str(": ");
-        summary.push_str(&clip_bytes(error, max_error));
+            .saturating_sub(summary.len() + ": ".len() + ")".len() + plan_break)
+            .min(error.len().min(SUBAGENT_FALLBACK_ERROR_BYTES));
+        let error = clip_bytes(error, max_error);
+        if !error.is_empty() {
+            summary.push_str(": ");
+            summary.push_str(&error);
+        }
     }
     summary.push(')');
     if !plan.is_empty() {

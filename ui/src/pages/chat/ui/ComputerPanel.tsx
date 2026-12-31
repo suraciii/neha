@@ -1036,7 +1036,9 @@ export default function ComputerPanel(props: ComputerPanelProps) {
     if (rawError !== "") {
       const code = failureCodeOf(undefined, rawError);
       if (code === "budget_exceeded") {
-        const copy = budgetFailureCopy(rawError, locale());
+        const copy = budgetFailureCopy(rawError, locale(), {
+          subagent: entry.origin === "subagent",
+        });
         error = t(copy.key, copy.params);
       } else if (code !== null) {
         error = t(failureKey(code));
