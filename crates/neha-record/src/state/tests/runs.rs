@@ -2405,6 +2405,37 @@ fn a_chat_view_crosses_the_wire_with_its_state() {
 }
 
 #[test]
+fn a_run_view_carries_its_start_time_on_the_wire() {
+    let (mut state, owner, bot, chat) = bot_state(1);
+    let run = Id::new();
+    let data = run_data(chat, bot, run);
+    state
+        .apply(&acted_event(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            owner,
+            data.clone(),
+            5,
+        ))
+        .unwrap();
+    let queued = serde_json::to_value(&state.runs[&run]).unwrap();
+    assert!(
+        queued.get("started_at").is_none(),
+        "a queued Run names no start time: {queued}"
+    );
+
+    let mut started_event = acted_event(EventKind::RunStarted, Author::Bot(bot), owner, data, 6);
+    started_event.at = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
+    state.apply(&started_event).unwrap();
+    let started = serde_json::to_value(&state.runs[&run]).unwrap();
+    assert_eq!(
+        started["started_at"],
+        serde_json::json!("2023-11-14T22:13:20Z"),
+        "a started Run carries the RunStarted event time as RFC 3339"
+    );
+}
+
+#[test]
 fn a_later_failure_outlives_an_earlier_success() {
     // A waiting run does not hold the Bot's queue, so this order is
     // reachable: the first run waits for its approval, a later run starts

@@ -1318,6 +1318,12 @@ mod tests {
         assert_eq!(shown["status"], json!("succeeded"));
         assert_eq!(shown["reply"], json!(reply));
         assert_eq!(shown["usage"], json!(usage));
+        assert!(
+            shown["started_at"]
+                .as_str()
+                .is_some_and(|at| at.parse::<neha::time::Timestamp>().is_ok()),
+            "run_show carries the RunStarted time: {shown}"
+        );
         let shown_actions = shown["actions"].as_array().unwrap();
         assert_eq!(shown_actions.len(), run.actions.len());
         assert_eq!(shown_actions[0]["summary"], json!("true"));
@@ -1335,6 +1341,7 @@ mod tests {
         // The declared answer keeps the action's arguments the wire carries.
         let typed: neha_space_api::responses::RunShowResult =
             serde_json::from_value(shown.clone()).expect("the run_show answer fits its type");
+        assert!(typed.started_at.is_some());
         assert_eq!(typed.actions[0].arguments, Some(json!({"command": "true"})));
         assert_eq!(typed.actions[0].summary.as_deref(), Some("true"));
         assert_eq!(typed.actions[0].result_hint.as_deref(), Some("exit 9"));

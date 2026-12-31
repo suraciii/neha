@@ -157,6 +157,14 @@ export function createRunRuntime(deps: RunDeps) {
     return typeof code === "string" ? code : null;
   }
 
+  // The Space's recorded RunStarted time for a running Run, when it carries
+  // one. An older Space omits it, and a waiting Run's card shows no timer.
+  function recordedStart(view: RunView): string | null {
+    if (view.status !== "running" || typeof view.started_at !== "string") return null;
+    const at = view.started_at.trim();
+    return at === "" ? null : at;
+  }
+
   // The Run the Chat on screen follows, and the step the page last saw it in.
   let followed: { run: string; step: RunStep } | null = null;
   // The Run the page expects to follow, from the last word it has about the
@@ -557,8 +565,14 @@ export function createRunRuntime(deps: RunDeps) {
     const adopted = deps.runUsage.adopt(view.id, view.usage_seq, view.usage);
     if (view.status === "queued")
       advanceRun(view.id, "queued", view.position, undefined, view.busy_elsewhere === true);
-    else if (view.status === "running") advanceRun(view.id, "running");
-    else if (view.status === "waiting") advanceRun(view.id, "waiting");
+    else if (view.status === "running") {
+      // A page that did not see this Run start adopts the Space's RunStarted
+      // time instead of counting from the moment it loaded; a Run the page saw
+      // start keeps its local clock.
+      const adoptStart =
+        (deps.startedAtOf?.(view.id) ?? null) === null ? recordedStart(view) : null;
+      advanceRun(view.id, "running", undefined, adoptStart);
+    } else if (view.status === "waiting") advanceRun(view.id, "waiting");
     else
       finishFollowing(
         view.id,
@@ -686,12 +700,14 @@ export function createRunRuntime(deps: RunDeps) {
     ) {
       return;
     }
-    // A Run restored while active has no record clock in `run_show`: the
-    // client observes its start locally, and a Run seen starting earlier keeps
-    // the time the page already recorded.
+    // A Run restored while active has no local start when the page did not see
+    // it start (a reload, a reconnect, or another device). It adopts the
+    // Space's RunStarted time instead of counting from the load; a Run the
+    // page saw start keeps the local clock, and a waiting Run shows no timer.
     const knownStart = deps.startedAtOf?.(view.id) ?? null;
+    const serverStart = recordedStart(view);
     const startFallback =
-      isUnfinished(view.status) && !knownStart ? new Date().toISOString() : null;
+      isUnfinished(view.status) && !knownStart ? (serverStart ?? new Date().toISOString()) : null;
     if (startFallback) deps.noteStartedAt?.(view.id, startFallback);
     const restore = (current: RunActivity | null): RunActivity => {
       const mine = current?.run === view.id ? current : null;
