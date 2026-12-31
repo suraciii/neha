@@ -840,6 +840,153 @@ describe("CredentialCard", () => {
     });
   });
 
+  it("omits derived brand and last4 when replacing a payment card and clears optional fields", () => {
+    const request = structuredRequest({
+      request: "v-replace-card",
+      name: "travel-card",
+      label: "Travel card",
+      template: "card",
+      schema: VAULT_CARD_SCHEMA,
+      defaults: { billing_postal: "SW1A 1AA" },
+      replace: "e-card",
+    });
+    const replaced = entry({
+      entry: "e-card",
+      name: "travel-card",
+      label: "Travel card",
+      template: "card",
+      schema: VAULT_CARD_SCHEMA,
+      bots: { chosen: ["b2"] },
+      values: {
+        brand: "Visa",
+        last4: "4242",
+        exp_month: 8,
+        exp_year: 2028,
+        cardholder_name: "Ada Lovelace",
+        billing_city: "London",
+      },
+    });
+    const screen = card(request, [replaced]);
+    const dialog = openDialog(screen);
+
+    flush(() =>
+      fireEvent.input(control(dialog, '[name="credential-v-replace-card-card_number"]'), {
+        target: { value: "5555 5555 5555 4444" },
+      }),
+    );
+    flush(() =>
+      fireEvent.input(control(dialog, '[name="credential-v-replace-card-expiry"]'), {
+        target: { value: "11 / 30" },
+      }),
+    );
+    flush(() =>
+      fireEvent.input(control(dialog, '[name="credential-v-replace-card-cvv"]'), {
+        target: { value: "456" },
+      }),
+    );
+    flush(() =>
+      fireEvent.input(control(dialog, '[name="credential-v-replace-card-cardholder_name"]'), {
+        target: { value: "" },
+      }),
+    );
+    flush(() =>
+      fireEvent.input(control(dialog, '[name="credential-v-replace-card-billing_postal"]'), {
+        target: { value: "" },
+      }),
+    );
+    flush(() => fireEvent.click(button(dialog, "Update and continue")));
+
+    expect(screen.onSave).toHaveBeenCalledWith(request, {
+      secrets: { card_number: "5555555555554444", cvv: "456" },
+      values: {
+        exp_month: 11,
+        exp_year: 2030,
+        cardholder_name: null,
+        billing_city: "London",
+        billing_postal: null,
+      },
+      ephemeral: false,
+    });
+  });
+
+  it("emits null when clearing an optional public field populated from request defaults on new and replace submits", () => {
+    const newRequest = structuredRequest({
+      request: "v-new-default-clear",
+      name: "prod-db",
+      label: "Production database",
+      template: "database",
+      schema: VAULT_DATABASE_SCHEMA,
+      defaults: { host: "db.example", database: "default_db" },
+    });
+    const newScreen = card(newRequest);
+    const newDialog = openDialog(newScreen);
+    const newDatabase = control<HTMLInputElement>(
+      newDialog,
+      '[name="credential-v-new-default-clear-database"]',
+    );
+    expect(newDatabase.value).toBe("default_db");
+    flush(() => fireEvent.input(newDatabase, { target: { value: "" } }));
+    flush(() =>
+      fireEvent.input(control(newDialog, '[name="credential-v-new-default-clear-password"]'), {
+        target: { value: "s3cret" },
+      }),
+    );
+    flush(() => fireEvent.click(button(newDialog, "Save and provide")));
+    expect(newScreen.onSave).toHaveBeenCalledWith(newRequest, {
+      secrets: { password: "s3cret" },
+      values: { host: "db.example", database: null },
+      ephemeral: false,
+    });
+    newScreen.unmount();
+
+    // On replace, a blank request default must not mask a stored value on the
+    // replaced entry, and clearing a non-blank request default also sends null.
+    const replaceRequest = structuredRequest({
+      request: "v-replace-default-clear",
+      name: "prod-db",
+      label: "Production database",
+      template: "database",
+      schema: VAULT_DATABASE_SCHEMA,
+      defaults: { database: "", username: "default-user" },
+      replace: "e-db",
+    });
+    const replaced = entry({
+      entry: "e-db",
+      name: "prod-db",
+      label: "Production database",
+      template: "database",
+      schema: VAULT_DATABASE_SCHEMA,
+      bots: { chosen: ["b2"] },
+      values: { host: "db.old", database: "old_db" },
+    });
+    const replaceScreen = card(replaceRequest, [replaced]);
+    const replaceDialog = openDialog(replaceScreen);
+    expect(
+      control<HTMLInputElement>(
+        replaceDialog,
+        '[name="credential-v-replace-default-clear-database"]',
+      ).value,
+    ).toBe("");
+    const replaceUsername = control<HTMLInputElement>(
+      replaceDialog,
+      '[name="credential-v-replace-default-clear-username"]',
+    );
+    expect(replaceUsername.value).toBe("default-user");
+    flush(() => fireEvent.input(replaceUsername, { target: { value: "" } }));
+    flush(() =>
+      fireEvent.input(
+        control(replaceDialog, '[name="credential-v-replace-default-clear-password"]'),
+        { target: { value: "new-pass" } },
+      ),
+    );
+    flush(() => fireEvent.click(button(replaceDialog, "Update and continue")));
+    expect(replaceScreen.onSave).toHaveBeenCalledWith(replaceRequest, {
+      secrets: { password: "new-pass" },
+      values: { host: "db.old", username: null, database: null },
+      ephemeral: false,
+    });
+  });
+
   it("validates a filled card on submit, marks the field, and focuses the first invalid control", () => {
     const request = structuredRequest({
       request: "v-card",

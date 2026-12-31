@@ -587,6 +587,69 @@ describe("secure form helpers", () => {
     expect(vaultPublicValues(schema, { name: "Ada", nickname: "" })).toEqual({ name: "Ada" });
   });
 
+  it("excludes Space-derived card fields in vaultDefaults and vaultPublicValues while keeping custom brand fields", () => {
+    const cardSchema = vaultTemplateSchema("card");
+    if (!cardSchema) throw new Error("expected built-in card schema");
+    expect(
+      vaultDefaults(
+        cardSchema,
+        { brand: "Spoof", last4: "0000", billing_city: "Paris" },
+        {
+          brand: "Visa",
+          last4: "4242",
+          exp_month: 8,
+          exp_year: 2028,
+          cardholder_name: "Ada Lovelace",
+        },
+      ),
+    ).toEqual({
+      exp_month: 8,
+      exp_year: 2028,
+      cardholder_name: "Ada Lovelace",
+      billing_city: "Paris",
+    });
+
+    expect(
+      vaultPublicValues(
+        cardSchema,
+        {
+          exp_month: 11,
+          exp_year: 2030,
+          brand: "Spoof",
+          last4: "0000",
+          cardholder_name: "",
+        },
+        {
+          clearFrom: {
+            brand: "Visa",
+            last4: "4242",
+            exp_month: 8,
+            exp_year: 2028,
+            cardholder_name: "Ada Lovelace",
+          },
+        },
+      ),
+    ).toEqual({
+      exp_month: 11,
+      exp_year: 2030,
+      cardholder_name: null,
+    });
+
+    const customSchema: VaultSchema = {
+      type: "object",
+      fields: [
+        { key: "brand", title: "Brand", type: "string", format: null },
+        { key: "token", title: "Token", type: "string", format: null, "x-secret": true },
+      ],
+      required: ["token"],
+    };
+    expect(vaultDefaults(customSchema, { brand: "Acme" })).toEqual({ brand: "Acme" });
+    expect(vaultPublicValues(customSchema, { brand: "Acme" })).toEqual({ brand: "Acme" });
+    expect(
+      vaultPublicValues(customSchema, { brand: "" }, { clearFrom: { brand: "Acme" } }),
+    ).toEqual({ brand: null });
+  });
+
   it("reports missing required fields and an all-empty secret group", () => {
     const login = vaultTemplateSchema("login")!;
     expect(vaultHasMissingRequired(login, { url: "https://x.example", username: "ada" }, {})).toBe(

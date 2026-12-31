@@ -9005,3 +9005,264 @@ async fn payment_card_commands_derive_metadata_forbid_spoofing_and_skip_shell_en
         assert_eq!(values.get("exp_year"), Some(&json!(2030)));
     }
 }
+
+#[tokio::test]
+async fn a_new_entry_clearing_a_public_field_is_not_refilled_by_defaults() {
+    let (space, owner, bot, chat, run, _command) = vault_space().await;
+    let context = space.context();
+    let context = context.vault_env();
+    let pem = "-----BEGIN OPENSSH PRIVATE KEY-----\nbody\n-----END OPENSSH PRIVATE KEY-----";
+    let defaults = Some(BTreeMap::from([
+        ("host".to_owned(), json!("10.0.1.5")),
+        ("port".to_owned(), json!(2222)),
+        ("username".to_owned(), json!("ubuntu")),
+    ]));
+
+    // A persistent new entry clearing an optional defaulted field keeps it
+    // absent instead of letting request defaults put it back.
+    let persistent_request = structured_vault_request(
+        &space,
+        owner.clone(),
+        bot,
+        chat,
+        run,
+        "prod-bastion",
+        neha::vault::VaultTemplate::Ssh,
+        defaults.clone(),
+        None,
+    )
+    .await;
+    let persistent = super::super::vault_submit(
+        &context,
+        &owner,
+        Id::new(),
+        "clear-new-persistent".to_owned(),
+        persistent_request,
+        None,
+        Some(BTreeMap::from([(
+            "private_key".to_owned(),
+            pem.to_owned().into(),
+        )])),
+        Some(BTreeMap::from([("port".to_owned(), json!(null))])),
+        None,
+        false,
+    )
+    .await
+    .unwrap();
+    let persistent_entry = answered_entry(&persistent);
+    {
+        let state = space.plane.state.read().unwrap();
+        let view = state
+            .vault_entry(persistent_entry)
+            .expect("the saved entry");
+        let values = view.values.as_ref().expect("public values");
+        assert_eq!(values["host"], json!("10.0.1.5"));
+        assert_eq!(values["username"], json!("ubuntu"));
+        assert!(
+            !values.contains_key("port"),
+            "cleared optional default must stay absent on persistent submit: {values:?}"
+        );
+    }
+
+    // An ephemeral new entry follows the same rule.
+    let ephemeral_request = structured_vault_request(
+        &space,
+        owner.clone(),
+        bot,
+        chat,
+        run,
+        "ephemeral-bastion",
+        neha::vault::VaultTemplate::Ssh,
+        defaults.clone(),
+        None,
+    )
+    .await;
+    let ephemeral = super::super::vault_submit(
+        &context,
+        &owner,
+        Id::new(),
+        "clear-new-ephemeral".to_owned(),
+        ephemeral_request,
+        None,
+        Some(BTreeMap::from([(
+            "private_key".to_owned(),
+            pem.to_owned().into(),
+        )])),
+        Some(BTreeMap::from([("port".to_owned(), json!(null))])),
+        None,
+        true,
+    )
+    .await
+    .unwrap();
+    let ephemeral_entry = answered_entry(&ephemeral);
+    {
+        let state = space.plane.state.read().unwrap();
+        let view = state
+            .vault_entry(ephemeral_entry)
+            .expect("the ephemeral entry");
+        let values = view.values.as_ref().expect("public values");
+        assert_eq!(values["host"], json!("10.0.1.5"));
+        assert_eq!(values["username"], json!("ubuntu"));
+        assert!(
+            !values.contains_key("port"),
+            "cleared optional default must stay absent on ephemeral submit: {values:?}"
+        );
+    }
+
+    // Clearing a required defaulted field is rejected instead of refilled.
+    let required_request = structured_vault_request(
+        &space,
+        owner.clone(),
+        bot,
+        chat,
+        run,
+        "required-bastion",
+        neha::vault::VaultTemplate::Ssh,
+        defaults,
+        None,
+    )
+    .await;
+    let error = refused(
+        super::super::vault_submit(
+            &context,
+            &owner,
+            Id::new(),
+            "clear-required".to_owned(),
+            required_request,
+            None,
+            Some(BTreeMap::from([(
+                "private_key".to_owned(),
+                pem.to_owned().into(),
+            )])),
+            Some(BTreeMap::from([("host".to_owned(), json!(null))])),
+            None,
+            false,
+        )
+        .await,
+    );
+    assert_eq!(error.code(), ErrorCode::InvalidArgument);
+}
+
+#[tokio::test]
+async fn a_card_replacement_derives_new_brand_and_last4_and_clears_defaulted_fields() {
+    let (space, owner, bot, chat, run, _command) = vault_space().await;
+    let context = space.context();
+    let context = context.vault_env();
+
+    let saved = super::super::vault_set(
+        &context,
+        &owner,
+        Id::new(),
+        "set-visa-card".to_owned(),
+        neha::surface::VaultSet {
+            kind: neha::vault::VaultKind::Secret,
+            name: "travel-card".to_owned(),
+            label: "Travel".to_owned(),
+            hint: String::new(),
+            value: None,
+            template: Some(neha::vault::VaultTemplate::Card),
+            schema: None,
+            values: Some(BTreeMap::from([
+                ("exp_month".to_owned(), json!(8)),
+                ("exp_year".to_owned(), json!(2028)),
+                ("cardholder_name".to_owned(), json!("Ada Lovelace")),
+                ("billing_city".to_owned(), json!("London")),
+            ])),
+            secrets: Some(BTreeMap::from([
+                (
+                    "card_number".to_owned(),
+                    "4242 4242 4242 4242".to_owned().into(),
+                ),
+                ("cvv".to_owned(), "123".to_owned().into()),
+            ])),
+            bots: Some(neha::vault::VaultBots::Chosen(vec![bot])),
+        },
+    )
+    .await
+    .unwrap();
+    let entry = answered_entry(&saved);
+
+    let request = structured_vault_request(
+        &space,
+        owner.clone(),
+        bot,
+        chat,
+        run,
+        "travel-card",
+        neha::vault::VaultTemplate::Card,
+        Some(BTreeMap::from([
+            ("billing_postal".to_owned(), json!("SW1A 1AA")),
+            ("billing_country".to_owned(), json!("GB")),
+        ])),
+        Some(entry),
+    )
+    .await;
+
+    // Attempting to clear a Space-derived card field (`brand: null`) is rejected.
+    let spoofed = refused(
+        super::super::vault_submit(
+            &context,
+            &owner,
+            Id::new(),
+            "replace-card-null-brand".to_owned(),
+            request,
+            None,
+            Some(BTreeMap::from([
+                (
+                    "card_number".to_owned(),
+                    "5555 5555 5555 4444".to_owned().into(),
+                ),
+                ("cvv".to_owned(), "456".to_owned().into()),
+            ])),
+            Some(BTreeMap::from([
+                ("brand".to_owned(), json!(null)),
+                ("exp_month".to_owned(), json!(11)),
+                ("exp_year".to_owned(), json!(2030)),
+            ])),
+            None,
+            false,
+        )
+        .await,
+    );
+    assert_eq!(spoofed.code(), ErrorCode::InvalidArgument);
+
+    // Replacing Visa with Mastercard re-derives brand and last4 while clearing
+    // both an existing optional field and a defaulted optional field.
+    super::super::vault_submit(
+        &context,
+        &owner,
+        Id::new(),
+        "replace-card-valid".to_owned(),
+        request,
+        None,
+        Some(BTreeMap::from([
+            (
+                "card_number".to_owned(),
+                "5555 5555 5555 4444".to_owned().into(),
+            ),
+            ("cvv".to_owned(), "456".to_owned().into()),
+        ])),
+        Some(BTreeMap::from([
+            ("exp_month".to_owned(), json!(11)),
+            ("exp_year".to_owned(), json!(2030)),
+            ("cardholder_name".to_owned(), json!(null)),
+            ("billing_postal".to_owned(), json!(null)),
+        ])),
+        None,
+        false,
+    )
+    .await
+    .unwrap();
+
+    let state = space.plane.state.read().unwrap();
+    let view = state.vault_entry(entry).expect("replaced card entry");
+    let values = view.values.as_ref().expect("card public values");
+    assert_eq!(values.get("brand"), Some(&json!("Mastercard")));
+    assert_eq!(values.get("last4"), Some(&json!("4444")));
+    assert_eq!(values.get("exp_month"), Some(&json!(11)));
+    assert_eq!(values.get("exp_year"), Some(&json!(2030)));
+    assert_eq!(values.get("billing_city"), Some(&json!("London")));
+    assert_eq!(values.get("billing_country"), Some(&json!("GB")));
+    assert!(!values.contains_key("cardholder_name"));
+    assert!(!values.contains_key("billing_postal"));
+}
