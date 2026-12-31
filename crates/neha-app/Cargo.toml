@@ -76,7 +76,7 @@ neha-supervisor-docker = { path = "../neha-supervisor-docker", features = ["bin"
 qrcodegen = "1.8.0"
 rand.workspace = true
 reqwest = { workspace = true, features = ["json", "query", "rustls", "stream"] }
-rpassword = "7"
+rpassword = "8"
 rustls = { workspace = true, features = ["aws-lc-rs"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
