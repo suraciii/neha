@@ -588,6 +588,35 @@ describe("the solo stage's one status and the dock's send gate", () => {
     expect(soloStatus(uncertain.view)?.classList.contains("roster__state--working")).toBe(false);
   });
 
+  it("aligns the solo working motion with the running tone, not background text or an uncertain connection", () => {
+    const working = mountSolo({ statuses: { h1: "working" }, previews: { h1: null } });
+    expect(soloStatus(working.view)?.getAttribute("data-solo-state")).toBe("running");
+    expect(avatarOf(stage(working.view)).getAttribute("data-avatar-motion")).toBe("roster-work");
+    cleanup();
+
+    const fake = createFakeSpace();
+    const backgroundChat = {
+      ...fake.space.chat,
+      background: [{ subagent: "s1", title: "Research", status: "running", run: "sub1" }],
+    } as Chat;
+    const background = mountSolo({
+      chats: [backgroundChat],
+      statuses: {},
+      previews: { h1: null },
+    });
+    expect(soloStatus(background.view)?.getAttribute("data-solo-state")).toBe("running");
+    expect(avatarOf(stage(background.view)).getAttribute("data-avatar-motion")).toBeNull();
+    cleanup();
+
+    const uncertain = mountSolo({
+      statuses: { h1: "working" },
+      connectionUncertain: true,
+      previews: { h1: null },
+    });
+    expect(soloStatus(uncertain.view)?.getAttribute("data-solo-state")).not.toBe("running");
+    expect(avatarOf(stage(uncertain.view)).getAttribute("data-avatar-motion")).toBeNull();
+  });
+
   it("shows an unread reply with time, reports unread to screen readers, and mutes the dot", () => {
     const previews: Record<string, Preview> = {
       h1: { text: "Latest reply", at: "2026-01-01T09:30:00.000Z", file: false, card: false },
