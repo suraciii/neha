@@ -859,7 +859,11 @@ fn plan_approval_bound_with_taint(
             // The owner's own Schedule has its own three-mode rule below; the
             // owner's watched solo work keeps the attended policy shortcut.
             if scheduled {
-                if cross_run_background && first_use && !never_ask {
+                if cross_run_background
+                    && first_use
+                    && !never_ask
+                    && policy != LocalExecutionPolicy::Allow
+                {
                     return Ok(process_card(
                         ApprovalReason::Rule,
                         lasting_scope_at(judged, judged_cwd, style),

@@ -1436,12 +1436,11 @@ fn computer_refusals_forbid_substitution_and_give_the_real_reason_and_next_step(
         .expect_err("a non-owner cannot use the Bot's grants");
     assert!(
         refusal.contains("only the Bot's owner may use its granted Computers")
+            && refusal.contains("Do not substitute another Computer for \"acting-pluto\"")
             && refusal.contains(
-                "Do not substitute the Bot's Home Computer \"Other Home\" for \"acting-pluto\""
+                "use a Bot you own to act on a Computer you own, or ask the Bot's owner to run this from their own Chat"
             )
-            && refusal.contains(
-                "ask the Bot's owner to run this from their own Chat or move the Bot there"
-            )
+            && !refusal.contains("Other Home")
             && !refusal.contains("instead"),
         "{refusal}"
     );
@@ -1511,6 +1510,54 @@ fn an_unknown_or_foreign_computer_name_still_claims_no_such_computer() {
         resolve_named_computer(&state, &run, &bot, Some("secret-box")).unwrap_err(),
         "there is no Computer named \"secret-box\" available to this Run; do not substitute the Bot's Home Computer \"Home\" for it without asking the User",
         "another User's Computer name is never confirmed"
+    );
+}
+
+#[test]
+fn a_non_owner_refusal_never_names_the_owners_local_home_computer() {
+    let mut state = State::default();
+    let owner = Id::new();
+    let home = computer(&mut state, owner, "Owner Mac");
+    let bot = bot(&mut state, owner, home);
+    let acting = Id::new();
+    let own = computer(&mut state, acting, "acting-pluto");
+    state.bots.get_mut(&bot.id).unwrap().access = neha::record::BotAccess::Named {
+        users: vec![acting],
+    };
+    let mut run = run(&mut state, &bot, RunOrigin::User);
+    run.acting = acting;
+
+    // Naming a Computer the acting User owns still refuses because the Bot
+    // belongs to someone else, and hides the owner's local Home Computer.
+    let refusal = resolve_named_computer(&state, &run, &bot, Some("acting-pluto"))
+        .expect_err("a non-owner cannot use the Bot's Computers");
+    assert!(
+        refusal.contains("only the Bot's owner may use its granted Computers")
+            && refusal.contains("Do not substitute another Computer for \"acting-pluto\"")
+            && refusal.contains(
+                "use a Bot you own to act on a Computer you own, or ask the Bot's owner to run this from their own Chat"
+            )
+            && !refusal.contains("Owner Mac")
+            && !refusal.contains("instead"),
+        "{refusal}"
+    );
+
+    // An unknown name takes the same no-substitution branch without revealing
+    // the owner's local Home Computer.
+    assert_eq!(
+        resolve_named_computer(&state, &run, &bot, Some("ghost")).unwrap_err(),
+        "there is no Computer named \"ghost\" available to this Run; do not substitute another Computer for it without asking the User"
+    );
+
+    // A Hosted Home is Space-level, so a non-owner refusal may still name it.
+    state.computers.get_mut(&home).unwrap().kind = "hosted".to_owned();
+    let refusal = resolve_named_computer(&state, &run, &bot, Some(&own.to_string()))
+        .expect_err("a non-owner cannot use the Bot's Computers");
+    assert!(
+        refusal.contains(
+            "Do not substitute the Bot's Home Computer \"Owner Mac\" for \"acting-pluto\""
+        ),
+        "{refusal}"
     );
 }
 

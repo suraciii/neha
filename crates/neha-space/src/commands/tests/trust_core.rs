@@ -493,8 +493,10 @@ fn process_write_branch_matches_the_owner_schedule_rules() {
 
         // Cross-run background `process_write` in an OwnerSchedule without a
         // prior first-use consent must reach the scheduled Rule branch (never
-        // FirstUseLocal or whole-machine LocalComputer scope).
-        panel.make_owner_schedule(LocalExecutionPolicy::AskFirst);
+        // FirstUseLocal or whole-machine LocalComputer scope). Under Run
+        // directly it follows the scheduled Allow shortcut, while Ask once
+        // still asks with a narrowed Rule card.
+        panel.make_owner_schedule(LocalExecutionPolicy::Allow);
         panel.set_mode(ApprovalMode::Standard);
         {
             let mut state = panel.space.state.write().expect("the Space state");
@@ -540,6 +542,19 @@ fn process_write_branch_matches_the_owner_schedule_rules() {
             })
             .await
             .expect("the background process row records");
+        assert!(
+            matches!(
+                plan_approval_async(
+                    &panel.log(),
+                    &call(neha_loop::tools::PROCESS_WRITE, write.clone())
+                )
+                .await
+                .expect("the async plan resolves"),
+                ApprovalPlan::Allow(_)
+            ),
+            "a clean OwnerSchedule on Run directly allows a cross-run process_write under Standard"
+        );
+        panel.make_owner_schedule(LocalExecutionPolicy::AskFirst);
         let card =
             match plan_approval_async(&panel.log(), &call(neha_loop::tools::PROCESS_WRITE, write))
                 .await
