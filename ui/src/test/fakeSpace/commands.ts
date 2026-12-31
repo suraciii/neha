@@ -635,6 +635,23 @@ export class FakeCommands {
       case "user_transfer":
       case "subagent_list":
         return workspaceCommand(ctx, name, args);
+      case "subagent_stop": {
+        const asked = args as { subagent: string };
+        space.stoppedSubagents.push(asked.subagent);
+        const keep = <T extends { background?: Array<{ subagent: string }> }>(entry: T): T => {
+          if (!entry.background?.some((item) => item.subagent === asked.subagent)) return entry;
+          const background = entry.background.filter((item) => item.subagent !== asked.subagent);
+          return { ...entry, background };
+        };
+        space.chats = space.chats.map(keep);
+        space.groups = space.groups.map(keep);
+        space.groupThreads = space.groupThreads.map(keep);
+        return {
+          subagent: asked.subagent,
+          status: "cancelled",
+          runs: [],
+        } satisfies CommandResultMap["subagent_stop"];
+      }
       case "conversation_read": {
         const asked = args as {
           conversation: string;

@@ -331,7 +331,9 @@ describe("RunDetailsView", () => {
     const initial = trace({ run: runItem({ status: "running" }) });
     const h = setup(initial);
     await waitFor(() =>
-      expect(element(h.view.baseElement, ".run-details__meta").textContent).toContain("Running"),
+      expect(element(h.view.baseElement, ".run-details__meta").textContent).toContain(
+        "In progress",
+      ),
     );
     expect(element(h.view.baseElement, ".run-details__meta").textContent).not.toContain("—");
   });
@@ -576,7 +578,7 @@ describe("RunDetailsView", () => {
     const status = (id: string) =>
       element<HTMLElement>(h.view.baseElement, `[data-action="${id}"] .run-details__status`)
         .textContent;
-    expect(status("a1")).toBe("Running");
+    expect(status("a1")).toBe("In progress");
     expect(status("a2")).toBe("Unknown");
     expect(status("a3")).toBe("Failed");
     expect(status("a4")).toBe("Succeeded");
@@ -936,7 +938,7 @@ describe("RunDetailsView", () => {
     expect(sheet.compareDocumentPosition(lightbox) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  it("renders Subagents with their title when present and opens the chosen child Run", async () => {
+  it("renders background work with a trusted title and opens the chosen child Run", async () => {
     const titled = runItem({
       run: "child-1",
       title: "Audit logs",
@@ -956,12 +958,12 @@ describe("RunDetailsView", () => {
     await waitFor(() =>
       expect(h.view.baseElement.querySelector(".run-details__subagents")).toBeTruthy(),
     );
-    expect(h.view.baseElement.textContent).toContain("Subagents");
+    expect(h.view.baseElement.textContent).toContain("Background work");
     const row = element<HTMLButtonElement>(
       h.view.baseElement,
       '[data-run-details-subagent="child-1"]',
     );
-    expect(row.textContent).toContain("Running");
+    expect(row.textContent).toContain("In progress");
     expect(row.textContent).toContain("2 calls");
     expect(row.textContent).toContain("Audit logs");
     expect(row.textContent).not.toContain("child-1");
@@ -970,7 +972,7 @@ describe("RunDetailsView", () => {
       h.view.baseElement,
       '[data-run-details-subagent="child-2"]',
     );
-    expect(fallbackRow.textContent).toContain("child-2");
+    expect(fallbackRow.textContent).not.toContain("child-2");
     fireEvent.click(row);
     expect(onOpenRun).toHaveBeenCalledWith("child-1", row);
   });
@@ -1209,7 +1211,7 @@ describe("RunDetailsView", () => {
       ),
     );
     expect(element<HTMLElement>(h.view.baseElement, ".run-details__title").textContent).toBe(
-      "运行详情",
+      "处理详情",
     );
     expect(element<HTMLElement>(h.view.baseElement, ".run-details__glance").textContent).toContain(
       "2 s",
@@ -1316,7 +1318,7 @@ describe("RunDetailsView", () => {
       ),
     );
     const meta = element<HTMLElement>(h.view.baseElement, ".run-details__meta");
-    expect(meta.textContent).toContain("Running");
+    expect(meta.textContent).toContain("In progress");
     expect(meta.textContent).toContain("Scout");
     expect(meta.textContent).toContain("Started ");
     const glance = element<HTMLElement>(h.view.baseElement, ".run-details__glance");
@@ -1499,9 +1501,11 @@ describe("RunDetailsView", () => {
       const meta = element(h.view.baseElement, ".run-details__meta");
       expect(meta.textContent).toContain("Today ");
       expect(meta.textContent).not.toContain("Started ");
-      expect(meta.textContent).toContain("Running\u00a0· Today ");
+      expect(meta.textContent).toContain("In progress\u00a0· Today ");
       // The separator sits outside the status chip so its baseline matches the facts.
-      expect(element(h.view.baseElement, ".run-details__meta-status").textContent).toBe("Running");
+      expect(element(h.view.baseElement, ".run-details__meta-status").textContent).toBe(
+        "In progress",
+      );
       expect(
         h.view.baseElement.querySelector(".run-details__head-actions .run-details__stop"),
       ).toBeNull();
@@ -1519,7 +1523,7 @@ describe("RunDetailsView", () => {
   it("draws one shape per Run status beside its short word", async () => {
     const cases: [RunStatus, string, string][] = [
       ["queued", "Queued", "clock"],
-      ["running", "Running", ""],
+      ["running", "In progress", ""],
       ["waiting", "Waiting", "pause"],
       ["succeeded", "Succeeded", "check"],
       ["failed", "Failed", "alert"],
@@ -1888,7 +1892,7 @@ describe("RunDetailsView", () => {
     });
     const h = setup(initial);
     await waitFor(() =>
-      expect(element(h.view.baseElement, ".run-details__title").textContent).toBe("运行详情"),
+      expect(element(h.view.baseElement, ".run-details__title").textContent).toBe("处理详情"),
     );
     await waitFor(() =>
       expect(h.view.baseElement.querySelector('[data-action="p2"]')).toBeTruthy(),
@@ -1930,7 +1934,7 @@ describe("RunDetailsView", () => {
     });
     const h = setup(initial);
     await waitFor(() =>
-      expect(element(h.view.baseElement, ".run-details__title").textContent).toBe("运行详情"),
+      expect(element(h.view.baseElement, ".run-details__title").textContent).toBe("处理详情"),
     );
     await waitFor(() =>
       expect(h.view.baseElement.querySelector('[data-action="a4"]')).toBeTruthy(),
@@ -2058,7 +2062,7 @@ describe("RunDetailsView", () => {
     });
     const h = setup(initial);
     await waitFor(() =>
-      expect(element(h.view.baseElement, ".run-details__title").textContent).toBe("运行详情"),
+      expect(element(h.view.baseElement, ".run-details__title").textContent).toBe("处理详情"),
     );
     await waitFor(() =>
       expect(h.view.baseElement.querySelector('[data-action="a10"]')).toBeTruthy(),

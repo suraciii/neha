@@ -73,22 +73,6 @@
     white-space: nowrap;
   }
 
-  .chat--group
-    .chat__head--group
-    :is(
-      .chat__group-switch,
-      .chat__background-wrap,
-      .chat__processes-wrap,
-      .wait-jump,
-      .chat__canvas-entry,
-      .chat__screen,
-      .chat__stop,
-      .chat__group-more,
-      .chat__back
-    ) {
-    flex: none;
-  }
-
   @container (width < 690px) {
     .chat--group .chat__head--group {
       padding: 10px var(--sp-3);
@@ -162,229 +146,6 @@
   .chat__head-start,
   .chat__head-end {
     display: contents;
-  }
-
-  .chat__background-wrap {
-    display: flex;
-    min-width: 0;
-    max-width: 42%;
-  }
-
-  .chat__background {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    min-width: 0;
-    max-width: 100%;
-    height: var(--h-ctl-sm);
-    padding: 0 var(--sp-2);
-    border: 1px solid var(--line-strong);
-    border-radius: var(--r-pill);
-    background: var(--raised);
-    color: var(--ink-2);
-    font-size: var(--text-sm);
-    white-space: nowrap;
-    overflow: hidden;
-    transition:
-      background-color var(--dur-fast) var(--ease-soft),
-      border-color var(--dur-fast) var(--ease-soft),
-      color var(--dur-fast) var(--ease-soft);
-  }
-
-  .chat__background:hover {
-    border-color: var(--control-line);
-    background: var(--ink-hover-soft);
-    color: var(--ink);
-  }
-
-  /* The panel is portaled, fixed, and elevated by the Popover; only its inner
-     padding belongs to the Subagent list. */
-
-  .chat__background-panel {
-    padding: 8px;
-  }
-
-  /* The glyph and the count badge are the Subagent pill's phone shape: above
-   the phone band the count and the latest Run read as words instead. */
-
-  .chat__background-glyph,
-  .chat__background-count {
-    display: none;
-  }
-
-  .chat__background-summary {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-    min-width: 0;
-  }
-
-  .chat__agents {
-    display: flex;
-    flex-direction: column;
-  }
-
-  .chat__agent {
-    min-width: 0;
-  }
-
-  .chat__agent + .chat__agent {
-    border-top: 1px solid var(--line);
-  }
-
-  .chat__agent-row {
-    display: flex;
-    align-items: center;
-    gap: 6px;
-  }
-
-  .chat__agent-summary {
-    display: flex;
-    flex: 1;
-    flex-direction: column;
-    align-items: flex-start;
-    gap: 2px;
-    min-width: 0;
-    min-height: var(--h-ctl-md);
-    padding: 6px 4px;
-    border-radius: var(--r-sm);
-    color: var(--ink-2);
-    text-align: start;
-  }
-
-  .chat__agent-summary:hover {
-    background: var(--ink-hover-soft);
-  }
-
-  .chat__agent-title {
-    max-width: 100%;
-    overflow: hidden;
-    font-size: var(--text-sm);
-    font-weight: 500;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .chat__agent-status {
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-  }
-
-  .chat__agent-stop {
-    flex: none;
-    min-height: var(--h-ctl-md);
-    padding: 0 8px;
-    border: 1px solid var(--line-strong);
-    border-radius: var(--r-sm);
-    background: var(--raised);
-    color: var(--ink-2);
-    font-size: var(--text-sm);
-  }
-
-  .chat__agent-stop:hover {
-    background: var(--ink-hover-soft);
-  }
-
-  .chat__agent-stop:disabled {
-    opacity: 0.6;
-  }
-
-  .chat__agent-detail {
-    padding: 6px 4px 8px;
-    border-top: 1px solid var(--line);
-  }
-
-  .chat__agent-heading {
-    display: flex;
-    align-items: baseline;
-    justify-content: space-between;
-    gap: 8px;
-    font-size: var(--text-sm);
-  }
-
-  .chat__agent-heading strong {
-    min-width: 0;
-    overflow: hidden;
-    font-weight: 500;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .chat__agent-heading span {
-    flex: none;
-    color: var(--ink-4);
-  }
-
-  .chat__agent-facts {
-    display: grid;
-    gap: 4px;
-    margin: 8px 0 0;
-    font-size: var(--text-sm);
-  }
-
-  .chat__agent-facts > div {
-    display: grid;
-    grid-template-columns: 64px minmax(0, 1fr);
-    gap: 8px;
-    min-width: 0;
-  }
-
-  .chat__agent-facts dt {
-    color: var(--ink-4);
-  }
-
-  .chat__agent-facts dd {
-    min-width: 0;
-    margin: 0;
-    color: var(--ink-2);
-    overflow-wrap: anywhere;
-    text-align: start;
-  }
-
-  .chat__agent-output {
-    margin-top: 8px;
-  }
-
-  .chat__agent-output h4 {
-    margin: 0 0 4px;
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-    font-weight: 500;
-  }
-
-  .chat__agent-output p {
-    margin: 0;
-    color: var(--ink-2);
-    font-size: var(--text-sm);
-    line-height: 1.45;
-    overflow-wrap: anywhere;
-    white-space: pre-wrap;
-  }
-
-  .chat__agent-output--error p {
-    color: var(--danger);
-  }
-
-  .chat__agent-error,
-  .chat__agent-note {
-    margin: 4px;
-    color: var(--ink-4);
-    font-size: var(--text-sm);
-  }
-
-  .chat__agent-error {
-    color: var(--danger);
-  }
-
-  .chat__background-label {
-    flex: none;
-    color: var(--ink-3);
-  }
-
-  .chat__background-item {
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
   }
 
   .chat__back {
@@ -686,21 +447,6 @@
       background: transparent;
     }
 
-    .chat__background {
-      display: flex;
-      max-width: none;
-      height: var(--h-ctl-md);
-      padding: 0 var(--sp-3);
-    }
-
-    .chat__background-wrap {
-      max-width: none;
-    }
-
-    .chat__background-item {
-      display: none;
-    }
-
     .chat__back {
       display: inline-grid;
     }
@@ -916,58 +662,8 @@
       padding: 0 12px 0 5px;
     }
 
-    /* The Subagent control keeps the count on a phone: one 40px circle of
-     glyph and count badge instead of a clipped sentence. */
-    .chat__background-wrap {
-      flex: none;
-      width: 40px;
-    }
-
-    .chat__background {
-      position: relative;
-      width: 40px;
-      min-width: 40px;
-      padding: 0;
-      justify-content: center;
-      gap: 0;
-      overflow: visible;
-    }
-
-    .chat__background-glyph {
-      display: inline-flex;
-    }
-
     /* The words stay in the document for assistive technology, so the circle
      keeps its name while the badge carries the count. */
-    .chat__background-label {
-      position: absolute;
-      width: 1px;
-      height: 1px;
-      margin: -1px;
-      padding: 0;
-      overflow: hidden;
-      clip-path: inset(50%);
-      white-space: nowrap;
-      border: 0;
-    }
-
-    .chat__background-count {
-      position: absolute;
-      top: -4px;
-      right: -4px;
-      display: grid;
-      min-width: 18px;
-      height: 18px;
-      padding: 0 5px;
-      place-items: center;
-      border-radius: var(--r-pill);
-      background: var(--ink);
-      color: var(--attention-ink);
-      font-size: var(--text-sm);
-      font-weight: 500;
-      line-height: 1;
-      font-variant-numeric: tabular-nums;
-    }
 
     .chat__head--group .chat__identity {
       flex: 1 1 120px;
@@ -1103,7 +799,6 @@
     .chat--group .chat__head .chat__group-switch,
     .chat--group .chat__head .chat__canvas-entry,
     .chat--group .chat__head .chat__screen,
-    .chat--group .chat__head .chat__background-wrap,
     .chat--group .chat__head .chat__processes-wrap {
       display: none;
     }

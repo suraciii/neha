@@ -422,30 +422,8 @@ describe("Group activity, approvals, and subagent side panel slices", () => {
     expect(screen.queryByRole("complementary")).toBeNull();
   });
 
-  it("lists a Group's background Subagents in the wide side panel", async () => {
-    const { view } = await mountGroupActivity({
-      width: 1280,
-      group: {
-        ...groupFixture(),
-        background: [
-          {
-            subagent: "s-group",
-            title: "Group research",
-            status: "running",
-            run: "run-group",
-          },
-        ],
-      },
-    });
-    await waitFor(() =>
-      expect(view.container.querySelector("#group-subagents")?.textContent).toContain(
-        "Group research",
-      ),
-    );
-  });
-
-  it("shows recent Group Subagents and de-duplicates the active row", async () => {
-    const { view } = await mountGroupActivity({
+  it("keeps a wide Group free of a background side panel, work row, or subagent_list read", async () => {
+    const { view, space } = await mountGroupActivity({
       width: 1280,
       group: {
         ...groupFixture(),
@@ -465,15 +443,13 @@ describe("Group activity, approvals, and subagent side panel slices", () => {
         ];
       },
     });
-    const panel = await waitFor(() => {
-      const found = view.container.querySelector<HTMLElement>("#group-subagents");
-      expect(found?.textContent).toContain("Recent research");
-      return found!;
-    });
-    expect(panel.textContent).toContain("Group research");
-    expect(panel.textContent).not.toContain("Old title");
-    // Two subagent summary rows: active + recent (de-duplicated on s-group).
-    expect(within(panel).getAllByRole("button", { name: /research/i })).toHaveLength(2);
+    await waitFor(() => expect(view.container.querySelector("#group-stream-panel")).toBeTruthy());
+    expect(view.container.querySelector("#group-subagents")).toBeNull();
+    expect(screen.queryByRole("complementary")).toBeNull();
+    expect(view.container.querySelector('[data-jobline="work"]')).toBeNull();
+    expect(document.body.textContent).not.toContain("Group research");
+    expect(document.body.textContent).not.toContain("Recent research");
+    expect(space.frames.some((frame) => frame.name === "subagent_list")).toBe(false);
   });
 
   it("shows a spectator a read-only Group Approval with no private action details", async () => {
@@ -678,16 +654,16 @@ describe("Group activity, approvals, and subagent side panel slices", () => {
     expect(quill.getAttribute("aria-expanded")).toBe("true");
 
     flush(() => fireEvent.click(scout));
-    expect(screen.queryByRole("dialog", { name: "Run details" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "Work details" })).toBeNull();
     const scoutRow = view.container.querySelector<HTMLButtonElement>('[data-action="act-0"]');
     if (!scoutRow) throw new Error("no act-0 action row");
     flush(() => fireEvent.click(scoutRow));
 
-    const dialog = await waitFor(() => screen.getByRole("dialog", { name: "Run details" }));
+    const dialog = await waitFor(() => screen.getByRole("dialog", { name: "Work details" }));
     expect(dialog.getAttribute("data-run-details")).toBe(firstRun);
     expect(dialog.textContent).not.toContain("Write file");
     flush(() => fireEvent.click(within(dialog).getByRole("button", { name: "Close" })));
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Run details" })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Work details" })).toBeNull());
 
     emit("neha.action.finished", {
       run: firstRun,
@@ -911,14 +887,16 @@ describe("Group activity, approvals, and subagent side panel slices", () => {
     await waitFor(() => expect(view.container.querySelector('[data-run="r1"]')).toBeNull());
   });
 
-  it("moves a Group's background Subagent to Waiting while it asks", async () => {
-    const { emit } = await mountGroupActivity({
+  it("keeps Group background work out of the root while its approval still arrives", async () => {
+    const { view, emit } = await mountGroupActivity({
       group: {
         ...groupFixture(),
         background: [{ subagent: "s1", title: "Research", status: "running", run: "sub1" }],
       },
     });
-    await waitFor(() => expect(document.body.textContent).toContain("Research · Working"));
+    await waitFor(() => expect(view.container.querySelector("#group-stream-panel")).toBeTruthy());
+    expect(document.body.textContent).not.toContain("Research · Working");
+    expect(view.container.querySelector('[data-jobline="work"]')).toBeNull();
 
     emit("neha.approval.requested", {
       approval: "a1",
@@ -931,9 +909,11 @@ describe("Group activity, approvals, and subagent side panel slices", () => {
       summary: "shell: printf hi",
       reason: "rule",
     });
-    await waitFor(() => expect(document.body.textContent).toContain("Research · Waiting"));
+    await waitFor(() => expect(document.body.textContent).not.toContain("Research · Waiting"));
+    expect(view.container.querySelector('[data-jobline="work"]')).toBeNull();
 
     emit("neha.approval.decided", { approval: "a1", run: "sub1", decided: true, allow: true });
-    await waitFor(() => expect(document.body.textContent).toContain("Research · Working"));
+    await waitFor(() => expect(view.container.querySelector('[data-jobline="work"]')).toBeNull());
+    expect(document.body.textContent).not.toContain("Research · Working");
   });
 });

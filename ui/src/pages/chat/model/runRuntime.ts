@@ -784,9 +784,11 @@ export function createRunRuntime(deps: RunDeps) {
     });
   }
 
-  async function stopRun() {
-    const run = stopTarget();
-    if (!run || deps.chat.stopping) return;
+  async function stopRun(explicitRun?: string): Promise<boolean> {
+    const target = stopTarget();
+    const run = explicitRun ?? target;
+    if (!run || deps.chat.stopping) return false;
+    if (explicitRun !== undefined && target !== explicitRun) return false;
     // An explicit User Stop always shows its quiet "Stopped" row even if an
     // earlier send marked this Run as yielding.
     yieldedRuns.delete(run);
@@ -799,7 +801,7 @@ export function createRunRuntime(deps: RunDeps) {
     deps.updateShell({ error: null });
     try {
       await deps.commands.command("run_stop", { run });
-      if (generation !== deps.epochs.run() || settledRuns.has(run)) return;
+      if (generation !== deps.epochs.run() || settledRuns.has(run)) return true;
       const usage = deps.acceptedUsage(run);
       forgetRunAttention(deps.setChatState, run, cascade);
       // The event that carries the end may land after this answer; settling the
@@ -824,11 +826,13 @@ export function createRunRuntime(deps: RunDeps) {
         deps.forgetPlan(run);
       }
       deps.queueRefresh();
+      return true;
     } catch (reason) {
       if (generation === deps.epochs.run()) {
         deps.updateShell({ error: reason });
         deps.queueRefresh();
       }
+      return false;
     } finally {
       if (generation === deps.epochs.run()) deps.updateChat({ stopping: false });
     }

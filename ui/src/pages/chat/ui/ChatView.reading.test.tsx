@@ -1330,7 +1330,7 @@ describe("ChatView reading, welcome, and quotas", () => {
     expect(screen.container.querySelector(".chat__loading")).toBeNull();
   });
 
-  it("shows a working Subagent in the Chat header", () => {
+  it("shows background work in the work row instead of a Chat header pill", () => {
     const chat = {
       id: "h1",
       owner: "u1",
@@ -1348,8 +1348,10 @@ describe("ChatView reading, welcome, and quotas", () => {
         },
       ],
     } as Chat;
-    const screen = view({ chat });
-    expect(screen.getByText("Research · Working")).toBeTruthy();
+    const screen = view({ chat, background: chat.background });
+    expect(screen.getByText("Working…")).toBeTruthy();
+    expect(screen.queryByText("Research · Working")).toBeNull();
+    expect(screen.container.querySelector("header")?.textContent).not.toContain("Research");
   });
 
   it("shows a dismissible low-quota banner in Chat when monthly quota is below 20%", async () => {

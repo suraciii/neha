@@ -61,6 +61,7 @@ import type { ChatQuote } from "../../model/chatQuote";
 import type { GroupMembersRequest } from "../../model/groupView";
 import type { ChatLocateRequest } from "../../model/libraryOrigin";
 import type { DigestCardView } from "../../model/surface";
+import type { BackgroundWorkItem } from "../../model/workStop";
 import type { GroupAction } from "../GroupActionDialog";
 
 import type {
@@ -195,6 +196,16 @@ export interface ChatFlatProps {
   busy: boolean;
   // The working or waiting target can be stopped.
   canStop: boolean;
+  // The current Conversation's or Thread's active background work.
+  background?: readonly BackgroundWorkItem[];
+  // The work row may offer Stop for the current snapshot of work.
+  canStopWork?: boolean;
+  // A work-row Stop is on its way to the Space.
+  workStopping?: boolean;
+  // The last work-row Stop could not finish everything it locked.
+  workStopError?: "failed" | "partial" | null;
+  onStopWork?: () => void;
+  onRetryWorkStop?: () => void;
   // The followed Run's stop is on its way to the Space.
   stopping: boolean;
   // Moves when the record reports an invitation or member change, so an
@@ -499,6 +510,12 @@ export function chatPortsFromFlat(flat: Record<string, unknown>): ChatViewProps 
       queue: read("queue"),
       busy: read("busy"),
       canStop: read("canStop"),
+      background: read("background"),
+      canStopWork: read("canStopWork"),
+      workStopping: read("workStopping"),
+      workStopError: read("workStopError"),
+      onStopWork: () => (flat.onStopWork as (() => void) | undefined)?.(),
+      onRetryWorkStop: () => (flat.onRetryWorkStop as (() => void) | undefined)?.(),
       stopping: read("stopping"),
       activity: read("activity"),
       stopped: read("stopped"),

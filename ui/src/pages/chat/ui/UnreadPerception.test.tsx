@@ -111,7 +111,7 @@ function summary(id: string, preview: string, latestText: string): ThreadSummary
 }
 
 describe("GroupThreads and ChatView unread perception", () => {
-  it("sorts unread Threads ahead of read Threads and invokes Mark all read", async () => {
+  it("keeps the time order with an unread dot and invokes Mark all read", async () => {
     const onOpen = vi.fn();
     const onMarkAllRead = vi.fn();
     const unreadThreads: Record<string, UnreadThreadSummary> = {
@@ -154,14 +154,13 @@ describe("GroupThreads and ChatView unread perception", () => {
       ...view.container.querySelectorAll<HTMLButtonElement>("button[data-thread-id]"),
     ];
     expect(threadButtons).toHaveLength(2);
-    expect(threadButtons[0]?.getAttribute("data-thread-unread")).toBe("true");
-    expect(threadButtons[0]?.textContent).toContain("Second topic");
-    expect(threadButtons[0]?.textContent).not.toContain("New replies");
-    expect(view.container.querySelector('section[data-group="unread"]')?.textContent).toContain(
-      "New replies",
-    );
-    expect(threadButtons[1]?.getAttribute("data-thread-unread")).toBeNull();
-    expect(threadButtons[1]?.textContent).toContain("First topic");
+    // Same last-Message time: stable Thread ID order, with unread shown in place.
+    expect(threadButtons[0]?.textContent).toContain("First topic");
+    expect(threadButtons[0]?.getAttribute("data-thread-unread")).toBeNull();
+    expect(threadButtons[1]?.textContent).toContain("Second topic");
+    expect(threadButtons[1]?.getAttribute("data-thread-unread")).toBe("true");
+    expect(threadButtons[1]?.textContent).not.toContain("New replies");
+    expect(view.container.querySelector("section[data-group]")).toBeNull();
 
     fireEvent.click(view.getByRole("button", { name: "Filter" }));
     const mark = await waitFor(() => {

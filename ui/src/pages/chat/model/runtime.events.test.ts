@@ -55,6 +55,9 @@ function runtime(
     if (name === "vault_list") return { entries: [], requests: [] };
     if (name === "run_show" && options.runShow) return options.runShow;
     if (name === "run_stop") return {};
+    if (name === "subagent_stop") {
+      return { subagent: "s1", status: "cancelled", runs: ["sub1"] };
+    }
     throw new Error(`unexpected command ${name}`);
   });
   let handlers!: SubscriptionHandlers;
@@ -1069,7 +1072,7 @@ describe("stopping a Conversation's remaining work", () => {
       rule: null,
     }) as unknown as Approval;
 
-  it("stops a live Subagent after its main Run failed and clears its Card", async () => {
+  it("stops every actionable Subagent in the snapshot after its main Run failed and clears their Cards", async () => {
     const fixture = runtime({
       state: {
         chats: [chat],
@@ -1080,19 +1083,15 @@ describe("stopping a Conversation's remaining work", () => {
     });
     await fixture.value.selectChat(chat);
     flush();
-    expect(fixture.value.canStop()).toBe(true);
-    await fixture.value.stopRun();
-    await vi.waitFor(() =>
-      expect(fixture.command).toHaveBeenCalledWith("run_stop", { run: "sub1" }),
-    );
-    expect(
-      fixture.chatState.pending.a1,
-      "the stopped Subagent's Card leaves with the stop answer",
-    ).toBeUndefined();
-    expect(
-      fixture.chatState.pending.a2,
-      "a live sibling Subagent is another branch and keeps its Card",
-    ).toBeDefined();
+    expect(fixture.value.canStop()).toBe(false);
+    await fixture.value.workStop.stop();
+    await vi.waitFor(() => {
+      expect(fixture.command).toHaveBeenCalledWith("subagent_stop", { subagent: "s1" });
+      expect(fixture.command).toHaveBeenCalledWith("subagent_stop", { subagent: "s2" });
+    });
+    expect(fixture.command).not.toHaveBeenCalledWith("run_stop", expect.anything());
+    expect(fixture.chatState.pending.a1).toBeUndefined();
+    expect(fixture.chatState.pending.a2).toBeUndefined();
   });
 
   it("clears the Cards of the Subagents a stopped main Run cascades", async () => {

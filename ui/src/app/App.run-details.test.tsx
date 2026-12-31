@@ -139,7 +139,7 @@ describe("App Run details", () => {
     trigger.focus();
     flush(() => fireEvent.click(trigger));
     await waitFor(() =>
-      expect(element(view, ".run-details__title").textContent).toBe("Run details"),
+      expect(element(view, ".run-details__title").textContent).toBe("Work details"),
     );
     expect(inspectionFrames()).toEqual([
       { name: "run_trace", args: { run: "r1", direction: "backward", limit: 20 } },
@@ -188,7 +188,7 @@ describe("App Run details", () => {
     const headings = Array.from(
       view.baseElement.querySelectorAll(".bot-panel .bot-section > h2"),
     ).map((heading) => heading.textContent);
-    expect(headings).toEqual(["Run", "Recent runs", "Usage"]);
+    expect(headings).toEqual(["Run", "Recent work", "Usage"]);
     expect(inspectionFrames()).toEqual([
       { name: "run_list", args: { bot: "b1", limit: 1 } },
       { name: "run_list", args: { bot: "b1", limit: 20 } },
@@ -450,9 +450,9 @@ describe("App Run details", () => {
     await openBotPanel(view);
     await openBotTab(view, "activity");
     await waitFor(() =>
-      expect(element(view, "#bot-recent-runs-title").textContent).toBe("最近运行"),
+      expect(element(view, "#bot-recent-runs-title").textContent).toBe("最近的工作"),
     );
-    expect(element(view, ".bot-recent-runs .rows__empty").textContent).toBe("暂无运行。");
+    expect(element(view, ".bot-recent-runs .rows__empty").textContent).toBe("还没有工作记录。");
   });
 
   it("opens the current work from the activity panel and returns with its position and draft", async () => {

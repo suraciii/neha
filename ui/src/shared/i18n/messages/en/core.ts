@@ -1275,7 +1275,7 @@ const core = {
   "task.cancel": "Cancel Task",
   "task.complete": "Mark complete",
   "task.complete.confirmHint":
-    "This Task is still running. Marking it complete stops the active Run and Subagents.",
+    "This task is still in progress. Marking it complete will stop work on it.",
   "task.complete.confirmTitle": "Mark complete?",
   "task.create": "Create Task",
   "task.create.assignee": "Assignee Bot",

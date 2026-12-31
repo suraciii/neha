@@ -96,11 +96,8 @@ export function GroupRow(props: GroupRowProps) {
     return "";
   };
   const backgroundLabel = () => {
-    const count = props.group.background?.length ?? 0;
-    if (count === 0) return "";
-    return t(count === 1 ? "chat.background.count.one" : "chat.background.count.other", {
-      count,
-    });
+    if ((props.group.background?.length ?? 0) === 0) return "";
+    return t("chat.working");
   };
   const draft = () => props.draft?.trim() ?? "";
   const preview = () => {

@@ -306,7 +306,7 @@ describe("UsageSection bill", () => {
       false,
     );
     const row = openLedgerRow(view.container, "Helper");
-    expect(row.textContent).toContain("Runs");
+    expect(row.textContent).toContain("Work count");
     expect(row.textContent).toContain("3");
     expect(row.textContent).toContain("Calls");
     expect(row.textContent).toContain("Unpriced calls");
@@ -702,7 +702,7 @@ describe("UsageSection scope and compute", () => {
     expect(view.queryByRole("button", { name: "By Model" })).toBeNull();
     expect(rowWith(view.container, "Default Computer").textContent).toContain("$4.20");
     const opened = openLedgerRow(view.container, "Default Computer");
-    expect(opened.textContent).toContain("Runtime");
+    expect(opened.textContent).toContain("Duration");
     expect(opened.textContent).toContain("12h 35m");
 
     cleanup();

@@ -480,12 +480,11 @@ describe("Group views, Threads directory, and ThreadView slices", () => {
     await waitFor(() => expect(sheet.textContent).toContain("Kickoff notes"));
     expect(space.frames).toContainEqual({ name: "group_threads_list", args: { group: "g1" } });
     expect(sheet.textContent).toContain("The latest reply preview");
-    expect(sheet.textContent).toContain("In progress");
-    expect(
-      sheet
-        .querySelector<HTMLButtonElement>('button[data-thread-id="t1"]')
-        ?.getAttribute("aria-label"),
-    ).toContain("3 replies");
+    expect(sheet.textContent).toContain("Working");
+    const row = sheet.querySelector<HTMLButtonElement>('button[data-thread-id="t1"]');
+    expect(row?.getAttribute("aria-label")).toContain("Kickoff notes");
+    expect(row?.getAttribute("aria-label")).not.toContain("3 replies");
+    expect(sheet.textContent).not.toContain("3 replies");
   });
 
   it("opens a Thread and reads its replies without flattening the Group stream", async () => {
@@ -1877,7 +1876,7 @@ describe("Group views, Threads directory, and ThreadView slices", () => {
       if (!found) throw new Error("no subagent approval card");
       return found;
     });
-    expect(card.textContent).toContain("From Subagent Research");
+    expect(card.textContent).toContain("For: Research");
     flush(() => fireEvent.click(within(card).getByRole("button", { name: "Allow once" })));
     await waitFor(() => expect(space.decisions).toHaveLength(1));
     expect(space.decisions[0]).toEqual({ approval: "a-sub", allow: true, lasting: false });
@@ -1941,7 +1940,7 @@ describe("Group views, Threads directory, and ThreadView slices", () => {
       if (!found) throw new Error("no live subagent audience approval");
       return found;
     });
-    expect(card.textContent).toContain("From Subagent Research");
+    expect(card.textContent).toContain("For: Research");
     expect(card.textContent).toContain("Waiting for Grace to approve — you can also respond");
     expect(within(card).getByRole("button", { name: "Allow once" })).toBeTruthy();
     expect(
@@ -1984,6 +1983,7 @@ describe("Group views, Threads directory, and ThreadView slices", () => {
       title: "Research",
       status: "running" as const,
       run: "run-live",
+      can_stop: true,
     };
     space.groupThreads = [{ ...space.groupThreads[0]!, status: "working", background: [subagent] }];
     space.groups[0]!.background = [subagent];
@@ -1999,7 +1999,12 @@ describe("Group views, Threads directory, and ThreadView slices", () => {
       subagent_parent: "parent-live",
       input: "Check the list",
     });
-    await waitFor(() => expect(threadPane(view.container).textContent).toContain("Research"));
+    await waitFor(() => {
+      const row = threadPane(view.container).querySelector<HTMLElement>('[data-jobline="work"]');
+      expect(row?.textContent).toContain("Working…");
+      expect(row?.querySelector("button")).toBeTruthy();
+    });
+    expect(threadPane(view.container).textContent).not.toContain("Research");
   });
 
   it("disables Thread composers for a Read-only Group and enables them for a writer", async () => {

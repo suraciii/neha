@@ -11,8 +11,7 @@ import type {
   User,
 } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import { stubScrollIntoView } from "@/test/browserEnv";
-import GroupThreads, { groupReadingSections } from "./GroupThreads";
+import GroupThreads, { type DirectoryFilter } from "./GroupThreads";
 
 const group: Group = {
   id: "g1",
@@ -50,35 +49,42 @@ function summary(
   status: ThreadSummary["status"],
   options: {
     replies?: number;
-    latest?: { author: { kind: "user" | "bot"; id: string }; preview: string } | null;
-    lastActivitySeq?: string;
+    created?: string;
+    latest?: {
+      author?: { kind: "user" | "bot"; id: string };
+      preview?: string;
+      at?: string;
+    } | null;
     participants?: ThreadSummary["thread"]["participants"];
+    background?: ThreadSummary["background"];
   } = {},
 ): ThreadSummary {
+  const created = options.created ?? "2026-01-01T09:00:00.000Z";
   return {
     thread: {
       id,
       chat: "g1",
       author: { kind: "user", id: participant },
       preview,
-      created: "2026-01-01T09:00:00.000Z",
+      created,
       created_seq: id,
-      reply_count: options.replies ?? 1,
+      reply_count: options.replies ?? (options.latest === null ? 0 : 1),
       ...(options.latest === null
         ? {}
         : {
             latest: {
               author: options.latest?.author ?? { kind: "user", id: participant },
               preview: options.latest?.preview ?? "Latest reply",
-              at: "2026-01-01T09:05:00.000Z",
+              at: options.latest?.at ?? "2026-01-01T09:05:00.000Z",
               seq: "r-latest",
             },
           }),
       participants: options.participants ?? [{ kind: "user", id: participant }],
       last_activity: "2026-01-01T09:05:00.000Z",
-      last_activity_seq: options.lastActivitySeq ?? id,
+      last_activity_seq: id,
     },
     status,
+    ...(options.background === undefined ? {} : { background: options.background }),
   };
 }
 
@@ -132,25 +138,13 @@ function rowButtons(view: { container: HTMLElement }) {
   return [...view.container.querySelectorAll<HTMLButtonElement>("button[data-thread-id]")];
 }
 
-function matching(view: { container: HTMLElement }, text: string) {
-  return rowButtons(view).find(
-    (row) => row.textContent?.includes(text) || row.getAttribute("aria-label")?.includes(text),
-  );
-}
-
-function sectionKeys(view: { container: HTMLElement }) {
-  return [...view.container.querySelectorAll<HTMLElement>("section[data-group]")].map(
-    (section) => section.dataset.group,
-  );
-}
-
 function rowIds(view: { container: HTMLElement }) {
   return rowButtons(view).map((row) => row.dataset.threadId);
 }
 
-function filterOptions() {
-  return [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].filter(
-    (button) => button.getAttribute("aria-label") !== "Close",
+function matching(view: { container: HTMLElement }, text: string) {
+  return rowButtons(view).find(
+    (row) => row.textContent?.includes(text) || row.getAttribute("aria-label")?.includes(text),
   );
 }
 
@@ -160,6 +154,12 @@ function filterButton(view: { getAllByRole: (role: "button") => HTMLElement[] })
     .find((button) => button.textContent?.trim().startsWith("Filter"));
   if (!found) throw new Error("missing filter button");
   return found;
+}
+
+function filterOptions() {
+  return [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].filter(
+    (button) => button.getAttribute("aria-label") !== "Close",
+  );
 }
 
 async function chooseFilter(
@@ -203,461 +203,44 @@ describe("Group Thread directory", () => {
     ));
   }
 
-  it("projects reading sections in order and keeps server order inside each group", () => {
-    const input = [
-      summary("recentA", "Recent A", "u2", "idle", { lastActivitySeq: "9" }),
-      summary("workingB", "Working B", "u2", "working", { lastActivitySeq: "8" }),
-      summary("failedC", "Failed C", "u2", "idle", { lastActivitySeq: "7" }),
-      summary("runningD", "Running D", "u2", "idle", { lastActivitySeq: "6" }),
-      summary("unreadE", "Unread E", "u2", "idle", { lastActivitySeq: "5" }),
-      summary("waitingF", "Waiting F", "u2", "idle", { lastActivitySeq: "4" }),
-      summary("recentG", "Recent G", "u1", "idle", { lastActivitySeq: "3" }),
-    ];
-    const tasks = [
-      taskOf("tk-failed", "failedC", "failed"),
-      taskOf("tk-done", "recentG", "completed"),
-    ];
-    const result = groupReadingSections({
-      threads: input,
-      filter: "all",
-      unreadThreads: { unreadE: unread("unreadE", "Unread E") },
-      waitingByThread: new Map([
-        ["waitingF", { prompt: "Approval needed", bot: "b1", kind: "approval" }],
-      ]),
-      taskOf: (thread) => tasks.find((task) => task.thread === thread) ?? null,
-      codingRunningOf: (thread) => (thread === "runningD" ? 2 : 0),
-    });
-    expect(result.map((section) => section.key)).toEqual([
-      "direct",
-      "unread",
-      "attention",
-      "doing",
-      "recent",
-      "done",
-    ]);
-    expect(result.map((section) => section.items.map((item) => item.thread.id))).toEqual([
-      ["waitingF"],
-      ["unreadE"],
-      ["failedC"],
-      ["workingB", "runningD"],
-      ["recentA"],
-      ["recentG"],
-    ]);
-    // The projection never rewrites a Task's stored state.
-    expect(tasks.map((task) => task.state)).toEqual(["failed", "completed"]);
-  });
-
-  it("renders direct, unread, attention, doing, todo, recent, and completed sections in order", () => {
+  it("orders one flat list by the full last-Message time, not last activity or display text", () => {
     const view = directory({
       threads: [
-        summary("recent", "Recent work", "u2", "idle", { lastActivitySeq: "9" }),
-        summary("doing", "Doing work", "u2", "working", { lastActivitySeq: "8" }),
-        summary("attention", "Failed work", "u2", "idle", { lastActivitySeq: "7" }),
-        summary("unread", "Unread work", "u2", "idle", { lastActivitySeq: "6" }),
-        summary("direct", "Direct work", "u2", "idle", { lastActivitySeq: "5" }),
-        summary("todo", "Todo work", "u2", "idle", { lastActivitySeq: "4" }),
-        summary("done", "Done work", "u2", "idle", { lastActivitySeq: "3" }),
-      ],
-      unreadThreads: { unread: unread("unread", "Unread work") },
-      waitingByThread: new Map([
-        ["direct", { prompt: "Ship the release?", bot: "b1", kind: "approval" as const }],
-      ]),
-      tasks: [
-        taskOf("tk-attention", "attention", "failed"),
-        taskOf("tk-todo", "todo", "ready"),
-        taskOf("tk-done", "done", "completed"),
+        summary("root-only", "Root only", "u2", "idle", {
+          created: "2026-01-01T09:08:00.000Z",
+          latest: null,
+        }),
+        summary("late", "Late", "u2", "idle", {
+          latest: { at: "2026-01-01T09:49:00.000Z", preview: "Late reply" },
+        }),
+        summary("early", "Early", "u2", "idle", {
+          latest: { at: "2026-01-01T09:43:00.000Z", preview: "Early reply" },
+        }),
+        summary("same", "Same second", "u2", "idle", {
+          latest: { at: "2026-01-01T09:49:00.000Z", preview: "Same second" },
+        }),
       ],
     });
-    expect(sectionKeys(view)).toEqual([
-      "direct",
-      "unread",
-      "attention",
-      "doing",
-      "todo",
-      "recent",
-      "done",
-    ]);
-    expect(rowIds(view)).toEqual([
-      "direct",
-      "unread",
-      "attention",
-      "doing",
-      "todo",
-      "recent",
-      "done",
-    ]);
-    const headings = [
-      ...view.container.querySelectorAll<HTMLElement>(
-        "section[data-group] h2 button[aria-expanded]",
-      ),
-    ];
-    expect(headings.map((heading) => heading.getAttribute("aria-label"))).toEqual([
-      "New replies 1 Collapse",
-      "Needs attention 1 Collapse",
-      "In progress 1 Collapse",
-      "To start 1 Collapse",
-      "Recent discussions 1 Collapse",
-      "Completed 1 Collapse",
-    ]);
-    // The first group is named by the tool bar, never painted twice.
-    expect(view.container.querySelector("[data-reading-bar]")?.textContent).toContain(
-      "Waiting on you",
-    );
-    expect(view.container.querySelector("[data-reading-bar]")?.textContent).toContain("1");
+    expect(rowIds(view)).toEqual(["late", "same", "early", "root-only"]);
+    // No status groups, fold headings, or jump menus remain.
+    expect(view.container.querySelector("section[data-group]")).toBeNull();
+    expect(view.container.querySelector("[data-section-jump]")).toBeNull();
+    // The newest row's displayed time comes from the same last Message.
+    const late = matching(view, "Late")!;
+    expect(late.querySelector("time")?.getAttribute("datetime")).toBe("2026-01-01T09:49:00.000Z");
+    expect(late.querySelector("time")?.textContent).toContain("Last message");
   });
 
-  it("never folds the direct L1 group or the first group, and folds other groups with their count", async () => {
-    const scroll = stubScrollIntoView();
-    const view = directory({
-      threads: [
-        summary("recent", "Recent work", "u2", "idle", { lastActivitySeq: "9" }),
-        summary("unread", "Unread work", "u2", "idle", { lastActivitySeq: "8" }),
-        summary("direct", "Direct work", "u2", "idle", { lastActivitySeq: "7" }),
-      ],
-      unreadThreads: { unread: unread("unread", "Unread work") },
-      waitingByThread: new Map([
-        ["direct", { prompt: "Ship the release?", bot: "b1", kind: "approval" as const }],
-      ]),
+  it("keeps the order when read state, draft, task state, or a waiting request changes", () => {
+    const [extra, setExtra] = createSignal({
+      unread: { t2: unread("t2", "Someone else's") } as Record<string, UnreadThreadSummary>,
+      drafts: { t3: "Unsent reply" } as Record<string, string>,
+      waiting: new Map<string, { prompt: string; bot: string; kind: "approval" }>(),
+      tasks: [taskOf("tk-done", "t2", "completed")] as TaskView[],
     });
-    const directSection = view.container.querySelector<HTMLElement>('section[data-group="direct"]');
-    expect(directSection?.querySelector("button[aria-expanded]")).toBeNull();
-
-    const unreadSection = view.container.querySelector<HTMLElement>('section[data-group="unread"]');
-    const fold = unreadSection?.querySelector<HTMLButtonElement>("button[aria-expanded]");
-    if (!fold) throw new Error("no unread fold control");
-    expect(fold.getAttribute("aria-expanded")).toBe("true");
-    expect(fold.getAttribute("aria-label")).toContain("New replies 1 Collapse");
-    flush(() => fireEvent.click(fold));
-    expect(fold.getAttribute("aria-expanded")).toBe("false");
-    expect(fold.getAttribute("aria-label")).toContain("Expand");
-    expect(fold.textContent).toContain("1");
-    expect(rowIds(view)).toEqual(["direct", "recent"]);
-
-    const jump = view.container.querySelector<HTMLButtonElement>(
-      'button[aria-label^="Jump to group"]',
-    );
-    if (!jump) throw new Error("no jump control");
-    expect(jump.getAttribute("aria-label")).toContain("Waiting on you");
-    flush(() => fireEvent.click(jump));
-    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
-    const option = [
-      ...document.querySelectorAll<HTMLButtonElement>('[role="menu"] button[role="menuitem"]'),
-    ].find((button) => button.textContent?.includes("New replies"));
-    if (!option) throw new Error("missing unread jump option");
-    flush(() => fireEvent.click(option));
-    await waitFor(() =>
-      expect(
-        unreadSection
-          ?.querySelector<HTMLButtonElement>("button[aria-expanded]")
-          ?.getAttribute("aria-expanded"),
-      ).toBe("true"),
-    );
-    await waitFor(() => expect(rowIds(view)).toEqual(["direct", "unread", "recent"]));
-    expect(scroll.mock).toHaveBeenCalledWith({
-      block: "start",
-      behavior: "smooth",
-    });
-    await waitFor(() =>
-      expect(document.activeElement?.getAttribute("data-thread-id")).toBe("unread"),
-    );
-  });
-
-  it("renders a single group without a fake jump control and names the group in the bar", () => {
-    const view = directory({ threads: [summary("only", "Only work", "u2", "idle")] });
-    expect(view.container.querySelector('button[aria-label^="Jump to group"]')).toBeNull();
-    expect(view.container.querySelector("[data-reading-bar]")?.textContent).toContain(
-      "Recent discussions",
-    );
-    expect(view.container.querySelector("[data-reading-bar]")?.textContent).toContain("1");
-  });
-
-  it("updates the current group name after scrolling past the next group header", async () => {
-    const view = directory({
-      threads: [
-        summary("recent", "Recent work", "u2", "idle", { lastActivitySeq: "9" }),
-        summary("done", "Done work", "u2", "idle", { lastActivitySeq: "8" }),
-      ],
-      tasks: [taskOf("tk-done", "done", "completed")],
-    });
-    let recentTop = 0;
-    let doneTop = 120;
-    const original = HTMLElement.prototype.getBoundingClientRect;
-    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
-      this: HTMLElement,
-    ) {
-      if (this.classList.contains("group-threads__body")) {
-        return {
-          top: 0,
-          bottom: 400,
-          height: 400,
-          left: 0,
-          right: 390,
-          width: 390,
-          x: 0,
-          y: 0,
-          toJSON: () => ({}),
-        } as DOMRect;
-      }
-      if (this.classList.contains("group-reading__section")) {
-        const top = this.dataset.group === "recent" ? recentTop : doneTop;
-        return {
-          top,
-          bottom: top + 200,
-          height: 200,
-          left: 0,
-          right: 390,
-          width: 390,
-          x: 0,
-          y: top,
-          toJSON: () => ({}),
-        } as DOMRect;
-      }
-      return original.call(this);
-    });
-    const body = view.container.querySelector<HTMLElement>("[data-reading-body]");
-    recentTop = -40;
-    doneTop = -10;
-    body?.dispatchEvent(new Event("scroll"));
-    await waitFor(() =>
-      expect(
-        view.container.querySelector('button[aria-label^="Jump to group"]')?.textContent,
-      ).toContain("Completed"),
-    );
-    recentTop = 0;
-    doneTop = 120;
-    body?.dispatchEvent(new Event("scroll"));
-    await waitFor(() =>
-      expect(
-        view.container.querySelector('button[aria-label^="Jump to group"]')?.textContent,
-      ).toContain("Recent discussions"),
-    );
-  });
-
-  it("draws the unread dot once per group, keeps the completed mark flat, and names rows accessibly", () => {
-    const view = directory({
-      threads: [
-        summary("direct", "Direct work", "u2", "idle", { replies: 2 }),
-        summary("unreadA", "Unread A", "u2", "idle", { replies: 1 }),
-        summary("unreadB", "Unread B", "u2", "idle", { replies: 4 }),
-        summary("done", "Done work", "u2", "idle", { replies: 0, latest: null }),
-      ],
-      unreadThreads: {
-        direct: unread("direct", "Direct work"),
-        unreadA: unread("unreadA", "Unread A"),
-        unreadB: unread("unreadB", "Unread B"),
-      },
-      waitingByThread: new Map([
-        ["direct", { prompt: "Ship the release?", bot: "b1", kind: "question" as const }],
-      ]),
-      tasks: [taskOf("tk-unreadB", "unreadB", "completed"), taskOf("tk-done", "done", "completed")],
-    });
-    const unreadSection = view.container.querySelector<HTMLElement>('section[data-group="unread"]');
-    expect(unreadSection?.querySelectorAll('[data-reading-dot="unread"]')).toHaveLength(1);
-    expect(
-      unreadSection?.querySelectorAll("button[data-thread-id] [data-reading-dot]"),
-    ).toHaveLength(0);
-    const unreadB = matching(view, "Unread B");
-    expect(unreadB?.textContent).toContain("Completed");
-    expect(unreadB?.querySelector('[class~="badge"]')).toBeNull();
-    expect(unreadB?.querySelector('[data-reading-mark="completed"] svg')).toBeTruthy();
-
-    const doneRow = matching(view, "Done work");
-    expect(doneRow?.classList.contains("group-threads__row--compact")).toBe(true);
-    expect(doneRow?.querySelector('[class~="badge"]')).toBeNull();
-    expect(doneRow?.textContent).not.toContain("Completed");
-
-    const directRow = matching(view, "Direct work");
-    const label = directRow?.getAttribute("aria-label") ?? "";
-    expect(label).toContain("Question for you");
-    expect(label).toContain("Direct work");
-    expect(label).toContain("Ship the release?");
-    expect(label).toContain("2 replies");
-    expect(label).not.toContain("New replies");
-    expect(directRow?.textContent).not.toContain("2 replies");
-    expect(directRow?.textContent).not.toContain("members");
-    expect(directRow?.textContent).toContain("Question for you");
-  });
-
-  it("shows draft as the personal subline without overriding L1 and keeps zero-reply and coding rows honest", () => {
-    const view = directory({
-      threads: [
-        summary("quiet", "Quiet root", "u1", "idle", { replies: 0, latest: null }),
-        summary("draft", "Draft topic", "u1", "idle", { replies: 2 }),
-        summary("running", "Running root", "u2", "working", { replies: 4 }),
-        summary("direct", "Direct root", "u1", "idle", { replies: 2 }),
-      ],
-      drafts: { draft: "Unsent reply", direct: "Draft under L1" },
-      waitingByThread: new Map([
-        ["direct", { prompt: "Ship the release?", bot: "b1", kind: "approval" as const }],
-      ]),
-      codingThread: (thread) => (thread === "running" ? { running: 2, bot: "b1" } : null),
-      activeThreadId: "draft",
-    });
-    const quietRow = matching(view, "Quiet root");
-    expect(quietRow).toBeTruthy();
-    expect(quietRow?.textContent).not.toContain("replies");
-
-    const draftRow = matching(view, "Draft topic");
-    expect(draftRow?.textContent).toContain("Draft");
-    expect(draftRow?.textContent).toContain("Unsent reply");
-    expect(draftRow?.classList.contains("is-selected")).toBe(true);
-    expect(draftRow?.getAttribute("aria-current")).toBe("true");
-    expect(draftRow?.querySelector("[data-avatar-engine]")).toBeNull();
-
-    const runningRow = matching(view, "Running root");
-    expect(runningRow?.textContent).toContain("2");
-    expect(runningRow?.querySelector('[href="/sprite.svg#i-coding"]')).toBeTruthy();
-    expect(runningRow?.innerHTML).not.toContain("thread-pulse");
-    const runningAvatar = runningRow?.querySelector("[data-reading-avatar]");
-    expect(runningAvatar?.textContent).toBe("G");
-    expect(runningAvatar?.querySelector("[data-avatar-engine]")).toBeNull();
-    expect(runningRow?.textContent).toContain("Grace");
-
-    const directRow = matching(view, "Direct root");
-    expect(directRow?.textContent).toContain("Ship the release?");
-    expect(directRow?.textContent).not.toContain("Draft under L1");
-  });
-
-  it("uses the unified Chinese task state words and English group labels", () => {
-    flush(() => setLocale("zh-CN"));
-    const zh = directory({
-      threads: [
-        summary("claimed", "Claimed thread", "u2", "idle"),
-        summary("blocked", "Blocked thread", "u2", "idle"),
-        summary("waiting", "Waiting thread", "u2", "idle"),
-      ],
-      tasks: [
-        taskOf("tk-claimed", "claimed", "claimed"),
-        taskOf("tk-blocked", "blocked", "blocked", { state_reason: "等待负责人 D1–D2" }),
-        taskOf("tk-waiting", "waiting", "waiting"),
-      ],
-    });
-    expect(matching(zh, "Claimed thread")?.getAttribute("aria-label")).toContain("进行中");
-    expect(matching(zh, "Claimed thread")?.textContent).not.toContain("已认领");
-    expect(matching(zh, "Blocked thread")?.textContent).toContain("需要处理");
-    expect(matching(zh, "Blocked thread")?.textContent).toContain("等待负责人 D1–D2");
-    expect(matching(zh, "Blocked thread")?.textContent).not.toContain("阻塞中");
-    expect(matching(zh, "Waiting thread")?.getAttribute("aria-label")).toContain("等前置");
-    expect(matching(zh, "Waiting thread")?.textContent).toContain("等待前置任务完成");
-    expect(matching(zh, "Waiting thread")?.textContent).not.toContain("等待中");
-    zh.unmount();
-
-    flush(() => setLocale("en-US"));
-    const en = directory({
-      threads: [
-        summary("direct", "Direct topic", "u2", "idle"),
-        summary("unread", "Unread topic", "u2", "idle"),
-        summary("recent", "Recent topic", "u2", "idle"),
-        summary("done", "Done topic", "u2", "idle"),
-      ],
-      unreadThreads: { unread: unread("unread", "Unread topic") },
-      waitingByThread: new Map([
-        ["direct", { prompt: "Question?", bot: "b1", kind: "question" as const }],
-      ]),
-      tasks: [taskOf("tk-done", "done", "completed")],
-    });
-    const headings = [
-      ...en.container.querySelectorAll<HTMLElement>("section[data-group] h2 button[aria-expanded]"),
-    ];
-    expect(headings.map((heading) => heading.getAttribute("aria-label"))).toEqual([
-      "New replies 1 Collapse",
-      "Recent discussions 1 Collapse",
-      "Completed 1 Collapse",
-    ]);
-    expect(en.container.querySelector("[data-reading-bar]")?.textContent).toContain(
-      "Waiting on you",
-    );
-  });
-
-  it("filters through the mobile option sheet and shows a clearable active filter row", async () => {
-    const view = directory({
-      threads: [
-        summary("t1", "Mine and waiting", "u1", "waiting"),
-        summary("t2", "Someone else's", "u2", "working"),
-        summary("t3", "Draft Thread", "u2", "idle"),
-      ],
-      unreadThreads: { t2: unread("t2", "Someone else's") },
-      onMarkAllRead: () => {},
-    });
-    expect(rowButtons(view)).toHaveLength(3);
-    expect(view.container.querySelector("[data-reading-filter-info]")).toBeNull();
-
-    flush(() => fireEvent.click(filterButton(view)));
-    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeTruthy());
-    expect(
-      filterOptions().map((option) => option.textContent?.replace(/\s+/g, " ").trim()),
-    ).toEqual(["All3", "Waiting on you1", "Mine1", "Drafts1", "New replies1", "Mark all read"]);
-    const drafts = filterOptions().find((option) => option.textContent?.includes("Drafts"));
-    flush(() => fireEvent.click(drafts!));
-    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
-    expect(rowIds(view)).toEqual(["t3"]);
-    expect(view.container.querySelector("[data-reading-filter-info]")?.textContent).toContain(
-      "Drafts",
-    );
-    flush(() => fireEvent.click(view.getByRole("button", { name: "Clear filters" })));
-    expect(rowButtons(view)).toHaveLength(3);
-    expect(view.container.querySelector("[data-reading-filter-info]")).toBeNull();
-
-    // A filter with no match does not pretend the Group has no Threads.
-    const empty = directory({ drafts: {}, threads: [summary("only", "Only", "u1", "idle")] });
-    await chooseFilter(empty, "Drafts");
-    expect(empty.container.textContent).toContain("No Threads match.");
-    expect(empty.container.textContent).not.toContain("No Threads yet.");
-    expect(empty.container.querySelector("[data-reading-empty] button")).toBeTruthy();
-  });
-
-  it("offers Mark all read in the filter sheet only when unread Threads exist", async () => {
-    const onMarkAllRead = vi.fn();
-    const plain = directory({ onMarkAllRead });
-    flush(() => fireEvent.click(filterButton(plain)));
-    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeTruthy());
-    expect(filterOptions().some((option) => option.textContent?.includes("Mark all read"))).toBe(
-      false,
-    );
-    const close = document.querySelector<HTMLButtonElement>(
-      '[role="dialog"] button[aria-label="Close"]',
-    );
-    if (!close) throw new Error("no dialog close button");
-    flush(() => fireEvent.click(close));
-    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
-
-    const withUnread = directory({
-      onMarkAllRead,
-      unreadThreads: { t2: unread("t2", "Someone else's") },
-    });
-    flush(() => fireEvent.click(filterButton(withUnread)));
-    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeTruthy());
-    const mark = filterOptions().find((option) => option.textContent?.includes("Mark all read"));
-    if (!mark) throw new Error("no Mark all read option");
-    flush(() => fireEvent.click(mark));
-    expect(onMarkAllRead).toHaveBeenCalledOnce();
-  });
-
-  it("keeps a failed read separate from an empty filtered directory", () => {
     const view = render(() => (
       <GroupThreads
         group={group}
-        users={[]}
-        bots={[]}
-        threads={[]}
-        loaded={false}
-        loading
-        error="The Space cannot complete this request."
-        onRetry={() => {}}
-        onOpen={() => {}}
-        accountId="u1"
-      />
-    ));
-    expect(view.container.textContent).toContain("The Space cannot complete this request.");
-    expect(view.container.textContent).not.toContain("No Threads yet.");
-    expect(view.queryByRole("button", { name: "Filter" })).toBeNull();
-  });
-
-  it("resets the filter when switching Groups while preserving it for updates to the same Group", async () => {
-    const [activeGroup, setActiveGroup] = createSignal<Group>(group);
-    const view = render(() => (
-      <GroupThreads
-        group={activeGroup()}
         users={users}
         bots={bots}
         threads={threads}
@@ -667,215 +250,273 @@ describe("Group Thread directory", () => {
         onRetry={() => {}}
         onOpen={() => {}}
         accountId="u1"
-        drafts={{ t3: "Unsent reply" }}
-        waitingByThread={
-          new Map([["t1", { prompt: "Approval needed", bot: "b1", kind: "approval" as const }]])
-        }
+        unreadThreads={extra().unread}
+        drafts={extra().drafts}
+        waitingByThread={extra().waiting}
+        tasks={extra().tasks}
       />
     ));
-    await chooseFilter(view, "Waiting on you");
-    expect(rowIds(view)).toEqual(["t1"]);
-    expect(view.container.querySelector("[data-reading-filter-info]")?.textContent).toContain(
-      "Waiting on you",
+    expect(rowIds(view)).toEqual(["t1", "t2", "t3"]);
+    flush(() =>
+      setExtra({
+        unread: { t2: unread("t2", "Someone else's") },
+        drafts: {},
+        waiting: new Map([["t3", { prompt: "Approve?", bot: "b1", kind: "approval" }]]),
+        tasks: [taskOf("tk-done", "t2", "completed")],
+      }),
     );
-
-    // Updating the same Group preserves the active filter.
-    flush(() => setActiveGroup({ ...group, name: "Launch v2" }));
-    expect(rowIds(view)).toEqual(["t1"]);
-    expect(view.container.querySelector("[data-reading-filter-info]")).toBeTruthy();
-
-    // Switching to another Group resets the filter back to All.
-    flush(() => setActiveGroup({ ...group, id: "g2", name: "Operations" }));
-    expect(rowButtons(view)).toHaveLength(3);
-    expect(view.container.querySelector("[data-reading-filter-info]")).toBeNull();
+    expect(rowIds(view)).toEqual(["t1", "t2", "t3"]);
   });
 
-  it("keeps Draft Tasks in To start, matching the Board", () => {
-    const result = groupReadingSections({
-      threads: [summary("draft", "Draft root", "u2", "idle")],
-      filter: "all",
-      taskOf: (thread) => (thread === "draft" ? taskOf("tk-draft", "draft", "draft") : null),
-    });
-    expect(
-      result.find((section) => section.key === "todo")?.items.map((item) => item.thread.id),
-    ).toEqual(["draft"]);
+  it("moves a Thread forward only when its last Message is newer", () => {
+    const [items, setItems] = createSignal([
+      summary("a", "Alpha", "u2", "idle", {
+        latest: { at: "2026-01-01T09:05:00.000Z", preview: "Alpha reply" },
+      }),
+      summary("b", "Beta", "u2", "idle", {
+        latest: { at: "2026-01-01T09:01:00.000Z", preview: "Beta reply" },
+      }),
+    ]);
+    const view = render(() => (
+      <GroupThreads
+        group={group}
+        users={users}
+        bots={bots}
+        threads={items()}
+        loaded
+        loading={false}
+        error={null}
+        onRetry={() => {}}
+        onOpen={() => {}}
+        accountId="u1"
+      />
+    ));
+    expect(rowIds(view)).toEqual(["a", "b"]);
+    flush(() =>
+      setItems([
+        items()[0]!,
+        summary("b", "Beta", "u2", "idle", {
+          latest: { at: "2026-01-01T09:10:00.000Z", preview: "Beta reply" },
+        }),
+      ]),
+    );
+    expect(rowIds(view)).toEqual(["b", "a"]);
   });
 
-  it("keeps zero-reply rows free of empty latest lines and shows waiting reasons when latest is omitted", () => {
-    const nullLatest = summary("quietNull", "Quiet null", "u1", "idle", { replies: 0 });
-    const omitted = summary("quietMissing", "Quiet missing", "u1", "idle", {
-      replies: 0,
-      latest: null,
-    });
+  it("shows inline clues only when they carry information", () => {
     const view = directory({
       threads: [
-        { ...nullLatest, thread: { ...nullLatest.thread, latest: null } },
-        omitted,
-        summary("waitingMissing", "Waiting root", "u2", "idle", {
-          replies: 0,
+        summary("working", "Working topic", "u2", "working", {
+          latest: { at: "2026-01-01T09:58:00.000Z", preview: "Working now" },
+        }),
+        summary("request", "Request topic", "u2", "idle", {
+          latest: { at: "2026-01-01T09:49:00.000Z", preview: "Last sentence" },
+        }),
+        summary("done", "Done topic", "u2", "idle", {
+          latest: { at: "2026-01-01T09:43:00.000Z", preview: "Done reply" },
+        }),
+        summary("quiet", "Quiet topic", "u2", "idle", {
+          latest: { at: "2026-01-01T09:31:00.000Z", preview: "Just chatting" },
+        }),
+        summary("no-reply", "No reply topic", "u2", "idle", {
+          created: "2026-01-01T09:20:00.000Z",
+          latest: null,
+        }),
+        summary("empty-root", "", "u2", "idle", {
+          created: "2026-01-01T09:10:00.000Z",
           latest: null,
         }),
       ],
-      tasks: [taskOf("tk-wait", "waitingMissing", "waiting")],
-      drafts: {},
-      waitingByThread: new Map(),
-    });
-    const quiet = matching(view, "Quiet null");
-    expect(quiet?.querySelector("[class~='group-threads__latest']")).toBeNull();
-    const missing = matching(view, "Quiet missing");
-    expect(missing?.querySelector("[class~='group-threads__latest']")).toBeNull();
-    const waiting = matching(view, "Waiting root");
-    expect(waiting?.textContent).toContain("Waiting for a prerequisite");
-    expect(waiting?.querySelector("[class~='group-threads__latest']")).toBeNull();
-  });
-
-  it("does not repeat failed words or show the wrong task state on failed rows", () => {
-    const view = directory({
-      threads: [
-        summary("failed", "Broken topic", "u2", "failed", { latest: null }),
-        summary("mixed", "Broken mixed", "u2", "failed", { latest: null }),
-        summary("taskFailed", "Broken task", "u2", "idle", { latest: null }),
-      ],
+      unreadThreads: { working: unread("working", "Working topic") },
+      waitingByThread: new Map([
+        ["request", { prompt: "Allow read?", bot: "b1", kind: "approval" as const }],
+      ]),
       tasks: [
-        taskOf("tk-mixed", "mixed", "in_progress"),
-        taskOf("tk-failed", "taskFailed", "failed", { state_reason: "Failed" }),
+        taskOf("tk-done", "done", "completed"),
+        taskOf("tk-request", "request", "in_progress"),
+        taskOf("tk-working", "working", "in_progress"),
+        taskOf("tk-blocked", "quiet", "blocked"),
       ],
-      drafts: {},
-      waitingByThread: new Map(),
+      drafts: { quiet: "Unsent reply" },
+      codingThread: (id) => (id === "working" ? { running: 1, bot: "b1" } : null),
     });
-    const failed = matching(view, "Broken topic");
-    expect(failed?.textContent?.match(/Failed/g)).toHaveLength(1);
-    expect(failed?.getAttribute("aria-label")?.match(/Failed/g)).toHaveLength(1);
-    const mixed = matching(view, "Broken mixed");
-    expect(mixed?.textContent?.match(/Failed/g)).toHaveLength(1);
-    expect(mixed?.textContent).not.toContain("In progress");
-    const taskFailed = matching(view, "Broken task");
-    expect(taskFailed?.textContent?.match(/Failed/g)).toHaveLength(1);
-    expect(taskFailed?.getAttribute("aria-label")?.match(/Failed/g)).toHaveLength(1);
+
+    const working = matching(view, "Working topic")!;
+    expect(working.getAttribute("data-thread-unread")).toBe("true");
+    expect(working.textContent).toContain("Working");
+    expect(working.textContent).toContain("1");
+    // A live doing Task drops the repeated "In progress" word.
+    expect(working.textContent).toContain("Task");
+    expect(working.textContent).not.toContain("Task ·");
+
+    const request = matching(view, "Request topic")!;
+    expect(request.textContent).toContain("Last sentence");
+    expect(request.textContent).toContain("Approval needed · Allow read?");
+    // The request replaces the task mark instead of stacking both.
+    expect(request.textContent).not.toContain("Task");
+
+    const done = matching(view, "Done topic")!;
+    expect(done.textContent).toContain("Task · Completed");
+
+    const quiet = matching(view, "Quiet topic")!;
+    expect(quiet.textContent).toContain("Task · Blocked");
+    expect(quiet.textContent).toContain("Draft");
+    expect(quiet.textContent).not.toContain("Working");
+
+    const noReply = matching(view, "No reply topic")!;
+    expect(noReply.textContent).toContain("No reply topic");
+    expect(noReply.textContent).toContain("Grace");
+    expect(noReply.textContent).not.toContain("Task");
+    expect(noReply.textContent).not.toContain("Draft");
+    const emptyRoot = rowButtons(view).find((row) => row.dataset.threadId === "empty-root")!;
+    expect(emptyRoot.textContent).toContain("No replies yet");
   });
 
-  it("shows an L1 action word once when the waiting prompt is empty", () => {
-    const view = directory({
-      threads: [summary("cred", "Credential topic", "u2", "idle", { replies: 0, latest: null })],
-      drafts: {},
-      waitingByThread: new Map([["cred", { prompt: "", bot: "b1", kind: "credential" as const }]]),
-    });
-    const row = matching(view, "Credential topic");
-    expect(row?.textContent?.match(/Credential needed/g)).toHaveLength(1);
-    expect(row?.querySelector("[class~='group-threads__question']")).toBeNull();
-    expect(row?.getAttribute("aria-label")?.match(/Credential needed/g)).toHaveLength(1);
-  });
-
-  it("draws the avatar of the reply's actual author", () => {
+  it("filters the full list as a subset in the same time order", async () => {
     const view = directory({
       threads: [
-        summary("botReply", "Bot topic", "u1", "idle", {
-          latest: { author: { kind: "bot", id: "b1" }, preview: "Bot reply" },
+        summary("t1", "Mine and waiting", "u1", "waiting", {
+          latest: { at: "2026-01-01T09:58:00.000Z", preview: "Waiting" },
+        }),
+        summary("t2", "Someone else's", "u2", "working", {
+          latest: { at: "2026-01-01T09:49:00.000Z", preview: "Working" },
+        }),
+        summary("t3", "Draft Thread", "u2", "idle", {
+          latest: { at: "2026-01-01T09:43:00.000Z", preview: "Draft root" },
+        }),
+        summary("t4", "Unread thread", "u2", "idle", {
+          latest: { at: "2026-01-01T09:31:00.000Z", preview: "Unread" },
         }),
       ],
+      unreadThreads: { t4: unread("t4", "Unread thread") },
+      onMarkAllRead: () => {},
+    });
+    expect(rowIds(view)).toEqual(["t1", "t2", "t3", "t4"]);
+    expect(view.container.querySelector("[data-reading-filter-info]")).toBeNull();
+    // The shortcut appears beside the filter while unfiltered and there are requests.
+    const shortcut = view.getByRole("button", { name: "Waiting on you 1" });
+    expect(shortcut.textContent).toContain("Waiting on you");
+    flush(() => fireEvent.click(shortcut));
+    expect(rowIds(view)).toEqual(["t1"]);
+    // Clicking the active condition clears the whole filter block.
+    const current = view.getByRole<HTMLButtonElement>("button", { name: /Clear filter/ });
+    expect(current.textContent).toContain("Waiting on you");
+    expect(current.textContent).toContain("1");
+    flush(() => fireEvent.click(current));
+    expect(rowIds(view)).toEqual(["t1", "t2", "t3", "t4"]);
+
+    flush(() => fireEvent.click(filterButton(view)));
+    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeTruthy());
+    expect(
+      filterOptions().map((option) => option.textContent?.replace(/\s+/g, " ").trim()),
+    ).toEqual([
+      "All4",
+      "Waiting on you1",
+      "Working1",
+      "Unread1",
+      "Mine1",
+      "Drafts1",
+      "Mark all read",
+    ]);
+    const working = filterOptions().find((option) => option.textContent?.includes("Working"));
+    flush(() => fireEvent.click(working!));
+    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
+    expect(rowIds(view)).toEqual(["t2"]);
+    expect(view.queryByRole("button", { name: /Waiting on you/ })).toBeNull();
+    flush(() =>
+      fireEvent.click(view.getByRole<HTMLButtonElement>("button", { name: /Clear filter/ })),
+    );
+    expect(rowIds(view)).toEqual(["t1", "t2", "t3", "t4"]);
+
+    // A filter with no match keeps the reason and a way back to all Threads.
+    const empty = directory({
+      threads: [summary("only", "Only", "u1", "idle")],
       drafts: {},
+    });
+    await chooseFilter(empty, "Drafts");
+    expect(empty.container.textContent).toContain("No threads match.");
+    expect(empty.container.textContent).not.toContain("No Threads yet.");
+    flush(() => fireEvent.click(empty.getByRole("button", { name: "Clear filter" })));
+    expect(rowIds(empty)).toEqual(["only"]);
+  });
+
+  it("counts working by running work only and waiting only by my own requests", () => {
+    const view = directory({
+      threads: [
+        summary("running-main", "Running main", "u2", "working", {
+          latest: { at: "2026-01-01T09:58:00.000Z" },
+        }),
+        summary("running-bg", "Running background", "u2", "idle", {
+          latest: { at: "2026-01-01T09:49:00.000Z" },
+          background: [{ subagent: "s1", title: "Research", status: "running", run: "sub1" }],
+        }),
+        summary("queued-bg", "Queued background", "u2", "idle", {
+          latest: { at: "2026-01-01T09:43:00.000Z" },
+          background: [{ subagent: "s2", title: "Review", status: "queued", run: "sub2" }],
+        }),
+        summary("coding", "Coding topic", "u2", "idle", {
+          latest: { at: "2026-01-01T09:31:00.000Z" },
+        }),
+      ],
+      codingThread: (id) => (id === "coding" ? { running: 2, bot: "b1" } : null),
       waitingByThread: new Map(),
-      codingThread: (thread) => (thread === "botReply" ? { running: 1, bot: "b2" } : null),
     });
-    const row = matching(view, "Bot topic");
-    const avatar = row?.querySelector("[data-reading-avatar]");
-    expect(avatar?.querySelector("[data-avatar-engine]")).toBeTruthy();
-    expect(row?.textContent).toContain("Scout");
+    flush(() => fireEvent.click(filterButton(view)));
+    const options = filterOptions();
+    const count = (label: string) =>
+      options.find((option) => option.textContent?.includes(label))?.textContent;
+    expect(count("Working")).toBe("Working3");
+    expect(count("Waiting on you")).toBe("Waiting on you0");
   });
 
-  it("labels every section with an existing h2 and keeps fold controls inside it", () => {
+  it("uses the unified Chinese task state words and approval copy", () => {
+    flush(() => setLocale("zh-CN"));
     const view = directory({
       threads: [
-        summary("direct", "Direct work", "u2", "idle"),
-        summary("unread", "Unread work", "u2", "idle"),
-        summary("recent", "Recent work", "u2", "idle"),
+        summary("claimed", "Claimed thread", "u2", "idle", {
+          latest: { at: "2026-01-01T09:58:00.000Z" },
+        }),
+        summary("blocked", "Blocked thread", "u2", "idle", {
+          latest: { at: "2026-01-01T09:49:00.000Z" },
+        }),
+        summary("waiting", "Waiting thread", "u2", "idle", {
+          latest: { at: "2026-01-01T09:43:00.000Z" },
+        }),
       ],
-      drafts: {},
-      unreadThreads: { unread: unread("unread", "Unread work") },
-      waitingByThread: new Map([
-        ["direct", { prompt: "Ship the release?", bot: "b1", kind: "approval" as const }],
-      ]),
-    });
-    const sections = [...view.container.querySelectorAll<HTMLElement>("section[data-group]")];
-    expect(sections.length).toBeGreaterThan(1);
-    for (const section of sections) {
-      const id = section.getAttribute("aria-labelledby");
-      expect(id).toBeTruthy();
-      const heading = id ? view.container.querySelector<HTMLElement>(`[id="${id}"]`) : null;
-      expect(heading?.tagName).toBe("H2");
-      expect(heading?.closest("section")).toBe(section);
-    }
-    const fold = view.container.querySelector<HTMLButtonElement>(
-      'section[data-group="unread"] h2 button[aria-expanded]',
-    );
-    expect(fold?.closest("h2")?.getAttribute("id")).toBe(
-      view.container.querySelector('section[data-group="unread"]')?.getAttribute("aria-labelledby"),
-    );
-  });
-
-  it("uses an explicit Task title and ignores a canceled Task's title and state", () => {
-    const view = directory({
-      threads: [
-        summary("tracked", "Tracked root", "u2", "idle"),
-        summary("dropped", "Someone else's root", "u2", "idle"),
-      ],
+      waitingByThread: new Map(),
       tasks: [
-        taskOf("tk-tracked", "tracked", "draft", { title: "Ship login polish" }),
-        taskOf("tk-dropped", "dropped", "canceled", { title: "Dropped idea" }),
+        taskOf("tk-claimed", "claimed", "claimed"),
+        taskOf("tk-blocked", "blocked", "blocked"),
+        taskOf("tk-waiting", "waiting", "waiting"),
       ],
-      drafts: {},
-      waitingByThread: new Map(),
     });
-    const tracked = matching(view, "Ship login polish");
-    expect(tracked).toBeTruthy();
-    expect(tracked?.getAttribute("aria-label")).toContain("Draft");
-    const dropped = matching(view, "Someone else's root");
-    expect(dropped).toBeTruthy();
-    expect(dropped?.textContent).not.toContain("Dropped idea");
-    expect(dropped?.textContent).not.toContain("Canceled");
-    expect(dropped?.getAttribute("aria-label")).not.toContain("Canceled");
+    expect(matching(view, "Claimed thread")?.textContent).toContain("任务 · 进行中");
+    expect(matching(view, "Blocked thread")?.textContent).toContain("任务 · 受阻");
+    expect(matching(view, "Waiting thread")?.textContent).toContain("任务 · 待开始");
+    expect(view.container.textContent).toContain("最新消息在前");
+    expect(view.container.textContent).not.toContain("已认领");
+    expect(view.container.textContent).not.toContain("未运行");
   });
 
-  it("filters by Mine and New replies", async () => {
+  it("shows the waiting shortcut only when there is a request for me and no filter is active", () => {
     const view = directory({
-      threads: [
-        summary("mine", "Mine topic", "u1", "idle"),
-        summary("other", "Other topic", "u2", "idle"),
-      ],
-      drafts: {},
-      unreadThreads: { other: unread("other", "Other topic") },
+      threads: [summary("t1", "Waiting", "u2", "idle")],
       waitingByThread: new Map(),
     });
-    await chooseFilter(view, "Mine");
-    expect(rowIds(view)).toEqual(["mine"]);
-    await chooseFilter(view, "New replies");
-    expect(rowIds(view)).toEqual(["other"]);
+    expect(view.queryByRole("button", { name: /Waiting on you/ })).toBeNull();
+    flush(() => fireEvent.click(filterButton(view)));
+    expect(filterOptions().some((option) => option.textContent?.includes("Waiting on you"))).toBe(
+      true,
+    );
   });
 
-  it("hides the bar for a loaded empty Group but keeps it during a refresh failure", () => {
-    const empty = directory({ threads: [], drafts: {}, waitingByThread: new Map() });
-    expect(empty.queryByRole("button", { name: "Filter" })).toBeNull();
-    expect(empty.container.querySelector("[data-reading-bar]")).toBeNull();
-    expect(empty.container.textContent).toContain("No Threads yet.");
-
-    const failed = directory({
-      threads: [summary("t1", "Kickoff notes", "u2", "idle")],
-      drafts: {},
-      waitingByThread: new Map(),
-      error: "The Space cannot complete this request.",
-    });
-    expect(failed.queryByRole("button", { name: "Filter" })).toBeTruthy();
-    expect(failed.container.textContent).toContain("Kickoff notes");
-    expect(failed.container.textContent).toContain("The Space cannot complete this request.");
-  });
-
-  it("restores focus to the returned row or the nearest visible neighbour without moving scroll", async () => {
-    const [restore, setRestore] = createSignal<string | null>(null);
+  it("restores focus to the returned row or nearest neighbour without moving scroll", async () => {
     const [items, setItems] = createSignal([
       summary("a", "Alpha", "u2", "idle"),
       summary("b", "Beta", "u2", "idle"),
       summary("c", "Gamma", "u2", "idle"),
     ]);
+    const [restore, setRestore] = createSignal<string | null>(null);
     const restored = vi.fn();
     const view = render(() => (
       <GroupThreads
@@ -888,6 +529,8 @@ describe("Group Thread directory", () => {
         error={null}
         onRetry={() => {}}
         onOpen={() => {}}
+        accountId="u1"
+        activeThreadId="b"
         restoreFocus={restore()}
         onFocusRestored={restored}
       />
@@ -901,8 +544,6 @@ describe("Group Thread directory", () => {
     expect(body.scrollTop).toBe(120);
     expect(restored).toHaveBeenCalledTimes(1);
 
-    // When the returned row is gone (it moved into a folded group), focus the
-    // nearest visible neighbour from the order the reader left.
     flush(() => setRestore(null));
     body.scrollTop = 80;
     flush(() => fireEvent.click(beta));
@@ -913,5 +554,17 @@ describe("Group Thread directory", () => {
     await waitFor(() => expect(restored).toHaveBeenCalledTimes(2));
     expect(body.scrollTop).toBe(80);
     expect(document.activeElement?.getAttribute("data-thread-id")).toBe("a");
+  });
+
+  it("renders the empty list with the no-requests copy under the waiting filter", async () => {
+    const view = directory({
+      threads: [summary("only", "Only", "u1", "idle")],
+      waitingByThread: new Map(),
+    });
+    await chooseFilter(view, "Waiting on you");
+    expect(view.container.textContent).toContain("Nothing is waiting on you.");
+    expect(rowButtons(view)).toHaveLength(0);
+    const filter: DirectoryFilter = "waiting";
+    expect(filter).toBe("waiting");
   });
 });

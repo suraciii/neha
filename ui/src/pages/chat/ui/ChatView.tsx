@@ -415,7 +415,9 @@ export default function ChatView(props: ChatViewProps) {
     setThreadWide,
     setThreadFocusRequest,
     compactThread,
-    loadThreads,
+    loadThreads: (group) => {
+      void loadThreads(group);
+    },
     onCloseThread: () => {
       setThreadLocateRequest(null);
       setThreadWaitFocus(null);
@@ -1883,6 +1885,9 @@ export default function ChatView(props: ChatViewProps) {
     get activities() {
       return ports.team.group() ? streamActivities() : ports.session.activities();
     },
+    get onWorkRowDismissed() {
+      return () => composer.focus();
+    },
   };
 
   // The stream's action port as one stable object so reading an unrelated
@@ -2548,6 +2553,7 @@ export default function ChatView(props: ChatViewProps) {
                       }
                     }}
                     onClose={closeThread}
+                    onRefreshThreads={() => loadThreads(group().id)}
                     onComposerErrorOwned={setThreadOwnsError}
                     onOpenPage={showPage}
                     openedFromBoard={openedThreadFromBoard()}

@@ -978,42 +978,35 @@ describe("PreferencesSection concurrency limits", () => {
     const synced = view.getByRole("heading", { name: "Synced across all devices" }).parentElement;
     expect(synced?.contains(fold)).toBe(true);
     expect(foldSummary(view, /Concurrency limits/).textContent).toContain(
-      "3 runs · 4 subagents · 3 automations",
+      "3 chats per Bot · 3 automations",
     );
     expect(view.queryByRole("heading", { name: "Space" })).toBeNull();
 
     const scope = within(showConcurrencyLimits(view));
     expect(scope.getByText(/Controls how many tasks can run at once/)).toBeTruthy();
-    expect(scope.getByText("Max concurrent runs per Bot")).toBeTruthy();
-    expect(scope.getByText("Max concurrent subagents per Bot")).toBeTruthy();
-    expect(scope.getByText("Max concurrent automations")).toBeTruthy();
-    expect(scope.getAllByText("Default")).toHaveLength(3);
+    expect(scope.getByText("Concurrent chats per Bot")).toBeTruthy();
+    expect(scope.queryByText(/subagent/i)).toBeNull();
+    expect(scope.getByText("Concurrent automations in this Space")).toBeTruthy();
+    expect(scope.getAllByText("Default")).toHaveLength(2);
     expect(scope.queryByText(/Up to/)).toBeNull();
 
     const change = scope.getByRole<HTMLButtonElement>("button", { name: "Change" });
     flush(() => fireEvent.click(change));
     const runs = scope.getByRole<HTMLInputElement>("spinbutton", {
-      name: "Max concurrent runs per Bot",
-    });
-    const subagents = scope.getByRole<HTMLInputElement>("spinbutton", {
-      name: "Max concurrent subagents per Bot",
+      name: "Concurrent chats per Bot",
     });
     const automations = scope.getByRole<HTMLInputElement>("spinbutton", {
-      name: "Max concurrent automations",
+      name: "Concurrent automations in this Space",
     });
     await waitFor(() => expect(document.activeElement).toBe(runs));
     expect(runs.value).toBe("3");
-    expect(subagents.value).toBe("4");
     expect(automations.value).toBe("3");
     expect(runs.max).toBe("64");
-    expect(subagents.max).toBe("64");
     expect(automations.max).toBe("100");
     expect(runs.step).toBe("1");
     expect(runs.min).toBe("1");
     expect(scope.getByText(/Range 1–64 \(default 3; 2–6 recommended\)/)).toBeTruthy();
-    expect(
-      scope.getByText(/Range 1–64 \(default 4\)\. Separate from the main run slots/),
-    ).toBeTruthy();
+    expect(scope.queryByText(/Separate from the main run slots/)).toBeNull();
     expect(scope.getByText(/Range 1–100 \(default 3\)\. Shared across the Space/)).toBeTruthy();
     expect(
       scope.getByRole<HTMLButtonElement>("button", { name: "Reset to defaults" }).disabled,
@@ -1068,19 +1061,16 @@ describe("PreferencesSection concurrency limits", () => {
     ).toBe(false);
 
     const scope = within(showConcurrencyLimits(view));
-    expect(scope.getByText("2 running · 1 queued")).toBeTruthy();
-    expect(scope.getByText("1 running")).toBeTruthy();
-    expect(scope.getByText("0 running")).toBeTruthy();
+    expect(scope.getByText("2 in progress · 1 queued")).toBeTruthy();
+    expect(scope.queryByText(/subagent/i)).toBeNull();
+    expect(scope.getByText("0 in progress")).toBeTruthy();
 
     flush(() => fireEvent.click(scope.getByRole("button", { name: "Change" })));
     const runs = scope.getByRole<HTMLInputElement>("spinbutton", {
-      name: "Max concurrent runs per Bot",
-    });
-    const subagents = scope.getByRole<HTMLInputElement>("spinbutton", {
-      name: "Max concurrent subagents per Bot",
+      name: "Concurrent chats per Bot",
     });
     const automations = scope.getByRole<HTMLInputElement>("spinbutton", {
-      name: "Max concurrent automations",
+      name: "Concurrent automations in this Space",
     });
 
     flush(() => fireEvent.input(runs, { target: { value: "9" } }));
@@ -1088,32 +1078,26 @@ describe("PreferencesSection concurrency limits", () => {
     expect(scope.queryByText(/Automations on the same Bot/)).toBeNull();
 
     flush(() => fireEvent.input(automations, { target: { value: "10" } }));
-    expect(scope.getByText(/Automations on the same Bot still follow/)).toBeTruthy();
+    expect(scope.getByText(/Automations share each Bot’s chat limit/)).toBeTruthy();
 
     flush(() => fireEvent.input(runs, { target: { value: "4" } }));
-    flush(() => fireEvent.input(subagents, { target: { value: "8" } }));
     flush(() => fireEvent.input(automations, { target: { value: "4" } }));
     expect(scope.queryByText(/Higher concurrency uses more model quota/)).toBeNull();
-    expect(scope.queryByText(/Automations on the same Bot/)).toBeNull();
+    expect(scope.queryByText(/Automations share each Bot’s chat limit/)).toBeNull();
 
-    flush(() => fireEvent.input(subagents, { target: { value: "9" } }));
-    expect(scope.getByText(/Higher concurrency uses more model quota/)).toBeTruthy();
-    flush(() => fireEvent.input(subagents, { target: { value: "4" } }));
     flush(() => fireEvent.input(automations, { target: { value: "11" } }));
     expect(scope.getByText(/Higher concurrency uses more model quota/)).toBeTruthy();
-    expect(scope.getByText(/Automations on the same Bot still follow/)).toBeTruthy();
+    expect(scope.getByText(/Automations share each Bot’s chat limit/)).toBeTruthy();
 
     flush(() => fireEvent.input(runs, { target: { value: "5" } }));
-    flush(() => fireEvent.input(subagents, { target: { value: "6" } }));
     flush(() => fireEvent.input(automations, { target: { value: "4" } }));
     expect(scope.queryByText(/Higher concurrency uses more model quota/)).toBeNull();
-    expect(scope.queryByText(/Automations on the same Bot/)).toBeNull();
+    expect(scope.queryByText(/Automations share each Bot’s chat limit/)).toBeNull();
 
     flush(() => fireEvent.click(scope.getByRole("button", { name: "Save" })));
     await waitFor(() =>
       expect(onSetSpaceLimits).toHaveBeenCalledWith({
         max_concurrent_runs_per_bot: 5,
-        max_concurrent_subagents: 6,
         automations_concurrent: 4,
       }),
     );
@@ -1174,7 +1158,7 @@ describe("PreferencesSection concurrency limits", () => {
     const scope = within(showConcurrencyLimits(view));
     flush(() => fireEvent.click(scope.getByRole("button", { name: "Change" })));
     const runs = scope.getByRole<HTMLInputElement>("spinbutton", {
-      name: "Max concurrent runs per Bot",
+      name: "Concurrent chats per Bot",
     });
     flush(() => fireEvent.input(runs, { target: { value: "5" } }));
     flush(() => fireEvent.click(scope.getByRole("button", { name: "Save" })));
@@ -1183,7 +1167,7 @@ describe("PreferencesSection concurrency limits", () => {
       expect(onSetSpaceLimits).toHaveBeenCalledWith({ max_concurrent_runs_per_bot: 5 }),
     );
     expect(runs.value).toBe("5");
-    expect(scope.getByRole("spinbutton", { name: "Max concurrent runs per Bot" })).toBe(runs);
+    expect(scope.getByRole("spinbutton", { name: "Concurrent chats per Bot" })).toBe(runs);
     flush(() => fireEvent.input(runs, { target: { value: "6" } }));
     await waitFor(() =>
       expect(scope.getByRole<HTMLButtonElement>("button", { name: "Save" }).disabled).toBe(false),
@@ -1216,10 +1200,7 @@ describe("PreferencesSection concurrency limits", () => {
 
     flush(() => fireEvent.click(scope.getByRole("button", { name: "Change" })));
     const runs = scope.getByRole<HTMLInputElement>("spinbutton", {
-      name: "Max concurrent runs per Bot",
-    });
-    const subagents = scope.getByRole<HTMLInputElement>("spinbutton", {
-      name: "Max concurrent subagents per Bot",
+      name: "Concurrent chats per Bot",
     });
     expect(runs.max).toBe("5");
     const hint = scope.getByText(/Range 1–5 \(default 3; 2–6 recommended\)/);
@@ -1237,14 +1218,13 @@ describe("PreferencesSection concurrency limits", () => {
     }
     expect(onSetSpaceLimits).not.toHaveBeenCalled();
 
-    flush(() => fireEvent.input(runs, { target: { value: "5" } }));
+    flush(() => fireEvent.input(runs, { target: { value: "4" } }));
     expect(runs.getAttribute("aria-describedby")).toBe(hint.id);
-    flush(() => fireEvent.input(subagents, { target: { value: "6" } }));
     expect(scope.queryByText(error)).toBeNull();
     expect(save().disabled).toBe(false);
     flush(() => fireEvent.click(save()));
     await waitFor(() =>
-      expect(onSetSpaceLimits).toHaveBeenCalledWith({ max_concurrent_subagents: 6 }),
+      expect(onSetSpaceLimits).toHaveBeenCalledWith({ max_concurrent_runs_per_bot: 4 }),
     );
   });
 
@@ -1331,14 +1311,13 @@ describe("PreferencesSection concurrency limits", () => {
     });
 
     const scope = within(showConcurrencyLimits(view));
-    expect(scope.getByText("Max concurrent runs per Bot")).toBeTruthy();
-    expect(scope.getByText("Max concurrent subagents per Bot")).toBeTruthy();
-    expect(scope.getByText("Max concurrent automations")).toBeTruthy();
+    expect(scope.getByText("Concurrent chats per Bot")).toBeTruthy();
+    expect(scope.queryByText(/subagent/i)).toBeNull();
+    expect(scope.getByText("Concurrent automations in this Space")).toBeTruthy();
     expect(scope.queryByRole("button", { name: "Change" })).toBeNull();
     expect(scope.queryByRole("spinbutton")).toBeNull();
-    expect(scope.queryByText("2 running · 1 queued")).toBeNull();
-    expect(scope.queryByText("1 running")).toBeNull();
-    expect(scope.queryByText("0 running")).toBeNull();
+    expect(scope.queryByText("2 in progress · 1 queued")).toBeNull();
+    expect(scope.queryByText("0 in progress")).toBeNull();
     expect(scope.getByText("Only the Space Owner and Admins can change these.")).toBeTruthy();
   });
 
@@ -1360,7 +1339,7 @@ describe("PreferencesSection concurrency limits", () => {
     const change = scope.getByRole("button", { name: "Change" });
     flush(() => fireEvent.click(change));
     const entered = scope.getByRole<HTMLInputElement>("spinbutton", {
-      name: "Max concurrent runs per Bot",
+      name: "Concurrent chats per Bot",
     });
     await waitFor(() => expect(document.activeElement).toBe(entered));
     flush(() => fireEvent.input(entered, { target: { value: "4" } }));
@@ -1376,7 +1355,7 @@ describe("PreferencesSection concurrency limits", () => {
 
     flush(() => fireEvent.click(scope.getByRole("button", { name: "Change" })));
     const escaped = scope.getByRole<HTMLInputElement>("spinbutton", {
-      name: "Max concurrent runs per Bot",
+      name: "Concurrent chats per Bot",
     });
     flush(() => fireEvent.input(escaped, { target: { value: "6" } }));
     const cancelled = fireEvent.keyDown(escaped, { key: "Escape" });
@@ -1395,7 +1374,7 @@ describe("PreferencesSection concurrency limits", () => {
     const scope = within(showConcurrencyLimits(view));
     flush(() => fireEvent.click(scope.getByRole("button", { name: "Change" })));
     const runs = scope.getByRole<HTMLInputElement>("spinbutton", {
-      name: "Max concurrent runs per Bot",
+      name: "Concurrent chats per Bot",
     });
     flush(() => fireEvent.input(runs, { target: { value: "5" } }));
 
@@ -1410,16 +1389,12 @@ describe("PreferencesSection concurrency limits", () => {
     await waitFor(() =>
       expect(
         scope.getByRole<HTMLInputElement>("spinbutton", {
-          name: "Max concurrent subagents per Bot",
+          name: "Concurrent automations in this Space",
         }).value,
-      ).toBe("6"),
+      ).toBe("8"),
     );
-    expect(
-      scope.getByRole<HTMLInputElement>("spinbutton", {
-        name: "Max concurrent automations",
-      }).value,
-    ).toBe("8");
     expect(runs.value).toBe("5");
+    expect(scope.queryByRole("spinbutton", { name: /subagent/i })).toBeNull();
   });
 
   it("leaves the editor when the reader can no longer change limits", async () => {
@@ -1427,7 +1402,7 @@ describe("PreferencesSection concurrency limits", () => {
     const view = renderConcurrencySection(() => limitsView(), canEdit);
     const scope = within(showConcurrencyLimits(view));
     flush(() => fireEvent.click(scope.getByRole("button", { name: "Change" })));
-    expect(scope.getByRole("spinbutton", { name: "Max concurrent runs per Bot" })).toBeTruthy();
+    expect(scope.getByRole("spinbutton", { name: "Concurrent chats per Bot" })).toBeTruthy();
 
     setCanEdit(false);
 
@@ -1452,7 +1427,7 @@ describe("PreferencesSection concurrency limits", () => {
     const scope = within(showConcurrencyLimits(view));
     flush(() => fireEvent.click(scope.getByRole("button", { name: "Change" })));
     const runs = scope.getByRole<HTMLInputElement>("spinbutton", {
-      name: "Max concurrent runs per Bot",
+      name: "Concurrent chats per Bot",
     });
     flush(() => fireEvent.input(runs, { target: { value: "5" } }));
     flush(() => fireEvent.click(scope.getByRole("button", { name: "Save" })));
@@ -1461,7 +1436,7 @@ describe("PreferencesSection concurrency limits", () => {
     const escaped = fireEvent.keyDown(runs, { key: "Escape" });
     flush();
     expect(escaped).toBe(false);
-    expect(scope.getByRole("spinbutton", { name: "Max concurrent runs per Bot" })).toBe(runs);
+    expect(scope.getByRole("spinbutton", { name: "Concurrent chats per Bot" })).toBe(runs);
 
     resolveSave({ ok: true, activeAboveLimit: false });
     await waitFor(() => expect(scope.queryByRole("spinbutton")).toBeNull());

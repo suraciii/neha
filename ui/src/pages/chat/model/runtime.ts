@@ -82,8 +82,9 @@ import { createRuntimeEpochs } from "./runtimeEpochs";
 import { createRunUsage } from "./runUsage";
 import { createChatSelectors } from "./selectors";
 import type { AttentionIdentities, ChatState, DigestTrigger, SpacePolicyState } from "./store";
-import { compareTimestamps, setDraft, setPreview, setWait } from "./store";
+import { compareTimestamps, forgetRunAttention, setDraft, setPreview, setWait } from "./store";
 import { createVaultRuntime } from "./vaultRuntime";
+import { createWorkStopController } from "./workStop";
 
 // The answer a full-access switch carries: the version of the risk the owner
 // agreed to. A client that names an older one cannot widen a Bot's access.
@@ -1017,6 +1018,44 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     refreshActive,
     isCurrentChat,
   } = runRuntime;
+
+  // The work row's Stop ends the click-time snapshot of this Conversation's
+  // background work, after the existing main-lane stop and its cascade.
+  const workStop = createWorkStopController({
+    stopSubagent: async (subagent) => {
+      const item = chatState.activeChat?.background?.find((known) => known.subagent === subagent);
+      const answer = await stopSubagent(commands, subagent);
+      const runs = answer.runs ?? (item === undefined ? [] : [item.run]);
+      if (item !== undefined) forgetRunAttention(setChatState, item.run, runs);
+      return answer;
+    },
+    scopeKey: () => activeId() ?? "",
+    background: () => (chatState.activeGroup ? undefined : chatState.activeChat?.background),
+    mainRuns: () => {
+      if (chatState.activeGroup) return [];
+      const target = runRuntime.stopTarget();
+      return target === null ? [] : [target];
+    },
+    stopMain: (run) => stopRun(run),
+    refresh: async () => {
+      const chatId = activeId();
+      if (!chatId || chatState.activeGroup) return [];
+      const list = await commands.command("chat_list");
+      const fresh = list.find((known) => known.id === chatId);
+      const background = fresh?.background ?? [];
+      if (chatState.activeChat?.id === chatId) {
+        seedBackground(chatId, background);
+        updateChat({
+          activeChat: { ...chatState.activeChat, background },
+          chats: chatState.chats.map((known) =>
+            known.id === chatId ? { ...known, background } : known,
+          ),
+        });
+      }
+      return background;
+    },
+    requireExplicitStop: false,
+  });
 
   // Window-preview frames are ephemeral. A replacement socket cannot replay
   // the ones missed while it was down, so a reconnect re-reads the active Run
@@ -2171,6 +2210,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     vault.reset();
     takeover.reset();
     runRuntime.resetSession();
+    workStop.reset();
     reset();
     vendorsRead = false;
     setVendors([]);
@@ -2474,6 +2514,13 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     shownActivities,
     startFollowing: () => record().startFollowing(),
     stopRun,
+    workStop: {
+      stopping: workStop.stopping,
+      error: workStop.error,
+      stop: workStop.stop,
+      retry: workStop.retry,
+      reset: workStop.reset,
+    },
     stoppedActivity,
     controlRequestClaim,
     controlRequestIntent,

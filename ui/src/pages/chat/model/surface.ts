@@ -250,6 +250,9 @@ export interface ChatPageSurface {
     clearControlRequestIntent: () => void;
     noteThreads: ChatRuntime["noteThreads"];
     threadOf: ChatRuntime["runThreadOf"];
+    workStopping: ChatRuntime["workStop"]["stopping"];
+    workStopError: ChatRuntime["workStop"]["error"];
+    retryWorkStop: ChatRuntime["workStop"]["retry"];
   };
 
   panes: {
@@ -269,6 +272,7 @@ export interface ChatPageSurface {
     send: ChatRuntime["sendMessage"];
     saveChatBotModel: ChatPageDeps["saveChatBotModel"];
     stopRun: ChatRuntime["stopRun"];
+    stopWork: ChatRuntime["workStop"]["stop"];
     closeChat: ChatRuntime["closeChat"];
     changeGroupMember: ChatRuntime["changeGroupMember"];
     changeGroupGrant: ChatRuntime["changeGroupGrant"];
@@ -417,6 +421,9 @@ export function createChatPageSurface(deps: ChatPageDeps): ChatPageSurface {
       clearControlRequestIntent: runtime.clearControlRequestIntent,
       noteThreads: runtime.noteThreads,
       threadOf: runtime.runThreadOf,
+      workStopping: runtime.workStop.stopping,
+      workStopError: runtime.workStop.error,
+      retryWorkStop: runtime.workStop.retry,
     },
     panes: {
       mounted: runtime.panes,
@@ -449,6 +456,7 @@ export function createChatPageSurface(deps: ChatPageDeps): ChatPageSurface {
       send: runtime.sendMessage,
       saveChatBotModel: deps.saveChatBotModel,
       stopRun: runtime.stopRun,
+      stopWork: runtime.workStop.stop,
       closeChat: runtime.closeChat,
       changeGroupMember: runtime.changeGroupMember,
       changeGroupGrant: runtime.changeGroupGrant,

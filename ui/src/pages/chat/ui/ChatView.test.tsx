@@ -1475,7 +1475,7 @@ describe("ChatView", () => {
     expect(stops).toBe(1);
   });
 
-  it("opens the waiting Run from the jobline and keeps one Stop beside it", () => {
+  it("jumps from the gray approval work row to the waiting Card and keeps one Stop", async () => {
     let openedRun: string | null = null;
     const request: Message = {
       ...message("write it", "user", "2026-01-01T09:00:00.000Z", "m1"),
@@ -1491,12 +1491,15 @@ describe("ChatView", () => {
         openedRun = run;
       },
     });
-    const head = element<HTMLButtonElement>(screen.container, ".chat__job-head");
-    expect(head.textContent).toContain("Waiting for your approval");
+    const head = screen.getByRole<HTMLButtonElement>("button", {
+      name: /Approval needed/,
+    });
+    expect(head.textContent).toContain("Approval needed");
     expect(screen.container.querySelectorAll(".chat__stop")).toHaveLength(1);
     expect(screen.container.querySelector(".chat__head .chat__stop")).toBeNull();
     flush(() => fireEvent.click(head));
-    expect(openedRun).toBe("r1");
+    await waitFor(() => expect(document.activeElement?.getAttribute("data-wait-card")).toBe("a1"));
+    expect(openedRun).toBeNull();
   });
 
   it("opens Run details from the jobline's expanded work", () => {
@@ -1550,7 +1553,7 @@ describe("ChatView", () => {
     expect(screen.container.querySelector(".chat__jobline")).toBeNull();
   });
 
-  it("names a waiting Question and credential by their own kind in the jobline", () => {
+  it("leaves Question and credential waits to their own Cards without a duplicate jobline", () => {
     const question: QuestionView = {
       question: "q1",
       answer: null,
@@ -1570,9 +1573,8 @@ describe("ChatView", () => {
       seq: "1",
     };
     const asked = view({ status: "idle", questions: { q1: question } });
-    const askedHead = element<HTMLElement>(asked.container, ".chat__job-head");
-    expect(askedHead.textContent).toContain("Bot has a question");
-    expect(askedHead.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-message");
+    expect(asked.container.querySelector("[data-jobline]")).toBeNull();
+    expect(asked.container.querySelector("[data-chat-live]")).toBeNull();
 
     const request: VaultRequest = {
       request: "v1",
@@ -1587,9 +1589,51 @@ describe("ChatView", () => {
       declined: false,
     };
     const waiting = view({ status: "idle", credentials: [request] });
-    const waitingHead = element<HTMLElement>(waiting.container, ".chat__job-head");
-    expect(waitingHead.textContent).toContain("Waiting for a credential");
-    expect(waitingHead.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-key");
+    expect(waiting.container.querySelector("[data-jobline]")).toBeNull();
+    expect(waiting.container.querySelector("[data-chat-live]")).toBeNull();
+  });
+
+  it("shows a work row without Stop when the reader cannot stop, and a retryable stop alert", async () => {
+    const retry = vi.fn();
+    const blocked = view({
+      background: [
+        {
+          subagent: "s1",
+          title: "Research",
+          status: "running",
+          run: "sub1",
+          can_stop: false,
+        },
+      ],
+      canStopWork: false,
+    });
+    const row = element<HTMLElement>(blocked.container, '[data-jobline="work"]');
+    expect(row.textContent).toContain("Working…");
+    expect(row.querySelector("button")).toBeNull();
+    expect(blocked.container.querySelector('[role="alert"]')).toBeNull();
+
+    const failed = view({
+      background: [
+        {
+          subagent: "s1",
+          title: "Research",
+          status: "running",
+          run: "sub1",
+          can_stop: true,
+        },
+      ],
+      canStopWork: true,
+      workStopError: "partial",
+      onRetryWorkStop: retry,
+    });
+    const alert = failed.getByRole("alert");
+    expect(alert.getAttribute("role")).toBe("alert");
+    expect(alert.textContent).toContain("Some work could not be stopped.");
+    const retryButton = alert.querySelector<HTMLButtonElement>("button");
+    if (!retryButton) throw new Error("no Retry button");
+    expect(retryButton.textContent).toBe("Try again");
+    flush(() => fireEvent.click(retryButton));
+    expect(retry).toHaveBeenCalledTimes(1);
   });
 
   it("keeps Stop and a short Run-details entry on the jobline during a voice conversation", async () => {
@@ -1875,7 +1919,7 @@ describe("ChatView", () => {
     const panel = working.container.querySelector(".chat__live .activity__panel");
     expect(panel).toBeTruthy();
     expect(panel?.textContent).toContain("整理马克思政治经济学知识");
-    expect(working.queryByRole("dialog", { name: "Run details" })).toBeNull();
+    expect(working.queryByRole("dialog", { name: "Work details" })).toBeNull();
   });
 
   it("gates the failed-Run Continue shortcut on writability and model readiness", () => {
@@ -2645,7 +2689,7 @@ describe("ChatView", () => {
     expect(disclosure.getAttribute("aria-expanded")).toBe("false");
     flush(() => fireEvent.click(disclosure));
     expect(screen.container.querySelector(".activity__panel")).toBeTruthy();
-    expect(screen.queryByRole("dialog", { name: "Run details" })).toBeNull();
+    expect(screen.queryByRole("dialog", { name: "Work details" })).toBeNull();
     expect(row.textContent).toContain("Shell command");
     expect(element(screen.container, ".activity__mark").getAttribute("aria-label")).toBe(
       "Succeeded",

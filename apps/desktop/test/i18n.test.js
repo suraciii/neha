@@ -232,6 +232,11 @@ test("native shell copy uses calm user-facing language in both locales", () => {
     assert.ok(leaves.length > 0, `${locale} has message copy`);
     for (const [path, text] of leaves) {
       assert.equal(/[!！]/.test(text), false, `${path}: ${text}`);
+      assert.equal(
+        locale === "zh-CN" ? /子智能体|子任务|子代理/.test(text) : /\bsubagents?\b/i.test(text),
+        false,
+        `${path}: ${text}`,
+      );
     }
     // The older keys stay present for callers that still reference them.
     assert.equal(

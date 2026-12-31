@@ -37,7 +37,15 @@ import {
   sessionsOf,
   watchProcessChanges,
 } from "@/shared/lib/computers";
-import { dateTimeLabel, dayLabel, isToday, plainPreview, timeOfDay } from "@/shared/lib/format";
+import { budgetFailureCopy, failureCodeOf, failureKey } from "@/shared/lib/errors";
+import {
+  cleanWorkTitle,
+  dateTimeLabel,
+  dayLabel,
+  isToday,
+  plainPreview,
+  timeOfDay,
+} from "@/shared/lib/format";
 import {
   computeAwakeSeconds,
   computeDrainingReason,
@@ -67,9 +75,7 @@ import {
   sshStateWithReason,
 } from "../model/computer";
 import { planProgress } from "../model/runs";
-import { listSubagents, type SubagentItem, type SubagentListItem } from "../model/runtime";
 import type { ScreenState } from "../model/screen";
-import { SubagentList } from "./chat/ChatHeader";
 import { exportConversation } from "./exportConversation";
 import { preloadScreenPanel, screenAvailable } from "./preloadScreenPanel";
 import SidebarSchedule, { type SidebarScheduleProps } from "./SidebarSchedule";
@@ -100,7 +106,6 @@ interface ComputerPanelProps {
   // The current Chat's loaded Messages. The last Run names its request from
   // the exact Message that started it, never from another Chat's preview.
   messages?: readonly Message[];
-  background?: SubagentItem[];
   // The Computer paired to this desktop shell, null in a browser, and undefined
   // only while the shell's one-shot read is pending.
   localComputerId?: string | null;
@@ -300,8 +305,6 @@ function About(props: { description: string }) {
 // name, kind, status, sharing, and the Workspace the Space names. This machine's
 // Local screen is status-only; another browser may open a read-only viewer.
 export default function ComputerPanel(props: ComputerPanelProps) {
-  const [recent, setRecent] = createSignal<SubagentListItem[]>([]);
-  const [revision, setRevision] = createSignal(0);
   const [capability, setCapability] = createSignal<ComputerCapability | null>(null);
   const [stopping, setStopping] = createSignal(false);
   const [stopFailed, setStopFailed] = createSignal(false);
@@ -363,7 +366,6 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   // A billed Computer's `Awake · Xm` must move on its own; one interval serves
   // the whole panel and only runs while the Computer reports a start.
   const [now, setNow] = createSignal(Date.now());
-  let generation = 0;
   // An update its owner starts here: the Space answers at once and the
   // Computer reports stages, so the machine is read again until the update
   // ends. The reads are the same `computer_list` the page reads; the newest
@@ -392,33 +394,6 @@ export default function ComputerPanel(props: ComputerPanelProps) {
       if (previous !== undefined && identity !== previous) updateFollow.reset();
     },
   );
-  createEffect(
-    () =>
-      [
-        props.conversationId,
-        revision(),
-        (props.background ?? []).map((item) => `${item.subagent}:${item.status}`).join("|"),
-      ] as const,
-    ([conversation]) => {
-      const current = ++generation;
-      if (conversation === null) {
-        setRecent([]);
-        return;
-      }
-      // Re-read when the live background changes or a row stops: a recent
-      // snapshot must not keep a terminal Run as running after its background
-      // line disappears.
-      void listSubagents(props.commands, conversation)
-        .then((items) => {
-          if (current === generation) setRecent(items.slice(0, 20));
-        })
-        .catch(() => {
-          // The active background projection remains useful when the broader
-          // recent read is unavailable.
-        });
-    },
-  );
-  const refreshRecent = () => setRevision((value) => value + 1);
   // What this Space bills Hosted Compute at, read once per shown Computer. The
   // Chat shell reads abilities on its own; this panel only needs the rate, the
   // pause switch, and whether the Space keeps Computers awake.
@@ -477,11 +452,6 @@ export default function ComputerPanel(props: ComputerPanelProps) {
       return () => clearInterval(timer);
     },
   );
-  const subagents = (): SubagentItem[] => {
-    const active = props.background ?? [];
-    const activeIds = new Set(active.map((item) => item.subagent));
-    return [...active, ...recent().filter((item) => !activeIds.has(item.subagent))];
-  };
   const activeWork = () =>
     props.status === "working" || props.status === "waiting" || props.status === "failed";
   // The Computers the panel offers: the Bot's Home Computer, then each Local
@@ -1029,7 +999,7 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   const recentName = createMemo(() => {
     const entry = recentRun();
     if (!entry) return "";
-    const title = entry.title?.trim();
+    const title = cleanWorkTitle(entry.title);
     if (title) return title;
     if (entry.origin !== "user" || entry.chat !== props.conversationId) return "";
     const request = props.messages?.find(
@@ -1057,7 +1027,17 @@ export default function ComputerPanel(props: ComputerPanelProps) {
   const recentSub = (entry: RunListItem): JSX.Element => {
     const started = entry.started_at?.trim() ?? "";
     const when = started === "" ? "" : recentTimeLabel(started);
-    const error = entry.error?.trim() ?? "";
+    const rawError = entry.error?.trim() ?? "";
+    let error = "";
+    if (rawError !== "") {
+      const code = failureCodeOf(undefined, rawError);
+      if (code === "budget_exceeded") {
+        const copy = budgetFailureCopy(rawError, locale());
+        error = t(copy.key, copy.params);
+      } else if (code !== null) {
+        error = t(failureKey(code));
+      }
+    }
     return (
       <>
         {recentOrigin(entry)}
@@ -1134,20 +1114,6 @@ export default function ComputerPanel(props: ComputerPanelProps) {
             />
           </section>
         )}
-      </Show>
-
-      <Show when={subagents().length > 0}>
-        <section class="computer__subagents" aria-labelledby="computer-subagents-title">
-          <h3 class="computer__section" id="computer-subagents-title">
-            {t("chat.subagent.title")}
-          </h3>
-          <SubagentList
-            items={subagents()}
-            commands={props.commands}
-            accountId={props.accountId}
-            onChanged={refreshRecent}
-          />
-        </section>
       </Show>
 
       <section class="computer__machine" aria-labelledby="computer-panel-title">

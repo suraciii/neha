@@ -82,11 +82,11 @@ afterEach(() => {
   flush(() => setLocale("en-US"));
 });
 
-describe("roster Subagent status", () => {
-  it("keeps an idle Chat idle while its secondary line counts background work", () => {
+describe("roster background-work status", () => {
+  it("keeps an idle Chat idle while its secondary line says Working", () => {
     const view = render(() => <Roster {...base} />);
     const row = view.container.querySelector(".roster__row");
-    expect(row?.querySelector(".roster__preview")?.textContent).toBe("1 Subagent");
+    expect(row?.querySelector(".roster__preview")?.textContent).toBe("Working");
     expect(row?.querySelector(".roster__state--working")).toBeNull();
   });
 
@@ -141,7 +141,7 @@ describe("roster Subagent status", () => {
 
   it("uses the same precedence and plural count for Groups only when L1 waits", () => {
     const idle = render(groupRow);
-    expect(idle.container.querySelector(".roster__preview")?.textContent).toBe("1 Subagent");
+    expect(idle.container.querySelector(".roster__preview")?.textContent).toBe("Working");
     idle.unmount();
 
     const waitingGroup = {
@@ -167,14 +167,14 @@ describe("roster Subagent status", () => {
     expect(waiting.container.querySelector(".roster__state--waiting")?.textContent).toBe(
       "2 waiting for you",
     );
-    expect(waiting.container.textContent).not.toContain("2 Subagents");
+    expect(waiting.container.textContent).not.toContain("Working");
     waiting.unmount();
 
     const withoutL1 = render(() =>
       groupRow({ group: waitingGroup, status: "waiting", unread: true }),
     );
     expect(withoutL1.container.textContent).not.toContain("waiting for you");
-    expect(withoutL1.container.textContent).toContain("2 Subagents");
+    expect(withoutL1.container.textContent).toContain("Working");
   });
 });
 

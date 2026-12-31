@@ -13,7 +13,7 @@ import {
   safeReplyLink,
   validateOutgoingDraft,
 } from "@/shared/lib/chat";
-import { escapeControls } from "@/shared/lib/format";
+import { cleanWorkTitle, escapeControls } from "@/shared/lib/format";
 import Button from "@/shared/ui/Button";
 import CopyButton from "@/shared/ui/CopyButton";
 import { Field, Input, Textarea } from "@/shared/ui/Field";
@@ -205,7 +205,7 @@ export default function OutgoingDraftCard(props: OutgoingDraftCardProps) {
             <Show when={props.threadSource}>
               {(source) => <ThreadSourceLink source={source()} />}
             </Show>
-            <Show when={props.subagentTitle}>
+            <Show when={cleanWorkTitle(props.subagentTitle)}>
               {(title) => (
                 <p class="approval__source">
                   {t("approval.subagent", { title: escapeControls(title()) })}
