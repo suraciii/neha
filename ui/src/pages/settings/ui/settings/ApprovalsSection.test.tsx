@@ -252,7 +252,7 @@ describe("ApprovalsSection mode and payment", () => {
     ).toBeTruthy();
     expect(
       view.getByText(
-        "Skip routine prompts in your own chats and personal boards. High-risk actions and explicit rules still ask.",
+        "Skip routine prompts in your own chats, personal boards, and clean schedules. High-risk actions and explicit rules still ask.",
       ),
     ).toBeTruthy();
     flush(() => fireEvent.click(view.getByRole("radio", { name: "Auto review" })));
@@ -1607,7 +1607,7 @@ describe("ApprovalsSection computers", () => {
     await waitFor(() => expect(mode()).toBe("auto"));
     expect(
       view.getByText(
-        "For “Ask every time”, the review model checks first. Computers set to “Run directly” run routine tasks without asking.",
+        "For “Ask every time”, the review model checks first. Approved “Ask once” Bots and “Run directly” computers run routine tasks without asking.",
       ),
     ).toBeTruthy();
 
@@ -1615,7 +1615,7 @@ describe("ApprovalsSection computers", () => {
     await waitFor(() => expect(mode()).toBe("never_ask"));
     expect(
       view.getByText(
-        "In your own chats, these computers skip routine prompts and ask only about high-risk actions.",
+        "In your own chats and clean schedules, local computers skip routine prompts; high-risk actions and SSH still ask.",
       ),
     ).toBeTruthy();
     expect(view.queryByText(/With Minimal prompts/)).toBeNull();
