@@ -516,7 +516,7 @@ export default function BotModelPicker(props: BotModelPickerProps) {
 
   // The level a following Bot runs at, or the level a fixed thinking Model
   // resolves to when it names none.
-  const levelName = (level: string) => t(`bot.model.thinking.short.${level as ThinkingLevel}`);
+  const levelName = (level: string) => t(`level.${level as ThinkingLevel}`);
 
   const resolvedThinking = () => {
     if (props.thinking !== "") return props.thinking;
@@ -539,8 +539,7 @@ export default function BotModelPicker(props: BotModelPickerProps) {
     ...props.levels.map((level) => ({ value: level as string, label: levelName(level) })),
   ]);
 
-  const levelLabel = (level: string) =>
-    level === "off" ? t("bot.model.thinking.off") : levelName(level);
+  const levelLabel = (level: string) => levelName(level);
 
   const thinkingRowValue = () => {
     if (props.thinking !== "") return levelName(props.thinking);

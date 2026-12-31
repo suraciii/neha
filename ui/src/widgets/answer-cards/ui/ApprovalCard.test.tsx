@@ -2727,7 +2727,7 @@ describe("ApprovalCard", () => {
       "优先后台运行，不接管你的鼠标和键盘",
       "随时可在对话中点击停止",
     ]);
-    expect(access.getByText("总是允许的范围：允许操作 Safari")).toBeTruthy();
+    expect(access.getByText("始终允许的范围：允许操作 Safari")).toBeTruthy();
     expect(buttons(access.container).map((item) => item.textContent)).toEqual([
       "允许此应用",
       "仅本次允许",
