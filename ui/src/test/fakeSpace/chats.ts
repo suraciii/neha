@@ -1,10 +1,10 @@
 //! The Chat slice of the fake Space: its state, reset, and read/search commands.
 
 import type { Chat, ChatStatus, Message, RunWait, SearchResults } from "@/shared/api";
-import { chat } from "./fixtures";
+import { defaultChat } from "./fixtures";
 import type { FakeSpace } from "./state";
 
-export function chatsState() {
+export function chatsState(initialChat: Chat = defaultChat()) {
   return {
     runConversations: {} as Record<string, string>,
     runBots: {} as Record<string, string>,
@@ -20,7 +20,7 @@ export function chatsState() {
     searches: [] as Record<string, unknown>[],
     // A search can be held open, so a test can read the loading state.
     searchDelay: null as null | (() => Promise<void>),
-    chats: [chat] as Chat[],
+    chats: [initialChat] as Chat[],
     // What the Space projects each Chat to be doing. A Chat it omits is idle.
     statuses: {} as Record<string, ChatStatus>,
     // The Run each Chat works on, as the Space projects it: the waiting Run while
@@ -50,7 +50,7 @@ export function resetChats(space: FakeSpace): void {
   space.searchOlderAnswers = {};
   space.searches = [];
   space.searchDelay = null;
-  space.chats = [chat];
+  space.chats = [space.chat];
   space.runConversations = {};
   space.runBots = {};
   space.statuses = {};

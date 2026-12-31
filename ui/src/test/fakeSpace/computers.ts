@@ -11,14 +11,26 @@ import type {
   SshProbeResult,
 } from "@/shared/api";
 import type { FakeContext } from "./context";
-import { type AdminComputer, computer, computers, type DesktopCapability } from "./fixtures";
+import {
+  type AdminComputer,
+  type DesktopCapability,
+  defaultComputer,
+  defaultHostedComputer,
+  defaultOtherComputer,
+} from "./fixtures";
 import type { FakeSpace } from "./state";
 
-export function computersState() {
+export function computersState(
+  initialComputers: Computer[] = [
+    defaultComputer(),
+    defaultOtherComputer(),
+    defaultHostedComputer(),
+  ],
+) {
   return {
     // The Computers the Space knows, like computer_list answers. A Bot may move
     // between the paired Local ones.
-    computers: computers,
+    computers: initialComputers,
     // Whether this Space runs managed Desktops. The fake starts without them so
     // the many Settings tests keep their Computers section.
     computersCapability: {
@@ -148,7 +160,7 @@ export function resetComputers(space: FakeSpace): void {
   space.hostedComputer.asleep = false;
   space.hostedComputer.starting = false;
   delete space.hostedComputer.restoring;
-  space.computers = computers;
+  space.computers = [space.computer, space.otherComputer, space.hostedComputer];
   space.computerCreates = [];
   space.computerAdds = [];
   space.computerRenames = [];
@@ -244,7 +256,7 @@ export function computersCommand(ctx: FakeContext, name: string, args: unknown):
       known.asleep = true;
       space.adminStops.push(asked.computer);
       return {
-        computer: { ...(space.computers.find((entry) => entry.id === known.id) ?? computer) },
+        computer: { ...(space.computers.find((entry) => entry.id === known.id) ?? space.computer) },
       } satisfies CommandResultMap["computer_admin_stop"];
     }
     case "computer_wake": {
@@ -730,7 +742,7 @@ export function computersCommand(ctx: FakeContext, name: string, args: unknown):
     case "computer_revoke": {
       const asked = args as { computer: string };
       space.revoked.push(asked.computer);
-      const known = space.computers.find((entry) => entry.id === asked.computer) ?? computer;
+      const known = space.computers.find((entry) => entry.id === asked.computer) ?? space.computer;
       // Revocation withdraws the pairing credential, not the record: the
       // Computer keeps its Bots and Workspace but leaves the current list
       // until it pairs again.

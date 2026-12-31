@@ -10,7 +10,6 @@ import type {
   TemplateSecretHit,
 } from "@/shared/api";
 import type { FakeContext } from "./context";
-import { botRegistry } from "./harness";
 import type { FakeSpace } from "./state";
 
 export interface FakeTemplateLink {
@@ -87,7 +86,8 @@ export function resetBotTemplates(space: FakeSpace): void {
   space.templateLinkSeq = 0;
 }
 
-function spaceBot(space: FakeSpace, id: string): Bot | undefined {
+function spaceBot(ctx: FakeContext, id: string): Bot | undefined {
+  const { space, botRegistry } = ctx;
   if (id === space.bot.id) return space.bot;
   if (id === space.otherBot.id) return space.otherBot;
   if (id === space.thirdBot.id) return space.thirdBot;
@@ -150,7 +150,7 @@ function statusOf(space: FakeSpace, bot: string): BotTemplateStatusResult {
 }
 
 function ownedBot(ctx: FakeContext, bot: string, message = "no such Bot"): Bot {
-  const known = spaceBot(ctx.space, bot);
+  const known = spaceBot(ctx, bot);
   if (known === undefined || known.owner !== ctx.account.id) {
     throw ctx.refuseCommand("not_found", message);
   }
