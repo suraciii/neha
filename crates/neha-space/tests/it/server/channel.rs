@@ -287,7 +287,7 @@ async fn channel_stop_cancels_a_queued_run_and_status_reports_the_queue() {
         .find(|text| text.contains("排队中的请求：1 个"))
         .unwrap_or_else(|| panic!("no queued status line: {sent:?}"));
     assert!(
-        status_line.contains("正在其他对话处理任务"),
+        status_line.contains("正在其他对话中运行"),
         "status names the busy-elsewhere reason: {status_line}"
     );
     assert!(
@@ -311,9 +311,9 @@ async fn channel_stop_cancels_a_queued_run_and_status_reports_the_queue() {
     channel_inbound::handle(&server, inbound(connection, "m6", "/stop"))
         .await
         .unwrap();
-    let sent = wait_for_sent(&mock, |text| text.contains("已停止正在运行的任务")).await;
+    let sent = wait_for_sent(&mock, |text| text.contains("已停止当前运行")).await;
     assert!(
-        sent.iter().any(|text| text == "已停止正在运行的任务。"),
+        sent.iter().any(|text| text == "已停止当前运行。"),
         "{sent:?}"
     );
     assert_eq!(
@@ -386,10 +386,10 @@ async fn a_busy_elsewhere_channel_queue_sends_one_light_notice_after_five_second
     );
 
     clock.advance(Duration::from_millis(1_500));
-    let sent = wait_for_sent(&mock, |text| text.contains("正在其他对话处理任务")).await;
+    let sent = wait_for_sent(&mock, |text| text.contains("正在其他对话中运行")).await;
     let notices: Vec<&String> = sent
         .iter()
-        .filter(|text| text.contains("正在其他对话处理任务"))
+        .filter(|text| text.contains("正在其他对话中运行"))
         .collect();
     assert_eq!(notices.len(), 1, "exactly one light notice: {sent:?}");
     let notice = notices[0];
@@ -404,7 +404,7 @@ async fn a_busy_elsewhere_channel_queue_sends_one_light_notice_after_five_second
     assert_eq!(
         mock.sent_texts()
             .iter()
-            .filter(|text| text.contains("正在其他对话处理任务"))
+            .filter(|text| text.contains("正在其他对话中运行"))
             .count(),
         1,
         "only one notice is ever sent"
@@ -471,7 +471,7 @@ async fn a_same_chat_queue_notice_distinguishes_the_lane_queue() {
         .unwrap_or_else(|| panic!("no same-chat queue notice: {sent:?}"));
     assert!(notice.contains("/stop"), "{notice}");
     assert!(
-        !notice.contains("正在其他对话处理任务"),
+        !notice.contains("正在其他对话中运行"),
         "same-chat notice does not claim busy elsewhere: {notice}"
     );
     assert!(!notice.contains('!') && !notice.contains('！'), "{notice}");

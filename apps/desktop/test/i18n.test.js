@@ -168,7 +168,7 @@ test("the Chinese native messages use the product's Chinese terms and avoid reti
   // Cover plurals and letter case. Placeholders and quoted data are data, not
   // copy, so `{computer}` or a code span must not trip the gate.
   const forbidden = /\b(?:Workspaces?|Canvase?s?|Vaults?|Primary|Subagents?|Computers?)\b/i;
-  const retiredChinese = /计算机|凭据|群聊|子代理|运维|候选名单/;
+  const retiredChinese = /计算机|凭据|群聊|子代理|运维|候选名单|账户|拥有者|机主|远程查看|语音通话/;
   const withoutData = (text) =>
     text
       .replace(/\{[^}]*\}/g, " ")
@@ -210,7 +210,7 @@ test("formatComputerStatus localizes the tray and menu status labels", () => {
     ["Offline", "离线"],
     ["Online", "在线"],
     ["Pairing", "配对中"],
-    ["Being watched remotely", "正在被远程查看"],
+    ["Being watched remotely", "正在被远程观看"],
     ["Controlled remotely", "正在被远程控制"],
     ["Online (3 Spaces)", "在线（3 个 Space）"],
     ["In use by your Local Space", "正被 本地 Space 使用"],

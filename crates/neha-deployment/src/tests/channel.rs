@@ -347,12 +347,12 @@ async fn a_wechat_connection_answers_and_a_replayed_message_stays_one() {
     };
     assert!(hello.is_some(), "the channel Message was projected");
     let sent = wait_for_sent_where(&ilink, Duration::from_secs(30), |text| {
-        text.contains("任务失败") || text.contains("任务已完成")
+        text.contains("运行失败") || text.contains("运行已完成")
     })
     .await;
     assert!(
         sent.iter()
-            .any(|text| text.contains("任务失败") || text.contains("任务已完成")),
+            .any(|text| text.contains("运行失败") || text.contains("运行已完成")),
         "the terminal Run result reached WeChat: {sent:?}"
     );
     let delivered = ilink.sent_texts().len();

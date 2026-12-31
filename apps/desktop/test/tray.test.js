@@ -780,15 +780,15 @@ test("tray shows a live voice call, hangs up from its menu, and returns to the u
 
   // The locale switch also localizes the call row, tooltip, and hang-up item.
   tray.update({ locale: "zh-CN" });
-  assert.equal(native.tooltip, "Neha — 本地电脑：在线 — 与 Neha 语音通话中");
+  assert.equal(native.tooltip, "Neha — 本地电脑：在线 — 与 Neha 语音对话中");
   assert.ok(
-    native.menu.find((item) => item.label === "与 Neha 语音通话中" && item.enabled === false),
+    native.menu.find((item) => item.label === "与 Neha 语音对话中" && item.enabled === false),
   );
   assert.ok(native.menu.find((item) => item.label === "挂断语音"));
 
   // A call without a known Bot name still has a clear generic label.
   tray.update({ voiceCall: { active: true, botName: null } });
-  assert.equal(native.tooltip, "Neha — 本地电脑：在线 — 语音通话进行中");
+  assert.equal(native.tooltip, "Neha — 本地电脑：在线 — 语音对话进行中");
   assert.ok(native.menu.find((item) => item.label === "挂断语音"));
 
   // Clearing the call restores the exact pre-call menu and tooltip.

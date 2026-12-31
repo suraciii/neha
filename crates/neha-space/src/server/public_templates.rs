@@ -296,7 +296,7 @@ const ZH_COPY: PageCopy = PageCopy {
     script_warning: "导入模板不会运行任何脚本，使用前请先检查脚本内容。",
     empty_inside: "这份模板仅包含名称和简介。",
     footnote_1: "这是 Bot 模板的只读公开快照，不会展示原 Space、域名、账号、其他 Bot、记忆、聊天记录、文件或页面。",
-    footnote_2: "模板所有者可重新发布快照以更新此页面。导入后会创建一个全新的独立 Bot，不会运行脚本，也不含凭证、允许规则或自动化。",
+    footnote_2: "模板所有者可重新发布快照以更新此页面。导入后会创建一个全新的独立 Bot，不会运行脚本，也不含凭证、审批规则或自动化。",
 };
 
 impl PageLocale {
@@ -1788,5 +1788,48 @@ mod tests {
             assert!(html.contains(r#"<html lang="en">"#), "{header}");
             assert!(html.contains("Copy import link"), "{header}");
         }
+    }
+
+    #[test]
+    fn terminology_hygiene() {
+        let fields = [
+            ZH_COPY.html_lang,
+            ZH_COPY.title_suffix,
+            ZH_COPY.default_description,
+            ZH_COPY.stats_label,
+            ZH_COPY.guidelines,
+            ZH_COPY.starter_prompts,
+            ZH_COPY.skills,
+            ZH_COPY.recommended_plugins,
+            ZH_COPY.setup_notes,
+            ZH_COPY.use_heading,
+            ZH_COPY.copy_import_link,
+            ZH_COPY.download_file,
+            ZH_COPY.noscript_copy,
+            ZH_COPY.import_link_label,
+            ZH_COPY.step_1,
+            ZH_COPY.step_2,
+            ZH_COPY.cli_summary,
+            ZH_COPY.copy_cli,
+            ZH_COPY.copied_link,
+            ZH_COPY.copy_link_fallback,
+            ZH_COPY.copied_cli,
+            ZH_COPY.copy_cli_fallback,
+            ZH_COPY.prompts_heading,
+            ZH_COPY.inside_summary,
+            ZH_COPY.instructions,
+            ZH_COPY.references,
+            ZH_COPY.scripts,
+            ZH_COPY.script_warning,
+            ZH_COPY.empty_inside,
+            ZH_COPY.footnote_1,
+            ZH_COPY.footnote_2,
+        ];
+        for forbidden in ["允许规则", "账户", "\u{51ED}\u{636E}", "接管", "子智能体"] {
+            for field in fields {
+                assert!(!field.contains(forbidden), "{forbidden} in {field}");
+            }
+        }
+        assert!(ZH_COPY.footnote_2.contains("审批规则"));
     }
 }
