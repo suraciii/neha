@@ -6,7 +6,7 @@
 
 use neha::id::Id;
 use neha::memory::{MemoryKind, MemoryScope, MemorySourceKind};
-use neha::record::{Author, EventDraft, EventKind, MemoryAdded};
+use neha::record::{Author, EventDraft, EventKind, MemoryAdded, RunOrigin};
 use neha_loop::tools::MemoryCall;
 use serde_json::{Value, json};
 
@@ -270,6 +270,22 @@ enum PlannedMemoryWrite {
     Unchanged { output: String },
 }
 
+/// Refusal returned when a non-User Run attempts to mutate long-term Memory.
+pub(crate) const NON_USER_RUN_MEMORY_REFUSAL: &str = "the memory write changed nothing: memory \
+    can only be updated in a Run started by a User message; mention anything worth remembering in \
+    your reply so the User can decide";
+
+/// Returns whether a Run with `origin` may write or remove Memory entries
+/// through memory tools (`remember` / `forget`) or silent compaction flushes.
+///
+/// Only User-initiated Runs may mutate long-term memory; background wakes,
+/// automations, subagents, and Board task runs report durable suggestions in
+/// their reply instead of altering memory silently.
+#[must_use]
+pub const fn origin_may_mutate_memory(origin: RunOrigin) -> bool {
+    matches!(origin, RunOrigin::User)
+}
+
 /// Plans one memory tool call against Hot `state` and SQL-fetched `entries`
 /// for `bot`.
 pub fn plan_memory_with_entries(
@@ -284,6 +300,20 @@ pub fn plan_memory_with_entries(
     let Some(bot_view) = state.bots.get(&bot) else {
         return MemoryWrite::Nothing("the Bot is gone".to_owned());
     };
+    // `Recorder::memory` verifies `run` is present in `state.runs` before
+    // calling here; standalone planner unit tests may pass a synthetic `run`
+    // without a `RunQueued` event, so `.is_some_and` enforces the gate for
+    // every recorded Run while keeping those unit fixtures focused.
+    if matches!(
+        request,
+        MemoryCall::Remember { .. } | MemoryCall::Forget { .. }
+    ) && state
+        .runs
+        .get(&run)
+        .is_some_and(|run_view| !origin_may_mutate_memory(run_view.origin))
+    {
+        return MemoryWrite::Nothing(NON_USER_RUN_MEMORY_REFUSAL.to_owned());
+    }
     let owner = bot_view.owner;
     match request {
         MemoryCall::Remember {
@@ -987,5 +1017,165 @@ mod tests {
             &[legacy_id],
         );
         assert!(matches!(replaced, MemoryWrite::Add { .. }));
+    }
+
+    #[test]
+    fn only_user_initiated_runs_may_mutate_memory_through_tools() {
+        use neha::record::RunOrigin;
+        use neha_loop::tools::MemoryCall;
+
+        use super::{
+            NON_USER_RUN_MEMORY_REFUSAL, origin_may_mutate_memory, plan_memory_with_entries,
+        };
+
+        let (mut state, owner, bot, chat, _) = owner_chat_state();
+        let existing_id = Id::new();
+        let existing = MemoryView {
+            memory: existing_id,
+            bot,
+            kind: MemoryKind::Note,
+            scope: MemoryScope::Owner,
+            scope_id: None,
+            author: bot,
+            author_bot: true,
+            acting: owner,
+            source: Id::new(),
+            source_kind: MemorySourceKind::Run,
+            text: "Build uses cargo.".to_owned(),
+            superseded: false,
+            superseded_by: None,
+            at: Timestamp::UNIX_EPOCH,
+            seq: Seq::from_i64(5).unwrap(),
+        };
+
+        let cases = [
+            (RunOrigin::User, true),
+            (RunOrigin::ProcessEvent, false),
+            (RunOrigin::Automation, false),
+            (RunOrigin::Subagent, false),
+            (RunOrigin::SubagentDelivery, false),
+            (RunOrigin::BoardTask, false),
+        ];
+
+        for (index, (origin, allowed)) in cases.into_iter().enumerate() {
+            let expected = match origin {
+                RunOrigin::User => true,
+                RunOrigin::ProcessEvent
+                | RunOrigin::Automation
+                | RunOrigin::Subagent
+                | RunOrigin::SubagentDelivery
+                | RunOrigin::BoardTask => false,
+            };
+            assert_eq!(allowed, expected, "{origin:?}");
+            assert_eq!(origin_may_mutate_memory(origin), allowed, "{origin:?}");
+            let run = Id::new();
+            state
+                .apply(&Event {
+                    seq: Seq::from_i64(10 + index as i64).unwrap(),
+                    kind: EventKind::RunQueued,
+                    version: KIND_VERSION,
+                    at: Timestamp::UNIX_EPOCH,
+                    author: Author::User(owner),
+                    acting: Some(owner),
+                    command: Some(Id::new()),
+                    data: json!({
+                        "run": run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": Id::new(),
+                        "origin": origin,
+                    }),
+                })
+                .unwrap();
+
+            for kind in [MemoryKind::Rule, MemoryKind::Note] {
+                let write = plan_memory_with_entries(
+                    state.hot(),
+                    std::slice::from_ref(&existing),
+                    bot,
+                    owner,
+                    chat,
+                    run,
+                    &MemoryCall::Remember {
+                        kind,
+                        scope: None,
+                        text: format!("entry for {origin:?} {kind:?}"),
+                        replaces: Vec::new(),
+                    },
+                );
+                if allowed {
+                    assert!(
+                        matches!(write, MemoryWrite::Add { .. }),
+                        "{origin:?} {kind:?} should succeed"
+                    );
+                } else {
+                    match write {
+                        MemoryWrite::Nothing(message) => {
+                            assert_eq!(
+                                message, NON_USER_RUN_MEMORY_REFUSAL,
+                                "{origin:?} {kind:?} must return the non-User refusal"
+                            );
+                        }
+                        MemoryWrite::Add { .. } | MemoryWrite::Remove { .. } => {
+                            panic!("{origin:?} {kind:?} must be refused");
+                        }
+                    }
+                }
+            }
+
+            let forget = plan_memory_with_entries(
+                state.hot(),
+                std::slice::from_ref(&existing),
+                bot,
+                owner,
+                chat,
+                run,
+                &MemoryCall::Forget {
+                    ids: vec![existing_id],
+                    text: None,
+                },
+            );
+            if allowed {
+                assert!(
+                    matches!(forget, MemoryWrite::Remove { .. }),
+                    "{origin:?} forget should succeed"
+                );
+            } else {
+                match forget {
+                    MemoryWrite::Nothing(message) => {
+                        assert_eq!(
+                            message, NON_USER_RUN_MEMORY_REFUSAL,
+                            "{origin:?} forget must return the non-User refusal"
+                        );
+                    }
+                    MemoryWrite::Add { .. } | MemoryWrite::Remove { .. } => {
+                        panic!("{origin:?} forget must be refused");
+                    }
+                }
+            }
+
+            // Reading memories stays allowed regardless of RunOrigin.
+            let list = plan_memory_with_entries(
+                state.hot(),
+                std::slice::from_ref(&existing),
+                bot,
+                owner,
+                chat,
+                run,
+                &MemoryCall::List,
+            );
+            match list {
+                MemoryWrite::Nothing(output) => {
+                    assert!(
+                        output.contains("Build uses cargo."),
+                        "{origin:?} list_memories stays readable: {output}"
+                    );
+                }
+                MemoryWrite::Add { .. } | MemoryWrite::Remove { .. } => {
+                    panic!("{origin:?} list_memories returned unexpected write");
+                }
+            }
+        }
     }
 }

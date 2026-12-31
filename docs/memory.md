@@ -11,7 +11,7 @@ A Bot keeps what it learns as Memory entries. Each Memory entry is either a **Gu
 | Guideline | `rule` | A lasting instruction | A User's words in a Chat or Group |
 | Note | `note` | What the Bot noticed, kept as data | The Bot |
 
-Only a User's words start a Guideline (`rule`): the Bot never starts one on its own, and a Note (`note`) write never replaces a Guideline. The Bot writes a Note (`note`) when it decides to keep something, and it can merge or remove its own Notes. When you ask the Bot to remember something in a Chat or Group, the entry it keeps is a Guideline.
+Only a User's words start a Guideline (`rule`): the Bot never starts one on its own, and a Note (`note`) write never replaces a Guideline. The Bot writes a Note (`note`) for durable objective facts (not self-authored lessons or operating procedures), and it can merge or remove its own Notes. The Bot only updates or removes memory during a Run started by a User message—background process wakes, Automations, Subagents, and Board Tasks never alter memory silently; if something is worth keeping, the Bot mentions it in its reply so you can decide. When you ask the Bot to remember something in a Chat or Group, the entry it keeps is a Guideline.
 
 A Guideline's author is the User whose words gave it, and a Note's author is the Bot. An entry's source names the Message, Run, or command that wrote it.
 
