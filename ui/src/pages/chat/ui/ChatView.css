@@ -7066,6 +7066,7 @@
 
     .group-reading__count,
     .group-reading__filter,
+    .group-reading__fold,
     .group-threads__preview,
     .group-threads__time,
     .group-threads__coding,
@@ -7077,7 +7078,6 @@
       line-height: var(--lh-snug);
     }
 
-    .group-reading__fold,
     .group-threads__row--compact .group-threads__preview,
     .group-threads__latest,
     .group-threads__why {
