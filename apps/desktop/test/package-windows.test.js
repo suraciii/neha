@@ -254,7 +254,11 @@ test("releaseUpdateConfig points Stable and Beta builds at <NEHA_RELEASE_BASE_UR
     }),
     null,
   );
-  for (const bad of ["http://dl.example.com/releases", "https://dl.example.com", "https://dl.example.com/"]) {
+  for (const bad of [
+    "http://dl.example.com/releases",
+    "https://dl.example.com",
+    "https://dl.example.com/",
+  ]) {
     assert.throws(() =>
       library.releaseUpdateConfig({
         NEHA_DESKTOP_UPDATE_CHANNEL: "stable",

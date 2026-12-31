@@ -102,13 +102,7 @@ function parseHttpsFeedUrl(raw, envName) {
   if (parsed.protocol !== "https:") {
     throw new Error(`${envName} must use https: ${value}`);
   }
-  if (
-    parsed.username ||
-    parsed.password ||
-    parsed.search ||
-    parsed.hash ||
-    /[?#]/.test(value)
-  ) {
+  if (parsed.username || parsed.password || parsed.search || parsed.hash || /[?#]/.test(value)) {
     throw new Error(`${envName} must not include credentials, query, or fragment: ${value}`);
   }
   return parsed.toString().replace(/\/+$/, "");

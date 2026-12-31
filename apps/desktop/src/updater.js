@@ -364,7 +364,7 @@ function unsupportedMessage(reason, version = null) {
 function officialPublish(resourcesPath, filesystem, pathModule) {
   if (filesystem && pathModule) {
     const packaged = readNightlyFeedConfig(resourcesPath, filesystem, pathModule);
-    if (isNightlyFeedConfig(packaged)) {
+    if (packaged && isNightlyFeedConfig(packaged)) {
       return { provider: "generic", url: packaged.url };
     }
   }
@@ -549,11 +549,7 @@ function createUpdater(options) {
   // The packaged app's own publish configuration, read back after a check
   // that temporarily pointed electron-updater at a Space's proxy feed.
   /** @type {Record<string, any> | null} */
-  const officialFeed = officialPublish(
-    options.resourcesPath ?? process.resourcesPath,
-    fs,
-    path,
-  );
+  const officialFeed = officialPublish(options.resourcesPath ?? process.resourcesPath, fs, path);
   const genericReleaseFeed = !nightlyTrack && officialFeed?.provider === "generic";
   /**
    * Configures channel and downgrade guards on `autoUpdater`.

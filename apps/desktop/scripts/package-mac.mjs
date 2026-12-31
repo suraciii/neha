@@ -9,7 +9,6 @@ import {
   desktopUpdateConfig,
   identityForFlavor,
   isPrerelease,
-  nightlyUpdateConfig,
   parseCalVer,
   parseCargoProfile,
   parseWorkspaceVersion,
