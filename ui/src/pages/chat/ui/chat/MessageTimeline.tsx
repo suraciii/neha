@@ -126,6 +126,9 @@ export interface MessageTimelineView {
      stream, so an empty reply list needs no empty-Chat placeholder. */
   hideEmpty?: boolean;
   thread?: string;
+  /* Another member's main Run is running in this phone Thread and the reader
+     cannot stop it; the live row shows a read-only Working cue. */
+  otherMemberMainRunning?: boolean;
   modelReadiness?: BotModelReadiness;
   // The live conversation owns the composer: the single Chat's jobline keeps
   // Stop and opens Run details without repeating the Dock's state words.
@@ -1893,6 +1896,17 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   const backgroundTone = () => backgroundWorkTone(chat.session.background());
   const stopAvailable = () => chat.session.canStopWork() || chat.session.canStop();
   const workStopError = () => chat.session.workStopError() ?? null;
+  const otherMemberMainRunning = () =>
+    props.view.otherMemberMainRunning === true &&
+    workStopError() === null &&
+    !oldVoiceWait() &&
+    waitingApproval() === null &&
+    liveActivities().length === 0 &&
+    !stopAvailable() &&
+    !dockedWait() &&
+    backgroundTone() === null;
+  const workTone = () =>
+    backgroundTone() ?? (otherMemberMainRunning() ? ("running" as const) : null);
   // Only work in progress stays above the composer while the reader scrolls.
   // A failure or stop belongs with the Messages, not the next draft.
   const liveShown = () => {
@@ -1903,7 +1917,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     if (liveActivities().length > 0) return true;
     if (chat.session.canStop() && !dockedWait()) return true;
     if (dockedWait()) return stopAvailable();
-    return backgroundTone() !== null;
+    return workTone() !== null;
   };
   let hadLiveRow = false;
   let liveHadFocus = false;
@@ -2145,7 +2159,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                             <Show
                               when={dockedWait()}
                               fallback={
-                                <Show when={backgroundTone()}>
+                                <Show when={workTone()}>
                                   {(tone) => (
                                     <BackgroundWorkJobline tone={tone()} thread={isThread()} />
                                   )}

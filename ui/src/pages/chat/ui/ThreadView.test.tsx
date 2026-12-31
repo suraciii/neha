@@ -838,6 +838,114 @@ it("does not render a queued main Run as Working or offer its Stop", async () =>
   ).toBeNull();
 });
 
+it("shows a read-only work line for another member's running main Run on a phone Thread", async () => {
+  const otherMessage: Message = {
+    ...root,
+    id: "m-other",
+    author: { kind: "user", id: "u2" },
+    acting: "u2",
+    text: "Please work",
+    run: "main-other",
+    runs: ["main-other"],
+  };
+  const active = {
+    ...group,
+    active_runs: [{ run: "main-other", bot: "b1", thread_id: "t1", status: "running" as const }],
+  };
+  const view = threadView({
+    mobile: true,
+    group: active,
+    messages: [root, otherMessage],
+    background: [],
+    summaries: [summary("t1", []), summary("t2", [])],
+  });
+  const row = await waitFor(() => element<HTMLElement>(view.container, '[data-jobline="work"]'));
+  expect(row.textContent).toContain("Working…");
+  expect(row.getAttribute("data-work-tone")).toBe("running");
+  expect(row.querySelector("button")).toBeNull();
+  expect(row.querySelector(".chat__job-pipe")).toBeNull();
+  expect(within(view.container).queryByRole("alert")).toBeNull();
+  expect(
+    within(view.container).queryByRole("button", { name: "Stop your work in this thread" }),
+  ).toBeNull();
+});
+
+it("does not show the read-only work line for another member's queued main Run on a phone Thread", async () => {
+  const otherMessage: Message = {
+    ...root,
+    id: "m-other",
+    author: { kind: "user", id: "u2" },
+    acting: "u2",
+    text: "Please work",
+    run: "main-other",
+    runs: ["main-other"],
+  };
+  const active = {
+    ...group,
+    active_runs: [{ run: "main-other", bot: "b1", thread_id: "t1", status: "queued" as const }],
+  };
+  const workingSummary = { ...summary("t1", []), status: "working" as const };
+  const view = threadView({
+    mobile: true,
+    group: active,
+    messages: [root, otherMessage],
+    background: [],
+    summaries: [workingSummary, summary("t2", [])],
+  });
+  await waitFor(() =>
+    expect(view.container.querySelector('article[data-message="m-other"]')).toBeTruthy(),
+  );
+  expect(view.container.querySelector('[data-jobline="work"]')).toBeNull();
+});
+
+it("does not show the read-only work line for another member's running main Run on desktop", async () => {
+  const otherMessage: Message = {
+    ...root,
+    id: "m-other",
+    author: { kind: "user", id: "u2" },
+    acting: "u2",
+    text: "Please work",
+    run: "main-other",
+    runs: ["main-other"],
+  };
+  const active = {
+    ...group,
+    active_runs: [{ run: "main-other", bot: "b1", thread_id: "t1", status: "running" as const }],
+  };
+  const view = threadView({
+    mobile: false,
+    group: active,
+    messages: [root, otherMessage],
+    background: [],
+    summaries: [summary("t1", []), summary("t2", [])],
+  });
+  await waitFor(() =>
+    expect(view.container.querySelector('article[data-message="m-other"]')).toBeTruthy(),
+  );
+  expect(view.container.querySelector('[data-jobline="work"]')).toBeNull();
+});
+
+it("keeps Stop for the reader's own running main Run on a phone Thread", async () => {
+  const active = {
+    ...group,
+    active_runs: [{ run: "main-1", bot: "b1", thread_id: "t1", status: "running" as const }],
+  };
+  const view = threadView({
+    mobile: true,
+    group: active,
+    messages: [{ ...root, run: "main-1", runs: ["main-1"] }],
+    background: [],
+    summaries: [summary("t1", []), summary("t2", [])],
+  });
+  const stop = await waitFor(() =>
+    within(view.container).getByRole<HTMLButtonElement>("button", {
+      name: "Stop your work in this thread",
+    }),
+  );
+  expect(stop.closest('[data-jobline="work"]')).toBeTruthy();
+  expect(view.container.querySelectorAll('[data-jobline="work"]')).toHaveLength(1);
+});
+
 it("keeps a stop retryable when the Thread background refresh cannot confirm", async () => {
   const current = summary("t1", [
     { subagent: "s1", title: "Research", status: "running", run: "sub1", can_stop: true },

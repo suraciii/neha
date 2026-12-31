@@ -225,6 +225,22 @@ export default function ThreadView(props: ThreadViewProps) {
     }
     return runs;
   });
+  // Another member's main Run can be live in this Thread without offering this
+  // reader Stop. A phone hides the header status, so the stream needs this
+  // read-only cue; a queued Run is not "Working".
+  const hasOtherMemberMainRunning = createMemo(() => {
+    if (view.chrome.mobile() !== true) return false;
+    const viewer = view.workspace.account().id;
+    const owned = new Set<string>();
+    for (const message of messages()) {
+      if (message.author.kind !== "user" || message.author.id !== viewer) continue;
+      if (message.run) owned.add(message.run);
+      for (const run of message.runs ?? []) owned.add(run);
+    }
+    return (props.group.active_runs ?? []).some(
+      (run) => run.thread_id === props.thread && run.status === "running" && !owned.has(run.run),
+    );
+  });
   async function refreshThreadBackground(): Promise<readonly BackgroundWorkItem[]> {
     if (props.onRefreshThreads !== undefined) {
       const list = await props.onRefreshThreads();
@@ -1515,6 +1531,9 @@ export default function ThreadView(props: ThreadViewProps) {
     },
     get thread() {
       return props.thread;
+    },
+    get otherMemberMainRunning() {
+      return hasOtherMemberMainRunning();
     },
     get unreadAfterSeq() {
       return initialReadSeq();
