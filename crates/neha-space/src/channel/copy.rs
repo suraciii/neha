@@ -139,7 +139,7 @@ pub(crate) fn help_text(locale: ChannelLocale, kind: ChannelKind) -> &'static st
 2 #A<n>：总是允许该操作
 0 #A<n>：拒绝该操作（不用 / 取消 也可以）
 <回答> #Q<编号>：回答指定提问；/skip #Q<编号> 跳过
-0 #V<编号> / #V<编号> 0：拒绝指定凭据请求
+0 #V<编号> / #V<编号> 0：拒绝指定凭证请求
 0 #T<编号> / #T<编号> 0：暂不控制指定屏幕请求
 1 #S<编号> / 0 #S<编号>：保存或取消指定的流程草稿
 全部允许：允许当前对话中所有待批操作
@@ -178,7 +178,7 @@ Results are pushed here within 24 hours of your last message."
 全部允许：允许当前对话中所有待批操作
 /stop：停止正在运行的任务
 /status：查看 Bot、Chat 与待处理事项
-发送图片、文件或语音：保存到 Chat（凭据密钥仅在 Neha 客户端填写）。"
+发送图片、文件或语音：保存到 Chat（凭证密钥仅在 Neha 客户端填写）。"
         }
         (ChannelLocale::En, ChannelKind::Telegram) => {
             "How to use this Bot:
@@ -305,14 +305,14 @@ pub(crate) fn question_tag_conflict(locale: ChannelLocale, tag: &str) -> String 
 
 pub(crate) fn vault_tag_missing(locale: ChannelLocale, tag: &str) -> String {
     match locale {
-        ChannelLocale::Zh => format!("没有找到 {tag} 对应的待填写凭据请求。"),
+        ChannelLocale::Zh => format!("没有找到 {tag} 对应的待填写凭证请求。"),
         ChannelLocale::En => format!("No pending credential request found for {tag}."),
     }
 }
 
 pub(crate) fn vault_tag_handled(locale: ChannelLocale, tag: &str) -> String {
     match locale {
-        ChannelLocale::Zh => format!("{tag} 对应的凭据请求已处理或已失效。"),
+        ChannelLocale::Zh => format!("{tag} 对应的凭证请求已处理或已失效。"),
         ChannelLocale::En => format!("Credential request {tag} was already handled or expired."),
     }
 }
@@ -340,7 +340,7 @@ pub(crate) fn control_request_declined(locale: ChannelLocale) -> &'static str {
 
 pub(crate) fn vault_declined(locale: ChannelLocale) -> &'static str {
     match locale {
-        ChannelLocale::Zh => "已拒绝该凭据请求。",
+        ChannelLocale::Zh => "已拒绝该凭证请求。",
         ChannelLocale::En => "Declined the credential request.",
     }
 }
@@ -1072,8 +1072,8 @@ pub(crate) fn settled_question_elsewhere(
 
 pub(crate) fn settled_vault_elsewhere(locale: ChannelLocale, saved: bool) -> &'static str {
     match (locale, saved) {
-        (ChannelLocale::Zh, true) => "凭据已在 Neha 客户端安全提交。",
-        (ChannelLocale::Zh, false) => "凭据请求已在 Neha 客户端拒绝。",
+        (ChannelLocale::Zh, true) => "凭证已在 Neha 客户端安全提交。",
+        (ChannelLocale::Zh, false) => "凭证请求已在 Neha 客户端拒绝。",
         (ChannelLocale::En, true) => "Credential submitted securely in Neha.",
         (ChannelLocale::En, false) => "Credential request declined in Neha.",
     }

@@ -2298,7 +2298,7 @@ async fn status_summary(
     }
     if !attention.vaults.is_empty() {
         lines.push(match locale {
-            ChannelLocale::Zh => format!("待填写凭据：{} 个", attention.vaults.len()),
+            ChannelLocale::Zh => format!("待填写凭证：{} 个", attention.vaults.len()),
             ChannelLocale::En => format!("Pending credentials: {}", attention.vaults.len()),
         });
         for (request, label) in &attention.vaults {

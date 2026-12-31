@@ -186,7 +186,7 @@ A Bot controlling a Computer screen or Local desktop app can also type a single-
 
 The browser origin check protects against page drift: a page that navigates away, changes origin, or leaves the approved HTTPS or HTTP origin after `browser_snapshot` is refused before the field is filled. It is not a binding between a saved entry and its login URL; the Bot still chooses which saved entry and which control to fill, just as `screen_act` can type an entry into the focused field. A pre-existing saved entry used for a blind fill still asks for a one-time Approval Card naming the entry, field, and target control.
 
-If `browser_act` with `fill_secret` returns `ORIGIN_CHANGED` or a control is no longer valid, the Bot calls `browser_snapshot` to check the page and fills again directly from the existing Vault entry; it re-requests with `replace: true` and a clear title only when authentication truly failed.
+If `browser_act` with `fill_secret` is refused because the page origin changed or a control is no longer valid, the Bot calls `browser_snapshot` to check the page and fills again directly from the existing Vault entry; it re-requests with `replace: true` and a clear title only when authentication truly failed.
 
 - If you submitted or granted that entry during the current Run (including one-off passwords or verification codes), the Bot types it directly without asking a second time.
 - If the Bot autofills a pre-existing saved entry from an earlier Run into a screen or app, Neha shows a one-time Approval Card (`Allow once` / `Deny`) naming the entry and field before typing.

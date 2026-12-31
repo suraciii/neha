@@ -1617,19 +1617,19 @@ fn credential_brief(locale: Locale, summary: &str) -> String {
     if let Some(name) = credential_name(summary) {
         return match locale {
             Locale::English => format!("I need a credential on the card: {name}."),
-            Locale::Chinese => format!("请在卡片上提供凭据：{name}。"),
+            Locale::Chinese => format!("请在卡片上提供凭证：{name}。"),
         };
     }
     if summary == "The Bot needs a credential." {
         return match locale {
             Locale::English => "I need a credential on the card.".to_owned(),
-            Locale::Chinese => "请在卡片上提供凭据。".to_owned(),
+            Locale::Chinese => "请在卡片上提供凭证。".to_owned(),
         };
     }
     // Any other summary is kept whole so no information is lost.
     match locale {
         Locale::English => format!("I need a credential on the card: {summary}"),
-        Locale::Chinese => format!("请在卡片上提供凭据：{summary}"),
+        Locale::Chinese => format!("请在卡片上提供凭证：{summary}"),
     }
 }
 
@@ -1792,7 +1792,7 @@ mod tests {
                 "credential",
                 "The Bot needs a credential: GitHub token."
             ),
-            Some("请在卡片上提供凭据：GitHub token。".to_owned())
+            Some("请在卡片上提供凭证：GitHub token。".to_owned())
         );
         assert_eq!(
             wait_brief(Locale::English, "credential", "The Bot needs a credential."),

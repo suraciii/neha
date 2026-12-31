@@ -204,7 +204,7 @@ pub(super) fn vault_specs() -> Vec<ToolSpec> {
                     },
                     "ephemeral_only": {
                         "type": "boolean",
-                        "description": "Collect a one-off answer for this Run only (such as an SMS/email OTP or single-step confirmation). Never saved to the Vault and never reuses an existing entry; omit `name`."
+                        "description": "Collect a one-off answer for this Run only (such as an SMS/email OTP or single-step confirmation). Never saved to the Vault and never reuses an existing entry; `name` may be omitted."
                     },
                     "template": {
                         "type": "string",
@@ -213,7 +213,7 @@ pub(super) fn vault_specs() -> Vec<ToolSpec> {
                     },
                     "schema": {
                         "type": "object",
-                        "description": "A custom entry's flat JSON Schema: object type, an ordered `fields` array, and required names.",
+                        "description": "A custom entry's flat JSON Schema: object type, an ordered `fields` array, and required names. Do not combine with a built-in `template` (omit `template` or use `custom`).",
                         "properties": {
                             "type": {
                                 "type": "string",
