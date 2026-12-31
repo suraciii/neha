@@ -158,40 +158,28 @@ pub(super) async fn run(
         evictor: None,
         timeouts: exec_timeouts,
     };
-    match tokio::time::timeout_at(deadline, shell.send_input(&stdin)).await {
+    let outcome = tokio::time::timeout_at(
+        deadline,
+        shell.send_input_while_reading(&stdin, &mut stdout, &mut stderr, &mut exit),
+    )
+    .await;
+    match outcome {
         Err(_) => {
             evict.disarm();
             shell.arm_eviction(lease);
             return stop_and_render(&mut shell, &mut stdout, &mut stderr, &mut exit, timeout).await;
         }
-        Ok(Err(_)) => {
+        Ok(InputOutcome::InputFailed) => {
             shell.finish();
             evict.arm();
             return unknown("the SSH connection closed before the command could start");
         }
-        Ok(Ok(())) => {}
-    }
-    loop {
-        match tokio::time::timeout_at(deadline, shell.read()).await {
-            Err(_) => {
-                evict.disarm();
-                shell.arm_eviction(lease);
-                return stop_and_render(&mut shell, &mut stdout, &mut stderr, &mut exit, timeout)
-                    .await;
+        Ok(InputOutcome::Closed) => shell.finish(),
+        Ok(InputOutcome::ReadEnded) => {
+            if exit.is_none() {
+                evict.arm();
             }
-            Ok(Some(message)) => {
-                if collect(message, &mut stdout, &mut stderr, &mut exit) {
-                    shell.finish();
-                    break;
-                }
-            }
-            Ok(None) => {
-                if exit.is_none() {
-                    evict.arm();
-                }
-                shell.finish();
-                break;
-            }
+            shell.finish();
         }
     }
     match exit {
@@ -319,6 +307,16 @@ fn collect(
     false
 }
 
+/// How the concurrent stdin write and channel read ended.
+enum InputOutcome {
+    /// The remote side closed the channel.
+    Closed,
+    /// The read half ended without a channel close.
+    ReadEnded,
+    /// Writing stdin failed because the connection or channel ended.
+    InputFailed,
+}
+
 /// One command channel, split so it can read and be interrupted.
 struct RemoteShell {
     read: ChannelReadHalf,
@@ -336,14 +334,55 @@ impl RemoteShell {
         self.read.wait().await
     }
 
-    async fn send_input(&mut self, stdin: &[u8]) -> Result<(), russh::Error> {
-        let Some(write) = self.write.as_ref() else {
-            return Ok(());
-        };
-        if !stdin.is_empty() {
-            write.data_bytes(stdin.to_vec()).await?;
+    /// Writes stdin while reading channel messages, so a peer that fills our
+    /// receive window with output while it consumes stdin cannot deadlock the
+    /// channel: russh refills the window only as the channel is read.
+    async fn send_input_while_reading(
+        &mut self,
+        stdin: &[u8],
+        stdout: &mut ShellStream,
+        stderr: &mut ShellStream,
+        exit: &mut Option<ShellExit>,
+    ) -> InputOutcome {
+        let Self { read, write, .. } = self;
+        let write = write.as_ref();
+        let mut input = std::pin::pin!(async move {
+            let Some(write) = write else {
+                return Ok(());
+            };
+            if !stdin.is_empty() {
+                write.data_bytes(stdin.to_vec()).await?;
+            }
+            write.eof().await
+        });
+        let mut input_done = false;
+        loop {
+            if input_done {
+                match read.wait().await {
+                    Some(message) => {
+                        if collect(message, stdout, stderr, exit) {
+                            return InputOutcome::Closed;
+                        }
+                    }
+                    None => return InputOutcome::ReadEnded,
+                }
+            } else {
+                tokio::select! {
+                    result = &mut input => match result {
+                        Ok(()) => input_done = true,
+                        Err(_) => return InputOutcome::InputFailed,
+                    },
+                    message = read.wait() => match message {
+                        Some(message) => {
+                            if collect(message, stdout, stderr, exit) {
+                                return InputOutcome::Closed;
+                            }
+                        }
+                        None => return InputOutcome::ReadEnded,
+                    },
+                }
+            }
         }
-        write.eof().await
     }
 
     async fn interrupt(&mut self) -> bool {
