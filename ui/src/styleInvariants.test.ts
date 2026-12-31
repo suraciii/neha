@@ -612,6 +612,11 @@ const GRAPHIC_SHADOWS: readonly { path: string; selector: string; value: RegExp 
       ".chat__stream--group .msg-links--root .group-thread-root.is-unread .group-thread-root__reply:has(.group-thread-root__avatar) .group-thread-root__dot--unread",
     value: /^0 0 0 1\.5px var\(--bg\)$/,
   },
+  {
+    path: "app/shell/Roster.css",
+    selector: ".roster__solo-entry",
+    value: /^0 0 0 1px var\(--solo-edge\), var\(--elev-composer\)$/,
+  },
 ];
 
 // Elevation tokens the token table declares. A shadow may name one of these
@@ -619,6 +624,16 @@ const GRAPHIC_SHADOWS: readonly { path: string; selector: string; value: RegExp 
 const ELEVATION_TOKENS = new Set(
   Object.keys(customProps(":root")).filter((name) => name.startsWith("--elev-")),
 );
+
+// A keyboard focus stop may stack the shared blue ring over its own focus
+// elevation so the control keeps the lift without losing the keyboard cue.
+const FOCUS_ELEVATION_SHADOWS: readonly { path: string; selector: string; value: RegExp }[] = [
+  {
+    path: "app/shell/Roster.css",
+    selector: ".roster__solo-entry:focus-visible",
+    value: /^var\(--focus-ring\), var\(--elev-composer-focus\)$/,
+  },
+];
 
 // Inset shadows are paint inside a picture, never surface lift: the Screen's
 // inner picture edge (resting and held), and the phone keyboard row's inner
@@ -650,6 +665,11 @@ const INSET_SHADOWS: readonly { path: string; selector: string; value: RegExp }[
     selector: ".chat__quota-banner.banner--warning",
     value: /^inset 0 0 0 1px var\(--warning-bar\)$/,
   },
+  {
+    path: "app/shell/Roster.css",
+    selector: ".roster__solo-setup",
+    value: /^inset 0 0 0 1px var\(--solo-edge\)$/,
+  },
 ];
 
 function shadowFindings(entries: FlatRule[]): string[] {
@@ -672,7 +692,15 @@ function shadowFindings(entries: FlatRule[]): string[] {
         if (focusStop) {
           // A keyboard stop draws the shared ring, never an elevation lift and
           // never an inset picture edge.
-          if (value !== "var(--focus-ring)") findings.push(where);
+          if (value !== "var(--focus-ring)") {
+            const paired = FOCUS_ELEVATION_SHADOWS.some(
+              (allowed) =>
+                entry.path === allowed.path &&
+                selector === allowed.selector &&
+                allowed.value.test(value),
+            );
+            if (!paired) findings.push(where);
+          }
           continue;
         }
         const elevation = value.match(ELEVATION_SHADOW);
@@ -802,10 +830,19 @@ function focusRingFindings(entries: FlatRule[]): string[] {
   entries.forEach((entry, order) => {
     for (const selector of entry.selectors) {
       if (!selector.includes(":focus-visible")) continue;
-      const drawsRing = entry.declarations.some(
-        (declaration) =>
-          declaration.prop === "box-shadow" && FOCUS_RING_VALUE.test(declaration.value.trim()),
-      );
+      const drawsRing = entry.declarations.some((declaration) => {
+        if (declaration.prop !== "box-shadow") return false;
+        const value = declaration.value.trim();
+        return (
+          FOCUS_RING_VALUE.test(value) ||
+          FOCUS_ELEVATION_SHADOWS.some(
+            (allowed) =>
+              entry.path === allowed.path &&
+              selector === allowed.selector &&
+              allowed.value.test(value),
+          )
+        );
+      });
       if (!drawsRing) continue;
       providers.push({
         selector,
@@ -4507,6 +4544,8 @@ describe("design-system convergence invariants", () => {
       // Large device illustration glyph in Computer settings.
       "pages/settings/ui/settings/ComputersSection.css|.computer-device__icon .icon|56px",
       "pages/settings/ui/settings/ComputersSection.css|.computer-device__icon .icon|44px",
+      // The solo home entry's send glyph mirrors the composer's 20px arrow.
+      "app/shell/Roster.css|.roster__solo-entry .icon|20px",
     ]);
     const violations: string[] = [];
     for (const entry of flat) {
@@ -4592,5 +4631,328 @@ describe("design-system convergence invariants", () => {
         "Highlight",
       );
     }
+  });
+});
+
+describe("the single Primary Bot home styles", () => {
+  const rosterPath = "app/shell/Roster.css";
+
+  function soloDecl(selector: string, prop: string, media?: RegExp): string | undefined {
+    const entries = findFlatRules(selector, { path: rosterPath }).filter((entry) =>
+      media === undefined
+        ? entry.media.length === 0
+        : entry.media.some((query) => media.test(query)),
+    );
+    return entries
+      .flatMap((entry) => entry.declarations)
+      .filter((declaration) => declaration.prop === prop)
+      .at(-1)
+      ?.value.replace(/\s+/g, " ")
+      .trim();
+  }
+
+  it("anchors the stage at 40% on a phone and 44% in the desktop sidebar", () => {
+    expect(soloDecl(".roster--solo-primary", "--solo-center")).toBe("40%");
+    expect(soloDecl(".roster--solo-primary", "--solo-edge")).toBe("var(--ink-4)");
+    expect(soloDecl(".roster--solo-primary", "--solo-center", /width\s*>\s*900px/)).toBe("44%");
+    expect(soloDecl(".roster--solo-primary .roster__list", "display")).toBe("block");
+    expect(soloDecl(".roster--solo-primary .roster__list", "padding")).toBe("0");
+    expect(soloDecl(".roster--solo-primary .roster__list", "overflow-y")).toBe("auto");
+    expect(soloDecl(".roster__solo-canvas", "position")).toBe("relative");
+    expect(soloDecl(".roster__solo-canvas", "height")).toBe("100%");
+    expect(soloDecl(".roster__solo-canvas", "min-height")).toBe("364px");
+    expect(soloDecl(".roster__solo-lane", "display")).toBe("grid");
+    expect(soloDecl(".roster__solo-lane", "place-items")).toBe("center");
+    expect(soloDecl(".roster--solo-primary .roster__solo-lane", "height")).toBe(
+      "calc(2 * var(--solo-center))",
+    );
+    expect(
+      soloDecl(".roster--solo-with-containers .roster__solo-lane", "height", /width\s*<=\s*900px/),
+    ).toBe("clamp(232px, 48%, 360px)");
+    expect(
+      soloDecl(".roster--solo-with-containers .roster__solo-lane", "flex", /width\s*<=\s*900px/),
+    ).toBe("none");
+  });
+
+  it("keeps the dock entry a single lightweight button with the stage's own lift", () => {
+    expect(soloDecl(".roster__solo-dock", "position")).toBe("absolute");
+    expect(soloDecl(".roster__solo-dock", "inset")).toBe("auto var(--gutter-page) var(--sp-4)");
+    expect(soloDecl(".roster__solo-entry", "display")).toBe("flex");
+    expect(soloDecl(".roster__solo-entry", "align-items")).toBe("center");
+    expect(soloDecl(".roster__solo-entry", "justify-content")).toBe("space-between");
+    expect(soloDecl(".roster__solo-entry", "height")).toBe("var(--h-composer)");
+    expect(soloDecl(".roster__solo-entry", "gap")).toBe("var(--sp-2)");
+    expect(soloDecl(".roster__solo-entry", "padding")).toBe("0 var(--sp-4) 0 var(--sp-5)");
+    expect(soloDecl(".roster__solo-entry", "border")).toBe("0");
+    expect(soloDecl(".roster__solo-entry", "border-radius")).toBe("var(--r-pill)");
+    expect(soloDecl(".roster__solo-entry", "background")).toBe("var(--card-surface)");
+    expect(soloDecl(".roster__solo-entry", "color")).toBe("var(--ink-3)");
+    expect(soloDecl(".roster__solo-entry", "font-size")).toBe("var(--text-md)");
+    expect(soloDecl(".roster__solo-entry", "box-shadow")).toBe(
+      "0 0 0 1px var(--solo-edge), var(--elev-composer)",
+    );
+    expect(soloDecl(".roster__solo-entry:focus-visible", "box-shadow")).toBe(
+      "var(--focus-ring), var(--elev-composer-focus)",
+    );
+    expect(soloDecl(".roster__solo-entry .icon", "width")).toBe("20px");
+    expect(soloDecl(".roster__solo-entry .icon", "height")).toBe("20px");
+    expect(soloDecl(".roster__solo-setup", "min-height")).toBe("var(--h-composer)");
+    expect(soloDecl(".roster__solo-setup", "padding")).toBe("0 var(--sp-6)");
+    expect(soloDecl(".roster__solo-setup", "border-radius")).toBe("var(--r-pill)");
+    expect(soloDecl(".roster__solo-setup", "box-shadow")).toBe("inset 0 0 0 1px var(--solo-edge)");
+    expect(soloDecl(".roster__solo-setup:focus-visible", "box-shadow")).toBe("var(--focus-ring)");
+  });
+
+  it("sizes the stage portrait and name for phone 1a, phone 1b, and desktop 1a", () => {
+    expect(
+      soloDecl(".roster--solo-primary .roster__item--primary", "width", /width\s*<=\s*900px/),
+    ).toBe("min(calc(100% - 16px), 304px)");
+    expect(
+      soloDecl(
+        ".roster--solo-with-containers .roster__item--primary",
+        "width",
+        /width\s*<=\s*900px/,
+      ),
+    ).toBe("min(100%, 304px)");
+    expect(
+      soloDecl(".roster--solo-primary .roster__item--primary", "width", /width\s*>\s*900px/),
+    ).toBe("calc(100% - 16px)");
+    expect(soloDecl(".roster--solo-primary .roster__row--primary", "padding")).toBe(
+      "var(--sp-4) var(--sp-3)",
+    );
+    expect(soloDecl(".roster--solo-primary .roster__row--primary", "background")).toBe(
+      "transparent",
+    );
+    expect(soloDecl(".roster--solo-primary .roster__row--primary", "gap")).toBe("0");
+    expect(soloDecl(".roster--solo-primary .roster__row--primary", "min-height")).toBe("0");
+    expect(
+      soloDecl(
+        ".roster--solo-primary .roster__row--primary .bav",
+        "--bav-size",
+        /width\s*<=\s*900px/,
+      ),
+    ).toBe("128px");
+    expect(
+      soloDecl(
+        ".roster--solo-with-containers .roster__row--primary .bav",
+        "--bav-size",
+        /width\s*<=\s*900px/,
+      ),
+    ).toBe("112px");
+    expect(
+      soloDecl(
+        ".roster--solo-primary .roster__row--primary .bav",
+        "--bav-size",
+        /width\s*>\s*900px/,
+      ),
+    ).toBe("96px");
+    expect(
+      soloDecl(
+        ".roster--solo-primary .roster__row--primary .bav",
+        "--bav-ground",
+        /width\s*>\s*900px/,
+      ),
+    ).toBe("var(--sidebar)");
+    expect(
+      soloDecl(
+        ".roster--solo-primary .roster__row--primary .bav",
+        "--dot-cutout",
+        /width\s*>\s*900px/,
+      ),
+    ).toBe("var(--sidebar)");
+    expect(soloDecl(".roster--solo-primary .roster__row--primary .bav", "--bav-dot")).toBe("12px");
+    expect(soloDecl(".roster--solo-primary .roster__row--primary .bav__dot", "top")).toBe("auto");
+    expect(soloDecl(".roster--solo-primary .roster__row--primary .bav__dot", "right")).toBe("10%");
+    expect(soloDecl(".roster--solo-primary .roster__row--primary .bav__dot", "bottom")).toBe("12%");
+    expect(
+      soloDecl(".roster--solo-primary .roster__row--primary .roster__name", "font-family"),
+    ).toBe("var(--font-sans)");
+    expect(soloDecl(".roster--solo-primary .roster__row--primary .roster__name", "font-size")).toBe(
+      "var(--text-display)",
+    );
+    expect(
+      soloDecl(".roster--solo-primary .roster__row--primary .roster__name", "font-weight"),
+    ).toBe("600");
+    expect(
+      soloDecl(".roster--solo-primary .roster__row--primary .roster__name", "line-height"),
+    ).toBe("var(--lh-tight)");
+    expect(
+      soloDecl(".roster--solo-primary .roster__row--primary .roster__name", "letter-spacing"),
+    ).toBe("var(--tracking-display)");
+    expect(
+      soloDecl(".roster--solo-primary .roster__row--primary .roster__name", "font-variant-numeric"),
+    ).toBe("tabular-nums");
+    expect(
+      soloDecl(
+        ".roster--solo-primary .roster__row--primary .roster__name",
+        "font-size",
+        /width\s*>\s*900px/,
+      ),
+    ).toBe("var(--text-title)");
+    expect(
+      soloDecl(
+        ".roster--solo-primary .roster__row--primary .roster__name",
+        "letter-spacing",
+        /width\s*>\s*900px/,
+      ),
+    ).toBe("0");
+  });
+
+  it("keeps one restrained status line and the static running dot", () => {
+    expect(
+      soloDecl(".roster--solo-primary .roster__row--primary .roster__solo-status", "font-size"),
+    ).toBe("var(--text-sm)");
+    expect(
+      soloDecl(".roster--solo-primary .roster__row--primary .roster__solo-status", "line-height"),
+    ).toBe("20px");
+    expect(
+      soloDecl(".roster--solo-primary .roster__row--primary .roster__solo-status", "max-width"),
+    ).toBe("280px");
+    expect(
+      soloDecl(".roster--solo-primary .roster__row--primary .roster__solo-status", "margin-top"),
+    ).toBe("var(--sp-1)");
+    expect(
+      soloDecl(".roster--solo-primary .roster__row--primary .roster__solo-status", "gap"),
+    ).toBe("var(--sp-2)");
+    expect(
+      soloDecl(".roster--solo-with-containers .roster__row--primary .roster__solo-status", "gap"),
+    ).toBe("var(--sp-2)");
+    expect(
+      soloDecl(
+        ".roster--solo-primary .roster__row--primary .roster__solo-status--waiting",
+        "color",
+      ),
+    ).toBe("var(--warning)");
+    expect(
+      soloDecl(
+        ".roster--solo-primary .roster__row--primary .roster__solo-status--waiting",
+        "font-weight",
+      ),
+    ).toBe("500");
+    expect(
+      soloDecl(
+        ".roster--solo-primary .roster__row--primary .roster__solo-status--waiting",
+        "max-height",
+      ),
+    ).toBe("40px");
+    expect(
+      soloDecl(
+        ".roster--solo-primary .roster__row--primary .roster__solo-status--waiting",
+        "white-space",
+      ),
+    ).toBe("normal");
+    expect(
+      soloDecl(
+        ".roster--solo-with-containers .roster__row--primary .roster__solo-status--waiting",
+        "white-space",
+      ),
+    ).toBe("normal");
+    expect(
+      soloDecl(
+        ".roster--solo-primary .roster__row--primary .roster__solo-status--waiting",
+        "text-wrap",
+      ),
+    ).toBe("balance");
+    expect(
+      soloDecl(
+        ".roster--solo-primary .roster__row--primary .roster__solo-status--model",
+        "white-space",
+      ),
+    ).toBe("normal");
+    expect(
+      soloDecl(".roster--solo-primary .roster__row--primary .roster__solo-status--unread", "color"),
+    ).toBe("var(--ink-2)");
+    expect(
+      soloDecl(
+        ".roster--solo-primary .roster__row--primary .roster__solo-status--unread",
+        "max-height",
+      ),
+    ).toBe("40px");
+    expect(
+      soloDecl(
+        ".roster--solo-primary .roster__row--primary .roster__solo-status--unread .roster__time",
+        "margin-left",
+      ),
+    ).toBe("var(--sp-2)");
+    expect(
+      soloDecl(
+        ".roster--solo-primary .roster__row--primary .roster__solo-status--idle .roster__time",
+        "display",
+      ),
+    ).toBe("inline-block");
+    expect(
+      soloDecl(
+        ".roster--solo-with-containers .roster__row--primary .roster__solo-status--idle .roster__time",
+        "display",
+      ),
+    ).toBe("inline-block");
+    expect(
+      soloDecl(
+        ".roster--solo-primary .roster__row--primary .roster__solo-status--idle .roster__time",
+        "margin-left",
+      ),
+    ).toBe("0");
+    expect(
+      soloDecl(".roster--solo-primary .roster__row--primary .roster__solo-status--running", "gap"),
+    ).toBe("6px");
+    expect(
+      soloDecl(
+        ".roster--solo-primary .roster__row--primary .roster__solo-status--running",
+        "color",
+      ),
+    ).toBe("var(--ink-2)");
+    expect(
+      soloDecl(
+        ".roster--solo-primary .roster__row--primary .roster__solo-status--running::before",
+        "width",
+      ),
+    ).toBe("6px");
+    expect(
+      soloDecl(
+        ".roster--solo-primary .roster__row--primary .roster__solo-status--running::before",
+        "background",
+      ),
+    ).toBe("var(--success)");
+    expect(
+      soloDecl(
+        ".roster--solo-primary .roster__row--primary .roster__solo-status--running::before",
+        "animation",
+      ),
+    ).toBe("none");
+    expect(
+      soloDecl(".roster--solo-primary .roster__row--primary .roster__solo-status--offline", "gap"),
+    ).toBe("var(--sp-1)");
+    expect(
+      soloDecl(
+        ".roster--solo-primary .roster__row--primary .roster__solo-status--offline",
+        "color",
+      ),
+    ).toBe("var(--ink-3)");
+  });
+
+  it("keeps forced-colors boundaries and reduced-motion press behavior", () => {
+    const forced = /forced-colors\s*:\s*active/;
+    expect(soloDecl(".roster__solo-entry", "outline", forced)).toBe("1px solid ButtonText");
+    expect(soloDecl(".roster__solo-entry", "outline-offset", forced)).toBe("-1px");
+    expect(soloDecl(".roster__solo-entry", "box-shadow", forced)).toBe("none");
+    expect(soloDecl(".roster__solo-entry:focus-visible", "outline", forced)).toBe(
+      "2px solid Highlight",
+    );
+    expect(soloDecl(".roster__solo-entry:focus-visible", "outline-offset", forced)).toBe("-2px");
+    expect(soloDecl(".roster__solo-entry:focus-visible", "box-shadow", forced)).toBe("none");
+    expect(
+      soloDecl(
+        ".roster--solo-primary .roster__row--primary:active",
+        "transform",
+        /prefers-reduced-motion\s*:\s*no-preference/,
+      ),
+    ).toBe("scale(0.97)");
+    expect(
+      soloDecl(
+        ".roster--solo-primary .roster__row--primary[data-touch-press]",
+        "transform",
+        /prefers-reduced-motion\s*:\s*reduce/,
+      ),
+    ).toBe("none");
   });
 });

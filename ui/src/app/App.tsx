@@ -330,6 +330,9 @@ export default function App() {
   // A resolved File reference opens the same root lightbox or reader a File
   // card does, above the current surface, without changing the route.
   const [fileOverlay, setFileOverlayState] = createSignal<EntityFileOverlay | null>(null);
+  // The Board request inbox is an overlay over the Chat; a pending Composer
+  // focus request must not land behind it.
+  const [boardInboxOpen, setBoardInboxOpen] = createSignal(false);
   // The one-step device link belongs to the page until a decision. Keeping it
   // outside the settings store lets a signed-out browser sign in without losing
   // the code, while leaving the URL keeps nothing behind.
@@ -564,6 +567,11 @@ export default function App() {
     action: GroupAction;
   } | null>(null);
   const allBoards = () => [...boards.active(), ...boards.archived()];
+  // The roster's solo-home guard needs confirmed Board lists; a first read in
+  // flight or failed with no cached rows is unknown, not empty. Once any cached
+  // Board exists, keep both lists visible through a failed background refresh.
+  const boardsKnown = () =>
+    boards.status() === "ready" || boards.active().length > 0 || boards.archived().length > 0;
   // Open Group and Board sheets belong to the signed-in session that opened
   // them; switching or ending the session clears them so they never leak across.
   createEffect(
@@ -749,6 +757,7 @@ export default function App() {
     setView,
     settingsOpen,
     searchOpen,
+    overlayOpen: boardInboxOpen,
     isMobile,
     remember,
     screenOf,
@@ -960,6 +969,12 @@ export default function App() {
     deleteBoard,
     refreshBoardSheet,
   } = boardDialogs;
+  createEffect(
+    () => boardInbox.open(),
+    (open) => {
+      setBoardInboxOpen(open);
+    },
+  );
   dismissUnrecordedOverlays = () => {
     boardInbox.dismiss();
     runDetails.close();
@@ -2036,8 +2051,8 @@ export default function App() {
                             attentionGroups,
                             workspaceFailed: () => shellState.workspace === "failed",
                             readFailed: () => shellState.readFailed,
-                            boards: boards.active,
-                            archivedBoards: boards.archived,
+                            boards: () => (boardsKnown() ? boards.active() : undefined),
+                            archivedBoards: () => (boardsKnown() ? boards.archived() : undefined),
                             boardSummaries,
                             computers: () => chatState.computers,
                             models: () =>
@@ -2152,6 +2167,7 @@ export default function App() {
                               setPendingGroupAction({ group, action }),
                             onGroupRestore: (group) => chatRuntime.archiveGroup(group, false),
                             onStart: (bot) => void openBotChat(bot),
+                            onWrite: (bot) => void openBotChat(bot, { focusComposer: true }),
                             onNameBot: () => void refreshComputers(),
                             onBoard: (known) => openBoard(known.board),
                             onBoardSettings: boardDialogs.openBoardSettings,
@@ -2168,6 +2184,8 @@ export default function App() {
                             onAutomations: () => selectView("automations"),
                             onOpenAttention: () => boardInbox.show(),
                             onSettings: () => openSettings(),
+                            onOpenModelsSettings: openModelsSettings,
+                            onOpenPersonalModelsSettings: openPersonalModelsSettings,
                             onOpenNotifications: () => openSettingsLink("notifications"),
                             onOpenConnect: () => setPhoneConnectRequested(true),
                             onOpenRemoteAccess:

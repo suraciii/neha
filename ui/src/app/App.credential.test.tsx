@@ -241,7 +241,7 @@ describe("App with credential requests", () => {
     );
     await waitFor(() =>
       expect(view.container.querySelector(".roster__state")?.textContent).toBe(
-        "Waiting on you: Site API key",
+        "Waiting for a credential",
       ),
     );
   });
@@ -481,7 +481,7 @@ describe("App with credential requests", () => {
     await waitFor(() => expect(button(view, "Use an existing entry")).toBeTruthy());
     await waitFor(() =>
       expect(view.container.querySelector(".roster__state")?.textContent ?? "").toContain(
-        "Waiting on you:",
+        "Waiting for a credential",
       ),
     );
     flush(() => fireEvent.click(button(view, "Use an existing entry")));

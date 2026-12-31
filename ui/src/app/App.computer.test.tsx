@@ -6,7 +6,7 @@ import { cleanup, fireEvent, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { PlanEntry } from "@/shared/api";
-import { setLocale } from "@/shared/i18n";
+import { setLocale, t } from "@/shared/i18n";
 import { emitComputerChanged, space } from "@/test/fakeSpace";
 import {
   desktop,
@@ -608,7 +608,7 @@ describe("the Chat's Computer panel", () => {
       const states = Array.from(view.container.querySelectorAll(".roster__state")).map(
         (state) => state.textContent ?? "",
       );
-      expect(states).toContain("Working 2/2");
+      expect(states).toContain(t("roster.solo.workingSteps", { done: 2, total: 2 }));
     } finally {
       planProgressHook.override = null;
     }

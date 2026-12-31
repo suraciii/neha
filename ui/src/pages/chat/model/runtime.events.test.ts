@@ -1,4 +1,4 @@
-import { createRoot, createStore, flush } from "solid-js";
+import { createRoot, createSignal, createStore, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createRecordFeed } from "@/app/model/record";
 import type {
@@ -16,7 +16,7 @@ import type {
   SubscriptionHandlers,
 } from "@/shared/api";
 import { ProtocolError } from "@/shared/api";
-import { createChatRuntime } from "./runtime";
+import { type ChatView, createChatRuntime } from "./runtime";
 import { type ChatState, emptyChatState } from "./store";
 
 const account = { id: "u1", display_name: "Ada", is_admin: true, role: "owner" } as Account;
@@ -38,6 +38,12 @@ function runtime(
     messages?: Message[];
     files?: FileSummary[];
     boardCheckThrows?: boolean;
+    view?: () => ChatView;
+    settingsOpen?: () => boolean;
+    searchOpen?: () => boolean;
+    setView?: (view: ChatView) => void;
+    isMobile?: () => boolean;
+    overlayOpen?: () => boolean;
   } = {},
 ) {
   const command = vi.fn(async (name: string) => {
@@ -94,7 +100,7 @@ function runtime(
       chatState,
       commands,
       errorText: () => null,
-      isMobile: () => false,
+      isMobile: options.isMobile ?? (() => false),
       providers: () => [],
       readComputers,
       remember: vi.fn(),
@@ -111,13 +117,14 @@ function runtime(
         if (options.boardCheckThrows === true) throw new Error("board check failed");
         return options.boards?.includes(conversation) ?? false;
       },
-      setView: vi.fn(),
-      settingsOpen: () => false,
-      searchOpen: () => false,
+      setView: options.setView ?? vi.fn(),
+      settingsOpen: options.settingsOpen ?? (() => false),
+      searchOpen: options.searchOpen ?? (() => false),
+      overlayOpen: options.overlayOpen,
       updateChat,
       updateSettings: vi.fn(),
       updateShell: vi.fn(),
-      view: () => "chats",
+      view: options.view ?? (() => "chats"),
       record: () => record,
     });
     record = createRecordFeed(value.recordHooks);
@@ -2609,7 +2616,7 @@ describe("the runtime's Conversation load state", () => {
   it("wakes a backing-off socket and re-reads the failed Conversation on retry", async () => {
     const fixture = runtime({ state: { chats: [chat], bots: [bot] } });
     const original = fixture.command.getMockImplementation()!;
-    fixture.command.mockImplementation(async (name: string, args?: unknown) => {
+    fixture.command.mockImplementation(async (name: string) => {
       if (name === "chat_read") throw new Error("offline");
       return original(name);
     });
@@ -3022,5 +3029,335 @@ describe("the runtime's conversation cache lifecycle", () => {
     expect(fixture.value.threadCache.getGroup("h1")).toBeUndefined();
     expect(fixture.value.threadCache.getThread("h1", "t1")).toBeUndefined();
     expect(fixture.value.threadCache.getThread("h2", "t2")).toBeDefined();
+  });
+});
+
+describe("the runtime's one-time Composer focus request", () => {
+  it("sets and consumes the request only when asked, and clears it on navigation", async () => {
+    const chat = {
+      id: "h1",
+      owner: "u1",
+      bot: "b1",
+      status: "idle",
+      active_run: null,
+      plan: null,
+    } as unknown as Chat;
+    const other = {
+      id: "h2",
+      owner: "u1",
+      bot: "b2",
+      status: "idle",
+      active_run: null,
+      plan: null,
+    } as unknown as Chat;
+    const bot = {
+      id: "b1",
+      owner: "u1",
+      name: "Scout",
+      primary: true,
+      chat: "h1",
+      computer: "c1",
+    } as unknown as Bot;
+    const [view, setViewSignal] = createSignal<ChatView>("chats");
+    const [settingsOpen, setSettingsOpen] = createSignal(false);
+    const [searchOpen, setSearchOpen] = createSignal(false);
+    const fixture = runtime({
+      state: {
+        bots: [bot],
+        chats: [chat, other],
+        activeChat: chat,
+        conversationLoadState: "ready",
+        conversationLoaded: true,
+      },
+      view,
+      settingsOpen,
+      searchOpen,
+      setView: (next) => setViewSignal(next),
+    });
+
+    // An ordinary open leaves no focus intent behind.
+    await fixture.value.openBotChat(bot);
+    expect(fixture.value.composerFocus()).toBeNull();
+
+    await fixture.value.openBotChat(bot, { focusComposer: true });
+    const first = fixture.value.composerFocus();
+    expect(first).toEqual({ chat: "h1", request: 1 });
+    flush(() => fixture.value.consumeComposerFocus(first!.request));
+    expect(fixture.value.composerFocus()).toBeNull();
+
+    // Switching to another Conversation clears the pending request.
+    await fixture.value.openBotChat(bot, { focusComposer: true });
+    expect(fixture.value.composerFocus()).not.toBeNull();
+    await fixture.value.selectChat(other);
+    flush();
+    expect(fixture.value.composerFocus()).toBeNull();
+
+    // Returning to the list clears it too.
+    flush(() =>
+      fixture.setChatState((draft) => {
+        draft.activeChat = chat;
+        draft.activeGroup = null;
+        draft.conversationLoadState = "ready";
+        draft.conversationLoaded = true;
+      }),
+    );
+    await fixture.value.openBotChat(bot, { focusComposer: true });
+    expect(fixture.value.composerFocus()).not.toBeNull();
+    flush(() => fixture.value.backToList());
+    expect(fixture.value.composerFocus()).toBeNull();
+
+    // Opening another shell layer clears it, and a later return to the Chat
+    // cannot replay the stale focus request.
+    flush(() =>
+      fixture.setChatState((draft) => {
+        draft.activeChat = chat;
+        draft.conversationLoadState = "ready";
+      }),
+    );
+    await fixture.value.openBotChat(bot, { focusComposer: true });
+    expect(fixture.value.composerFocus()).not.toBeNull();
+    flush(() => setViewSignal("boards"));
+    expect(fixture.value.composerFocus()).toBeNull();
+    flush(() => setViewSignal("chats"));
+    expect(fixture.value.composerFocus()).toBeNull();
+
+    flush(() =>
+      fixture.setChatState((draft) => {
+        draft.activeChat = chat;
+        draft.conversationLoadState = "ready";
+      }),
+    );
+    await fixture.value.openBotChat(bot, { focusComposer: true });
+    expect(fixture.value.composerFocus()).not.toBeNull();
+    flush(() => setSettingsOpen(true));
+    expect(fixture.value.composerFocus()).toBeNull();
+    flush(() => setSearchOpen(true));
+    expect(fixture.value.composerFocus()).toBeNull();
+  });
+
+  it("drops a late request when another layer opened while the Chat was still reading", async () => {
+    const chat = {
+      id: "h1",
+      owner: "u1",
+      bot: "b1",
+      status: "idle",
+      active_run: null,
+      plan: null,
+    } as unknown as Chat;
+    const bot = {
+      id: "b1",
+      owner: "u1",
+      name: "Scout",
+      primary: true,
+      chat: "h1",
+      computer: "c1",
+    } as unknown as Bot;
+    const [settingsOpen, setSettingsOpen] = createSignal(false);
+    const fixture = runtime({
+      state: { bots: [bot], chats: [chat], activeChat: null },
+      settingsOpen,
+    });
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const original = fixture.command.getMockImplementation()!;
+    fixture.command.mockImplementation(async (name: string) => {
+      if (name === "chat_read") await held;
+      return original(name);
+    });
+
+    const opening = fixture.value.openBotChat(bot, { focusComposer: true });
+    await vi.waitFor(() =>
+      expect(fixture.command).toHaveBeenCalledWith("chat_read", expect.anything()),
+    );
+    flush(() => setSettingsOpen(true));
+    release();
+    await opening;
+    flush();
+    expect(fixture.value.composerFocus()).toBeNull();
+  });
+
+  it("drops a late request when Settings opens and closes while the Chat was still reading", async () => {
+    const chat = {
+      id: "h1",
+      owner: "u1",
+      bot: "b1",
+      status: "idle",
+      active_run: null,
+      plan: null,
+    } as unknown as Chat;
+    const bot = {
+      id: "b1",
+      owner: "u1",
+      name: "Scout",
+      primary: true,
+      chat: "h1",
+      computer: "c1",
+    } as unknown as Bot;
+    const [settingsOpen, setSettingsOpen] = createSignal(false);
+    const fixture = runtime({
+      state: { bots: [bot], chats: [chat], activeChat: null },
+      settingsOpen,
+    });
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const original = fixture.command.getMockImplementation()!;
+    fixture.command.mockImplementation(async (name: string) => {
+      if (name === "chat_read") await held;
+      return original(name);
+    });
+
+    const opening = fixture.value.openBotChat(bot, { focusComposer: true });
+    await vi.waitFor(() =>
+      expect(fixture.command).toHaveBeenCalledWith("chat_read", expect.anything()),
+    );
+    flush(() => setSettingsOpen(true));
+    flush(() => setSettingsOpen(false));
+    release();
+    await opening;
+    flush();
+    expect(fixture.value.composerFocus()).toBeNull();
+  });
+
+  it("drops a late request when a same-Chat selectChat with an approval focus replaces it", async () => {
+    const chat = {
+      id: "h1",
+      owner: "u1",
+      bot: "b1",
+      status: "idle",
+      active_run: null,
+      plan: null,
+    } as unknown as Chat;
+    const bot = {
+      id: "b1",
+      owner: "u1",
+      name: "Scout",
+      primary: true,
+      chat: "h1",
+      computer: "c1",
+    } as unknown as Bot;
+    const fixture = runtime({ state: { bots: [bot], chats: [chat], activeChat: null } });
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const original = fixture.command.getMockImplementation()!;
+    fixture.command.mockImplementation(async (name: string) => {
+      if (name === "chat_read") await held;
+      return original(name);
+    });
+
+    const opening = fixture.value.openBotChat(bot, { focusComposer: true });
+    await vi.waitFor(() =>
+      expect(fixture.command).toHaveBeenCalledWith("chat_read", expect.anything()),
+    );
+    const replaced = fixture.value.selectChat(chat, "a1");
+    release();
+    await Promise.all([opening, replaced]);
+    flush();
+    expect(fixture.value.composerFocus()).toBeNull();
+  });
+
+  it("requests Composer focus on a hot cached open before auxiliary reads settle", async () => {
+    const chat = {
+      id: "h1",
+      owner: "u1",
+      bot: "b1",
+      status: "idle",
+      active_run: null,
+      plan: null,
+    } as unknown as Chat;
+    const bot = {
+      id: "b1",
+      owner: "u1",
+      name: "Scout",
+      primary: true,
+      chat: "h1",
+      computer: "c1",
+    } as unknown as Bot;
+    const fixture = runtime({ state: { bots: [bot], chats: [chat], activeChat: null } });
+    await fixture.value.selectChat(chat);
+    fixture.value.backToList();
+    flush();
+    let releaseRead!: () => void;
+    let releaseAux!: () => void;
+    const heldRead = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
+    const heldAux = new Promise<void>((resolve) => {
+      releaseAux = resolve;
+    });
+    const original = fixture.command.getMockImplementation()!;
+    fixture.command.mockImplementation(async (name: string) => {
+      if (name === "chat_read") await heldRead;
+      if (name === "file_list") await heldAux;
+      return original(name);
+    });
+
+    const opening = fixture.value.openBotChat(bot, { focusComposer: true });
+    await vi.waitFor(() =>
+      expect(fixture.command).toHaveBeenCalledWith("chat_read", expect.anything()),
+    );
+    await vi.waitFor(() =>
+      expect(fixture.command).toHaveBeenCalledWith("file_list", expect.anything()),
+    );
+    await vi.waitFor(() => expect(fixture.value.composerFocus()).not.toBeNull());
+    const first = fixture.value.composerFocus()!;
+    flush(() => fixture.value.consumeComposerFocus(first.request));
+    expect(fixture.value.composerFocus()).toBeNull();
+    releaseRead();
+    await settleMicrotasks();
+    expect(fixture.value.composerFocus()).toBeNull();
+    releaseAux();
+    await opening;
+    flush();
+    expect(fixture.value.composerFocus()).toBeNull();
+  });
+
+  it("drops a late request when the Board inbox opened and closed while reading", async () => {
+    const chat = {
+      id: "h1",
+      owner: "u1",
+      bot: "b1",
+      status: "idle",
+      active_run: null,
+      plan: null,
+    } as unknown as Chat;
+    const bot = {
+      id: "b1",
+      owner: "u1",
+      name: "Scout",
+      primary: true,
+      chat: "h1",
+      computer: "c1",
+    } as unknown as Bot;
+    const [overlayOpen, setOverlayOpen] = createSignal(false);
+    const fixture = runtime({
+      state: { bots: [bot], chats: [chat], activeChat: null },
+      overlayOpen,
+    });
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const original = fixture.command.getMockImplementation()!;
+    fixture.command.mockImplementation(async (name: string) => {
+      if (name === "chat_read") await held;
+      return original(name);
+    });
+
+    const opening = fixture.value.openBotChat(bot, { focusComposer: true });
+    await vi.waitFor(() =>
+      expect(fixture.command).toHaveBeenCalledWith("chat_read", expect.anything()),
+    );
+    flush(() => setOverlayOpen(true));
+    flush(() => setOverlayOpen(false));
+    release();
+    await opening;
+    flush();
+    expect(fixture.value.composerFocus()).toBeNull();
   });
 });

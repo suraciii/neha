@@ -190,6 +190,9 @@ export interface ChatSessionPort {
   focus: Accessor<string | null>;
   // The Message a notification named, so the Chat scrolls to it.
   focusMessage: Accessor<string | null>;
+  // A one-time request to focus the Composer after opening this Chat.
+  composerFocusRequest?: Accessor<{ chat: string; request: number } | null>;
+  onComposerFocusHandled?: (request: number) => void;
   // A Library row's origin to locate in this Chat, with the request identity
   // the page and view compare against the Conversation on screen.
   locate: Accessor<ChatLocateRequest | null | undefined>;

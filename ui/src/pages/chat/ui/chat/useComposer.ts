@@ -403,6 +403,9 @@ export function createComposer(
   let form: HTMLFormElement | undefined;
   let composer: HTMLTextAreaElement | undefined;
   let picker: HTMLInputElement | undefined;
+  // Whether the editor's textarea is mounted, so a one-time focus request can
+  // wait for it instead of firing into an unmounted field.
+  const [mounted, setMounted] = createSignal(false);
   let sendingInFlightCount = 0;
   let draftCursor: DraftCursor = { start: 0, end: 0, direction: "none" };
   const rememberDraftCursor = () => {
@@ -436,6 +439,7 @@ export function createComposer(
     if (composer === element) return;
     if (composer) detachComposer(composer);
     composer = element;
+    setMounted(composer !== undefined);
     if (composer && props.onQuote && !props.group && typeof document !== "undefined") {
       for (const event of ["input", "keyup", "pointerup", "click", "select"] as const) {
         composer.addEventListener(event, rememberDraftCursor);
@@ -1025,8 +1029,13 @@ export function createComposer(
     queueMicrotask(() => composer?.focus());
   }
 
-  function focus() {
-    composer?.focus();
+  function focus(atEnd = false) {
+    if (!composer?.isConnected) return;
+    composer.focus();
+    if (atEnd) {
+      const end = composer.value.length;
+      composer.setSelectionRange(end, end);
+    }
   }
 
   function attach() {
@@ -1337,6 +1346,7 @@ export function createComposer(
   };
 
   return {
+    mounted,
     attachments,
     attachmentNotice,
     attachmentError,

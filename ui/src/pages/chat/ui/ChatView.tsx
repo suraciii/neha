@@ -974,6 +974,34 @@ export default function ChatView(props: ChatViewProps) {
   const openedThread = () => {
     return ports.team.group() && threadId() !== null ? threadId() : null;
   };
+  // A one-time request from the roster's write entry focuses the real editor
+  // once it is mounted, then clears so it can never fire again later.
+  createEffect(
+    () => {
+      const request = ports.session.composerFocusRequest?.();
+      if (!request) return null;
+      if (ports.chrome.retiring()) return null;
+      if (ports.session.conversationId() !== request.chat) return null;
+      const loadState =
+        ports.session.conversationLoadState?.() ??
+        (ports.session.conversationLoaded() ? "ready" : "loading");
+      if (loadState !== "ready") return null;
+      return {
+        request: request.request,
+        mounted: composer.mounted(),
+        blocked: unavailable() || hideComposer() || openedThread() !== null,
+      };
+    },
+    (state) => {
+      if (state === null) return;
+      if (!state.mounted) {
+        if (state.blocked) ports.session.onComposerFocusHandled?.(state.request);
+        return;
+      }
+      ports.session.onComposerFocusHandled?.(state.request);
+      if (!state.blocked) composer.focus(true);
+    },
+  );
   // A single Chat shows a known upload failure beside the draft it will retry,
   // so the top Banner stays for errors the composer does not own. A lost
   // receipt has its own notice beside the composer, but that notice must not

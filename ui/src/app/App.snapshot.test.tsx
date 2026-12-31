@@ -255,11 +255,9 @@ describe("App with a Chat the Space already knows", () => {
     // The header names the wait, and the approval card is in the stream.
     expect(view.getByRole("button", { name: "Approval needed" })).toBeTruthy();
     await waitFor(() => expect(view.container.querySelector('[data-approval="a1"]')).toBeTruthy());
-    expect(element(view, ".roster__state").textContent).toBe(
-      "Waiting on you: Shell command · printf hi > a.txt",
-    );
+    expect(element(view, ".roster__state").textContent).toBe("Waiting for your approval");
     await drain();
-    expect(badges(view)).toEqual(["Waiting on you: Shell command · printf hi > a.txt"]);
+    expect(badges(view)).toEqual(["Waiting for your approval"]);
   });
 
   it("keeps the waiting Run's wait when a later Run of the same Chat ends", async () => {
@@ -286,10 +284,8 @@ describe("App with a Chat the Space already knows", () => {
 
     // The page starts from what the Space said, without any event landing.
     expect(view.getByRole("button", { name: "Approval needed" })).toBeTruthy();
-    expect(badges(view)).toEqual(["Waiting on you: Shell command · printf hi > a.txt"]);
-    expect(element(view, ".roster__state").textContent).toBe(
-      "Waiting on you: Shell command · printf hi > a.txt",
-    );
+    expect(badges(view)).toEqual(["Waiting for your approval"]);
+    expect(element(view, ".roster__state").textContent).toBe("Waiting for your approval");
     expect(view.container.querySelector('[data-approval="a1"]')).toBeTruthy();
 
     // The later Run leaves the queue, and then finishes, while r1 still waits.
@@ -308,9 +304,7 @@ describe("App with a Chat the Space already knows", () => {
     expect(view.getByRole("button", { name: "Approval needed" })).toBeTruthy();
     expect(view.container.querySelector(".chat__state--working")).toBeNull();
     expect(view.container.querySelector('[data-approval="a1"]')).toBeTruthy();
-    expect(element(view, ".roster__state").textContent).toBe(
-      "Waiting on you: Shell command · printf hi > a.txt",
-    );
+    expect(element(view, ".roster__state").textContent).toBe("Waiting for your approval");
   });
 
   it("keeps a failed Chat failed when the Space follows no Run", async () => {
@@ -407,7 +401,7 @@ describe("App with a Chat the Space already knows", () => {
 
     // The page follows the Run the Space named: its wait is on screen.
     await waitFor(() => expect(view.getByRole("button", { name: "Approval needed" })).toBeTruthy());
-    expect(badges(view)).toEqual(["Waiting on you: Shell command · printf hi > a.txt"]);
+    expect(badges(view)).toEqual(["Waiting for your approval"]);
     // A calibration reads the Space's word about the Chat: it asks about r1,
     // the Run the Space names, and puts the Run in the page's own projection.
     space.resume([]);
@@ -796,7 +790,7 @@ describe("App with a Chat the Space already knows", () => {
     // the list still carried, and the Chat still waits.
     expect(space.runShows[read]).toBe("r2");
     expect(view.getByRole("button", { name: "Approval needed" })).toBeTruthy();
-    expect(badges(view)).toEqual(["Waiting on you: Shell command · printf hi > a.txt"]);
+    expect(badges(view)).toEqual(["Waiting for your approval"]);
   });
 
   it("opens the composer when a Chat revalidates after the Bot says it is idle, though the list said Working", async () => {
