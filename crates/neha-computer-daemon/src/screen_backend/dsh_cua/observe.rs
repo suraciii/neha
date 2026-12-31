@@ -95,7 +95,9 @@ pub(super) fn is_expired_app_error(error: &NativeError) -> bool {
 /// credential app or one of Neha's own processes.
 ///
 /// Every executable path and AUMID is checked fail-closed, so a localized or
-/// ordinary display name cannot hide a password manager executable.
+/// ordinary display name cannot hide a password manager executable. An AUMID
+/// may itself be a reverse-domain bundle id, so it is checked in both the
+/// bundle and executable slots.
 fn protected_identity_reason(name: &str, identity: &AppIdentity) -> Option<&'static str> {
     let bundle = identity.bundle_id.as_deref();
     let selector = identity.selector.as_deref();
@@ -104,9 +106,16 @@ fn protected_identity_reason(name: &str, identity: &AppIdentity) -> Option<&'sta
     {
         return Some(PROTECTED_APP_REFUSAL);
     }
-    for value in identity.executables.iter().chain(identity.aumids.iter()) {
-        if protected_credential_app(bundle, Some(value), name).is_some()
-            || protected_app_identity(name, bundle, Some(value), selector)
+    for executable in &identity.executables {
+        if protected_credential_app(bundle, Some(executable), name).is_some()
+            || protected_app_identity(name, bundle, Some(executable), selector)
+        {
+            return Some(PROTECTED_APP_REFUSAL);
+        }
+    }
+    for aumid in &identity.aumids {
+        if protected_credential_app(Some(aumid), Some(aumid), name).is_some()
+            || protected_app_identity(name, bundle, Some(aumid), selector)
         {
             return Some(PROTECTED_APP_REFUSAL);
         }
@@ -261,6 +270,13 @@ pub(super) fn extract_app_identity(
     let bundle_id = non_empty_field(get_app, "bundleId")
         .or_else(|| list_row.and_then(|row| non_empty_field(row, "bundleId")))
         .map(ToOwned::to_owned);
+    let list_identity = if platform == Platform::MacOs {
+        list_row
+            .and_then(|row| non_empty_field(row, "identity"))
+            .map(ToOwned::to_owned)
+    } else {
+        None
+    };
     let selector_is_id = list_row
         .and_then(|row| non_empty_field(row, "id"))
         .or_else(|| non_empty_field(get_app, "id"))
@@ -322,7 +338,11 @@ pub(super) fn extract_app_identity(
         } else if selector_is_id && is_windows_absolute_path(selector) {
             canonical_app_id_for(None, Some(selector), fallback_name)
         } else if selector_is_id && !selector.is_empty() {
-            canonical_app_id_for(Some(&format!("aumid:{selector}")), None, fallback_name)
+            canonical_app_id_for(
+                Some(&format!("aumid:{}", selector.trim())),
+                None,
+                fallback_name,
+            )
         } else if let Some(executable) = executables.first() {
             canonical_app_id_for(None, Some(executable), fallback_name)
         } else {
@@ -339,6 +359,7 @@ pub(super) fn extract_app_identity(
         canonical_app_id,
         authorization_id,
         bundle_id,
+        list_identity,
         executables,
         aumids,
         selector: (!selector.is_empty()).then(|| selector.to_owned()),
@@ -379,8 +400,8 @@ fn list_row_protected(
 /// one recorded when the application handle was acquired.
 ///
 /// Only positive evidence of drift triggers a re-acquire: a changed bundle id
-/// or authorization id, or a macOS canonical bundle path that no longer
-/// contains any recorded executable path.
+/// or authorization id, or a changed macOS canonical bundle path compared
+/// directly against the recorded `listApps.identity`.
 fn list_row_identity_drifted(
     platform: Platform,
     object: &Map<String, Value>,
@@ -401,16 +422,11 @@ fn list_row_identity_drifted(
     {
         return true;
     }
-    if platform == Platform::MacOs
-        && let Some(list_identity) = non_empty_field(object, "identity")
-        && !identity.executables.is_empty()
-    {
-        let identity_path = list_identity.trim_end_matches('/').to_ascii_lowercase();
-        let matches_bundle = identity.executables.iter().any(|executable| {
-            let executable = executable.trim().to_ascii_lowercase();
-            executable == identity_path || executable.starts_with(&format!("{identity_path}/"))
-        });
-        if !matches_bundle {
+    if platform == Platform::MacOs {
+        let normalize = |value: &str| value.trim().trim_end_matches('/').to_ascii_lowercase();
+        let live_identity = non_empty_field(object, "identity").map(normalize);
+        let recorded_identity = identity.list_identity.as_deref().map(normalize);
+        if live_identity != recorded_identity {
             return true;
         }
     }
@@ -588,6 +604,9 @@ where
                 &processes,
             )
         {
+            if let Some(existing) = state.selector_refs.get(&selector).cloned() {
+                state.forget_app(&existing);
+            }
             continue;
         }
         // A tracked application keeps its existing helper handle: the helper
