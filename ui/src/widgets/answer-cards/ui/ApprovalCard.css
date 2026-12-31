@@ -1432,3 +1432,64 @@
     }
   }
 }
+
+@layer pages {
+  /* Secure form layout only: shared Button, Input, PasswordInput, Checkbox,
+     and DialogShell primitives stay untouched (one pattern per job). */
+  .credential-layer {
+    container: credential-frame / size;
+  }
+  .credential-dialog .dialog__head {
+    border-bottom: 0;
+  }
+  .credential__request {
+    align-items: start;
+    padding-bottom: 0;
+    border-bottom: 0;
+  }
+  .credential__request .credential__request-avatar {
+    --bav-size: var(--h-pill-bar);
+    margin-top: var(--sp-2);
+  }
+  .credential__address .disclosure__trigger {
+    gap: var(--gap-detail);
+    justify-content: flex-start;
+  }
+  .credential__address .disclosure__summary {
+    flex: 0 1 auto;
+  }
+  .credential__address .disclosure__chevron {
+    transform: rotate(-90deg);
+  }
+  .credential__address .disclosure__trigger[aria-expanded="true"] .disclosure__chevron {
+    transform: none;
+  }
+  .credential__host {
+    display: inline-block;
+    max-width: 100%;
+    font: 600 var(--text-sm) / var(--lh-snug) var(--font-mono);
+  }
+  .credential-dialog .credential__submit-error {
+    flex: none;
+    flex-wrap: nowrap;
+    margin: var(--sp-2) var(--inset-dialog-inline);
+  }
+  .credential__submit-error .banner__text {
+    flex: 1;
+    text-wrap: balance;
+  }
+  @container credential-frame (max-height: 520px) {
+    .credential-dialog .dialog__head {
+      padding-block: var(--sp-1);
+    }
+    .credential-dialog .dialog__body {
+      padding-block: var(--sp-2) var(--sp-4);
+    }
+    .credential-dialog .dialog__body:has(+ .credential__submit-error) {
+      padding-bottom: 0;
+    }
+    .credential-dialog .dialog__foot {
+      padding-block: var(--sp-2) calc(var(--sp-2) + var(--safe-bottom));
+    }
+  }
+}

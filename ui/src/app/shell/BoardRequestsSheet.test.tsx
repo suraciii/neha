@@ -8,11 +8,15 @@ import type {
   AttentionEntry,
   BoardTaskOutcome,
   BoardView,
+  Bot,
   Commands,
   Group,
   OutgoingDraft,
   User,
+  VaultEntry,
+  VaultRequest,
 } from "@/shared/api";
+import { ProtocolError } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import BoardRequestsSheet from "./BoardRequestsSheet";
 
@@ -66,6 +70,18 @@ function entry(card: Approval): AttentionEntry {
   };
 }
 
+function credentialEntry(request: VaultRequest, botName = "Scout"): AttentionEntry {
+  return {
+    kind: "credential",
+    request,
+    conversation: { id: request.chat } as AttentionEntry["conversation"],
+    bot: request.bot,
+    botName,
+    detail: request.label,
+    waitingOn: "u1",
+  };
+}
+
 afterEach(() => {
   cleanup();
   document.body.replaceChildren();
@@ -79,6 +95,8 @@ function renderSheet(
     outcomes?: BoardTaskOutcome[];
     boards?: BoardView[];
     groups?: Group[];
+    bots?: Bot[];
+    vaultEntries?: VaultEntry[];
     onOpenConversation?: (entry: AttentionEntry) => void;
     onOpen?: (board: string, request: string) => void;
     onOpenOutcome?: (outcome: BoardTaskOutcome) => void;
@@ -92,10 +110,12 @@ function renderSheet(
     user: "u1",
     status: "allowed",
   }));
-  const command = vi.fn(async (name: string, args: unknown): Promise<unknown> => {
-    if (name === "approval_decide") return await decide(args);
-    return [];
-  });
+  const command =
+    overrides.command ??
+    vi.fn(async (name: string, args: unknown): Promise<unknown> => {
+      if (name === "approval_decide") return await decide(args);
+      return [];
+    });
   const onChanged = vi.fn();
   const onOpenConversation = overrides.onOpenConversation ?? vi.fn();
   const onOpen = overrides.onOpen ?? vi.fn();
@@ -109,11 +129,11 @@ function renderSheet(
       boards={overrides.boards ?? []}
       groups={overrides.groups ?? []}
       users={[{ id: "u1", display_name: "Ada" } as User]}
-      bots={[]}
+      bots={overrides.bots ?? []}
       computers={[]}
       account={account}
       commands={{ command } as unknown as Commands}
-      vaultEntries={[]}
+      vaultEntries={overrides.vaultEntries ?? []}
       onOpen={onOpen}
       onOpenConversation={onOpenConversation}
       onOpenOutcome={onOpenOutcome}
@@ -569,5 +589,82 @@ describe("BoardRequestsSheet action groups", () => {
     expect(button(row, "Open task")).toBeTruthy();
     expect(document.body.querySelector(".dialog__title")?.textContent).toBe("Waiting and progress");
     expect(document.body.querySelector(".dialog__close")).toBeTruthy();
+  });
+
+  it("keeps a credential dialog open with its draft and inline error on failure, then settles on retry", async () => {
+    let fail = true;
+    const command = vi.fn(async (name: string, args?: Record<string, unknown>) => {
+      if (name === "vault_submit" || name === "vault_submit_scoped") {
+        if (fail) throw new ProtocolError("conflict", "entry changed");
+        return { request: args?.request, entry: "e1", run: "r1", user: "u1" };
+      }
+      return [];
+    });
+    const request: VaultRequest = {
+      request: "v1",
+      run: "r1",
+      chat: "h1",
+      bot: "b1",
+      kind: "secret",
+      name: "site-api-key",
+      label: "Site login",
+      purpose: "Sign in to the site.",
+      saved: false,
+      declined: false,
+    };
+    const world = renderSheet([credentialEntry(request)], {
+      command,
+      bots: [
+        {
+          id: "b1",
+          name: "Scout",
+          picture: { engine: "vermilion" },
+        } as unknown as Bot,
+      ],
+    });
+    const open = await waitFor(() => {
+      const found = document.body.querySelector<HTMLButtonElement>(
+        'button[aria-label="Open Site login"]',
+      );
+      if (!found) throw new Error("no credential card");
+      return found;
+    });
+    flush(() => fireEvent.click(open));
+    const dialog = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[class~="credential-dialog"]');
+      if (!found) throw new Error("no credential dialog");
+      return found;
+    });
+    expect(dialog.querySelector("[data-avatar-engine]")?.getAttribute("data-avatar-engine")).toBe(
+      "vermilion",
+    );
+    const input = dialog.querySelector<HTMLInputElement>('input[name="vault_value"]');
+    if (!input) throw new Error("no value input");
+    const submit = () => {
+      const found = [...dialog.querySelectorAll<HTMLButtonElement>("button")].find(
+        (candidate) => candidate.textContent?.trim() === "Save and provide",
+      );
+      if (!found) throw new Error("no submit button");
+      return found;
+    };
+    flush(() => fireEvent.input(input, { target: { value: "sheet-secret" } }));
+    flush(() => fireEvent.click(submit()));
+    await waitFor(() =>
+      expect(dialog.querySelector('[class~="credential__submit-error"]')).toBeTruthy(),
+    );
+    expect(input.value).toBe("sheet-secret");
+    expect(dialog.isConnected).toBe(true);
+    expect(dialog.querySelector('[class~="credential__submit-error"]')?.textContent).toBe(
+      "This item changed before your request finished. Refresh and try again.",
+    );
+    expect(document.querySelectorAll("[role='alert']")).toHaveLength(1);
+    expect(document.querySelector("[role='alert']")?.textContent).toBe(
+      "This item changed before your request finished. Refresh and try again.",
+    );
+    expect(world.onChanged).not.toHaveBeenCalled();
+    fail = false;
+    flush(() => fireEvent.click(submit()));
+    await waitFor(() => expect(document.querySelector('[class~="credential-dialog"]')).toBeNull());
+    await waitFor(() => expect(world.onChanged).toHaveBeenCalledTimes(1));
   });
 });

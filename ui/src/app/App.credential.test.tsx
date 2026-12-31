@@ -84,7 +84,7 @@ describe("App with credential requests", () => {
     fireEvent.click(button(view, "Save and provide"));
     await waitFor(() => expect(space.vaultSubmits).toHaveLength(1));
     await drain();
-    expect(card(view)).not.toContain("Saved");
+    expect(card(view)).not.toContain("Provided");
     expect(view.container.querySelector(".chat__stop")).not.toBeNull();
     record("neha.credential.expired", { request: "v1", run: "r1" });
     await waitFor(() => expect(card(view)).toContain("Expired"));
@@ -123,7 +123,7 @@ describe("App with credential requests", () => {
     );
 
     space.releaseVault();
-    await waitFor(() => expect(card(view)).toContain("Saved"));
+    await waitFor(() => expect(card(view)).toContain("Provided"));
     await drain();
     expect(view.container.querySelector(".chat__state")).toBeNull();
     expect(view.container.querySelector(".activity")).toBeNull();
@@ -175,10 +175,10 @@ describe("App with credential requests", () => {
       request: "v1",
       value: "s3cret-value",
     });
-    expect(field(view).value).toBe("");
+    expect(field(view).value).toBe("s3cret-value");
     await waitFor(() => expect(button(view, "Decline").disabled).toBe(true));
     space.releaseVault();
-    await waitFor(() => expect(card(view)).toContain("Saved"));
+    await waitFor(() => expect(card(view)).toContain("Provided"));
     expect(view.baseElement.querySelector(".credential-dialog")).toBeNull();
     expect(view.baseElement.innerHTML).not.toContain("s3cret-value");
     await waitFor(() =>
@@ -255,7 +255,7 @@ describe("App with credential requests", () => {
     fireEvent.input(field(view), { target: { value: "s3cret-value" } });
     flush();
     fireEvent.click(button(view, "Save and provide"));
-    await waitFor(() => expect(card(view)).toContain("Saved"));
+    await waitFor(() => expect(card(view)).toContain("Provided"));
     expect(space.vaultRequests[0]?.saved).toBe(true);
 
     flush(() => fireEvent.click(element(view, ".roster__item:nth-of-type(2) .roster__row")));
@@ -265,7 +265,7 @@ describe("App with credential requests", () => {
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
 
     await waitFor(() => expect(view.container.querySelector('[data-request="v1"]')).toBeTruthy());
-    expect(card(view)).toContain("Saved");
+    expect(card(view)).toContain("Provided");
     expect(view.container.querySelector(".credential button")).toBeNull();
     expect(view.baseElement.innerHTML).not.toContain("s3cret-value");
     await waitFor(() =>
@@ -409,7 +409,7 @@ describe("App with credential requests", () => {
       replaced: null,
     });
 
-    await waitFor(() => expect(card(view)).toContain("Saved"));
+    await waitFor(() => expect(card(view)).toContain("Provided"));
     expect(view.baseElement.querySelector(".credential-dialog")).toBeNull();
     expect(space.vaultSubmits).toHaveLength(0);
     flush();
@@ -444,7 +444,7 @@ describe("App with credential requests", () => {
       values: { host: "10.0.1.5", port: 22, username: "ubuntu" },
       ephemeral: false,
     });
-    await waitFor(() => expect(card(view)).toContain("Saved"));
+    await waitFor(() => expect(card(view)).toContain("Provided"));
   });
 
   it("answers a structured request by granting a saved entry", async () => {
@@ -462,7 +462,7 @@ describe("App with credential requests", () => {
         name: "prod-bastion",
         label: "Bastion key",
         hint: "Reach the production bastion.",
-        bots: "all",
+        bots: { chosen: ["b2"] },
         values: {},
         readable: true,
         last_used: null,
@@ -495,7 +495,7 @@ describe("App with credential requests", () => {
       grant: { entry: "e1", persistent: false },
       ephemeral: false,
     });
-    await waitFor(() => expect(card(view)).toContain("Granted"));
+    await waitFor(() => expect(card(view)).toContain("Updated"));
     await waitFor(() =>
       expect(view.container.querySelector(".roster__state")?.textContent ?? "").not.toContain(
         "Waiting on you:",
@@ -504,7 +504,7 @@ describe("App with credential requests", () => {
     expect(view.queryByRole("button", { name: "Credential needed" })).toBeNull();
   });
 
-  it("uses the scoped command for a one-off single value and marks it Submitted", async () => {
+  it("uses the scoped command for a one-off single value and marks it Provided", async () => {
     waitingFor();
     const view = await openChat();
     openForm(view);
@@ -519,10 +519,10 @@ describe("App with credential requests", () => {
       value: "one-run-secret",
       ephemeral: true,
     });
-    await waitFor(() => expect(card(view)).toContain("Submitted"));
+    await waitFor(() => expect(card(view)).toContain("Provided"));
   });
 
-  it("closes the modal to reveal the error banner and keeps the Card waiting on refusal", async () => {
+  it("keeps the modal and draft open with an inline error banner when a submit fails", async () => {
     waitingFor("v1", "Bastion SSH key", {
       name: "prod-bastion",
       purpose: "Reach the production bastion.",
@@ -541,11 +541,32 @@ describe("App with credential requests", () => {
     flush(() => fireEvent.click(button(view, "Save and provide")));
 
     await waitFor(() => expect(element(view, ".banner--error")).toBeTruthy());
-    await waitFor(() => expect(view.baseElement.querySelector(".credential-dialog")).toBeNull());
+    const dialog = await waitFor(() => {
+      const found = view.baseElement.querySelector<HTMLElement>('[class~="credential-dialog"]');
+      if (!found) throw new Error("no credential dialog");
+      return found;
+    });
+    await waitFor(() =>
+      expect(dialog.querySelector('[class~="credential__submit-error"]')).toBeTruthy(),
+    );
+    expect(
+      dialog.querySelector<HTMLTextAreaElement>('[name="credential-v1-private_key"]')?.value,
+    ).toBe("-----BEGIN KEY-----");
+    expect(dialog.querySelector('[class~="credential__submit-error"]')?.textContent).toBe(
+      "The Space cannot complete this request.",
+    );
     expect(space.vaultScopedSubmits).toHaveLength(0);
     expect(space.vaultSubmits).toHaveLength(0);
     // The request is still the User's to answer.
+    expect(card(view)).not.toContain("Provided");
+    // Closing the dialog leaves the waiting Card and the outer error fallback.
+    const close = dialog.querySelector<HTMLButtonElement>(".dialog__close");
+    if (!close) throw new Error("no close button");
+    flush(() => fireEvent.click(close));
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('[class~="credential-dialog"]')).toBeNull(),
+    );
     expect(button(view, "Open")).toBeTruthy();
-    expect(card(view)).not.toContain("Saved");
+    expect(element(view, ".banner--error")).toBeTruthy();
   });
 });

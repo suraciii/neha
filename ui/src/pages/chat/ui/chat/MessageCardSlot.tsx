@@ -27,7 +27,6 @@ export default function MessageCardSlot(props: {
   item: TimelineCard;
   identity: ChatIdentity;
   status: ChatStatusView;
-  ephemeralSubmitted: Record<string, boolean>;
   threadSourceFor?: (approval: GroupApproval) => ApprovalThreadSource | undefined;
   onOpenCredential: (request: VaultRequest, trigger: HTMLButtonElement | undefined) => void;
 }) {
@@ -101,7 +100,6 @@ export default function MessageCardSlot(props: {
         entries={chat.session.vaultEntries()}
         pending={chat.session.answering() === request.request}
         readOnly={unavailable() || chat.chrome.retiring() === true}
-        submittedEphemeral={props.ephemeralSubmitted[request.request] === true}
         onOpen={(trigger) => props.onOpenCredential(request, trigger)}
         onSave={chat.session.onSaveCredential}
         onGrant={chat.session.onGrantCredential}

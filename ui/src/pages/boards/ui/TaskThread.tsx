@@ -919,7 +919,6 @@ export default function TaskThread(props: TaskThreadProps) {
     return ids;
   });
   const waitingCredentials = () => {
-    if (props.task.owner !== props.account.id) return [];
     const runs = taskRunIds();
     return props.credentials.filter(
       (request) =>
@@ -1110,19 +1109,20 @@ export default function TaskThread(props: TaskThreadProps) {
   async function saveCredential(
     request: VaultRequest,
     submission: CredentialSubmission,
-  ): Promise<void> {
-    if (busyCredential() !== null) return;
+  ): Promise<string | null> {
+    if (busyCredential() !== null) return null;
     const visit = visitGeneration;
     setBusyCredential(request.request);
     setCardError(null);
     try {
       await submitCredentialAnswer(props.commands, request, submission);
-      if (visit !== visitGeneration) return;
+      if (visit !== visitGeneration) return null;
       setAnsweredCredentials([...answeredCredentials(), request.request]);
       props.onVaultChanged();
       props.onChanged();
+      return null;
     } catch (reason) {
-      if (visit === visitGeneration) setCardError(commandError(reason));
+      return visit === visitGeneration ? commandError(reason) : null;
     } finally {
       if (visit === visitGeneration) setBusyCredential(null);
     }
@@ -1132,8 +1132,8 @@ export default function TaskThread(props: TaskThreadProps) {
     request: VaultRequest,
     entry: string,
     persistent: boolean,
-  ): Promise<void> {
-    if (busyCredential() !== null) return;
+  ): Promise<string | null> {
+    if (busyCredential() !== null) return null;
     const visit = visitGeneration;
     setBusyCredential(request.request);
     setCardError(null);
@@ -1143,29 +1143,31 @@ export default function TaskThread(props: TaskThreadProps) {
         grant: { entry, persistent },
         ephemeral: false,
       });
-      if (visit !== visitGeneration) return;
+      if (visit !== visitGeneration) return null;
       setAnsweredCredentials([...answeredCredentials(), request.request]);
       props.onVaultChanged();
       props.onChanged();
+      return null;
     } catch (reason) {
-      if (visit === visitGeneration) setCardError(commandError(reason));
+      return visit === visitGeneration ? commandError(reason) : null;
     } finally {
       if (visit === visitGeneration) setBusyCredential(null);
     }
   }
 
-  async function declineCredential(request: VaultRequest): Promise<void> {
-    if (busyCredential() !== null) return;
+  async function declineCredential(request: VaultRequest): Promise<string | null> {
+    if (busyCredential() !== null) return null;
     const visit = visitGeneration;
     setBusyCredential(request.request);
     setCardError(null);
     try {
       await props.commands.command("vault_decline", { request: request.request });
-      if (visit !== visitGeneration) return;
+      if (visit !== visitGeneration) return null;
       setAnsweredCredentials([...answeredCredentials(), request.request]);
       props.onChanged();
+      return null;
     } catch (reason) {
-      if (visit === visitGeneration) setCardError(commandError(reason));
+      return visit === visitGeneration ? commandError(reason) : null;
     } finally {
       if (visit === visitGeneration) setBusyCredential(null);
     }
@@ -1582,15 +1584,14 @@ export default function TaskThread(props: TaskThreadProps) {
                     <CredentialCard
                       request={request}
                       botName={botName(request.bot)}
+                      botPicture={props.bots.find((bot) => bot.id === request.bot)?.picture}
                       group={true}
                       entries={props.vaultEntries}
                       pending={busyCredential() === request.request}
                       readOnly={archived()}
-                      onSave={(card, submission) => void saveCredential(card, submission)}
-                      onGrant={(card, entry, persistent) =>
-                        void grantCredential(card, entry, persistent)
-                      }
-                      onDecline={(card) => void declineCredential(card)}
+                      onSave={saveCredential}
+                      onGrant={grantCredential}
+                      onDecline={declineCredential}
                     />
                   )}
                 </For>

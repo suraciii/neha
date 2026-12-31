@@ -10,6 +10,7 @@ import type {
 import { setLocale } from "@/shared/i18n";
 import {
   cardSummary,
+  credentialDialogSchema,
   detectCardBrand,
   formatCardExpiryInput,
   formatCardNumberInput,
@@ -18,9 +19,12 @@ import {
   isOneTimeCodeField,
   isValidCardLuhn,
   parseCardExpiryInput,
+  vaultDefaults,
   vaultEntryPreview,
   vaultFillEntries,
   vaultFillFields,
+  vaultHasMissingRequired,
+  vaultPublicValues,
   vaultRequestSchema,
   vaultRequestTarget,
   vaultReuseCandidates,
@@ -111,16 +115,14 @@ describe("vault UI helpers", () => {
     ];
 
     const candidates = vaultReuseCandidates(entries, request());
-    expect(candidates.map((item) => item.entry)).toEqual(["e-exact", "e-amazon", "e-github"]);
+    expect(candidates.map((item) => item.entry)).toEqual(["e-exact", "e-amazon"]);
     expect(hasStrongReuseMatch(entries, request())).toBe(true);
     // Domain match alone (without exact name match) is still a strong match.
     const byHostOnly = entries.filter((item) => item.entry !== "e-exact");
     expect(hasStrongReuseMatch(byHostOnly, request())).toBe(true);
-    // Unrelated same-template entry is offered as a candidate, but not a strong match.
+    // An unrelated same-template entry is not offered when the request names a site.
     const unrelated = entries.filter((item) => item.entry === "e-github");
-    expect(vaultReuseCandidates(unrelated, request()).map((item) => item.entry)).toEqual([
-      "e-github",
-    ]);
+    expect(vaultReuseCandidates(unrelated, request())).toEqual([]);
     expect(hasStrongReuseMatch(unrelated, request())).toBe(false);
     // A replacing request keeps Reuse available, but does not auto-default to Reuse.
     expect(hasStrongReuseMatch(entries, request({ replace: "e-exact" }))).toBe(false);
@@ -513,5 +515,203 @@ describe("payment card formatting and validation helpers", () => {
         }),
       ),
     ).toBe("Visa · •••• 2452 · 08/28");
+  });
+});
+
+describe("secure form helpers", () => {
+  it("orders the dialog login schema without changing the template schema", () => {
+    const dialog = credentialDialogSchema({ template: "login", schema: null });
+    expect(dialog?.fields.map((field) => field.key)).toEqual(["username", "password", "url"]);
+    expect(dialog?.fields.find((field) => field.key === "url")?.title).toBe("Site");
+    expect(dialog?.required).toEqual(["url", "username", "password"]);
+    const template = vaultTemplateSchema("login");
+    expect(template?.fields.map((field) => field.key)).toEqual(["url", "username", "password"]);
+    expect(template?.fields[0]?.title).toBe("Site");
+
+    flush(() => setLocale("zh-CN"));
+    expect(
+      credentialDialogSchema({ template: "login", schema: null })?.fields.find(
+        (field) => field.key === "url",
+      )?.title,
+    ).toBe("站点");
+    expect(vaultTemplateSchema("login")?.fields[0]?.title).toBe("站点");
+    flush(() => setLocale("en-US"));
+
+    const custom: VaultSchema = {
+      type: "object",
+      fields: [{ key: "token", title: "Token", type: "string", format: null, "x-secret": true }],
+      required: ["token"],
+    };
+    expect(credentialDialogSchema({ template: "custom", schema: custom })).toBe(custom);
+    expect(
+      credentialDialogSchema({ template: "ssh", schema: null })?.fields.map((field) => field.key),
+    ).toEqual(["host", "port", "username", "private_key", "passphrase", "password"]);
+  });
+
+  it("prefills readable fields by request default, replaced value, then schema default", () => {
+    const ssh = vaultTemplateSchema("ssh")!;
+    expect(
+      vaultDefaults(
+        ssh,
+        { host: "request.example" },
+        { host: "fallback.example", port: 2200, username: "ada", password: "never" },
+      ),
+    ).toEqual({ host: "request.example", port: 2200, username: "ada" });
+    // An explicit empty request default is a value, not an absence.
+    const login = vaultTemplateSchema("login")!;
+    expect(
+      vaultDefaults(login, { url: "" }, { url: "https://fallback.example", username: "ada" }),
+    ).toEqual({ url: "", username: "ada" });
+  });
+
+  it("emits null only for cleared optional public fields of a replacing write", () => {
+    const schema: VaultSchema = {
+      type: "object",
+      fields: [
+        { key: "name", title: "Name", type: "string", format: null },
+        { key: "nickname", title: "Nickname", type: "string", format: null },
+        { key: "note", title: "Note", type: "string", format: null },
+        { key: "secret", title: "Secret", type: "string", format: null, "x-secret": true },
+      ],
+      required: ["name"],
+    };
+    expect(
+      vaultPublicValues(
+        schema,
+        { name: "Ada", nickname: "", note: undefined },
+        { clearFrom: { name: "old", nickname: "old nick", note: "old note", secret: "old" } },
+      ),
+    ).toEqual({ name: "Ada", nickname: null, note: null });
+    // A cleared required field stays absent instead of sending null.
+    expect(vaultPublicValues(schema, { name: "" }, { clearFrom: { name: "old" } })).toEqual({});
+    expect(vaultPublicValues(schema, { name: "Ada", nickname: "" })).toEqual({ name: "Ada" });
+  });
+
+  it("reports missing required fields and an all-empty secret group", () => {
+    const login = vaultTemplateSchema("login")!;
+    expect(vaultHasMissingRequired(login, { url: "https://x.example", username: "ada" }, {})).toBe(
+      true,
+    );
+    expect(
+      vaultHasMissingRequired(
+        login,
+        { url: "https://x.example", username: "ada" },
+        { password: "" },
+      ),
+    ).toBe(true);
+    // Spaces may be a real password: a secret is never trimmed.
+    expect(
+      vaultHasMissingRequired(
+        login,
+        { url: "https://x.example", username: "ada" },
+        { password: " " },
+      ),
+    ).toBe(false);
+    // A whitespace-only readable field is still empty.
+    expect(
+      vaultHasMissingRequired(
+        login,
+        { url: "https://x.example", username: "   " },
+        { password: "pw" },
+      ),
+    ).toBe(true);
+    const ssh = vaultTemplateSchema("ssh")!;
+    expect(vaultHasMissingRequired(ssh, { host: "h", username: "u" }, {})).toBe(true);
+    expect(vaultHasMissingRequired(ssh, { host: "h", username: "u" }, { passphrase: "p" })).toBe(
+      false,
+    );
+    const contact = vaultTemplateSchema("contact")!;
+    expect(vaultHasMissingRequired(contact, {}, {})).toBe(true);
+    expect(vaultHasMissingRequired(contact, { contact: "Ada" }, {})).toBe(false);
+  });
+
+  it("keeps only same-name or same-domain reuse candidates when a request names a site", () => {
+    const cloudflare = request({
+      name: "cloudflare-login",
+      defaults: { url: "https://dash.cloudflare.com/login" },
+    });
+    const taobao = entry({
+      entry: "e-taobao",
+      name: "taobao-login",
+      template: "login",
+      values: { url: "https://www.taobao.com" },
+    });
+    expect(vaultReuseCandidates([taobao], cloudflare)).toEqual([]);
+    expect(hasStrongReuseMatch([taobao], cloudflare)).toBe(false);
+    const sameDomain = entry({
+      entry: "e-domain",
+      name: "cloudflare-other",
+      template: "login",
+      values: { url: "https://accounts.cloudflare.com/login" },
+    });
+    const sameName = entry({
+      entry: "e-name",
+      name: "cloudflare-login",
+      template: "login",
+      values: { url: "https://other.example" },
+    });
+    expect(
+      vaultReuseCandidates([taobao, sameDomain, sameName], cloudflare).map((item) => item.entry),
+    ).toEqual(["e-name", "e-domain"]);
+    // A replacing request drops the replaced entry when the asking Bot already
+    // has access, and keeps it otherwise.
+    const replacing = request({ replace: "e-domain", bot: "b1" });
+    expect(vaultReuseCandidates([sameDomain], replacing)).toEqual([]);
+    const notYetAllowed = { ...sameDomain, bots: { chosen: ["b2"] } };
+    expect(vaultReuseCandidates([notYetAllowed], replacing).map((item) => item.entry)).toEqual([
+      "e-domain",
+    ]);
+    // The replaced entry's own values supply the host when defaults name none.
+    const fallback = request({
+      name: "cloudflare-login",
+      defaults: {},
+      replace: "e-old",
+      bot: "b1",
+    });
+    const old = entry({
+      entry: "e-old",
+      name: "cloudflare-login",
+      template: "login",
+      bots: { chosen: ["b2"] },
+      values: { url: "https://dash.cloudflare.com/login" },
+    });
+    expect(
+      vaultReuseCandidates([old, taobao, sameDomain], fallback).map((item) => item.entry),
+    ).toEqual(["e-old", "e-domain"]);
+  });
+
+  it("keeps same-template reuse for card and contact requests with no site host", () => {
+    const cardRequest = request({
+      template: "card",
+      schema: vaultTemplateSchema("card"),
+      name: "travel-card",
+      defaults: {},
+      bot: "b1",
+    });
+    const cardEntry = entry({
+      entry: "e-card",
+      name: "other-card",
+      template: "card",
+      values: { exp_month: 12, exp_year: 2030 },
+    });
+    expect(vaultReuseCandidates([cardEntry], cardRequest).map((item) => item.entry)).toEqual([
+      "e-card",
+    ]);
+    const contactRequest = request({
+      template: "contact",
+      schema: vaultTemplateSchema("contact"),
+      name: "ada",
+      defaults: {},
+      bot: "b1",
+    });
+    const contactEntry = entry({
+      entry: "e-contact",
+      name: "other-contact",
+      template: "contact",
+      values: { contact: "Ada" },
+    });
+    expect(vaultReuseCandidates([contactEntry], contactRequest).map((item) => item.entry)).toEqual([
+      "e-contact",
+    ]);
   });
 });

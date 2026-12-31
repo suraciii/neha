@@ -4,6 +4,7 @@ import {
   createSignal,
   createUniqueId,
   For,
+  onCleanup,
   Show,
   untrack,
 } from "solid-js";
@@ -11,15 +12,17 @@ import { BotAvatar } from "@/entities/bot";
 import VaultFieldForm, { VaultSecretInput } from "@/entities/vault";
 import type { BotPicture, VaultEntry, VaultRequest } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import type { CredentialSubmission } from "@/shared/lib/vault";
+import { messageFor } from "@/shared/lib/errors";
+import type { CredentialActionOutcome, CredentialSubmission } from "@/shared/lib/vault";
 import {
+  credentialDialogSchema,
   hasStrongReuseMatch,
   isCardExpired,
   isSecretField,
   vaultDefaults,
   vaultEntryPreview,
+  vaultHasMissingRequired,
   vaultPublicValues,
-  vaultRequestSchema,
   vaultRequestTarget,
   vaultReuseCandidates,
   vaultSecretValues,
@@ -27,6 +30,7 @@ import {
   vaultValidationErrors,
 } from "@/shared/lib/vault";
 import Badge from "@/shared/ui/Badge";
+import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import Checkbox from "@/shared/ui/Checkbox";
 import DialogShell from "@/shared/ui/DialogShell";
@@ -54,20 +58,17 @@ interface CredentialCardProps {
   pending: boolean;
   // Saves a filled entry. A secret leaves with the command and is never kept
   // on this page.
-  onSave: (request: VaultRequest, submission: CredentialSubmission) => void;
+  onSave: (request: VaultRequest, submission: CredentialSubmission) => CredentialActionOutcome;
   // Answers the request with a saved entry, for this Run or from now on.
-  onGrant: (request: VaultRequest, entry: string, persistent: boolean) => void;
+  onGrant: (request: VaultRequest, entry: string, persistent: boolean) => CredentialActionOutcome;
   // Answers that the User does not want to provide the entry now.
-  onDecline: (request: VaultRequest) => void;
+  onDecline: (request: VaultRequest) => CredentialActionOutcome;
   // A retained Chat whose Bot is no longer available shows details only.
   readOnly?: boolean;
   // When provided (e.g. by MessageTimeline), the parent owns the open
   // CredentialDialog outside split `<For>` lists so moving a waiting card
   // chronologically never unmounts an open modal mid-typing.
   onOpen?: (trigger: HTMLButtonElement | undefined) => void;
-  // Tracks whether the User answered this request one-off when the dialog is
-  // hosted by the parent.
-  submittedEphemeral?: boolean;
 }
 
 export interface CredentialDialogProps {
@@ -81,12 +82,9 @@ export interface CredentialDialogProps {
   readOnly?: boolean;
   restoreFocus?: () => HTMLElement | undefined;
   onClose: () => void;
-  onSave: (request: VaultRequest, submission: CredentialSubmission) => void;
-  onGrant: (request: VaultRequest, entry: string, persistent: boolean) => void;
-  onDecline: (request: VaultRequest) => void;
-  // Called when an in-flight submit finishes without settling the request so a
-  // parent-held one-off badge resets cleanly.
-  onSubmitReset?: (requestId: string) => void;
+  onSave: (request: VaultRequest, submission: CredentialSubmission) => CredentialActionOutcome;
+  onGrant: (request: VaultRequest, entry: string, persistent: boolean) => CredentialActionOutcome;
+  onDecline: (request: VaultRequest) => CredentialActionOutcome;
 }
 
 type CredentialMode = "new" | "existing";
@@ -105,15 +103,30 @@ function isRequestWaiting(request: VaultRequest): boolean {
 // either inside a standalone CredentialCard or once at the timeline level so
 // stream updates never unmount an open form mid-typing.
 export function CredentialDialog(props: CredentialDialogProps) {
-  const schema = createMemo(() => vaultRequestSchema(props.request));
+  const schema = createMemo(() => credentialDialogSchema(props.request));
   const structured = () => schema() !== null;
   const ephemeralOnly = () => props.request.ephemeral_only === true;
   const waiting = () => isRequestWaiting(props.request);
+  // A replacing request updates one entry the User already holds: the entry's
+  // current Bots keep their access and the requesting Bot joins them.
+  const replacing = () => !ephemeralOnly() && props.request.replace != null;
+  const replacedEntry = () =>
+    (props.entries ?? []).find((entry) => entry.entry === props.request.replace) ?? null;
   const candidates = createMemo(() => vaultReuseCandidates(props.entries ?? [], props.request));
   const strongMatch = createMemo(() => hasStrongReuseMatch(props.entries ?? [], props.request));
   // The site this credential is for, read only from the readable fields the
   // request names. A request that names none shows the Bot and its purpose.
-  const target = createMemo(() => vaultRequestTarget(props.request));
+  const target = createMemo(() => {
+    const direct = vaultRequestTarget(props.request);
+    if (direct !== null) return direct;
+    if (!replacing()) return null;
+    const entry = replacedEntry();
+    if (!entry) return null;
+    return vaultRequestTarget({
+      ...props.request,
+      defaults: { ...(entry.values ?? {}), ...(props.request.defaults ?? {}) },
+    });
+  });
   const saveHintId = createUniqueId();
   const grantHintId = createUniqueId();
 
@@ -121,25 +134,26 @@ export function CredentialDialog(props: CredentialDialogProps) {
     untrack(() => (strongMatch() ? "existing" : "new")),
   );
   const [values, setValues] = createSignal<Record<string, unknown>>(
-    untrack(() => vaultDefaults(schema(), props.request.defaults)),
+    untrack(() =>
+      vaultDefaults(schema(), props.request.defaults, replacing() ? replacedEntry()?.values : null),
+    ),
   );
-  const [secrets, setSecrets] = createSignal<Record<string, string>>({});
-  const [errors, setErrors] = createSignal<Record<string, string>>({});
-  const [value, setValue] = createSignal("");
+  const [secrets, setSecrets] = createSignal<Record<string, string>>({}, { ownedWrite: true });
+  const [errors, setErrors] = createSignal<Record<string, string>>({}, { ownedWrite: true });
+  const [submitError, setSubmitError] = createSignal<string | null>(null, { ownedWrite: true });
+  const [value, setValue] = createSignal("", { ownedWrite: true });
   const [saveToVault, setSaveToVault] = createSignal(untrack(() => !ephemeralOnly()));
   const [chosen, setChosen] = createSignal<string | null>(null);
   const [persistent, setPersistent] = createSignal(false);
 
   let dialogPanel: HTMLDivElement | undefined;
+  let disposed = false;
 
   // The chosen entry, or the best compatible match until the User picks
   // another one. The dialog does not copy the choice into state when entries
   // arrive later.
   const selected = () => chosen() ?? candidates()[0]?.entry ?? null;
   const templateLabel = () => vaultTemplateLabel(props.request.template);
-  // A replacing request updates one entry the User already holds: the entry's
-  // current Bots keep their access and the requesting Bot joins them.
-  const replacing = () => !ephemeralOnly() && props.request.replace != null;
   // The card's bottom copy tells the truth about what saving means for this
   // form: all secret fields, a mix of secret and readable fields, or readable
   // details alone. A legacy single value is always a secret.
@@ -173,8 +187,6 @@ export function CredentialDialog(props: CredentialDialogProps) {
         return t("chat.credential.ephemeral.public", { name: props.botName });
     }
   };
-  const replacedEntry = () =>
-    (props.entries ?? []).find((entry) => entry.entry === props.request.replace) ?? null;
   const replacedLabel = () => replacedEntry()?.label ?? props.request.label;
   const replacedName = () => replacedEntry()?.name ?? props.request.name;
   // A value of spaces may be a real secret, so the form does not trim it; it
@@ -197,6 +209,7 @@ export function CredentialDialog(props: CredentialDialogProps) {
     setSecrets({});
     setValue("");
     setErrors({});
+    setSubmitError(null);
   }
 
   function closeModal(): void {
@@ -204,27 +217,22 @@ export function CredentialDialog(props: CredentialDialogProps) {
     props.onClose();
   }
 
-  // Close and scrub whenever the request leaves the waiting state, becomes
-  // read-only, or finishes an in-flight command without settling (so the
-  // Chat's error banner is immediately visible behind the dialog).
-  let wasPending = untrack(() => props.pending);
+  // Close and scrub whenever the request leaves the waiting state or becomes
+  // read-only. A failed command while the request still waits keeps the form
+  // open with its draft and its inline error.
   createEffect(
-    () => [waiting(), props.pending, props.readOnly === true] as const,
-    ([isWaiting, pending, readOnly]) => {
+    () => [waiting(), props.readOnly === true] as const,
+    ([isWaiting, readOnly]) => {
       if (!isWaiting || readOnly) {
         clearDraftSecrets();
-        wasPending = false;
-        props.onClose();
-        return;
-      }
-      if (wasPending && !pending) {
-        clearDraftSecrets();
-        props.onSubmitReset?.(untrack(() => props.request.request));
         props.onClose();
       }
-      wasPending = pending;
     },
   );
+  onCleanup(() => {
+    disposed = true;
+    clearDraftSecrets();
+  });
 
   function findInitialFocus(): HTMLElement | undefined {
     const body = dialogPanel?.querySelector(".dialog__body");
@@ -244,7 +252,32 @@ export function CredentialDialog(props: CredentialDialogProps) {
     return controls.find((control) => control.value === "") ?? controls[0];
   }
 
-  function submitNew(event: SubmitEvent): void {
+  function focusFirstError(found: Record<string, string>): void {
+    const current = schema();
+    if (!current) return;
+    const key = current.fields.find((field) => found[field.key] !== undefined)?.key;
+    if (key === undefined) return;
+    const prefix = `credential-${props.request.request}`;
+    const controlKey = key === "exp_month" || key === "exp_year" ? "expiry" : key;
+    dialogPanel?.querySelector<HTMLElement>(`[name="${prefix}-${controlKey}"]`)?.focus();
+  }
+
+  async function runCredentialAction(action: () => CredentialActionOutcome): Promise<void> {
+    setSubmitError(null);
+    let outcome: string | null | void;
+    try {
+      outcome = await action();
+    } catch (reason) {
+      if (disposed) return;
+      outcome = messageFor(reason);
+    }
+    if (disposed) return;
+    if (typeof outcome === "string" && outcome !== "" && waiting() && !props.readOnly) {
+      setSubmitError(outcome);
+    }
+  }
+
+  async function submitNew(event: SubmitEvent): Promise<void> {
     event.preventDefault();
     if (props.pending || !waiting()) return;
     const isEphemeral = ephemeralOnly() || (!replacing() && !saveToVault());
@@ -253,7 +286,9 @@ export function CredentialDialog(props: CredentialDialogProps) {
       if (!current) return;
       const found = vaultValidationErrors(current, values(), secrets());
       if (Object.keys(found).length > 0) {
+        setSubmitError(null);
         setErrors(found);
+        focusFirstError(found);
         return;
       }
       setErrors({});
@@ -261,51 +296,70 @@ export function CredentialDialog(props: CredentialDialogProps) {
       // value: the Space refuses a public value of "" and would reject the
       // whole answer over an optional choice the User cleared.
       const submitted = vaultSecretValues(current, secrets());
-      const publicValues = vaultPublicValues(current, values());
-      // Clear secrets immediately as they leave the dialog so nothing on this
-      // page holds a copy.
-      setSecrets({});
-      props.onSave(props.request, {
-        secrets: submitted,
-        values: publicValues,
-        ephemeral: isEphemeral,
-      });
+      const publicValues = vaultPublicValues(
+        current,
+        values(),
+        replacing() ? { clearFrom: replacedEntry()?.values ?? undefined } : undefined,
+      );
+      await runCredentialAction(() =>
+        props.onSave(props.request, {
+          secrets: submitted,
+          values: publicValues,
+          ephemeral: isEphemeral,
+        }),
+      );
       return;
     }
     const typed = value();
     if (typed === "") return;
-    setValue("");
-    props.onSave(props.request, {
-      value: typed,
-      ephemeral: isEphemeral,
-    });
+    await runCredentialAction(() =>
+      props.onSave(props.request, {
+        value: typed,
+        ephemeral: isEphemeral,
+      }),
+    );
   }
 
-  function submitExisting(event: SubmitEvent): void {
+  async function submitExisting(event: SubmitEvent): Promise<void> {
     event.preventDefault();
     const entry = selected();
     if (ephemeralOnly() || entry === null || !canGrant()) return;
-    props.onGrant(props.request, entry, persistent());
+    const lasting = persistent();
+    await runCredentialAction(() => props.onGrant(props.request, entry, lasting));
   }
 
   function submitForm(event: SubmitEvent): void {
     if (activeMode() === "existing") {
-      submitExisting(event);
+      void submitExisting(event);
     } else {
-      submitNew(event);
+      void submitNew(event);
     }
   }
 
-  function declineFromModal(): void {
+  async function declineFromModal(): Promise<void> {
     if (props.pending || !waiting()) return;
+    setSubmitError(null);
+    let outcome: string | null | void;
+    try {
+      outcome = await props.onDecline(props.request);
+    } catch (reason) {
+      if (disposed) return;
+      outcome = messageFor(reason);
+    }
+    if (disposed) return;
+    if (typeof outcome === "string" && outcome !== "") {
+      if (waiting() && !props.readOnly) setSubmitError(outcome);
+      return;
+    }
     clearDraftSecrets();
-    props.onDecline(props.request);
+    props.onClose();
   }
 
   function updateValues(next: Record<string, unknown>, nextSecrets: Record<string, string>): void {
     setValues(next);
     setSecrets(nextSecrets);
     if (Object.keys(errors()).length > 0) setErrors({});
+    if (submitError() !== null) setSubmitError(null);
   }
 
   // The primary action names what it does: the grant's reach for a saved
@@ -324,7 +378,14 @@ export function CredentialDialog(props: CredentialDialogProps) {
 
   const confirmDisabled = () => {
     if (activeMode() === "existing") return !canGrant();
-    return props.pending || !waiting() || (!structured() && blank());
+    const current = schema();
+    return (
+      props.pending ||
+      !waiting() ||
+      (!structured() || current === null
+        ? blank()
+        : vaultHasMissingRequired(current, values(), secrets()))
+    );
   };
 
   const legacyInputId = () => `credential-${props.request.request}-value`;
@@ -333,6 +394,10 @@ export function CredentialDialog(props: CredentialDialogProps) {
   // the site in ink, the verb between them in the reader's language. A request
   // that names no site says only who asks; its purpose follows underneath.
   function requesterLine() {
+    const verb =
+      props.request.template === "login"
+        ? "chat.credential.requester.signIn"
+        : "chat.credential.requester.for";
     return (
       <>
         <b>{props.botName}</b>
@@ -340,7 +405,7 @@ export function CredentialDialog(props: CredentialDialogProps) {
           {(host) => (
             <>
               {" "}
-              {t("chat.credential.requester.signIn")} <b>{host()}</b>
+              {t(verb)} <b class="credential__host">{host()}</b>
             </>
           )}
         </Show>
@@ -348,11 +413,16 @@ export function CredentialDialog(props: CredentialDialogProps) {
     );
   }
 
+  const purposeText = () => (props.request.purpose ?? "").trim();
+  const showPurpose = () =>
+    purposeText() !== "" && purposeText() !== (props.request.label ?? "").trim();
+
   return (
     <DialogShell
       title={props.request.label}
       closeLabel={t("common.close")}
       size="sm"
+      layerClass="credential-layer"
       class="credential-dialog"
       bodyClass="credential-dialog__body"
       inertSiblings={true}
@@ -364,10 +434,19 @@ export function CredentialDialog(props: CredentialDialogProps) {
       restoreFocus={props.restoreFocus}
       onClose={closeModal}
       onSubmit={submitForm}
+      customFooter={
+        <Show when={submitError()}>
+          {(message) => (
+            <Banner tone="error" class="credential__submit-error">
+              {message()}
+            </Banner>
+          )}
+        </Show>
+      }
       footer={{
         cancel: {
           label: t("chat.credential.decline"),
-          onClick: declineFromModal,
+          onClick: () => void declineFromModal(),
           disabled: props.pending || !waiting(),
         },
         confirm: {
@@ -411,7 +490,7 @@ export function CredentialDialog(props: CredentialDialogProps) {
             )}
           </Show>
         </div>
-        <Show when={props.request.purpose}>
+        <Show when={showPurpose()}>
           <p class="credential__purpose">{props.request.purpose}</p>
         </Show>
       </div>
@@ -433,7 +512,10 @@ export function CredentialDialog(props: CredentialDialogProps) {
             { value: "new", label: t("chat.credential.tab.new") },
             { value: "existing", label: t("chat.credential.tab.existing") },
           ]}
-          onChange={setMode}
+          onChange={(nextMode) => {
+            setMode(nextMode);
+            setSubmitError(null);
+          }}
         />
       </Show>
       <Show when={activeMode() === "new"}>
@@ -442,11 +524,16 @@ export function CredentialDialog(props: CredentialDialogProps) {
         <div class="credential__fields">
           <Show when={replacing()}>
             <p class="credential__replace">
-              {t("chat.credential.replace", {
-                label: replacedLabel(),
-                name: replacedName(),
-                bot: props.botName,
-              })}
+              {showTechnicalMeta()
+                ? t("chat.credential.replace", {
+                    label: replacedLabel(),
+                    name: replacedName(),
+                    bot: props.botName,
+                  })
+                : t("chat.credential.replace.consumer", {
+                    label: replacedLabel(),
+                    bot: props.botName,
+                  })}
             </p>
           </Show>
           <Show
@@ -466,7 +553,10 @@ export function CredentialDialog(props: CredentialDialogProps) {
                   title={t("chat.credential.value")}
                   value={value()}
                   disabled={props.pending}
-                  onInput={(event) => setValue(event.currentTarget.value)}
+                  onInput={(event) => {
+                    setValue(event.currentTarget.value);
+                    if (submitError() !== null) setSubmitError(null);
+                  }}
                 />
               </div>
             }
@@ -500,7 +590,10 @@ export function CredentialDialog(props: CredentialDialogProps) {
               checked={saveToVault()}
               disabled={props.pending}
               ariaDescribedBy={saveHintId}
-              onChange={(checked) => setSaveToVault(checked)}
+              onChange={(checked) => {
+                setSaveToVault(checked);
+                setSubmitError(null);
+              }}
             >
               <span>{saveLabel()}</span>
             </Checkbox>
@@ -526,7 +619,10 @@ export function CredentialDialog(props: CredentialDialogProps) {
                     value={entry.entry}
                     checked={selected() === entry.entry}
                     disabled={props.pending}
-                    onChange={() => setChosen(entry.entry)}
+                    onChange={() => {
+                      setChosen(entry.entry);
+                      setSubmitError(null);
+                    }}
                   >
                     <span class="credential__entry-text">
                       <span class="credential__entry-label">
@@ -538,6 +634,7 @@ export function CredentialDialog(props: CredentialDialogProps) {
                       <span class="credential__entry-meta">
                         <Show
                           when={preview()}
+                          keyed
                           fallback={
                             <>
                               {vaultTemplateLabel(entry.template) ?? t("vault.kind.secret")} ·{" "}
@@ -545,7 +642,7 @@ export function CredentialDialog(props: CredentialDialogProps) {
                             </>
                           }
                         >
-                          {(text) => text()}
+                          {(text) => text}
                         </Show>
                       </span>
                     </span>
@@ -561,7 +658,10 @@ export function CredentialDialog(props: CredentialDialogProps) {
               value="once"
               checked={!persistent()}
               disabled={props.pending}
-              onChange={() => setPersistent(false)}
+              onChange={() => {
+                setPersistent(false);
+                setSubmitError(null);
+              }}
             >
               <span>{t("chat.credential.grant.once")}</span>
             </Radio>
@@ -570,7 +670,10 @@ export function CredentialDialog(props: CredentialDialogProps) {
               value="persistent"
               checked={persistent()}
               disabled={props.pending}
-              onChange={() => setPersistent(true)}
+              onChange={() => {
+                setPersistent(true);
+                setSubmitError(null);
+              }}
             >
               <span>{t("chat.credential.grant.persistent", { name: props.botName })}</span>
             </Radio>
@@ -594,7 +697,6 @@ export function CredentialDialog(props: CredentialDialogProps) {
 export default function CredentialCard(props: CredentialCardProps) {
   const ephemeralOnly = () => props.request.ephemeral_only === true;
   const [open, setOpen] = createSignal(false);
-  const [localSubmittedEphemeral, setLocalSubmittedEphemeral] = createSignal(false);
 
   let cardEl: HTMLElement | undefined;
   let openTrigger: HTMLButtonElement | undefined;
@@ -604,7 +706,6 @@ export default function CredentialCard(props: CredentialCardProps) {
   const expired = () => props.request.expired === true;
   const granted = () => props.request.granted_entry != null;
   const waiting = () => isRequestWaiting(props.request);
-  const submittedEphemeral = () => props.submittedEphemeral === true || localSubmittedEphemeral();
 
   function openModal(): void {
     if (!waiting() || props.readOnly) return;
@@ -613,11 +714,6 @@ export default function CredentialCard(props: CredentialCardProps) {
       return;
     }
     setOpen(true);
-  }
-
-  function handleSave(request: VaultRequest, submission: CredentialSubmission): void {
-    setLocalSubmittedEphemeral(submission.ephemeral);
-    props.onSave(request, submission);
   }
 
   const cardSubtitle = () => {
@@ -633,11 +729,14 @@ export default function CredentialCard(props: CredentialCardProps) {
 
   const outcomeLabel = () => {
     if (expired()) return t("chat.credential.expired");
-    if (granted()) return t("chat.credential.granted");
+    if (declined()) return t("chat.credential.declined");
+    if (granted()) {
+      return props.request.replace != null && props.request.granted_entry === props.request.replace
+        ? t("chat.credential.updated")
+        : t("chat.credential.granted");
+    }
     if (saved()) {
-      return ephemeralOnly() || submittedEphemeral()
-        ? t("chat.credential.submitted")
-        : t("chat.credential.saved");
+      return ephemeralOnly() ? t("chat.credential.submitted") : t("chat.credential.provided");
     }
     return t("chat.credential.declined");
   };
@@ -722,10 +821,9 @@ export default function CredentialCard(props: CredentialCardProps) {
           readOnly={props.readOnly}
           restoreFocus={() => (openTrigger?.isConnected ? openTrigger : cardEl)}
           onClose={() => setOpen(false)}
-          onSave={handleSave}
+          onSave={props.onSave}
           onGrant={props.onGrant}
           onDecline={props.onDecline}
-          onSubmitReset={() => setLocalSubmittedEphemeral(false)}
         />
       </Show>
     </>

@@ -2,7 +2,17 @@ import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
 import { createSignal, flush, Show } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createThreadCache } from "@/pages/chat/model/threadCache";
-import type { Account, Approval, Bot, Commands, Computer, Message, TaskView } from "@/shared/api";
+import type {
+  Account,
+  Approval,
+  Bot,
+  Commands,
+  Computer,
+  Message,
+  TaskView,
+  VaultEntry,
+  VaultRequest,
+} from "@/shared/api";
 import { ProtocolError } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
 import TaskThread from "./TaskThread";
@@ -133,11 +143,16 @@ interface ThreadOptions {
   archived?: boolean;
   canPost?: boolean;
   decideGate?: () => Promise<void>;
+  credentials?: VaultRequest[];
+  vaultEntries?: VaultEntry[];
+  commands?: Commands;
+  onVaultChanged?: () => void;
+  onChanged?: () => void;
 }
 
 function renderThread(list: Message[] = messages, options: ThreadOptions = {}) {
   const approvals = (options.approvals ?? []).map((card) => ({ ...card }));
-  const commands = threadCommands(list, approvals, options.decideGate);
+  const commands = options.commands ?? threadCommands(list, approvals, options.decideGate);
   const command = commands.command as unknown as ReturnType<typeof vi.fn>;
   const view = render(() => (
     <TaskThread
@@ -150,8 +165,8 @@ function renderThread(list: Message[] = messages, options: ThreadOptions = {}) {
       computers={options.computers ?? []}
       deletedBots={[]}
       files={{}}
-      credentials={[]}
-      vaultEntries={[]}
+      credentials={options.credentials ?? []}
+      vaultEntries={options.vaultEntries ?? []}
       commands={commands}
       events={() => 0}
       pageEvents={0}
@@ -164,13 +179,13 @@ function renderThread(list: Message[] = messages, options: ThreadOptions = {}) {
       tasksError={null}
       onRetryTasks={() => {}}
       refreshKey={0}
-      onVaultChanged={() => {}}
+      onVaultChanged={options.onVaultChanged ?? (() => {})}
       onOpenBotChat={() => {}}
       onOpenBotComputerSettings={options.onOpenBotComputerSettings}
       onOpenComputers={options.onOpenComputers}
       onOpenPage={() => {}}
       onOpenTask={() => {}}
-      onChanged={() => {}}
+      onChanged={options.onChanged ?? (() => {})}
     />
   ));
   return { view, commands, command, approvals };
@@ -824,5 +839,95 @@ describe("TaskThread queued Hosted Computer", () => {
     await waitFor(() => expect(cache.getThread("g1", "m1")).toBeUndefined());
     await waitFor(() => expect(view.container.querySelector('[data-message="m1"]')).toBeNull());
     expect(view.getByRole("button", { name: "Try again" })).toBeTruthy();
+  });
+
+  it("shows a credential card to a non-owner member with its Bot picture and keeps the dialog open with an inline error on failure", async () => {
+    let fail = true;
+    const command = vi.fn(async (name: string, args?: Record<string, unknown>) => {
+      if (name === "conversation_read") return { messages, has_more: false };
+      if (name === "approval_list") return [];
+      if (name === "question_list") return [];
+      if (name === "vault_submit" || name === "vault_submit_scoped") {
+        if (fail) throw new ProtocolError("conflict", "entry changed");
+        return { request: args?.request, entry: "e1", run: "r1", user: "u1" };
+      }
+      return {};
+    });
+    const onVaultChanged = vi.fn();
+    const onChanged = vi.fn();
+    const request: VaultRequest = {
+      request: "v1",
+      run: "r1",
+      chat: "g1",
+      thread: "m1",
+      bot: "b1",
+      kind: "secret",
+      name: "deploy-token",
+      label: "Deploy token",
+      purpose: "Deploy the site.",
+      saved: false,
+      declined: false,
+    };
+    const other: Account = {
+      id: "u2",
+      display_name: "Linus",
+      is_admin: false,
+      role: "member",
+    };
+    const { view } = renderThread(messages, {
+      account: other,
+      credentials: [request],
+      bots: [
+        {
+          id: "b1",
+          name: "Scout",
+          picture: { engine: "vermilion" },
+        } as unknown as Bot,
+      ],
+      commands: { command } as unknown as Commands,
+      onVaultChanged,
+      onChanged,
+    });
+    const open = await waitFor(() => {
+      const found = view.container.querySelector<HTMLButtonElement>(
+        'button[aria-label="Open Deploy token"]',
+      );
+      if (!found) throw new Error("no credential card");
+      return found;
+    });
+    flush(() => fireEvent.click(open));
+    const dialog = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[class~="credential-dialog"]');
+      if (!found) throw new Error("no credential dialog");
+      return found;
+    });
+    expect(dialog.querySelector("[data-avatar-engine]")?.getAttribute("data-avatar-engine")).toBe(
+      "vermilion",
+    );
+    const input = dialog.querySelector<HTMLInputElement>('input[name="vault_value"]');
+    if (!input) throw new Error("no value input");
+    const submit = () => {
+      const found = [...dialog.querySelectorAll<HTMLButtonElement>("button")].find(
+        (candidate) => candidate.textContent?.trim() === "Save and provide",
+      );
+      if (!found) throw new Error("no submit button");
+      return found;
+    };
+    flush(() => fireEvent.input(input, { target: { value: "draft-secret" } }));
+    flush(() => fireEvent.click(submit()));
+    await waitFor(() =>
+      expect(dialog.querySelector('[class~="credential__submit-error"]')).toBeTruthy(),
+    );
+    expect(input.value).toBe("draft-secret");
+    expect(dialog.isConnected).toBe(true);
+    expect(dialog.querySelector('[class~="credential__submit-error"]')?.textContent).toBe(
+      "This item changed before your request finished. Refresh and try again.",
+    );
+    expect(onVaultChanged).not.toHaveBeenCalled();
+    fail = false;
+    flush(() => fireEvent.click(submit()));
+    await waitFor(() => expect(document.querySelector('[class~="credential-dialog"]')).toBeNull());
+    expect(onVaultChanged).toHaveBeenCalledTimes(1);
+    expect(onChanged).toHaveBeenCalledTimes(1);
   });
 });

@@ -473,7 +473,10 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
     }
   }
 
-  async function answerCredential(entry: AttentionEntry, run: () => Promise<void>) {
+  async function answerCredential(
+    entry: AttentionEntry,
+    run: () => Promise<void>,
+  ): Promise<string | null> {
     const key = attentionId(entry);
     setPending(key, true);
     setError(null);
@@ -481,8 +484,9 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
       await run();
       settle(key, entryTitle(entry));
       props.onChanged();
+      return null;
     } catch (reason) {
-      fail(reason);
+      return messageFor(reason);
     } finally {
       setPending(key, false);
     }
@@ -1022,16 +1026,17 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
                             <CredentialCard
                               request={request()}
                               botName={entry.botName || t("group.member")}
+                              botPicture={botPicture(entry)}
                               group={!isPrivateChat(entry)}
                               entries={props.vaultEntries}
                               pending={pending()}
                               onSave={(card, submission: CredentialSubmission) =>
-                                void answerCredential(entry, () =>
+                                answerCredential(entry, () =>
                                   submitCredentialAnswer(props.commands, card, submission),
                                 )
                               }
                               onGrant={(card, entryId, persistent) =>
-                                void answerCredential(entry, async () => {
+                                answerCredential(entry, async () => {
                                   await props.commands.command("vault_submit_scoped", {
                                     request: card.request,
                                     grant: { entry: entryId, persistent },
@@ -1040,7 +1045,7 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
                                 })
                               }
                               onDecline={(card) =>
-                                void answerCredential(entry, async () => {
+                                answerCredential(entry, async () => {
                                   await props.commands.command("vault_decline", {
                                     request: card.request,
                                   });

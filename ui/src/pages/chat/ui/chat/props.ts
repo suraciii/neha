@@ -43,7 +43,7 @@ import type {
   VaultRequest,
 } from "@/shared/api";
 import type { ActionTarget } from "@/shared/lib/navigation";
-import type { CredentialSubmission } from "@/shared/lib/vault";
+import type { CredentialActionOutcome, CredentialSubmission } from "@/shared/lib/vault";
 import type { QuestionDraft, TaskRefCardReference } from "@/widgets/answer-cards";
 import type {
   CustomProviderInput,
@@ -280,11 +280,18 @@ export interface ChatSessionPort {
   onDecideQuestion: (question: QuestionView, decision: QuestionDecision) => void;
   // Saves the value the User typed for one request. A secret leaves with the
   // command and is never kept on this page.
-  onSaveCredential: (request: VaultRequest, submission: CredentialSubmission) => void;
+  onSaveCredential: (
+    request: VaultRequest,
+    submission: CredentialSubmission,
+  ) => CredentialActionOutcome;
   // Answers one request with a saved entry, for this Run or from now on.
-  onGrantCredential: (request: VaultRequest, entry: string, persistent: boolean) => void;
+  onGrantCredential: (
+    request: VaultRequest,
+    entry: string,
+    persistent: boolean,
+  ) => CredentialActionOutcome;
   // Declines one credential request, so its Run ends.
-  onDeclineCredential: (request: VaultRequest) => void;
+  onDeclineCredential: (request: VaultRequest) => CredentialActionOutcome;
   // The reader allows every card that still waits, one answer after another.
   // The page sends the answers, because one answer at a time is its own rule.
   onAllowAll: (approvals: Approval[]) => void;
