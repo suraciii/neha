@@ -378,12 +378,8 @@ async fn aux_search_scrubs_keys_and_remembers_custom_refusals() {
         assert!(
             matches!(deepseek_aux_search(&client, request).await, Err(WebError::Http {status, ..}) if status == expected)
         );
-        assert!(crate::web::native_search_is_blocked(
-            "aux-test",
-            server.base_url(),
-            "deepseek-flash"
-        ));
-        crate::web::clear_native_search_block("aux-test", server.base_url(), "deepseek-flash");
+        assert!(client.native_search_is_blocked("aux-test", server.base_url(), "deepseek-flash"));
+        client.clear_native_search_block("aux-test", server.base_url(), "deepseek-flash");
     }
 
     let request = aux_request(server.base_url(), ProviderProtocol::AnthropicMessages);

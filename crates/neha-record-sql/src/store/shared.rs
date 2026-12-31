@@ -1711,23 +1711,8 @@ macro_rules! common_store_inherent_methods {
     };
 }
 
-macro_rules! common_deferred_wake_methods {
+macro_rules! common_deferred_wake_read_methods {
     () => {
-        fn upsert_deferred_wake(
-            &self,
-            row: deferred_wake::DeferredWakeRow,
-        ) -> BoxFuture<'_, Result<(), StoreError>> {
-            Box::pin(async move {
-                self.fenced_aux_write_op(move |mut exec| {
-                    Box::pin(
-                        async move { deferred_wake::upsert_deferred_wake(&mut exec, &row).await },
-                    )
-                })
-                .await
-                .map_err(StoreError::from)
-            })
-        }
-
         fn deferred_wake(
             &self,
             bot: Id,
@@ -1777,6 +1762,20 @@ macro_rules! common_deferred_wake_methods {
             })
         }
 
+        fn pending_deferred_wakes_all(
+            &self,
+        ) -> BoxFuture<'_, Result<Vec<deferred_wake::DeferredWakeRow>, StoreError>> {
+            Box::pin(async move {
+                self.read_op(move |mut exec| {
+                    Box::pin(
+                        async move { deferred_wake::pending_deferred_wakes_all(&mut exec).await },
+                    )
+                })
+                .await
+                .map_err(StoreError::from)
+            })
+        }
+
         fn due_deferred_wakes(
             &self,
             now: neha::time::Timestamp,
@@ -1819,6 +1818,46 @@ macro_rules! common_deferred_wake_methods {
             })
         }
 
+        fn has_pending_deferred_wake_for_automation(
+            &self,
+            automation_id: Id,
+        ) -> BoxFuture<'_, Result<bool, StoreError>> {
+            Box::pin(async move {
+                self.read_op(move |mut exec| {
+                    Box::pin(async move {
+                        deferred_wake::has_pending_deferred_wake_for_automation(
+                            &mut exec,
+                            automation_id,
+                        )
+                        .await
+                    })
+                })
+                .await
+                .map_err(StoreError::from)
+            })
+        }
+    };
+}
+
+macro_rules! common_deferred_wake_methods {
+    () => {
+        crate::store::shared::common_deferred_wake_read_methods!();
+
+        fn upsert_deferred_wake(
+            &self,
+            row: deferred_wake::DeferredWakeRow,
+        ) -> BoxFuture<'_, Result<(), StoreError>> {
+            Box::pin(async move {
+                self.fenced_aux_write_op(move |mut exec| {
+                    Box::pin(
+                        async move { deferred_wake::upsert_deferred_wake(&mut exec, &row).await },
+                    )
+                })
+                .await
+                .map_err(StoreError::from)
+            })
+        }
+
         fn claim_due_deferred_wake(
             &self,
             bot: Id,
@@ -1837,6 +1876,33 @@ macro_rules! common_deferred_wake_methods {
                             thread,
                             expected_due_at,
                             now,
+                        )
+                        .await
+                    })
+                })
+                .await
+                .map_err(StoreError::from)
+            })
+        }
+
+        fn restore_claimed_deferred_wake(
+            &self,
+            bot: Id,
+            chat: Id,
+            thread: Option<Id>,
+            expected_due_at: neha::time::Timestamp,
+            claimed_at: neha::time::Timestamp,
+        ) -> BoxFuture<'_, Result<bool, StoreError>> {
+            Box::pin(async move {
+                self.fenced_aux_write_op(move |mut exec| {
+                    Box::pin(async move {
+                        deferred_wake::restore_claimed_deferred_wake(
+                            &mut exec,
+                            bot,
+                            chat,
+                            thread,
+                            expected_due_at,
+                            claimed_at,
                         )
                         .await
                     })
@@ -1930,31 +1996,13 @@ macro_rules! common_deferred_wake_methods {
                 .map_err(StoreError::from)
             })
         }
-
-        fn has_pending_deferred_wake_for_automation(
-            &self,
-            automation_id: Id,
-        ) -> BoxFuture<'_, Result<bool, StoreError>> {
-            Box::pin(async move {
-                self.read_op(move |mut exec| {
-                    Box::pin(async move {
-                        deferred_wake::has_pending_deferred_wake_for_automation(
-                            &mut exec,
-                            automation_id,
-                        )
-                        .await
-                    })
-                })
-                .await
-                .map_err(StoreError::from)
-            })
-        }
     };
 }
 
 pub(crate) use common_archive_methods;
 pub(crate) use common_channel_methods;
 pub(crate) use common_deferred_wake_methods;
+pub(crate) use common_deferred_wake_read_methods;
 pub(crate) use common_process_methods;
 pub(crate) use common_record_backend_methods;
 pub(crate) use common_store_inherent_methods;

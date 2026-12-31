@@ -46,7 +46,7 @@ use super::rows::{
 };
 use super::shared::{
     PAGE_SIZE, StoreTx, common_archive_methods, common_channel_methods,
-    common_deferred_wake_methods, common_process_methods, common_record_backend_methods,
+    common_deferred_wake_read_methods, common_process_methods, common_record_backend_methods,
     common_store_inherent_methods, common_usage_methods, corrupt, replay_events,
 };
 use super::sql_error::SqlError;
@@ -107,10 +107,18 @@ pub struct PostgresStore {
     /// in-flight `archiving`/`restoring` state still contributes its resume
     /// deadline.
     archive_wakeup_rows: std::sync::Mutex<Option<Vec<archive::ArchiveWakeupRow>>>,
+    /// Cached earliest pending `deferred_wakes.due_at` for this Space.
+    ///
+    /// Follows the same commit discipline as `archive_wakeup_rows`: populated
+    /// only after a write transaction commits, and invalidated on commit error
+    /// and on every deferred-wake mutator serialized under `write_lock`.
+    cached_deferred_wake_due: std::sync::Mutex<Option<Option<Timestamp>>>,
     #[cfg(test)]
     wakeup_write_count: std::sync::atomic::AtomicU64,
     #[cfg(test)]
     archive_wakeup_reads: std::sync::atomic::AtomicU64,
+    #[cfg(test)]
+    deferred_wake_wakeup_reads: std::sync::atomic::AtomicU64,
     #[cfg(any(test, feature = "test-support"))]
     refused_appends: std::sync::Mutex<Vec<String>>,
     #[cfg(any(test, feature = "test-support"))]
@@ -339,6 +347,16 @@ impl ReadBackend for PostgresStore {
     }
 }
 
+/// What [`PostgresStore::effective_wakeup`] computed inside a write transaction.
+///
+/// Cache misses are carried back to the caller so neither cache is populated
+/// until `tx.commit()` succeeds.
+struct EffectiveWakeup {
+    effective: Option<Timestamp>,
+    archive_rows: Option<Vec<archive::ArchiveWakeupRow>>,
+    deferred_due: Option<Option<Timestamp>>,
+}
+
 /// What one archive ledger transaction observed and persisted, carried from
 /// [`PostgresStore::refresh_archive_wakeup_in_tx`] to
 /// [`PostgresStore::commit_archive_ledger`] so nothing is cached before commit.
@@ -349,6 +367,9 @@ struct ArchiveLedgerWakeup {
     wrote: Option<Option<Timestamp>>,
     /// Ledger rows read inside the transaction, when the cache missed.
     rows: Option<Vec<archive::ArchiveWakeupRow>>,
+    /// Earliest pending deferred wake read inside the transaction, when the
+    /// cache missed.
+    deferred_due: Option<Option<Timestamp>>,
 }
 
 impl PostgresStore {
@@ -410,10 +431,13 @@ impl PostgresStore {
                 wakeup_context: std::sync::Mutex::new(None),
                 last_persisted_wakeup: std::sync::Mutex::new(None),
                 archive_wakeup_rows: std::sync::Mutex::new(None),
+                cached_deferred_wake_due: std::sync::Mutex::new(None),
                 #[cfg(test)]
                 wakeup_write_count: std::sync::atomic::AtomicU64::new(0),
                 #[cfg(test)]
                 archive_wakeup_reads: std::sync::atomic::AtomicU64::new(0),
+                #[cfg(test)]
+                deferred_wake_wakeup_reads: std::sync::atomic::AtomicU64::new(0),
                 #[cfg(any(test, feature = "test-support"))]
                 refused_appends: std::sync::Mutex::new(Vec::new()),
                 #[cfg(any(test, feature = "test-support"))]
@@ -459,6 +483,12 @@ impl PostgresStore {
         self.archive_wakeup_reads.load(Ordering::Relaxed)
     }
 
+    /// Returns how many deferred-wake wakeup reads this store performed.
+    #[cfg(test)]
+    pub fn deferred_wake_wakeup_reads(&self) -> u64 {
+        self.deferred_wake_wakeup_reads.load(Ordering::Relaxed)
+    }
+
     fn cached_archive_wakeup_rows(&self) -> Option<Vec<archive::ArchiveWakeupRow>> {
         self.archive_wakeup_rows
             .lock()
@@ -478,6 +508,67 @@ impl PostgresStore {
             .archive_wakeup_rows
             .lock()
             .expect("archive wakeup cache lock") = None;
+    }
+
+    fn cached_deferred_wake_due(&self) -> Option<Option<Timestamp>> {
+        *self
+            .cached_deferred_wake_due
+            .lock()
+            .expect("deferred wake cache lock")
+    }
+
+    fn remember_deferred_wake_due(&self, due: Option<Timestamp>) {
+        *self
+            .cached_deferred_wake_due
+            .lock()
+            .expect("deferred wake cache lock") = Some(due);
+    }
+
+    fn invalidate_deferred_wake_due(&self) {
+        *self
+            .cached_deferred_wake_due
+            .lock()
+            .expect("deferred wake cache lock") = None;
+    }
+
+    fn invalidate_wakeup_cache(&self) {
+        *self
+            .last_persisted_wakeup
+            .lock()
+            .expect("wakeup cache lock") = None;
+    }
+
+    /// Runs one deferred-wake mutator serialized under `write_lock`, invalidating
+    /// `cached_deferred_wake_due` and `last_persisted_wakeup` whenever the
+    /// mutation changed rows or the transaction commit failed.
+    async fn serialized_deferred_wake_mutator<T, F, C>(
+        &self,
+        op: F,
+        changed: C,
+    ) -> Result<T, SqlError>
+    where
+        F: for<'c> FnOnce(DbExec<'c>) -> BoxFuture<'c, Result<T, SqlError>>,
+        C: FnOnce(&T) -> bool,
+    {
+        let _write = self.write_lock.lock().await;
+        let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
+        let value = op(tx.exec()).await?;
+        let did_change = changed(&value);
+        // `write_lock` serializes every `effective_wakeup` caller, so
+        // invalidating before `commit().await` closes the window where dropping
+        // this future mid-commit leaves stale cached wakeups behind.
+        if did_change {
+            self.invalidate_deferred_wake_due();
+            self.invalidate_wakeup_cache();
+        }
+        if let Err(error) = tx.commit().await {
+            if !did_change {
+                self.invalidate_deferred_wake_due();
+                self.invalidate_wakeup_cache();
+            }
+            return Err(error.into());
+        }
+        Ok(value)
     }
 
     /// Stores one sealed auxiliary secret, replacing its previous value.
@@ -803,9 +894,9 @@ impl PostgresStore {
         exec: &mut DbExec<'_>,
         base: Option<Timestamp>,
         now: Timestamp,
-    ) -> Result<(Option<Timestamp>, Option<Vec<archive::ArchiveWakeupRow>>), SqlError> {
+    ) -> Result<EffectiveWakeup, SqlError> {
         let policy = self.archive_policy();
-        let (archive_due, rows) = match self.cached_archive_wakeup_rows() {
+        let (archive_due, archive_rows) = match self.cached_archive_wakeup_rows() {
             Some(rows) => (
                 archive::earliest_archive_due_from_rows(&rows, policy, now),
                 None,
@@ -818,12 +909,25 @@ impl PostgresStore {
                 (due, Some(rows))
             }
         };
-        let deferred_due = deferred_wake::earliest_deferred_wake_due_at(exec).await?;
+        let (deferred_due, loaded_deferred_due) = match self.cached_deferred_wake_due() {
+            Some(due) => (due, None),
+            None => {
+                let due = deferred_wake::earliest_deferred_wake_due_at(exec).await?;
+                #[cfg(test)]
+                self.deferred_wake_wakeup_reads
+                    .fetch_add(1, Ordering::Relaxed);
+                (due, Some(due))
+            }
+        };
         let effective = [base, archive_due, deferred_due]
             .into_iter()
             .flatten()
             .min();
-        Ok((effective, rows))
+        Ok(EffectiveWakeup {
+            effective,
+            archive_rows,
+            deferred_due: loaded_deferred_due,
+        })
     }
 
     fn wakeup_context(&self) -> Option<WakeupContext> {
@@ -863,17 +967,18 @@ impl PostgresStore {
             let Some(base) = (context.base)(now) else {
                 return Ok(ArchiveLedgerWakeup::default());
             };
-            let (effective, rows) = self.effective_wakeup(&mut tx.exec(), base, now).await?;
+            let wakeup = self.effective_wakeup(&mut tx.exec(), base, now).await?;
             let persisted = {
                 let mut exec = tx.exec();
                 persisted_wakeup_in_tx(&mut exec).await?
             };
-            if persisted != effective {
-                cluster::write_next_wakeup(tx, effective).await?;
+            if persisted != wakeup.effective {
+                cluster::write_next_wakeup(tx, wakeup.effective).await?;
             }
             Ok(ArchiveLedgerWakeup {
-                wrote: Some(effective),
-                rows,
+                wrote: Some(wakeup.effective),
+                rows: wakeup.archive_rows,
+                deferred_due: wakeup.deferred_due,
             })
         }
         .await;
@@ -894,10 +999,8 @@ impl PostgresStore {
     ) -> Result<(), SqlError> {
         if let Err(error) = tx.commit().await {
             self.invalidate_archive_wakeup_rows();
-            *self
-                .last_persisted_wakeup
-                .lock()
-                .expect("wakeup cache lock") = None;
+            self.invalidate_deferred_wake_due();
+            self.invalidate_wakeup_cache();
             return Err(SqlError::CommitUnknown(format!(
                 "PostgreSQL archive ledger COMMIT failed: {error}"
             )));
@@ -907,6 +1010,9 @@ impl PostgresStore {
         // read observes the database's real state.
         if let Some(rows) = wakeup.rows {
             self.remember_archive_wakeup_rows(rows);
+        }
+        if let Some(due) = wakeup.deferred_due {
+            self.remember_deferred_wake_due(due);
         }
         if let Some(value) = wakeup.wrote {
             *self
@@ -944,15 +1050,18 @@ impl PostgresStore {
 
         let mut wrote_wakeup: Option<Option<Timestamp>> = None;
         let mut archive_rows = None;
+        let mut deferred_due = None;
         if let Some(plan) = &planned.plan {
             // The archive due joins the one authoritative wakeup calculation
             // instead of writing `space_next_wakeups` behind the projection's
             // back. With archiving off this is the plan's own deadline.
             let base_wakeup = plan.next_wakeup_at();
-            let (desired_wakeup, rows) = self
+            let wakeup = self
                 .effective_wakeup(&mut tx.exec(), base_wakeup, Timestamp::now())
                 .await?;
-            archive_rows = rows;
+            let desired_wakeup = wakeup.effective;
+            archive_rows = wakeup.archive_rows;
+            deferred_due = wakeup.deferred_due;
             let should_write_wakeup = plan.wakeup_affected()
                 || *self
                     .last_persisted_wakeup
@@ -971,16 +1080,17 @@ impl PostgresStore {
         }
         if planned.plan.is_some() {
             if let Err(error) = tx.commit().await {
-                *self
-                    .last_persisted_wakeup
-                    .lock()
-                    .expect("wakeup cache lock") = None;
+                self.invalidate_deferred_wake_due();
+                self.invalidate_wakeup_cache();
                 return Err(SqlError::CommitUnknown(format!(
                     "PostgreSQL COMMIT failed: {error}"
                 )));
             }
             if let Some(rows) = archive_rows {
                 self.remember_archive_wakeup_rows(rows);
+            }
+            if let Some(due) = deferred_due {
+                self.remember_deferred_wake_due(due);
             }
             if let Some(persisted) = wrote_wakeup {
                 *self
@@ -995,10 +1105,10 @@ impl PostgresStore {
             if let Some(rows) = archive_rows {
                 self.remember_archive_wakeup_rows(rows);
             }
-            *self
-                .last_persisted_wakeup
-                .lock()
-                .expect("wakeup cache lock") = None;
+            if let Some(due) = deferred_due {
+                self.remember_deferred_wake_due(due);
+            }
+            self.invalidate_wakeup_cache();
         }
         neha_telemetry::metrics::observe_recorded_events(&planned.result.events);
         Ok(planned)
@@ -1027,27 +1137,28 @@ impl PostgresStore {
         // Passivation must keep an archive deadline alive: a cold Space with
         // no Automation or expiry would otherwise disappear from the wake
         // scanner before its silent Workspace is due.
-        let (effective_wakeup, archive_rows) = self
+        let wakeup = self
             .effective_wakeup(&mut tx.exec(), next_wakeup_at, Timestamp::now())
             .await?;
-        cluster::write_next_wakeup(&mut tx, effective_wakeup).await?;
+        cluster::write_next_wakeup(&mut tx, wakeup.effective).await?;
         if release_lease {
             self.lease.release_in_transaction(tx.conn_mut()).await?;
         }
         if let Err(error) = tx.commit().await {
-            *self
-                .last_persisted_wakeup
-                .lock()
-                .expect("wakeup cache lock") = None;
+            self.invalidate_deferred_wake_due();
+            self.invalidate_wakeup_cache();
             return Err(error.into());
         }
-        if let Some(rows) = archive_rows {
+        if let Some(rows) = wakeup.archive_rows {
             self.remember_archive_wakeup_rows(rows);
+        }
+        if let Some(due) = wakeup.deferred_due {
+            self.remember_deferred_wake_due(due);
         }
         *self
             .last_persisted_wakeup
             .lock()
-            .expect("wakeup cache lock") = Some(effective_wakeup);
+            .expect("wakeup cache lock") = Some(wakeup.effective);
         if release_lease {
             self.lease.mark_released();
             self.closed.store(true, Ordering::SeqCst);
@@ -1167,19 +1278,20 @@ impl ArchiveStore for PostgresStore {
                 };
                 let _write = self.write_lock.lock().await;
                 let mut tx = begin_fenced(&self.pool, self.space_id, &self.lease).await?;
-                let (effective, rows) = self.effective_wakeup(&mut tx.exec(), base, now).await?;
+                let wakeup = self.effective_wakeup(&mut tx.exec(), base, now).await?;
                 let persisted = {
                     let mut exec = tx.exec();
                     persisted_wakeup_in_tx(&mut exec).await?
                 };
-                if persisted != effective {
-                    cluster::write_next_wakeup(&mut tx, effective).await?;
+                if persisted != wakeup.effective {
+                    cluster::write_next_wakeup(&mut tx, wakeup.effective).await?;
                 }
                 self.commit_archive_ledger(
                     tx,
                     ArchiveLedgerWakeup {
-                        wrote: Some(effective),
-                        rows,
+                        wrote: Some(wakeup.effective),
+                        rows: wakeup.archive_rows,
+                        deferred_due: wakeup.deferred_due,
                     },
                 )
                 .await?;
@@ -1734,7 +1846,179 @@ impl ProcessStore for PostgresStore {
 }
 
 impl DeferredWakeStore for PostgresStore {
-    common_deferred_wake_methods!();
+    common_deferred_wake_read_methods!();
+
+    fn upsert_deferred_wake(
+        &self,
+        row: deferred_wake::DeferredWakeRow,
+    ) -> BoxFuture<'_, Result<(), StoreError>> {
+        Box::pin(async move {
+            self.serialized_deferred_wake_mutator(
+                move |mut exec| {
+                    Box::pin(
+                        async move { deferred_wake::upsert_deferred_wake(&mut exec, &row).await },
+                    )
+                },
+                |()| true,
+            )
+            .await
+            .map_err(StoreError::from)
+        })
+    }
+
+    fn claim_due_deferred_wake(
+        &self,
+        bot: Id,
+        chat: Id,
+        thread: Option<Id>,
+        expected_due_at: neha::time::Timestamp,
+        now: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<Option<deferred_wake::DeferredWakeRow>, StoreError>> {
+        Box::pin(async move {
+            self.serialized_deferred_wake_mutator(
+                move |mut exec| {
+                    Box::pin(async move {
+                        deferred_wake::claim_due_deferred_wake(
+                            &mut exec,
+                            bot,
+                            chat,
+                            thread,
+                            expected_due_at,
+                            now,
+                        )
+                        .await
+                    })
+                },
+                Option::is_some,
+            )
+            .await
+            .map_err(StoreError::from)
+        })
+    }
+
+    fn restore_claimed_deferred_wake(
+        &self,
+        bot: Id,
+        chat: Id,
+        thread: Option<Id>,
+        expected_due_at: neha::time::Timestamp,
+        claimed_at: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async move {
+            self.serialized_deferred_wake_mutator(
+                move |mut exec| {
+                    Box::pin(async move {
+                        deferred_wake::restore_claimed_deferred_wake(
+                            &mut exec,
+                            bot,
+                            chat,
+                            thread,
+                            expected_due_at,
+                            claimed_at,
+                        )
+                        .await
+                    })
+                },
+                |restored| *restored,
+            )
+            .await
+            .map_err(StoreError::from)
+        })
+    }
+
+    fn cancel_pending_deferred_wakes(
+        &self,
+        chat: Id,
+        thread: Option<Id>,
+        bot: Option<Id>,
+        exclude_origin_run: Option<Id>,
+        now: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<u64, StoreError>> {
+        Box::pin(async move {
+            self.serialized_deferred_wake_mutator(
+                move |mut exec| {
+                    Box::pin(async move {
+                        deferred_wake::cancel_pending_deferred_wakes(
+                            &mut exec,
+                            chat,
+                            thread,
+                            bot,
+                            exclude_origin_run,
+                            now,
+                        )
+                        .await
+                    })
+                },
+                |count| *count > 0,
+            )
+            .await
+            .map_err(StoreError::from)
+        })
+    }
+
+    fn reset_deferred_wakes_for_scope(
+        &self,
+        chat: Id,
+        thread: Option<Id>,
+    ) -> BoxFuture<'_, Result<u64, StoreError>> {
+        Box::pin(async move {
+            self.serialized_deferred_wake_mutator(
+                move |mut exec| {
+                    Box::pin(async move {
+                        deferred_wake::reset_deferred_wakes_for_scope(&mut exec, chat, thread).await
+                    })
+                },
+                |count| *count > 0,
+            )
+            .await
+            .map_err(StoreError::from)
+        })
+    }
+
+    fn delete_deferred_wakes_for_chat(&self, chat: Id) -> BoxFuture<'_, Result<u64, StoreError>> {
+        Box::pin(async move {
+            self.serialized_deferred_wake_mutator(
+                move |mut exec| {
+                    Box::pin(async move {
+                        deferred_wake::delete_deferred_wakes_for_chat(&mut exec, chat).await
+                    })
+                },
+                |count| *count > 0,
+            )
+            .await
+            .map_err(StoreError::from)
+        })
+    }
+
+    fn delete_deferred_wakes_for_bot(&self, bot: Id) -> BoxFuture<'_, Result<u64, StoreError>> {
+        Box::pin(async move {
+            self.serialized_deferred_wake_mutator(
+                move |mut exec| {
+                    Box::pin(async move {
+                        deferred_wake::delete_deferred_wakes_for_bot(&mut exec, bot).await
+                    })
+                },
+                |count| *count > 0,
+            )
+            .await
+            .map_err(StoreError::from)
+        })
+    }
+
+    fn delete_deferred_wakes_for_user(&self, user: Id) -> BoxFuture<'_, Result<u64, StoreError>> {
+        Box::pin(async move {
+            self.serialized_deferred_wake_mutator(
+                move |mut exec| {
+                    Box::pin(async move {
+                        deferred_wake::delete_deferred_wakes_for_user(&mut exec, user).await
+                    })
+                },
+                |count| *count > 0,
+            )
+            .await
+            .map_err(StoreError::from)
+        })
+    }
 }
 
 impl ChannelStore for PostgresStore {
@@ -7985,5 +8269,165 @@ mod runtime_read_tests {
         .unwrap();
         tx.commit().await.unwrap();
         assert_eq!(stored_min, None);
+    }
+
+    #[tokio::test]
+    async fn deferred_wake_due_is_cached_and_invalidated_by_mutators() {
+        use std::sync::Arc;
+
+        use neha::record::{Author, EventDraft, EventKind};
+        use neha::time::Timestamp;
+        use neha_record::store::deferred_wake::{DeferredWakeRow, DeferredWakeStatus};
+
+        use super::PostgresStore;
+        use crate::store::{AppendRequest, DeferredWakeStore, ProjectedStore};
+
+        let Some(url) = crate::postgres::test_database_url() else {
+            eprintln!(
+                "skipping PostgreSQL deferred wake cache test: NEHA_TEST_DATABASE_URL is not set"
+            );
+            return;
+        };
+        let (pool, _schema) = test_pool_shared_space(&url).await.unwrap();
+        let space = Id::new();
+        let pg = Arc::new(PostgresStore::open((*pool).clone(), space).await.unwrap());
+        let projected = ProjectedStore::open_with_clock(
+            pg.clone(),
+            std::sync::Arc::new(crate::store::SystemClock),
+        )
+        .await
+        .unwrap();
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+
+        // First planned append misses the deferred-wake cache once and caches `None`.
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "dw-cache:setup".to_owned(),
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({"computer": computer, "owner": owner, "kind": "hosted", "workspace": "/tmp"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({"bot": bot, "owner": owner, "name": "Scout", "computer": computer, "chat": chat}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": chat, "owner": owner, "bot": bot}),
+                    ),
+                ],
+            ))
+            .await
+            .unwrap();
+        let after_first = pg.deferred_wake_wakeup_reads();
+        assert_eq!(after_first, 1);
+
+        // Subsequent appends hit the cached `None` without querying `deferred_wakes`.
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "dw-cache:msg1".to_owned(),
+                vec![EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": Id::new(), "chat": chat, "text": "hi"}),
+                )],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(pg.deferred_wake_wakeup_reads(), after_first);
+
+        // Upserting a pending deferred wake invalidates both caches and nudges
+        // `space_next_wakeups`.
+        let now = Timestamp::now();
+        let due = Timestamp::from_microseconds(now.as_microseconds() + 120_000_000).unwrap();
+        pg.upsert_deferred_wake(DeferredWakeRow {
+            bot_id: bot,
+            chat_id: chat,
+            thread_id: None,
+            acting_user_id: owner,
+            origin_run_id: Id::new(),
+            origin_message_id: Id::new(),
+            origin_automation_id: None,
+            origin_attended: true,
+            externally_tainted: false,
+            reason: "check build".to_owned(),
+            due_at: Some(due),
+            consecutive_wakes: 0,
+            status: DeferredWakeStatus::Pending,
+            created_at: now,
+            updated_at: now,
+        })
+        .await
+        .unwrap();
+        assert_eq!(
+            crate::postgres::cluster::next_wakeup(&pool, space)
+                .await
+                .unwrap(),
+            Some(due)
+        );
+        assert!(pg.cached_deferred_wake_due().is_none());
+
+        // Next append reloads the cache once (`Some(due)`), then caches it.
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "dw-cache:msg2".to_owned(),
+                vec![EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": Id::new(), "chat": chat, "text": "waiting"}),
+                )],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(pg.deferred_wake_wakeup_reads(), after_first + 1);
+        assert_eq!(pg.cached_deferred_wake_due(), Some(Some(due)));
+
+        // Cancelling invalidates both caches so the next append clears stale
+        // `space_next_wakeups`.
+        let cancelled = pg
+            .cancel_pending_deferred_wakes(chat, None, Some(bot), None, now)
+            .await
+            .unwrap();
+        assert_eq!(cancelled, 1);
+        assert!(pg.cached_deferred_wake_due().is_none());
+
+        projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "dw-cache:msg3".to_owned(),
+                vec![EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({"message": Id::new(), "chat": chat, "text": "cancelled"}),
+                )],
+            ))
+            .await
+            .unwrap();
+        assert_eq!(pg.deferred_wake_wakeup_reads(), after_first + 2);
+        assert_eq!(
+            crate::postgres::cluster::next_wakeup(&pool, space)
+                .await
+                .unwrap(),
+            None
+        );
+
+        projected.checkpoint().await.unwrap();
+        drop(projected);
+        pool.close().await;
     }
 }

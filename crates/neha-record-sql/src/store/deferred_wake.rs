@@ -125,19 +125,27 @@ pub async fn upsert_deferred_wake(
         && row.status == DeferredWakeStatus::Pending
         && let Some(due_at) = row.due_at
     {
-        let mut wake_q = exec.sql();
-        wake_q
-            .push("INSERT INTO space_next_wakeups (")
-            .push_space_col()
-            .push("next_due_at) VALUES (")
-            .bind_space_col()
-            .bind(due_at.as_microseconds())
-            .push(
-                ") ON CONFLICT (space_id) DO UPDATE SET \
-                   next_due_at = LEAST(space_next_wakeups.next_due_at, excluded.next_due_at)",
-            );
-        exec.execute(wake_q).await?;
+        nudge_postgres_space_wakeup(exec, due_at).await?;
     }
+    Ok(())
+}
+
+async fn nudge_postgres_space_wakeup(
+    exec: &mut DbExec<'_>,
+    due_at: Timestamp,
+) -> Result<(), StoreError> {
+    let mut wake_q = exec.sql();
+    wake_q
+        .push("INSERT INTO space_next_wakeups (")
+        .push_space_col()
+        .push("next_due_at) VALUES (")
+        .bind_space_col()
+        .bind(due_at.as_microseconds())
+        .push(
+            ") ON CONFLICT (space_id) DO UPDATE SET \
+               next_due_at = LEAST(space_next_wakeups.next_due_at, excluded.next_due_at)",
+        );
+    exec.execute(wake_q).await?;
     Ok(())
 }
 
@@ -203,6 +211,24 @@ pub async fn pending_deferred_wakes_for_chat(
         .push("chat_id = ")
         .bind(chat)
         .push(" AND status = 'pending' ORDER BY due_at ASC, bot_id ASC");
+    exec.fetch_all(q)
+        .await?
+        .into_iter()
+        .map(|r| from_row(&r))
+        .collect()
+}
+
+/// Lists all `Pending` deferred wakes across this Space (indexed by
+/// `deferred_wakes_due`).
+pub async fn pending_deferred_wakes_all(
+    exec: &mut DbExec<'_>,
+) -> Result<Vec<DeferredWakeRow>, StoreError> {
+    let mut q = exec.sql();
+    q.push("SELECT ")
+        .push(COLUMNS)
+        .push(" FROM deferred_wakes WHERE ")
+        .where_space()
+        .push("status = 'pending' ORDER BY due_at ASC, bot_id ASC, chat_id ASC, thread_key ASC");
     exec.fetch_all(q)
         .await?
         .into_iter()
@@ -297,6 +323,41 @@ pub async fn claim_due_deferred_wake(
         return Ok(None);
     }
     deferred_wake(exec, bot, chat, thread).await
+}
+
+/// Conditionally restores one just-claimed deferred wake back to `Pending`
+/// when `RunQueued` append fails. Matches only while the row is still `Fired`
+/// at `claimed_at`, so a newer reschedule, cancel, or reset is never clobbered.
+pub async fn restore_claimed_deferred_wake(
+    exec: &mut DbExec<'_>,
+    bot: Id,
+    chat: Id,
+    thread: Option<Id>,
+    expected_due_at: Timestamp,
+    claimed_at: Timestamp,
+) -> Result<bool, StoreError> {
+    let key = thread_key(thread);
+    let mut q = exec.sql();
+    q.push("UPDATE deferred_wakes SET status = 'pending', due_at = ")
+        .bind(expected_due_at.as_microseconds())
+        .push(
+            ", consecutive_wakes = CASE WHEN consecutive_wakes > 0 THEN consecutive_wakes - 1 ELSE 0 END \
+             WHERE ",
+        )
+        .where_space()
+        .push("bot_id = ")
+        .bind(bot)
+        .push(" AND chat_id = ")
+        .bind(chat)
+        .push(" AND thread_key = ")
+        .bind(key.as_str())
+        .push(" AND status = 'fired' AND updated_at = ")
+        .bind(claimed_at.as_microseconds());
+    let updated = exec.execute(q).await?;
+    if updated > 0 && exec.dialect().is_postgres() {
+        nudge_postgres_space_wakeup(exec, expected_due_at).await?;
+    }
+    Ok(updated > 0)
 }
 
 /// Cancels `Pending` deferred wakes in `(chat, thread)` (optionally narrowed to

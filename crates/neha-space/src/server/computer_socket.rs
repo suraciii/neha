@@ -1500,6 +1500,8 @@ async fn handle_computer_socket(
     let (session_events, session_receiver) = mpsc::channel::<neha_bot::process_events::PendingEvent>(
         neha_bot::process_events::EVENT_QUEUE,
     );
+    const MAX_OFF_QUEUE_EXIT_TASKS: usize = 16;
+    let off_queue_exits = Arc::new(tokio::sync::Semaphore::new(MAX_OFF_QUEUE_EXIT_TASKS));
     let mut session_worker = tokio::spawn({
         let scope = neha_bot::process_events::EventScope::from_deps(&server.run_deps());
         let generation = generation.clone();
@@ -1672,24 +1674,38 @@ async fn handle_computer_socket(
                             // An exit is the one event whose loss would strand a
                             // durable row as running. The read loop must still
                             // not await a write, so the exit is applied by a
-                            // spawned task instead of being dropped: the socket
-                            // stays responsive, and the durable state is not
-                            // left waiting for the next calibration sweep.
-                            tracing::warn!(
-                                target: "neha::process",
-                                event = "process.event_queue_full",
-                                computer = %computer,
-                                "a Computer's session event queue is full; applying the exit off-queue"
-                            );
-                            let scope = neha_bot::process_events::EventScope::from_deps(
-                                &server.run_deps(),
-                            );
-                            tokio::spawn(async move {
-                                neha_bot::process_events::apply_exit_off_queue(
-                                    scope, computer, ended,
-                                )
-                                .await;
-                            });
+                            // bounded off-queue task instead of being dropped;
+                            // if all off-queue permits are busy, the calibration
+                            // sweep reconciles without unbounded fan-out.
+                            match Arc::clone(&off_queue_exits).try_acquire_owned() {
+                                Ok(permit) => {
+                                    tracing::warn!(
+                                        target: "neha::process",
+                                        event = "process.event_queue_full",
+                                        computer = %computer,
+                                        "a Computer's session event queue is full; applying the exit off-queue"
+                                    );
+                                    let scope = neha_bot::process_events::EventScope::from_deps(
+                                        &server.run_deps(),
+                                    );
+                                    tokio::spawn(async move {
+                                        let _permit = permit;
+                                        neha_bot::process_events::apply_exit_off_queue(
+                                            scope, computer, ended,
+                                        )
+                                        .await;
+                                    });
+                                }
+                                Err(_) => {
+                                    tracing::warn!(
+                                        target: "neha::process",
+                                        event = "process.event_off_queue_saturated",
+                                        computer = %computer,
+                                        limit = MAX_OFF_QUEUE_EXIT_TASKS,
+                                        "a Computer's off-queue exit tasks are saturated; deferring reconciliation to the calibration sweep"
+                                    );
+                                }
+                            }
                         }
                     }
                     Ok(DeviceFrame::ProcessWatchFired {

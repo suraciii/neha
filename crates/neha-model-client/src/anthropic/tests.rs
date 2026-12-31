@@ -1567,7 +1567,8 @@ fn anthropic_request_mixes_function_and_native_tools_but_disable_tools_suppresse
     assert_eq!(tools[1]["max_uses"], 6);
 
     native.disable_tools = true;
-    let include_native = crate::web::native_fields_enabled(&native);
+    let client = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
+    let include_native = crate::web::native_fields_enabled(&client, &native);
     let (body, _) =
         super::anthropic_body(&native, &crate::Reasoning::None, true, true, include_native);
     let body = serde_json::to_value(body).unwrap();
@@ -2835,17 +2836,10 @@ async fn anthropic_proxy_opaque_400_strips_native_and_caches_only_on_success() {
         enable_fetch: false,
         max_uses: 6,
     });
-    crate::web::clear_native_search_block(req.provider, req.base_url, req.model);
-
     let reply = client.chat(req).await.unwrap();
     assert_eq!(reply.text, "Fallback");
     assert_eq!(bodies(&recorded).len(), 2);
-    assert!(crate::web::native_search_is_blocked(
-        "anthropic-proxy-opaque",
-        &base,
-        "claude-sonnet-4"
-    ));
-    crate::web::clear_native_search_block("anthropic-proxy-opaque", &base, "claude-sonnet-4");
+    assert!(client.native_search_is_blocked("anthropic-proxy-opaque", &base, "claude-sonnet-4"));
     task.abort();
 
     // Unrelated opaque 400 (fails even after stripping native tools) must not
@@ -2871,11 +2865,10 @@ async fn anthropic_proxy_opaque_400_strips_native_and_caches_only_on_success() {
         enable_fetch: false,
         max_uses: 6,
     });
-    crate::web::clear_native_search_block(fail_req.provider, fail_req.base_url, fail_req.model);
 
     let err = client.chat(fail_req).await.unwrap_err();
     assert!(matches!(err, ModelError::Request { status: 400, .. }));
-    assert!(!crate::web::native_search_is_blocked(
+    assert!(!client.native_search_is_blocked(
         "anthropic-proxy-opaque-fail",
         &base_fail,
         "claude-sonnet-4"

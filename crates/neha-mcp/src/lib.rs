@@ -16,6 +16,7 @@ pub mod telemetry;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
 
+pub use mcp::forget_session_scope;
 pub use neha::builtin_plugins;
 pub use net::{OutboundAllowEntry, SecurityPolicy};
 

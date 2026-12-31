@@ -181,7 +181,7 @@ async fn hosted_spaces_share_only_their_http_pools() {
 
     let first_pools = neha_space::server::test_support::http_pools_for_test(&first.server);
     let second_pools = neha_space::server::test_support::http_pools_for_test(&second.server);
-    assert!(neha_space::server::test_support::model_ptr_eq_for_test(
+    assert!(!neha_space::server::test_support::model_ptr_eq_for_test(
         &first.server,
         &second.server
     ));

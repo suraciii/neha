@@ -10,8 +10,8 @@ use serde_json::{Value, json};
 
 use super::{
     NATIVE_BLOCKED_MIN_TTL, SearchBackend, WebError, WebSearchResult, WebSearchResultItem,
-    block_native_search, contains_native_rejection_phrase, dedicated_search_result_item,
-    finish_search, is_official_vendor_host, parse_native_url, successful_body, transport_error,
+    contains_native_rejection_phrase, dedicated_search_result_item, finish_search,
+    is_official_vendor_host, parse_native_url, successful_body, transport_error,
     validate_search_query,
 };
 use crate::{ModelClient, anthropic, openai_chat, openai_responses};
@@ -58,7 +58,7 @@ pub async fn deepseek_aux_search(
             || (request.protocol == ProviderProtocol::AnthropicMessages
                 && lower.contains("thinking"));
         if refused_field && contains_native_rejection_phrase(&lower) {
-            block_native_search(
+            client.block_native_search(
                 request.provider,
                 request.base_url,
                 request.model,
@@ -67,6 +67,7 @@ pub async fn deepseek_aux_search(
         }
     }
     finish_search(
+        client,
         SearchBackend::DeepSeekNativeAux,
         request.base_url,
         request.api_key,

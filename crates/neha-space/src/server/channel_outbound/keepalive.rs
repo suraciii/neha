@@ -99,6 +99,7 @@ pub(super) async fn keepalive_tick(
     server: &Arc<SpaceServer>,
     reminded: &Arc<std::sync::Mutex<HashMap<Id, i64>>>,
     now: i64,
+    deliveries: &mut tokio::task::JoinSet<()>,
 ) {
     if server.channels.ensure_loaded().await.is_err() {
         return;
@@ -162,15 +163,18 @@ pub(super) async fn keepalive_tick(
     }
     for (connection, last) in due {
         let server = Arc::clone(server);
-        let reminded = Arc::clone(reminded);
-        tokio::spawn(async move {
+        let mut reminder_guard = KeepaliveReminderGuard {
+            reminded: Arc::clone(reminded),
+            connection: connection.id,
+            last,
+            sent: false,
+        };
+        deliveries.spawn(async move {
             let Some(current) = current_connection(&server, &connection).await else {
-                forget_reminder(&reminded, connection.id, last);
                 return;
             };
             let still_due = {
                 let Ok(state) = server.state.read() else {
-                    forget_reminder(&reminded, connection.id, last);
                     return;
                 };
                 let bot = current.target_bot(&state);
@@ -193,18 +197,19 @@ pub(super) async fn keepalive_tick(
                     && keepalive_has_work(&state, current.user_id, now_micros())
             };
             if !still_due {
-                forget_reminder(&reminded, connection.id, last);
                 return;
             }
             let locale = server.channels.resolve_locale(&current, None).await;
             match send_text(&server, &current, copy::keepalive_text(locale)).await {
-                Ok(()) => tracing::debug!(
-                    target: "neha::channel",
-                    event = "channel.keepalive_sent",
-                    "a nearly expired WeChat window reminder reached the phone"
-                ),
+                Ok(()) => {
+                    reminder_guard.mark_sent();
+                    tracing::debug!(
+                        target: "neha::channel",
+                        event = "channel.keepalive_sent",
+                        "a nearly expired WeChat window reminder reached the phone"
+                    );
+                }
                 Err(error) => {
-                    forget_reminder(&reminded, connection.id, last);
                     tracing::warn!(
                         target: "neha::channel",
                         event = "channel.keepalive_failed",
@@ -217,11 +222,35 @@ pub(super) async fn keepalive_tick(
     }
 }
 
+/// Ensures a `reminded` entry inserted before spawning a keepalive delivery is
+/// cleared if the task fails, returns early, panics, or is aborted on shutdown.
+struct KeepaliveReminderGuard {
+    reminded: Arc<std::sync::Mutex<HashMap<Id, i64>>>,
+    connection: Id,
+    last: i64,
+    sent: bool,
+}
+
+impl KeepaliveReminderGuard {
+    fn mark_sent(&mut self) {
+        self.sent = true;
+    }
+}
+
+impl Drop for KeepaliveReminderGuard {
+    fn drop(&mut self) {
+        if !self.sent {
+            forget_reminder(&self.reminded, self.connection, self.last);
+        }
+    }
+}
+
 /// Clears a reminder mark when this window's send did not happen.
 fn forget_reminder(reminded: &Arc<std::sync::Mutex<HashMap<Id, i64>>>, connection: Id, last: i64) {
-    if let Ok(mut guard) = reminded.lock()
-        && guard.get(&connection) == Some(&last)
-    {
+    let mut guard = reminded
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    if guard.get(&connection) == Some(&last) {
         guard.remove(&connection);
     }
 }

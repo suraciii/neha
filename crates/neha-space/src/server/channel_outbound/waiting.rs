@@ -584,9 +584,10 @@ pub(super) async fn flush_waiting(
     server: &Arc<SpaceServer>,
     batch: &mut WaitingBatch<WaitingEntry>,
     now: i64,
+    deliveries: &mut tokio::task::JoinSet<()>,
 ) {
     for (connection_id, entries) in batch.due(now) {
-        deliver_waiting_connection(server, connection_id, entries, now).await;
+        deliver_waiting_connection(server, connection_id, entries, now, deliveries).await;
     }
 }
 
@@ -600,9 +601,10 @@ pub(super) async fn flush_escalating(
     server: &Arc<SpaceServer>,
     batch: &mut WaitingBatch<WaitingEntry>,
     now: i64,
+    deliveries: &mut tokio::task::JoinSet<()>,
 ) {
     for (connection_id, entries) in batch.due(now) {
-        deliver_waiting_connection(server, connection_id, entries, now).await;
+        deliver_waiting_connection(server, connection_id, entries, now, deliveries).await;
     }
 }
 
@@ -618,8 +620,9 @@ async fn deliver_waiting_connection(
     connection_id: Id,
     entries: Vec<WaitingEntry>,
     now: i64,
+    deliveries: &mut tokio::task::JoinSet<()>,
 ) {
-    deliver_waiting_connection_mode(server, connection_id, entries, now, true).await;
+    deliver_waiting_connection_mode(server, connection_id, entries, now, Some(deliveries)).await;
 }
 
 /// Graceful-stop variant: awaits the actual send inside the outbound task.
@@ -629,7 +632,7 @@ pub(super) async fn deliver_waiting_connection_waited(
     entries: Vec<WaitingEntry>,
     now: i64,
 ) {
-    deliver_waiting_connection_mode(server, connection_id, entries, now, false).await;
+    deliver_waiting_connection_mode(server, connection_id, entries, now, None).await;
 }
 
 async fn deliver_waiting_connection_mode(
@@ -637,7 +640,7 @@ async fn deliver_waiting_connection_mode(
     connection_id: Id,
     entries: Vec<WaitingEntry>,
     now: i64,
-    spawn: bool,
+    deliveries: Option<&mut tokio::task::JoinSet<()>>,
 ) {
     if server.channels.ensure_loaded().await.is_err() {
         return;
@@ -810,8 +813,8 @@ async fn deliver_waiting_connection_mode(
     }
     let server = Arc::clone(server);
     let connection = connection.clone();
-    if spawn {
-        tokio::spawn(deliver_waiting_task(server, connection, cards));
+    if let Some(deliveries) = deliveries {
+        deliveries.spawn(deliver_waiting_task(server, connection, cards));
     } else {
         deliver_waiting_task(server, connection, cards).await;
     }

@@ -2480,6 +2480,101 @@ async fn live_activity_surfaces_idle_in_progress_tasks_across_attention_task_lis
         find_thread(root_silent)["latest_preview"],
         json!("Dispatched background job")
     );
+
+    // 4. Scheduling a pending deferred wake on the previously idle Thread
+    // turns its live activity to `running` across ALL THREE surfaces
+    // (`attention_summary`, `task_list`, and `group_read`) WITHOUT inflating
+    // `running_processes`.
+    let now = space.plane.expiry.clock().now();
+    space
+        .plane
+        .store
+        .deferred_wakes()
+        .upsert_deferred_wake(neha_record::store::deferred_wake::DeferredWakeRow {
+            bot_id: bot,
+            chat_id: group,
+            thread_id: Some(root_silent),
+            acting_user_id: owner.id,
+            origin_run_id: Id::new(),
+            origin_message_id: root_silent,
+            origin_automation_id: None,
+            origin_attended: true,
+            externally_tainted: false,
+            reason: "check CI status".to_owned(),
+            due_at: Some(
+                neha::time::Timestamp::from_microseconds(now.as_microseconds() + 120_000_000)
+                    .unwrap(),
+            ),
+            consecutive_wakes: 0,
+            status: neha_record::store::deferred_wake::DeferredWakeStatus::Pending,
+            created_at: now,
+            updated_at: now,
+        })
+        .await
+        .unwrap();
+
+    // attention_summary excludes `task_silent` now that it has a pending wake.
+    let summary_with_wake =
+        crate::commands::attention::attention_summary(&space.context().attention_env(), &owner)
+            .await
+            .expect("attention summary succeeds");
+    assert_eq!(summary_with_wake["idle_in_progress_count"], json!(1));
+    let idle_with_wake = summary_with_wake["idle_in_progress_tasks"]
+        .as_array()
+        .unwrap();
+    assert_eq!(idle_with_wake.len(), 1);
+    assert_eq!(idle_with_wake[0]["task"], json!(task_failed));
+
+    // task_list (`list_from_bot`) marks `task_silent` as `running` while
+    // keeping `running_processes` absent (pure background-process count).
+    let listed_with_wake = crate::commands::list_from_bot(
+        space.plane.store.as_ref(),
+        &space.plane.state,
+        group,
+        owner.id,
+    )
+    .await
+    .expect("list_from_bot succeeds");
+    let silent_task_row = listed_with_wake
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["task"] == json!(task_silent))
+        .expect("task_silent present");
+    assert_eq!(silent_task_row["activity"], json!("running"));
+    assert!(
+        silent_task_row.get("running_processes").is_none(),
+        "deferred wake must not inflate running_processes in task_list: {silent_task_row:?}"
+    );
+
+    // group_read also marks `root_silent` as `running` while keeping
+    // `running_processes` absent.
+    let raw_with_wake = run_record_tool(
+        space.plane.store.backend(),
+        &space.plane.state,
+        &scope,
+        &mcp,
+        &MemoryCall::GroupRead(GroupReadCall {
+            group: None,
+            thread: None,
+            limit: 20,
+            before: None,
+        }),
+    )
+    .await
+    .expect("group_read succeeds");
+    let group_with_wake: Value = serde_json::from_str(&raw_with_wake).unwrap();
+    let silent_thread_row = group_with_wake["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["thread"] == json!(root_silent))
+        .expect("root_silent present");
+    assert_eq!(silent_thread_row["activity"], json!("running"));
+    assert!(
+        silent_thread_row.get("running_processes").is_none(),
+        "deferred wake must not inflate running_processes in group_read: {silent_thread_row:?}"
+    );
 }
 
 #[tokio::test]

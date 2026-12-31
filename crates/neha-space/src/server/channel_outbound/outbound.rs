@@ -40,6 +40,7 @@ pub fn spawn(server: Arc<SpaceServer>, mut cursor: Seq) -> JoinHandle<()> {
         let mut keepalive_interval = tokio::time::interval(KEEPALIVE_TICK);
         loop {
             tokio::select! {
+                Some(_) = outbound.deliveries.join_next(), if !outbound.deliveries.is_empty() => {}
                 received = receiver.recv() => match received {
                     Ok(event) => {
                         if event.seq <= cursor {
@@ -82,7 +83,11 @@ pub fn spawn(server: Arc<SpaceServer>, mut cursor: Seq) -> JoinHandle<()> {
                         }
                     }
                     Err(RecvError::Lagged(_)) => catch_up(&server, &mut cursor, &mut outbound).await,
-                    Err(RecvError::Closed) => break,
+                    Err(RecvError::Closed) => {
+                        outbound.deliveries.abort_all();
+                        while outbound.deliveries.join_next().await.is_some() {}
+                        break;
+                    }
                 },
                 _ = heartbeat.tick() => typing_tick(&server, &mut typing).await,
                 _ = batch_tick.tick() => {
@@ -90,21 +95,28 @@ pub fn spawn(server: Arc<SpaceServer>, mut cursor: Seq) -> JoinHandle<()> {
                     outbound
                         .waiting
                         .set_window_us(server.channels.waiting_batch_window_us());
-                    flush_waiting(&server, &mut outbound.waiting, now).await;
-                    flush_escalating(&server, &mut outbound.escalating, now).await;
-                    flush_terminal(&server, &mut outbound.terminal, now).await;
+                    flush_waiting(&server, &mut outbound.waiting, now, &mut outbound.deliveries).await;
+                    flush_escalating(&server, &mut outbound.escalating, now, &mut outbound.deliveries).await;
+                    flush_terminal(&server, &mut outbound.terminal, now, &mut outbound.deliveries).await;
                 }
                 _ = keepalive_interval.tick() => {
-                    keepalive_tick(&server, &outbound.keepalive, now_micros()).await;
+                    keepalive_tick(&server, &outbound.keepalive, now_micros(), &mut outbound.deliveries).await;
                 }
                 _ = channel_stopping.recv() => {
-                    // The Space is closing: flush the buffered cards once
-                    // within a short budget before the task is torn down.
+                    // The Space is closing: flush the buffered cards and wait
+                    // for in-flight outbound deliveries within the shutdown
+                    // budget, then abort anything still lingering before
+                    // `OutboundFlushGuard` marks the loop flushed.
                     let _ = tokio::time::timeout(
                         SHUTDOWN_FLUSH_TIMEOUT,
-                        flush_on_shutdown(&server, &mut outbound),
+                        async {
+                            flush_on_shutdown(&server, &mut outbound).await;
+                            while outbound.deliveries.join_next().await.is_some() {}
+                        },
                     )
                     .await;
+                    outbound.deliveries.abort_all();
+                    while outbound.deliveries.join_next().await.is_some() {}
                     break;
                 }
             }
@@ -149,6 +161,10 @@ struct OutboundState {
     terminal: TerminalBatch<TerminalEntry>,
     /// The `last_inbound_at` window each connection was last reminded in.
     keepalive: Arc<std::sync::Mutex<HashMap<Id, i64>>>,
+    /// In-flight outbound delivery tasks owned by this loop; reaped on
+    /// completion and drained/aborted on shutdown before `OutboundFlushGuard`
+    /// drops.
+    deliveries: tokio::task::JoinSet<()>,
 }
 
 impl OutboundState {
@@ -158,6 +174,7 @@ impl OutboundState {
             escalating: WaitingBatch::new(WAITING_ESCALATION_WINDOW_US),
             terminal: TerminalBatch::default(),
             keepalive: Arc::default(),
+            deliveries: tokio::task::JoinSet::new(),
         }
     }
 }
@@ -229,13 +246,19 @@ async fn deliver_event(server: &Arc<SpaceServer>, event: &Event, outbound: &mut 
     }
     match event.kind {
         EventKind::RunFinished => {
-            settle_run_finished_cards(server, event).await;
-            deliver_run_finished(server, event).await;
+            settle_run_finished_cards(server, event, &mut outbound.deliveries).await;
+            deliver_run_finished(server, event, &mut outbound.deliveries).await;
         }
         EventKind::ApprovalRequested | EventKind::QuestionRequested | EventKind::VaultRequested => {
             let now = now_micros();
-            flush_waiting(server, &mut outbound.waiting, now).await;
-            flush_escalating(server, &mut outbound.escalating, now).await;
+            flush_waiting(server, &mut outbound.waiting, now, &mut outbound.deliveries).await;
+            flush_escalating(
+                server,
+                &mut outbound.escalating,
+                now,
+                &mut outbound.deliveries,
+            )
+            .await;
             enqueue_waiting(
                 server,
                 event,
@@ -245,10 +268,16 @@ async fn deliver_event(server: &Arc<SpaceServer>, event: &Event, outbound: &mut 
             .await;
         }
         EventKind::RunWaiting => {
-            settle_takeover_wait(server, event).await;
+            settle_takeover_wait(server, event, &mut outbound.deliveries).await;
             let now = now_micros();
-            flush_waiting(server, &mut outbound.waiting, now).await;
-            flush_escalating(server, &mut outbound.escalating, now).await;
+            flush_waiting(server, &mut outbound.waiting, now, &mut outbound.deliveries).await;
+            flush_escalating(
+                server,
+                &mut outbound.escalating,
+                now,
+                &mut outbound.deliveries,
+            )
+            .await;
             enqueue_waiting(
                 server,
                 event,
@@ -265,19 +294,31 @@ async fn deliver_event(server: &Arc<SpaceServer>, event: &Event, outbound: &mut 
         | EventKind::VaultRequestGranted
         | EventKind::VaultDeclined
         | EventKind::CredentialExpired => {
-            settle_card_event(server, event).await;
+            settle_card_event(server, event, &mut outbound.deliveries).await;
         }
         EventKind::TaskStateChanged => {
             let now = now_micros();
-            flush_terminal(server, &mut outbound.terminal, now).await;
+            flush_terminal(
+                server,
+                &mut outbound.terminal,
+                now,
+                &mut outbound.deliveries,
+            )
+            .await;
             enqueue_terminal(server, event, &mut outbound.terminal).await;
         }
         // A pending skill_save Card waits for its owner's confirmation by
         // `#S` tag; every other Message never reaches the phone.
         EventKind::MessageAdded if is_pending_skill_save_event(event) => {
             let now = now_micros();
-            flush_waiting(server, &mut outbound.waiting, now).await;
-            flush_escalating(server, &mut outbound.escalating, now).await;
+            flush_waiting(server, &mut outbound.waiting, now, &mut outbound.deliveries).await;
+            flush_escalating(
+                server,
+                &mut outbound.escalating,
+                now,
+                &mut outbound.deliveries,
+            )
+            .await;
             enqueue_waiting(
                 server,
                 event,
@@ -298,6 +339,7 @@ async fn settle_delivered_cards<F>(
     server: &Arc<SpaceServer>,
     kind: DeliveredCardKind,
     card_id: Id,
+    deliveries: &mut tokio::task::JoinSet<()>,
     status_for: F,
 ) where
     F: Fn(ChannelLocale) -> String + Send + Sync + 'static,
@@ -326,7 +368,7 @@ async fn settle_delivered_cards<F>(
         }
         let server = Arc::clone(server);
         let status_for = Arc::clone(&status_for);
-        tokio::spawn(async move {
+        deliveries.spawn(async move {
             let _send = server.channels.lock_send(connection.id).await;
             let Some(current) = server.channels.connection(connection.id) else {
                 return;
@@ -351,7 +393,11 @@ async fn settle_delivered_cards<F>(
     }
 }
 
-async fn settle_card_event(server: &Arc<SpaceServer>, event: &Event) {
+async fn settle_card_event(
+    server: &Arc<SpaceServer>,
+    event: &Event,
+    deliveries: &mut tokio::task::JoinSet<()>,
+) {
     match event.kind {
         EventKind::ApprovalDecided => {
             if let Ok(data) =
@@ -363,6 +409,7 @@ async fn settle_card_event(server: &Arc<SpaceServer>, event: &Event) {
                     server,
                     DeliveredCardKind::Approval,
                     data.approval,
+                    deliveries,
                     move |l| copy::settled_approval_elsewhere(l, allow, lasting).to_owned(),
                 )
                 .await;
@@ -372,9 +419,13 @@ async fn settle_card_event(server: &Arc<SpaceServer>, event: &Event) {
             if let Ok(data) =
                 serde_json::from_value::<neha::record::ApprovalExpired>(event.data.clone())
             {
-                settle_delivered_cards(server, DeliveredCardKind::Approval, data.approval, |l| {
-                    copy::settled_expired(l).to_owned()
-                })
+                settle_delivered_cards(
+                    server,
+                    DeliveredCardKind::Approval,
+                    data.approval,
+                    deliveries,
+                    |l| copy::settled_expired(l).to_owned(),
+                )
                 .await;
             }
         }
@@ -390,6 +441,7 @@ async fn settle_card_event(server: &Arc<SpaceServer>, event: &Event) {
                     server,
                     DeliveredCardKind::Question,
                     data.question,
+                    deliveries,
                     move |l| copy::settled_question_elsewhere(l, skipped, answer.as_deref()),
                 )
                 .await;
@@ -399,9 +451,13 @@ async fn settle_card_event(server: &Arc<SpaceServer>, event: &Event) {
             if let Ok(data) =
                 serde_json::from_value::<neha::record::QuestionExpired>(event.data.clone())
             {
-                settle_delivered_cards(server, DeliveredCardKind::Question, data.question, |l| {
-                    copy::settled_expired(l).to_owned()
-                })
+                settle_delivered_cards(
+                    server,
+                    DeliveredCardKind::Question,
+                    data.question,
+                    deliveries,
+                    |l| copy::settled_expired(l).to_owned(),
+                )
                 .await;
             }
         }
@@ -409,9 +465,13 @@ async fn settle_card_event(server: &Arc<SpaceServer>, event: &Event) {
             if let Ok(data) = serde_json::from_value::<neha::record::VaultSaved>(event.data.clone())
                 && let Some(request) = data.request
             {
-                settle_delivered_cards(server, DeliveredCardKind::Vault, request, |l| {
-                    copy::settled_vault_elsewhere(l, true).to_owned()
-                })
+                settle_delivered_cards(
+                    server,
+                    DeliveredCardKind::Vault,
+                    request,
+                    deliveries,
+                    |l| copy::settled_vault_elsewhere(l, true).to_owned(),
+                )
                 .await;
             }
         }
@@ -419,9 +479,13 @@ async fn settle_card_event(server: &Arc<SpaceServer>, event: &Event) {
             if let Ok(data) =
                 serde_json::from_value::<neha::record::VaultRequestGranted>(event.data.clone())
             {
-                settle_delivered_cards(server, DeliveredCardKind::Vault, data.request, |l| {
-                    copy::settled_vault_elsewhere(l, true).to_owned()
-                })
+                settle_delivered_cards(
+                    server,
+                    DeliveredCardKind::Vault,
+                    data.request,
+                    deliveries,
+                    |l| copy::settled_vault_elsewhere(l, true).to_owned(),
+                )
                 .await;
             }
         }
@@ -429,9 +493,13 @@ async fn settle_card_event(server: &Arc<SpaceServer>, event: &Event) {
             if let Ok(data) =
                 serde_json::from_value::<neha::record::VaultDeclined>(event.data.clone())
             {
-                settle_delivered_cards(server, DeliveredCardKind::Vault, data.request, |l| {
-                    copy::settled_vault_elsewhere(l, false).to_owned()
-                })
+                settle_delivered_cards(
+                    server,
+                    DeliveredCardKind::Vault,
+                    data.request,
+                    deliveries,
+                    |l| copy::settled_vault_elsewhere(l, false).to_owned(),
+                )
                 .await;
             }
         }
@@ -439,9 +507,13 @@ async fn settle_card_event(server: &Arc<SpaceServer>, event: &Event) {
             if let Ok(data) =
                 serde_json::from_value::<neha::record::CredentialExpired>(event.data.clone())
             {
-                settle_delivered_cards(server, DeliveredCardKind::Vault, data.request, |l| {
-                    copy::settled_expired(l).to_owned()
-                })
+                settle_delivered_cards(
+                    server,
+                    DeliveredCardKind::Vault,
+                    data.request,
+                    deliveries,
+                    |l| copy::settled_expired(l).to_owned(),
+                )
                 .await;
             }
         }
@@ -449,7 +521,11 @@ async fn settle_card_event(server: &Arc<SpaceServer>, event: &Event) {
     }
 }
 
-async fn settle_takeover_wait(server: &Arc<SpaceServer>, event: &Event) {
+async fn settle_takeover_wait(
+    server: &Arc<SpaceServer>,
+    event: &Event,
+    deliveries: &mut tokio::task::JoinSet<()>,
+) {
     let Ok(data) = serde_json::from_value::<RunWaiting>(event.data.clone()) else {
         return;
     };
@@ -467,6 +543,7 @@ async fn settle_takeover_wait(server: &Arc<SpaceServer>, event: &Event) {
         server,
         DeliveredCardKind::ControlRequest,
         request,
+        deliveries,
         move |l| copy::settled_control_request_elsewhere(l, taken).to_owned(),
     )
     .await;
@@ -515,7 +592,11 @@ async fn delivered_card_is_still_pending(
     }
 }
 
-async fn settle_run_finished_cards(server: &Arc<SpaceServer>, event: &Event) {
+async fn settle_run_finished_cards(
+    server: &Arc<SpaceServer>,
+    event: &Event,
+    deliveries: &mut tokio::task::JoinSet<()>,
+) {
     let Ok(data) = serde_json::from_value::<RunFinished>(event.data.clone()) else {
         return;
     };
@@ -551,7 +632,7 @@ async fn settle_run_finished_cards(server: &Arc<SpaceServer>, event: &Event) {
     }
     for (kind, id) in candidates {
         if !delivered_card_is_still_pending(server, kind, id).await {
-            settle_delivered_cards(server, kind, id, |l| {
+            settle_delivered_cards(server, kind, id, deliveries, |l| {
                 copy::callback_already_settled(l).to_owned()
             })
             .await;

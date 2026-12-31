@@ -228,7 +228,10 @@ impl RedactingRuntime<'_> {
         // backend is never silently replaced, so the call fails clearly and
         // the automatic planner skips it on the next step instead.
         let backend = search_backend(resolved.provider);
-        if neha_model_client::web::is_cooling_down(backend, &resolved.base_url) {
+        if plane
+            .model
+            .is_search_cooling_down(backend, &resolved.base_url)
+        {
             return ActionResult::failed(format!(
                 "web_search failed: the {} search provider is cooling down after a recent failure; try again shortly",
                 resolved.provider_name

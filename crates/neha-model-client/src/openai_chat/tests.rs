@@ -1258,7 +1258,8 @@ fn chat_request_mixes_function_and_native_tools_but_disable_tools_suppresses_nat
     assert_eq!(tools[1]["web_search"]["search_result"], true);
 
     native.disable_tools = true;
-    let include_native = crate::web::native_fields_enabled(&native);
+    let client = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
+    let include_native = crate::web::native_fields_enabled(&client, &native);
     let body = serde_json::to_value(super::request_body(
         &native,
         &crate::Reasoning::None,
@@ -1568,17 +1569,10 @@ async fn chat_proxy_opaque_422_strips_native_and_caches_only_on_success() {
         enable_fetch: false,
         max_uses: 6,
     });
-    crate::web::clear_native_search_block(req.provider, req.base_url, req.model);
-
     let reply = client.chat(req).await.unwrap();
     assert_eq!(reply.text, "Fallback");
     assert_eq!(bodies(&recorded).len(), 2);
-    assert!(crate::web::native_search_is_blocked(
-        "chat-proxy-opaque",
-        &base,
-        "qwen3-max"
-    ));
-    crate::web::clear_native_search_block("chat-proxy-opaque", &base, "qwen3-max");
+    assert!(client.native_search_is_blocked("chat-proxy-opaque", &base, "qwen3-max"));
     task.abort();
 
     // Unrelated opaque 422 (fails even after stripping `enable_search`) must
@@ -1604,14 +1598,9 @@ async fn chat_proxy_opaque_422_strips_native_and_caches_only_on_success() {
         enable_fetch: false,
         max_uses: 6,
     });
-    crate::web::clear_native_search_block(fail_req.provider, fail_req.base_url, fail_req.model);
 
     let err = client.chat(fail_req).await.unwrap_err();
     assert!(matches!(err, ModelError::Request { status: 422, .. }));
-    assert!(!crate::web::native_search_is_blocked(
-        "chat-proxy-opaque-fail",
-        &base_fail,
-        "qwen3-max"
-    ));
+    assert!(!client.native_search_is_blocked("chat-proxy-opaque-fail", &base_fail, "qwen3-max"));
     task_fail.abort();
 }

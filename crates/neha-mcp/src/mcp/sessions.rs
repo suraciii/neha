@@ -114,6 +114,29 @@ pub(super) fn evict_expired(now: Instant) {
     evict_expired_in(sessions(), now);
 }
 
+/// Immediately drops every cached MCP session belonging to one ended Run scope
+/// so its credentials do not linger until the idle reaper sweep.
+pub fn forget_session_scope(scope: Id) {
+    forget_session_scope_in(sessions(), scope);
+}
+
+fn forget_session_scope_in(cache: &Mutex<Vec<CachedSession>>, scope: Id) {
+    let removed = {
+        let mut sessions = cache.lock().unwrap_or_else(|error| error.into_inner());
+        let mut removed = Vec::new();
+        let mut index = 0;
+        while index < sessions.len() {
+            if sessions[index].key.scope == scope {
+                removed.push(sessions.swap_remove(index));
+            } else {
+                index += 1;
+            }
+        }
+        removed
+    };
+    drop(removed);
+}
+
 /// Starts the process-wide idle-session reaper once.
 ///
 /// The reaper is a named OS thread rather than a Tokio task, so the sweep
@@ -288,5 +311,23 @@ mod tests {
         assert_eq!(remaining.len(), 1, "only the idle entry is dropped");
         assert_eq!(remaining[0].key.scope, fresh_scope);
         assert_ne!(remaining[0].key.scope, stale_scope);
+    }
+
+    #[test]
+    fn forget_session_scope_drops_only_entries_for_the_ended_run() {
+        let now = Instant::now();
+        let ended = Id::new();
+        let other = Id::new();
+        let cache = Mutex::new(vec![
+            cached(ended, now),
+            cached(other, now),
+            cached(ended, now),
+        ]);
+
+        forget_session_scope_in(&cache, ended);
+
+        let remaining = cache.lock().unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].key.scope, other);
     }
 }

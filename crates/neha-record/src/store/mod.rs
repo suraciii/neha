@@ -890,6 +890,13 @@ pub trait DeferredWakeStore: Send + Sync {
         Box::pin(async { Ok(Vec::new()) })
     }
 
+    /// Lists all `Pending` deferred wakes across the Space.
+    fn pending_deferred_wakes_all(
+        &self,
+    ) -> BoxFuture<'_, Result<Vec<DeferredWakeRow>, StoreError>> {
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
     /// Lists all `Pending` deferred wakes across the Space whose `due_at <= now`.
     fn due_deferred_wakes(
         &self,
@@ -930,6 +937,23 @@ pub trait DeferredWakeStore: Send + Sync {
     ) -> BoxFuture<'_, Result<Option<DeferredWakeRow>, StoreError>> {
         let _ = (bot, chat, thread, expected_due_at, now);
         Box::pin(async { Ok(None) })
+    }
+
+    /// Conditionally restores one just-claimed deferred wake back to `Pending`
+    /// with its prior `due_at` and decremented `consecutive_wakes` when
+    /// `RunQueued` append fails. Matches only while the row is still `Fired`
+    /// at `claimed_at`, so a newer reschedule, cancel, or reset is never
+    /// clobbered. Returns `true` when the row was restored.
+    fn restore_claimed_deferred_wake(
+        &self,
+        bot: Id,
+        chat: Id,
+        thread: Option<Id>,
+        expected_due_at: neha::time::Timestamp,
+        claimed_at: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+        let _ = (bot, chat, thread, expected_due_at, claimed_at);
+        Box::pin(async { Ok(false) })
     }
 
     /// Cancels `Pending` deferred wakes in `(chat, thread)` (optionally

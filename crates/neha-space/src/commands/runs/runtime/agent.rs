@@ -820,18 +820,9 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                             delay_seconds,
                             reason,
                         } => {
-                            let ctx = ViewCardScrubContext {
-                                state: self.state,
-                                store: self.store,
-                                secrets: self.secrets,
-                                plane: self.plane,
-                                run_secret: self.secret.as_deref(),
-                                computer: self.computer,
-                                extra_computers: Vec::new(),
-                                extra_prefixes: Vec::new(),
-                                bot: self.bot,
-                                acting: self.acting,
-                                run: self.run,
+                            let ctx = match self.view_card_scrub_context(log.chat) {
+                                Ok(ctx) => ctx,
+                                Err(error) => return Ok(ActionResult::failed(error)),
                             };
                             match verify_deferred_wake_reason_for_run(ctx, &reason).await {
                                 Ok(verified) => neha_loop::tools::ScheduleWakeCall::Schedule {
@@ -1198,6 +1189,58 @@ impl RunActionRuntime for RedactingRuntime<'_> {
 const MAX_VIEW_CARDS_PER_RUN: usize = 2;
 
 impl RedactingRuntime<'_> {
+    /// Builds the shared redaction context for Cards, Widgets, and deferred
+    /// wake reasons, snapshotting granted Computers and local pinned
+    /// workspaces before taking `state` so the two locks are never held
+    /// simultaneously.
+    fn view_card_scrub_context(&self, chat: Id) -> Result<ViewCardScrubContext<'_>, String> {
+        let (extra_computers, pinned_candidates) = {
+            let Ok(granted) = self.granted.lock() else {
+                return Err("granted computer lock".to_owned());
+            };
+            let mut computers = Vec::with_capacity(granted.len());
+            let mut candidates = Vec::with_capacity(granted.len() + 1);
+            if let Some(pinned) = self.inner.pinned_workspace() {
+                candidates.push((self.computer, pinned));
+            }
+            for (&computer, (_, runtime)) in granted.iter() {
+                computers.push(computer);
+                if let Some(pinned) = runtime.pinned_workspace() {
+                    candidates.push((computer, pinned));
+                }
+            }
+            (computers, candidates)
+        };
+        let extra_prefixes = {
+            let Ok(state) = self.state.read() else {
+                return Err("the Space state is locked".to_owned());
+            };
+            let shared_container = state.is_threaded_container(chat);
+            pinned_candidates
+                .into_iter()
+                .filter_map(|(computer, pinned)| {
+                    let hide = state.computers.get(&computer).is_none_or(|comp| {
+                        comp.kind == "local" && (comp.owner != self.acting || shared_container)
+                    });
+                    hide.then_some(pinned)
+                })
+                .collect()
+        };
+        Ok(ViewCardScrubContext {
+            state: self.state,
+            store: self.store,
+            secrets: self.secrets,
+            plane: self.plane,
+            run_secret: self.secret.as_deref(),
+            computer: self.computer,
+            extra_computers,
+            extra_prefixes,
+            bot: self.bot,
+            acting: self.acting,
+            run: self.run,
+        })
+    }
+
     /// Stages one validated, secret-scrubbed declarative view Card for this Run.
     ///
     /// Available to every non-Subagent Bot across Chats, Groups, and Boards;
@@ -1232,58 +1275,11 @@ impl RedactingRuntime<'_> {
                 .flatten();
             (run.seq, thread, state.automation_of(run))
         };
-        // Snapshot granted Computers and pinned workspaces before acquiring the
-        // State read lock so we never hold `granted` and `state` simultaneously.
-        let (extra_computers, pinned_candidates) = {
-            let Ok(granted) = self.granted.lock() else {
-                return ActionResult::failed("granted computer lock".to_owned());
-            };
-            let mut computers = Vec::with_capacity(granted.len());
-            let mut candidates = Vec::with_capacity(granted.len() + 1);
-            if let Some(pinned) = self.inner.pinned_workspace() {
-                candidates.push((self.computer, pinned));
-            }
-            for (&computer, (_, runtime)) in granted.iter() {
-                computers.push(computer);
-                if let Some(pinned) = runtime.pinned_workspace() {
-                    candidates.push((computer, pinned));
-                }
-            }
-            (computers, candidates)
+        let scrub_ctx = match self.view_card_scrub_context(log.chat) {
+            Ok(ctx) => ctx,
+            Err(error) => return ActionResult::failed(error),
         };
-        let extra_prefixes = {
-            let Ok(state) = self.state.read() else {
-                return ActionResult::failed("the Space state is locked".to_owned());
-            };
-            let shared_container = state.is_threaded_container(log.chat);
-            pinned_candidates
-                .into_iter()
-                .filter_map(|(computer, pinned)| {
-                    let hide = state.computers.get(&computer).is_none_or(|comp| {
-                        comp.kind == "local" && (comp.owner != self.acting || shared_container)
-                    });
-                    hide.then_some(pinned)
-                })
-                .collect()
-        };
-        let input = match scrub_view_card_for_run(
-            ViewCardScrubContext {
-                state: self.state,
-                store: self.store,
-                secrets: self.secrets,
-                plane: self.plane,
-                run_secret: self.secret.as_deref(),
-                computer: self.computer,
-                extra_computers,
-                extra_prefixes,
-                bot: self.bot,
-                acting: self.acting,
-                run: self.run,
-            },
-            arguments,
-        )
-        .await
-        {
+        let input = match scrub_view_card_for_run(scrub_ctx, arguments).await {
             Ok(scrubbed) => scrubbed,
             Err(error) => return ActionResult::failed(error),
         };
@@ -1441,57 +1437,11 @@ impl RedactingRuntime<'_> {
             (run.seq, thread, state.automation_of(run))
         };
 
-        let (extra_computers, pinned_candidates) = {
-            let Ok(granted) = self.granted.lock() else {
-                return ActionResult::failed("granted computer lock".to_owned());
-            };
-            let mut computers = Vec::with_capacity(granted.len());
-            let mut candidates = Vec::with_capacity(granted.len() + 1);
-            if let Some(pinned) = self.inner.pinned_workspace() {
-                candidates.push((self.computer, pinned));
-            }
-            for (&computer, (_, runtime)) in granted.iter() {
-                computers.push(computer);
-                if let Some(pinned) = runtime.pinned_workspace() {
-                    candidates.push((computer, pinned));
-                }
-            }
-            (computers, candidates)
+        let scrub_ctx = match self.view_card_scrub_context(log.chat) {
+            Ok(ctx) => ctx,
+            Err(error) => return ActionResult::failed(error),
         };
-        let extra_prefixes = {
-            let Ok(state) = self.state.read() else {
-                return ActionResult::failed("the Space state is locked".to_owned());
-            };
-            let shared_container = state.is_threaded_container(log.chat);
-            pinned_candidates
-                .into_iter()
-                .filter_map(|(computer, pinned)| {
-                    let hide = state.computers.get(&computer).is_none_or(|comp| {
-                        comp.kind == "local" && (comp.owner != self.acting || shared_container)
-                    });
-                    hide.then_some(pinned)
-                })
-                .collect()
-        };
-
-        let scrubbed = match scrub_widget_for_run(
-            ViewCardScrubContext {
-                state: self.state,
-                store: self.store,
-                secrets: self.secrets,
-                plane: self.plane,
-                run_secret: self.secret.as_deref(),
-                computer: self.computer,
-                extra_computers,
-                extra_prefixes,
-                bot: self.bot,
-                acting: self.acting,
-                run: self.run,
-            },
-            arguments,
-        )
-        .await
-        {
+        let scrubbed = match scrub_widget_for_run(scrub_ctx, arguments).await {
             Ok(scrubbed) => scrubbed,
             Err(error) => return ActionResult::failed(error),
         };

@@ -1419,6 +1419,14 @@ pub(crate) async fn list_tasks_with_live_from_bot(
             *bg_counts.entry(thread).or_insert(0) += 1;
         }
     }
+    let wake_threads: std::collections::HashSet<Id> = store
+        .deferred_wakes()
+        .pending_deferred_wakes_for_chat(group)
+        .await
+        .map_err(store_error)?
+        .into_iter()
+        .filter_map(|row| row.thread_id)
+        .collect();
     let run_signals = {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
         group_read(&state, group, acting)?;
@@ -1428,10 +1436,12 @@ pub(crate) async fn list_tasks_with_live_from_bot(
     for snapshot in snapshots {
         let thread_id = snapshot.thread.id;
         let bg = bg_counts.get(&thread_id).copied().unwrap_or(0);
+        let has_deferred_wake = wake_threads.contains(&thread_id);
         let (activity, waiting_kind) = neha_record::state::derive_live_activity(
             run_signals.get(&thread_id).copied(),
             snapshot.status,
             bg,
+            has_deferred_wake,
         );
         let fallback = neha::entity_ref::sanitize_display_text(
             &snapshot.thread.preview,

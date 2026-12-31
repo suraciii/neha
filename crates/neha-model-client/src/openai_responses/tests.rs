@@ -1499,7 +1499,8 @@ fn responses_request_mixes_function_and_native_tools_but_disable_tools_suppresse
     assert!(tools[1].get("max_tool_calls").is_none());
 
     native.disable_tools = true;
-    let include_native = crate::web::native_fields_enabled(&native);
+    let client = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
+    let include_native = crate::web::native_fields_enabled(&client, &native);
     let body = serde_json::to_value(super::responses_body(
         &native,
         &crate::Reasoning::None,
@@ -1730,8 +1731,6 @@ async fn responses_proxy_drops_max_tool_calls_but_keeps_web_search() {
         enable_fetch: false,
         max_uses: 6,
     });
-    crate::web::clear_native_search_block(request.provider, request.base_url, request.model);
-
     let reply = client.chat(request).await.unwrap();
     assert_eq!(reply.text, "Searched");
     let bodies = bodies(&recorded);
@@ -1747,7 +1746,7 @@ async fn responses_proxy_drops_max_tool_calls_but_keeps_web_search() {
         "web_search must survive when only max_tool_calls is rejected"
     );
     assert!(
-        !crate::web::native_search_is_blocked("proxy-max-tool-calls", &base, "gpt-6.2-sol"),
+        !client.native_search_is_blocked("proxy-max-tool-calls", &base, "gpt-6.2-sol"),
         "dropping max_tool_calls must not block native web_search"
     );
     task.abort();
@@ -1813,15 +1812,13 @@ async fn responses_proxy_opaque_400_strips_native_caches_on_success_and_never_po
         });
         req
     };
-    crate::web::clear_native_search_block("proxy-opaque-ok", &base, "gpt-6.2-sol");
-
     let first = client
         .chat(make_req("proxy-opaque-ok", &base))
         .await
         .unwrap();
     assert_eq!(first.text, "Fallback");
     assert!(
-        crate::web::native_search_is_blocked("proxy-opaque-ok", &base, "gpt-6.2-sol"),
+        client.native_search_is_blocked("proxy-opaque-ok", &base, "gpt-6.2-sol"),
         "a successful stripped retry remembers the refusal"
     );
     let count_after_first = bodies(&recorded).len();
@@ -1834,7 +1831,6 @@ async fn responses_proxy_opaque_400_strips_native_caches_on_success_and_never_po
         .unwrap();
     assert_eq!(second.text, "Fallback");
     assert_eq!(bodies(&recorded).len(), count_after_first + 1);
-    crate::web::clear_native_search_block("proxy-opaque-ok", &base, "gpt-6.2-sol");
     task.abort();
 
     // 2. Proxy returns an opaque 400 even after stripping native fields ->
@@ -1851,7 +1847,6 @@ async fn responses_proxy_opaque_400_strips_native_caches_on_success_and_never_po
     );
     let (base_fail, task_fail) = provider(app_fail).await;
     let _guard_fail = crate::web::allow_loopback_native_for_test(&base_fail);
-    crate::web::clear_native_search_block("proxy-opaque-fail", &base_fail, "gpt-6.2-sol");
 
     let err = client
         .chat(make_req("proxy-opaque-fail", &base_fail))
@@ -1859,7 +1854,7 @@ async fn responses_proxy_opaque_400_strips_native_caches_on_success_and_never_po
         .unwrap_err();
     assert!(matches!(err, ModelError::Request { status: 400, .. }));
     assert!(
-        !crate::web::native_search_is_blocked("proxy-opaque-fail", &base_fail, "gpt-6.2-sol"),
+        !client.native_search_is_blocked("proxy-opaque-fail", &base_fail, "gpt-6.2-sol"),
         "an unrelated 400 must never poison the native search refusal cache"
     );
     task_fail.abort();
@@ -1889,7 +1884,6 @@ async fn responses_proxy_opaque_400_strips_native_caches_on_success_and_never_po
     );
     let (base_ctx, task_ctx) = provider(app_ctx).await;
     let _guard_ctx = crate::web::allow_loopback_native_for_test(&base_ctx);
-    crate::web::clear_native_search_block("proxy-ctx-too-large", &base_ctx, "gpt-6.2-sol");
 
     let err = client
         .chat(make_req("proxy-ctx-too-large", &base_ctx))
@@ -1897,10 +1891,6 @@ async fn responses_proxy_opaque_400_strips_native_caches_on_success_and_never_po
         .unwrap_err();
     assert!(matches!(err, ModelError::ContextTooLarge));
     assert_eq!(bodies(&ctx_recorded).len(), 1);
-    assert!(!crate::web::native_search_is_blocked(
-        "proxy-ctx-too-large",
-        &base_ctx,
-        "gpt-6.2-sol"
-    ));
+    assert!(!client.native_search_is_blocked("proxy-ctx-too-large", &base_ctx, "gpt-6.2-sol"));
     task_ctx.abort();
 }

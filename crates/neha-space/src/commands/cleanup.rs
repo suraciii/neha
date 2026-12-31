@@ -39,6 +39,7 @@ pub(crate) fn release_ended_runs(runs: &neha_bot::run::RunQueue, events: &[Event
         runs.cancel_run(ended);
         runs.note_subagent_settled(ended);
         runs.release_first_use_for_run(ended);
+        neha_mcp::forget_session_scope(ended);
     }
 }
 

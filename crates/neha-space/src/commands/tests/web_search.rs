@@ -649,6 +649,7 @@ async fn automatic_skips_a_cooling_hosted_supply_while_explicit_searxng_stays_se
         ClientSearchScope::for_effective(&state, actor, false, WebSearchScope::Default, &auto)
     };
     let resolved = resolve_client_search(
+        &space.plane.model,
         &scope,
         &space.plane.secrets,
         Some((Id::new(), &hosted)),
@@ -667,12 +668,13 @@ async fn automatic_skips_a_cooling_hosted_supply_while_explicit_searxng_stays_se
     assert_eq!(resolved.scope, neha::usage::ProviderScope::Deployment);
 
     // Automatic skips a candidate in its cooldown window.
-    neha_model_client::web::cooldown::record_failure(
+    space.plane.model.record_search_failure(
         SearchBackend::DeepSeek,
         hosted_url,
         &WebError::Timeout,
     );
     let cooling = resolve_client_search(
+        &space.plane.model,
         &scope,
         &space.plane.secrets,
         Some((Id::new(), &hosted)),
@@ -686,6 +688,7 @@ async fn automatic_skips_a_cooling_hosted_supply_while_explicit_searxng_stays_se
     .await;
     assert!(cooling.is_none(), "Automatic skips a cooling candidate");
     let tested = resolve_client_search(
+        &space.plane.model,
         &scope,
         &space.plane.secrets,
         Some((Id::new(), &hosted)),
@@ -700,7 +703,10 @@ async fn automatic_skips_a_cooling_hosted_supply_while_explicit_searxng_stays_se
     .and_then(ClientSearchResolution::into_resolved)
     .expect("a diagnostic Test still resolves a cooling Automatic candidate");
     assert_eq!(tested.provider, WebSearchProviderKind::DeepSeek);
-    neha_model_client::web::cooldown::clear(SearchBackend::DeepSeek, hosted_url);
+    space
+        .plane
+        .model
+        .clear_search_cooldown(SearchBackend::DeepSeek, hosted_url);
 
     // An explicit SearXNG supply is keyless, uses the stored base URL, and is
     // returned even while cooling so the runtime can report it clearly.
@@ -711,6 +717,7 @@ async fn automatic_skips_a_cooling_hosted_supply_while_explicit_searxng_stays_se
         ClientSearchScope::for_effective(&state, actor, false, WebSearchScope::Space, &searxng)
     };
     let resolved = resolve_client_search(
+        &space.plane.model,
         &scope,
         &space.plane.secrets,
         Some((Id::new(), &hosted)),
@@ -731,12 +738,13 @@ async fn automatic_skips_a_cooling_hosted_supply_while_explicit_searxng_stays_se
     assert_eq!(resolved.price_per_1k_micro_usd, 0);
     assert_eq!(resolved.scope, neha::usage::ProviderScope::Space);
 
-    neha_model_client::web::cooldown::record_failure(
+    space.plane.model.record_search_failure(
         SearchBackend::Searxng,
         "https://searxng.example",
         &WebError::Timeout,
     );
     let still = resolve_client_search(
+        &space.plane.model,
         &scope,
         &space.plane.secrets,
         Some((Id::new(), &hosted)),
@@ -751,7 +759,10 @@ async fn automatic_skips_a_cooling_hosted_supply_while_explicit_searxng_stays_se
     .and_then(ClientSearchResolution::into_resolved)
     .expect("an explicit provider stays selected while cooling");
     assert_eq!(still.provider, WebSearchProviderKind::Searxng);
-    neha_model_client::web::cooldown::clear(SearchBackend::Searxng, "https://searxng.example");
+    space
+        .plane
+        .model
+        .clear_search_cooldown(SearchBackend::Searxng, "https://searxng.example");
 }
 
 #[tokio::test]
@@ -911,11 +922,10 @@ async fn web_search_test_runs_a_keyless_searxng_search_and_bypasses_cooldown() {
 
     // Test is diagnostic: a provider in its cooldown window is still
     // attempted, and the successful call clears that cooldown.
-    neha_model_client::web::cooldown::record_failure(
-        SearchBackend::Searxng,
-        &base_url,
-        &WebError::Timeout,
-    );
+    space
+        .plane
+        .model
+        .record_search_failure(SearchBackend::Searxng, &base_url, &WebError::Timeout);
     let outcome = run(
         &space,
         &admin,
@@ -931,7 +941,10 @@ async fn web_search_test_runs_a_keyless_searxng_search_and_bypasses_cooldown() {
     assert_eq!(result.result_count, 2);
     assert!(result.error.is_none());
     assert!(
-        !neha_model_client::web::is_cooling_down(SearchBackend::Searxng, &base_url),
+        !space
+            .plane
+            .model
+            .is_search_cooling_down(SearchBackend::Searxng, &base_url),
         "a successful Test clears the cooldown it bypassed"
     );
     assert!(
@@ -1014,6 +1027,7 @@ async fn inherited_deployment_backend_keeps_local_deepseek_reuse() {
         ClientSearchScope::for_effective(&state, actor, false, scope, &stored)
     };
     let resolved = resolve_client_search(
+        &space.plane.model,
         &clean_scope,
         &space.plane.secrets,
         delegated,
@@ -1050,6 +1064,7 @@ async fn inherited_deployment_backend_keeps_local_deepseek_reuse() {
         ClientSearchScope::for_effective(&state, actor, false, scope, &stored)
     };
     let resolved = resolve_client_search(
+        &space.plane.model,
         &local_scope,
         &space.plane.secrets,
         delegated,
@@ -1095,6 +1110,7 @@ async fn inherited_automatic_deployment_reuses_a_hosted_deepseek_backend() {
         ClientSearchScope::for_effective(&state, actor, false, scope, &stored)
     };
     let resolved = resolve_client_search(
+        &space.plane.model,
         &search_scope,
         &space.plane.secrets,
         Some((Id::new(), &hosted)),
@@ -1150,6 +1166,7 @@ async fn space_default_automatic_config_still_reuses_a_solo_personal_deepseek_pr
         ClientSearchScope::for_effective(&state, actor, true, scope, &stored)
     };
     let resolved = resolve_client_search(
+        &space.plane.model,
         &search_scope,
         &space.plane.secrets,
         Some((Id::new(), &hosted)),
@@ -1430,6 +1447,7 @@ fn deepseek_model(provider: &ProviderView) -> ModelView {
 /// A loop Model that scripts two steps and seeds the failure the step's
 /// Provider attempt would have recorded.
 struct StepSeedModel {
+    model: Arc<neha_model_client::ModelClient>,
     requests: Mutex<Vec<ModelRequest>>,
     seed_block: Option<(String, String, String)>,
     seed_cooldown: Option<(neha_model_client::web::SearchBackend, String)>,
@@ -1446,12 +1464,13 @@ impl Model for StepSeedModel {
             requests.push(request);
             requests.len()
         };
+        let model_client = Arc::clone(&self.model);
         let seed_block = self.seed_block.clone();
         let seed_cooldown = self.seed_cooldown.clone();
         async move {
             if step == 1 {
                 if let Some((provider, base_url, model)) = seed_block {
-                    neha_model_client::web::block_native_search(
+                    model_client.block_native_search(
                         &provider,
                         &base_url,
                         &model,
@@ -1459,7 +1478,7 @@ impl Model for StepSeedModel {
                     );
                 }
                 if let Some((backend, base_url)) = seed_cooldown {
-                    neha_model_client::web::cooldown::record_failure(
+                    model_client.record_search_failure(
                         backend,
                         &base_url,
                         &neha_model_client::web::WebError::Timeout,
@@ -1695,6 +1714,7 @@ async fn a_refused_auxiliary_search_switches_the_next_step_to_fetch_only() {
     let mut request = request_from_plan(&resolved.web_search);
     request.thinking = resolved.thinking;
     let loop_model = StepSeedModel {
+        model: Arc::clone(&space.plane.model),
         requests: Mutex::new(Vec::new()),
         seed_block: Some(seed.clone()),
         seed_cooldown: None,
@@ -1734,7 +1754,10 @@ async fn a_refused_auxiliary_search_switches_the_next_step_to_fetch_only() {
             "only the web tools change; every other tool keeps its order"
         );
     }
-    neha_model_client::web::clear_native_search_block(&seed.0, &seed.1, &seed.2);
+    space
+        .plane
+        .model
+        .clear_native_search_block(&seed.0, &seed.1, &seed.2);
 }
 
 #[tokio::test]
@@ -1854,6 +1877,7 @@ async fn a_client_search_cooldown_restores_native_search_on_the_next_step() {
     let mut request = request_from_plan(&resolved.web_search);
     request.thinking = resolved.thinking;
     let loop_model = StepSeedModel {
+        model: Arc::clone(&space.plane.model),
         requests: Mutex::new(Vec::new()),
         seed_block: None,
         seed_cooldown: Some((
@@ -1893,10 +1917,10 @@ async fn a_client_search_cooldown_restores_native_search_on_the_next_step() {
         assert!(!names.contains(&neha::tool::WEB_SEARCH), "{names:?}");
         assert!(names.contains(&neha::tool::WEB_FETCH), "{names:?}");
     }
-    neha_model_client::web::cooldown::clear(
-        neha_model_client::web::SearchBackend::DeepSeek,
-        hosted_url,
-    );
+    space
+        .plane
+        .model
+        .clear_search_cooldown(neha_model_client::web::SearchBackend::DeepSeek, hosted_url);
 }
 
 #[tokio::test]
@@ -2177,11 +2201,10 @@ async fn custom_https_openai_responses_proxy_enables_native_search_and_falls_bac
         }))
         .unwrap();
         let provider_id = provider.id.to_string();
-        neha_model_client::web::clear_native_search_block(
-            &provider_id,
-            &provider.base_url,
-            &model.name,
-        );
+        space
+            .plane
+            .model
+            .clear_native_search_block(&provider_id, &provider.base_url, &model.name);
 
         let plan = space
             .deps()
@@ -2199,7 +2222,7 @@ async fn custom_https_openai_responses_proxy_enables_native_search_and_falls_bac
 
         // Once the proxy refuses native fields, the next step falls back cleanly
         // to `web_fetch` + unavailable guidance.
-        neha_model_client::web::block_native_search(
+        space.plane.model.block_native_search(
             &provider_id,
             &provider.base_url,
             &model.name,
@@ -2216,11 +2239,10 @@ async fn custom_https_openai_responses_proxy_enables_native_search_and_falls_bac
         assert!(after_refusal.offer_web_fetch);
         assert!(after_refusal.unavailable.is_some());
 
-        neha_model_client::web::clear_native_search_block(
-            &provider_id,
-            &provider.base_url,
-            &model.name,
-        );
+        space
+            .plane
+            .model
+            .clear_native_search_block(&provider_id, &provider.base_url, &model.name);
     }
 }
 

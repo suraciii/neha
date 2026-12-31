@@ -1310,13 +1310,22 @@ impl Hosting {
         space_id: Id,
         runtime: Arc<SpaceRuntime>,
     ) {
-        let mut tasks = self.member_cleanup_tasks.lock().await;
-        if !tasks.insert(space_id) {
-            return;
+        {
+            let mut tasks = self
+                .member_cleanup_tasks
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if !tasks.insert(space_id) {
+                return;
+            }
         }
-        drop(tasks);
+        let guard = MemberCleanupTaskGuard {
+            hosting: Arc::clone(self),
+            space_id,
+        };
         let hosting = Arc::clone(self);
         tokio::spawn(async move {
+            let _guard = guard;
             if let Err(error) = hosting.cleanup_pending_members(space_id, &runtime).await {
                 tracing::warn!(
                     target: "neha::hosting",
@@ -1326,7 +1335,6 @@ impl Hosting {
                     "pending Member cleanup will be retried without blocking requests"
                 );
             }
-            hosting.member_cleanup_tasks.lock().await.remove(&space_id);
         });
     }
 
@@ -1347,6 +1355,21 @@ impl Hosting {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .forget(space_id);
+    }
+}
+
+struct MemberCleanupTaskGuard {
+    hosting: Arc<Hosting>,
+    space_id: Id,
+}
+
+impl Drop for MemberCleanupTaskGuard {
+    fn drop(&mut self) {
+        self.hosting
+            .member_cleanup_tasks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&self.space_id);
     }
 }
 
@@ -1955,5 +1978,51 @@ mod tests {
                 .await
                 .unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn member_cleanup_task_guard_releases_space_on_panic() {
+        let directory = tempdir().unwrap();
+        let store = neha_host::HostStore::open(directory.path()).await.unwrap();
+        let hosting = Arc::new(Hosting::for_test(
+            Config {
+                root: directory.path().to_path_buf(),
+                storage: Storage::Local,
+                domain: "neha.test".to_owned(),
+                origin: "https://neha.test".to_owned(),
+                external_origin: None,
+                ui: None,
+                multi_space: true,
+                worker_config: None,
+                mailer: None,
+            },
+            store,
+        ));
+        let space_id = Id::new();
+        assert!(
+            hosting
+                .member_cleanup_tasks
+                .lock()
+                .unwrap()
+                .insert(space_id)
+        );
+        let guard = MemberCleanupTaskGuard {
+            hosting: Arc::clone(&hosting),
+            space_id,
+        };
+        let handle = tokio::spawn(async move {
+            let _guard = guard;
+            panic!("simulated cleanup panic");
+        });
+        let joined = handle.await;
+        assert!(joined.is_err(), "spawned task panicked as expected");
+        assert!(
+            !hosting
+                .member_cleanup_tasks
+                .lock()
+                .unwrap()
+                .contains(&space_id),
+            "panic inside member cleanup must release space_id from member_cleanup_tasks"
+        );
     }
 }
