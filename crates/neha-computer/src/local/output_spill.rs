@@ -690,6 +690,7 @@ mod tests {
         let external_repo = TempDir::new().expect("external repo");
         let mut runtime = LocalRuntime::machine(bot_root.path()).expect("machine runtime");
         runtime.cwd = Some(external_repo.path().to_path_buf());
+        let bot_root_path = std::fs::canonicalize(bot_root.path()).expect("canonical bot root");
 
         let head_pad = HEAD_BYTES + 4096;
         let tail_pad = TAIL_BYTES + 4096;
@@ -716,7 +717,7 @@ mod tests {
             .expect("spill path")
             .to_owned();
         assert!(
-            Path::new(&spill_path).starts_with(bot_root.path().join(OUTPUT_SPILL_DIR_NAME)),
+            Path::new(&spill_path).starts_with(bot_root_path.join(OUTPUT_SPILL_DIR_NAME)),
             "spill path must live under bot_root/.neha-outputs: {spill_path}"
         );
         let read = runtime
