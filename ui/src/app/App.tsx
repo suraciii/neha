@@ -3133,6 +3133,7 @@ export default function App() {
                             <FileLightbox
                               id={overlay.id}
                               name={overlay.name}
+                              ownHistory={false}
                               onClose={closeFileOverlay}
                             />
                           ) : (

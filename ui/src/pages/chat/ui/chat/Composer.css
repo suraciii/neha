@@ -123,6 +123,12 @@
 
   .composer__failure-dismiss {
     flex: none;
+    width: var(--h-ctl-md);
+    height: var(--h-ctl-md);
+  }
+
+  .composer__failure .composer__retry {
+    min-block-size: var(--h-ctl-md);
   }
 
   /* Calm, delayed upload progress for large Files: one truncated row with
@@ -156,6 +162,8 @@
 
   .composer__upload-cancel {
     flex: none;
+    block-size: var(--h-ctl-lg);
+    min-block-size: var(--h-ctl-lg);
   }
 
   .composer__upload-track {
@@ -887,197 +895,6 @@
     font-size: var(--text-sm);
   }
 
-  /* The Files the composer picked, shown above the pill as a two-line card
-     grid. A card favors the words that tell siblings apart; when space
-     remains, the shared context fills in before them. The version stays with
-     the name and the extension with the size, so neither disappears in a
-     narrow card. A height cap lets a full batch scroll instead of pushing the
-     field off a phone screen. */
-
-  .attachment-strip {
-    display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
-    gap: var(--gap-cluster);
-    max-width: calc(100% - 2 * var(--sp-1));
-    max-height: min(30vh, 152px);
-    margin: 0 var(--gap-detail) var(--gap-cluster);
-    padding: 0;
-    overflow-x: hidden;
-    overflow-y: auto;
-    overscroll-behavior: contain;
-    list-style: none;
-    scrollbar-width: thin;
-  }
-
-  /* One File takes the whole row instead of leaving an empty half. */
-  .attachment-strip > .attachment:only-child {
-    grid-column: 1 / -1;
-  }
-
-  .attachment {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--gap-cluster);
-    min-width: 0;
-    margin: 0;
-    padding: var(--sp-1);
-    border: 1px solid var(--line);
-    border-radius: var(--r-md);
-    background: var(--raised);
-    color: var(--ink-2);
-    font-size: var(--text-sm);
-    line-height: var(--lh-tight);
-  }
-
-  /* Touching a card reveals the complete name below its shortened two lines. */
-  .attachment__open {
-    display: flex;
-    flex: 1;
-    align-items: center;
-    gap: var(--gap-cluster);
-    min-width: 0;
-    min-height: var(--h-ctl-md);
-    padding: 0;
-    color: inherit;
-    text-align: start;
-  }
-
-  .attachment__image {
-    display: block;
-    flex: none;
-    width: 48px;
-    height: 48px;
-    border-radius: var(--r-sm);
-    object-fit: cover;
-  }
-
-  .attachment__icon {
-    display: grid;
-    place-items: center;
-    flex: none;
-    width: 40px;
-    height: 40px;
-    border-radius: var(--r-sm);
-    background: var(--accent-wash);
-    color: var(--ink-2);
-  }
-
-  .attachment__text {
-    display: flex;
-    flex: 1;
-    flex-wrap: wrap;
-    align-items: baseline;
-    min-width: 0;
-  }
-
-  .attachment__heading,
-  .attachment__meta {
-    display: flex;
-    align-items: baseline;
-    min-width: 0;
-    white-space: nowrap;
-  }
-
-  .attachment__heading {
-    flex: 0 1 100%;
-  }
-
-  .attachment__context {
-    /* Shared context yields before the words that tell the Files apart. */
-    flex: 0 1000 auto;
-    min-width: 0;
-    overflow: hidden;
-    color: var(--ink-4);
-    text-overflow: ellipsis;
-  }
-
-  .attachment__name {
-    flex: 0 0 auto;
-    min-width: 0;
-    max-width: 100%;
-    overflow: hidden;
-    color: var(--ink);
-    font-weight: 500;
-    text-overflow: ellipsis;
-  }
-
-  .attachment__meta {
-    flex: 0 1 auto;
-    gap: var(--gap-detail);
-    color: var(--ink-4);
-  }
-
-  .attachment__extension {
-    flex: 0 1 auto;
-    min-width: 0;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-
-  .attachment__dot,
-  .attachment__size,
-  .attachment__version {
-    flex: none;
-  }
-
-  .attachment__size,
-  .attachment__version {
-    font-variant-numeric: tabular-nums;
-  }
-
-  /* On the wider cards the version and extension read as one suffix. */
-  .attachment__version + .attachment__meta .attachment__extension::before {
-    content: ".";
-  }
-
-  .attachment__version + .attachment__meta:not(:has(.attachment__extension)) {
-    margin-inline-start: var(--gap-detail);
-  }
-
-  @media (max-width: 360px) {
-    /* On the narrowest phones keep the version beside the name so the
-       extension and byte count still fit on the second line. */
-    .attachment__heading:has(+ .attachment__version) {
-      flex: 1 1 0;
-    }
-
-    .attachment__version {
-      margin-inline-start: var(--gap-detail);
-    }
-
-    .attachment__meta {
-      flex: 1 0 100%;
-    }
-
-    .attachment__version + .attachment__meta .attachment__extension::before {
-      content: none;
-    }
-
-    .attachment__version + .attachment__meta:not(:has(.attachment__extension)) {
-      margin-inline-start: 0;
-    }
-  }
-
-  .attachment__full {
-    flex: 1 0 100%;
-    min-width: 0;
-    color: var(--ink-3);
-    white-space: normal;
-    overflow-wrap: anywhere;
-  }
-
-  .attachment__remove {
-    flex: none;
-    width: 24px;
-    height: 24px;
-  }
-
-  .attachment__remove:hover:not(:disabled) {
-    background: var(--sunken);
-    color: var(--ink);
-  }
-
   @media (max-width: 900px) {
     /* Touch targets stay inside the same pill on tablets and phones. */
     .composer {
@@ -1126,46 +943,12 @@
       background-clip: content-box;
     }
 
-    .attachment-strip {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
-
-    .attachment {
-      min-height: 44px;
-    }
-
-    .attachment__remove {
-      width: var(--h-ctl-md);
-      height: var(--h-ctl-md);
-    }
-
     .composer__reply {
       min-height: var(--h-ctl-lg);
-    }
-
-    .composer__reply .attachment__remove {
-      width: var(--h-ctl-md);
-      height: var(--h-ctl-md);
     }
   }
 
   @media (max-width: 560px) {
-    /* Two cards share a phone's width, so the generic document tile gives its
-       room to the name; an image keeps its preview. A name that already fills
-       its card drops the shared prefix completely instead of splitting the
-       row between them. */
-    .attachment__icon {
-      display: none;
-    }
-
-    .attachment--fills-row .attachment__context {
-      display: none;
-    }
-
-    .attachment-strip > .attachment:only-child .attachment__context {
-      display: inline;
-    }
-
     /* Inset the painted circles without reducing the touch targets. */
     .chat--single .composer__attach,
     .chat--single .composer__mic {
@@ -1433,6 +1216,109 @@
 
     .chat--group .composer__pill .btn.composer__send .icon {
       color: ButtonText;
+    }
+  }
+
+  /* The attachment rail and the upload row live inside the pill. When a rail
+     is present the pill opens into a sheet: quote, rail, then the input row. */
+  .composer__pill {
+    position: relative;
+  }
+
+  .composer.composer--has-attachments .composer__pill {
+    flex-wrap: wrap;
+    align-items: flex-end;
+    row-gap: 0;
+    border-radius: var(--r-sheet);
+  }
+
+  .composer--has-attachments .composer__quote {
+    flex: 0 0 100%;
+    margin-bottom: 0;
+  }
+
+  .composer--dragging .composer__pill::after {
+    position: absolute;
+    inset: 0;
+    z-index: 2;
+    display: grid;
+    place-items: center;
+    border-radius: inherit;
+    background: var(--raised);
+    color: var(--ink);
+    content: attr(data-drop);
+    font-size: var(--text-md);
+    font-weight: 500;
+    pointer-events: none;
+  }
+
+  .composer.composer--upload-progress .composer__attach,
+  .composer.composer--upload-progress .composer__field {
+    display: none;
+  }
+
+  .composer__upload-row {
+    display: flex;
+    flex: 0 0 100%;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    min-height: var(--h-ctl-lg);
+    padding-inline: var(--sp-2);
+  }
+
+  .composer__upload-row .composer__upload-text {
+    flex: 1 1 auto;
+  }
+
+  @media (max-width: 900px) {
+    .composer.composer--has-attachments:not(.composer--group) .composer__pill,
+    .composer.composer--has-attachments.composer--group .composer__pill {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: flex-end;
+      row-gap: 0;
+      border-radius: var(--r-sheet);
+    }
+
+    .composer--has-attachments .composer__quote-open,
+    .composer--has-attachments .composer__quote-clear,
+    .composer--has-attachments .composer__quote-undo {
+      min-height: var(--h-ctl-lg);
+    }
+  }
+
+  @media (max-width: 900px) {
+    .composer__failure-dismiss {
+      width: var(--h-ctl-lg);
+      height: var(--h-ctl-lg);
+    }
+
+    .composer__failure .composer__retry {
+      min-block-size: var(--h-ctl-lg);
+    }
+  }
+
+  @media (max-width: 900px) {
+    .composer .btn.composer__send:not(.composer__primary) {
+      width: var(--h-ctl-lg);
+      height: var(--h-ctl-lg);
+      min-height: var(--h-ctl-lg);
+    }
+
+    .composer .btn.composer__send.composer__send--word {
+      width: auto;
+      min-width: var(--h-ctl-lg);
+    }
+
+    .composer__input {
+      min-block-size: var(--h-ctl-lg);
+    }
+  }
+
+  @media (forced-colors: active) {
+    .composer__upload-row .composer__upload-text {
+      color: CanvasText;
     }
   }
 }

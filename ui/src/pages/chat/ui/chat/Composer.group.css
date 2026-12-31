@@ -13,6 +13,19 @@
     display: contents;
   }
 
+  /* A composed Group draft keeps the quote, the rail, and the input row in
+     that order above the tool line. The rail cancels the composed pill's
+     wider inline padding so it stays flush with the pill edges. */
+  .composer--group.composer--composed .composer__quote {
+    order: -3;
+  }
+
+  .composer--group.composer--composed .composer-attachments-wrap {
+    order: -2;
+    inline-size: calc(100% + 2 * var(--sp-2));
+    margin-inline: calc(-1 * var(--sp-2));
+  }
+
   .composer--group.composer--composed .composer__input {
     flex: 1 0 100%;
     order: -1;

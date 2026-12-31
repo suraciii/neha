@@ -553,7 +553,8 @@ describe("ChatView", () => {
 
     fireEvent.change(picker, { target: { files: [file] } });
     flush();
-    expect(screen.container.querySelector(".attachment__name")?.textContent).toBe("notes.txt");
+    expect(screen.container.querySelector(".attachment__name")?.textContent).toBe("notes");
+    expect(screen.container.querySelector(".attachment__extension")?.textContent).toBe("txt");
 
     fireEvent.click(element(screen.container, ".attachment__remove"));
     flush();
@@ -594,10 +595,10 @@ describe("ChatView", () => {
     const open = element<HTMLButtonElement>(first, ".attachment__open");
     expect(open.getAttribute("aria-label")).toBe(`${chinese}, 1 B`);
     expect(open.getAttribute("aria-expanded")).toBe("false");
-    expect(first.querySelector(".attachment__full")).toBeNull();
+    expect(screen.container.querySelector(".attachment__full")).toBeNull();
     flush(() => fireEvent.click(open));
     expect(open.getAttribute("aria-expanded")).toBe("true");
-    expect(first.querySelector(".attachment__full")?.textContent).toBe(chinese);
+    expect(screen.container.querySelector(".attachment__full")?.textContent).toBe(chinese);
     const remove = element<HTMLButtonElement>(second, ".attachment__remove");
     expect(remove.getAttribute("aria-label")).toBe(t("chat.attachment.remove", { name: english }));
 
@@ -605,7 +606,7 @@ describe("ChatView", () => {
     flush(() => fireEvent.click(remove));
     const remaining = screen.container.querySelectorAll<HTMLElement>(".attachment");
     expect(remaining).toHaveLength(1);
-    expect(remaining[0]?.querySelector(".attachment__full")?.textContent).toBe(chinese);
+    expect(screen.container.querySelector(".attachment__full")?.textContent).toBe(chinese);
   });
 
   it("keeps a Thread image's blob live through a failed send and revokes it after success", async () => {
@@ -648,7 +649,7 @@ describe("ChatView", () => {
       fireEvent.submit(element<HTMLFormElement>(screen.container, ".thread-view .composer"));
       await waitFor(() => expect(onSend).toHaveBeenCalledTimes(1));
       expect(revoke).not.toHaveBeenCalled();
-      expect(screen.container.querySelector(".thread-view .attachment__image")).toBeNull();
+      expect(screen.container.querySelector(".thread-view .attachment__image")).toBeTruthy();
 
       await waitFor(() =>
         expect(screen.container.querySelector(".thread-view .attachment__image")).toBeTruthy(),
@@ -661,6 +662,10 @@ describe("ChatView", () => {
       expect(restored.naturalWidth).toBe(320);
       expect(revoke).not.toHaveBeenCalled();
 
+      await waitFor(() =>
+        expect(screen.container.querySelector(".composer-attachments--locked")).toBeNull(),
+      );
+      flush();
       outcome = "sent";
       fireEvent.submit(element<HTMLFormElement>(screen.container, ".thread-view .composer"));
       await waitFor(() => expect(revoke).toHaveBeenCalledTimes(1));
@@ -712,8 +717,9 @@ describe("ChatView", () => {
       );
       fireEvent.submit(element<HTMLFormElement>(screen.container, ".thread-view .composer"));
       await waitFor(() =>
-        expect(screen.container.querySelector(".thread-view .attachment__image")).toBeNull(),
+        expect(screen.container.querySelector(".composer-attachments--locked")).toBeTruthy(),
       );
+      expect(screen.container.querySelector(".thread-view .attachment__image")).toBeTruthy();
 
       screen.unmount();
       expect(revoke).toHaveBeenCalledTimes(1);

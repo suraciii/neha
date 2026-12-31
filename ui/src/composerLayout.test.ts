@@ -100,6 +100,55 @@ describe("phone composer layout", () => {
     ).toHaveLength(0);
   });
 
+  it("keeps a composed Group draft in quote → rail → input order", () => {
+    const groupCss = "pages/chat/ui/chat/Composer.group.css";
+    expect(
+      declarations(groupCss, ".composer--group.composer--composed .composer__quote", "order"),
+    ).toEqual(["-3"]);
+    expect(
+      declarations(
+        groupCss,
+        ".composer--group.composer--composed .composer-attachments-wrap",
+        "order",
+      ),
+    ).toEqual(["-2"]);
+    expect(
+      declarations(
+        groupCss,
+        ".composer--group.composer--composed .composer-attachments-wrap",
+        "inline-size",
+      ),
+    ).toEqual(["calc(100% + 2 * var(--sp-2))"]);
+    expect(
+      declarations(
+        groupCss,
+        ".composer--group.composer--composed .composer-attachments-wrap",
+        "margin-inline",
+      ),
+    ).toEqual(["calc(-1 * var(--sp-2))"]);
+    expect(
+      declarations(groupCss, ".composer--group.composer--composed .composer__input", "order"),
+    ).toEqual(["-1"]);
+  });
+
+  it("keeps the attached quote controls compact only on phones", () => {
+    expect(
+      findFlatRules(".composer--has-attachments .composer__quote-open", {
+        path: composerCss,
+      }).filter((entry) => entry.media.length === 0),
+    ).toHaveLength(0);
+    for (const control of ["open", "clear", "undo"]) {
+      expect(
+        declarations(
+          composerCss,
+          `.composer--has-attachments .composer__quote-${control}`,
+          "min-height",
+          "(max-width: 900px)",
+        ),
+      ).toEqual(["var(--h-ctl-lg)"]);
+    }
+  });
+
   it("keeps the Task reply pill radius fixed as its draft grows and scrolls the cap", () => {
     expect(declarations(taskDialogCss, ".task-dialog__input", "max-height")).toContain(
       "calc(var(--h-ctl-lg) * 3)",

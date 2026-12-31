@@ -1,0 +1,297 @@
+@layer pages {
+  /* The draft's files live inside the composer pill as one horizontal rail.
+     Every tile keeps the same 64px height; only the file chips are wider. */
+
+  .composer-attachments-wrap {
+    position: relative;
+    flex: 0 0 auto;
+    inline-size: calc(100% + 2 * var(--sp-1));
+    block-size: 76px;
+    min-width: 0;
+    margin-inline: calc(-1 * var(--sp-1));
+  }
+
+  .composer-attachments {
+    display: flex;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: var(--sp-2);
+    box-sizing: border-box;
+    inline-size: 100%;
+    block-size: 76px;
+    margin: 0;
+    padding: var(--sp-2) var(--sp-3) var(--sp-1);
+    overflow: auto hidden;
+    overscroll-behavior-x: contain;
+    scroll-padding: var(--sp-3);
+    scrollbar-width: none;
+    list-style: none;
+  }
+
+  .composer-attachments::-webkit-scrollbar {
+    display: none;
+  }
+
+  .composer-attachments--more {
+    mask-image: linear-gradient(to left, transparent, var(--screen-ground) 25px);
+    -webkit-mask-image: linear-gradient(to left, transparent, var(--screen-ground) 25px);
+  }
+
+  .composer-attachments__meter {
+    position: absolute;
+    right: var(--sp-3);
+    bottom: 0;
+    left: var(--sp-3);
+    block-size: 2px;
+    background: var(--sunken);
+    pointer-events: none;
+  }
+
+  .composer-attachments__meter > span {
+    display: block;
+    block-size: 100%;
+    background: var(--ink);
+    transition: width var(--dur-fast) var(--ease-soft);
+  }
+
+  .attachment {
+    position: relative;
+    display: block;
+    flex: none;
+    box-sizing: border-box;
+    inline-size: 64px;
+    block-size: 64px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+  }
+
+  .attachment--file {
+    inline-size: clamp(156px, 28vw, 220px);
+  }
+
+  .attachment__open {
+    display: flex;
+    box-sizing: border-box;
+    align-items: center;
+    inline-size: 100%;
+    block-size: 100%;
+    padding: 0;
+    overflow: hidden;
+    border: 1px solid var(--control-line);
+    border-radius: var(--r-md);
+    background: var(--sunken);
+    color: var(--ink);
+    text-align: start;
+    cursor: pointer;
+    transition: border-color var(--dur-fast) var(--ease-soft);
+  }
+
+  .attachment__open:hover:not(:disabled) {
+    border-color: var(--ink);
+  }
+
+  .attachment__open--image {
+    background: var(--sunken);
+    cursor: zoom-in;
+  }
+
+  .attachment__open--file {
+    justify-content: flex-start;
+    gap: 6px;
+    padding: 0 10px 0 var(--sp-2);
+  }
+
+  .attachment__open[data-pointer-return]:focus-visible {
+    box-shadow: none;
+    outline: none;
+  }
+
+  .attachment__image {
+    display: block;
+    inline-size: 100%;
+    block-size: 100%;
+    object-fit: cover;
+  }
+
+  .attachment__icon {
+    display: grid;
+    flex: none;
+    place-items: center;
+    inline-size: 32px;
+    block-size: 32px;
+    color: var(--ink-2);
+  }
+
+  .attachment__text {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+    gap: 0;
+  }
+
+  .attachment__heading {
+    display: flex;
+    align-items: baseline;
+    gap: var(--sp-2);
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+  }
+
+  .attachment__name {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--ink);
+    font-size: var(--text-sm);
+    font-weight: 500;
+    line-height: var(--lh-tight);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .attachment__version {
+    flex: none;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: var(--lh-tight);
+  }
+
+  .attachment__meta {
+    display: flex;
+    align-items: baseline;
+    gap: var(--sp-1);
+    min-width: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+    line-height: var(--lh-tight);
+    white-space: nowrap;
+  }
+
+  .attachment__extension {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .attachment__dot,
+  .attachment__size {
+    flex: none;
+  }
+
+  /* The remove hit box sits at the tile's top-right corner: 28px on a wide
+     screen and 44px on a phone, with the visible circle inset four pixels
+     from the tile edge. The preview button and remove button are siblings so
+     a center click always opens the image. */
+  .composer-attachments .attachment__remove {
+    position: absolute;
+    top: -8px;
+    right: -7px;
+    z-index: 1;
+    display: grid;
+    align-items: start;
+    justify-items: end;
+    width: var(--h-pill-bar);
+    height: var(--h-pill-bar);
+    padding: var(--sp-1) 3px 0 0;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: inherit;
+    cursor: pointer;
+  }
+
+  .composer-attachment__remove-mark {
+    display: grid;
+    place-items: center;
+    inline-size: 20px;
+    block-size: 20px;
+    border-radius: 50%;
+    background: var(--ink);
+    color: var(--bg);
+    outline: 1.5px solid var(--raised);
+    transition: transform var(--dur-fast) var(--ease-soft);
+  }
+
+  .composer-attachment__remove-mark .icon {
+    width: 14px;
+    height: 14px;
+    stroke-width: 2;
+  }
+
+  .composer-attachments .attachment__remove:hover .composer-attachment__remove-mark {
+    transform: scale(1.08);
+  }
+
+  .composer-attachments--locked .attachment__open:disabled {
+    opacity: 1;
+    cursor: default;
+  }
+
+  .composer-attachments--locked .attachment--image .attachment__open {
+    background: var(--screen-ground);
+  }
+
+  .composer-attachments--locked .attachment__image {
+    opacity: 0.6;
+  }
+
+  /* The expanded full filename sits above the fixed rail so the rail's height
+     never changes. */
+  .composer__attachment-full {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    margin: 0 var(--gap-detail) var(--gap-cluster);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: var(--lh-snug);
+  }
+
+  .composer__attachment-full .attachment__full {
+    flex: 1;
+    min-width: 0;
+    color: var(--ink-2);
+    overflow-wrap: anywhere;
+  }
+
+  @media (max-width: 900px) {
+    .composer-attachments .attachment__remove {
+      top: -8px;
+      right: -8px;
+      width: var(--h-ctl-lg);
+      height: var(--h-ctl-lg);
+      padding: var(--sp-1) var(--sp-1) 0 0;
+    }
+
+    .composer-attachment__remove-mark {
+      inline-size: 22px;
+      block-size: 22px;
+    }
+  }
+
+  @media (forced-colors: active) {
+    .attachment__open {
+      border-color: CanvasText;
+    }
+
+    .composer-attachment__remove-mark {
+      outline: 1px solid CanvasText;
+    }
+
+    .composer-attachments__meter {
+      border: 1px solid CanvasText;
+    }
+
+    .composer-attachments__meter > span {
+      background: Highlight;
+    }
+
+    .composer-attachments--more {
+      mask-image: none;
+      -webkit-mask-image: none;
+    }
+  }
+}

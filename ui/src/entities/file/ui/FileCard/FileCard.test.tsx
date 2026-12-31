@@ -262,7 +262,9 @@ describe("FileCard", () => {
     await waitFor(() =>
       expect(document.activeElement).toBe(element(view.baseElement, ".dialog__close")),
     );
-    fireEvent.pointerDown(element(view.baseElement, ".dialog-layer"));
+    const plane = element<HTMLElement>(view.baseElement, ".file-lightbox__plane");
+    fireEvent.pointerDown(plane, { button: 0, pointerId: 1, clientX: 8, clientY: 8 });
+    fireEvent.pointerUp(plane, { button: 0, pointerId: 1, clientX: 8, clientY: 8 });
     await waitFor(() => expect(view.baseElement.querySelector('[role="dialog"]')).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(secondTrigger));
   });
