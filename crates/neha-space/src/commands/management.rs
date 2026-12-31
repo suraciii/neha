@@ -35,7 +35,7 @@ use neha_space_api::responses::BoardLibraryResult;
 
 use super::CommandContext;
 use super::board::{BotTaskOrigin, task_create_from_bot};
-use super::mcp_url_plugin;
+use super::plugins::mcp_url as mcp_url_plugin;
 use crate::commands::viewed_computer;
 
 /// Reads the provenance one Bot Run passes to a Task it creates.

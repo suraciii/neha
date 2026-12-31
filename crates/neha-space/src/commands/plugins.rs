@@ -1140,7 +1140,7 @@ fn canonical_mcp_url(raw: &str) -> String {
 /// published facts and an Admin's override both shape the package; a field
 /// left out comes from what the server said about itself. The answer is the
 /// exact input the install takes back, and the preview exposes it unchanged.
-pub(super) fn resolve_url_plugin(
+fn resolve_url_plugin(
     request: &UrlPreviewRequest,
     details: &crate::discovery::RemoteMcpDetails,
 ) -> Result<UrlPluginInput, ApiError> {
@@ -1232,7 +1232,7 @@ pub(super) fn resolve_url_plugin(
 /// and the same package bytes. The icon a preview answered is read back through
 /// the index icon rule; everything else is checked by synthesis and package
 /// validation.
-pub(super) fn read_url_plugin(input: &UrlPluginInput) -> Result<ReadPackage, ApiError> {
+fn read_url_plugin(input: &UrlPluginInput) -> Result<ReadPackage, ApiError> {
     // Preserve the caller's endpoint spelling for the same OAuth resource
     // identity reason as the preview; identity/matching alone is canonical.
     let url = input.url.trim().to_owned();
@@ -1957,7 +1957,7 @@ fn check_package_allowed_mcp_domains(
     Ok(())
 }
 
-pub(super) async fn plan_package_install(
+async fn plan_package_install(
     context: &PluginsEnv<'_>,
     account: &Account,
     prepared: &PreparedInstall,
@@ -2447,7 +2447,7 @@ pub(super) struct InstalledSkill {
 
 /// A package read that passed every check a lock is not needed for, with the
 /// archive the install stores.
-pub(super) struct PreparedInstall {
+struct PreparedInstall {
     source: String,
     source_identity: String,
     commit: Option<String>,
@@ -2465,7 +2465,7 @@ pub(super) struct PreparedInstall {
 /// These are the checks that refuse before anything is written: a digest that
 /// differs from the one the caller reviewed, or a package outside the Neha
 /// versions it supports.
-pub(super) fn prepare_install(
+fn prepare_install(
     read: ReadPackage,
     expected_digest: Option<&str>,
 ) -> Result<PreparedInstall, ApiError> {
@@ -3493,6 +3493,8 @@ pub(super) async fn plugin_set_enabled(
         events: appended.events,
     })
 }
+
+pub(super) mod mcp_url;
 
 #[cfg(test)]
 mod tests;

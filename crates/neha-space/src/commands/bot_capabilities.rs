@@ -56,7 +56,7 @@ enum PreparedPlugin {
 /// The read-only work a capability call does before it takes any global lock.
 pub(super) struct PreparedCapabilities {
     /// A single URL-only installation, never resolved through the official catalog.
-    pub(super) mcp_url: Option<Box<super::mcp_url_plugin::PreparedUrlPlugin>>,
+    pub(super) mcp_url: Option<Box<super::plugins::mcp_url::PreparedUrlPlugin>>,
     /// The official packages that may need installing, by requested name.
     official: HashMap<String, PreparedPlugin>,
     /// The Deployment OAuth clients used to judge whether a server needs sign-in.
