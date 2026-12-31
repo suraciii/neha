@@ -3108,8 +3108,6 @@ const app: Record<AppKey, string> = {
   "settings.approvals.tools.broadConfirm": "添加规则",
   "settings.approvals.tools.noComputer": "这个 Bot 没有已配对的本地或 SSH 电脑。",
   "settings.approvals.tools.noBot": "你还没有可设置规则的 Bot。",
-  "settings.approvals.tools.noComputerHint":
-    "请先为这个 Bot 配对本地或 SSH 电脑，再添加文件或命令规则。",
   "settings.approvals.tools.botGone": "这个 Bot 已不可用，请重新选择。",
   "settings.approvals.tools.computerGone": "这台电脑已不可用于这个 Bot，请重新选择。",
   "settings.approvals.tools.botGoneOption": "不可用的 Bot",

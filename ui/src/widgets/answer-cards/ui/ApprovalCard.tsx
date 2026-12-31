@@ -655,7 +655,9 @@ export default function ApprovalCard(props: ApprovalCardProps) {
                             ? t("chat.approval.reason.automation")
                             : approval.review_context === "automation_external"
                               ? t("chat.approval.reason.automationExternal")
-                              : approval.script !== null && approval.script !== undefined
+                              : approval.script !== null &&
+                                  approval.script !== undefined &&
+                                  approval.lasting_scope === null
                                 ? t("chat.approval.reason.scriptAsk")
                                 : targetComputer()?.kind === "local" &&
                                     targetComputer()?.execution_policy === "ask_every"

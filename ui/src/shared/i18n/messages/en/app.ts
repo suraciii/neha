@@ -3265,8 +3265,6 @@ const app = {
   "settings.approvals.tools.broadConfirm": "Add rule",
   "settings.approvals.tools.noComputer": "This Bot has no paired Local or SSH Computer.",
   "settings.approvals.tools.noBot": "You have no Bot that can hold rules yet.",
-  "settings.approvals.tools.noComputerHint":
-    "Pair a Local or SSH Computer for this Bot before adding a file or command rule.",
   "settings.approvals.tools.botGone": "This Bot is no longer available. Choose another.",
   "settings.approvals.tools.computerGone":
     "This Computer is no longer available for this Bot. Choose another.",

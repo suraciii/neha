@@ -512,6 +512,26 @@ describe("ApprovalCard", () => {
     expect(script.getByText("This skill asks for confirmation before running.")).toBeTruthy();
     script.unmount();
 
+    // An ordinary skill script on an AskEvery Computer carries a lasting
+    // scope; the machine policy is the reason, not the skill itself.
+    const ordinarySkill = card(
+      {
+        ...ghost,
+        tool: "run_skill_script",
+        script: "run.sh",
+        lasting_scope: { local_computer: { computer: "c2" } },
+        lasting_scope_display: { local_computer: { computer: "c2" } },
+      },
+      false,
+      true,
+      [askEvery],
+    );
+    expect(ordinarySkill.getByText("My MacBook is set to ask before every action.")).toBeTruthy();
+    expect(
+      ordinarySkill.queryByText("This skill asks for confirmation before running."),
+    ).toBeNull();
+    ordinarySkill.unmount();
+
     const namedAskEvery = card(ghost, false, undefined, [askEvery]);
     expect(namedAskEvery.getByText("My MacBook is set to ask before every action.")).toBeTruthy();
     namedAskEvery.unmount();

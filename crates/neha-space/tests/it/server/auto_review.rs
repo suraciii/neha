@@ -553,7 +553,7 @@ async fn a_trusted_read_only_server_is_not_reviewed_twice_in_one_run() {
     );
     assert!(
         requested_approvals(&running, run).await.is_empty(),
-        "the review allowed the one reviewed call"
+        "the reviewer allowed the reviewed calls"
     );
 
     socket.close(None).await.unwrap();
@@ -881,7 +881,7 @@ async fn a_failed_read_only_call_keeps_its_server_untrusted() {
     );
     assert!(
         requested_approvals(&running, run).await.is_empty(),
-        "the reviewer allowed the one reviewed call"
+        "the reviewer allowed the reviewed calls"
     );
 
     socket.close(None).await.unwrap();

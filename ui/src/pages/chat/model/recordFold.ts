@@ -1632,9 +1632,14 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     }
     const title = host.registry.titleOf(approval.run);
     if (title) approval.subagent_title = title;
-    if (approval.reason === "review" && !approval.review_context) {
+    if (
+      (approval.reason === "review" || (approval.reason === "rule" && !approval.rule)) &&
+      !approval.review_context
+    ) {
       const reviewContext = host.registry.reviewContextOf?.(approval.run);
-      if (reviewContext) approval.review_context = reviewContext;
+      if (reviewContext && (approval.reason === "review" || reviewContext !== "external_content")) {
+        approval.review_context = reviewContext;
+      }
     }
     host.registry.noteRun(approval.run, approval.chat, approval.bot);
     host.background.setBackgroundStatus(approval.run, "waiting");

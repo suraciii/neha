@@ -63,6 +63,10 @@ step: number,
  */
 tool: string,
 /**
+ * The skill script file name, when this card asks about a skill script.
+ */
+script?: string | null,
+/**
  * The arguments the action runs with.
  */
 arguments?: Record<string, unknown> | null,

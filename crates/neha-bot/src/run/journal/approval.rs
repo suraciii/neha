@@ -872,28 +872,11 @@ fn plan_approval_bound_with_taint(
                     ));
                 }
                 // A clean owner Schedule on a Local Computer set to Run
-                // directly runs silently under Auto review too, matching
-                // Standard and Minimal prompts. An externally tainted
+                // directly runs silently in every mode. An externally tainted
                 // Schedule lost its OwnerSchedule tier above and keeps the
-                // fail-closed reviewer card below.
-                if approval_mode == neha::record::ApprovalMode::Auto
-                    && !external
-                    && policy == LocalExecutionPolicy::Allow
-                {
-                    return Ok(ApprovalPlan::Allow(Dispatched {
-                        script: None,
-                        mcp: None,
-                        computer: (computer != home).then_some(computer),
-                        effective_arguments: None,
-                        approved_http_origin: None,
-                    }));
-                }
-                // Outside Auto, a clean owner Schedule on a Local Computer set
-                // to Run directly runs silently under Standard and Minimal
-                // prompts alike, matching the main branch.
-                if approval_mode != neha::record::ApprovalMode::Auto
-                    && policy == LocalExecutionPolicy::Allow
-                {
+                // fail-closed reviewer card below; `!external` stays as a
+                // defensive guard.
+                if !external && policy == LocalExecutionPolicy::Allow {
                     return Ok(ApprovalPlan::Allow(Dispatched {
                         script: None,
                         mcp: None,
