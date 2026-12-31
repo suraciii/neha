@@ -2552,6 +2552,126 @@ async fn sqlite_projection_search_contract() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn search_marks_messages_and_files_in_archived_threads() {
+    let fixture = Fixture::sqlite().await;
+    let base = base(&fixture).await;
+    let archived_root = Id::new();
+    let archived_reply = Id::new();
+    let active_root = Id::new();
+    let archived_file = add_file(
+        &fixture,
+        &base,
+        base.group,
+        Author::User(base.owner.account.id),
+        "archivethreadfile.txt",
+        b"archived",
+    )
+    .await;
+    let active_file = add_file(
+        &fixture,
+        &base,
+        base.group,
+        Author::User(base.owner.account.id),
+        "activethreadfile.txt",
+        b"active",
+    )
+    .await;
+    fixture
+        .append(
+            vec![
+                draft(
+                    EventKind::MessageAdded,
+                    Author::User(base.owner.account.id),
+                    json!({
+                        "message": archived_root,
+                        "chat": base.group,
+                        "text": "archivethreadneedle root",
+                    }),
+                ),
+                draft(
+                    EventKind::MessageAdded,
+                    Author::User(base.owner.account.id),
+                    json!({
+                        "message": archived_reply,
+                        "chat": base.group,
+                        "reply_to": archived_root,
+                        "file": archived_file,
+                        "text": "archivethreadneedle reply",
+                    }),
+                ),
+                draft(
+                    EventKind::MessageAdded,
+                    Author::User(base.owner.account.id),
+                    json!({
+                        "message": active_root,
+                        "chat": base.group,
+                        "file": active_file,
+                        "text": "archivethreadneedle active",
+                    }),
+                ),
+                draft(
+                    EventKind::ThreadArchived,
+                    Author::User(base.owner.account.id),
+                    json!({
+                        "chat": base.group,
+                        "thread": archived_root,
+                        "archived": true,
+                        "source": "manual",
+                    }),
+                ),
+            ],
+            None,
+        )
+        .await;
+
+    let answer = search_value(&fixture, &base.owner, search_args("archivethreadneedle")).await;
+    let message_group = search_group(&answer, "message").expect("message matches");
+    let results = message_group["results"].as_array().unwrap();
+    assert_eq!(results.len(), 3);
+    assert_eq!(
+        results
+            .iter()
+            .map(|result| result["id"].clone())
+            .collect::<Vec<_>>(),
+        vec![
+            json!(active_root),
+            json!(archived_reply),
+            json!(archived_root)
+        ],
+        "archived marks do not change result order or count"
+    );
+    assert_eq!(
+        results
+            .iter()
+            .map(|result| result.get("archived").and_then(Value::as_bool))
+            .collect::<Vec<_>>(),
+        vec![None, Some(true), Some(true)]
+    );
+
+    let files = search_value(&fixture, &base.owner, search_args("threadfile")).await;
+    let file_group = search_group(&files, "file").expect("file matches");
+    let file_results = file_group["results"].as_array().unwrap();
+    assert_eq!(file_results.len(), 2);
+    assert_eq!(
+        file_results
+            .iter()
+            .map(|result| result["id"].clone())
+            .collect::<Vec<_>>(),
+        vec![json!(active_file), json!(archived_file)],
+        "archived marks do not change file result order or count"
+    );
+    assert_eq!(
+        file_results
+            .iter()
+            .map(|result| result.get("archived").and_then(Value::as_bool))
+            .collect::<Vec<_>>(),
+        vec![None, Some(true)]
+    );
+    assert_eq!(file_results[1]["message"], json!(archived_reply));
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn sqlite_projection_content_readers_contract() {
     let fixture = Fixture::sqlite().await;
     content_contract(&fixture).await;
