@@ -24,6 +24,7 @@ mod data {
     mod group;
     mod question;
     mod run;
+    mod summon;
     mod thread;
     mod vault;
 
@@ -68,6 +69,10 @@ mod data {
         RunStep, RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction, ShellOutput,
         SkippedCall, SubagentAnswered,
     };
+    pub use summon::{
+        MAX_SUMMON_REASON_CHARS, MAX_SUMMON_TARGETS, SummonAdded, SummonDismissed, SummonKind,
+        validate_summon_reason,
+    };
     pub use thread::{ThreadArchiveSource, ThreadArchived};
     pub use vault::{
         CredentialExpired, VaultAnswered, VaultDeclined, VaultRemoved, VaultRequestGranted,
@@ -91,19 +96,21 @@ pub use data::{
     MAX_BOARD_CANVAS_BYTES, MAX_CONTROL_REQUEST_TEXT_BYTES, MAX_GROUP_CANVAS_BYTES,
     MAX_OUTGOING_DRAFT_BODY_BYTES, MAX_OUTGOING_DRAFT_LINK_BYTES, MAX_OUTGOING_DRAFT_SUBJECT_BYTES,
     MAX_OUTGOING_DRAFT_TO_BYTES, MAX_PLAN_ENTRIES, MAX_PLAN_TITLE_BYTES,
-    MAX_RESUME_INSTRUCTION_BYTES, MAX_TASK_REASON_CHARS, MAX_TASK_TITLE_CHARS,
-    MIN_AUTOMATION_INTERVAL_SECONDS, OUTGOING_DRAFT_FIELDS, OutgoingDraft, OutgoingDraftBinding,
-    OutgoingDraftKind, OutgoingDraftSpec, OutgoingDraftValues, PROTECTED_OUTGOING_DRAFT_KEYS,
-    PinnedMcpUrlApproval, PlanEntry, PlanState, QuestionAnswer, QuestionDecided, QuestionDecision,
-    QuestionExpired, QuestionField, QuestionFieldAnswer, QuestionFieldKind, QuestionInput,
-    QuestionRequested, RecordedCall, RunAccess, RunComputerAccess, RunContext, RunFinished,
-    RunOrigin, RunPlanned, RunQueued, RunReply, RunResumeReason, RunResumed, RunStarted, RunStatus,
-    RunSteered, RunStep, RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction,
-    ShellOutput, SkippedCall, SubagentAnswered, TaskCreated, TaskState, TaskStateChanged,
-    TaskTransitionSource, TaskUpdated, ThreadArchiveSource, ThreadArchived, VaultAnswered,
-    VaultDeclined, VaultRemoved, VaultRequestGranted, VaultRequested, VaultSaved, VaultUpdated,
-    VaultUsed, WebhookAuthMode, apply_outgoing_draft_override, fallback_task_card_title,
-    parse_automation_time, validate_task_reason, validate_task_title,
+    MAX_RESUME_INSTRUCTION_BYTES, MAX_SUMMON_REASON_CHARS, MAX_SUMMON_TARGETS,
+    MAX_TASK_REASON_CHARS, MAX_TASK_TITLE_CHARS, MIN_AUTOMATION_INTERVAL_SECONDS,
+    OUTGOING_DRAFT_FIELDS, OutgoingDraft, OutgoingDraftBinding, OutgoingDraftKind,
+    OutgoingDraftSpec, OutgoingDraftValues, PROTECTED_OUTGOING_DRAFT_KEYS, PinnedMcpUrlApproval,
+    PlanEntry, PlanState, QuestionAnswer, QuestionDecided, QuestionDecision, QuestionExpired,
+    QuestionField, QuestionFieldAnswer, QuestionFieldKind, QuestionInput, QuestionRequested,
+    RecordedCall, RunAccess, RunComputerAccess, RunContext, RunFinished, RunOrigin, RunPlanned,
+    RunQueued, RunReply, RunResumeReason, RunResumed, RunStarted, RunStatus, RunSteered, RunStep,
+    RunWaitReason, RunWaiting, ScreenControl, ScreenControlAction, ShellOutput, SkippedCall,
+    SubagentAnswered, SummonAdded, SummonDismissed, SummonKind, TaskCreated, TaskState,
+    TaskStateChanged, TaskTransitionSource, TaskUpdated, ThreadArchiveSource, ThreadArchived,
+    VaultAnswered, VaultDeclined, VaultRemoved, VaultRequestGranted, VaultRequested, VaultSaved,
+    VaultUpdated, VaultUsed, WebhookAuthMode, apply_outgoing_draft_override,
+    fallback_task_card_title, parse_automation_time, validate_summon_reason, validate_task_reason,
+    validate_task_title,
 };
 
 #[path = "record/data/mcp.rs"]
@@ -362,7 +369,9 @@ impl EventKind {
             Self::ComputerAppGrantSet
             | Self::ComputerAppGrantRevoked
             | Self::ComputerAppForegroundPolicySet => EventClass::Authority,
-            Self::NotificationMuted => EventClass::Presentation,
+            Self::NotificationMuted | Self::SummonAdded | Self::SummonDismissed => {
+                EventClass::Presentation
+            }
             // How a Message behaves decides no right to read or act: a reader
             // that does not know the preference keeps the default and reads on.
             Self::UserInFlightMode => EventClass::Presentation,
@@ -1168,6 +1177,16 @@ impl EventKind {
             Self::AutomationAutoPaused => EventData::AutomationAutoPaused(decode(data)?),
             Self::AutomationStopped => EventData::AutomationStopped(decode(data)?),
             Self::NotificationMuted => EventData::NotificationMuted(decode(data)?),
+            Self::SummonAdded => {
+                let data: SummonAdded = decode(data)?;
+                data.validate()?;
+                EventData::SummonAdded(data)
+            }
+            Self::SummonDismissed => {
+                let data: SummonDismissed = decode(data)?;
+                data.validate()?;
+                EventData::SummonDismissed(data)
+            }
             Self::UserInFlightMode => EventData::UserInFlightMode(decode(data)?),
             Self::UserApprovalMode => EventData::UserApprovalMode(decode(data)?),
             Self::UserWebSearchSet => EventData::UserWebSearchSet(decode(data)?),
@@ -1292,7 +1311,7 @@ impl EventKind {
                     return Err(EventDataError::Author);
                 }
             }
-            Self::NotificationMuted => {
+            Self::NotificationMuted | Self::SummonDismissed => {
                 if !matches!(author, Author::User(_)) || acting.is_some() {
                     return Err(EventDataError::Author);
                 }
@@ -1405,7 +1424,7 @@ impl EventKind {
             // A memory write and a memory answer are record operations the
             // Bot runs: they are authored by the Bot with the User it acts
             // for. A plan write is one too.
-            Self::MemoryAdded | Self::MemoryAnswered | Self::RunPlanned => {
+            Self::MemoryAdded | Self::MemoryAnswered | Self::RunPlanned | Self::SummonAdded => {
                 if !matches!(author, Author::Bot(_)) || acting.is_none() {
                     return Err(EventDataError::Author);
                 }
@@ -1508,6 +1527,12 @@ impl EventDraft {
             }
             EventKind::NotificationMuted => {
                 let data: NotificationMuted = decode(&self.data)?;
+                if self.author != Author::User(data.user) {
+                    return Err(EventDataError::Author);
+                }
+            }
+            EventKind::SummonDismissed => {
+                let data: SummonDismissed = decode(&self.data)?;
                 if self.author != Author::User(data.user) {
                     return Err(EventDataError::Author);
                 }

@@ -569,6 +569,8 @@ fn wire_names_keep_their_bytes() {
         (EventKind::ApprovalRequested, "neha.approval.requested"),
         (EventKind::AutomationStopped, "neha.automation.stopped"),
         (EventKind::NotificationMuted, "neha.notification.muted"),
+        (EventKind::SummonAdded, "neha.summon.added"),
+        (EventKind::SummonDismissed, "neha.summon.dismissed"),
         (EventKind::UserPrimaryBotSet, "neha.user.primary_bot_set"),
         (
             EventKind::ApprovalExceptionAdded,
@@ -4256,7 +4258,8 @@ fn every_event_kind_enforces_its_author_boundary() {
         | EventKind::PageArchived
         | EventKind::PagePublicLinkEnabled
         | EventKind::PagePublicLinkRevoked
-        | EventKind::RunSteered => AuthorRule::UserOnly,
+        | EventKind::RunSteered
+        | EventKind::SummonDismissed => AuthorRule::UserOnly,
         EventKind::AutomationAdded
         | EventKind::AutomationUpdated
         | EventKind::AutomationRemoved
@@ -4285,6 +4288,7 @@ fn every_event_kind_enforces_its_author_boundary() {
         | EventKind::MemoryAdded
         | EventKind::MemoryAnswered
         | EventKind::RunPlanned
+        | EventKind::SummonAdded
         | EventKind::ChatCompacted
         | EventKind::VaultRequested
         | EventKind::VaultAnswered

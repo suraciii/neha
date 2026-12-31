@@ -25,6 +25,8 @@ import type {
   RunProgress,
   RunWait,
   Skill,
+  SummonAttentionItem,
+  TaskRequestAttentionItem,
   UnreadThreadSummary,
   User,
   VaultRequest,
@@ -272,6 +274,11 @@ export interface ChatState {
   // User. The selectors count from this table, not from a projection's
   // placeholder fields, so a Conversation read cannot take a count away.
   attention: AttentionIdentities;
+  // Soft summons and blocked/failed Task requests the Space's attention list
+  // last named for this User. They count toward the T1 title badge even though
+  // PR 1 does not render dedicated rows for them yet.
+  attentionSummons: SummonAttentionItem[];
+  attentionTaskRequests: TaskRequestAttentionItem[];
   // The recent unread Board Task outcomes the Space's attention_list last
   // named for this User. Empty when the User is caught up.
   recentOutcomes: BoardTaskOutcome[];
@@ -383,6 +390,8 @@ export function emptyChatState(): ChatState {
     decidingQuestion: null,
     waits: {},
     attention: emptyAttentionIdentities(),
+    attentionSummons: [],
+    attentionTaskRequests: [],
     recentOutcomes: [],
     computerUpdates: [],
     attentionLoaded: false,

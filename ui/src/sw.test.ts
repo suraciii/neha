@@ -755,6 +755,161 @@ describe("the installed shell worker", () => {
     );
   });
 
+  it.each([
+    ["summon_decision", "Needs your decision.", "需要你的决定。"],
+    ["summon_advice", "Wants your input.", "想听听你的意见。"],
+    ["summon_material", "Needs information from you.", "需要你提供资料。"],
+    ["summon_review", "Ready for your review.", "请你查看确认。"],
+    ["summon", "Waiting for your reply.", "在等你回复。"],
+    ["summon_blocked", "Waiting for your reply.", "在等你回复。"],
+  ])("shows a %s summon in the device's language", async (kind, englishBody, chineseBody) => {
+    const english = fakeWorker(async () => new Response("ok"));
+    await pushed(english.handlers, {
+      kind,
+      title: "Neha",
+      url: "/?requests=1",
+      tag: "summon:c1",
+    });
+    expect(english.showNotification).toHaveBeenCalledWith(
+      "Neha",
+      expect.objectContaining({
+        body: englishBody,
+        data: { url: "/?requests=1" },
+        tag: "summon:c1",
+      }),
+    );
+
+    const chinese = fakeWorker(async () => new Response("ok"), "zh-CN");
+    await pushed(chinese.handlers, {
+      kind,
+      title: "Neha",
+      url: "/?requests=1",
+      tag: "summon:c1",
+    });
+    expect(chinese.showNotification).toHaveBeenCalledWith(
+      "Neha",
+      expect.objectContaining({ body: chineseBody }),
+    );
+  });
+
+  it("shows an aggregate summon with its folded count in the device's language", async () => {
+    const english = fakeWorker(async () => new Response("ok"));
+    await pushed(english.handlers, {
+      kind: "summon_aggregate",
+      title: "Neha",
+      url: "/?requests=1",
+      tag: "summon:batch",
+      count: 3,
+    });
+    expect(english.showNotification).toHaveBeenCalledWith(
+      "Neha",
+      expect.objectContaining({
+        body: "3 more items need you.",
+        data: { url: "/?requests=1" },
+        tag: "summon:batch",
+      }),
+    );
+
+    const chinese = fakeWorker(async () => new Response("ok"), "zh-CN");
+    await pushed(chinese.handlers, {
+      kind: "summon_aggregate",
+      title: "Neha",
+      url: "/?requests=1",
+      count: 3,
+    });
+    expect(chinese.showNotification).toHaveBeenCalledWith(
+      "Neha",
+      expect.objectContaining({ body: "还有 3 项等你处理。" }),
+    );
+
+    const singularEnglish = fakeWorker(async () => new Response("ok"));
+    await pushed(singularEnglish.handlers, {
+      kind: "summon_aggregate",
+      title: "Neha",
+      url: "/?requests=1",
+      tag: "summon:batch",
+      count: 1,
+    });
+    expect(singularEnglish.showNotification).toHaveBeenCalledWith(
+      "Neha",
+      expect.objectContaining({
+        body: "1 more item needs you.",
+        data: { url: "/?requests=1" },
+        tag: "summon:batch",
+      }),
+    );
+
+    const singularChinese = fakeWorker(async () => new Response("ok"), "zh-CN");
+    await pushed(singularChinese.handlers, {
+      kind: "summon_aggregate",
+      title: "Neha",
+      url: "/?requests=1",
+      count: 1,
+    });
+    expect(singularChinese.showNotification).toHaveBeenCalledWith(
+      "Neha",
+      expect.objectContaining({ body: "还有 1 项等你处理。" }),
+    );
+
+    const missingCount = fakeWorker(async () => new Response("ok"));
+    await pushed(missingCount.handlers, { kind: "summon_aggregate", title: "Neha" });
+    expect(missingCount.showNotification).toHaveBeenCalledWith(
+      "Neha",
+      expect.objectContaining({ body: "1 more item needs you." }),
+    );
+
+    const zeroCount = fakeWorker(async () => new Response("ok"), "zh-CN");
+    await pushed(zeroCount.handlers, { kind: "summon_aggregate", title: "Neha", count: 0 });
+    expect(zeroCount.showNotification).toHaveBeenCalledWith(
+      "Neha",
+      expect.objectContaining({ body: "还有 1 项等你处理。" }),
+    );
+  });
+
+  it("shows an announcement mention with or without an actor in the device's language", async () => {
+    const english = fakeWorker(async () => new Response("ok"));
+    await pushed(english.handlers, {
+      kind: "announcement",
+      title: "Design",
+      actor: "Ava",
+      url: "/?chat=g1&message=m1",
+    });
+    expect(english.showNotification).toHaveBeenCalledWith(
+      "Design",
+      expect.objectContaining({ body: "Ava mentioned everyone." }),
+    );
+
+    const chinese = fakeWorker(async () => new Response("ok"), "zh-CN");
+    await pushed(chinese.handlers, {
+      kind: "announcement",
+      title: "产品组",
+      actor: "陈澄",
+      url: "/?chat=g1&message=m1",
+    });
+    expect(chinese.showNotification).toHaveBeenCalledWith(
+      "产品组",
+      expect.objectContaining({ body: "陈澄 提到了所有人。" }),
+    );
+
+    const englishNoActor = fakeWorker(async () => new Response("ok"));
+    await pushed(englishNoActor.handlers, {
+      kind: "announcement",
+      title: "Design",
+      actor: "  ",
+    });
+    expect(englishNoActor.showNotification).toHaveBeenCalledWith(
+      "Design",
+      expect.objectContaining({ body: "Someone mentioned everyone." }),
+    );
+
+    const chineseNoActor = fakeWorker(async () => new Response("ok"), "zh-CN");
+    await pushed(chineseNoActor.handlers, { kind: "announcement", title: "产品组" });
+    expect(chineseNoActor.showNotification).toHaveBeenCalledWith(
+      "产品组",
+      expect.objectContaining({ body: "有人提到了所有人。" }),
+    );
+  });
+
   it("names the sender of a Group mention in the device's language", async () => {
     const english = fakeWorker(async () => new Response("ok"));
     await pushed(english.handlers, {

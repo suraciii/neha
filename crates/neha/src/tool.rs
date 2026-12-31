@@ -138,6 +138,8 @@ pub const PRESENT_CARD: &str = "present_card";
 pub const PRESENT_WIDGET: &str = "present_widget";
 /// The tool that asks the acting User a Question.
 pub const ASK_USER: &str = "ask_user";
+/// The Record tool that attaches a soft summon to the final Message.
+pub const PING_USER: &str = "ping_user";
 /// The Record tool that reads a Bot's whitelisted template source.
 pub const BOT_TEMPLATE_INSPECT: &str = "bot_template_inspect";
 /// The Record tool that validates, scans, and stages a Bot template draft Card.

@@ -123,6 +123,16 @@ pub struct DigestWatermark {
     pub at: Timestamp,
 }
 
+/// The latest failed Run of one `(chat, thread)` pair, used as the aging and
+/// dismissal baseline of a failed Task request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FailedRunMark {
+    /// When the failed Run finished.
+    pub at: Timestamp,
+    /// The record cursor of the Run's failure.
+    pub seq: Seq,
+}
+
 /// One persisted read watermark row in `read_watermarks`.
 ///
 /// `conversation: None, thread: None` holds the User's cold-start baseline.
@@ -451,6 +461,10 @@ pub struct PushRun {
     pub reply: Option<Id>,
     /// Whether this Run successfully presented at least one declarative `view` Card.
     pub presented_view_card: bool,
+    /// Whether the Run's Conversation/Thread has a running background process.
+    pub background_running: bool,
+    /// Whether the Run's Conversation/Thread has a pending deferred wake.
+    pub deferred_pending: bool,
 }
 
 /// The Message fields needed for audience and deep-link decisions.

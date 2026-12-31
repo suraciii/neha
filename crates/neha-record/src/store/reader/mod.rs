@@ -27,6 +27,36 @@ impl StoreReader {
         self.backend.events_from(cursor, limit).await
     }
 
+    /// Reads summon-added and summon-dismissed events at or after
+    /// `since_micros`, oldest first.
+    pub async fn summon_events(
+        &self,
+        since_micros: i64,
+    ) -> Result<Vec<neha::record::Event>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::SummonEvents { since_micros })
+            .await?
+            .summon_events()
+    }
+
+    /// Returns the latest failed Run of each `(chat, thread)` pair that has
+    /// one, keyed by the pair.
+    pub async fn latest_failed_runs(
+        &self,
+        pairs: &[(Id, Id)],
+    ) -> Result<HashMap<(Id, Id), read::FailedRunMark>, StoreError> {
+        if pairs.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let mut unique = pairs.to_vec();
+        unique.sort_unstable();
+        unique.dedup();
+        self.backend
+            .projection_read(read::ReadRequest::LatestFailedRuns { pairs: unique })
+            .await?
+            .latest_failed_runs()
+    }
+
     /// Sums the distinct File bytes retained by this Space.
     pub async fn total_file_bytes(&self) -> Result<u64, StoreError> {
         self.backend.total_file_bytes().await
@@ -234,6 +264,26 @@ impl StoreReader {
             .await?
             .file()
     }
+    /// Reads the unbound `blocked` Tasks of the named Groups in one projection snapshot.
+    pub async fn blocked_tasks_for_groups(
+        &self,
+        groups: &[Id],
+    ) -> Result<Vec<crate::state::TaskView>, StoreError> {
+        if groups.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.backend
+            .projection_read(read::ReadRequest::Tasks {
+                groups: groups.to_vec(),
+                filter: read::TaskListFilter::BlockedUnbound,
+                after_task: None,
+                limit: None,
+                archived: neha::surface::ArchiveFilter::Exclude,
+            })
+            .await?
+            .tasks_without_history()
+    }
+
     /// Reads the Tasks of the named Groups in one projection snapshot.
     pub async fn tasks_for_groups(
         &self,

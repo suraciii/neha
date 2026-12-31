@@ -170,6 +170,7 @@ function setup(
   overrides: Partial<ChatState> = {},
   runsByChat: Record<string, string> = {},
   runBots: Record<string, string> = {},
+  muted?: (scope: import("@/shared/api").NotificationScope) => boolean,
 ) {
   const [chatState, setChatState] = createStore<ChatState>({ ...emptyChatState(), ...overrides });
   const [account] = createSignal<Account | null>({
@@ -201,6 +202,7 @@ function setup(
     runChatOf: (run) => runChats.get(run),
     runBotOf: (run) => runBots[run] ?? null,
     workingPredecessor: () => null,
+    muted,
   });
   return {
     selectors,
@@ -469,6 +471,84 @@ describe("chat selectors", () => {
         // L2 entries stay out of the global identity while their Bots still
         // appear from the L1 waits.
         expect(selectors.waitingBots()).toBe(3);
+      },
+    );
+  });
+
+  it("counts unmuted T1 request items across hard waits, summons, and task requests", () => {
+    const [muted, setMuted] = createSignal<ReadonlySet<string>>(new Set());
+    inRoot(
+      () =>
+        setup(
+          {
+            chats: [chat("h1")],
+            groups: [group("g1")],
+            pending: {
+              a1: approval("a1", { chat: "h1", bot: "b1" }),
+              a2: approval("a2", { chat: "g1", bot: "b1" }),
+            },
+            requests: { v1: request("v1") },
+            attention: {
+              questions: {},
+              approvals: { a1: "h1", a2: "g1" },
+              requests: { v1: "h1" },
+              takeovers: {},
+            },
+            attentionSummons: [
+              {
+                summon: "s1",
+                message: "m1",
+                conversation: "g1",
+                conversation_kind: "group",
+                bot: "b1",
+                run: "r1",
+                kind: "decision",
+                reason: "Pick one",
+                users: [],
+                tasks: [],
+                waiting_on: "u1",
+                created_at: at,
+                seq: "1",
+              },
+            ],
+            attentionTaskRequests: [
+              {
+                task: "t1",
+                board: "bd1",
+                conversation_kind: "board",
+                board_name: "Launch",
+                thread: "th1",
+                kind: "blocked",
+                state: "blocked",
+                bot: "b1",
+                waiting_on: "u1",
+                created_at: at,
+                seq: "2",
+              },
+            ],
+          },
+          {},
+          {},
+          (scope) => {
+            const current = muted();
+            if (scope.kind === "space") return current.has("space");
+            if (scope.kind === "group") return current.has(`group:${scope.group}`);
+            if (scope.kind === "board") return current.has(`board:${scope.board}`);
+            return current.has(`bot:${scope.bot}`);
+          },
+        ),
+      ({ selectors }) => {
+        expect(selectors.waitingRequests()).toBe(5);
+        expect(selectors.waitingBots()).toBe(1);
+        setMuted(new Set(["group:g1"]));
+        flush();
+        expect(selectors.waitingRequests()).toBe(3);
+        setMuted(new Set(["group:g1", "board:bd1"]));
+        flush();
+        expect(selectors.waitingRequests()).toBe(2);
+        setMuted(new Set(["space"]));
+        flush();
+        expect(selectors.waitingRequests()).toBe(0);
       },
     );
   });

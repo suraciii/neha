@@ -904,6 +904,17 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     isTaskBoundRun: (run) =>
       registry.isTaskBoundRun(run) ||
       (deps.tasks?.().some((task) => task.active_run === run) ?? false),
+    originOf: (run) => registry.originOf?.(run),
+    hasPendingFollowUp: (run) => {
+      const chat = registry.chatOf(run);
+      if (chat === undefined) return false;
+      const known =
+        chatState.chats.find((entry) => entry.id === chat) ??
+        (chatState.activeChat?.id === chat ? chatState.activeChat : null);
+      return (known?.background ?? []).some(
+        (item) => item.status === "running" || item.status === "queued",
+      );
+    },
     muted: (scope) => notifications.muted(scope),
   });
 
@@ -2227,6 +2238,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     shownActivities,
     shownActivity,
     waitingBots,
+    waitingRequests,
     waitingOf,
     waitingRunOf,
   } = createChatSelectors({
@@ -2245,6 +2257,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     runThreadOf: (run) => registry.threadOf(run),
     isRootRun: (run) => registry.isRootRun(run),
     workingPredecessor,
+    muted: (scope) => notifications.muted(scope),
   });
 
   // An empty Work jobline with no Activity card and no waiting card is only a
@@ -2840,6 +2853,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     vendors,
     vendorsLoaded,
     waitingBots,
+    waitingRequests,
     waitingOf,
     waitingRunOf,
   };

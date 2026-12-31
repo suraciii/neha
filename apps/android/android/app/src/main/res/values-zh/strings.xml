@@ -52,8 +52,10 @@
     <string name="voice_call_hang_up">挂断</string>
 
     <!-- Space 通知（内置 Push Relay 与 UnifiedPush） -->
-    <string name="push_channel_name">Space 通知</string>
-    <string name="push_channel_description">来自已连接 Space 的通知。</string>
+    <string name="push_channel_summon_name">需要你处理</string>
+    <string name="push_channel_summon_description">等你审批、回答或处理的事项。</string>
+    <string name="push_channel_updates_name">回复与结果</string>
+    <string name="push_channel_updates_description">已完成的回复、广播和电脑更新。</string>
     <string name="push_permission_denied">请允许通知权限以开启此 Space 的通知。</string>
     <string name="error_push_bundled_only">仅在 Neha 应用内可管理通知设置。</string>
     <string name="error_push_distributor_required">请先选择一个已安装的 UnifiedPush 分发器。</string>

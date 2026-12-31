@@ -7,8 +7,9 @@ use axum::http::header::CONTENT_TYPE;
 use axum::response::Response;
 use axum::routing::post;
 use neha::id::Id;
-use neha::record::{Author, EventDraft, EventKind};
+use neha::record::{Author, EventDraft, EventKind, RunOrigin};
 use neha::surface::CommandCall;
+use neha::time::Timestamp;
 use neha::usage::ProviderScope;
 use serde_json::{Value, json};
 use std::sync::{Arc, Mutex};
@@ -3592,4 +3593,605 @@ async fn in_progress_failed_task_reopen_refuses_running_process_or_pending_wake(
         let shown = command(&space, &owner, CommandCall::TaskShow { task }).await;
         assert_eq!(shown["state"], json!("in_progress"), "{shown}");
     }
+}
+
+/// Returns one named array field of an attention answer, empty when omitted.
+fn list<'a>(value: &'a Value, field: &str) -> &'a [Value] {
+    value
+        .get(field)
+        .and_then(Value::as_array)
+        .map_or(&[], Vec::as_slice)
+}
+
+/// Records `drafts` at one explicit instant, so a test can place an event
+/// before the 7-day aging cutoff without sleeping.
+async fn record_at(
+    space: &TestSpace,
+    label: &str,
+    at: Timestamp,
+    drafts: Vec<EventDraft>,
+) -> Vec<neha::record::Event> {
+    let appended = space
+        .plane
+        .store
+        .append(
+            neha_record::store::AppendRequest::new(Id::new(), label.to_owned(), drafts).with_at(at),
+        )
+        .await
+        .unwrap();
+    assert!(!appended.existing);
+    appended.events
+}
+
+/// Builds the Users, Bot, Group, and root Message an attention projection
+/// test needs, returning `(computer, bot, group, root, drafts)`.
+fn attention_group_drafts(
+    owner: &Account,
+    other: Option<&Account>,
+    name: &str,
+) -> (Id, Id, Id, Id, Vec<EventDraft>) {
+    let computer = Id::new();
+    let bot = Id::new();
+    let group = Id::new();
+    let root = Id::new();
+    let mut drafts = vec![
+        draft(
+            EventKind::ComputerCreated,
+            Author::User(owner.id),
+            json!({
+                "computer": computer,
+                "owner": owner.id,
+                "kind": "hosted",
+                "workspace": "/tmp/ws",
+            }),
+        ),
+        draft(
+            EventKind::BotCreated,
+            Author::User(owner.id),
+            json!({
+                "bot": bot,
+                "owner": owner.id,
+                "name": "Scout",
+                "computer": computer,
+                "chat": Id::new(),
+            }),
+        ),
+        draft(
+            EventKind::GroupCreated,
+            Author::User(owner.id),
+            json!({"group": group, "owner": owner.id, "name": name}),
+        ),
+        draft(
+            EventKind::GroupGrantSet,
+            Author::User(owner.id),
+            json!({
+                "group": group,
+                "principal": {"kind": "bot", "id": bot},
+                "role": "post",
+            }),
+        ),
+        draft(
+            EventKind::MessageAdded,
+            Author::User(owner.id),
+            json!({
+                "message": root,
+                "chat": group,
+                "text": "Work thread",
+                "mentions": [],
+                "all_bots": false,
+            }),
+        ),
+    ];
+    if let Some(other) = other {
+        drafts.push(draft(
+            EventKind::GroupGrantSet,
+            Author::User(owner.id),
+            json!({
+                "group": group,
+                "principal": {"kind": "user", "id": other.id},
+                "role": "post",
+            }),
+        ));
+    }
+    (computer, bot, group, root, drafts)
+}
+
+/// Records one Group readable by `owner` and optionally `other` as Post, with
+/// one Bot and a root Message for its Threads.
+async fn seed_attention_group(
+    space: &TestSpace,
+    owner: &Account,
+    other: Option<&Account>,
+    name: &str,
+) -> (Id, Id, Id) {
+    let (_, bot, group, root, drafts) = attention_group_drafts(owner, other, name);
+    space
+        .record(Id::new(), "attention-group", drafts, json!({}))
+        .await;
+    (group, root, bot)
+}
+
+/// The drafts that block one Task and attach a summon covering it.
+#[allow(clippy::too_many_arguments)]
+fn blocked_task_summon_drafts(
+    owner: Id,
+    bot: Id,
+    group: Id,
+    root: Id,
+    task: Id,
+    summon: Id,
+    users: Vec<Id>,
+    kind: Option<&str>,
+) -> Vec<EventDraft> {
+    vec![
+        draft(
+            EventKind::TaskCreated,
+            Author::User(owner),
+            json!({
+                "task": task,
+                "group": group,
+                "root_message": root,
+                "title": "Blocked task",
+                "owner": owner,
+                "assignee": bot,
+                "state": "ready",
+                "tags": [],
+                "needs": [],
+            }),
+        )
+        .at_version(2),
+        draft(
+            EventKind::TaskStateChanged,
+            Author::User(owner),
+            json!({
+                "task": task,
+                "state": "blocked",
+                "by": owner,
+                "reason": "Needs input",
+                "source": "user",
+            }),
+        ),
+        draft(
+            EventKind::SummonAdded,
+            Author::Bot(bot),
+            json!({
+                "summon": summon,
+                "message": Id::new(),
+                "chat": group,
+                "thread": null,
+                "bot": bot,
+                "run": Id::new(),
+                "acting": owner,
+                "kind": kind,
+                "reason": "Task needs input",
+                "users": users,
+                "tasks": [task],
+            }),
+        )
+        .acting(owner),
+    ]
+}
+
+#[tokio::test]
+async fn attention_blocked_task_reappears_after_its_summon_ends_and_when_reblocked() {
+    let space = TestSpace::open().await;
+    let owner = super::super::fixtures::account(true);
+    let other = super::super::fixtures::account(false);
+    seed_people(&space, &owner, &other).await;
+    let (group, root, bot) = seed_attention_group(&space, &owner, Some(&other), "Launch").await;
+    let task = Id::new();
+    let summon = Id::new();
+    space
+        .record(
+            Id::new(),
+            "blocked-task-summon",
+            blocked_task_summon_drafts(owner.id, bot, group, root, task, summon, Vec::new(), None),
+            json!({}),
+        )
+        .await;
+
+    // While the summon is active it covers the blocked Task.
+    let listed = command(&space, &owner, CommandCall::AttentionList).await;
+    assert_eq!(list(&listed, "summons").len(), 1, "{listed}");
+    assert_eq!(list(&listed, "summons")[0]["tasks"], json!([task]));
+    assert!(
+        list(&listed, "task_requests").is_empty(),
+        "the active summon covers its Task: {listed}"
+    );
+
+    // A later Message from the same Bot auto-dismisses the summon while the
+    // Task stays blocked; the Task request must surface again.
+    space
+        .record(
+            Id::new(),
+            "bot-followup",
+            vec![
+                draft(
+                    EventKind::MessageAdded,
+                    Author::Bot(bot),
+                    json!({
+                        "message": Id::new(),
+                        "chat": group,
+                        "text": "Still working on it",
+                        "mentions": [],
+                        "all_bots": false,
+                    }),
+                )
+                .acting(owner.id),
+            ],
+            json!({}),
+        )
+        .await;
+    let listed = command(&space, &owner, CommandCall::AttentionList).await;
+    assert!(
+        list(&listed, "summons").is_empty(),
+        "the Bot's later Message settles the summon: {listed}"
+    );
+    let requests = list(&listed, "task_requests");
+    assert_eq!(requests.len(), 1, "{listed}");
+    assert_eq!(requests[0]["task"], json!(task));
+    assert_eq!(requests[0]["kind"], "blocked");
+
+    // Unblocking and blocking the Task again with no new SummonAdded must not
+    // be hidden by the historical summon event.
+    space
+        .record(
+            Id::new(),
+            "reblock-task",
+            vec![
+                draft(
+                    EventKind::TaskStateChanged,
+                    Author::User(owner.id),
+                    json!({"task": task, "state": "ready", "by": owner.id, "source": "user"}),
+                ),
+                draft(
+                    EventKind::TaskStateChanged,
+                    Author::User(owner.id),
+                    json!({
+                        "task": task,
+                        "state": "blocked",
+                        "by": owner.id,
+                        "reason": "Needs input again",
+                        "source": "user",
+                    }),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+    let listed = command(&space, &owner, CommandCall::AttentionList).await;
+    assert!(list(&listed, "summons").is_empty(), "{listed}");
+    let requests = list(&listed, "task_requests");
+    assert_eq!(requests.len(), 1, "{listed}");
+    assert_eq!(requests[0]["task"], json!(task));
+    assert_eq!(requests[0]["kind"], "blocked");
+}
+
+#[tokio::test]
+async fn attention_summon_targets_cover_a_blocked_task_only_for_targeted_users() {
+    let space = TestSpace::open().await;
+    let owner = super::super::fixtures::account(true);
+    let other = super::super::fixtures::account(false);
+    seed_people(&space, &owner, &other).await;
+    let (group, root, bot) = seed_attention_group(&space, &owner, Some(&other), "Team").await;
+    let task = Id::new();
+    let summon = Id::new();
+    let mut drafts = blocked_task_summon_drafts(
+        owner.id,
+        bot,
+        group,
+        root,
+        task,
+        summon,
+        vec![owner.id],
+        Some("decision"),
+    );
+    // The Task belongs to the other Post member, not the summon target.
+    let created = drafts.first_mut().expect("TaskCreated draft");
+    created.data["owner"] = json!(other.id);
+    space
+        .record(Id::new(), "shared-group-summon", drafts, json!({}))
+        .await;
+
+    let alice = command(&space, &owner, CommandCall::AttentionList).await;
+    let summons = list(&alice, "summons");
+    assert_eq!(summons.len(), 1, "{alice}");
+    assert_eq!(summons[0]["tasks"], json!([task]));
+    assert!(
+        list(&alice, "task_requests").is_empty(),
+        "the targeted User sees the summon instead of a duplicate Task request: {alice}"
+    );
+
+    let bob = command(&space, &other, CommandCall::AttentionList).await;
+    assert!(
+        list(&bob, "summons").is_empty(),
+        "a non-target never receives the summon: {bob}"
+    );
+    let requests = list(&bob, "task_requests");
+    assert_eq!(requests.len(), 1, "{bob}");
+    assert_eq!(requests[0]["task"], json!(task));
+    assert_eq!(requests[0]["kind"], "blocked");
+    assert_eq!(requests[0]["waiting_on"], json!(other.id));
+}
+
+#[tokio::test]
+async fn attention_ages_a_failed_task_by_its_latest_failed_run() {
+    let space = TestSpace::open().await;
+    let owner = super::super::fixtures::account(true);
+    let other = super::super::fixtures::account(false);
+    let now = Timestamp::now().as_microseconds();
+    let old_at =
+        Timestamp::from_microseconds(now - 8 * 24 * 60 * 60 * 1_000_000).expect("old instant");
+    let recent_at =
+        Timestamp::from_microseconds(now - 60 * 60 * 1_000_000).expect("recent instant");
+    let (_, bot, group, root, mut drafts) = attention_group_drafts(&owner, Some(&other), "Long");
+    drafts.insert(
+        0,
+        draft(
+            EventKind::UserJoined,
+            Author::User(other.id),
+            json!({"display_name": "Grace", "is_admin": false}),
+        ),
+    );
+    drafts.insert(
+        0,
+        draft(
+            EventKind::UserJoined,
+            Author::User(owner.id),
+            json!({"display_name": "Ada", "is_admin": false}),
+        ),
+    );
+    let task = Id::new();
+    let run = Id::new();
+    drafts.push(
+        draft(
+            EventKind::TaskCreated,
+            Author::User(owner.id),
+            json!({
+                "task": task,
+                "group": group,
+                "root_message": root,
+                "title": "Long running task",
+                "owner": owner.id,
+                "assignee": bot,
+                "state": "in_progress",
+                "tags": [],
+                "needs": [],
+            }),
+        )
+        .at_version(2),
+    );
+    drafts.push(
+        draft(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            json!({
+                "run": run,
+                "chat": group,
+                "bot": bot,
+                "command": Id::new(),
+                "message": root,
+                "origin": RunOrigin::User,
+            }),
+        )
+        .acting(owner.id),
+    );
+    record_at(&space, "old-task", old_at, drafts).await;
+    let finished = record_at(
+        &space,
+        "recent-failure",
+        recent_at,
+        vec![
+            draft(
+                EventKind::RunFinished,
+                Author::Bot(bot),
+                json!({"run": run, "status": "failed", "error": "boom"}),
+            )
+            .acting(owner.id),
+        ],
+    )
+    .await;
+
+    let listed = command(&space, &owner, CommandCall::AttentionList).await;
+    let requests = list(&listed, "task_requests");
+    assert_eq!(
+        requests.len(),
+        1,
+        "a recent failure keeps a long-running Task in task_requests: {listed}"
+    );
+    assert_eq!(requests[0]["task"], json!(task));
+    assert_eq!(requests[0]["kind"], "failed");
+    let created_at = requests[0]["created_at"]
+        .as_str()
+        .expect("a timestamp string")
+        .parse::<Timestamp>()
+        .expect("a valid timestamp");
+    assert_eq!(created_at, recent_at, "the failed Run supplies the age");
+    let seq: neha::seq::Seq = serde_json::from_value(requests[0]["seq"].clone()).unwrap();
+    assert_eq!(seq, finished[0].seq, "the failed Run supplies the seq");
+}
+
+#[tokio::test]
+async fn attention_shows_a_failed_task_again_after_dismissal_and_retry() {
+    let space = TestSpace::open().await;
+    let owner = super::super::fixtures::account(true);
+    let other = super::super::fixtures::account(false);
+    seed_people(&space, &owner, &other).await;
+    let (group, root, bot) = seed_attention_group(&space, &owner, Some(&other), "Retry").await;
+    let task = Id::new();
+    let run = Id::new();
+    let created = space
+        .record_events(
+            Id::new(),
+            "failed-task-setup",
+            vec![
+                draft(
+                    EventKind::TaskCreated,
+                    Author::User(owner.id),
+                    json!({
+                        "task": task,
+                        "group": group,
+                        "root_message": root,
+                        "title": "Flaky task",
+                        "owner": owner.id,
+                        "assignee": bot,
+                        "state": "in_progress",
+                        "tags": [],
+                        "needs": [],
+                    }),
+                )
+                .at_version(2),
+                draft(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "chat": group,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": root,
+                        "origin": RunOrigin::User,
+                    }),
+                )
+                .acting(owner.id),
+                draft(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({"run": run, "status": "failed", "error": "boom"}),
+                )
+                .acting(owner.id),
+            ],
+            json!({}),
+        )
+        .await;
+    let first_seq = created.last().expect("RunFinished event").seq;
+    let listed = command(&space, &owner, CommandCall::AttentionList).await;
+    let requests = list(&listed, "task_requests");
+    assert_eq!(requests.len(), 1, "{listed}");
+    assert_eq!(requests[0]["task"], json!(task));
+    assert_eq!(requests[0]["kind"], "failed");
+    let seq: neha::seq::Seq = serde_json::from_value(requests[0]["seq"].clone()).unwrap();
+    assert_eq!(seq, first_seq);
+
+    let dismissed = command(&space, &owner, CommandCall::SummonDismiss { summon: task }).await;
+    assert_eq!(dismissed, json!({"dismissed": task}));
+    let listed = command(&space, &owner, CommandCall::AttentionList).await;
+    assert!(
+        list(&listed, "task_requests").is_empty(),
+        "a dismissed failed Task stays hidden: {listed}"
+    );
+
+    // The Task stays in progress across the retry, so its changed_seq does
+    // not move; the new failed Run's seq must reopen the request.
+    let retry_run = Id::new();
+    let retried = space
+        .record_events(
+            Id::new(),
+            "failed-task-retry",
+            vec![
+                draft(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": retry_run,
+                        "chat": group,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": root,
+                        "origin": RunOrigin::User,
+                    }),
+                )
+                .acting(owner.id),
+                draft(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({"run": retry_run, "status": "failed", "error": "boom again"}),
+                )
+                .acting(owner.id),
+            ],
+            json!({}),
+        )
+        .await;
+    let retry_seq = retried.last().expect("RunFinished event").seq;
+    let listed = command(&space, &owner, CommandCall::AttentionList).await;
+    let requests = list(&listed, "task_requests");
+    assert_eq!(
+        requests.len(),
+        1,
+        "a new failed Run reopens the dismissed Task request: {listed}"
+    );
+    assert_eq!(requests[0]["task"], json!(task));
+    assert_eq!(requests[0]["kind"], "failed");
+    let seq: neha::seq::Seq = serde_json::from_value(requests[0]["seq"].clone()).unwrap();
+    assert_eq!(seq, retry_seq);
+}
+
+#[tokio::test]
+async fn attention_summon_events_honor_the_aging_lower_bound() {
+    let space = TestSpace::open().await;
+    let owner = super::super::fixtures::account(true);
+    let other = super::super::fixtures::account(false);
+    seed_people(&space, &owner, &other).await;
+    let (group, _, bot) = seed_attention_group(&space, &owner, Some(&other), "Events").await;
+    let now = Timestamp::now().as_microseconds();
+    let old_at =
+        Timestamp::from_microseconds(now - 8 * 24 * 60 * 60 * 1_000_000).expect("old instant");
+    let recent_at =
+        Timestamp::from_microseconds(now - 60 * 60 * 1_000_000).expect("recent instant");
+    let old_summon = Id::new();
+    let recent_summon = Id::new();
+    let summon_draft = |summon: Id, reason: &str| {
+        draft(
+            EventKind::SummonAdded,
+            Author::Bot(bot),
+            json!({
+                "summon": summon,
+                "message": Id::new(),
+                "chat": group,
+                "thread": null,
+                "bot": bot,
+                "run": Id::new(),
+                "acting": owner.id,
+                "kind": "decision",
+                "reason": reason,
+                "users": [owner.id],
+                "tasks": [],
+            }),
+        )
+        .acting(owner.id)
+    };
+    record_at(
+        &space,
+        "old-summon",
+        old_at,
+        vec![summon_draft(old_summon, "Old")],
+    )
+    .await;
+    record_at(
+        &space,
+        "recent-summon",
+        recent_at,
+        vec![summon_draft(recent_summon, "Recent")],
+    )
+    .await;
+
+    let cutoff = now - 7 * 24 * 60 * 60 * 1_000_000;
+    let events = space
+        .plane
+        .store
+        .reader()
+        .summon_events(cutoff)
+        .await
+        .expect("summon events read");
+    assert_eq!(
+        events.len(),
+        1,
+        "events older than the lower bound are not read: {events:?}"
+    );
+    assert_eq!(events[0].data["summon"], json!(recent_summon));
+
+    let listed = command(&space, &owner, CommandCall::AttentionList).await;
+    let summons = list(&listed, "summons");
+    assert_eq!(summons.len(), 1, "{listed}");
+    assert_eq!(summons[0]["summon"], json!(recent_summon));
 }

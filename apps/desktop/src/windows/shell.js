@@ -284,7 +284,7 @@ function createWindowShell({ ctx, electron, lib, state, permissions, api }) {
     ctx.mainWindow.setTitle(label ? formatSpaceTitle(label, waiting, appName) : appName);
   }
 
-  /** Safely updates the OS dock/taskbar badge count with total waiting Bots. */
+  /** Safely updates the OS dock/taskbar badge count with total waiting requests. */
   /** @param {number} total */
   function updateBadgeCount(total) {
     if (typeof app.setBadgeCount !== "function") return;
@@ -295,7 +295,7 @@ function createWindowShell({ ctx, electron, lib, state, permissions, api }) {
     }
   }
 
-  /** Tells the active Space how much work waits in the others, and updates the OS badge. */
+  /** Tells the active Space how many T1 requests wait in the others, and updates the OS badge. */
   function pushAttention() {
     let totalWaiting = 0;
     let otherWaiting = 0;

@@ -2489,6 +2489,13 @@ const app = {
   "notify.native.mentionedFallback": "Someone mentioned you.",
   "notify.native.automationStoppedTitle": "Automation stopped",
   "notify.native.automationStoppedBody": "An Automation you created stopped.",
+  "notify.native.summonDecision": "Needs your decision.",
+  "notify.native.summonAdvice": "Wants your input.",
+  "notify.native.summonMaterial": "Needs information from you.",
+  "notify.native.summonReview": "Ready for your review.",
+  "notify.native.summonFallback": "Waiting for your reply.",
+  "notify.native.announcement": "{actor} mentioned everyone.",
+  "notify.native.announcementFallback": "Someone mentioned everyone.",
   "notify.prompt.pwa.title": "Turn on notifications on this device",
   "notify.prompt.pwa.hint":
     "Get a notice when a Bot finishes work or waits for your approval. Notices never include conversation content.",

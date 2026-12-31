@@ -55,8 +55,10 @@
     <string name="voice_call_hang_up">Hang up</string>
 
     <!-- Space notifications (built-in Push Relay and UnifiedPush) -->
-    <string name="push_channel_name">Space notifications</string>
-    <string name="push_channel_description">Notifications from your connected Spaces.</string>
+    <string name="push_channel_summon_name">Needs your attention</string>
+    <string name="push_channel_summon_description">Approvals, questions, and requests that wait for you.</string>
+    <string name="push_channel_updates_name">Replies and results</string>
+    <string name="push_channel_updates_description">Finished replies, announcements, and computer updates.</string>
     <string name="push_permission_denied">Allow notifications to turn on notifications for this Space.</string>
     <string name="error_push_bundled_only">Notification settings are available only in the Neha app.</string>
     <string name="error_push_distributor_required">Choose an installed UnifiedPush distributor first.</string>

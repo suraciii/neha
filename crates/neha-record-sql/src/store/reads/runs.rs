@@ -704,7 +704,13 @@ pub(super) async fn read_push_notifications(
         .push(", ")
         .bind(neha::tool::PRESENT_WIDGET)
         .push(
-            ") AND a.status = 'succeeded') THEN 1 ELSE 0 END AS presented_view_card \
+            ") AND a.status = 'succeeded') THEN 1 ELSE 0 END AS presented_view_card, \
+             CASE WHEN EXISTS (SELECT 1 FROM background_processes bp WHERE bp.chat_id = r.chat_id \
+               AND ((bp.thread_id = r.thread_id) OR (bp.thread_id IS NULL AND r.thread_id IS NULL)) \
+               AND bp.status = 'running') THEN 1 ELSE 0 END AS background_running, \
+             CASE WHEN EXISTS (SELECT 1 FROM deferred_wakes dw WHERE dw.chat_id = r.chat_id \
+               AND ((dw.thread_id = r.thread_id) OR (dw.thread_id IS NULL AND r.thread_id IS NULL)) \
+               AND dw.status = 'pending') THEN 1 ELSE 0 END AS deferred_pending \
              FROM runs r LEFT JOIN messages m ON ",
         )
         .join_space("m", "r")

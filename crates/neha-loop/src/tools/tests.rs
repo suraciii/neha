@@ -1072,7 +1072,7 @@ fn skill_save_parses_into_its_space_call() {
 fn every_tool_has_a_strict_schema() {
     use super::{ShellTarget, specs_for};
 
-    assert_eq!(specs().len(), 40);
+    assert_eq!(specs().len(), 41);
     assert_eq!(super::automation_specs().len(), 6);
     assert_eq!(super::document_specs().len(), 3);
     assert_eq!(screen_specs().len(), 2);
@@ -1111,7 +1111,7 @@ fn every_tool_has_a_strict_schema() {
         ShellTarget::Mixed,
     ] {
         let declared = specs_for(target);
-        assert_eq!(declared.len(), 40);
+        assert_eq!(declared.len(), 41);
         for spec in declared
             .iter()
             .chain(screen_specs().iter())
@@ -2411,12 +2411,12 @@ fn cross_container_task_and_canvas_arguments_parse_and_stay_within_schema_budget
 fn the_renamed_tools_have_no_old_aliases() {
     assert_eq!(
         NAMES.len(),
-        101,
+        102,
         "the built-in vocabulary plus edit_file, space_list_members, space_create_invitation, \
-         present_action, present_card, present_widget, library_search, task_plan, task_attach, \
+         present_action, present_card, present_widget, library_search, ping_user, task_plan, task_attach, \
          task_set_state, bot_template_inspect, space_update_computer, bot_template_stage, \
          skill_save, create_board, create_group, list_my_groups, create_task, \
-         space_install_mcp_url, call_mcp_tool, schedule_wake, and the three on-demand document tools leaves 101 built-in slots after \
+         space_install_mcp_url, call_mcp_tool, schedule_wake, and the three on-demand document tools leaves 102 built-in slots after \
          delete_credential is retired"
     );
     for name in super::SELF_CONTAINER_NAMES {

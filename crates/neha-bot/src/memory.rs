@@ -433,6 +433,9 @@ pub fn plan_memory_with_entries_for_taint(
         | MemoryCall::CanvasEdit(_) => {
             MemoryWrite::Nothing("the history tool reads the record directly".to_owned())
         }
+        MemoryCall::PingUser { .. } => {
+            MemoryWrite::Nothing("ping_user is answered by the run".to_owned())
+        }
     }
 }
 

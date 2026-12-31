@@ -354,6 +354,10 @@ event_kinds! {
         AutomationStopped(super::AutomationStopped) => "neha.automation.stopped" | "neha.standing_work.stopped",
         /// A User changed a notification mute.
         NotificationMuted(super::NotificationMuted) => "neha.notification.muted",
+        /// A Bot attached a soft summon to its final Message.
+        SummonAdded(super::SummonAdded) => "neha.summon.added",
+        /// A User dismissed a summon or blocked Task for themselves.
+        SummonDismissed(super::SummonDismissed) => "neha.summon.dismissed",
         /// A User changed how a Message behaves while its Bot's Run works.
         UserInFlightMode(super::UserInFlightMode) => "neha.user.in_flight_mode",
         /// A User changed how often a Bot asks before acting.

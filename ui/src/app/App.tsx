@@ -1772,6 +1772,27 @@ export default function App() {
     if (parsed !== null) void openActionTarget(parsed);
   });
 
+  // A push aggregate deep link (`/?requests=1`) opens the waiting sheet once
+  // the signed-in workspace is ready, then strips the one-shot query so a
+  // reload never reopens it.
+  let requestsDeepLinkRead = false;
+  createTrackedEffect(() => {
+    if (requestsDeepLinkRead) return;
+    if (!ready() || session.offline() || hostFallback()) return;
+    if (shellState.workspace !== "ready" || shellState.account === null) return;
+    const params = new URLSearchParams(location.search);
+    if (params.get("requests") !== "1") return;
+    requestsDeepLinkRead = true;
+    params.delete("requests");
+    const rest = params.toString();
+    history.replaceState(
+      history.state,
+      "",
+      `${location.pathname}${rest === "" ? "" : `?${rest}`}${location.hash}`,
+    );
+    boardInbox.show();
+  });
+
   onSettled(() => {
     consumePhoneConnectDeepLink(() => setPhoneConnectRequested(true));
     consumeAddComputerDeepLink(() => setAddComputerRequested(true));
