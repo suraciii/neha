@@ -1302,7 +1302,7 @@ async fn an_ended_windows_session_ends_its_descendants() {
         .flat_map(|unit| unit.to_le_bytes())
         .collect();
     let command = format!(
-        "powershell -NoProfile -EncodedCommand {}",
+        "powershell -NoProfile -NonInteractive -InputFormat None -EncodedCommand {}",
         base64::engine::general_purpose::STANDARD.encode(units)
     );
     manager
