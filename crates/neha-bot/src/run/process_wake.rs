@@ -1585,6 +1585,20 @@ fn wake_text(
                      Tell the User only what they need to know; answer NO_REPLY when there is \
                      nothing to say.\n",
                 );
+            } else if row.agent_tool.is_some() {
+                if conversation.is_some() {
+                    text.push_str(
+                        "Tell the User only what they need to know; answer NO_REPLY when there \
+                         is nothing to say.\n",
+                    );
+                } else {
+                    text.push_str(
+                        "Use process_read with view: \"conversation\" to read the coding \
+                         session's reply (or view: \"stream\" for raw output). Tell the User \
+                         only what they need to know; answer NO_REPLY when there is nothing to \
+                         say.\n",
+                    );
+                }
             } else {
                 text.push_str(
                     "Its output is kept, so process_read continues from where you last read. \
@@ -1620,11 +1634,20 @@ fn wake_text(
             }
             let budget_spent =
                 row.consecutive_auto_wakes.saturating_add(1) >= MAX_PROCESS_AUTO_WAKES;
-            text.push_str(
-                ".\nIt may be waiting for input, finished a step, or still be \
-                 working. Its output is kept, so process_read continues from \
-                 where you last read.\n",
-            );
+            let is_coding = row.agent_tool.is_some();
+            if is_coding {
+                text.push_str(
+                    ".\nIt may be waiting for input, finished a step, or still be \
+                     working. Use process_read with view: \"conversation\" to check the \
+                     coding session's progress instead of paging the raw stream.\n",
+                );
+            } else {
+                text.push_str(
+                    ".\nIt may be waiting for input, finished a step, or still be \
+                     working. Its output is kept, so process_read continues from \
+                     where you last read.\n",
+                );
+            }
             if budget_spent {
                 text.push_str(
                     "You have used all automatic wakeups for this process. No further silence \
@@ -1638,9 +1661,22 @@ fn wake_text(
                          exits, and the User can reply anytime to check in sooner.",
                     );
                 }
+                if is_coding {
+                    text.push_str(
+                        " Use process_list and process_read (view: \"conversation\") when you \
+                         need its progress; if it needs an answer now, use process_write.\n",
+                    );
+                } else {
+                    text.push_str(
+                        " Use process_list and process_read when you need its output; if it needs \
+                         an answer now, use process_write.\n",
+                    );
+                }
+            } else if is_coding {
                 text.push_str(
-                    " Use process_list and process_read when you need its output; if it needs \
-                     an answer now, use process_write.\n",
+                    "If it needs an answer, use process_write. If it is still working, renew \
+                     the silence wake with process_read (view: \"conversation\") or \
+                     process_write; answer NO_REPLY when there is nothing to tell the User.\n",
                 );
             } else {
                 text.push_str(
@@ -1660,11 +1696,20 @@ fn wake_text(
         && !matches!(kind, WakeKind::WatchFired { .. })
         && row.consecutive_auto_wakes.saturating_add(1) >= MAX_PROCESS_AUTO_WAKES
     {
-        text.push_str(
-            "\nYou have used all automatic wakeups for this process. No further silence \
-             wake will fire, and a new watch will be refused, until the User writes again. \
-             Use process_list and process_read when you need its output.\n",
-        );
+        if row.agent_tool.is_some() {
+            text.push_str(
+                "\nYou have used all automatic wakeups for this process. No further silence \
+                 wake will fire, and a new watch will be refused, until the User writes again. \
+                 Use process_list and process_read (view: \"conversation\") when you need its \
+                 reply.\n",
+            );
+        } else {
+            text.push_str(
+                "\nYou have used all automatic wakeups for this process. No further silence \
+                 wake will fire, and a new watch will be refused, until the User writes again. \
+                 Use process_list and process_read when you need its output.\n",
+            );
+        }
     }
     text
 }
@@ -2527,6 +2572,110 @@ mod tests {
         assert!(
             !detached.contains("notify this Conversation automatically when it exits"),
             "detached process must not promise an automatic exit wake: {detached}"
+        );
+    }
+
+    #[test]
+    fn coding_agent_wakes_guide_conversation_view_while_plain_processes_keep_stream_guidance() {
+        let mut coding = row();
+        coding.agent_tool = Some("dsh".to_owned());
+        coding.watch_idle_secs = Some(180);
+
+        let watch = wake_text(
+            &coding,
+            &WakeKind::WatchFired {
+                watch_id: 4,
+                reason: neha::computer::WatchReason::Idle,
+                snapshot: "{\"type\":\"tool_call\"}\n",
+            },
+            Some(&Scrubbed::empty()),
+        );
+        assert!(
+            watch.contains(r#"view: "conversation""#),
+            "coding agent silence wake should point to conversation view: {watch}"
+        );
+        assert!(
+            !watch.contains("continues from where you last read"),
+            "coding agent silence wake must not nudge raw cursor paging: {watch}"
+        );
+
+        let mut coding_spent = coding.clone();
+        coding_spent.consecutive_auto_wakes = MAX_PROCESS_AUTO_WAKES - 1;
+        let spent_watch = wake_text(
+            &coding_spent,
+            &WakeKind::WatchFired {
+                watch_id: 5,
+                reason: neha::computer::WatchReason::Timeout,
+                snapshot: "{\"type\":\"tool_call\"}\n",
+            },
+            Some(&Scrubbed::empty()),
+        );
+        assert!(
+            spent_watch.contains(r#"process_read (view: "conversation")"#),
+            "budget-spent coding agent wake should still point to conversation view: {spent_watch}"
+        );
+
+        let ended_without_turn = wake_text(
+            &coding,
+            &WakeKind::Ended {
+                exit_code: Some(0),
+                signal: None,
+                stop_reason: None,
+                snapshot: Some("{\"type\":\"result\"}\n"),
+                stage: EndStage::Confirmed,
+            },
+            Some(&Scrubbed::empty()),
+        );
+        assert!(
+            ended_without_turn.contains(r#"view: "conversation""#),
+            "coding agent exit wake without inline conversation should point to conversation view: {ended_without_turn}"
+        );
+
+        let mut coding_with_turn = coding.clone();
+        coding_with_turn.conversation_snapshot = Some(
+            serde_json::to_string(&neha::coding_conversation::CodingConversationTurn {
+                agent_session_id: Some("sess-9".to_owned()),
+                replies: vec!["All checks passed.".to_owned()],
+                ..Default::default()
+            })
+            .unwrap(),
+        );
+        let ended_with_turn = wake_text(
+            &coding_with_turn,
+            &WakeKind::Ended {
+                exit_code: Some(0),
+                signal: None,
+                stop_reason: None,
+                snapshot: Some("{\"type\":\"result\"}\n"),
+                stage: EndStage::Confirmed,
+            },
+            Some(&Scrubbed::empty()),
+        );
+        assert!(
+            !ended_with_turn.contains("continues from where you last read"),
+            "coding agent exit wake with inline conversation must not nudge raw cursor paging: {ended_with_turn}"
+        );
+        assert!(
+            ended_with_turn.contains("All checks passed."),
+            "inline conversation reply must still be rendered: {ended_with_turn}"
+        );
+
+        let plain = wake_text(
+            &row(),
+            &WakeKind::WatchFired {
+                watch_id: 4,
+                reason: neha::computer::WatchReason::Idle,
+                snapshot: "compiling...\n",
+            },
+            Some(&Scrubbed::empty()),
+        );
+        assert!(
+            plain.contains("continues from where you last read"),
+            "non-coding background process keeps stream guidance: {plain}"
+        );
+        assert!(
+            !plain.contains(r#"view: "conversation""#),
+            "non-coding background process must not mention conversation view: {plain}"
         );
     }
 

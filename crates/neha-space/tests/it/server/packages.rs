@@ -1847,6 +1847,7 @@ async fn the_builtin_coding_package_is_a_skill_with_one_read_only_observer_enabl
         "dsh.md",
         "opencode.md",
         "pi.md",
+        "setup.md",
     ];
     let reference = |name: &str| -> String {
         let path = format!("skills/coding/references/{name}");
@@ -1857,6 +1858,7 @@ async fn the_builtin_coding_package_is_a_skill_with_one_read_only_observer_enabl
 
     let (base, provider_task, recorded) = scripted_provider_recording(vec![
         tool("skill", json!({"name": "coding"})),
+        tool("skill", json!({"name": "coding", "reference": "setup.md"})),
         tool("skill", json!({"name": "coding", "reference": "dsh.md"})),
         tool("skill", json!({"name": "coding", "reference": "pi.md"})),
         tool("skill", json!({"name": "coding", "reference": "claude.md"})),
@@ -2035,7 +2037,7 @@ async fn the_builtin_coding_package_is_a_skill_with_one_read_only_observer_enabl
         let requests = recorded.lock().unwrap();
         assert_eq!(
             requests.len(),
-            8,
+            9,
             "one request per tool call and the final answer"
         );
         let names = tool_names(&requests[0]);
@@ -2090,12 +2092,13 @@ async fn the_builtin_coding_package_is_a_skill_with_one_read_only_observer_enabl
         );
 
         for (request, name) in [
-            (2, "dsh.md"),
-            (3, "pi.md"),
-            (4, "claude.md"),
-            (5, "codex.md"),
-            (6, "agy.md"),
-            (7, "opencode.md"),
+            (2, "setup.md"),
+            (3, "dsh.md"),
+            (4, "pi.md"),
+            (5, "claude.md"),
+            (6, "codex.md"),
+            (7, "agy.md"),
+            (8, "opencode.md"),
         ] {
             assert_eq!(
                 last_tool_result(&requests[request]),

@@ -9875,15 +9875,15 @@ fn history_started_background_process_requires_succeeded_background_start() {
 async fn background_process_start_latch_handles_foreground_failed_and_compacted_runs() {
     let checkpoint_for = |start_args: serde_json::Value,
                           process_result: ActionResult,
-                          compact_at_step_15: bool| async move {
+                          compact_at_step_8: bool| async move {
         let mut replies = vec![Ok(calls_reply_plain(vec![call(
             "ps-1",
             "process_start",
             start_args,
         )]))];
-        if compact_at_step_15 {
-            // Trigger passive overflow compaction at step 15, wiping step 14's
-            // assistant `tool_calls` from `messages` before rebuilding step 15.
+        if compact_at_step_8 {
+            // Trigger passive overflow compaction at step 8, wiping step 7's
+            // assistant `tool_calls` from `messages` before rebuilding step 8.
             replies.push(too_large());
         }
         replies.push(Ok(ModelReply {
@@ -9901,8 +9901,8 @@ async fn background_process_start_latch_handles_foreground_failed_and_compacted_
         };
         let mut recorder = TestRecorder::default();
         let mut request =
-            RunRequest::new("system", vec![Message::user("investigate")], 100).with_start_step(14);
-        if compact_at_step_15 {
+            RunRequest::new("system", vec![Message::user("investigate")], 100).with_start_step(7);
+        if compact_at_step_8 {
             request = request.with_context_window(1_000_000);
             recorder.compactions = VecDeque::from([Some(Compaction {
                 system: None,
@@ -9913,15 +9913,15 @@ async fn background_process_start_latch_handles_foreground_failed_and_compacted_
             reply_outcome(run(&runtime, &model, &mut recorder, request).await);
         assert!(succeeded);
         let requests = model.requests.lock().unwrap();
-        let final_req = requests.last().expect("final step 15 request");
-        if compact_at_step_15 {
+        let final_req = requests.last().expect("final step 8 request");
+        if compact_at_step_8 {
             assert_eq!(recorder.compacted.len(), 1);
             assert!(
                 final_req
                     .messages
                     .iter()
                     .all(|msg| msg.tool_calls.is_empty()),
-                "overflow compaction must have wiped step 14's tool_calls before step 15 retry"
+                "overflow compaction must have wiped step 7's tool_calls before step 8 retry"
             );
         }
         final_req
