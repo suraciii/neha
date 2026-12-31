@@ -831,7 +831,7 @@ export async function uploadBotTemplateBytes(bytes: Uint8Array): Promise<Uploade
 }
 
 export async function downloadBotTemplateBytes(file: string): Promise<Uint8Array> {
-  const response = await fetch(`${BOT_TEMPLATE_FILES_PATH}/${encodeURIComponent(file)}`, {
+  const response = await fetch(spaceEndpoints.botTemplateFilesByDigest(file), {
     credentials: "same-origin",
   });
   if (!response.ok) throw await httpError(response);

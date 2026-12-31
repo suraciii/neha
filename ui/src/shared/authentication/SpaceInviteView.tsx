@@ -448,9 +448,6 @@ export default function SpaceInviteView(props: SpaceInviteViewProps) {
 
   const failureText = () => {
     const value = failure();
-    if (value === "used") return t("auth.spaceInvite.used");
-    if (value === "expired") return t("auth.spaceInvite.expired");
-    if (value === "revoked") return t("auth.spaceInvite.revoked");
     if (value === "invalid") return t("auth.spaceInvite.invalid");
     return t("auth.spaceInvite.lookupFailed");
   };

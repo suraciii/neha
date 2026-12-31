@@ -23,7 +23,12 @@ import {
   type ThinkingLevel,
 } from "@/shared/api";
 import { ApiError, api } from "@/shared/http";
-import { clearPwaShellCache, syncPwaSpaceName } from "@/shared/lib/browser";
+import {
+  clearPwaShellCache,
+  clearQuotaDismissals,
+  clearStoredDrafts,
+  syncPwaSpaceName,
+} from "@/shared/lib/browser";
 import { browserLocation } from "@/shared/lib/navigation";
 import type { Screen } from "./route";
 import type { ShellState } from "./store";
@@ -294,6 +299,8 @@ export function createAccountActions(inputs: AccountActionsInputs) {
   // keeps the account, so the reader lands in Your Spaces; a Local Space has
   // no account left to keep and returns to its sign-in page.
   function completeSpaceLeave(outcome: "left" | "cleanup_pending"): void {
+    clearStoredDrafts();
+    clearQuotaDismissals();
     const root = deployment()?.root_origin;
     if (root && deployment()?.address_mode === "subdomain") {
       const destination = new URL("/console/spaces", root);

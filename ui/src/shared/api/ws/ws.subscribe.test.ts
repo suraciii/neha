@@ -1119,8 +1119,8 @@ describe("record subscription", () => {
       const commands = new Commands();
       const changes: boolean[] = [];
       const states: boolean[] = [];
-      commands.onConnectionChange = (connected) => changes.push(connected);
-      commands.onConnectionState = (connected) => states.push(connected);
+      const removeChanges = commands.addConnectionListener((connected) => changes.push(connected));
+      const removeStates = commands.addConnectionListener((connected) => states.push(connected));
 
       await commands.subscribe({ onSnapshot: vi.fn() });
       expect(commands.isConnected()).toBe(true);
@@ -1131,12 +1131,16 @@ describe("record subscription", () => {
       expect(states).toEqual([true, false]);
       expect(commands.isConnected()).toBe(false);
 
+      // Removing one listener leaves the other active without LIFO ordering constraints.
+      removeChanges();
       await vi.advanceTimersByTimeAsync(1_000);
       await vi.advanceTimersByTimeAsync(0);
-      expect(changes).toEqual([true, false, true]);
+      expect(changes).toEqual([true, false]);
       expect(states).toEqual([true, false, true]);
       expect(commands.isConnected()).toBe(true);
+      removeStates();
       await commands.close();
+      expect(states).toEqual([true, false, true]);
       expect(commands.isConnected()).toBe(false);
     } finally {
       vi.useRealTimers();

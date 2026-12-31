@@ -1,15 +1,22 @@
 //! The Console's error adapter over the shared HTTP client.
 
+import type { HostErrorCode } from "@/generated/host";
 import { ApiError, apiRequest } from "@/shared/http";
 import { t } from "@/shared/i18n";
 
 import type { Account } from "./hostTypes";
 
+/**
+ * Known Control Plane HTTP error codes, client fallbacks, and an open string
+ * fallback so unknown future server codes decode without crashing.
+ */
+export type HostApiErrorCode = HostErrorCode | "http_error" | "" | (string & {});
+
 export class HostError extends Error {
   constructor(
     message: string,
     readonly status = 0,
-    readonly code = "",
+    readonly code: HostApiErrorCode = "",
     readonly account: Account | null = null,
   ) {
     super(message);

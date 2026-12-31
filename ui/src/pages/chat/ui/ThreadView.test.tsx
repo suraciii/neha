@@ -22,6 +22,7 @@ import { setLocale } from "@/shared/i18n";
 import type { BackgroundProcessItem } from "@/shared/lib/computers";
 import { fileOf } from "@/test/builders";
 import { createRunRegistry } from "../model/runRegistry";
+import { createThreadCache, type ThreadCache } from "../model/threadCache";
 import { type ChatFlatProps, chatPortsFromFlat } from "./chat/chatPorts.testkit";
 import { ChatViewProvider } from "./chat/context";
 import ThreadView from "./ThreadView";
@@ -115,6 +116,7 @@ function threadView(
     onNoteThreads?: (messages: Message[]) => void;
     runThreadOf?: (run: string) => string | undefined;
     onRefreshThreads?: () => Promise<ThreadSummary[] | null>;
+    threadCache?: ThreadCache;
   } = {},
 ) {
   const command = vi.fn(async (name: string, args?: Record<string, unknown>) => {
@@ -244,6 +246,7 @@ function threadView(
         wide={options.wide}
         onToggleWide={options.onToggleWide}
         compact={options.compact}
+        threadCache={options.threadCache}
       />
     </ChatViewProvider>
   );
@@ -2578,5 +2581,38 @@ describe("ThreadView detail task menu", () => {
     expect(state.className).not.toContain("badge");
     expect(state.querySelector('[href="/sprite.svg#i-check"]')).toBeTruthy();
     expect(state.textContent).toContain("Completed");
+  });
+
+  it("evicts a cached Thread when its read rejects with 403/404 after switching away", async () => {
+    const cache = createThreadCache();
+    cache.saveThread("g1", "t1", {
+      messages: [root],
+      hasEarlierMessages: false,
+      olderCursor: null,
+    });
+    let rejectT1!: (reason: unknown) => void;
+    const view = threadView({
+      threadCache: cache,
+      onRead: (args) => {
+        if (args?.thread === "t1") {
+          return new Promise((_, reject) => {
+            rejectT1 = reject;
+          });
+        }
+        return Promise.resolve({
+          messages: [{ ...root, id: "t2", thread_id: "t2", text: "Other thread" }],
+          has_more: false,
+        });
+      },
+    });
+    await waitFor(() => expect(rejectT1).toBeTypeOf("function"));
+
+    // Switch to t2 before t1's read settles with access loss.
+    flush(() => view.setThread("t2"));
+    await waitFor(() => expect(view.container.textContent).toContain("Other thread"));
+
+    rejectT1(new ProtocolError("forbidden", "no access"));
+    await waitFor(() => expect(cache.getThread("g1", "t1")).toBeUndefined());
+    expect(view.container.textContent).toContain("Other thread");
   });
 });

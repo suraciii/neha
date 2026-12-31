@@ -26,7 +26,7 @@ import {
   mergeApprovals,
   mergeGroupApprovals,
 } from "@/shared/lib/chat";
-import { ProtocolError } from "@/shared/lib/errors";
+import { isAccessLost, ProtocolError } from "@/shared/lib/errors";
 import { compareSeq, sameJson } from "@/shared/lib/primitives";
 import type {
   ConversationCache,
@@ -151,18 +151,6 @@ interface HydratedConversation extends CachedActivityState {
   credentials: VaultRequest[];
   bot: Bot | null;
   computer: Computer | null;
-}
-
-function isAccessLost(reason: unknown): boolean {
-  if (reason instanceof ProtocolError) {
-    return reason.code === "forbidden" || reason.code === "not_found";
-  }
-  if (typeof reason === "object" && reason !== null) {
-    const value = reason as { code?: unknown; status?: unknown };
-    if (value.code === "forbidden" || value.code === "not_found") return true;
-    if (value.status === 403 || value.status === 404) return true;
-  }
-  return false;
 }
 
 // The core Message read is the one gate that leaves the loading state. A slow
@@ -931,6 +919,7 @@ export function createConversationRuntime(deps: ConversationDeps) {
         if (deps.epochs.session() === session && deps.cache.isCurrent(token)) {
           if (aux.accessLost !== undefined) {
             deps.cache.evict(conversation.id);
+            deps.evictThreadCache?.(conversation.id);
           } else {
             silentlyCacheRead(
               conversation,
@@ -965,6 +954,7 @@ export function createConversationRuntime(deps: ConversationDeps) {
       if (generation !== deps.epochs.run()) {
         if (aux.accessLost !== undefined) {
           deps.cache.evict(conversation.id);
+          deps.evictThreadCache?.(conversation.id);
           return;
         }
         deps.cache.markDirty(conversation.id);
@@ -993,7 +983,12 @@ export function createConversationRuntime(deps: ConversationDeps) {
     } catch (reason) {
       if (deps.epochs.session() !== session) return;
       if (generation !== deps.epochs.run()) {
-        deps.cache.markDirty(conversation.id);
+        if (isAccessLost(reason)) {
+          deps.cache.evict(conversation.id);
+          deps.evictThreadCache?.(conversation.id);
+        } else {
+          deps.cache.markDirty(conversation.id);
+        }
         return;
       }
       if (isAccessLost(reason)) {
@@ -1186,6 +1181,7 @@ export function createConversationRuntime(deps: ConversationDeps) {
         if (deps.epochs.session() === session && deps.cache.isCurrent(token)) {
           if (aux.accessLost !== undefined) {
             deps.cache.evict(requestConversation.id);
+            deps.evictThreadCache?.(requestConversation.id);
           } else {
             silentlyCacheRead(
               requestConversation,
@@ -1248,6 +1244,7 @@ export function createConversationRuntime(deps: ConversationDeps) {
       if (generation !== deps.epochs.run()) {
         if (aux.accessLost !== undefined) {
           deps.cache.evict(id);
+          deps.evictThreadCache?.(id);
           return;
         }
         if (deps.cache.isCurrent(token)) {
@@ -1290,7 +1287,12 @@ export function createConversationRuntime(deps: ConversationDeps) {
     } catch (reason) {
       if (deps.epochs.session() !== session) return;
       if (generation !== -1 && generation !== deps.epochs.run()) {
-        if (hot) deps.cache.markDirty(id);
+        if (isAccessLost(reason)) {
+          deps.cache.evict(id);
+          deps.evictThreadCache?.(id);
+        } else if (hot) {
+          deps.cache.markDirty(id);
+        }
         return;
       }
       if (hot) {

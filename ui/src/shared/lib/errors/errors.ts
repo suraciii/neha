@@ -51,6 +51,22 @@ export function isInvalidArgument(reason: unknown): boolean {
 }
 
 /**
+ * Whether a refusal means the caller lost read access or the object is gone
+ * (`forbidden`/`not_found` on the wire or HTTP 403/404).
+ */
+export function isAccessLost(reason: unknown): boolean {
+  if (reason instanceof ProtocolError) {
+    return reason.code === "forbidden" || reason.code === "not_found";
+  }
+  if (typeof reason === "object" && reason !== null) {
+    const value = reason as { code?: unknown; status?: unknown };
+    if (value.code === "forbidden" || value.code === "not_found") return true;
+    if (value.status === 403 || value.status === 404) return true;
+  }
+  return false;
+}
+
+/**
  * The Space's own sentence for a refused value, when it gave one. `messageFor`
  * deliberately flattens every `invalid_argument` into one generic line; a
  * form whose value can be wrong in different ways (a working folder, a name)

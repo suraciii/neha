@@ -44,6 +44,7 @@ export interface BoardDetailCacheToken {
   invalidationVersion: number;
   fetchSeq: number;
   mutationVersion: number;
+  gapEpoch: number;
 }
 
 export interface BoardDetailCache {
@@ -55,6 +56,7 @@ export interface BoardDetailCache {
   isInvalidated(token: BoardDetailCacheToken): boolean;
   commit(boardId: string, token: BoardDetailCacheToken, draft: BoardDetailSnapshotDraft): boolean;
   markDirty(boardId: string): void;
+  markAllGapped(): void;
   evict(boardId: string): void;
   /** Evicts cached Boards absent from the readable list after a successful list read. */
   evictMissing(readableBoardIds: Iterable<string>): void;
@@ -93,6 +95,7 @@ export function createBoardDetailCache(
   const entries = new Map<string, BoardDetailSnapshot>();
   const versions = new Map<string, VersionState>();
   let epoch = 0;
+  let gapEpoch = 0;
 
   function versionState(boardId: string): VersionState {
     let version = versions.get(boardId);
@@ -165,6 +168,7 @@ export function createBoardDetailCache(
       invalidationVersion: version.invalidationVersion,
       fetchSeq: version.fetchSeq,
       mutationVersion: version.mutationVersion,
+      gapEpoch,
     };
   }
 
@@ -196,9 +200,10 @@ export function createBoardDetailCache(
   ): boolean {
     if (token.boardId !== boardId || !isCurrent(token)) return false;
     const version = versionState(boardId);
+    const gappedDuringFetch = token.gapEpoch !== gapEpoch;
     const mutatedDuringFetch = version.mutationVersion !== token.mutationVersion;
     const entry = buildEntry(boardId, draft, {
-      dirty: mutatedDuringFetch || (draft.dirty ?? false),
+      dirty: gappedDuringFetch || mutatedDuringFetch || (draft.dirty ?? false),
       fetchSeq: token.fetchSeq,
     });
     entries.delete(boardId);
@@ -215,6 +220,11 @@ export function createBoardDetailCache(
     if (entry) entry.dirty = true;
   }
 
+  function markAllGapped(): void {
+    gapEpoch += 1;
+    for (const entry of entries.values()) entry.dirty = true;
+  }
+
   function evictMissing(readableBoardIds: Iterable<string>): void {
     const readable = new Set(readableBoardIds);
     for (const boardId of [...entries.keys()]) {
@@ -226,6 +236,7 @@ export function createBoardDetailCache(
     entries.clear();
     versions.clear();
     epoch += 1;
+    gapEpoch += 1;
   }
 
   return {
@@ -237,6 +248,7 @@ export function createBoardDetailCache(
     isInvalidated,
     commit,
     markDirty,
+    markAllGapped,
     evict,
     evictMissing,
     reset,

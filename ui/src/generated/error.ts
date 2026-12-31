@@ -4,3 +4,12 @@
  * A stable command-surface error code.
  */
 export type ErrorCode = "invalid_argument" | "unauthorized" | "forbidden" | "not_found" | "conflict" | "idempotency_conflict" | "cursor_expired" | "unsupported_version" | "rate_limited" | "cancelled" | "internal" | "unavailable" | "redaction_unavailable" | "quota" | "challenge_expired" | "mcp_domain_not_allowed";
+
+/**
+ * The stable class of a failure that stopped a Run while answering.
+ *
+ * The class lets a client explain the failure and suggest a next step in the
+ * reader's language; the raw failure text stays in the Run's `error` for
+ * diagnosis. A failure outside this vocabulary keeps its text alone.
+ */
+export type RunFailureCode = "truncated" | "filtered" | "stream_ended" | "empty_reply" | "context_too_long" | "rate_limited" | "auth_failed" | "provider_unavailable" | "request_rejected" | "budget_exceeded" | "quota_exceeded";

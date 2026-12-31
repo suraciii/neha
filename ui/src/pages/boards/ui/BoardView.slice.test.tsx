@@ -1548,4 +1548,40 @@ describe("BoardView slice", () => {
       releaseSecondBoard();
     }
   });
+
+  it("evicts a cached Board when its read rejects with 403/404 after switching to another Board", async () => {
+    const cache = createBoardDetailCache();
+    fake.space.boards = [boardFixture(), boardFixture({ board: "board2", name: "Second Board" })];
+    fake.space.groupMessages = [
+      messageFixture("m1", "Prep launch"),
+      messageFixture("m2", "Second task", "board2"),
+    ];
+    fake.space.groupThreads = fake.space.groupMessages.map(threadFixture);
+    fake.space.tasks = [
+      taskFixture("t1", "m1", "ready"),
+      taskFixture("t2", "m2", "ready", { group: "board2" }),
+    ];
+    const { view, setBoardId, bumpEvents } = mountBoardView({ detailCache: cache });
+    await waitFor(() => expect(cache.get("board1")).toBeDefined());
+
+    // Start a refresh of board1, switch to board2 while it is held, then refuse board1 with 403.
+    const releaseBoard1 = fake.space.holdCommand("board_show");
+    try {
+      bumpEvents();
+      flush();
+      flush(() => setBoardId("board2"));
+      await waitFor(() =>
+        expect(view.container.querySelector("[data-board-scope-trigger]")?.textContent).toContain(
+          "Second Board",
+        ),
+      );
+      fake.space.refuse.board_show = new ProtocolError("forbidden", "access revoked");
+      releaseBoard1();
+      await waitFor(() => expect(cache.get("board1")).toBeUndefined());
+      expect(cache.get("board2")).toBeDefined();
+    } finally {
+      delete fake.space.refuse.board_show;
+      releaseBoard1();
+    }
+  });
 });

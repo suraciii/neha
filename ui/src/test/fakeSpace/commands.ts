@@ -162,8 +162,7 @@ function contextFor(commands: FakeCommands, runtime: FakeSpaceRuntime): FakeCont
 }
 
 export class FakeCommands {
-  onConnectionChange: ((connected: boolean) => void) | null = null;
-  onConnectionState: ((connected: boolean) => void) | null = null;
+  private readonly connectionListeners = new Set<(connected: boolean) => void>();
   onOutdated: ((release: string | null) => void) | null = null;
   onComputerChanged: ((computer: string) => void) | null = null;
   onBackgroundProcessesChanged: ((computer: string) => void) | null = null;
@@ -211,12 +210,21 @@ export class FakeCommands {
     return this.connection[0]();
   }
 
+  addConnectionListener(listener: (connected: boolean) => void): () => void {
+    this.connectionListeners.add(listener);
+    return () => {
+      this.connectionListeners.delete(listener);
+    };
+  }
+
   private setConnected(connected: boolean): void {
     if (this.connected === connected) return;
     this.connected = connected;
     this.connection[1](connected);
-    this.onConnectionChange?.(connected);
-    this.onConnectionState?.(connected);
+    for (const listener of [...this.connectionListeners]) {
+      if (!this.connectionListeners.has(listener)) continue;
+      listener(connected);
+    }
   }
 
   supportsAutomations(): boolean {

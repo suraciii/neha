@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { ApiError } from "@/shared/http";
 
 import { setLocale } from "@/shared/i18n";
-import { entryError, formatDeviceCode, normalizeDeviceCode } from "./model";
+import { entryError, formatDeviceCode, invitationError, normalizeDeviceCode } from "./model";
 
 afterEach(() => setLocale("en-US"));
 
@@ -33,6 +33,27 @@ describe("entry failures", () => {
     expect(entryError(refused, "login", true)).toBe(
       "This Deployment signs people in with an identity provider, so password sign-in is turned off.",
     );
+  });
+
+  it("maps real backend HostErrorCodes for invitation failures", () => {
+    expect(
+      entryError(new ApiError(409, "invitation_not_pending", "not pending"), "space-invite", true),
+    ).toBe("This invitation is no longer available. Ask for a new one.");
+    expect(entryError(new ApiError(404, "not_found", "not found"), "space-invite", true)).toBe(
+      "This invitation is not valid. Ask for a new link.",
+    );
+    expect(entryError(new ApiError(410, "gone", "expired"), "register", true)).toBe(
+      "This invitation is not valid. Ask for a new link.",
+    );
+
+    expect(invitationError(new ApiError(409, "invitation_not_pending", "not pending"))).toBe(
+      "invalid",
+    );
+    expect(invitationError(new ApiError(404, "not_found", "not found"))).toBe("invalid");
+    expect(invitationError(new ApiError(410, "gone", "expired"))).toBe("invalid");
+    expect(invitationError(new ApiError(400, "invalid_argument", "bad token"))).toBe("invalid");
+    expect(invitationError(new ApiError(503, "unavailable", "retry"))).toBe("failed");
+    expect(invitationError(new TypeError("network"))).toBe("failed");
   });
 });
 

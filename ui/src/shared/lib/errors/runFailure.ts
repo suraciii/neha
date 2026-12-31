@@ -2,24 +2,11 @@
 // layer. Run details and the Activity card both offer Settings → Models by it,
 // so the shortcut appears in both surfaces for the same reasons.
 
+import type { RunFailureCode } from "@/generated/error";
 import type { RunActivity } from "@/shared/api";
 import type { MessageKey } from "@/shared/i18n";
 
-// The stable failure classes a Run's end can name. The client owns the
-// wording and next step for each; the record keeps the raw failure text for
-// diagnosis.
-export type RunFailureCode =
-  | "truncated"
-  | "filtered"
-  | "stream_ended"
-  | "empty_reply"
-  | "context_too_long"
-  | "rate_limited"
-  | "auth_failed"
-  | "provider_unavailable"
-  | "request_rejected"
-  | "budget_exceeded"
-  | "quota_exceeded";
+export type { RunFailureCode };
 
 /**
  * What kind of quota stopped a Run. The stable record code only says
@@ -50,20 +37,6 @@ export interface LocalizedFailureCopy {
   params?: Record<string, string | number>;
 }
 
-const KNOWN_FAILURE_CODES: readonly RunFailureCode[] = [
-  "truncated",
-  "filtered",
-  "stream_ended",
-  "empty_reply",
-  "context_too_long",
-  "rate_limited",
-  "auth_failed",
-  "provider_unavailable",
-  "request_rejected",
-  "budget_exceeded",
-  "quota_exceeded",
-];
-
 const FAILURE_KEYS: Record<RunFailureCode, MessageKey> = {
   truncated: "chat.failure.truncated",
   filtered: "chat.failure.filtered",
@@ -77,6 +50,8 @@ const FAILURE_KEYS: Record<RunFailureCode, MessageKey> = {
   budget_exceeded: "chat.failure.budget_exceeded",
   quota_exceeded: "chat.failure.quota_exceeded",
 };
+
+const KNOWN_FAILURE_CODES = Object.keys(FAILURE_KEYS) as readonly RunFailureCode[];
 
 const TRANSIENT_FAILURE_CODES: ReadonlySet<RunFailureCode> = new Set([
   "provider_unavailable",

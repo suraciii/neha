@@ -10,7 +10,7 @@ import { ApiError } from "@/shared/http";
 export function connectRequestGone(reason: unknown): boolean {
   return (
     reason instanceof ApiError &&
-    (reason.status === 404 || reason.status === 410 || reason.code === "expired")
+    (reason.status === 404 || reason.status === 410 || reason.code === "gone")
   );
 }
 

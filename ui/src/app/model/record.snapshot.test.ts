@@ -289,4 +289,59 @@ describe("snapshot cursor persistence", () => {
     expect(calibrate).toHaveBeenCalledWith(undefined);
     expect(refreshAfterResume).toHaveBeenCalledTimes(1);
   });
+
+  it("runs both markAllGapped and onResumed on a mid-session non-resumed WS gap", async () => {
+    let handlers!: SubscriptionHandlers;
+    const markAllGapped = vi.fn();
+    const onResumed = vi.fn();
+    const refreshAfterResume = vi.fn(async () => {});
+    const calibrate = vi.fn(async () => {});
+    const command = vi.fn(async (name: string) => {
+      if (name === "space_settings") return { solo_local: false };
+      if (name === "feature_flags") return { flags: {}, labs: [] };
+      return [];
+    });
+    const record = createRecordFeed({
+      commands: {
+        command,
+        subscribe: vi.fn(async (value: SubscriptionHandlers) => {
+          handlers = value;
+        }),
+        supportsAutomations: () => false,
+        supportsFeatureFlags: () => true,
+      } as unknown as Commands,
+      updateShell: vi.fn(),
+      updateChat: vi.fn(),
+      applyRecordEvent: vi.fn(),
+      applyMutedEvent: vi.fn(),
+      calibrate,
+      markAllGapped,
+      onResumed,
+      refreshAfterResume,
+      loadMutes: vi.fn(async () => {}),
+      startPresence: vi.fn(),
+      setAutomationsSupported: vi.fn(),
+      markMutesLoaded: vi.fn(),
+      orderBots: (bots) => bots,
+      seedChats: vi.fn(),
+      seedGroups: vi.fn(),
+      activeConversation: () => null,
+      activeId: () => null,
+      isMobile: () => false,
+      remember: vi.fn(),
+      selectConversation: vi.fn(async () => {}),
+    });
+
+    await Promise.all([record.startFollowing(), record.loadWorkspace(false)]);
+    // Initial boot snapshot skips duplicate resume work.
+    handlers.onSnapshot?.([], "10", false);
+    expect(markAllGapped).toHaveBeenCalledTimes(1);
+    expect(onResumed).not.toHaveBeenCalled();
+
+    // Mid-session cursor-expired gap must mark caches gapped AND trigger resume refreshes (boards/entity refs).
+    handlers.onSnapshot?.([], "42", false);
+    expect(markAllGapped).toHaveBeenCalledTimes(2);
+    expect(onResumed).toHaveBeenCalledTimes(1);
+    expect(refreshAfterResume).toHaveBeenCalledTimes(1);
+  });
 });

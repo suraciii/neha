@@ -1,7 +1,9 @@
 import { createRoot, createSignal, flush } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Account, Commands, Group, Message } from "@/shared/api";
+import { ProtocolError } from "@/shared/api";
 import type { GroupMainView } from "../../model/groupView";
+import { createThreadCache } from "../../model/threadCache";
 import { chatPortsFromFlat } from "./chatPorts.testkit";
 import { useGroupWorkspace } from "./useGroupWorkspace";
 
@@ -226,6 +228,68 @@ describe("useGroupWorkspace in a one-to-one Chat", () => {
       flush();
       expect(workspace.waitingThreadIds().size).toBe(0);
       expect(workspace.threadWaitingByThread().size).toBe(0);
+    } finally {
+      dispose();
+    }
+  });
+
+  it("evicts cached Group summaries, tasks, and threads when a switched-away load rejects with 403/404", async () => {
+    const cache = createThreadCache();
+    cache.saveGroup("g1", { summaries: [], tasks: [] });
+    cache.saveThread("g1", "t1", {
+      messages: [],
+      hasEarlierMessages: false,
+      olderCursor: null,
+    });
+    let rejectThreads!: (reason: unknown) => void;
+    let rejectTasks!: (reason: unknown) => void;
+    const { setGroup, ports, options } = fixture(null);
+    (ports.workspace.commands.command as ReturnType<typeof vi.fn>).mockImplementation(
+      (name: string) => {
+        if (name === "group_threads_list") {
+          return new Promise((_, reject) => {
+            rejectThreads = reject;
+          });
+        }
+        if (name === "task_list") {
+          return new Promise((_, reject) => {
+            rejectTasks = reject;
+          });
+        }
+        return Promise.resolve([]);
+      },
+    );
+    let workspace!: ReturnType<typeof useGroupWorkspace>;
+    const dispose = createRoot((dispose) => {
+      workspace = useGroupWorkspace(ports, { ...options, threadCache: cache });
+      flush();
+      return dispose;
+    });
+    try {
+      setGroup(group);
+      flush();
+      const threadsPromise = workspace.loadThreads("g1");
+      const tasksPromise = workspace.loadTasks("g1");
+      // Switch to another Group before either read settles.
+      setGroup({ ...group, id: "g2", name: "Other" });
+      flush();
+
+      rejectThreads(new ProtocolError("forbidden", "no access"));
+      await threadsPromise;
+      expect(cache.getGroup("g1")).toBeUndefined();
+      expect(cache.getThread("g1", "t1")).toBeUndefined();
+
+      // Re-seed g1 and verify loadTasks switched-away 404 also evicts both.
+      cache.saveGroup("g1", { summaries: [], tasks: [] });
+      cache.saveThread("g1", "t2", {
+        messages: [],
+        hasEarlierMessages: false,
+        olderCursor: null,
+      });
+      rejectTasks(new ProtocolError("not_found", "group deleted"));
+      await tasksPromise;
+      expect(cache.getGroup("g1")).toBeUndefined();
+      expect(cache.getThread("g1", "t2")).toBeUndefined();
     } finally {
       dispose();
     }

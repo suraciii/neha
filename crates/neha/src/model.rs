@@ -724,7 +724,9 @@ pub struct ModelReply {
 /// The class lets a client explain the failure and suggest a next step in the
 /// reader's language; the raw failure text stays in the Run's `error` for
 /// diagnosis. A failure outside this vocabulary keeps its text alone.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize, TS)]
+#[ts(export_to = "error.ts")]
+#[serde(rename_all = "snake_case")]
 pub enum RunFailureCode {
     /// The reply reached the Model's single-response output limit.
     Truncated,
@@ -1246,6 +1248,35 @@ mod tests {
             "qwen3-tts-realtime",
         ] {
             assert_eq!(streaming_tts_kind(name), None, "{name:?}");
+        }
+    }
+
+    #[test]
+    fn run_failure_code_serde_matches_as_str() {
+        use super::RunFailureCode;
+
+        let all = [
+            RunFailureCode::Truncated,
+            RunFailureCode::Filtered,
+            RunFailureCode::StreamEnded,
+            RunFailureCode::EmptyReply,
+            RunFailureCode::ContextTooLong,
+            RunFailureCode::RateLimited,
+            RunFailureCode::AuthFailed,
+            RunFailureCode::ProviderUnavailable,
+            RunFailureCode::RequestRejected,
+            RunFailureCode::BudgetExceeded,
+            RunFailureCode::QuotaExceeded,
+        ];
+        for code in all {
+            assert_eq!(
+                serde_json::to_string(&code).unwrap(),
+                format!("\"{}\"", code.as_str())
+            );
+            assert_eq!(
+                serde_json::from_str::<RunFailureCode>(&format!("\"{}\"", code.as_str())).unwrap(),
+                code
+            );
         }
     }
 }

@@ -44,7 +44,7 @@ import {
   taskPermissions,
   taskRequestEntries,
 } from "@/shared/lib/domain";
-import { ProtocolError } from "@/shared/lib/errors";
+import { isAccessLost } from "@/shared/lib/errors";
 import { dateTimeLabel, plainPreview } from "@/shared/lib/format";
 import { createNarrowViewport } from "@/shared/lib/interaction";
 import { createHistoryDialog } from "@/shared/lib/navigation";
@@ -128,18 +128,6 @@ interface BoardViewProps {
   onOpenTask: (task: TaskView, options?: TaskOpenOptions, board?: Board) => void;
   // Consumes a Board focus request once this open Board applied it.
   onClearBoardFocus?: () => void;
-}
-
-function isAccessLost(reason: unknown): boolean {
-  if (reason instanceof ProtocolError) {
-    return reason.code === "forbidden" || reason.code === "not_found";
-  }
-  if (typeof reason === "object" && reason !== null) {
-    const value = reason as { code?: unknown; status?: unknown };
-    if (value.code === "forbidden" || value.code === "not_found") return true;
-    if (value.status === 403 || value.status === 404) return true;
-  }
-  return false;
 }
 
 // One standalone Board: its Tasks, Canvas, and Library. The Board is a
@@ -324,9 +312,9 @@ export default function BoardView(props: BoardViewProps) {
         commitBoardSnapshot();
       }
     } catch (reason) {
-      if (current !== boardGeneration) return;
       if (isAccessLost(reason)) props.detailCache?.evict(boardId);
-      else props.detailCache?.markDirty(boardId);
+      if (current !== boardGeneration) return;
+      if (!isAccessLost(reason)) props.detailCache?.markDirty(boardId);
       setError(boardCommandError(reason));
       setStatus("error");
     }
@@ -361,9 +349,9 @@ export default function BoardView(props: BoardViewProps) {
       void loadThreads();
       void loadFiles();
     } catch (reason) {
-      if (current !== taskGeneration) return;
       if (isAccessLost(reason)) props.detailCache?.evict(boardId);
-      else props.detailCache?.markDirty(boardId);
+      if (current !== taskGeneration) return;
+      if (!isAccessLost(reason)) props.detailCache?.markDirty(boardId);
       setTasksError(boardCommandError(reason));
     } finally {
       if (current === taskGeneration) setTasksLoading(false);

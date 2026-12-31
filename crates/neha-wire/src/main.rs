@@ -469,6 +469,7 @@ fn main() {
         neha::surface::SpaceQuotaMemberSet,
         // The rest of the shared vocabulary.
         neha::error::ErrorCode,
+        neha::model::RunFailureCode,
         neha::usage::Usage,
         // The Space's projections.
         neha_space_api::ScreenErrorCode,

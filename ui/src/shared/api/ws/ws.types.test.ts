@@ -52,7 +52,7 @@ type AssertTrue<T extends true> = T;
 type FakeCommandsContract = AssertTrue<
   FakeCommands extends Pick<
     Commands,
-    "command" | "commandWith" | "subscribe" | "close" | "isConnected" | "onConnectionState"
+    "command" | "commandWith" | "subscribe" | "close" | "isConnected" | "addConnectionListener"
   >
     ? true
     : false

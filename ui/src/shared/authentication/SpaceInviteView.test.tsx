@@ -880,8 +880,8 @@ describe("Space invitation external sign-in", () => {
 
   it("links Brand and failure recovery to /console on subdomain deployments and / on single-origin", async () => {
     vi.spyOn(globalThis, "fetch")
-      .mockResolvedValueOnce(answer({ code: "invitation_expired" }, 410))
-      .mockResolvedValueOnce(answer({ code: "invitation_expired" }, 410));
+      .mockResolvedValueOnce(answer({ code: "gone", message: "the invitation has expired" }, 410))
+      .mockResolvedValueOnce(answer({ code: "gone", message: "the invitation has expired" }, 410));
 
     const subdomainView = render(() => (
       <SpaceInviteView

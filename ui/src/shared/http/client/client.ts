@@ -7,6 +7,7 @@ import type {
 } from "@/generated/channel";
 import type { SpaceSettings } from "@/generated/commands";
 import { hostEndpoints, spaceEndpoints } from "@/generated/endpoints";
+import type { ErrorCode } from "@/generated/error";
 import type {
   AuthenticatorSetup,
   BrowserConnectPolled,
@@ -20,6 +21,7 @@ import type {
   DirectPairState,
   EmailChangeResponse,
   HostAccount,
+  HostErrorCode,
   HostMe,
   IdentitiesResponse,
   LinkedIdentityResponse,
@@ -88,12 +90,19 @@ export type {
 export type PasskeyView = Omit<WirePasskeyView, "name" | "currentSession" | "sessionCount"> &
   Partial<Pick<WirePasskeyView, "name" | "currentSession" | "sessionCount">>;
 
+/**
+ * Known HTTP error codes from either the Space or Control Plane, client-side
+ * HTTP fallbacks, and an open string fallback for unknown future server codes.
+ */
+export type ApiErrorCode =
+  ErrorCode | HostErrorCode | "http_error" | "invalid_response" | (string & {});
+
 export class ApiError extends Error {
   readonly status: number;
-  readonly code: string;
+  readonly code: ApiErrorCode;
   readonly body: unknown;
 
-  constructor(status: number, code: string, message: string, body: unknown = null) {
+  constructor(status: number, code: ApiErrorCode, message: string, body: unknown = null) {
     super(message);
     this.name = "ApiError";
     this.status = status;
