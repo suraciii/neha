@@ -2728,3 +2728,97 @@ describe("ApprovalCard", () => {
     ).toBe(true);
   });
 });
+
+describe("ApprovalCard Thread attribution", () => {
+  it("renders a quiet source row on an active card, opens its Thread, and falls back without a title", () => {
+    const onOpen = vi.fn();
+    const active = render(() => (
+      <ApprovalCard
+        approval={byRule}
+        botName="Scout"
+        pending={false}
+        onDecide={() => undefined}
+        threadSource={{ title: "Launch notes", onOpen }}
+      />
+    ));
+    const link = active.getByRole("button", { name: "Open source Thread: Launch notes" });
+    expect(link.textContent).toBe("From Thread: Launch notes");
+    expect(link.getAttribute("title")).toBeNull();
+    expect(link.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-message");
+    expect(link.closest("header")?.querySelector("h2")?.textContent).toContain("Allow Scout");
+    flush(() => fireEvent.click(link));
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    active.unmount();
+
+    const fallback = render(() => (
+      <ApprovalCard
+        approval={byRule}
+        botName="Scout"
+        pending={false}
+        onDecide={() => undefined}
+        threadSource={{ title: null, onOpen }}
+      />
+    ));
+    const fallbackLink = fallback.getByRole("button", {
+      name: "Open source Thread: From its Thread",
+    });
+    expect(fallbackLink.textContent).toBe("From its Thread");
+    flush(() => fireEvent.click(fallbackLink));
+    expect(onOpen).toHaveBeenCalledTimes(2);
+  });
+
+  it("renders no source row when threadSource is absent", () => {
+    const view = card(byRule);
+    expect(view.queryByRole("button", { name: /^Open source Thread:/ })).toBeNull();
+  });
+
+  it("keeps the settled row minimal and shows the source row at the top of expanded details", () => {
+    const onOpen = vi.fn();
+    const settledApproval: Approval = {
+      ...byRule,
+      approval: "a-settled",
+      tool: "screenshot",
+      summary: "",
+      cautions: [],
+      decided: true,
+    };
+    const view = render(() => (
+      <ApprovalCard
+        approval={settledApproval}
+        botName="Scout"
+        pending={false}
+        onDecide={() => undefined}
+        threadSource={{ title: "Launch notes", onOpen }}
+      />
+    ));
+    const article = element<HTMLElement>(view.container, "[data-approval]");
+    expect(article.classList.contains("approval--settled")).toBe(true);
+    expect(view.queryByRole("button", { name: /^Open source Thread:/ })).toBeNull();
+    expect(article.textContent).not.toContain("From Thread");
+    const toggle = view.getByRole("button", { name: "Details" });
+    const detailsId = toggle.getAttribute("aria-controls");
+    expect(detailsId).toBeTruthy();
+    flush(() => fireEvent.click(toggle));
+    const link = view.getByRole("button", { name: "Open source Thread: Launch notes" });
+    expect(link.parentElement?.id).toBe(detailsId);
+    expect(link.parentElement?.firstElementChild).toBe(link);
+    expect(link.textContent).toBe("From Thread: Launch notes");
+    flush(() => fireEvent.click(link));
+    expect(onOpen).toHaveBeenCalledTimes(1);
+  });
+
+  it("localizes the source row in Chinese and escapes control characters", () => {
+    flush(() => setLocale("zh-CN"));
+    const view = render(() => (
+      <ApprovalCard
+        approval={byRule}
+        botName="Scout"
+        pending={false}
+        onDecide={() => undefined}
+        threadSource={{ title: "发布\u202e计划", onOpen: () => undefined }}
+      />
+    ));
+    const link = view.getByRole("button", { name: "打开所属话题：发布\\u{202e}计划" });
+    expect(link.textContent).toBe("来自话题：发布\\u{202e}计划");
+  });
+});

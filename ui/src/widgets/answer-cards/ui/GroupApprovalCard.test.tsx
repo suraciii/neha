@@ -636,3 +636,113 @@ describe("GroupApprovalCard", () => {
     expect(answerable.container.querySelector('[class~="approval__actions"]')).toBeTruthy();
   });
 });
+
+describe("GroupApprovalCard Thread attribution", () => {
+  it("renders the source row on an active card and falls back without a title", () => {
+    const onOpen = vi.fn();
+    const active = render(() => (
+      <GroupApprovalCard
+        approval={routine}
+        botName="Scout"
+        waitingName="Ada"
+        canAnswer
+        threadSource={{ title: "Launch notes", onOpen }}
+      />
+    ));
+    const link = active.getByRole("button", { name: "Open source Thread: Launch notes" });
+    expect(link.textContent).toBe("From Thread: Launch notes");
+    expect(link.getAttribute("title")).toBeNull();
+    expect(link.closest("header")?.querySelector("h2")?.textContent).toContain("Scout");
+    flush(() => fireEvent.click(link));
+    expect(onOpen).toHaveBeenCalledTimes(1);
+    active.unmount();
+
+    const fallback = render(() => (
+      <GroupApprovalCard
+        approval={routine}
+        botName="Scout"
+        waitingName="Ada"
+        canAnswer
+        threadSource={{ title: null, onOpen }}
+      />
+    ));
+    expect(
+      fallback.getByRole("button", { name: "Open source Thread: From its Thread" }).textContent,
+    ).toBe("From its Thread");
+  });
+
+  it("renders no source row when threadSource is absent", () => {
+    const view = render(() => (
+      <GroupApprovalCard approval={routine} botName="Scout" waitingName="Ada" canAnswer />
+    ));
+    expect(view.queryByRole("button", { name: /^Open source Thread:/ })).toBeNull();
+  });
+
+  it("keeps the settled row minimal and shows the source row at the top of expanded details", () => {
+    const onOpen = vi.fn();
+    const settledApproval: ApprovalAudienceView = {
+      ...routine,
+      approval: "a-settled",
+      summary: "",
+      cwd: undefined,
+      arguments: undefined,
+      cautions: [],
+      decided: true,
+    };
+    const view = render(() => (
+      <GroupApprovalCard
+        approval={settledApproval}
+        botName="Scout"
+        waitingName="Ada"
+        canAnswer={false}
+        threadSource={{ title: "Launch notes", onOpen }}
+      />
+    ));
+    const article = element<HTMLElement>(view.container, "[data-approval]");
+    expect(article.classList.contains("approval--settled")).toBe(true);
+    expect(view.queryByRole("button", { name: /^Open source Thread:/ })).toBeNull();
+    const toggle = view.getByRole("button", { name: "Details" });
+    const detailsId = toggle.getAttribute("aria-controls");
+    expect(detailsId).toBeTruthy();
+    flush(() => fireEvent.click(toggle));
+    const link = view.getByRole("button", { name: "Open source Thread: Launch notes" });
+    expect(link.parentElement?.id).toBe(detailsId);
+    expect(link.parentElement?.firstElementChild).toBe(link);
+    expect(link.textContent).toBe("From Thread: Launch notes");
+    flush(() => fireEvent.click(link));
+    expect(onOpen).toHaveBeenCalledTimes(1);
+  });
+
+  it("renders the source row in an outgoing draft header", () => {
+    const onOpen = vi.fn();
+    const draftApproval: ApprovalAudienceView = {
+      ...routine,
+      tool: "send_email",
+      summary: "mail: send_email",
+      outgoing_draft: {
+        source: "email",
+        kind: "email",
+        values: {
+          to: "ada@example.com",
+          subject: "Weekly update",
+          body: "Hello from the Group.",
+        },
+        binding: { flags: { to: "--to", subject: "--subject", body: "--body" } },
+      },
+    };
+    const view = render(() => (
+      <GroupApprovalCard
+        approval={draftApproval}
+        botName="Scout"
+        waitingName="Ada"
+        canAnswer
+        threadSource={{ title: "Launch notes", onOpen }}
+      />
+    ));
+    const link = view.getByRole("button", { name: "Open source Thread: Launch notes" });
+    expect(link.textContent).toBe("From Thread: Launch notes");
+    expect(link.closest("header")?.querySelector("h2")?.textContent).toBe("Email draft");
+    flush(() => fireEvent.click(link));
+    expect(onOpen).toHaveBeenCalledTimes(1);
+  });
+});

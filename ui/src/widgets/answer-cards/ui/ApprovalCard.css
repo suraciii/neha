@@ -118,6 +118,57 @@
     line-height: 20px;
   }
 
+  /* A card shown outside its Thread names that Thread in the same quiet line
+   as the Subagent source. The whole row is one button that opens the Thread
+   and focuses the card; a long title truncates instead of widening the card. */
+
+  .approval__thread-link {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-detail);
+    max-width: 100%;
+    min-width: 0;
+    margin: var(--gap-detail) 0 0;
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink-3);
+    font-family: inherit;
+    font-size: var(--text-sm);
+    font-weight: 400;
+    line-height: 20px;
+    text-align: start;
+    cursor: pointer;
+  }
+
+  .approval__thread-link-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .approval__thread-link-icon,
+  .approval__thread-link-chevron {
+    flex: none;
+    color: var(--ink-4);
+  }
+
+  .approval__thread-link:hover {
+    color: var(--ink);
+  }
+
+  .approval__thread-link:hover .approval__thread-link-text {
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 2px;
+  }
+
+  .approval__settled-details > .approval__thread-link:first-child {
+    margin-top: 0;
+  }
+
   /* A system-permission card states the request in one calm sentence, then
    the live permission rows it reads from the Computer. */
 
@@ -699,9 +750,27 @@
     .approval__stack .btn {
       min-height: var(--h-ctl-md);
     }
+
+    /* The source row reaches the 40px touch floor through negative margins,
+       so the visual line keeps the same rhythm as the desktop row. */
+    .approval__thread-link {
+      min-height: var(--h-ctl-md);
+      margin-top: calc(var(--gap-detail) - var(--sp-2) - var(--sp-1) / 2);
+      margin-bottom: calc(-1 * (var(--sp-2) + var(--sp-1) / 2));
+    }
+
+    .approval__settled-details > .approval__thread-link:first-child {
+      margin-top: calc(-1 * (var(--sp-2) + var(--sp-1) / 2));
+    }
   }
 
   @media (forced-colors: active) {
+    .approval__thread-link,
+    .approval__thread-link-icon,
+    .approval__thread-link-chevron {
+      color: LinkText;
+    }
+
     .approval__review-status,
     .approval__review-label,
     .approval__caution,
