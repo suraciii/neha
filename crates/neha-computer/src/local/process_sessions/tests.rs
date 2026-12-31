@@ -626,6 +626,9 @@ async fn process_list_reply_defaults_old_json_and_reports_the_computer_limit() {
         run: "run-1",
     };
     assert_eq!(manager.list(owner).await.computer_background_limit, Some(7));
+    let clamped = ProcessManager::new().with_max_background_per_computer(0);
+    assert_eq!(clamped.list(owner).await.computer_background_limit, Some(1));
+    assert_eq!(clamped.shutdown_and_wait().await, 0);
     let listed = manager
         .list_for("bot-1", "run-1", Some("owner-1"), false)
         .await;

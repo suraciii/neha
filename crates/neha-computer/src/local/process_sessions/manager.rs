@@ -272,10 +272,10 @@ impl ProcessManager {
     }
 
     /// Sets how many background sessions this Computer may keep across all
-    /// Bots.
+    /// Bots. A limit below one is clamped to one.
     #[must_use]
     pub fn with_max_background_per_computer(mut self, limit: usize) -> Self {
-        self.max_background_per_computer = limit;
+        self.max_background_per_computer = limit.max(1);
         self
     }
 

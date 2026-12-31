@@ -4407,16 +4407,23 @@ fn computer_run_parses_and_validates_max_background_processes() {
 
 #[test]
 fn computer_run_reads_max_background_processes_from_the_environment() {
-    let run_probe = |limit: &str, expect: &str| {
-        let output = std::process::Command::new(std::env::current_exe().unwrap())
+    let run_probe = |limit: Option<&str>, expect: &str| {
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
             .args([
                 "--exact",
                 "cli::tests::computer_run_max_background_processes_env_probe_child",
             ])
-            .env("NEHA_TEST_BACKGROUND_LIMIT_PROBE", expect)
-            .env("NEHA_MAX_BACKGROUND_PROCESSES", limit)
-            .output()
-            .expect("the child test process starts");
+            .env("NEHA_TEST_BACKGROUND_LIMIT_PROBE", expect);
+        match limit {
+            Some(limit) => {
+                command.env("NEHA_MAX_BACKGROUND_PROCESSES", limit);
+            }
+            None => {
+                command.env_remove("NEHA_MAX_BACKGROUND_PROCESSES");
+            }
+        }
+        let output = command.output().expect("the child test process starts");
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(
             output.status.success() && stdout.contains("1 passed"),
@@ -4424,11 +4431,12 @@ fn computer_run_reads_max_background_processes_from_the_environment() {
             String::from_utf8_lossy(&output.stderr)
         );
     };
-    run_probe("1", "1");
-    run_probe("7", "7");
-    run_probe("20", "20");
+    run_probe(None, "none");
+    run_probe(Some("1"), "1");
+    run_probe(Some("7"), "7");
+    run_probe(Some("20"), "20");
     for unusable in ["0", "-1", "many", "1.5"] {
-        run_probe(unusable, "reject");
+        run_probe(Some(unusable), "reject");
     }
 }
 
@@ -4450,6 +4458,8 @@ fn computer_run_max_background_processes_env_probe_child() {
     });
     if expect == "reject" {
         assert!(parsed.is_err(), "an unusable limit must be refused");
+    } else if expect == "none" {
+        assert_eq!(parsed.expect("an unset environment limit parses"), None);
     } else {
         assert_eq!(
             parsed.expect("the environment limit parses"),

@@ -5961,6 +5961,7 @@ async fn process_list_capacity_counts_without_leaking_other_conversations_or_bot
     let space = TestSpace::open().await;
     let owner = Id::new();
     let computer = Id::new();
+    let other_computer = Id::new();
     let bot = Id::new();
     let other_bot = Id::new();
     let chat_a = Id::new();
@@ -6088,6 +6089,17 @@ async fn process_list_capacity_counts_without_leaking_other_conversations_or_bot
             "/secret/other-bot-exited",
             BackgroundProcessStatus::Exited,
         ),
+        capacity_row(
+            other_computer,
+            bot,
+            chat_a,
+            owner,
+            "other-computer-running",
+            "other-computer-secret-label",
+            "other-computer-secret-command",
+            "/secret/other-computer",
+            BackgroundProcessStatus::Running,
+        ),
     ] {
         space
             .plane
@@ -6184,6 +6196,7 @@ async fn process_list_capacity_counts_without_leaking_other_conversations_or_bot
     );
     for leaked in [
         chat_a.to_string(),
+        other_computer.to_string(),
         other_bot.to_string(),
         other_chat.to_string(),
         owner_key_a.clone(),
@@ -6197,6 +6210,10 @@ async fn process_list_capacity_counts_without_leaking_other_conversations_or_bot
         "/secret/other-bot-1".to_owned(),
         "thread-a-running".to_owned(),
         "other-bot-running-1".to_owned(),
+        "other-computer-secret-label".to_owned(),
+        "other-computer-secret-command".to_owned(),
+        "/secret/other-computer".to_owned(),
+        "other-computer-running".to_owned(),
     ] {
         assert!(
             !listed.output.text.contains(&leaked),
@@ -6265,4 +6282,55 @@ async fn process_list_capacity_counts_without_leaking_other_conversations_or_bot
         json!({"running": 4, "limit": 20})
     );
     responder.await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn process_list_omits_capacity_when_the_store_read_fails() {
+    let (space, owner, computer, bot, chat, run) = protocol_space().await;
+    let groups = GroupLocks::default();
+    let (inner, mut outgoing, link) =
+        remote_runtime(computer, bot, neha_computer::channel::CHANNEL_VERSION);
+    let mut rt = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+    rt.plane = Some(&space.plane);
+    rt.deps = Some(space.deps());
+
+    let responder = tokio::spawn(async move {
+        let frame = tokio::time::timeout(Duration::from_secs(5), outgoing.recv())
+            .await
+            .expect("the process list frame arrives")
+            .expect("the link stays open");
+        let neha_computer::HostFrame::ProcessList { id, .. } = frame else {
+            panic!("expected ProcessList, got {frame:?}");
+        };
+        let reply = neha_computer::ProcessListReply {
+            sessions: Vec::new(),
+            computer_background_limit: Some(20),
+        };
+        link.deliver(
+            id,
+            Answer::ActionResult {
+                result: neha_computer::ActionResult::succeeded(neha_computer::ToolOutput::full(
+                    serde_json::to_string(&reply).unwrap(),
+                )),
+                picture: None,
+                ui_preview: None,
+            },
+        );
+    });
+
+    let _refuse = neha_record_sql::store::refuse_next_background_computer_list_for_test(computer);
+    let listed = rt.run_process(None, neha_computer::ProcessCall::List).await;
+    responder.await.unwrap();
+    assert_eq!(
+        listed.status,
+        neha_computer::ActionStatus::Succeeded,
+        "{listed:?}"
+    );
+    let parsed: serde_json::Value = serde_json::from_str(&listed.output.text).unwrap();
+    assert_eq!(parsed["sessions"], json!([]));
+    assert!(
+        parsed.get("capacity").is_none(),
+        "a failed capacity read must omit capacity instead of inventing zeroes: {}",
+        listed.output.text
+    );
 }
