@@ -1479,6 +1479,7 @@ pub(crate) async fn finish_run_with(
         mcp_file_reservations: Mutex::new(Vec::new()),
         plane: Some(plane),
     };
+    let run_id = pending.run;
     let result = Box::pin(execute_run(RunExecution {
         store,
         state,
@@ -1504,6 +1505,12 @@ pub(crate) async fn finish_run_with(
     }))
     .await
     .map_err(ApiError::from);
+    if matches!(
+        result,
+        Ok(Finished::Completed(_) | Finished::Cancelled | Finished::Draining)
+    ) {
+        neha_mcp::forget_session_scope(run_id);
+    }
     if matches!(result, Ok(Finished::SteersPending)) {
         screen_lease_guard.keep();
     }

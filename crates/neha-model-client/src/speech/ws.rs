@@ -74,7 +74,7 @@ impl ModelClient {
         endpoint: &Endpoint,
         scope: ProviderScope,
     ) -> Result<Socket, ModelError> {
-        let security = &self.security;
+        let security = &self.pools.security;
         if scope != ProviderScope::Deployment && security.outbound_proxy.is_some() {
             return Err(ModelError::Transport {
                 kind: TransportKind::Policy,
@@ -84,7 +84,7 @@ impl ModelClient {
         let url = reqwest::Url::parse(&endpoint.url).map_err(|_| invalid_url())?;
         let host = url.host_str().unwrap_or_default().to_owned();
         let port = url.port_or_known_default().unwrap_or(443);
-        let stream = if scope == ProviderScope::Deployment || self.unrestricted {
+        let stream = if scope == ProviderScope::Deployment || self.pools.unrestricted {
             TcpStream::connect((host.as_str(), port))
                 .await
                 .map_err(|error| io_error(&error))?

@@ -29,7 +29,7 @@ pub(super) async fn openai_responses(
             .is_some_and(|effort| effort.eq_ignore_ascii_case("none"));
     let mut include_cache_key = request.cache_key.is_some();
     let mut include_disabled_tools = request.disable_tools && !request.tools.is_empty();
-    let mut include_native = web::native_fields_enabled(request);
+    let mut include_native = web::native_fields_enabled(client, request);
     let mut include_max_tool_calls =
         include_native && web::native_max_tool_calls(request).is_some();
     let mut speculatively_stripped_native = false;
@@ -58,7 +58,7 @@ pub(super) async fn openai_responses(
         {
             Ok(response) => {
                 if speculatively_stripped_native {
-                    web::remember_native_refusal(request);
+                    web::remember_native_refusal(client, request);
                 }
                 break response;
             }
@@ -72,10 +72,10 @@ pub(super) async fn openai_responses(
                     include_cache_key && rejects_named_field(&error, "prompt_cache_key");
                 let rejected_tools = include_disabled_tools && rejects_tool_choice(&error);
                 let rejected_max_tool_calls =
-                    include_max_tool_calls && web::rejects_max_tool_calls(&error, request);
+                    include_max_tool_calls && web::rejects_max_tool_calls(client, &error, request);
                 let rejected_native = include_native
                     && !rejected_max_tool_calls
-                    && web::rejects_native_fields(&error, request);
+                    && web::rejects_native_fields(client, &error, request);
                 if rejected_summary
                     || rejected_cache_key
                     || rejected_tools
@@ -89,7 +89,7 @@ pub(super) async fn openai_responses(
                     if rejected_native {
                         include_native = false;
                         include_max_tool_calls = false;
-                        web::remember_native_refusal(request);
+                        web::remember_native_refusal(client, request);
                     }
                     continue;
                 }

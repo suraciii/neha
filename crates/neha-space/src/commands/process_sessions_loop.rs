@@ -18,6 +18,10 @@ use crate::commands::plane::CommandPlane;
 /// pile up overlapping tasks.
 const BACKGROUND_TASK_DEADLINE: Duration = Duration::from_secs(30);
 
+/// Maximum concurrent `ended_elsewhere` reconciliation tasks one calibration
+/// pass may run at once.
+const MAX_CALIBRATE_ENDED_TASKS: usize = 4;
+
 struct FlightGuard(Arc<AtomicBool>);
 
 impl Drop for FlightGuard {
@@ -97,20 +101,36 @@ pub(crate) fn spawn(
                     // the sweep still asks every Computer that has active
                     // sessions what it really runs, so a missed notice cannot
                     // keep a Worker awake for the rest of the Run.
+                    let mut stop_calibrate = stopping.resubscribe();
+                    let plane_calibrate = Arc::clone(&plane);
                     spawn_single_flight(
                         &calibrate_flight,
                         BACKGROUND_TASK_DEADLINE,
                         "calibrate",
-                        calibrate(Arc::clone(&plane)),
+                        async move {
+                            tokio::select! {
+                                biased;
+                                _ = stop_calibrate.recv() => {}
+                                _ = calibrate(plane_calibrate) => {}
+                            }
+                        },
                     );
                     // Hosted lifetimes and exited tombstones are enforced here
                     // as well as on the Computer: a Worker this Space failed to
                     // stop must not keep billing for a forgotten process.
+                    let mut stop_sweep = stopping.resubscribe();
+                    let holder_sweep = Arc::clone(&holder);
                     spawn_single_flight(
                         &sweep_flight,
                         BACKGROUND_TASK_DEADLINE,
                         "process_events_sweep",
-                        neha_bot::process_events::sweep(Arc::clone(&holder)),
+                        async move {
+                            tokio::select! {
+                                biased;
+                                _ = stop_sweep.recv() => {}
+                                _ = neha_bot::process_events::sweep(holder_sweep) => {}
+                            }
+                        },
                     );
                 }
                 event = events.recv() => match event {
@@ -120,19 +140,29 @@ pub(crate) fn spawn(
                         }
                         if let Ok(neha::record::EventData::RunFinished(finished)) =
                             event.kind.decode(&event.data)
-                            && let neha::record::Author::Bot(bot) = event.author
                         {
-                            end_run(&plane, bot, finished.run);
+                            neha_mcp::forget_session_scope(finished.run);
+                            if let neha::record::Author::Bot(bot) = event.author {
+                                end_run(&plane, bot, finished.run);
+                            }
                         }
                     }
                     // A sweep catches every Run whose end the task missed.
                     Err(broadcast::error::RecvError::Lagged(_)) => {
                         sweep_finished(&plane);
+                        let mut stop_calibrate = stopping.resubscribe();
+                        let plane_calibrate = Arc::clone(&plane);
                         spawn_single_flight(
                             &calibrate_flight,
                             BACKGROUND_TASK_DEADLINE,
                             "calibrate",
-                            calibrate(Arc::clone(&plane)),
+                            async move {
+                                tokio::select! {
+                                    biased;
+                                    _ = stop_calibrate.recv() => {}
+                                    _ = calibrate(plane_calibrate) => {}
+                                }
+                            },
                         );
                     }
                     Err(broadcast::error::RecvError::Closed) => break,
@@ -168,6 +198,7 @@ fn sweep_finished(plane: &CommandPlane) {
         match bot {
             Some(bot) => end_run(plane, bot, run),
             None => {
+                neha_mcp::forget_session_scope(run);
                 // Only `opening()` was called before the Run vanished from
                 // `state.runs`; drop its stale tracking entry.
                 let _ = plane.process_sessions().run_ended(run);
@@ -226,43 +257,41 @@ async fn calibrate(plane: Arc<CommandPlane>) {
             .or_default()
             .push(session);
     }
+    let mut ended_tasks = tokio::task::JoinSet::new();
     for ((computer, bot, owner), checked) in backgrounds {
-        if let Some(manager) = plane.local_process_manager_if_any(computer) {
+        if plane.is_closed() {
+            ended_tasks.abort_all();
+            break;
+        }
+        let missing = if let Some(manager) = plane.local_process_manager_if_any(computer) {
             let listed = manager
                 .list_for(&bot.to_string(), "", Some(&owner), true)
                 .await;
-            for session in
-                sessions.reconcile_background(computer, &owner, &checked, &listed.sessions)
-            {
-                let Some(deps) = sessions.event_scope().and_then(|scope| scope.upgrade()) else {
-                    continue;
-                };
-                tokio::spawn(async move {
-                    neha_bot::process_events::ended_elsewhere(
-                        &deps,
-                        computer,
-                        session,
-                        "the Computer no longer holds this process",
-                    )
-                    .await;
-                });
+            sessions.reconcile_background(computer, &owner, &checked, &listed.sessions)
+        } else {
+            let Some(channel) = plane.links.channel(computer) else {
+                continue;
+            };
+            let Some(listed) = channel
+                .list_processes(&bot.to_string(), "", Some(&owner), true)
+                .await
+            else {
+                continue;
+            };
+            sessions.reconcile_background(computer, &owner, &checked, &listed.sessions)
+        };
+        for session in missing {
+            if plane.is_closed() {
+                ended_tasks.abort_all();
+                return;
             }
-            continue;
-        }
-        let Some(channel) = plane.links.channel(computer) else {
-            continue;
-        };
-        let Some(listed) = channel
-            .list_processes(&bot.to_string(), "", Some(&owner), true)
-            .await
-        else {
-            continue;
-        };
-        for session in sessions.reconcile_background(computer, &owner, &checked, &listed.sessions) {
             let Some(deps) = sessions.event_scope().and_then(|scope| scope.upgrade()) else {
                 continue;
             };
-            tokio::spawn(async move {
+            while ended_tasks.len() >= MAX_CALIBRATE_ENDED_TASKS {
+                let _ = ended_tasks.join_next().await;
+            }
+            ended_tasks.spawn(crate::commands::command_root(async move {
                 neha_bot::process_events::ended_elsewhere(
                     &deps,
                     computer,
@@ -270,13 +299,15 @@ async fn calibrate(plane: Arc<CommandPlane>) {
                     "the Computer no longer holds this process",
                 )
                 .await;
-            });
+            }));
         }
     }
+    while ended_tasks.join_next().await.is_some() {}
 }
 
 /// Tells every Computer one Run used to end the Run's sessions.
 fn end_run(plane: &CommandPlane, bot: Id, run: Id) {
+    neha_mcp::forget_session_scope(run);
     let sessions = plane.process_sessions();
     for computer in sessions.run_ended(run) {
         if let Some(manager) = plane.local_process_manager_if_any(computer) {
@@ -529,5 +560,87 @@ mod tests {
         ));
         done.notified().await;
         assert_eq!(started.load(Ordering::SeqCst), 2);
+    }
+
+    #[tokio::test]
+    async fn run_finished_event_forgets_mcp_session_scope() {
+        let space = crate::commands::fixtures::TestSpace::open().await;
+        let plane = std::sync::Arc::clone(&space.plane);
+        let ended_run = Id::new();
+        let active_run = Id::new();
+        let bot = Id::new();
+        let security = neha_mcp::SecurityPolicy {
+            allow_private_endpoints: true,
+            ..Default::default()
+        };
+        let headers = std::collections::BTreeMap::new();
+        let url = "https://mcp.example.test/rpc";
+
+        let ended_before = crate::mcp::session_client(
+            ended_run,
+            url,
+            Some("secret-a"),
+            &headers,
+            security.clone(),
+        )
+        .expect("cache ended run MCP session");
+        let active_before = crate::mcp::session_client(
+            active_run,
+            url,
+            Some("secret-b"),
+            &headers,
+            security.clone(),
+        )
+        .expect("cache active run MCP session");
+
+        let (stop_tx, _) = tokio::sync::broadcast::channel::<()>(1);
+        let loop_handle = super::spawn(std::sync::Arc::clone(&plane), stop_tx.subscribe());
+        // Yield once so the loop subscribes to `plane.events` before we publish.
+        tokio::task::yield_now().await;
+
+        let _ = plane.events.send(std::sync::Arc::new(neha::record::Event {
+            seq: neha::seq::Seq::ZERO,
+            at: neha::time::Timestamp::now(),
+            kind: neha::record::EventKind::RunFinished,
+            version: 1,
+            author: neha::record::Author::Bot(bot),
+            acting: None,
+            command: None,
+            data: serde_json::json!({
+                "run": ended_run,
+                "status": "succeeded",
+            }),
+        }));
+
+        tokio::time::timeout(std::time::Duration::from_secs(2), async {
+            loop {
+                let probe = crate::mcp::session_client(
+                    ended_run,
+                    url,
+                    Some("secret-a"),
+                    &headers,
+                    security.clone(),
+                )
+                .expect("re-probe ended run MCP session");
+                if !std::sync::Arc::ptr_eq(&ended_before, &probe) {
+                    neha_mcp::forget_session_scope(ended_run);
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .expect("RunFinished must evict the ended Run's cached MCP session");
+
+        let active_after =
+            crate::mcp::session_client(active_run, url, Some("secret-b"), &headers, security)
+                .expect("active run MCP session must remain cached");
+        assert!(
+            std::sync::Arc::ptr_eq(&active_before, &active_after),
+            "evicting an ended Run must not drop another Run's cached MCP session"
+        );
+        neha_mcp::forget_session_scope(active_run);
+        let _ = stop_tx.send(());
+        let _ = loop_handle.await;
     }
 }

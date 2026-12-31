@@ -1,7 +1,9 @@
 //! Web-search capability, provider APIs, and the safe built-in page fetcher.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
+#[cfg(any(test, feature = "test-support"))]
+use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
 use neha::surface::ProviderProtocol;
@@ -18,7 +20,6 @@ pub mod fetch;
 mod searxng;
 mod tavily;
 
-pub use cooldown::is_cooling_down;
 pub use deepseek_aux::{DeepSeekAuxRequest, MAX_AUX_OUTPUT_TOKENS, deepseek_aux_search};
 
 /// Backend selector for standalone searches and the auxiliary native search
@@ -65,10 +66,11 @@ pub async fn search(
         SearchBackend::Brave => brave::search(client, api_key, query).await,
         SearchBackend::Searxng => searxng::search(client, base_url, query).await,
     };
-    finish_search(backend, base_url, api_key, result)
+    finish_search(client, backend, base_url, api_key, result)
 }
 
 fn finish_search(
+    client: &ModelClient,
     backend: SearchBackend,
     base_url: &str,
     api_key: &str,
@@ -76,13 +78,13 @@ fn finish_search(
 ) -> Result<WebSearchResult, WebError> {
     match result {
         Ok(result) => {
-            cooldown::clear(backend, base_url);
+            client.clear_search_cooldown(backend, base_url);
             Ok(result)
         }
         Err(mut error) => {
             scrub_search_error(&mut error, api_key);
             if error.is_cooldown_worthy() {
-                cooldown::record_failure(backend, base_url, &error);
+                client.record_search_failure(backend, base_url, &error);
             }
             Err(error)
         }
@@ -394,9 +396,63 @@ struct NativeBlockedEntry {
     last_used: Instant,
 }
 
-fn native_blocked_cache() -> &'static Mutex<HashMap<NativeBlockedKey, NativeBlockedEntry>> {
-    static CACHE: OnceLock<Mutex<HashMap<NativeBlockedKey, NativeBlockedEntry>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+/// Per-[`ModelClient`] bounded memory of Providers that recently refused
+/// native web fields, keeping tenant refusal state isolated per Space.
+#[derive(Default)]
+pub(crate) struct NativeBlockedCache {
+    entries: Mutex<HashMap<NativeBlockedKey, NativeBlockedEntry>>,
+}
+
+impl NativeBlockedCache {
+    pub(crate) fn is_blocked(&self, provider_id: &str, base_url: &str, model: &str) -> bool {
+        let key = native_blocked_key(provider_id, base_url, model);
+        let mut cache = self
+            .entries
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let now = Instant::now();
+        cache.retain(|_, entry| entry.expires_at > now);
+        let Some(entry) = cache.get_mut(&key) else {
+            return false;
+        };
+        entry.last_used = now;
+        true
+    }
+
+    pub(crate) fn block(&self, provider_id: &str, base_url: &str, model: &str, ttl: Duration) {
+        let key = native_blocked_key(provider_id, base_url, model);
+        let ttl = ttl.clamp(NATIVE_BLOCKED_MIN_TTL, NATIVE_BLOCKED_MAX_TTL);
+        let mut cache = self
+            .entries
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let now = Instant::now();
+        cache.retain(|_, entry| entry.expires_at > now);
+        if cache.len() >= NATIVE_BLOCKED_CAPACITY
+            && !cache.contains_key(&key)
+            && let Some(oldest) = cache
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used)
+                .map(|(key, _)| key.clone())
+        {
+            cache.remove(&oldest);
+        }
+        cache.insert(
+            key,
+            NativeBlockedEntry {
+                expires_at: now + ttl,
+                last_used: now,
+            },
+        );
+    }
+
+    pub(crate) fn clear(&self, provider_id: &str, base_url: &str, model: &str) {
+        let key = native_blocked_key(provider_id, base_url, model);
+        self.entries
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&key);
+    }
 }
 
 fn native_blocked_key(provider_id: &str, base_url: &str, model: &str) -> NativeBlockedKey {
@@ -405,61 +461,6 @@ fn native_blocked_key(provider_id: &str, base_url: &str, model: &str) -> NativeB
         base_url: base_url.trim_end_matches('/').to_owned(),
         model: model.to_owned(),
     }
-}
-
-/// Returns whether this Provider/Model recently refused native web fields.
-///
-/// The key is the stable `(provider_id, base_url, model)` tuple. Expired
-/// entries are removed on lookup; the cache is process-local and bounded.
-#[must_use]
-pub fn native_search_is_blocked(provider_id: &str, base_url: &str, model: &str) -> bool {
-    let key = native_blocked_key(provider_id, base_url, model);
-    let mut cache = native_blocked_cache()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    let now = Instant::now();
-    cache.retain(|_, entry| entry.expires_at > now);
-    let Some(entry) = cache.get_mut(&key) else {
-        return false;
-    };
-    entry.last_used = now;
-    true
-}
-
-/// Remembers a native-field refusal for `ttl`, clamped to 30 minutes–24 hours.
-pub fn block_native_search(provider_id: &str, base_url: &str, model: &str, ttl: Duration) {
-    let key = native_blocked_key(provider_id, base_url, model);
-    let ttl = ttl.clamp(NATIVE_BLOCKED_MIN_TTL, NATIVE_BLOCKED_MAX_TTL);
-    let mut cache = native_blocked_cache()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner());
-    let now = Instant::now();
-    cache.retain(|_, entry| entry.expires_at > now);
-    if cache.len() >= NATIVE_BLOCKED_CAPACITY
-        && !cache.contains_key(&key)
-        && let Some(oldest) = cache
-            .iter()
-            .min_by_key(|(_, entry)| entry.last_used)
-            .map(|(key, _)| key.clone())
-    {
-        cache.remove(&oldest);
-    }
-    cache.insert(
-        key,
-        NativeBlockedEntry {
-            expires_at: now + ttl,
-            last_used: now,
-        },
-    );
-}
-
-/// Clears one remembered refusal, for an explicit Provider re-test or recovery.
-pub fn clear_native_search_block(provider_id: &str, base_url: &str, model: &str) {
-    let key = native_blocked_key(provider_id, base_url, model);
-    native_blocked_cache()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .remove(&key);
 }
 
 pub(super) fn capability_for(request: &super::ChatRequest<'_>) -> NativeSearchCapability {
@@ -472,14 +473,13 @@ pub(super) fn capability_for(request: &super::ChatRequest<'_>) -> NativeSearchCa
     )
 }
 
-pub(super) fn native_fields_enabled(request: &super::ChatRequest<'_>) -> bool {
+fn native_fields_configured(request: &super::ChatRequest<'_>) -> bool {
     let Some(spec) = request.native_web_search else {
         return false;
     };
     let capability = capability_for(request);
     !request.disable_tools
         && (spec.enable_search || spec.enable_fetch)
-        && !native_search_is_blocked(request.provider, request.base_url, request.model)
         && ((spec.enable_search && capability.supports_search)
             || (spec.enable_fetch && capability.supports_fetch))
         && !matches!(
@@ -488,8 +488,16 @@ pub(super) fn native_fields_enabled(request: &super::ChatRequest<'_>) -> bool {
         )
 }
 
+pub(super) fn native_fields_enabled(
+    client: &ModelClient,
+    request: &super::ChatRequest<'_>,
+) -> bool {
+    native_fields_configured(request)
+        && !client.native_search_is_blocked(request.provider, request.base_url, request.model)
+}
+
 pub(super) fn native_tools(request: &super::ChatRequest<'_>) -> Vec<Value> {
-    if !native_fields_enabled(request) {
+    if !native_fields_configured(request) {
         return Vec::new();
     }
     let Some(spec) = request.native_web_search else {
@@ -524,7 +532,7 @@ pub(super) fn native_tools(request: &super::ChatRequest<'_>) -> Vec<Value> {
 }
 
 pub(super) fn native_top_level_enabled(request: &super::ChatRequest<'_>) -> bool {
-    native_fields_enabled(request)
+    native_fields_configured(request)
         && capability_for(request).strategy == NativeSearchStrategy::TopLevel
         && request
             .native_web_search
@@ -534,7 +542,7 @@ pub(super) fn native_top_level_enabled(request: &super::ChatRequest<'_>) -> bool
 /// The Responses API's top-level cap shared by all built-in tools.
 pub(super) fn native_max_tool_calls(request: &super::ChatRequest<'_>) -> Option<u32> {
     let spec = request.native_web_search?;
-    if !native_fields_enabled(request)
+    if !native_fields_configured(request)
         || !spec.enable_search
         || resolved_vendor(request.vendor, None) != "openai"
     {
@@ -546,10 +554,12 @@ pub(super) fn native_max_tool_calls(request: &super::ChatRequest<'_>) -> Option<
 /// Whether a 400/422 response rejects the OpenAI Responses `max_tool_calls`
 /// cap without rejecting the native `web_search` tool itself.
 pub(super) fn rejects_max_tool_calls(
+    client: &ModelClient,
     error: &super::ModelError,
     request: &super::ChatRequest<'_>,
 ) -> bool {
-    if native_max_tool_calls(request).is_none()
+    if !native_fields_enabled(client, request)
+        || native_max_tool_calls(request).is_none()
         || !super::refuses_parameter(error.http_status().unwrap_or(0))
     {
         return false;
@@ -566,10 +576,11 @@ pub(super) fn rejects_max_tool_calls(
 
 /// Whether a 400/422 response rejects the native fields this request sent.
 pub(super) fn rejects_native_fields(
+    client: &ModelClient,
     error: &super::ModelError,
     request: &super::ChatRequest<'_>,
 ) -> bool {
-    if !native_fields_enabled(request)
+    if !native_fields_enabled(client, request)
         || !super::refuses_parameter(error.http_status().unwrap_or(0))
     {
         return false;
@@ -636,8 +647,8 @@ fn contains_native_rejection_phrase(lower: &str) -> bool {
         .any(|phrase| lower.contains(phrase))
 }
 
-pub(super) fn remember_native_refusal(request: &super::ChatRequest<'_>) {
-    block_native_search(
+pub(super) fn remember_native_refusal(client: &ModelClient, request: &super::ChatRequest<'_>) {
+    client.block_native_search(
         request.provider,
         request.base_url,
         request.model,

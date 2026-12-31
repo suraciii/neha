@@ -251,7 +251,7 @@ async fn web_search_refuses_a_cooling_explicit_provider_before_any_network_call(
             json!({}),
         )
         .await;
-    neha_model_client::web::cooldown::record_failure(
+    space.plane.model.record_search_failure(
         neha_model_client::web::SearchBackend::Searxng,
         base_url,
         &neha_model_client::web::WebError::Timeout,
@@ -265,10 +265,10 @@ async fn web_search_refuses_a_cooling_explicit_provider_before_any_network_call(
     runtime.search_model = Some(web_search::non_native_context(&space, owner, bot, run));
 
     let refused = runtime.web_search_call("current events").await;
-    neha_model_client::web::cooldown::clear(
-        neha_model_client::web::SearchBackend::Searxng,
-        base_url,
-    );
+    space
+        .plane
+        .model
+        .clear_search_cooldown(neha_model_client::web::SearchBackend::Searxng, base_url);
     assert_eq!(refused.status, neha_computer::ActionStatus::Failed);
     assert!(
         refused

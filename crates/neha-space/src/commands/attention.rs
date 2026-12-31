@@ -1105,6 +1105,16 @@ async fn idle_in_progress_tasks(
         .background_processes_all_summaries()
         .await
         .map_err(store_error)?;
+    let pending_wake_scopes: std::collections::HashSet<(Id, Option<Id>)> = context
+        .core
+        .store
+        .deferred_wakes()
+        .pending_deferred_wakes_all()
+        .await
+        .map_err(store_error)?
+        .into_iter()
+        .map(|row| (row.chat_id, row.thread_id))
+        .collect();
     // Re-check container read ACLs and archive state after the async SQL reads
     // (closing TOCTOU revocation/archive windows) and capture live Run signals
     // from the same fresh lock.
@@ -1155,17 +1165,12 @@ async fn idle_in_progress_tasks(
             .get(&(task.group, task.thread))
             .copied()
             .unwrap_or(0);
-        let has_deferred_wake = context
-            .core
-            .store
-            .deferred_wakes()
-            .pending_deferred_wakes_for_scope(task.group, Some(task.thread))
-            .await
-            .is_ok_and(|rows| !rows.is_empty());
+        let has_deferred_wake = pending_wake_scopes.contains(&(task.group, Some(task.thread)));
         let (activity, _) = neha_record::state::derive_live_activity(
             run_signals.get(&(task.group, task.thread)).copied(),
             projected_status,
-            bg.saturating_add(usize::from(has_deferred_wake)),
+            bg,
+            has_deferred_wake,
         );
         if !matches!(
             activity,

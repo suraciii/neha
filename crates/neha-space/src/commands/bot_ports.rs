@@ -1820,8 +1820,7 @@ impl CommandPlane {
         purpose: ClientSearchPurpose,
     ) -> Result<RunWebTools, &'static str> {
         use neha_model_client::web::{
-            NativeSearchStrategy, SearchBackend, is_cooling_down, native_search_capability,
-            native_search_is_blocked,
+            NativeSearchStrategy, SearchBackend, native_search_capability,
         };
 
         // A local setting takes precedence. Never skip an inherited Off, but
@@ -1884,10 +1883,14 @@ impl CommandPlane {
             ),
             Err(_) => Default::default(),
         };
-        let blocked =
-            native_search_is_blocked(&provider.id.to_string(), &provider.base_url, &model.name)
-                || (capability.strategy == NativeSearchStrategy::SeparateApi
-                    && is_cooling_down(SearchBackend::DeepSeekNativeAux, &provider.base_url));
+        let blocked = self.model.native_search_is_blocked(
+            &provider.id.to_string(),
+            &provider.base_url,
+            &model.name,
+        ) || (capability.strategy == NativeSearchStrategy::SeparateApi
+            && self
+                .model
+                .is_search_cooling_down(SearchBackend::DeepSeekNativeAux, &provider.base_url));
         let decide = |source| {
             plan_step_web_tools(
                 &effective,
@@ -1911,6 +1914,7 @@ impl CommandPlane {
         }
         let resolve = |host, subject| {
             resolve_client_search(
+                &self.model,
                 &search_scope,
                 &self.secrets,
                 host,

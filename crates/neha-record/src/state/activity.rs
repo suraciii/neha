@@ -102,6 +102,7 @@ pub fn derive_live_activity(
     signals: Option<ThreadRunSignals>,
     projected_status: ChatStatus,
     running_processes: usize,
+    has_deferred_wake: bool,
 ) -> (LiveActivity, Option<WaitingKind>) {
     if let Some(signals) = signals
         && signals.waiting
@@ -113,6 +114,7 @@ pub fn derive_live_activity(
     }
     if signals.is_some_and(|signals| signals.running)
         || running_processes > 0
+        || has_deferred_wake
         || projected_status == ChatStatus::Working
     {
         return (LiveActivity::Running, None);
@@ -264,19 +266,27 @@ mod tests {
             running: true,
         };
         assert_eq!(
-            derive_live_activity(Some(waiting_and_running), ChatStatus::Working, 2),
+            derive_live_activity(Some(waiting_and_running), ChatStatus::Working, 2, false),
             (LiveActivity::Waiting, Some(WaitingKind::Approval))
         );
         assert_eq!(
-            derive_live_activity(None, ChatStatus::Waiting, 0),
+            derive_live_activity(None, ChatStatus::Waiting, 0, true),
             (LiveActivity::Waiting, None)
         );
         assert_eq!(
-            derive_live_activity(None, ChatStatus::Idle, 1),
+            derive_live_activity(None, ChatStatus::Idle, 1, false),
             (LiveActivity::Running, None)
         );
         assert_eq!(
-            derive_live_activity(None, ChatStatus::Failed, 1),
+            derive_live_activity(None, ChatStatus::Idle, 0, true),
+            (LiveActivity::Running, None)
+        );
+        assert_eq!(
+            derive_live_activity(None, ChatStatus::Failed, 1, false),
+            (LiveActivity::Running, None)
+        );
+        assert_eq!(
+            derive_live_activity(None, ChatStatus::Failed, 0, true),
             (LiveActivity::Running, None)
         );
         assert_eq!(
@@ -287,16 +297,17 @@ mod tests {
                     running: true,
                 }),
                 ChatStatus::Idle,
-                0
+                0,
+                false,
             ),
             (LiveActivity::Running, None)
         );
         assert_eq!(
-            derive_live_activity(None, ChatStatus::Failed, 0),
+            derive_live_activity(None, ChatStatus::Failed, 0, false),
             (LiveActivity::Failed, None)
         );
         assert_eq!(
-            derive_live_activity(None, ChatStatus::Idle, 0),
+            derive_live_activity(None, ChatStatus::Idle, 0, false),
             (LiveActivity::Idle, None)
         );
     }
@@ -314,7 +325,7 @@ mod tests {
         let mut signals = ThreadRunSignals::default();
         signals.observe(&vault_resumed);
         assert_eq!(
-            derive_live_activity(Some(signals), ChatStatus::Working, 0),
+            derive_live_activity(Some(signals), ChatStatus::Working, 0, false),
             (LiveActivity::Running, None)
         );
 
@@ -330,7 +341,7 @@ mod tests {
         let mut signals = ThreadRunSignals::default();
         signals.observe(&declined_control);
         assert_eq!(
-            derive_live_activity(Some(signals), ChatStatus::Working, 0),
+            derive_live_activity(Some(signals), ChatStatus::Working, 0, false),
             (LiveActivity::Running, None)
         );
 
@@ -348,7 +359,7 @@ mod tests {
         let mut signals = ThreadRunSignals::default();
         signals.observe(&overlap);
         assert_eq!(
-            derive_live_activity(Some(signals), ChatStatus::Waiting, 0),
+            derive_live_activity(Some(signals), ChatStatus::Waiting, 0, false),
             (LiveActivity::Waiting, Some(WaitingKind::Control))
         );
 
@@ -389,7 +400,12 @@ mod tests {
         let by_thread = state.chat_thread_run_signals(chat);
         assert!(!by_thread.contains_key(&root_c), "quiet runs stay excluded");
         assert_eq!(
-            derive_live_activity(by_thread.get(&root_a).copied(), ChatStatus::Working, 0),
+            derive_live_activity(
+                by_thread.get(&root_a).copied(),
+                ChatStatus::Working,
+                0,
+                false
+            ),
             (LiveActivity::Waiting, Some(WaitingKind::Question))
         );
     }

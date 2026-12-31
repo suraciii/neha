@@ -1,7 +1,7 @@
-//! Bounded process-local cool down for transient standalone-search failures.
+//! Bounded per-client cool down for transient standalone-search failures.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
+use std::sync::Mutex;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use reqwest::header::{HeaderMap, RETRY_AFTER};
@@ -25,9 +25,48 @@ struct State {
     consecutive_failures: u32,
 }
 
-fn cache() -> &'static Mutex<HashMap<Key, State>> {
-    static CACHE: OnceLock<Mutex<HashMap<Key, State>>> = OnceLock::new();
-    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+/// Per-[`crate::ModelClient`] bounded cool down table for standalone search
+/// failures, isolating each Space from another tenant's transient 429s or
+/// outages.
+#[derive(Default)]
+pub(crate) struct SearchCooldownCache {
+    entries: Mutex<HashMap<Key, State>>,
+}
+
+impl SearchCooldownCache {
+    /// Returns whether this backend/base recently failed transiently on this
+    /// client.
+    pub(crate) fn is_cooling_down(&self, backend: SearchBackend, base_url: &str) -> bool {
+        let key = key(backend, base_url);
+        let mut cache = self
+            .entries
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        is_cooling_down_at(&mut cache, &key, Instant::now())
+    }
+
+    /// Records one transient failure, honoring `Retry-After` or doubling the
+    /// fallback delay up to five minutes. Non-transient errors are ignored.
+    pub(crate) fn record_failure(&self, backend: SearchBackend, base_url: &str, error: &WebError) {
+        if !error.is_cooldown_worthy() {
+            return;
+        }
+        let key = key(backend, base_url);
+        let mut cache = self
+            .entries
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        record_failure_at(&mut cache, key, Instant::now(), error);
+    }
+
+    /// Clears cool down after a successful search or an explicit recovery.
+    pub(crate) fn clear(&self, backend: SearchBackend, base_url: &str) {
+        let key = key(backend, base_url);
+        self.entries
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .remove(&key);
+    }
 }
 
 fn key(backend: SearchBackend, base_url: &str) -> Key {
@@ -52,41 +91,6 @@ fn key(backend: SearchBackend, base_url: &str) -> Key {
         backend,
         base_url: normalized,
     }
-}
-
-/// Returns whether this backend/base recently failed transiently.
-///
-/// The key is the backend plus its normalized endpoint, so fixed vendors share
-/// one cool down, DeepSeek's equivalent `/v1` spellings do not fork it, and
-/// DeepSeek's standalone Tools API and auxiliary native search keep independent
-/// cool down slots.
-#[must_use]
-pub fn is_cooling_down(backend: SearchBackend, base_url: &str) -> bool {
-    let key = key(backend, base_url);
-    let mut cache = cache().lock().unwrap_or_else(|error| error.into_inner());
-    is_cooling_down_at(&mut cache, &key, Instant::now())
-}
-
-/// Records one transient failure, honoring `Retry-After` or doubling the
-/// fallback delay up to five minutes.
-///
-/// Non-transient errors are ignored. The cache is bounded to 256 live entries.
-pub fn record_failure(backend: SearchBackend, base_url: &str, error: &WebError) {
-    if !error.is_cooldown_worthy() {
-        return;
-    }
-    let key = key(backend, base_url);
-    let mut cache = cache().lock().unwrap_or_else(|error| error.into_inner());
-    record_failure_at(&mut cache, key, Instant::now(), error);
-}
-
-/// Clears cool down after a successful search or an explicit recovery.
-pub fn clear(backend: SearchBackend, base_url: &str) {
-    let key = key(backend, base_url);
-    cache()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .remove(&key);
 }
 
 fn is_cooling_down_at(cache: &mut HashMap<Key, State>, key: &Key, now: Instant) -> bool {

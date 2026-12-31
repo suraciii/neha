@@ -76,7 +76,11 @@ pub(super) fn bot_display_name(server: &SpaceServer, bot: Id) -> Option<String> 
         .and_then(|state| state.bots.get(&bot).map(|view| view.name.clone()))
 }
 
-pub(super) async fn deliver_run_finished(server: &Arc<SpaceServer>, event: &Event) {
+pub(super) async fn deliver_run_finished(
+    server: &Arc<SpaceServer>,
+    event: &Event,
+    deliveries: &mut tokio::task::JoinSet<()>,
+) {
     let Ok(data) = serde_json::from_value::<RunFinished>(event.data.clone()) else {
         return;
     };
@@ -91,7 +95,7 @@ pub(super) async fn deliver_run_finished(server: &Arc<SpaceServer>, event: &Even
     // sends a result. The origin row ends in all of them; a cancelled Run
     // otherwise leaks it forever.
     if matches!(data.status, RunStatus::Succeeded | RunStatus::Failed) {
-        deliver_finished_result(server, event, &data, origin).await;
+        deliver_finished_result(server, event, &data, origin, deliveries).await;
     }
     if origin.is_some()
         && let Err(error) = server
@@ -265,6 +269,7 @@ async fn deliver_finished_result(
     event: &Event,
     data: &RunFinished,
     origin: Option<Id>,
+    deliveries: &mut tokio::task::JoinSet<()>,
 ) {
     if server.channels.ensure_loaded().await.is_err() {
         return;
@@ -473,7 +478,7 @@ async fn deliver_finished_result(
         };
         let server = Arc::clone(server);
         let connection = connection.clone();
-        tokio::spawn(async move {
+        deliveries.spawn(async move {
             deliver_result_task(&server, &connection, delivery).await;
         });
     }

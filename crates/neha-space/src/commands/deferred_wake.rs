@@ -595,6 +595,35 @@ pub(crate) async fn fire_due(plane: &Arc<CommandPlane>, deps: &RunDeps) -> Resul
                     %error,
                     "failed to append RunQueued for due deferred wake"
                 );
+                deferred_error.get_or_insert_with(|| {
+                    format!("deferred wake RunQueued append failed: {error}")
+                });
+                match plane
+                    .store
+                    .deferred_wakes()
+                    .restore_claimed_deferred_wake(
+                        claimed.bot_id,
+                        claimed.chat_id,
+                        claimed.thread_id,
+                        expected_due_at,
+                        now,
+                    )
+                    .await
+                {
+                    Ok(true) => {
+                        plane.notify_deferred_wake_changed(claimed.chat_id, claimed.thread_id);
+                    }
+                    Ok(false) => {}
+                    Err(rollback_error) => {
+                        tracing::warn!(
+                            target: "neha::deferred_wake",
+                            bot = %claimed.bot_id,
+                            chat = %claimed.chat_id,
+                            error = %rollback_error,
+                            "failed to restore claimed deferred wake after RunQueued append error"
+                        );
+                    }
+                }
             }
         }
     }
@@ -604,6 +633,131 @@ pub(crate) async fn fire_due(plane: &Arc<CommandPlane>, deps: &RunDeps) -> Resul
     }
 
     Ok(woken_bots)
+}
+
+/// Reconciles all `Pending` deferred wakes in this Space after a broadcast
+/// `RecvError::Lagged`, cleaning up any stale ghost wakes whose Bot, User,
+/// Conversation, Board Task, or Run eligibility changed while events were
+/// missed.
+pub(crate) async fn reconcile_pending(plane: &CommandPlane) -> Result<(), String> {
+    let pending = plane
+        .store
+        .deferred_wakes()
+        .pending_deferred_wakes_all()
+        .await
+        .map_err(|error| error.to_string())?;
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let mut thread_pairs: Vec<(Id, Id)> = pending
+        .iter()
+        .filter_map(|row| row.thread_id.map(|thread| (row.chat_id, thread)))
+        .collect();
+    thread_pairs.sort_unstable();
+    thread_pairs.dedup();
+    let tasks_by_thread: std::collections::HashMap<(Id, Id), neha_record::state::TaskView> =
+        if thread_pairs.is_empty() {
+            std::collections::HashMap::new()
+        } else {
+            plane
+                .store
+                .reader()
+                .tasks_for_threads(&thread_pairs)
+                .await
+                .map_err(|error| error.to_string())?
+                .into_iter()
+                .map(|task| ((task.group, task.thread), task))
+                .collect()
+        };
+
+    enum StaleAction {
+        DeleteBot(Id),
+        DeleteUser(Id),
+        DeleteChat(Id),
+        ResetScope(Id, Option<Id>),
+        CancelScope(Id, Option<Id>, Id),
+    }
+
+    let mut actions = Vec::new();
+    {
+        let state = plane
+            .state
+            .read()
+            .map_err(|_| "the Space state is locked".to_owned())?;
+        for row in &pending {
+            if !state.bots.contains_key(&row.bot_id) {
+                actions.push(StaleAction::DeleteBot(row.bot_id));
+                continue;
+            }
+            if !state.users.contains_key(&row.acting_user_id) {
+                actions.push(StaleAction::DeleteUser(row.acting_user_id));
+                continue;
+            }
+            let container_gone_or_archived = (!state.chats.contains_key(&row.chat_id)
+                && !state.groups.contains_key(&row.chat_id)
+                && !state.boards.contains_key(&row.chat_id))
+                || state
+                    .groups
+                    .get(&row.chat_id)
+                    .is_some_and(|group| group.archived)
+                || state
+                    .boards
+                    .get(&row.chat_id)
+                    .is_some_and(|board| board.archived);
+            if container_gone_or_archived {
+                actions.push(StaleAction::DeleteChat(row.chat_id));
+                continue;
+            }
+            let task = row
+                .thread_id
+                .and_then(|thread| tasks_by_thread.get(&(row.chat_id, thread)));
+            if let Some(task) = task
+                && matches!(
+                    task.state,
+                    TaskState::Completed
+                        | TaskState::Canceled
+                        | TaskState::Failed
+                        | TaskState::Ready
+                )
+            {
+                actions.push(StaleAction::ResetScope(row.chat_id, row.thread_id));
+                continue;
+            }
+            if matches!(check_fire_eligibility(&state, row, task), FireCheck::Drop) {
+                actions.push(StaleAction::CancelScope(
+                    row.chat_id,
+                    row.thread_id,
+                    row.bot_id,
+                ));
+            }
+        }
+    }
+
+    let mut deleted_bots = std::collections::HashSet::new();
+    let mut deleted_users = std::collections::HashSet::new();
+    let mut deleted_chats = std::collections::HashSet::new();
+    let mut reset_scopes = std::collections::HashSet::new();
+    for action in actions {
+        match action {
+            StaleAction::DeleteBot(bot) if deleted_bots.insert(bot) => {
+                delete_for_bot(plane, bot).await;
+            }
+            StaleAction::DeleteUser(user) if deleted_users.insert(user) => {
+                delete_for_user(plane, user).await;
+            }
+            StaleAction::DeleteChat(chat) if deleted_chats.insert(chat) => {
+                delete_for_chat(plane, chat).await;
+            }
+            StaleAction::ResetScope(chat, thread) if reset_scopes.insert((chat, thread)) => {
+                reset_scope(plane, chat, thread).await;
+            }
+            StaleAction::CancelScope(chat, thread, bot) => {
+                cancel_pending_scope(plane, chat, thread, Some(bot), None).await;
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 /// Resets and cancels deferred wakes for `(chat, thread)` from a command handler.
@@ -1262,5 +1416,270 @@ mod tests {
         .await
         .expect_err("Subagent must be refused");
         assert!(err.contains("Subagent"), "{err}");
+    }
+
+    #[tokio::test]
+    async fn fire_due_append_failure_restores_pending_wake_and_propagates_error() {
+        let (space, owner, bot, chat, run, _message) = setup_chat_run().await;
+        let log = test_log(&space, bot, owner, chat, run);
+
+        tool(
+            &space.plane,
+            &log,
+            ScheduleWakeCall::Schedule {
+                delay_seconds: 60,
+                reason: "Retry on transient append failure".to_owned(),
+            },
+        )
+        .await
+        .expect("schedule_wake succeeds");
+
+        // Finish origin run and make the wake due now.
+        space
+            .record(
+                Id::new(),
+                "finish-origin-for-rollback",
+                vec![
+                    EventDraft::new(
+                        EventKind::RunFinished,
+                        Author::Bot(bot),
+                        json!({"run": run, "status": "succeeded"}),
+                    )
+                    .acting(owner),
+                ],
+                json!({}),
+            )
+            .await;
+        let expected_due = Timestamp::from_microseconds(1_000_000).unwrap();
+        let mut stored = space
+            .plane
+            .store
+            .deferred_wakes()
+            .deferred_wake(bot, chat, None)
+            .await
+            .unwrap()
+            .unwrap();
+        stored.due_at = Some(expected_due);
+        space
+            .plane
+            .store
+            .deferred_wakes()
+            .upsert_deferred_wake(stored)
+            .await
+            .unwrap();
+
+        // Force the RunQueued append to fail.
+        space
+            .record
+            .refuse_next_append_matching_for_test("deferred-wake:");
+        let err = fire_due(&space.plane, space.deps())
+            .await
+            .expect_err("fire_due must propagate RunQueued append error");
+        assert!(err.contains("append failed"), "{err}");
+
+        // The wake must be restored to Pending with original due_at and budget.
+        let restored = space
+            .plane
+            .store
+            .deferred_wakes()
+            .deferred_wake(bot, chat, None)
+            .await
+            .unwrap()
+            .expect("restored wake row exists");
+        assert_eq!(restored.status, DeferredWakeStatus::Pending);
+        assert_eq!(restored.due_at, Some(expected_due));
+        assert_eq!(restored.consecutive_wakes, 0);
+
+        // Retry succeeds and fires once with consecutive_wakes == 1.
+        let woken = fire_due(&space.plane, space.deps())
+            .await
+            .expect("retry succeeds after transient failure");
+        assert_eq!(woken, vec![bot]);
+        let fired = space
+            .plane
+            .store
+            .deferred_wakes()
+            .deferred_wake(bot, chat, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(fired.status, DeferredWakeStatus::Fired);
+        assert_eq!(fired.consecutive_wakes, 1);
+
+        // Conditional rollback must NOT clobber a newer reschedule.
+        let newer_due = Timestamp::from_microseconds(9_000_000).unwrap();
+        let mut rescheduled = fired.clone();
+        rescheduled.status = DeferredWakeStatus::Pending;
+        rescheduled.due_at = Some(newer_due);
+        rescheduled.updated_at = Timestamp::from_microseconds(5_000_000).unwrap();
+        space
+            .plane
+            .store
+            .deferred_wakes()
+            .upsert_deferred_wake(rescheduled)
+            .await
+            .unwrap();
+        let clobbered = space
+            .plane
+            .store
+            .deferred_wakes()
+            .restore_claimed_deferred_wake(bot, chat, None, expected_due, fired.updated_at)
+            .await
+            .unwrap();
+        assert!(!clobbered, "rollback must not overwrite a newer reschedule");
+        let preserved = space
+            .plane
+            .store
+            .deferred_wakes()
+            .deferred_wake(bot, chat, None)
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(preserved.due_at, Some(newer_due));
+        assert_eq!(preserved.consecutive_wakes, 1);
+    }
+
+    #[tokio::test]
+    async fn reconcile_pending_clears_stale_ghost_wakes_and_keeps_live_ones() {
+        let (space, owner, bot, chat, run, message) = setup_chat_run().await;
+        let now = space.plane.expiry.clock().now();
+        let future_due = Timestamp::from_microseconds(now.as_microseconds() + 600_000_000).unwrap();
+
+        let make_row = |bot_id: Id, chat_id: Id, thread_id: Option<Id>| DeferredWakeRow {
+            bot_id,
+            chat_id,
+            thread_id,
+            acting_user_id: owner,
+            origin_run_id: run,
+            origin_message_id: message,
+            origin_automation_id: None,
+            origin_attended: true,
+            externally_tainted: false,
+            reason: "check later".to_owned(),
+            due_at: Some(future_due),
+            consecutive_wakes: 0,
+            status: DeferredWakeStatus::Pending,
+            created_at: now,
+            updated_at: now,
+        };
+
+        // 1. Live Chat wake (should survive reconciliation).
+        space
+            .plane
+            .store
+            .deferred_wakes()
+            .upsert_deferred_wake(make_row(bot, chat, None))
+            .await
+            .unwrap();
+
+        // 2. Ghost wake for a deleted Bot.
+        let ghost_bot = Id::new();
+        space
+            .plane
+            .store
+            .deferred_wakes()
+            .upsert_deferred_wake(make_row(ghost_bot, chat, None))
+            .await
+            .unwrap();
+
+        // 3. Ghost wake for a deleted/missing Conversation.
+        let ghost_chat = Id::new();
+        space
+            .plane
+            .store
+            .deferred_wakes()
+            .upsert_deferred_wake(make_row(bot, ghost_chat, None))
+            .await
+            .unwrap();
+
+        // 4. Ghost wake for a completed Task in a live Group.
+        let group = Id::new();
+        let thread = Id::new();
+        let task = Id::new();
+        space
+            .record(
+                Id::new(),
+                "reconcile-completed-task",
+                vec![
+                    EventDraft::new(
+                        EventKind::GroupCreated,
+                        Author::User(owner),
+                        json!({"group": group, "name": "Ops", "owner": owner}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupMemberAdded,
+                        Author::User(owner),
+                        json!({"group": group, "member": {"kind": "bot", "id": bot}, "added_by": owner}),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({"message": thread, "chat": group, "text": "Deploy"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::TaskCreated,
+                        Author::User(owner),
+                        json!({
+                            "task": task,
+                            "group": group,
+                            "root_message": thread,
+                            "owner": owner,
+                            "state": "ready",
+                            "tags": [],
+                            "needs": [],
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::TaskStateChanged,
+                        Author::User(owner),
+                        json!({
+                            "task": task,
+                            "state": "completed",
+                            "by": owner,
+                        }),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+        space
+            .plane
+            .store
+            .deferred_wakes()
+            .upsert_deferred_wake(make_row(bot, group, Some(thread)))
+            .await
+            .unwrap();
+
+        assert_eq!(
+            space
+                .plane
+                .store
+                .deferred_wakes()
+                .pending_deferred_wakes_all()
+                .await
+                .unwrap()
+                .len(),
+            4
+        );
+
+        reconcile_pending(&space.plane)
+            .await
+            .expect("reconcile_pending succeeds");
+
+        let remaining = space
+            .plane
+            .store
+            .deferred_wakes()
+            .pending_deferred_wakes_all()
+            .await
+            .unwrap();
+        assert_eq!(
+            remaining.len(),
+            1,
+            "only the live wake survives: {remaining:?}"
+        );
+        assert_eq!(remaining[0].bot_id, bot);
+        assert_eq!(remaining[0].chat_id, chat);
+        assert_eq!(remaining[0].thread_id, None);
     }
 }

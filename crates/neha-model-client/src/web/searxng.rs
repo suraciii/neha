@@ -96,7 +96,6 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::web::cooldown;
     use crate::web::{SearchBackend, search};
 
     fn client(local: bool) -> ModelClient {
@@ -288,7 +287,6 @@ mod tests {
             }),
         );
         let (base, server) = serve(app).await;
-        cooldown::clear(SearchBackend::Searxng, &base);
         let client = client(true);
         assert!(matches!(
             search(&client, SearchBackend::Searxng, &base, "", "limited").await,
@@ -298,26 +296,25 @@ mod tests {
                 ..
             }) if delay == Duration::from_secs(120)
         ));
-        assert!(cooldown::is_cooling_down(SearchBackend::Searxng, &base));
+        assert!(client.is_search_cooling_down(SearchBackend::Searxng, &base));
 
         let empty = search(&client, SearchBackend::Searxng, &base, "", "empty")
             .await
             .unwrap();
         assert_eq!(empty.billable_requests, 1);
-        assert!(!cooldown::is_cooling_down(SearchBackend::Searxng, &base));
+        assert!(!client.is_search_cooling_down(SearchBackend::Searxng, &base));
 
         assert!(matches!(
             search(&client, SearchBackend::Searxng, &base, "", "unauthorized").await,
             Err(WebError::Http { status: 401, .. })
         ));
-        assert!(!cooldown::is_cooling_down(SearchBackend::Searxng, &base));
+        assert!(!client.is_search_cooling_down(SearchBackend::Searxng, &base));
 
         assert!(matches!(
             search(&client, SearchBackend::Searxng, &base, "", "server").await,
             Err(WebError::Http { status: 503, .. })
         ));
-        assert!(cooldown::is_cooling_down(SearchBackend::Searxng, &base));
-        cooldown::clear(SearchBackend::Searxng, &base);
+        assert!(client.is_search_cooling_down(SearchBackend::Searxng, &base));
         server.abort();
     }
 
@@ -328,13 +325,12 @@ mod tests {
             get(|| async { std::future::pending::<()>().await }),
         );
         let (base, server) = serve(app).await;
-        cooldown::clear(SearchBackend::Searxng, &base);
+        let client = client(true);
         assert!(matches!(
-            search(&client(true), SearchBackend::Searxng, &base, "", "Rust").await,
+            search(&client, SearchBackend::Searxng, &base, "", "Rust").await,
             Err(WebError::Timeout)
         ));
-        assert!(cooldown::is_cooling_down(SearchBackend::Searxng, &base));
-        cooldown::clear(SearchBackend::Searxng, &base);
+        assert!(client.is_search_cooling_down(SearchBackend::Searxng, &base));
         server.abort();
     }
 }

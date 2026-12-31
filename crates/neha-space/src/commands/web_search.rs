@@ -529,6 +529,7 @@ pub(super) async fn web_search_test(
         None
     };
     let resolved = resolve_client_search(
+        context.billing.client,
         &search_scope,
         context.secrets.provider_keys,
         context.billing.delegated_models(context.core.space_id),

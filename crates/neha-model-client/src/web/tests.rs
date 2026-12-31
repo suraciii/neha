@@ -256,11 +256,13 @@ fn native_capability_matrix_supports_official_and_custom_https_hosts() {
         native_tools(&kimi).is_empty(),
         "Kimi never gets a recursive $web_search tool"
     );
-    assert!(!native_fields_enabled(&kimi));
+    let client = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
+    assert!(!native_fields_enabled(&client, &kimi));
 }
 
 #[test]
 fn max_tool_calls_refusal_is_isolated_from_native_search_refusal() {
+    let client = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
     let request = native_request(
         "openai",
         "https://llm.us.surac.cloud/v1",
@@ -268,7 +270,7 @@ fn max_tool_calls_refusal_is_isolated_from_native_search_refusal() {
         "gpt-6.2-sol",
     );
     assert!(!is_official_host(&request));
-    assert!(native_fields_enabled(&request));
+    assert!(native_fields_enabled(&client, &request));
     assert_eq!(native_max_tool_calls(&request), Some(6));
 
     let max_calls_error = ModelError::Request {
@@ -283,9 +285,9 @@ fn max_tool_calls_refusal_is_isolated_from_native_search_refusal() {
         })
         .to_string(),
     };
-    assert!(rejects_max_tool_calls(&max_calls_error, &request));
+    assert!(rejects_max_tool_calls(&client, &max_calls_error, &request));
     assert!(
-        !rejects_native_fields(&max_calls_error, &request),
+        !rejects_native_fields(&client, &max_calls_error, &request),
         "rejecting max_tool_calls must not disable web_search itself"
     );
 
@@ -300,12 +302,13 @@ fn max_tool_calls_refusal_is_isolated_from_native_search_refusal() {
         })
         .to_string(),
     };
-    assert!(!rejects_max_tool_calls(&search_error, &request));
-    assert!(rejects_native_fields(&search_error, &request));
+    assert!(!rejects_max_tool_calls(&client, &search_error, &request));
+    assert!(rejects_native_fields(&client, &search_error, &request));
 }
 
 #[test]
 fn native_fields_are_never_offered_when_tools_are_disabled() {
+    let client = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
     for (vendor, base, protocol, model) in [
         (
             "openai",
@@ -334,7 +337,7 @@ fn native_fields_are_never_offered_when_tools_are_disabled() {
     ] {
         let mut request = native_request(vendor, base, protocol, model);
         request.disable_tools = true;
-        assert!(!native_fields_enabled(&request), "{vendor}");
+        assert!(!native_fields_enabled(&client, &request), "{vendor}");
         assert!(native_tools(&request).is_empty(), "{vendor}");
         assert!(!native_top_level_enabled(&request), "{vendor}");
     }
@@ -342,6 +345,7 @@ fn native_fields_are_never_offered_when_tools_are_disabled() {
 
 #[test]
 fn a_native_refusal_is_remembered_per_provider_base_and_model() {
+    let client = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
     let request = native_request(
         "zhipuai",
         "https://open.bigmodel.cn/api/paas/v4",
@@ -359,8 +363,8 @@ fn a_native_refusal_is_remembered_per_provider_base_and_model() {
         })
         .to_string(),
     };
-    assert!(rejects_native_fields(&error, &request));
-    assert!(!rejects_native_fields(&error, &{
+    assert!(rejects_native_fields(&client, &error, &request));
+    assert!(!rejects_native_fields(&client, &error, &{
         let mut unrelated = native_request(
             "zhipuai",
             "https://open.bigmodel.cn/api/paas/v4",
@@ -371,38 +375,34 @@ fn a_native_refusal_is_remembered_per_provider_base_and_model() {
         unrelated
     }));
 
-    remember_native_refusal(&request);
-    assert!(native_search_is_blocked(
+    remember_native_refusal(&client, &request);
+    assert!(client.native_search_is_blocked(
         "zhipuai",
         "https://open.bigmodel.cn/api/paas/v4/",
         "glm-4.7"
     ));
-    assert!(!native_fields_enabled(&request));
-    assert!(!native_search_is_blocked(
+    assert!(!native_fields_enabled(&client, &request));
+    assert!(!client.native_search_is_blocked(
         "zhipuai",
         "https://open.bigmodel.cn/api/paas/v4",
         "glm-4"
     ));
-    assert!(!native_search_is_blocked(
+    assert!(!client.native_search_is_blocked(
         "another-provider",
         "https://open.bigmodel.cn/api/paas/v4",
         "glm-4.7"
     ));
-    clear_native_search_block("zhipuai", "https://open.bigmodel.cn/api/paas/v4", "glm-4.7");
-    assert!(native_fields_enabled(&request));
+    client.clear_native_search_block("zhipuai", "https://open.bigmodel.cn/api/paas/v4", "glm-4.7");
+    assert!(native_fields_enabled(&client, &request));
 
-    block_native_search(
+    client.block_native_search(
         "ttl-test",
         "https://api.deepseek.com",
         "model",
         Duration::ZERO,
     );
-    assert!(native_search_is_blocked(
-        "ttl-test",
-        "https://api.deepseek.com",
-        "model"
-    ));
-    clear_native_search_block("ttl-test", "https://api.deepseek.com", "model");
+    assert!(client.native_search_is_blocked("ttl-test", "https://api.deepseek.com", "model"));
+    client.clear_native_search_block("ttl-test", "https://api.deepseek.com", "model");
 }
 
 #[test]
@@ -433,6 +433,7 @@ fn deepseek_tools_urls_normalize_a_single_v1_suffix() {
 
 #[test]
 fn serde_enum_refusals_strip_native_tools_and_are_remembered() {
+    let client = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
     let request = native_request(
         "zhipuai",
         "https://open.bigmodel.cn/api/paas/v4",
@@ -443,19 +444,15 @@ fn serde_enum_refusals_strip_native_tools_and_are_remembered() {
         provider: "serde-enum-provider",
         ..request
     };
-    clear_native_search_block(
-        "serde-enum-provider",
-        "https://open.bigmodel.cn/api/paas/v4",
-        "glm-4.7",
-    );
     let body = "tools[1]: unknown variant 'web_search', expected 'function'";
     let error = ModelError::Request {
         status: 400,
         detail: body.to_owned(),
         body: body.to_owned(),
     };
-    assert!(rejects_native_fields(&error, &request));
+    assert!(rejects_native_fields(&client, &error, &request));
     assert!(!rejects_native_fields(
+        &client,
         &ModelError::Request {
             status: 400,
             detail: "unknown variant 'other', expected 'function'".to_owned(),
@@ -463,17 +460,45 @@ fn serde_enum_refusals_strip_native_tools_and_are_remembered() {
         },
         &request,
     ));
-    remember_native_refusal(&request);
-    assert!(native_search_is_blocked(
+    remember_native_refusal(&client, &request);
+    assert!(client.native_search_is_blocked(
         "serde-enum-provider",
         "https://open.bigmodel.cn/api/paas/v4",
         "glm-4.7"
     ));
-    assert!(native_tools(&request).is_empty());
-    clear_native_search_block(
-        "serde-enum-provider",
-        "https://open.bigmodel.cn/api/paas/v4",
-        "glm-4.7",
+    assert!(!native_fields_enabled(&client, &request));
+}
+
+#[test]
+fn two_model_clients_isolate_web_search_cooldown_and_native_refusal_caches() {
+    let tenant_a = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
+    let tenant_b = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
+
+    tenant_a.record_search_failure(
+        SearchBackend::Tavily,
+        "",
+        &WebError::Http {
+            status: 429,
+            detail: "rate limited".to_owned(),
+            retry_after: Some(Duration::from_secs(60)),
+        },
+    );
+    assert!(tenant_a.is_search_cooling_down(SearchBackend::Tavily, ""));
+    assert!(
+        !tenant_b.is_search_cooling_down(SearchBackend::Tavily, ""),
+        "tenant A's Tavily 429 must not cool down tenant B"
+    );
+
+    tenant_a.block_native_search(
+        "shared-proxy",
+        "https://proxy.example/v1",
+        "gpt-5",
+        NATIVE_BLOCKED_MIN_TTL,
+    );
+    assert!(tenant_a.native_search_is_blocked("shared-proxy", "https://proxy.example/v1", "gpt-5"));
+    assert!(
+        !tenant_b.native_search_is_blocked("shared-proxy", "https://proxy.example/v1", "gpt-5"),
+        "tenant A's native refusal must not bleed into tenant B"
     );
 }
 

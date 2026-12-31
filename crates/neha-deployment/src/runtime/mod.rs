@@ -129,7 +129,7 @@ pub struct DeploymentRuntime {
     /// reclamation without blocking teardown locks.
     pub(crate) publish_gates: PublishGates,
     pub(crate) member_cleanups: MemberCleanupLocks,
-    pub(crate) member_cleanup_tasks: tokio::sync::Mutex<HashSet<Id>>,
+    pub(crate) member_cleanup_tasks: std::sync::Mutex<HashSet<Id>>,
     /// Bounded per-Space throttle for the request-time pending Member cleanup
     /// check, so every request does not read the Record for it.
     pub(in crate::runtime) member_cleanup_checks: std::sync::Mutex<membership::MemberCleanupChecks>,
@@ -1908,7 +1908,7 @@ impl DeploymentRuntime {
             shutdowns: tokio::sync::Mutex::new(HashMap::new()),
             publish_gates: tokio::sync::Mutex::new(HashMap::new()),
             member_cleanups: tokio::sync::Mutex::new(HashMap::new()),
-            member_cleanup_tasks: tokio::sync::Mutex::new(HashSet::new()),
+            member_cleanup_tasks: std::sync::Mutex::new(HashSet::new()),
             member_cleanup_checks: std::sync::Mutex::new(membership::MemberCleanupChecks::default()),
             in_flight_imports: std::sync::Mutex::new(HashSet::new()),
             restores: tokio::sync::Mutex::new(HashMap::new()),
@@ -2564,7 +2564,7 @@ impl DeploymentRuntime {
             shutdowns: tokio::sync::Mutex::new(HashMap::new()),
             publish_gates: tokio::sync::Mutex::new(HashMap::new()),
             member_cleanups: tokio::sync::Mutex::new(HashMap::new()),
-            member_cleanup_tasks: tokio::sync::Mutex::new(HashSet::new()),
+            member_cleanup_tasks: std::sync::Mutex::new(HashSet::new()),
             member_cleanup_checks: std::sync::Mutex::new(membership::MemberCleanupChecks::default()),
             in_flight_imports: std::sync::Mutex::new(HashSet::new()),
             restores: tokio::sync::Mutex::new(HashMap::new()),
@@ -3203,7 +3203,7 @@ impl DeploymentRuntime {
             shutdowns: tokio::sync::Mutex::new(HashMap::new()),
             publish_gates: tokio::sync::Mutex::new(HashMap::new()),
             member_cleanups: tokio::sync::Mutex::new(HashMap::new()),
-            member_cleanup_tasks: tokio::sync::Mutex::new(HashSet::new()),
+            member_cleanup_tasks: std::sync::Mutex::new(HashSet::new()),
             member_cleanup_checks: std::sync::Mutex::new(membership::MemberCleanupChecks::default()),
             in_flight_imports: std::sync::Mutex::new(HashSet::new()),
             restores: tokio::sync::Mutex::new(HashMap::new()),

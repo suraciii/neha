@@ -205,10 +205,6 @@ async fn run_searches(
     drop(runtime);
     let store = space.plane.store.record();
     let rows = store.usage_records(Some(owner), None, false).await.unwrap();
-    neha_model_client::web::cooldown::clear(
-        neha_model_client::web::SearchBackend::DeepSeekNativeAux,
-        server.base_url(),
-    );
     (server, results, rows)
 }
 
@@ -493,9 +489,4 @@ async fn web_search_refuses_secret_queries_and_redacts_echoed_vault_secrets() {
         "echoed Vault secret must be redacted from search results: {output}"
     );
     assert!(output.contains("[redacted]"), "{output}");
-
-    neha_model_client::web::cooldown::clear(
-        neha_model_client::web::SearchBackend::DeepSeekNativeAux,
-        server.base_url(),
-    );
 }

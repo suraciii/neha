@@ -93,7 +93,7 @@ pub(super) async fn chat_completions(
     push_tool_pictures(&mut messages, &mut pictures);
     let mut include_cache_key = sends_prompt_cache_key(request);
     let mut include_disabled_tools = request.disable_tools && !request.tools.is_empty();
-    let mut include_native = web::native_fields_enabled(request);
+    let mut include_native = web::native_fields_enabled(client, request);
     let mut speculatively_stripped_native = false;
     let custom_host = !web::is_official_host(request);
     // Each optional control degrades at most once, in the order the endpoint
@@ -118,7 +118,7 @@ pub(super) async fn chat_completions(
         {
             Ok(response) => {
                 if speculatively_stripped_native {
-                    web::remember_native_refusal(request);
+                    web::remember_native_refusal(client, request);
                 }
                 break response;
             }
@@ -130,13 +130,14 @@ pub(super) async fn chat_completions(
                 let rejected_cache_key =
                     include_cache_key && rejects_named_field(&error, "prompt_cache_key");
                 let rejected_tools = include_disabled_tools && rejects_tool_choice(&error);
-                let rejected_native = include_native && web::rejects_native_fields(&error, request);
+                let rejected_native =
+                    include_native && web::rejects_native_fields(client, &error, request);
                 if rejected_cache_key || rejected_tools || rejected_native {
                     include_cache_key &= !rejected_cache_key;
                     include_disabled_tools &= !rejected_tools;
                     if rejected_native {
                         include_native = false;
-                        web::remember_native_refusal(request);
+                        web::remember_native_refusal(client, request);
                     }
                     continue;
                 }

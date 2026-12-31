@@ -148,12 +148,14 @@ impl ClientSearchResolution {
         }
     }
 
-    /// Whether this supply is in its process-local cooldown window.
-    fn is_cooling_down(&self) -> bool {
+    /// Whether this supply is in its client-local cooldown window.
+    fn is_cooling_down(&self, model: &neha_model_client::ModelClient) -> bool {
         match self {
-            Self::Hosted(supply) => provider_is_cooling_down(supply.provider, &supply.base_url),
+            Self::Hosted(supply) => {
+                provider_is_cooling_down(model, supply.provider, &supply.base_url)
+            }
             Self::Resolved(resolved) => {
-                provider_is_cooling_down(resolved.provider, &resolved.base_url)
+                provider_is_cooling_down(model, resolved.provider, &resolved.base_url)
             }
         }
     }
@@ -348,9 +350,13 @@ const fn search_price_per_1k_micro_usd(provider: WebSearchProviderKind) -> u64 {
     }
 }
 
-/// Whether a resolved backend is inside its process-local cooldown window.
-fn provider_is_cooling_down(provider: WebSearchProviderKind, base_url: &str) -> bool {
-    neha_model_client::web::is_cooling_down(search_backend(provider), base_url)
+/// Whether a resolved backend is inside its client-local cooldown window.
+fn provider_is_cooling_down(
+    model: &neha_model_client::ModelClient,
+    provider: WebSearchProviderKind,
+    base_url: &str,
+) -> bool {
+    model.is_search_cooling_down(search_backend(provider), base_url)
 }
 
 /// Builds a supply paid by a dedicated Space or Personal key slot.
@@ -490,6 +496,7 @@ async fn resolve_deployment_search(
 /// are decided afresh for every call.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn resolve_client_search(
+    model: &neha_model_client::ModelClient,
     scope: &ClientSearchScope,
     secrets: &crate::secrets::Secrets,
     delegated: Option<(Id, &Arc<dyn DelegatedModels>)>,
@@ -511,6 +518,7 @@ pub(crate) async fn resolve_client_search(
         // local choice: reuse the local DeepSeek Providers first so a hosted
         // backend never overrides a Space's or Person's own DeepSeek key.
         return resolve_automatic_search(
+            model,
             scope,
             secrets,
             delegated,
@@ -525,6 +533,7 @@ pub(crate) async fn resolve_client_search(
     match config.provider {
         WebSearchProviderKind::Auto => {
             resolve_automatic_search(
+                model,
                 scope,
                 secrets,
                 delegated,
@@ -579,6 +588,7 @@ pub(crate) async fn resolve_client_search(
 /// hosted runtime. A candidate in cooldown is skipped.
 #[allow(clippy::too_many_arguments)]
 async fn resolve_automatic_search(
+    model: &neha_model_client::ModelClient,
     scope: &ClientSearchScope,
     secrets: &crate::secrets::Secrets,
     delegated: Option<(Id, &Arc<dyn DelegatedModels>)>,
@@ -599,7 +609,8 @@ async fn resolve_automatic_search(
             DeepSeek,
         )
         .await
-            && !(respect_cooldown && provider_is_cooling_down(DeepSeek, DEEPSEEK_DEFAULT_BASE_URL))
+            && !(respect_cooldown
+                && provider_is_cooling_down(model, DeepSeek, DEEPSEEK_DEFAULT_BASE_URL))
         {
             return Some(dedicated_supply(
                 DeepSeek,
@@ -609,7 +620,7 @@ async fn resolve_automatic_search(
             ));
         }
         if let Some(provider) = scope.personal_provider.as_ref()
-            && !(respect_cooldown && provider_is_cooling_down(DeepSeek, &provider.base_url))
+            && !(respect_cooldown && provider_is_cooling_down(model, DeepSeek, &provider.base_url))
             && let Ok(api_key) = secrets.provider_key(provider.id).await
         {
             return Some(provider_supply(
@@ -621,7 +632,8 @@ async fn resolve_automatic_search(
         }
     }
     if let Some(api_key) = dedicated_key(secrets, None, scope.space_config.as_ref(), DeepSeek).await
-        && !(respect_cooldown && provider_is_cooling_down(DeepSeek, DEEPSEEK_DEFAULT_BASE_URL))
+        && !(respect_cooldown
+            && provider_is_cooling_down(model, DeepSeek, DEEPSEEK_DEFAULT_BASE_URL))
     {
         return Some(dedicated_supply(
             DeepSeek,
@@ -631,7 +643,7 @@ async fn resolve_automatic_search(
         ));
     }
     if let Some(provider) = scope.space_provider.as_ref()
-        && !(respect_cooldown && provider_is_cooling_down(DeepSeek, &provider.base_url))
+        && !(respect_cooldown && provider_is_cooling_down(model, DeepSeek, &provider.base_url))
         && let Ok(api_key) = secrets.provider_key(provider.id).await
     {
         return Some(provider_supply(
@@ -643,7 +655,7 @@ async fn resolve_automatic_search(
     }
     let resolved =
         resolve_deployment_search(delegated, subject, deployment_expected, purpose).await?;
-    if respect_cooldown && resolved.is_cooling_down() {
+    if respect_cooldown && resolved.is_cooling_down(model) {
         return None;
     }
     Some(resolved)

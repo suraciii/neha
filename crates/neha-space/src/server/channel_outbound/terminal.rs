@@ -190,9 +190,10 @@ pub(super) async fn flush_terminal(
     server: &Arc<SpaceServer>,
     batch: &mut TerminalBatch<TerminalEntry>,
     now: i64,
+    deliveries: &mut tokio::task::JoinSet<()>,
 ) {
     for (connection_id, entries) in batch.due(now) {
-        deliver_terminal_connection(server, connection_id, entries, now).await;
+        deliver_terminal_connection(server, connection_id, entries, now, deliveries).await;
     }
 }
 
@@ -203,8 +204,9 @@ async fn deliver_terminal_connection(
     connection_id: Id,
     entries: Vec<TerminalEntry>,
     now: i64,
+    deliveries: &mut tokio::task::JoinSet<()>,
 ) {
-    deliver_terminal_connection_mode(server, connection_id, entries, now, true).await;
+    deliver_terminal_connection_mode(server, connection_id, entries, now, Some(deliveries)).await;
 }
 
 /// Graceful-stop variant: awaits the summary and send inside the outbound task.
@@ -214,7 +216,7 @@ pub(super) async fn deliver_terminal_connection_waited(
     entries: Vec<TerminalEntry>,
     now: i64,
 ) {
-    deliver_terminal_connection_mode(server, connection_id, entries, now, false).await;
+    deliver_terminal_connection_mode(server, connection_id, entries, now, None).await;
 }
 
 async fn deliver_terminal_connection_mode(
@@ -222,7 +224,7 @@ async fn deliver_terminal_connection_mode(
     connection_id: Id,
     entries: Vec<TerminalEntry>,
     now: i64,
-    spawn: bool,
+    deliveries: Option<&mut tokio::task::JoinSet<()>>,
 ) {
     if server.channels.ensure_loaded().await.is_err() {
         return;
@@ -258,12 +260,12 @@ async fn deliver_terminal_connection_mode(
     if live.is_empty() {
         return;
     }
-    if spawn {
+    if let Some(deliveries) = deliveries {
         // The assist call and the WeChat send leave the outbound loop; the
         // task rechecks its connection and each Board's delivery conditions.
         let server = Arc::clone(server);
         let connection = connection.clone();
-        tokio::spawn(async move {
+        deliveries.spawn(async move {
             deliver_terminal_task(&server, &connection, owner, live).await;
         });
     } else {

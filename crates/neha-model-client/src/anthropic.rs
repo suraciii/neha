@@ -32,7 +32,7 @@ pub(super) async fn anthropic_messages(
     // gets a request without every control it named.
     let mut include_cache = true;
     let mut include_disabled_tools = request.disable_tools && !request.tools.is_empty();
-    let mut include_native = web::native_fields_enabled(request);
+    let mut include_native = web::native_fields_enabled(client, request);
     let mut speculatively_stripped_native = false;
     let custom_host = !web::is_official_host(request);
     let has_system = !system_text(request).trim().is_empty();
@@ -56,7 +56,7 @@ pub(super) async fn anthropic_messages(
         {
             Ok(response) => {
                 if speculatively_stripped_native {
-                    web::remember_native_refusal(request);
+                    web::remember_native_refusal(client, request);
                 }
                 break (response, thinking_budget);
             }
@@ -68,13 +68,14 @@ pub(super) async fn anthropic_messages(
                     && (rejects_named_field(&error, "cache_control")
                         || (has_system && rejects_system_field(&error)));
                 let rejected_tools = include_disabled_tools && rejects_tool_choice(&error);
-                let rejected_native = include_native && web::rejects_native_fields(&error, request);
+                let rejected_native =
+                    include_native && web::rejects_native_fields(client, &error, request);
                 if rejected_cache || rejected_tools || rejected_native {
                     include_cache &= !rejected_cache;
                     include_disabled_tools &= !rejected_tools;
                     if rejected_native {
                         include_native = false;
-                        web::remember_native_refusal(request);
+                        web::remember_native_refusal(client, request);
                     }
                     continue;
                 }

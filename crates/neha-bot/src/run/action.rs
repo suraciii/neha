@@ -500,7 +500,7 @@ async fn thread_list(
     // The empty-query `search_history` list keeps the row it always answered:
     // it reads the stored Thread row alone, so a Task created after the Run's
     // snapshot never appears in it.
-    let (group_tasks, running_processes_by_thread) = if enriched {
+    let (group_tasks, running_processes_by_thread, deferred_wake_threads) = if enriched {
         let group_tasks = store
             .reader()
             .tasks_page(&[scope.chat], None, None)
@@ -518,9 +518,15 @@ async fn thread_list(
                 *counts.entry(thread).or_insert(0) += 1;
             }
         }
-        (group_tasks, counts)
+        let wakes = store
+            .pending_deferred_wakes_for_chat(scope.chat)
+            .await
+            .map_err(|error| LoopError::Record(format!("history deferred wakes: {error}")))?;
+        let wake_threads: std::collections::HashSet<Id> =
+            wakes.into_iter().filter_map(|row| row.thread_id).collect();
+        (group_tasks, counts, wake_threads)
     } else {
-        (Vec::new(), HashMap::new())
+        (Vec::new(), HashMap::new(), std::collections::HashSet::new())
     };
     #[cfg(feature = "test-support")]
     if let Some((caller_scope, _)) = group_acl {
@@ -600,8 +606,13 @@ async fn thread_list(
                     .get(&thread.thread)
                     .copied()
                     .unwrap_or(0);
-                let (live, wait_kind) =
-                    derive_live_activity(run_signals.get(&thread.thread).copied(), view.status, bg);
+                let has_deferred_wake = deferred_wake_threads.contains(&thread.thread);
+                let (live, wait_kind) = derive_live_activity(
+                    run_signals.get(&thread.thread).copied(),
+                    view.status,
+                    bg,
+                    has_deferred_wake,
+                );
                 let (latest_author, latest_text) = latest_message_fields(&view.thread, false);
                 (
                     Some(live),

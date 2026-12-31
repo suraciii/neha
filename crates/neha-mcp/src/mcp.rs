@@ -21,7 +21,7 @@ mod http;
 pub(super) mod oauth;
 mod sessions;
 pub use http::{McpClient, OpenDetails, ServerIcon, ServerInfo};
-pub use sessions::session_client;
+pub use sessions::{forget_session_scope, session_client};
 
 /// The MCP protocol revision this client offers in its handshake.
 pub const PROTOCOL_VERSION: &str = "2025-06-18";

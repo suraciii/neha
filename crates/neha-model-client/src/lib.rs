@@ -70,8 +70,7 @@ pub use speech::{
 };
 pub use web::{
     NativeSearchCapability, NativeSearchCost, NativeSearchStrategy, SearchBackend,
-    block_native_search, clear_native_search_block, is_cooling_down, native_search_capability,
-    native_search_is_blocked, search,
+    native_search_capability, search,
 };
 
 #[cfg(test)]
@@ -403,6 +402,20 @@ impl Default for RetryPolicy {
 
 /// A client for Model providers.
 pub struct ModelClient {
+    pools: Arc<ModelPools>,
+    policy: RetryPolicy,
+    /// Per-client cool down state for transient standalone-search failures.
+    search_cooldowns: web::cooldown::SearchCooldownCache,
+    /// Per-client memory of Providers that recently refused native web fields.
+    native_blocked: web::NativeBlockedCache,
+}
+
+/// Process-sharable HTTP pools and egress policy behind one [`ModelClient`].
+///
+/// Hosted Spaces share one `ModelPools` through [`ModelClient::with_isolated_caches`]
+/// so connection pools and TLS roots are reused without leaking per-Space web
+/// search cool downs or native-search refusal memory across tenants.
+struct ModelPools {
     /// Pools for a call that must end within [`MODEL_ATTEMPT_TIMEOUT`]:
     /// chat steps, discovery, and transcription.
     bounded: HttpPools,
@@ -412,7 +425,6 @@ pub struct ModelClient {
     /// attempt budget runs out.
     unbounded: HttpPools,
     unrestricted: bool,
-    policy: RetryPolicy,
     security: neha_net::net::SecurityPolicy,
     /// The dedicated no-redirect pool used by built-in and Provider web APIs.
     web: OnceLock<Result<Arc<reqwest::Client>, String>>,
@@ -561,28 +573,91 @@ impl ModelClient {
             || (security.allow_private_endpoints && security.outbound_proxy.is_none());
 
         Ok(Self {
-            bounded: HttpPools::new(Some(MODEL_ATTEMPT_TIMEOUT)),
-            unbounded: HttpPools::new(None),
-            unrestricted,
+            pools: Arc::new(ModelPools {
+                bounded: HttpPools::new(Some(MODEL_ATTEMPT_TIMEOUT)),
+                unbounded: HttpPools::new(None),
+                unrestricted,
+                security,
+                web: OnceLock::new(),
+                search: OnceLock::new(),
+                auxiliary: HttpPools {
+                    follow_redirects: false,
+                    ..HttpPools::new(Some(AUX_SEARCH_TIMEOUT))
+                },
+                official_search: OnceLock::new(),
+            }),
             policy: RetryPolicy::default(),
-            security,
-            web: OnceLock::new(),
-            search: OnceLock::new(),
-            auxiliary: HttpPools {
-                follow_redirects: false,
-                ..HttpPools::new(Some(AUX_SEARCH_TIMEOUT))
-            },
-            official_search: OnceLock::new(),
+            search_cooldowns: web::cooldown::SearchCooldownCache::default(),
+            native_blocked: web::NativeBlockedCache::default(),
         })
+    }
+
+    /// Returns a sibling client sharing the underlying HTTP pools and egress
+    /// policy with fresh per-Space web cool down and native-search caches.
+    #[must_use]
+    pub fn with_isolated_caches(&self) -> Self {
+        Self {
+            pools: Arc::clone(&self.pools),
+            policy: self.policy,
+            search_cooldowns: web::cooldown::SearchCooldownCache::default(),
+            native_blocked: web::NativeBlockedCache::default(),
+        }
+    }
+
+    /// Returns whether this standalone search backend/base recently failed
+    /// transiently on this client.
+    #[must_use]
+    pub fn is_search_cooling_down(&self, backend: SearchBackend, base_url: &str) -> bool {
+        self.search_cooldowns.is_cooling_down(backend, base_url)
+    }
+
+    /// Records one transient standalone search failure on this client.
+    pub fn record_search_failure(
+        &self,
+        backend: SearchBackend,
+        base_url: &str,
+        error: &web::WebError,
+    ) {
+        self.search_cooldowns
+            .record_failure(backend, base_url, error);
+    }
+
+    /// Clears standalone search cool down for this backend/base on this client.
+    pub fn clear_search_cooldown(&self, backend: SearchBackend, base_url: &str) {
+        self.search_cooldowns.clear(backend, base_url);
+    }
+
+    /// Returns whether this Provider/Model recently refused native web fields
+    /// on this client.
+    #[must_use]
+    pub fn native_search_is_blocked(&self, provider_id: &str, base_url: &str, model: &str) -> bool {
+        self.native_blocked.is_blocked(provider_id, base_url, model)
+    }
+
+    /// Remembers a native-field refusal for `ttl` (clamped to 30m..=24h) on
+    /// this client.
+    pub fn block_native_search(
+        &self,
+        provider_id: &str,
+        base_url: &str,
+        model: &str,
+        ttl: Duration,
+    ) {
+        self.native_blocked.block(provider_id, base_url, model, ttl);
+    }
+
+    /// Clears one remembered native-field refusal on this client.
+    pub fn clear_native_search_block(&self, provider_id: &str, base_url: &str, model: &str) {
+        self.native_blocked.clear(provider_id, base_url, model);
     }
 
     /// Returns the dedicated `web_fetch`/Tools API pool.
     fn web_client(&self) -> Result<&Arc<reqwest::Client>, ModelError> {
-        let cell = self.web.get_or_init(|| {
+        let cell = self.pools.web.get_or_init(|| {
             let builder = reqwest::Client::builder()
                 .connect_timeout(Duration::from_secs(5))
                 .timeout(web::fetch::FETCH_TIMEOUT);
-            let builder = neha_net::net::apply_web_fetch_policy(builder, &self.security)
+            let builder = neha_net::net::apply_web_fetch_policy(builder, &self.pools.security)
                 .map_err(|error| error.to_string())?;
             builder
                 .build()
@@ -597,16 +672,16 @@ impl ModelClient {
 
     /// Returns a fresh Fetch-policy resolver for destination preflight.
     pub(crate) fn web_fetch_resolver(&self) -> neha_net::net::WebFetchResolver {
-        neha_net::net::WebFetchResolver::new(self.security.clone())
+        neha_net::net::WebFetchResolver::new(self.pools.security.clone())
     }
 
     /// Returns the dedicated policy-aware SearXNG pool.
     pub(crate) fn search_client(&self) -> Result<&Arc<reqwest::Client>, ModelError> {
-        let cell = self.search.get_or_init(|| {
+        let cell = self.pools.search.get_or_init(|| {
             let builder = reqwest::Client::builder()
                 .connect_timeout(Duration::from_secs(5))
                 .timeout(web::fetch::FETCH_TIMEOUT);
-            let builder = neha_net::net::apply_web_search_policy(builder, &self.security)
+            let builder = neha_net::net::apply_web_search_policy(builder, &self.pools.security)
                 .map_err(|error| error.to_string())?;
             builder
                 .build()
@@ -621,7 +696,7 @@ impl ModelClient {
 
     /// Returns a standalone-search resolver without proxy-dial exemptions.
     pub(crate) fn search_resolver(&self) -> neha_net::net::WebFetchResolver {
-        neha_net::net::WebFetchResolver::for_search(self.security.clone())
+        neha_net::net::WebFetchResolver::for_search(self.pools.security.clone())
     }
 
     /// Opens an HTTPS-only Provider web API request on the dedicated pool.
@@ -658,8 +733,9 @@ impl ModelClient {
     /// Returns the shared pool for hosting structure tests.
     #[cfg(any(test, feature = "test-support"))]
     pub fn http_for_test(&self) -> &Arc<reqwest::Client> {
-        self.bounded
-            .tenant(self.unrestricted, &self.security)
+        self.pools
+            .bounded
+            .tenant(self.pools.unrestricted, &self.pools.security)
             .expect("the Model HTTP pool")
     }
 
@@ -680,7 +756,7 @@ impl ModelClient {
         url: &str,
         scope: ProviderScope,
     ) -> Result<reqwest::RequestBuilder, ModelError> {
-        self.post_through(&self.bounded, url, scope)
+        self.post_through(&self.pools.bounded, url, scope)
     }
 
     /// Opens one speech synthesis request under the same egress policy for
@@ -690,7 +766,7 @@ impl ModelClient {
         url: &str,
         scope: ProviderScope,
     ) -> Result<reqwest::RequestBuilder, ModelError> {
-        self.post_through(&self.unbounded, url, scope)
+        self.post_through(&self.pools.unbounded, url, scope)
     }
 
     /// A configured relay keeps the Provider's policy. The official API
@@ -704,18 +780,21 @@ impl ModelClient {
         public_host: Option<&str>,
     ) -> Result<reqwest::RequestBuilder, web::WebError> {
         let Some(host) = public_host else {
-            return Ok(self.post_through(&self.auxiliary, url, scope)?);
+            return Ok(self.post_through(&self.pools.auxiliary, url, scope)?);
         };
         self.web_fetch_resolver()
             .resolve_allowed(host)
             .await
             .map_err(|_| web::WebError::Policy)?;
-        let pool = self.official_search.get_or_init(|| {
-            neha_net::net::apply_web_fetch_policy(self.auxiliary.builder(), &self.security)
-                .map_err(|error| error.to_string())?
-                .build()
-                .map(Arc::new)
-                .map_err(|error| error.to_string())
+        let pool = self.pools.official_search.get_or_init(|| {
+            neha_net::net::apply_web_fetch_policy(
+                self.pools.auxiliary.builder(),
+                &self.pools.security,
+            )
+            .map_err(|error| error.to_string())?
+            .build()
+            .map(Arc::new)
+            .map_err(|error| error.to_string())
         });
         Ok(HttpPools::built(pool)?.post(url))
     }
@@ -734,16 +813,16 @@ impl ModelClient {
         })?;
         if scope == ProviderScope::Deployment {
             #[cfg(any(test, feature = "test-support"))]
-            if is_loopback_http(&parsed) && self.security.outbound_proxy.is_none() {
+            if is_loopback_http(&parsed) && self.pools.security.outbound_proxy.is_none() {
                 return Ok(pools.loopback()?.post(url));
             }
             return Ok(pools
-                .deployment(self.unrestricted, &self.security)?
+                .deployment(self.pools.unrestricted, &self.pools.security)?
                 .post(url));
         }
         if !private_endpoints_for_test()
             && !neha_net::net::endpoint_is_allowed(
-                &self.security,
+                &self.pools.security,
                 parsed.host_str().unwrap_or_default(),
                 false,
             )
@@ -755,11 +834,15 @@ impl ModelClient {
             });
         }
         #[cfg(any(test, feature = "test-support"))]
-        if self.unrestricted && self.security.outbound_proxy.is_none() && is_loopback_http(&parsed)
+        if self.pools.unrestricted
+            && self.pools.security.outbound_proxy.is_none()
+            && is_loopback_http(&parsed)
         {
             return Ok(pools.loopback()?.post(url));
         }
-        Ok(pools.tenant(self.unrestricted, &self.security)?.post(url))
+        Ok(pools
+            .tenant(self.pools.unrestricted, &self.pools.security)?
+            .post(url))
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -957,7 +1040,7 @@ impl ModelClient {
     ) -> Result<ChatReply, ModelError> {
         let mut attempt = 0_u32;
         let mut reported = Usage::default();
-        let estimate = estimate_request(&request);
+        let estimate = estimate_request(self, &request);
         // Whether the current attempt streamed text to the sink. A retry
         // starts the reply over, so the sink hears a restart first.
         let emitted = Arc::new(AtomicBool::new(false));
@@ -1249,7 +1332,10 @@ fn contained(callback: impl FnOnce()) {
 
 /// Estimates a conservative input/output token bound from a `ChatRequest`
 /// without allocating serialized copies of tool JSON schemas.
-fn estimate_request(request: &ChatRequest<'_>) -> neha::billing::CallEstimate {
+fn estimate_request(
+    client: &ModelClient,
+    request: &ChatRequest<'_>,
+) -> neha::billing::CallEstimate {
     let mut chars: usize = 0;
     for msg in &request.messages {
         if let Some(content) = &msg.content {
@@ -1276,7 +1362,7 @@ fn estimate_request(request: &ChatRequest<'_>) -> neha::billing::CallEstimate {
         tts_characters: 0,
         web_search_requests: request
             .native_web_search
-            .filter(|_| web::native_fields_enabled(request))
+            .filter(|_| web::native_fields_enabled(client, request))
             .map_or(0, |spec| {
                 u64::from(if spec.enable_search {
                     if spec.max_uses == 0 { 6 } else { spec.max_uses }
@@ -2466,9 +2552,16 @@ mod tests {
             enable_fetch: true,
             max_uses: 3,
         });
-        assert_eq!(super::estimate_request(&native).web_search_requests, 3);
+        let client = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
+        assert_eq!(
+            super::estimate_request(&client, &native).web_search_requests,
+            3
+        );
         native.disable_tools = true;
-        assert_eq!(super::estimate_request(&native).web_search_requests, 0);
+        assert_eq!(
+            super::estimate_request(&client, &native).web_search_requests,
+            0
+        );
     }
 
     #[test]
@@ -3959,7 +4052,7 @@ mod tests {
         })
         .unwrap();
         assert!(
-            client.bounded.tenant.get().is_none(),
+            client.pools.bounded.tenant.get().is_none(),
             "ModelClient::new must not initialize its TLS pool until first use"
         );
         let error = client
@@ -3985,10 +4078,10 @@ mod tests {
     #[test]
     fn model_client_validates_outbound_proxy_eagerly_without_building_tls_pool() {
         let valid = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
-        assert!(valid.bounded.tenant.get().is_none());
-        assert!(valid.bounded.deployment.get().is_none());
-        assert!(valid.unbounded.tenant.get().is_none());
-        assert!(valid.unbounded.deployment.get().is_none());
+        assert!(valid.pools.bounded.tenant.get().is_none());
+        assert!(valid.pools.bounded.deployment.get().is_none());
+        assert!(valid.pools.unbounded.tenant.get().is_none());
+        assert!(valid.pools.unbounded.deployment.get().is_none());
 
         let invalid = ModelClient::new(neha_net::net::SecurityPolicy {
             outbound_proxy: Some(Arc::from("http://[::1")),
@@ -4010,8 +4103,8 @@ mod tests {
         // exposes no getter for either rule, so the test reads them back from
         // the Debug output instead of waiting out a real two-minute stream.
         let client = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
-        let bounded = format!("{:?}", client.bounded.builder());
-        let unbounded = format!("{:?}", client.unbounded.builder());
+        let bounded = format!("{:?}", client.pools.bounded.builder());
+        let unbounded = format!("{:?}", client.pools.unbounded.builder());
         assert!(
             bounded.contains(&format!(", timeout: {:?}", crate::MODEL_ATTEMPT_TIMEOUT)),
             "{bounded}"
@@ -4023,18 +4116,21 @@ mod tests {
         assert!(bounded.contains("connect_timeout: 10s"), "{bounded}");
         assert!(unbounded.contains("connect_timeout: 10s"), "{unbounded}");
         assert!(
-            client.bounded.tenant.get().is_none() && client.unbounded.tenant.get().is_none(),
+            client.pools.bounded.tenant.get().is_none()
+                && client.pools.unbounded.tenant.get().is_none(),
             "inspecting the builder rule must not build a pool"
         );
         // A stalled read, not the clock, ends a streamed reply: both families
         // report the per-read timeout on their built pools.
         let bounded_pool = client
+            .pools
             .bounded
-            .tenant(client.unrestricted, &client.security)
+            .tenant(client.pools.unrestricted, &client.pools.security)
             .unwrap();
         let unbounded_pool = client
+            .pools
             .unbounded
-            .tenant(client.unrestricted, &client.security)
+            .tenant(client.pools.unrestricted, &client.pools.security)
             .unwrap();
         for pool in [bounded_pool, unbounded_pool] {
             let described = format!("{pool:?}");

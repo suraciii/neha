@@ -457,7 +457,8 @@ pub(crate) async fn spawn_with_halt(
                     Err(RecvError::Lagged(_)) => {
                         automation_runs.mark_lagged();
                         let _decision = plane.automation.lock.lock().await;
-                        if let Err(error) = settle_watcher_result(
+                        let lag_result = async {
+                            crate::commands::deferred_wake::reconcile_pending(&plane).await?;
                             tick_with_halt(
                                 &plane,
                                 &deps,
@@ -468,7 +469,11 @@ pub(crate) async fn spawn_with_halt(
                                 &mut automation_runs,
                             )
                             .await
-                            .map(|()| EventAction::Ticked),
+                            .map(|()| EventAction::Ticked)
+                        }
+                        .await;
+                        if let Err(error) = settle_watcher_result(
+                            lag_result,
                             events.is_empty(),
                             &mut automation_runs,
                             &mut backoff,

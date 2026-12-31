@@ -69,9 +69,10 @@ impl SharedTransport {
         })
     }
 
-    /// Returns the one Model client every hosted Space shares.
+    /// Returns a Space-scoped Model client backed by the shared HTTP pools with
+    /// isolated per-Space web search cool down and native-search caches.
     pub(crate) fn model_client(&self) -> Arc<ModelClient> {
-        Arc::clone(&self.model)
+        Arc::new(self.model.with_isolated_caches())
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -169,5 +170,58 @@ mod tests {
                 assert!(!Arc::ptr_eq(first, second));
             }
         }
+    }
+
+    #[test]
+    fn model_client_shares_http_pool_with_isolated_web_caches() {
+        let transport = SharedTransport::new(crate::config::SecurityPolicy::default())
+            .expect("the shared HTTP pools");
+        let space_a = transport.model_client();
+        let space_b = transport.model_client();
+
+        assert!(
+            Arc::ptr_eq(space_a.http_for_test(), space_b.http_for_test()),
+            "hosted Spaces must reuse the shared Model HTTP connection pool"
+        );
+
+        let err = neha_model_client::web::WebError::Http {
+            status: 429,
+            detail: "rate limited".to_owned(),
+            retry_after: None,
+        };
+        space_a.record_search_failure(
+            neha_model_client::SearchBackend::Tavily,
+            "https://api.tavily.com",
+            &err,
+        );
+        assert!(
+            space_a.is_search_cooling_down(
+                neha_model_client::SearchBackend::Tavily,
+                "https://api.tavily.com",
+            ),
+            "Space A should cool down after a 429"
+        );
+        assert!(
+            !space_b.is_search_cooling_down(
+                neha_model_client::SearchBackend::Tavily,
+                "https://api.tavily.com",
+            ),
+            "Space A's search cool down must not bleed into Space B"
+        );
+
+        space_a.block_native_search(
+            "provider-1",
+            "https://api.example.test",
+            "model-x",
+            std::time::Duration::from_secs(1800),
+        );
+        assert!(
+            space_a.native_search_is_blocked("provider-1", "https://api.example.test", "model-x"),
+            "Space A should remember native search refusal"
+        );
+        assert!(
+            !space_b.native_search_is_blocked("provider-1", "https://api.example.test", "model-x"),
+            "Space A's native search block must not bleed into Space B"
+        );
     }
 }
