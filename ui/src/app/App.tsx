@@ -16,7 +16,7 @@ import { createChatSurfaces } from "@/app/chat/surfaces";
 import { createAccountActions } from "@/app/model/account";
 import { createBoardDialogs } from "@/app/model/boardDialogs";
 import { installDesktopCompanion } from "@/app/model/desktopCompanion";
-import { createEntityNavigation } from "@/app/model/entityNavigation";
+import { createEntityNavigation, type EntityFileOverlay } from "@/app/model/entityNavigation";
 import { createEntityRefStore, entityRefEventInvalidates } from "@/app/model/entityRefStore";
 import {
   atConnectRoute,
@@ -40,7 +40,7 @@ import { createRoute } from "@/app/model/route";
 import { createRunDetailsOverlay } from "@/app/model/runDetailsOverlay";
 import { createSession } from "@/app/model/session";
 import { emptyShellState, type ShellState } from "@/app/model/store";
-import { createTaskCardController } from "@/app/model/taskCard";
+import { createTaskCardController, screenKey } from "@/app/model/taskCard";
 import Boot from "@/app/shell/Boot";
 import ConnectHintBanner from "@/app/shell/ConnectHintBanner";
 import DesktopAppBanner from "@/app/shell/DesktopAppBanner";
@@ -150,6 +150,7 @@ import {
 import { modelSourceLabel } from "@/shared/lib/models";
 import {
   browserLocation,
+  createHistoryDialog,
   normalizeDeviceCode,
   parseActionDsl,
   parseLandingQuery,
@@ -323,11 +324,7 @@ export default function App() {
   let invalidateEntityRefs: (() => void) | null = null;
   // A resolved File reference opens the same root lightbox or reader a File
   // card does, above the current surface, without changing the route.
-  const [fileOverlay, setFileOverlay] = createSignal<{
-    kind: "lightbox" | "document" | "pdf";
-    id: string;
-    name: string;
-  } | null>(null);
+  const [fileOverlay, setFileOverlayState] = createSignal<EntityFileOverlay | null>(null);
   // The one-step device link belongs to the page until a decision. Keeping it
   // outside the settings store lets a signed-out browser sign in without losing
   // the code, while leaving the URL keeps nothing behind.
@@ -484,6 +481,34 @@ export default function App() {
     chooseSettingsSection,
     closeBotPanel,
   } = route;
+
+  // A File preview over the shell is a modal of its own: on a phone it takes
+  // one history step over the surface beneath (including an open Task card),
+  // so system Back closes the preview before that surface.
+  const fileOverlayDialog = createHistoryDialog({
+    isMobile,
+    key: "FileOverlay",
+    onClose: () => setFileOverlayState(null),
+    onStaleStep: () => untrack(fileOverlay) === null,
+  });
+
+  // A File preview belongs to the surface that opened it: ending the session,
+  // signing out, or moving to another surface drops it with its history step
+  // instead of leaving the old File over the next screen.
+  function resetFileOverlay(): void {
+    fileOverlayDialog.leave();
+    setFileOverlayState(null);
+  }
+
+  function showFileOverlay(overlay: EntityFileOverlay): void {
+    fileOverlayDialog.show();
+    setFileOverlayState(overlay);
+  }
+
+  function closeFileOverlay(): void {
+    if (fileOverlay() === null) return;
+    fileOverlayDialog.close();
+  }
 
   function openChannelsSettings(): void {
     openSettings();
@@ -833,6 +858,15 @@ export default function App() {
     screen: route.screen,
     noteNavigation: route.noteNavigation,
   });
+  // A File preview closes with the surface beneath it, like the Task card:
+  // a programmatic move to another screen drops it with its history step
+  // instead of leaving it open over a released root.
+  createEffect(
+    () => screenKey(route.screen()),
+    () => {
+      if (untrack(fileOverlay) !== null) resetFileOverlay();
+    },
+  );
   // The Task card names the open Board it was opened from while the Board
   // list has not answered successfully, so a Task card over an unreadable
   // Board list still shows its Board's own permissions and name. Once the
@@ -1059,6 +1093,7 @@ export default function App() {
       clearComputerDetailRequest();
       clearModelConfigRequest();
       clearPreferencesAnchorRequest();
+      resetFileOverlay();
       taskCard.reset();
       route.reset();
     },
@@ -1213,7 +1248,7 @@ export default function App() {
     taskCard,
     view,
     setStrayPage,
-    setFileOverlay,
+    setFileOverlay: showFileOverlay,
   });
 
   const entityRefStore = createEntityRefStore({
@@ -1466,6 +1501,7 @@ export default function App() {
         // The reader belongs to the Account that opened it; signing out or an
         // expired session drops it before another Account can see it.
         runDetails.reset();
+        resetFileOverlay();
         return;
       }
       void readHostIdentity();
@@ -2957,14 +2993,14 @@ export default function App() {
                             <FileLightbox
                               id={overlay.id}
                               name={overlay.name}
-                              onClose={() => setFileOverlay(null)}
+                              onClose={closeFileOverlay}
                             />
                           ) : (
                             <PdfPreview
                               id={overlay.id}
                               name={overlay.name}
                               document={overlay.kind === "document"}
-                              onClose={() => setFileOverlay(null)}
+                              onClose={closeFileOverlay}
                             />
                           )
                         }

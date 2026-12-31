@@ -215,6 +215,7 @@ export default function FileLightbox(props: FileLightboxProps) {
       layerClass="file-lightbox"
       class="file-lightbox__dialog"
       rawBody
+      inertSiblings
       closeRef={(element) => {
         closeButton = element;
       }}

@@ -840,6 +840,7 @@ mod tests {
             container_id: None,
             container_kind: None,
             thread_id: None,
+            bound_task_id: None,
             media_type: None,
             bot_picture: None,
             archived: false,

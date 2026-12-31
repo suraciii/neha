@@ -73,6 +73,10 @@ pub struct ResolvedEntity {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub thread_id: Option<Id>,
+    /// The Task bound to a Thread, when one exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub bound_task_id: Option<Id>,
     /// A File's safe media type.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
@@ -121,6 +125,7 @@ mod tests {
             container_id: None,
             container_kind: None,
             thread_id: None,
+            bound_task_id: None,
             media_type: None,
             bot_picture: None,
             archived: false,

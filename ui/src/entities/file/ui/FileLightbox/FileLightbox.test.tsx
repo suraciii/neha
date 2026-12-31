@@ -1,7 +1,8 @@
-import { cleanup, fireEvent, render, screen, within } from "@solidjs/testing-library";
-import { flush } from "solid-js";
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@solidjs/testing-library";
+import { createSignal, flush, Show } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { forgetShortcutLayers } from "@/shared/lib/interaction";
+import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/interaction";
+import DialogShell from "@/shared/ui/DialogShell";
 import FileLightbox from "./FileLightbox";
 
 afterEach(() => {
@@ -164,5 +165,67 @@ describe("FileLightbox progressive loading", () => {
       completeSpy.mockRestore();
       widthSpy.mockRestore();
     }
+  });
+
+  it("stacks above another modal, yields the keyboard back, and closes first on Escape", async () => {
+    const [underOpen, setUnderOpen] = createSignal(true);
+    const [lightboxOpen, setLightboxOpen] = createSignal(false);
+    const onUnderClose = vi.fn();
+    render(() => (
+      <>
+        <Show when={underOpen()}>
+          <DialogShell
+            title="Task"
+            closeLabel="Close task"
+            inertSiblings
+            onClose={() => {
+              onUnderClose();
+              setUnderOpen(false);
+            }}
+          >
+            <button type="button" onClick={() => setLightboxOpen(true)}>
+              Open file
+            </button>
+          </DialogShell>
+        </Show>
+        <Show when={lightboxOpen()}>
+          <FileLightbox id="f1" name="photo.png" onClose={() => setLightboxOpen(false)} />
+        </Show>
+      </>
+    ));
+
+    const openButton = screen.getByRole<HTMLButtonElement>("button", { name: "Open file" });
+    openButton.focus();
+    flush(() => fireEvent.click(openButton));
+    await waitFor(() => expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(2));
+    const dialogs = [...document.querySelectorAll<HTMLElement>('[role="dialog"]')];
+    const taskDialog = dialogs[0];
+    const lightboxDialog = dialogs[1];
+    const taskLayer = taskDialog?.parentElement;
+    const lightboxLayer = lightboxDialog?.parentElement;
+    if (!taskDialog || !lightboxDialog || !taskLayer || !lightboxLayer) {
+      throw new Error("expected both dialog layers");
+    }
+    expect(taskLayer.inert).toBe(true);
+    expect(lightboxLayer.inert).not.toBe(true);
+
+    const close = within(lightboxDialog).getByRole<HTMLButtonElement>("button");
+    const download = within(lightboxDialog).getByRole<HTMLElement>("link");
+    await waitFor(() => expect(document.activeElement).toBe(close));
+    download.focus();
+    flush(() => fireEvent.keyDown(download, { key: "Tab" }));
+    expect(document.activeElement).toBe(close);
+    expect(taskLayer.contains(document.activeElement)).toBe(false);
+
+    // Escape closes the lightbox alone and gives the keyboard back to the
+    // dialog underneath, whose layer is usable again.
+    flush(() => expect(closeShortcutLayer()).toBe(true));
+    await waitFor(() => expect(lightboxLayer.isConnected).toBe(false));
+    expect(taskLayer.inert).toBe(false);
+    expect(taskDialog.isConnected).toBe(true);
+    expect(document.activeElement).toBe(openButton);
+
+    flush(() => expect(closeShortcutLayer()).toBe(true));
+    expect(onUnderClose).toHaveBeenCalledTimes(1);
   });
 });

@@ -7,6 +7,7 @@
 //! never leaks existence or a title across a permission boundary.
 
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
 
 use neha::entity_ref::{EntityRefKind, MAX_ENTITY_TITLE_CHARS, sanitize_display_text};
 use neha::id::Id;
@@ -23,6 +24,11 @@ use crate::error::ApiError;
 use crate::identity::Account;
 
 use super::{ChatsEnv, Outcome, read_json, store_error};
+
+struct BoundTask {
+    id: Id,
+    title: Option<String>,
+}
 
 /// Answers one `entity_resolve` command.
 pub(crate) async fn entity_resolve(
@@ -149,15 +155,30 @@ pub(crate) async fn resolve_query_items(
     for snapshot in fallback_threads {
         threads.insert(snapshot.thread.id, snapshot);
     }
-    let mut bound_task_titles: HashMap<Id, String> = HashMap::new();
+    let mut thread_tasks = thread_tasks;
+    thread_tasks.sort_unstable_by_key(|task| task.task);
+    let mut bound_tasks: HashMap<Id, BoundTask> = HashMap::new();
     for task in thread_tasks {
         let title = task
             .title
             .as_deref()
             .map(|title| sanitize_display_text(title, MAX_ENTITY_TITLE_CHARS))
             .filter(|title| !title.is_empty());
-        if let Some(title) = title {
-            bound_task_titles.entry(task.thread).or_insert(title);
+        match bound_tasks.entry(task.thread) {
+            Entry::Vacant(entry) => {
+                entry.insert(BoundTask {
+                    id: task.task,
+                    title,
+                });
+            }
+            Entry::Occupied(mut entry) => {
+                if entry.get().title.is_none() && title.is_some() {
+                    entry.insert(BoundTask {
+                        id: task.task,
+                        title,
+                    });
+                }
+            }
         }
     }
     let pages: HashMap<Id, neha::surface::PageView> =
@@ -180,7 +201,7 @@ pub(crate) async fn resolve_query_items(
                 query.id,
                 viewer,
                 threads.get(&query.id),
-                &bound_task_titles,
+                &bound_tasks,
             ),
             Some(EntityRefKind::Page) => {
                 resolve_page(&state, query.id, viewer, pages.get(&query.id))
@@ -198,7 +219,7 @@ pub(crate) async fn resolve_query_items(
                         query.id,
                         viewer,
                         threads.get(&query.id),
-                        &bound_task_titles,
+                        &bound_tasks,
                     )
                 })
                 .or_else(|| resolve_page(&state, query.id, viewer, pages.get(&query.id)))
@@ -313,6 +334,7 @@ fn resolve_group(state: &State, id: Id, viewer: Id) -> Option<ResolvedEntity> {
         container_id: None,
         container_kind: Some(WireContainerKind::Group),
         thread_id: None,
+        bound_task_id: None,
         media_type: None,
         bot_picture: None,
         archived: group.archived,
@@ -334,6 +356,7 @@ fn resolve_board(state: &State, id: Id, viewer: Id) -> Option<ResolvedEntity> {
         container_id: None,
         container_kind: Some(WireContainerKind::Board),
         thread_id: None,
+        bound_task_id: None,
         media_type: None,
         bot_picture: None,
         archived: board.archived,
@@ -351,6 +374,7 @@ fn resolve_bot(state: &State, id: Id, viewer: Id) -> Option<ResolvedEntity> {
         container_id: None,
         container_kind: None,
         thread_id: None,
+        bound_task_id: None,
         media_type: None,
         bot_picture: bot.picture,
         archived: false,
@@ -389,6 +413,7 @@ fn resolve_task(
         container_id,
         container_kind,
         thread_id: Some(task.thread),
+        bound_task_id: None,
         media_type: None,
         bot_picture: None,
         archived,
@@ -401,16 +426,15 @@ fn resolve_thread(
     id: Id,
     viewer: Id,
     snapshot: Option<&ThreadSnapshot>,
-    bound_task_titles: &HashMap<Id, String>,
+    bound_tasks: &HashMap<Id, BoundTask>,
 ) -> Option<ResolvedEntity> {
     let thread = &snapshot?.thread;
     if !state.is_threaded_container(thread.chat) || !state.reads_container(thread.chat, viewer) {
         return None;
     }
-    let title = bound_task_titles
-        .get(&thread.id)
-        .cloned()
-        .filter(|title| !title.is_empty())
+    let bound = bound_tasks.get(&thread.id);
+    let title = bound
+        .and_then(|task| task.title.clone())
         .unwrap_or_else(|| sanitize_title(&thread.preview));
     let (container_id, container_kind, archived) = container_fields(state, thread.chat);
     Some(ResolvedEntity {
@@ -421,6 +445,7 @@ fn resolve_thread(
         container_id,
         container_kind,
         thread_id: None,
+        bound_task_id: bound.map(|task| task.id),
         media_type: None,
         bot_picture: None,
         archived,
@@ -447,6 +472,7 @@ fn resolve_page(
         container_id,
         container_kind,
         thread_id: None,
+        bound_task_id: None,
         media_type: None,
         bot_picture: None,
         archived,
@@ -475,6 +501,7 @@ fn resolve_file(
         container_id,
         container_kind,
         thread_id: None,
+        bound_task_id: None,
         media_type: Some(file.media_type.clone()),
         bot_picture: None,
         archived,

@@ -343,6 +343,7 @@ async fn resolves_the_seven_kinds_with_live_titles_and_metadata() {
     // D1: the bound Task title wins for a Thread.
     let thread = find(&result, f.thread_task, EntityRefKind::Thread);
     assert_eq!(thread.title, "Task title");
+    assert_eq!(thread.bound_task_id, Some(f.task));
     assert_eq!(thread.container_id, Some(f.group));
     assert_eq!(
         thread.container_kind,
@@ -361,6 +362,7 @@ async fn resolves_the_seven_kinds_with_live_titles_and_metadata() {
     assert_eq!(fallback.title, "Fallback thread preview");
     let preview_thread = find(&result, f.thread_preview, EntityRefKind::Thread);
     assert_eq!(preview_thread.title, "Fallback thread preview");
+    assert_eq!(preview_thread.bound_task_id, Some(f.task_fallback));
 
     let page = find(&result, f.page, EntityRefKind::Page);
     assert_eq!(page.title, "Design doc");
@@ -371,6 +373,114 @@ async fn resolves_the_seven_kinds_with_live_titles_and_metadata() {
     assert_eq!(file.title, "spec.pdf");
     assert_eq!(file.media_type.as_deref(), Some("application/pdf"));
     assert_eq!(file.container_id, Some(f.group));
+}
+
+#[tokio::test]
+async fn thread_bound_task_id_is_exposed_only_to_readers() {
+    let space = TestSpace::open().await;
+    let f = fixture(&space).await;
+    let unbound = Id::new();
+    space
+        .record(
+            Id::new(),
+            "entity-resolve-unbound-thread",
+            vec![EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(f.owner),
+                json!({"message": unbound, "chat": f.group, "text": "Unbound thread preview"}),
+            )],
+            json!({}),
+        )
+        .await;
+
+    let items = vec![
+        EntityResolveQuery {
+            id: f.thread_task,
+            kind: Some(EntityRefKind::Thread),
+        },
+        EntityResolveQuery {
+            id: unbound,
+            kind: Some(EntityRefKind::Thread),
+        },
+    ];
+    let member = query(&space, f.member, Role::Member, items.clone())
+        .await
+        .unwrap();
+    let bound = find(&member, f.thread_task, EntityRefKind::Thread);
+    assert_eq!(bound.bound_task_id, Some(f.task));
+    let unbound_thread = find(&member, unbound, EntityRefKind::Thread);
+    assert_eq!(unbound_thread.title, "Unbound thread preview");
+    assert_eq!(unbound_thread.bound_task_id, None);
+
+    // Without a read grant on the container, neither the Thread nor its bound
+    // Task id appears in the answer.
+    let outsider = query(&space, f.outsider, Role::Member, items)
+        .await
+        .unwrap();
+    assert!(outsider.resolved.is_empty(), "{:?}", outsider.resolved);
+}
+
+#[tokio::test]
+async fn standalone_board_thread_exposes_bound_task_id_only_to_readers() {
+    let space = TestSpace::open().await;
+    let f = fixture(&space).await;
+    let board_thread = Id::new();
+    let board_task = Id::new();
+    let root_owner = Author::User(f.owner);
+    space
+        .record(
+            Id::new(),
+            "entity-resolve-board-thread",
+            vec![
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    root_owner,
+                    json!({"message": board_thread, "chat": f.board, "text": "Board thread preview"}),
+                ),
+                EventDraft::new(
+                    EventKind::TaskCreated,
+                    root_owner,
+                    json!({
+                        "task": board_task,
+                        "group": f.board,
+                        "root_message": board_thread,
+                        "title": "Board task title",
+                        "owner": f.owner,
+                        "assignee": null,
+                        "tags": [],
+                        "needs": [],
+                        "state": "ready",
+                    }),
+                )
+                .at_version(2),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let items = vec![EntityResolveQuery {
+        id: board_thread,
+        kind: Some(EntityRefKind::Thread),
+    }];
+    let member = query(&space, f.member, Role::Member, items.clone())
+        .await
+        .unwrap();
+    let thread = find(&member, board_thread, EntityRefKind::Thread);
+    assert_eq!(thread.title, "Board task title");
+    assert_eq!(thread.bound_task_id, Some(board_task));
+    assert_eq!(thread.container_id, Some(f.board));
+    assert_eq!(
+        thread.container_kind,
+        Some(neha::surface::ContainerKind::Board)
+    );
+    assert_eq!(thread.subtitle.as_deref(), Some("Roadmap Board"));
+
+    // Without a read grant on the Board, neither the Thread nor its bound Task
+    // id appears in the answer.
+    let outsider = query(&space, f.outsider, Role::Member, items)
+        .await
+        .unwrap();
+    assert!(outsider.resolved.is_empty(), "{:?}", outsider.resolved);
 }
 
 #[tokio::test]
