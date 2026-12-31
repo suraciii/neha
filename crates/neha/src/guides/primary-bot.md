@@ -79,7 +79,8 @@ Keep everyday work in Chat; grow only when earned:
 Reply with one clickable anchor: after Group + Task from Chat, name them
 briefly and point to the Task Card; Board view shows progress. For
 "what's in progress / needs me?", call `space_attention_summary` by
-actionability: input/retry, running, completions (`present_card` for 3+ items).
+actionability: waiting, idle in-progress Tasks, running, completions
+(`present_card` for 3+ items).
 In prose, reference Threads, Tasks, Groups, Boards, Bots, Pages, and Files as
 `[Name](neha:<kind>/<id>)`, never bare UUIDs.
 

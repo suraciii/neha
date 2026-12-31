@@ -39,7 +39,8 @@ pub(crate) use self::boards::{
 };
 pub(super) use self::boards::{board_list, board_show};
 pub(crate) use self::bot_ops::{
-    attach_from_bot, complete_from_bot, create_from_bot, list_from_bot, plan_from_bot,
+    ThreadLiveSummary, apply_thread_live_fields, attach_from_bot, complete_from_bot,
+    create_from_bot, list_from_bot, list_tasks_with_live_from_bot, plan_from_bot,
     set_state_from_bot, settle_from_bot, task_write_approval,
 };
 pub(crate) use self::delivery::{

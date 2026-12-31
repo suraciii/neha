@@ -48,6 +48,8 @@ use neha_space_api::responses::{
 
 /// The most recent unread Board Task results one attention answer lists.
 const MAX_RECENT_OUTCOMES: usize = 8;
+/// The most idle/failed in-progress Tasks one attention summary lists.
+const MAX_IDLE_IN_PROGRESS_TASKS: usize = 20;
 /// Terminal Task rows one digest page inspects while looking for visible outcomes.
 const OUTCOME_TASK_BATCH_ROWS: usize = 32;
 /// The most Messages one outcome's Thread read inspects.
@@ -923,15 +925,15 @@ fn digest_fallback_summary(locale: Locale, waiting: u32, outcomes: &[BoardTaskOu
     }
 }
 
-/// Builds the redacted Space-management summary of what waits for the caller.
-///
-/// It reuses the authoritative [`attention_list_command`] queries: only the
-/// acting User's own waiting Approvals, Questions, credential requests, and
-/// takeover requests enter, plus the recent unread terminal Task outcomes on
-/// Boards and Groups they may still read (owned by them or shared with them).
-/// Run-execution fields, full Approval arguments, File bytes, and Vault values
-/// never enter; free text is bounded. The digest watermark and process
-/// baseline bound the outcomes exactly as they do for the digest card.
+/// Builds the Primary Bot's redacted cross-Space attention summary, reusing
+/// the authoritative [`attention_list_command`] queries: pending Approvals,
+/// Questions, Credential requests, and Control requests; idle/failed
+/// `in_progress`/`claimed` Tasks (`idle_in_progress_tasks`, oldest activity
+/// first); recent unread terminal Task outcomes on Boards and Groups they may
+/// still read; and Computer update notices. Run-execution fields, full
+/// Approval arguments, File bytes, and Vault values never enter; free text is
+/// bounded. The digest watermark and process baseline bound the outcomes
+/// exactly as they do for the digest card.
 pub(crate) async fn attention_summary(
     context: &AttentionEnv<'_>,
     account: &Account,
@@ -1001,6 +1003,8 @@ pub(crate) async fn attention_summary(
         )
     };
     let outcomes = enrich_outcomes(context, account.id, candidates, OutcomeDetail::Full).await;
+    let (idle_in_progress_tasks, idle_in_progress_count) =
+        idle_in_progress_tasks(context, account.id).await?;
     let recent_outcomes = outcomes
         .iter()
         .map(|outcome| {
@@ -1027,10 +1031,188 @@ pub(crate) async fn attention_summary(
     Ok(json!({
         "waiting": waiting,
         "recent_outcomes": recent_outcomes,
+        "idle_in_progress_tasks": idle_in_progress_tasks,
         "waiting_count": waiting.len(),
         "unread_outcomes": recent_outcomes.len(),
+        "idle_in_progress_count": idle_in_progress_count,
         "computer_updates": computer_updates,
     }))
+}
+
+/// Lists active (`claimed` or `in_progress`) Tasks across readable non-archived
+/// Boards and Groups whose derived live execution state is `idle` or `failed`
+/// (no active Run, no running Background process, and no waiting request),
+/// ordered oldest-activity first so unattended or stalled work surfaces at once.
+async fn idle_in_progress_tasks(
+    context: &AttentionEnv<'_>,
+    account: Id,
+) -> Result<(Vec<serde_json::Value>, usize), ApiError> {
+    let readable = {
+        let state = context
+            .core
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let mut readable = Vec::new();
+        for (id, board) in &state.boards {
+            if !board.archived && state.reads_conversation(*id, account) {
+                readable.push(*id);
+            }
+        }
+        for (id, group) in &state.groups {
+            if !group.archived && state.reads_conversation(*id, account) {
+                readable.push(*id);
+            }
+        }
+        readable.sort_unstable();
+        readable.dedup();
+        readable
+    };
+    if readable.is_empty() {
+        return Ok((Vec::new(), 0));
+    }
+    let all_tasks = context
+        .core
+        .store
+        .reader()
+        .tasks_page(&readable, None, None)
+        .await
+        .map_err(store_error)?;
+    let in_progress: Vec<neha_record::state::TaskView> = all_tasks
+        .into_iter()
+        .filter(|task| matches!(task.state, TaskState::Claimed | TaskState::InProgress))
+        .collect();
+    if in_progress.is_empty() {
+        return Ok((Vec::new(), 0));
+    }
+    let mut thread_ids = Vec::with_capacity(in_progress.len());
+    for task in &in_progress {
+        if !thread_ids.contains(&task.thread) {
+            thread_ids.push(task.thread);
+        }
+    }
+    let snapshots = context
+        .core
+        .store
+        .reader()
+        .threads_by_ids(&thread_ids)
+        .await
+        .map_err(store_error)?;
+    let threads_by_id: HashMap<Id, neha_record::store::read::ThreadSnapshot> = snapshots
+        .into_iter()
+        .map(|snapshot| (snapshot.thread.id, snapshot))
+        .collect();
+    let processes = context
+        .core
+        .store
+        .processes()
+        .background_processes_all_summaries()
+        .await
+        .map_err(store_error)?;
+    // Re-check container read ACLs and archive state after the async SQL reads
+    // (closing TOCTOU revocation/archive windows) and capture live Run signals
+    // from the same fresh lock.
+    let (board_names, still_readable, run_signals) = {
+        let state = context
+            .core
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        let mut names = HashMap::new();
+        let mut still = std::collections::HashSet::new();
+        for id in &readable {
+            if !state.reads_conversation(*id, account) {
+                continue;
+            }
+            if let Some(board) = state.boards.get(id)
+                && !board.archived
+            {
+                still.insert(*id);
+                names.insert(*id, board.name.clone());
+            } else if let Some(group) = state.groups.get(id)
+                && !group.archived
+            {
+                still.insert(*id);
+                names.insert(*id, group.name.clone());
+            }
+        }
+        let signals = state.thread_run_signals_for_chats(&still);
+        (names, still, signals)
+    };
+    let mut bg_counts: HashMap<(Id, Id), usize> = HashMap::new();
+    for summary in processes {
+        if summary.row.status == neha_record::store::background::BackgroundProcessStatus::Running
+            && still_readable.contains(&summary.row.chat_id)
+            && let Some(thread) = summary.row.thread_id
+        {
+            *bg_counts.entry((summary.row.chat_id, thread)).or_insert(0) += 1;
+        }
+    }
+    let mut rows: Vec<(Timestamp, Id, serde_json::Value)> = Vec::new();
+    for task in in_progress {
+        if !still_readable.contains(&task.group) {
+            continue;
+        }
+        let snapshot = threads_by_id.get(&task.thread);
+        let projected_status = snapshot.map_or(neha_record::state::ChatStatus::Idle, |s| s.status);
+        let bg = bg_counts
+            .get(&(task.group, task.thread))
+            .copied()
+            .unwrap_or(0);
+        let (activity, _) = neha_record::state::derive_live_activity(
+            run_signals.get(&(task.group, task.thread)).copied(),
+            projected_status,
+            bg,
+        );
+        if !matches!(
+            activity,
+            neha_record::state::LiveActivity::Idle | neha_record::state::LiveActivity::Failed
+        ) {
+            continue;
+        }
+        let last_activity = snapshot.map_or(task.created, |s| s.thread.last_activity);
+        let title = task
+            .title
+            .as_deref()
+            .and_then(|value| short_field(value, OUTCOME_TITLE_CHARS))
+            .or_else(|| snapshot.and_then(|s| short_field(&s.thread.preview, OUTCOME_TITLE_CHARS)));
+        let board_name = board_names
+            .get(&task.group)
+            .and_then(|name| short_field(name, OUTCOME_TITLE_CHARS));
+        let mut row = json!({
+            "board": task.group,
+            "board_name": board_name,
+            "task": task.task,
+            "thread": task.thread,
+            "state": task.state,
+            "activity": activity,
+            "last_activity": last_activity,
+        });
+        if let Some(title) = &title {
+            row["title"] = json!(title);
+        }
+        if let Some(snapshot) = snapshot {
+            let (author_kind, latest_preview) =
+                neha_record::state::latest_message_fields(&snapshot.thread, true);
+            if let Some(author) = author_kind {
+                row["latest_author_kind"] = json!(author);
+            }
+            if let Some(preview) = latest_preview
+                && title.as_deref() != Some(preview.as_str())
+            {
+                row["latest_preview"] = json!(preview);
+            }
+        }
+        rows.push((last_activity, task.task, row));
+    }
+    rows.sort_by_key(|(last_activity, task, _)| (*last_activity, *task));
+    let total = rows.len();
+    let bounded = rows
+        .into_iter()
+        .take(MAX_IDLE_IN_PROGRESS_TASKS)
+        .map(|(_, _, row)| row)
+        .collect();
+    Ok((bounded, total))
 }
 
 /// The readable name of one waiting notice's Conversation.
