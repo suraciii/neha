@@ -220,15 +220,29 @@ async fn status(credential: &Credential, channel: Option<&str>) -> Result<()> {
 
 /// Prints one connection's detail block.
 fn write_status(summary: &ChannelSummary) {
-    println!("{}: {}", kind_label(summary), status_label(summary));
-    println!("  Target Bot: {}", target_label(summary));
-    println!("  Sync mode:  {}", sync_label(&summary.sync_mode));
+    let _ = write_status_to(&mut std::io::stdout().lock(), summary);
+}
+
+/// Formats one connection's detail block to `out`.
+pub(super) fn write_status_to(
+    out: &mut impl std::io::Write,
+    summary: &ChannelSummary,
+) -> std::io::Result<()> {
+    writeln!(out, "{}: {}", kind_label(summary), status_label(summary))?;
+    writeln!(out, "  Target Bot: {}", target_label(summary))?;
+    writeln!(out, "  Sync mode:  {}", sync_label(&summary.sync_mode))?;
     if summary.kind == "weixin" {
-        println!("  24h window: {}", window_label(summary));
+        writeln!(out, "  24h window: {}", window_label(summary))?;
     }
-    if let Some(error) = &summary.last_error {
-        println!("  Last error: {}", escape_text(error));
+    if let Some(error) = summary
+        .last_error
+        .as_deref()
+        .map(str::trim)
+        .filter(|error| !error.is_empty())
+    {
+        writeln!(out, "  Last error: {}", escape_text(error))?;
     }
+    Ok(())
 }
 
 /// Binds WeChat by showing its QR login and waiting for the phone.
@@ -518,7 +532,17 @@ pub(super) fn status_label(summary: &ChannelSummary) -> String {
         return "disconnected".to_owned();
     }
     match summary.status.as_str() {
-        "active" => "connected".to_owned(),
+        "active" => {
+            if summary
+                .last_error
+                .as_deref()
+                .is_some_and(|error| !error.trim().is_empty())
+            {
+                "paused".to_owned()
+            } else {
+                "connected".to_owned()
+            }
+        }
         "paused" => "paused".to_owned(),
         "reauth_required" => "reauth required".to_owned(),
         "disabled" => "disabled".to_owned(),

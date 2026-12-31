@@ -832,14 +832,26 @@ impl Channels {
         match row {
             Some(row) if ChannelStatus::parse(&row.status) != ChannelStatus::Disabled => {
                 let name = secret_name_for(&row.channel_kind, id);
-                let token = self
-                    .secrets
-                    .get_named_secret(&name)
-                    .await
-                    .map_err(|error| error.to_string())?
-                    .ok_or_else(|| "the channel token is missing".to_owned())?;
+                let token = match self.secrets.get_named_secret(&name).await {
+                    Ok(token) => token,
+                    Err(
+                        error @ (SecretsError::NotFound
+                        | SecretsError::Decrypt
+                        | SecretsError::Corrupt),
+                    ) => {
+                        tracing::warn!(
+                            target: "neha::channel",
+                            event = "channel.token_unreadable",
+                            connection = %id,
+                            error_kind = secret_error_kind(&error),
+                            "a channel token could not be opened; the connection waits for a re-scan"
+                        );
+                        None
+                    }
+                    Err(error) => return Err(error.to_string()),
+                };
                 let mut fresh = ChannelConnection::from_stored(row);
-                fresh.token = Some(token);
+                fresh.token = token;
                 if let Ok(mut state) = self.state.write() {
                     state.connections.insert(id, fresh);
                 }
@@ -2023,9 +2035,9 @@ impl Channels {
         let Some(current) = self.connection(connection) else {
             return;
         };
-        if current.token_generation != generation {
-            // A re-scan replaced the token; the stale client's failure says
-            // nothing about the new login.
+        if current.token_generation != generation || current.status == ChannelStatus::Disabled {
+            // A re-scan replaced the token or the connection was disabled; the
+            // stale client's failure says nothing about the current login.
             return;
         }
         let written = self
@@ -2055,6 +2067,7 @@ impl Channels {
         if let Ok(mut state) = self.state.write()
             && let Some(updated) = state.connections.get_mut(&connection)
             && updated.token_generation == generation
+            && updated.status != ChannelStatus::Disabled
         {
             updated.status = ChannelStatus::ReauthRequired;
             updated.last_error = Some(reason.to_owned());
@@ -2186,7 +2199,12 @@ impl Channels {
         let Some(current) = self.connection(connection) else {
             return false;
         };
-        if current.token_generation != generation {
+        if current.token_generation != generation
+            || !matches!(
+                current.status,
+                ChannelStatus::Active | ChannelStatus::Paused
+            )
+        {
             return false;
         }
         match self
@@ -2206,6 +2224,10 @@ impl Channels {
         if let Ok(mut state) = self.state.write()
             && let Some(updated) = state.connections.get_mut(&connection)
             && updated.token_generation == generation
+            && matches!(
+                updated.status,
+                ChannelStatus::Active | ChannelStatus::Paused
+            )
         {
             updated.status = ChannelStatus::Paused;
             updated.last_error = Some(reason.to_owned());
@@ -2254,6 +2276,7 @@ impl Channels {
         if let Ok(mut state) = self.state.write()
             && let Some(updated) = state.connections.get_mut(&connection)
             && updated.token_generation == generation
+            && updated.status != ChannelStatus::Disabled
         {
             updated.status = ChannelStatus::ReauthRequired;
             updated.last_error = Some(reason.to_owned());
@@ -2268,6 +2291,10 @@ impl Channels {
         if let Ok(mut state) = self.state.write()
             && let Some(updated) = state.connections.get_mut(&connection)
             && updated.token_generation == generation
+            && matches!(
+                updated.status,
+                ChannelStatus::Active | ChannelStatus::Paused
+            )
         {
             updated.status = ChannelStatus::Paused;
             updated.last_error = Some(reason.to_owned());
@@ -3364,5 +3391,132 @@ mod tests {
                 .await
                 .is_empty()
         );
+    }
+
+    #[tokio::test]
+    async fn refresh_connection_refreshes_status_when_token_is_missing_corrupt_or_tampered() {
+        let (_directory, store, secrets) = test_store().await;
+        let user = Id::new();
+        let mut row = stored_row(user, "active", 5);
+        store.save_channel_connection(row.clone()).await.unwrap();
+        let channels = Channels::open_with_enabled(
+            Arc::clone(&store),
+            Arc::clone(&secrets),
+            &crate::config::SecurityPolicy::default(),
+            true,
+        )
+        .await;
+
+        // 1. Missing secret row (`Ok(None)`): refresh succeeds and mirrors DB status/last_error.
+        row.status = "reauth_required".to_owned();
+        row.last_error = Some("stale_token".to_owned());
+        store.save_channel_connection(row.clone()).await.unwrap();
+        channels
+            .refresh_connection(row.id)
+            .await
+            .expect("missing secret row does not fail refresh");
+        let refreshed = channels
+            .connection(row.id)
+            .expect("connection stays cached after missing-secret refresh");
+        assert_eq!(refreshed.status, ChannelStatus::ReauthRequired);
+        assert_eq!(refreshed.last_error.as_deref(), Some("stale_token"));
+        assert!(refreshed.token.is_none());
+
+        // 2. Truncated ciphertext (`SecretsError::Corrupt`): refresh succeeds and mirrors DB fields.
+        let name = secret_name(row.id);
+        store
+            .put_secret(name.clone(), vec![0x01, 0x02])
+            .await
+            .unwrap();
+        row.last_error = Some("corrupt_token".to_owned());
+        store.save_channel_connection(row.clone()).await.unwrap();
+        channels
+            .refresh_connection(row.id)
+            .await
+            .expect("truncated ciphertext does not fail refresh");
+        let refreshed = channels
+            .connection(row.id)
+            .expect("connection stays cached after corrupt-secret refresh");
+        assert_eq!(refreshed.status, ChannelStatus::ReauthRequired);
+        assert_eq!(refreshed.last_error.as_deref(), Some("corrupt_token"));
+        assert!(refreshed.token.is_none());
+
+        // 3. Tampered ciphertext (`SecretsError::Decrypt`): refresh succeeds and mirrors DB fields.
+        secrets
+            .put_named_secret(&name, b"valid-token")
+            .await
+            .unwrap();
+        let mut sealed = store
+            .secret(&name)
+            .await
+            .unwrap()
+            .expect("sealed token row exists");
+        let last = sealed.last_mut().expect("sealed ciphertext is non-empty");
+        *last ^= 0x5a;
+        store.put_secret(name, sealed).await.unwrap();
+        row.status = "paused".to_owned();
+        row.last_error = Some("tampered_token".to_owned());
+        store.save_channel_connection(row.clone()).await.unwrap();
+        channels
+            .refresh_connection(row.id)
+            .await
+            .expect("tampered ciphertext does not fail refresh");
+        let refreshed = channels
+            .connection(row.id)
+            .expect("connection stays cached after tampered-secret refresh");
+        assert_eq!(refreshed.status, ChannelStatus::Paused);
+        assert_eq!(refreshed.last_error.as_deref(), Some("tampered_token"));
+        assert!(refreshed.token.is_none());
+    }
+
+    #[tokio::test]
+    async fn status_transition_guards_do_not_overwrite_reauth_required_or_disabled() {
+        let (_directory, store, secrets) = test_store().await;
+        let user = Id::new();
+        let mut row = stored_row(user, "reauth_required", 3);
+        row.last_error = Some("stale_token".to_owned());
+        store.save_channel_connection(row.clone()).await.unwrap();
+        let channels = Channels::open_with_enabled(
+            Arc::clone(&store),
+            Arc::clone(&secrets),
+            &crate::config::SecurityPolicy::default(),
+            true,
+        )
+        .await;
+
+        // `sync_paused_in_memory` and `mark_paused` must not downgrade `reauth_required`.
+        channels.sync_paused_in_memory(row.id, row.token_generation, "rate_limited", 999);
+        let cached = channels.connection(row.id).expect("reauth connection");
+        assert_eq!(cached.status, ChannelStatus::ReauthRequired);
+        assert_eq!(cached.last_error.as_deref(), Some("stale_token"));
+        assert_eq!(cached.paused_until, None);
+
+        assert!(
+            !channels
+                .mark_paused(row.id, row.token_generation, "rate_limited", 999)
+                .await
+        );
+        let cached = channels.connection(row.id).expect("reauth connection");
+        assert_eq!(cached.status, ChannelStatus::ReauthRequired);
+        assert_eq!(cached.last_error.as_deref(), Some("stale_token"));
+
+        // Neither `sync_reauthorization_in_memory` nor `mark_reauthorization` may overwrite `disabled`.
+        if let Ok(mut state) = channels.state.write()
+            && let Some(updated) = state.connections.get_mut(&row.id)
+        {
+            updated.status = ChannelStatus::Disabled;
+            updated.last_error = Some("disconnected".to_owned());
+        }
+        channels.sync_reauthorization_in_memory(row.id, row.token_generation, "stale_token");
+        let cached = channels.connection(row.id).expect("disabled connection");
+        assert_eq!(cached.status, ChannelStatus::Disabled);
+        assert_eq!(cached.last_error.as_deref(), Some("disconnected"));
+
+        channels
+            .mark_reauthorization(row.id, row.token_generation, "stale_token")
+            .await;
+        let cached = channels.connection(row.id).expect("disabled connection");
+        assert_eq!(cached.status, ChannelStatus::Disabled);
+        assert_eq!(cached.last_error.as_deref(), Some("disconnected"));
     }
 }

@@ -1006,4 +1006,36 @@ describe("the both-Smart quiet notice", () => {
     await waitFor(() => expect(view.getByText("Telegram (@neha_helper_bot)")).toBeTruthy());
     expect(view.queryByText(notice)).toBeNull();
   });
+
+  it("stays hidden when either active Smart channel has a non-empty last_error", async () => {
+    vi.spyOn(api, "channels").mockResolvedValue({
+      enabled: true,
+      enabled_kinds: ["weixin", "telegram"],
+      channels: [
+        connected({ kind: "weixin" }),
+        connected({
+          kind: "telegram",
+          status: "active",
+          last_error: "upstream_unreachable",
+          external_bot_username: "neha_helper_bot",
+        }),
+      ],
+    });
+    const view = renderSection();
+    await waitFor(() => expect(view.getByText("Telegram (@neha_helper_bot)")).toBeTruthy());
+    expect(view.queryByText(notice)).toBeNull();
+  });
+
+  it("still appears when an active Smart channel only has a whitespace last_error", async () => {
+    vi.spyOn(api, "channels").mockResolvedValue({
+      enabled: true,
+      enabled_kinds: ["weixin", "telegram"],
+      channels: [
+        connected({ kind: "weixin", last_error: "   " }),
+        connected({ kind: "telegram", external_bot_username: "neha_helper_bot" }),
+      ],
+    });
+    const view = renderSection();
+    await waitFor(() => expect(view.getByText(notice)).toBeTruthy());
+  });
 });

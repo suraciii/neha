@@ -2855,6 +2855,144 @@ async fn delete_channel_connections_for_user_removes_rows<F: ContractFixture>() 
     );
 }
 
+async fn channel_status_updates_enforce_allowed_transitions<F: ContractFixture>() {
+    let fixture = F::open().await;
+
+    // 1. Valid transitions: active -> paused -> paused -> active -> reauth_required.
+    let active = channel_connection(Id::new(), "weixin");
+    fixture
+        .store
+        .save_channel_connection(active.clone())
+        .await
+        .unwrap();
+    assert!(
+        fixture
+            .store
+            .update_channel_status(
+                active.id,
+                active.token_generation,
+                "paused".to_owned(),
+                Some("rate_limited".to_owned()),
+                Some(10),
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        fixture
+            .store
+            .update_channel_status(
+                active.id,
+                active.token_generation,
+                "paused".to_owned(),
+                Some("credentials_unavailable".to_owned()),
+                Some(20),
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        fixture
+            .store
+            .update_channel_status(
+                active.id,
+                active.token_generation,
+                "active".to_owned(),
+                None,
+                None,
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        fixture
+            .store
+            .update_channel_status(
+                active.id,
+                active.token_generation,
+                "reauth_required".to_owned(),
+                Some("stale_token".to_owned()),
+                None,
+            )
+            .await
+            .unwrap()
+    );
+
+    // 2. `reauth_required` refuses `paused` and `active`.
+    assert!(
+        !fixture
+            .store
+            .update_channel_status(
+                active.id,
+                active.token_generation,
+                "paused".to_owned(),
+                Some("rate_limited".to_owned()),
+                Some(30),
+            )
+            .await
+            .unwrap()
+    );
+    assert!(
+        !fixture
+            .store
+            .update_channel_status(
+                active.id,
+                active.token_generation,
+                "active".to_owned(),
+                None,
+                None,
+            )
+            .await
+            .unwrap()
+    );
+    let stayed_reauth = fixture
+        .store
+        .channel_connection(active.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stayed_reauth.status, "reauth_required");
+    assert_eq!(stayed_reauth.last_error.as_deref(), Some("stale_token"));
+
+    // 3. `disabled` refuses `paused`, `reauth_required`, and `active`.
+    let mut disabled = channel_connection(Id::new(), "telegram");
+    disabled.status = "disabled".to_owned();
+    disabled.last_error = Some("disconnected".to_owned());
+    fixture
+        .store
+        .save_channel_connection(disabled.clone())
+        .await
+        .unwrap();
+    for (target, err, paused_until) in [
+        ("paused", Some("rate_limited"), Some(40)),
+        ("reauth_required", Some("stale_token"), None),
+        ("active", None, None),
+    ] {
+        assert!(
+            !fixture
+                .store
+                .update_channel_status(
+                    disabled.id,
+                    disabled.token_generation,
+                    target.to_owned(),
+                    err.map(str::to_owned),
+                    paused_until,
+                )
+                .await
+                .unwrap(),
+            "disabled -> {target} must be refused"
+        );
+    }
+    let stayed_disabled = fixture
+        .store
+        .channel_connection(disabled.id)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(stayed_disabled.status, "disabled");
+    assert_eq!(stayed_disabled.last_error.as_deref(), Some("disconnected"));
+}
+
 /// The cursors one seeded history keeps for its assertions.
 struct HistoryContract {
     chat: Id,
@@ -16223,6 +16361,7 @@ macro_rules! contract_tests {
             contract_case!(channel_inbound_stale_inflight_can_be_reclaimed);
 
             contract_case!(delete_channel_connections_for_user_removes_rows);
+            contract_case!(channel_status_updates_enforce_allowed_transitions);
             contract_case!(channel_delivered_cards_missed_notices_and_user_locales_round_trip);
 
             contract_case!(background_processes_round_trip_and_cascade_deletes);
