@@ -650,7 +650,8 @@ def test_docs_avoid_terms_enforced() -> None:
             root,
             "README.md",
             "# Neha\n\n支持屏幕接管、子代理、子智能体、运维管理员、独立工作空间、工具与权限、"
-            "自动任务、推理等级、思考强度、账户、凭据、群聊与部署额度。\n",
+            "自动任务、自动化任务、推理等级、思考强度、账户、凭据、群聊、部署额度、"
+            "定时任务、运维人员、托管额度与审批例外。\n",
         )
         write(root, "docs/install.md", "# Install\n\nRun `neha serve`.\n")
         write(
@@ -663,7 +664,7 @@ def test_docs_avoid_terms_enforced() -> None:
         assert "docs/guide.md:3: avoided term 'worker container' (use Worker)" in bad.stdout
         assert "README.en.md:3: avoided term 'deployment credit' (use Credit)" in bad.stdout
         assert "llms.txt:5: avoided term 'worker container' (use Worker)" in bad.stdout
-        assert "README.md:3: avoided term '屏幕接管' (use 屏幕控制)" in bad.stdout
+        assert "README.md:3: avoided term '屏幕接管' (use 控制屏幕)" in bad.stdout
         assert "README.md:3: avoided term '子代理' (use 后台处理)" in bad.stdout
         assert "README.md:3: avoided term '子智能体' (use 后台处理)" in bad.stdout
         assert "README.md:3: avoided term '运维管理员' (use 部署管理员)" in bad.stdout
@@ -676,6 +677,11 @@ def test_docs_avoid_terms_enforced() -> None:
         assert "README.md:3: avoided term '凭据' (use 凭证)" in bad.stdout
         assert "README.md:3: avoided term '群聊' (use 群组)" in bad.stdout
         assert "README.md:3: avoided term '部署额度' (use 账号积分)" in bad.stdout
+        assert "README.md:3: avoided term '自动化任务' (use 自动化)" in bad.stdout
+        assert "README.md:3: avoided term '定时任务' (use 自动化 / 日程)" in bad.stdout
+        assert "README.md:3: avoided term '运维人员' (use 部署管理员)" in bad.stdout
+        assert "README.md:3: avoided term '托管额度' (use 托管积分)" in bad.stdout
+        assert "README.md:3: avoided term '审批例外' (use 自定义偏好)" in bad.stdout
         assert "docs/zh-CN/install.md:3: avoided term '子代理' (use 后台处理)" in bad.stdout
         assert "docs/zh-CN/install.md:3: avoided term 'worker container'" not in bad.stdout
 

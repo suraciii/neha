@@ -260,7 +260,7 @@ fn an_approval_card_shows_its_fields_and_the_right_answers() {
 
     // Several cards wait, so the reply names the tag or allows all.
     let text = waiting_text(&approval_card(Some("以“git”开头的 shell 命令"), 2));
-    assert!(text.contains("本 Chat 有 2 条待批操作。"));
+    assert!(text.contains("本聊天有 2 条待批操作。"));
     assert!(text.contains("1 #A2 允许一次"));
     assert!(text.contains("2 #A2 总是允许（涵盖：以“git”开头的 shell 命令）"));
     assert!(text.contains("0 #A2 拒绝"));
@@ -1222,7 +1222,7 @@ fn a_board_or_group_approval_always_requires_its_tag() {
     assert!(text.contains("[Launch · ship it] 审批请求 (#A2)"));
     assert!(text.contains("1 #A2 允许一次"));
     assert!(text.contains("0 #A2 拒绝"));
-    assert!(!text.contains("本 Chat"));
+    assert!(!text.contains("本聊天"));
     assert!(!text.contains("总是允许"));
     assert!(!text.contains("全部允许"));
     assert!(!text.contains("回复 1 允许一次"));
@@ -1284,7 +1284,7 @@ fn a_merged_batch_lists_every_card_and_one_reply_guide() {
     assert!(text.contains("审批：1 #A9 允许一次，0 #A9 拒绝"));
     assert!(text.contains("提问：回答内容 #Q1a2b3c4d，或 /skip #Q1a2b3c4d 跳过"));
     assert!(!text.contains("全部允许"));
-    assert!(!text.contains("本 Chat"));
+    assert!(!text.contains("本聊天"));
 }
 
 #[test]
@@ -3522,7 +3522,7 @@ fn skill_save_waiting_card(updated: bool) -> WaitingCard {
 fn a_pending_skill_draft_renders_its_steps_reminders_scope_and_tag_commands() {
     let zh = waiting_text(&skill_save_waiting_card(false));
     for expected in [
-        "[Ada] 记住这套流程 (#S1a2b3c4d)",
+        "[Ada] 记住这项技能 (#S1a2b3c4d)",
         "标题：整理 RAW 照片",
         "用途：按日期整理相机文件夹。",
         "步骤：",
@@ -3544,7 +3544,7 @@ fn a_pending_skill_draft_renders_its_steps_reminders_scope_and_tag_commands() {
 
     let en = waiting_text_for(&skill_save_waiting_card(false), ChannelLocale::En);
     for expected in [
-        "[Ada] Remember this workflow (#S1a2b3c4d)",
+        "[Ada] Remember this skill (#S1a2b3c4d)",
         "Title: 整理 RAW 照片",
         "Purpose: 按日期整理相机文件夹。",
         "Steps:",
@@ -3559,7 +3559,7 @@ fn a_pending_skill_draft_renders_its_steps_reminders_scope_and_tag_commands() {
 
     let updated = waiting_text(&skill_save_waiting_card(true));
     assert!(
-        updated.contains("[Ada] 更新已有流程 (#S1a2b3c4d)"),
+        updated.contains("[Ada] 更新已有技能 (#S1a2b3c4d)"),
         "{updated}"
     );
 
@@ -3600,29 +3600,29 @@ fn a_merged_batch_lists_a_skill_draft_with_its_tag_guide() {
     ];
     let zh = batch_waiting_text_for(&cards, ChannelLocale::Zh);
     assert!(
-        zh.contains("[Ada] 待确认流程 (#S1a2b3c4d) 整理 RAW 照片 含 1 个脚本"),
+        zh.contains("[Ada] 待确认技能 (#S1a2b3c4d) 整理 RAW 照片 含 1 个脚本"),
         "{zh}"
     );
     assert!(
-        zh.contains("[Ada] 待确认流程 (#Sdeadbeef) 周报（更新已有流程）"),
+        zh.contains("[Ada] 待确认技能 (#Sdeadbeef) 周报（更新已有技能）"),
         "{zh}"
     );
     assert!(
-        zh.contains("流程：回复 1 #S1a2b3c4d 保存，0 #S1a2b3c4d 取消"),
+        zh.contains("技能：回复 1 #S1a2b3c4d 保存，0 #S1a2b3c4d 取消"),
         "{zh}"
     );
     assert!(
-        zh.contains("流程：回复 1 #Sdeadbeef 保存，0 #Sdeadbeef 取消"),
+        zh.contains("技能：回复 1 #Sdeadbeef 保存，0 #Sdeadbeef 取消"),
         "{zh}"
     );
 
     let en = batch_waiting_text_for(&cards, ChannelLocale::En);
     assert!(
-        en.contains("[Ada] Workflow (#S1a2b3c4d) 整理 RAW 照片 1 script(s)"),
+        en.contains("[Ada] Skill (#S1a2b3c4d) 整理 RAW 照片 1 script(s)"),
         "{en}"
     );
     assert!(
-        en.contains("Workflow: reply 1 #S1a2b3c4d to save, 0 #S1a2b3c4d to dismiss"),
+        en.contains("Skill: reply 1 #S1a2b3c4d to save, 0 #S1a2b3c4d to dismiss"),
         "{en}"
     );
 }

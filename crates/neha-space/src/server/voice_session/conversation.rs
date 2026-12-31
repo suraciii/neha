@@ -1600,9 +1600,9 @@ fn wait_brief(locale: Locale, kind: &str, summary: &str) -> Option<String> {
         (Locale::English, "control_request") => {
             format!("I need you to take control: {summary}")
         }
-        (Locale::Chinese, "approval") => format!("我需要你的批准：{summary}"),
+        (Locale::Chinese, "approval") => format!("需要你的审批：{summary}"),
         (Locale::Chinese, "control_request") => {
-            format!("需要你在卡片上接管操作：{summary}")
+            format!("需要你在卡片上控制屏幕：{summary}")
         }
         (_, "credential") => credential_brief(locale, summary),
         _ => return None,
@@ -1809,11 +1809,11 @@ mod tests {
         );
         assert_eq!(
             wait_brief(Locale::Chinese, "approval", "Allow the shell command?"),
-            Some("我需要你的批准：Allow the shell command?".to_owned())
+            Some("需要你的审批：Allow the shell command?".to_owned())
         );
         assert_eq!(
             wait_brief(Locale::Chinese, "control_request", "Share the screen?"),
-            Some("需要你在卡片上接管操作：Share the screen?".to_owned())
+            Some("需要你在卡片上控制屏幕：Share the screen?".to_owned())
         );
         assert_eq!(
             wait_brief(Locale::English, "question", "Which one?"),

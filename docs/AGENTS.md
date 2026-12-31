@@ -40,7 +40,7 @@ Apply one test before adding a sentence to `README.md`, `README.en.md`, or `docs
 | `MCP` | `MCP`, `MCP 服务器` | `MCP 服务` | Keep `MCP` in English; always write the full `MCP 服务器`. |
 | `Chat` | `聊天` | `对话`, `私聊`, `会话`, `并行会话` | The Bot's Chat surface and `group.view.chat`; concurrent Chats are `单 Bot 并行聊天`. |
 | `Conversation` | `对话` | — | Conversation content and established names such as `语音对话`, `编程对话`, `限时对话`. |
-| `Group` | `群组` | `群聊` | Neha's internal collaboration Group. External WeChat or Telegram group chats are `外部群组`; never `群聊` in Chinese docs or UI. |
+| `Group` | `群组` | `群聊` | Neha's internal collaboration Group. External WeChat or Telegram group chats are `外部群组`; never `群聊` in Chinese docs or UI. The single UI key `settings.channels.telegram.pair.instructions` may say `群聊` when it names outside group chats (aligned with `i18n.test.ts`). |
 | `Thread` | `话题` | `线程`, `讨论串` | Message thread inside a Chat or Group. |
 | `Task` | `任务` | — | Board Task; a Run is not a Task. |
 | `Run` | `运行` | `执行`, `任务` | Noun for a Run; action and policy wording keeps `执行`. OS notifications never show `运行`. |

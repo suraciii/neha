@@ -47,7 +47,7 @@ docker compose pull
 docker compose up -d
 ```
 
-`NEHA_IMAGE_REGISTRY` 默认为 `ghcr.io/suraciii`，仅在使用镜像源时覆盖它。如果部署在运维人员升级之前不得变更，请固定到精确版本。
+`NEHA_IMAGE_REGISTRY` 默认为 `ghcr.io/suraciii`，仅在使用镜像源时覆盖它。如果部署在部署管理员升级之前不得变更，请固定到精确版本。
 
 发布产物包含 `neha-space`、`neha-supervisor`、`neha-worker`、用于可选二进制注入的 `neha-worker-bin`、用于 Kubernetes Supervisor 的 `neha-supervisor-k8s`，以及用于自托管中继的 `neha-relay`（[运行 Neha 中继](../relay.md)）。此 Compose 服务栈将 Space 与 Supervisor 作为服务运行。托管电脑首次唤醒时，Supervisor 会在后台按需拉取 `neha-worker`，因此 `docker compose pull` 不会拉取 Worker 镜像。基础服务栈为此拉取设置了 `NEHA_WORKER_PULL_MISSING=true`。
 
@@ -132,7 +132,7 @@ cp .env.example .env
 
 `NEHA_HOSTED_COMPUTERS_PER_USER` 与 `NEHA_HOSTED_COMPUTERS_PER_SPACE` 设置部署默认值；管理员可以在**设置 → 电脑 → 托管电脑**中覆盖这两项。`NEHA_WORKER_IMAGE` 是 Space 要求 Supervisor 运行的镜像。
 
-Supervisor 的 `GET /metrics` 会向持有其 Bearer 令牌的运维人员提供 Prometheus 文本指标：`neha_supervisor_workers_active`、`neha_supervisor_workers_limit`（0 表示不限制）、`neha_supervisor_queue_depth{priority}`、`neha_supervisor_queue_wait_seconds` 与 `neha_supervisor_queue_rejections_total`。Space 自身的 `GET /metrics`（由 `NEHA_METRICS_TOKEN` 启用）会报告 `neha_space_worker_pressure_evictions_total`，表示因容量压力而停止的热空闲 Worker 数量。
+Supervisor 的 `GET /metrics` 会向持有其 Bearer 令牌的部署管理员提供 Prometheus 文本指标：`neha_supervisor_workers_active`、`neha_supervisor_workers_limit`（0 表示不限制）、`neha_supervisor_queue_depth{priority}`、`neha_supervisor_queue_wait_seconds` 与 `neha_supervisor_queue_rejections_total`。Space 自身的 `GET /metrics`（由 `NEHA_METRICS_TOKEN` 启用）会报告 `neha_space_worker_pressure_evictions_total`，表示因容量压力而停止的热空闲 Worker 数量。
 
 此 Compose 服务栈是 SingleOrigin 部署，其唯一的计算池必须为 `default`。Host 与 Gateway 的池设置（`NEHA_LOCAL_COMPUTE_POOLS`、`NEHA_COMPUTE_POOL_GATEWAYS` 与 `NEHA_GATEWAY_POOL_ONLY`）属于 Kubernetes 集群覆盖文件；见[运行多个计算池](../cluster.md#run-more-than-one-compute-pool)。
 

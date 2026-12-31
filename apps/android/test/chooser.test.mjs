@@ -1246,11 +1246,19 @@ test("the Chinese built-in notification panel localizes its method, mode, and ba
   assert.equal(chooser.el("push-custom-clear").textContent, "清除");
 });
 
-test("the Chinese chooser copy avoids retired terms and keeps the local Space limit wording", () => {
+test("the Chinese chooser copy keeps the local Space limit wording", () => {
   // The saved-Space limit is a local bookmark cap, not a Space quota.
   assert.ok(source.includes("已达到 Space 数量上限"));
   assert.match(source, /最多可保存 \$\{limit\} 个 Space。/);
-  assert.doesNotMatch(source, /账户|空间|凭据|接管|子智能体|允许规则/);
+});
+
+test("the Chinese Android resources name a live voice conversation", () => {
+  const strings = readFileSync(
+    join(ANDROID, "android", "app", "src", "main", "res", "values-zh", "strings.xml"),
+    "utf8",
+  );
+  assert.doesNotMatch(strings, /语音通话/);
+  assert.match(strings, /语音对话/);
 });
 
 test("a custom Push Relay unlocks built-in notifications for a Direct Space", async () => {
@@ -1761,7 +1769,7 @@ test("the Android shell assets avoid technical leaks and retired Chinese terms",
     ["private config paths", /~\/\.config\/neha/i],
     ["raw HTTP status placeholders", /HTTP \{status\}/i],
     ["cookie terminology", /\bcookies?\b/i],
-    ["retired Chinese terms", /计算机|凭据|子代理|运维|候选名单/],
+    ["retired Chinese terms", /计算机|凭据|子代理|运维|候选名单|账户|接管|子智能体|允许规则/],
   ];
   for (const [file, text] of Object.entries(assets)) {
     for (const [label, pattern] of forbidden) {

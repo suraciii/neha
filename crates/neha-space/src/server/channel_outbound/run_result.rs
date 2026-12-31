@@ -388,13 +388,13 @@ async fn deliver_finished_result(
                     bot_display_name(server, run.bot).unwrap_or_else(|| "Bot".to_owned());
                 let (kind, summary) = if data.status == RunStatus::Failed {
                     let msg = match locale {
-                        ChannelLocale::Zh => format!("[{bot_label}] 任务执行失败"),
+                        ChannelLocale::Zh => format!("[{bot_label}] 运行失败"),
                         ChannelLocale::En => format!("[{bot_label}] Run failed"),
                     };
                     ("error", msg)
                 } else {
                     let msg = match locale {
-                        ChannelLocale::Zh => format!("[{bot_label}] 任务已完成"),
+                        ChannelLocale::Zh => format!("[{bot_label}] 运行已完成"),
                         ChannelLocale::En => format!("[{bot_label}] Run finished"),
                     };
                     ("result", msg)

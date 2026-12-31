@@ -1440,7 +1440,7 @@ impl Channels {
         if let Err(error) = client
             .set_my_commands(&[
                 ("status", "Show current Bot and pending items"),
-                ("stop", "Stop the running task"),
+                ("stop", "Stop the current run"),
                 ("help", "Show channel help"),
             ])
             .await
