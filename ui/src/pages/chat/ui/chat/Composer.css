@@ -1397,6 +1397,8 @@
     }
   }
 
+  /* The desktop Group composer pill is also borderless, so these contrast and
+     forced-colors rings are additive accessibility rather than a double edge. */
   @media (prefers-contrast: more) and (forced-colors: none) {
     .chat--group .composer__pill {
       box-shadow: none;

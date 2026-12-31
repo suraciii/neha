@@ -136,6 +136,28 @@ function quotaBannerText(text: string): string | JSX.Element[] {
   return segments;
 }
 
+function GroupFilterMount(props: {
+  setMount: (element: HTMLElement | undefined) => void;
+  clearMount: (element: HTMLElement) => void;
+}) {
+  let element: HTMLDivElement | undefined;
+  onCleanup(() => {
+    const mounted = element;
+    const clear = props.clearMount;
+    if (mounted) queueMicrotask(() => clear(mounted));
+  });
+  return (
+    <div
+      class="chat__group-views-actions"
+      data-group-views-actions="true"
+      ref={(node) => {
+        element = node;
+        props.setMount(node);
+      }}
+    />
+  );
+}
+
 // The Chat page's assembly root. Record state and drafts belong to ChatPage;
 // the controllers below own the stream, composer, Group view, and shared status
 // projection for one mounted view. This component only wires those capabilities
@@ -345,6 +367,9 @@ export default function ChatView(props: ChatViewProps) {
   };
   let boardFilterTrigger: HTMLButtonElement | undefined;
   const [groupFilterMount, setGroupFilterMount] = createSignal<HTMLElement>();
+  const clearGroupFilterMount = (element: HTMLElement) => {
+    setGroupFilterMount((current) => (current === element ? undefined : current));
+  };
   const {
     archivedTasks,
     archivedTasksError,
@@ -2175,10 +2200,9 @@ export default function ChatView(props: ChatViewProps) {
                 items={mobileGroupViewItems()}
                 onChange={(next) => chooseGroupView(next)}
               />
-              <div
-                class="chat__group-views-actions"
-                data-group-views-actions="true"
-                ref={(element) => setGroupFilterMount(element)}
+              <GroupFilterMount
+                setMount={(element) => setGroupFilterMount(element)}
+                clearMount={clearGroupFilterMount}
               />
             </div>
           </Show>

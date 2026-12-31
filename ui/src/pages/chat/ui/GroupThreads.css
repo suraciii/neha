@@ -480,6 +480,7 @@
 
   .group-reading__option.group-reading__option--read {
     justify-content: center;
+    margin-block-start: var(--gap-item);
     border: 1px solid var(--line-strong);
     border-radius: var(--r-md);
     background: var(--raised);

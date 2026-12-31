@@ -1322,6 +1322,10 @@ describe("ChatHeader phone Group coding count", () => {
     expect(codingItem.textContent).toContain(t("chat.coding.entry"));
     expect(codingItem.textContent).toContain(t("chat.coding.count", { count: 2 }));
     expect(codingItem.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-coding");
+    codingItem.focus();
+    fireEvent.keyDown(codingItem, { key: "ArrowDown" });
+    expect(document.activeElement).not.toBe(codingItem);
+    expect(document.activeElement?.getAttribute("role")).toBe("menuitem");
     flush(() => fireEvent.click(codingItem));
     expect(onOpenCoding).toHaveBeenCalledTimes(1);
   });

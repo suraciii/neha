@@ -849,6 +849,20 @@ describe("Group Thread directory", () => {
     }
   });
 
+  it("keeps the view-band host empty until the directory has loaded", async () => {
+    const host = document.createElement("div");
+    document.body.appendChild(host);
+    try {
+      const view = directory({ loaded: false, loading: true, filterMount: host });
+      await Promise.resolve();
+      expect(host.querySelector('button[aria-label="Filter"]')).toBeNull();
+      expect(view.queryByRole("button", { name: "Filter" })).toBeNull();
+      expect(view.container.querySelector("[data-reading-bar]")).toBeNull();
+    } finally {
+      host.remove();
+    }
+  });
+
   it("renders the empty list with the no-requests copy under the waiting filter", async () => {
     const view = directory({
       threads: [summary("only", "Only", "u1", "idle")],

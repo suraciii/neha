@@ -920,7 +920,7 @@
     }
   }
 
-  @media (prefers-contrast: more) and (forced-colors: none) {
+  @media (max-width: 900px) and (prefers-contrast: more) and (forced-colors: none) {
     .chat--group .chat__head :is(.chat__back, .chat__stop, .chat__group-more, .chat__name--group),
     .chat__group-views .group-reading__filter {
       box-shadow: none;
@@ -948,7 +948,7 @@
     }
   }
 
-  @media (forced-colors: active) {
+  @media (max-width: 900px) and (forced-colors: active) {
     .chat--group
       .chat__head
       :is(.chat__back, .chat__stop, .chat__group-more, .chat__name--group):not(:focus-visible),

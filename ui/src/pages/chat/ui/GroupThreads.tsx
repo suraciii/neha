@@ -301,8 +301,7 @@ export default function GroupThreads(props: GroupThreadsProps) {
       (kind) => kind !== "not_running" || notRunningCount() > 0 || filter() === "not_running",
     ),
   );
-  const filterHost = () =>
-    groupPhone() && props.filterMount?.isConnected ? props.filterMount : undefined;
+  const filterHost = () => (groupPhone() ? props.filterMount : undefined);
 
   function clearFilter(): void {
     setFilter("all");
@@ -965,8 +964,10 @@ export default function GroupThreads(props: GroupThreadsProps) {
             </div>
           </Show>
         </Show>
+        <Show when={filterHost()}>
+          {(host) => <Portal mount={host()}>{filterButton()}</Portal>}
+        </Show>
       </Show>
-      <Show when={filterHost()}>{(host) => <Portal mount={host()}>{filterButton()}</Portal>}</Show>
       <div class="group-threads__body" data-reading-body ref={bodyEl}>
         <Show when={filter() === "archived" ? props.archivedError : props.error}>
           {(said) => (

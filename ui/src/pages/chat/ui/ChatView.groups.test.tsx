@@ -2001,6 +2001,54 @@ describe("Group Board reading surface", () => {
     expect(screen.queryByRole("button", { name: "Filter" })).toBeNull();
   });
 
+  it("keeps exactly one filter button across desktop and phone viewport switches", async () => {
+    const media = stubMatchMedia({ width: 390 });
+    const group = testGroup();
+    const root: Message = {
+      ...message("Kickoff notes", "user", "2026-01-01T09:00:00.000Z", "m1"),
+      chat: "g1",
+    };
+    const thread = threadSummary("t1", "Kickoff notes", root);
+    requestGroupView("g1", "threads");
+    const screen = view({
+      conversationId: "g1",
+      group,
+      messages: [root],
+      commands: groupBoardCommands([thread], [], [root]),
+    });
+    await waitFor(() =>
+      expect(
+        screen.container
+          .querySelector("[data-group-views-actions]")
+          ?.contains(screen.getByRole("button", { name: "Filter" })),
+      ).toBe(true),
+    );
+    expect(screen.getAllByRole("button", { name: "Filter" })).toHaveLength(1);
+
+    media.setWidth(1024);
+    await waitFor(() => expect(screen.container.querySelector("[data-group-views]")).toBeNull());
+    await waitFor(() =>
+      expect(
+        screen.container
+          .querySelector("[data-reading-bar]")
+          ?.contains(screen.getByRole("button", { name: "Filter" })),
+      ).toBe(true),
+    );
+    expect(screen.getAllByRole("button", { name: "Filter" })).toHaveLength(1);
+
+    media.setWidth(390);
+    await waitFor(() => expect(screen.container.querySelector("[data-group-views]")).toBeTruthy());
+    await waitFor(() =>
+      expect(
+        screen.container
+          .querySelector("[data-group-views-actions]")
+          ?.contains(screen.getByRole("button", { name: "Filter" })),
+      ).toBe(true),
+    );
+    expect(screen.getAllByRole("button", { name: "Filter" })).toHaveLength(1);
+    expect(screen.container.querySelector("[data-reading-bar]")).toBeNull();
+  });
+
   it("opens a mobile request row's waiting card and restores the row on return", async () => {
     const restoreScroll = mockScrollIntoView();
     try {
