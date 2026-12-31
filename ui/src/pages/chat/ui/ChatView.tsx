@@ -1679,7 +1679,7 @@ export default function ChatView(props: ChatViewProps) {
       const soleAssignee = groupBots.length === 1 ? (groupBots[0]?.id ?? null) : null;
       await ports.workspace.commands.command("task_promote", {
         message: root.id,
-        state: "draft",
+        state: "in_progress",
         ...(inferred !== "" ? { title: inferred } : {}),
         assignee: soleAssignee,
         tags: [],

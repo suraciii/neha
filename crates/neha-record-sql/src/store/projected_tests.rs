@@ -5504,7 +5504,29 @@ mod postgres_tests {
             claimed.data.get("source").is_none(),
             "the N-1 window must omit TaskStateChanged.source"
         );
-        // InProgress is refused while schema 80 readers still exist.
+        // InProgress (on both TaskCreated and TaskStateChanged) is refused while schema 80 readers still exist.
+        let refused_create = projected
+            .append(AppendRequest::new(
+                Id::new(),
+                "create-in-progress".to_owned(),
+                vec![EventDraft::new(
+                    EventKind::TaskCreated,
+                    Author::User(owner),
+                    json!({
+                        "task": Id::new(),
+                        "group": group,
+                        "root_message": root,
+                        "owner": owner,
+                        "state": "in_progress",
+                    }),
+                )],
+            ))
+            .await
+            .expect_err("schema 80 readers cannot decode TaskCreated(in_progress)");
+        assert!(
+            matches!(refused_create, StoreError::UpgradeRequired { .. }),
+            "{refused_create:?}"
+        );
         let refused = projected
             .append(AppendRequest::new(
                 Id::new(),

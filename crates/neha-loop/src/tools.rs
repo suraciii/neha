@@ -173,8 +173,9 @@ use self::subagent::{
 };
 use self::task::{
     TaskArguments, TaskAttachArguments, TaskCompleteArguments, TaskCreateArguments,
-    TaskListArguments, TaskPlanArguments, TaskSetStateArguments, check_draft_or_ready,
-    check_settable_state, normalize_task_reason, normalize_task_title, task_specs,
+    TaskListArguments, TaskPlanArguments, TaskSetStateArguments, check_attach_state,
+    check_draft_or_ready, check_settable_state, normalize_task_reason, normalize_task_title,
+    task_specs,
 };
 use self::vault::vault_specs;
 
@@ -1590,7 +1591,7 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
                 serde_json::from_str(arguments).map_err(|error| error.to_string())?;
             let title = normalize_task_title(arguments.title)?;
             if let Some(state) = arguments.state {
-                check_draft_or_ready(state)?;
+                check_attach_state(state)?;
             }
             Ok(Call::Space(SpaceCall::Task(TaskCall::Attach {
                 title,

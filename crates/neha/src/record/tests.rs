@@ -2913,7 +2913,6 @@ fn task_state_can_transition_to_covers_allowed_and_disallowed_edges() {
         }
     }
     for (from, to) in [
-        (TaskState::Draft, TaskState::InProgress),
         (TaskState::Draft, TaskState::Blocked),
         (TaskState::Draft, TaskState::Claimed),
         (TaskState::Draft, TaskState::Failed),
@@ -2936,6 +2935,7 @@ fn task_state_can_transition_to_covers_allowed_and_disallowed_edges() {
         );
     }
     for (from, to) in [
+        (TaskState::Draft, TaskState::InProgress),
         (TaskState::InProgress, TaskState::Waiting),
         (TaskState::Blocked, TaskState::Waiting),
         (TaskState::Ready, TaskState::Waiting),

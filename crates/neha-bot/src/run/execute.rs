@@ -2636,6 +2636,9 @@ pub async fn execute_run<R: RunActionRuntime>(
                 .map(super::journal::created_bots_in_run)
         })
         .unwrap_or_default();
+    let initial_task_seq = super::prompt::load_thread_task(store.backend(), state, pending.run)
+        .await
+        .map(|task| task.changed_seq);
     let mut recorder = RunRecorder {
         log: log.clone(),
         model_name: pending.model.name.clone(),
@@ -2661,6 +2664,10 @@ pub async fn execute_run<R: RunActionRuntime>(
         }),
         visible_text_seen,
         steer_preempt_debounce: crate::run::journal::DEFAULT_STEER_PREEMPT_DEBOUNCE,
+        task_reminder: super::prompt::TaskReminderState::new(
+            super::prompt::TASK_REMINDER_INTERVAL_STEPS,
+            initial_task_seq,
+        ),
     };
     // The Space's web routing decided which built-in web tools this Run may
     // call; only those stay in the Run's tool table. The catalog behind the

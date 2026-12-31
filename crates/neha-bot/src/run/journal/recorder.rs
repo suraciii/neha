@@ -255,6 +255,9 @@ pub struct RunRecorder<'a, 'b> {
     /// How long to coalesce rapid follow-up Steers before preempting an
     /// in-flight Pre-Text Model attempt.
     pub steer_preempt_debounce: std::time::Duration,
+    /// Tracks completed steps and compaction for periodic Task status
+    /// reminders on long Group/Board Runs.
+    pub task_reminder: crate::run::prompt::TaskReminderState,
 }
 
 impl RunRecorder<'_, '_> {
@@ -998,6 +1001,19 @@ impl Recorder for RunRecorder<'_, '_> {
             .and_then(|mut runtime| runtime.take_resume_note(&state, self.log.run)))
     }
 
+    async fn step_reminder(&mut self) -> Result<Option<String>, LoopError> {
+        if !self.task_reminder.should_check() {
+            return Ok(None);
+        }
+        let task = crate::run::prompt::load_thread_task(
+            self.log.store().backend(),
+            self.log.state(),
+            self.log.run,
+        )
+        .await;
+        Ok(self.task_reminder.evaluate(task.as_ref()))
+    }
+
     async fn web_search_plan(&mut self) -> Result<Option<neha_loop::WebSearchStepPlan>, LoopError> {
         let Some(refresh) = self.web_search.as_ref() else {
             return Ok(None);
@@ -1228,7 +1244,9 @@ impl Recorder for RunRecorder<'_, '_> {
         with_web_activities(&mut data, &web_activities);
         self.log
             .append(vec![self.log.bot_draft(EventKind::RunStep, data)])
-            .await
+            .await?;
+        self.task_reminder.note_step();
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -3376,6 +3394,7 @@ impl Recorder for RunRecorder<'_, '_> {
         let mut projection = Vec::with_capacity(messages.len() - cut + 1);
         projection.push(summary_turn);
         projection.extend_from_slice(&messages[cut..]);
+        self.task_reminder.note_compacted();
 
         Ok(Some(neha_loop::Compaction {
             system: Some(system),

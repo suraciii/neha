@@ -67,7 +67,7 @@ export interface BoardTaskState {
     message: string;
     board?: string | null;
     title?: string | null;
-    state?: "draft" | "ready" | null;
+    state?: "in_progress" | "draft" | "ready" | null;
     assignee?: string | null;
     tags: string[];
     needs: string[];
@@ -637,7 +637,7 @@ export function boardTaskCommand(
         message: string;
         board?: string | null;
         title?: string | null;
-        state?: "draft" | "ready" | null;
+        state?: "in_progress" | "draft" | "ready" | null;
         assignee?: string | null;
         tags: string[];
         needs: string[];
@@ -662,7 +662,12 @@ export function boardTaskCommand(
         if (!canUseBot(botFor(asked.assignee))) {
           throw refuse("invalid_argument", "the User cannot use the assignee");
         }
-      } else if (!targetBoard && !group.board_id && asked.state !== "draft") {
+      } else if (
+        !targetBoard &&
+        !group.board_id &&
+        asked.state !== "draft" &&
+        asked.state !== "in_progress"
+      ) {
         throw refuse("invalid_argument", "a Task in a Group requires an assignee");
       }
       for (const need of asked.needs) {
@@ -672,14 +677,19 @@ export function boardTaskCommand(
         }
       }
       state.taskPromotes.push(asked);
+      const needsComplete = asked.needs.every((need) =>
+        state.tasks.some((known) => known.task === need && known.state === "completed"),
+      );
       const initialState =
         asked.state === "draft"
           ? "draft"
-          : asked.needs.every((need) =>
-                state.tasks.some((known) => known.task === need && known.state === "completed"),
-              )
-            ? "ready"
-            : "waiting";
+          : asked.state === "in_progress"
+            ? needsComplete
+              ? "in_progress"
+              : "waiting"
+            : needsComplete
+              ? "ready"
+              : "waiting";
       const cleanTitle = asked.title?.trim() || undefined;
       if (targetBoard) {
         const boardRoot = addTaskMessage({ id: targetBoard.board }, root.text);
@@ -753,7 +763,7 @@ export function boardTaskCommand(
         needs: task.needs,
         state: task.state,
       });
-      if (task.assignee && task.state !== "draft") {
+      if (task.assignee && task.state !== "draft" && task.state !== "in_progress") {
         addTaskMessage(group, "Assigned to the Bot.", root.id);
       }
       return {

@@ -7635,9 +7635,9 @@ fn task_context_covers_five_states_and_appends_without_mutating_prefix() {
         .expect("draft task gets context");
     assert!(draft.starts_with(TASK_CONTEXT_PREFIX));
     assert!(draft.contains(&format!("\"Mobile\\ndetails\" ({task_id})")));
-    assert!(draft.contains("`draft` (alignment & shaping)"));
+    assert!(draft.contains("`draft` (not started)"));
     assert!(draft.contains(&format!(
-        "task_set_state(task=\"{task_id}\", state=\"ready\")"
+        "task_set_state(task=\"{task_id}\", state=\"in_progress\")"
     )));
 
     let blocked_call =
@@ -7649,9 +7649,7 @@ fn task_context_covers_five_states_and_appends_without_mutating_prefix() {
     let claimed_untitled =
         format_task_context(&make_task(TaskState::Claimed, None)).expect("claimed task");
     assert!(claimed_untitled.starts_with(TASK_CONTEXT_PREFIX));
-    assert!(claimed_untitled.contains(&format!(
-        "Task ({task_id}) is in progress (delegated delivery)."
-    )));
+    assert!(claimed_untitled.contains(&format!("Task ({task_id}) is in progress.")));
     assert!(claimed_untitled.contains("Ending this turn does not complete the Task"));
     assert!(claimed_untitled.contains(&blocked_call));
     assert!(claimed_untitled.contains(&complete_call));
@@ -7659,9 +7657,7 @@ fn task_context_covers_five_states_and_appends_without_mutating_prefix() {
 
     let in_progress = format_task_context(&make_task(TaskState::InProgress, Some("In flight")))
         .expect("in_progress task");
-    assert!(in_progress.contains(&format!(
-        "Task \"In flight\" ({task_id}) is in progress (delegated delivery)."
-    )));
+    assert!(in_progress.contains(&format!("Task \"In flight\" ({task_id}) is in progress.")));
     assert!(in_progress.contains("Ending this turn does not complete the Task"));
     assert!(in_progress.contains(&blocked_call));
     assert!(in_progress.contains(&complete_call));
@@ -7744,6 +7740,77 @@ fn task_context_covers_five_states_and_appends_without_mutating_prefix() {
         assistant_tail[2].content.as_deref(),
         Some(claimed_untitled.as_str())
     );
+}
+
+#[test]
+fn task_reminder_state_fires_at_interval_skips_when_updated_and_reanchors_on_compaction() {
+    let task_id = Id::new();
+    let make_task = |state: TaskState, seq: i64| neha_record::state::TaskView {
+        task: task_id,
+        group: Id::new(),
+        root_message: Id::new(),
+        origin_message: None,
+        external_taint: None,
+        thread: Id::new(),
+        title: Some("Design\npolish".to_owned()),
+        owner: Id::new(),
+        assignee: None,
+        tags: Vec::new(),
+        needs: Vec::new(),
+        state,
+        active_run: None,
+        claimed_by: None,
+        created: Timestamp::UNIX_EPOCH,
+        changed_seq: Seq::from_i64(seq).expect("seq"),
+        state_reason: None,
+        state_history: None,
+    };
+
+    let mut tracker = TaskReminderState::new(3, Some(Seq::from_i64(10).expect("seq")));
+    tracker.note_step();
+    tracker.note_step();
+    assert!(!tracker.should_check());
+    tracker.note_step();
+    assert!(tracker.should_check());
+
+    // Unchanged seq after 3 steps emits one concise reminder and resets the counter.
+    let reminder = tracker
+        .evaluate(Some(&make_task(TaskState::Draft, 10)))
+        .expect("stale draft emits reminder");
+    assert!(reminder.starts_with(TASK_REMINDER_PREFIX));
+    assert!(reminder.contains("\"Design\\npolish\""));
+    assert!(reminder.contains("state=\"in_progress\""));
+    assert!(reminder.contains("do not save it to Memory or Skills"));
+    assert!(!tracker.should_check());
+
+    // Advancing changed_seq before the next check suppresses redundant reminders.
+    for _ in 0..3 {
+        tracker.note_step();
+    }
+    assert!(tracker.should_check());
+    assert_eq!(
+        tracker.evaluate(Some(&make_task(TaskState::InProgress, 15))),
+        None
+    );
+
+    // Compaction forces a one-shot re-anchor even when changed_seq moved or few steps elapsed.
+    tracker.note_compacted();
+    assert!(tracker.should_check());
+    let after_compact = tracker
+        .evaluate(Some(&make_task(TaskState::InProgress, 16)))
+        .expect("compaction re-anchors live task state");
+    assert!(after_compact.contains("`in_progress`"));
+    assert!(after_compact.contains(&format!("task_complete(task=\"{task_id}\")")));
+    assert!(!tracker.should_check());
+
+    // Terminal or untracked states stay silent.
+    tracker.note_compacted();
+    assert_eq!(
+        tracker.evaluate(Some(&make_task(TaskState::Completed, 20))),
+        None
+    );
+    tracker.note_compacted();
+    assert_eq!(tracker.evaluate(None), None);
 }
 
 #[test]

@@ -145,7 +145,12 @@ impl TaskState {
             (self, target),
             (
                 Self::Draft,
-                Self::Draft | Self::Ready | Self::Waiting | Self::Completed | Self::Canceled
+                Self::Draft
+                    | Self::Ready
+                    | Self::Waiting
+                    | Self::InProgress
+                    | Self::Completed
+                    | Self::Canceled
             ) | (
                 Self::Waiting,
                 Self::Draft | Self::Waiting | Self::Ready | Self::Completed | Self::Canceled
