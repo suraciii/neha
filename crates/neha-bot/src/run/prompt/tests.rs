@@ -4409,6 +4409,13 @@ fn a_non_owner_run_prompt_names_no_ssh_endpoint() {
 #[test]
 fn a_granted_read_only_ssh_computer_is_marked_in_the_computer_list() {
     let mut fixture = fixture(false, false);
+    fixture
+        .state
+        .runs
+        .get_mut(&fixture.run)
+        .unwrap()
+        .origin_attended = true;
+    fixture.state.attended_runs.insert(fixture.run);
     let other = Id::new();
     let mut view = fixture.state.computers[&fixture.computer].clone();
     view.id = other;
@@ -4758,6 +4765,13 @@ fn a_windows_subagent_receives_powershell_prompt_and_tools() {
 #[test]
 fn a_mixed_multi_computer_run_labels_each_shell_and_uses_mixed_tool_schema() {
     let mut fixture = fixture(false, false);
+    fixture
+        .state
+        .runs
+        .get_mut(&fixture.run)
+        .unwrap()
+        .origin_attended = true;
+    fixture.state.attended_runs.insert(fixture.run);
     let win_pc = Id::new();
     let mut view = fixture.state.computers[&fixture.computer].clone();
     view.id = win_pc;
@@ -4878,6 +4892,13 @@ fn local_application_tool_offers_follow_app_tool_availability() {
 #[test]
 fn ssh_only_runs_omit_process_tools_while_mixed_ssh_and_local_runs_keep_them() {
     let mut fixture = fixture(false, false);
+    fixture
+        .state
+        .runs
+        .get_mut(&fixture.run)
+        .unwrap()
+        .origin_attended = true;
+    fixture.state.attended_runs.insert(fixture.run);
     let ssh_config = neha::record::SshComputerConfig {
         host: "dev.example.com".to_owned(),
         port: 22,

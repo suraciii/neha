@@ -17,7 +17,7 @@ use crate::automation::AutomationControl;
 use crate::error::BotError;
 use crate::expiry::Expiry;
 use crate::ports::{BotHost, BotModelPort, BotQuotaPort, RunWebSearchPlan};
-use crate::run::{ActiveRunGuard, RunQueue, budget_limits, subagent_is_automation_derived};
+use crate::run::{ActiveRunGuard, RunQueue, budget_limits, resolve_subagent_automation_derived};
 use neha::config::LimitsConfig;
 use neha_record::conversation::drafts::MessageDraft;
 use neha_record::state::{BotView, ModelView, ProviderView, RunStatus, RunView, State};
@@ -53,6 +53,8 @@ pub struct PendingRun {
     pub allow_silent: bool,
     /// The run's source.
     pub origin: neha::record::RunOrigin,
+    /// Whether this Run originated from an attended User or Board Task action.
+    pub origin_attended: bool,
     /// Whether this is a quiet Watcher check.
     pub quiet: bool,
     /// The exact Watcher command captured when this quiet check was queued.
@@ -170,16 +172,12 @@ pub async fn start_run<'a>(
     // The start is recorded under the Bot's gate, so it cannot land after the
     // stop that ended the run it selected.
     let _gate = runs.gate(pending.bot.id).await;
-    let (queued, thread_busy, max_main, automation_derived) = {
+    let (queued, thread_busy, max_main) = {
         let state = state.read().map_err(|_| BotError::internal("state lock"))?;
         let queued = state
             .runs
             .get(&pending.run)
             .is_some_and(|run| run.status == RunStatus::Queued);
-        let automation_derived = state
-            .runs
-            .get(&pending.run)
-            .is_some_and(|run| subagent_is_automation_derived(&state, run));
         let thread_busy = pending.subagent.is_none()
             && runs
                 .active_run_for_thread(&state, pending.bot.id, pending.chat.id(), pending.thread_id)
@@ -187,7 +185,7 @@ pub async fn start_run<'a>(
         let max_main = automation
             .effective_limits(&state)
             .max_concurrent_runs_per_bot as usize;
-        (queued, thread_busy, max_main, automation_derived)
+        (queued, thread_busy, max_main)
     };
     if !queued {
         return Ok(StartRunOutcome::NotQueued);
@@ -198,6 +196,7 @@ pub async fn start_run<'a>(
     {
         return Ok(StartRunOutcome::AtLimit);
     }
+    let automation_derived = resolve_subagent_automation_derived(store, state, pending.run).await;
     // Commit a background summary staged while the lane was busy before this
     // Main-lane Run writes RunStarted, so its history snapshot already sees
     // the compaction boundary (`compaction.seq < run.started`). A starting
@@ -384,6 +383,7 @@ pub async fn resume_pending_with_billing(
         command: run.command,
         allow_silent: run.allow_silent,
         origin: run.origin,
+        origin_attended: run.origin_attended,
         quiet: run.quiet,
         automation_command: run.automation_command.clone(),
         cwd,
@@ -973,6 +973,7 @@ mod tests {
             command: Id::new(),
             allow_silent: false,
             origin,
+            origin_attended: matches!(origin, RunOrigin::User | RunOrigin::BoardTask),
             quiet: false,
             automation_command: None,
             cwd: None,
@@ -1518,16 +1519,21 @@ mod tests {
             9,
         );
         let bot_view = state.bots[&bot_id].clone();
-        let run = |chat: Id, acting: Id, origin: RunOrigin| {
-            let mut view = run_view();
-            view.bot = bot_id;
-            view.acting = acting;
-            view.chat = chat;
-            view.origin = origin;
-            view.computer = Some(home);
-            view.started = None;
-            view
-        };
+        let make_run =
+            |state: &mut State, chat: Id, acting: Id, origin: RunOrigin, watched: bool| {
+                let mut view = run_view();
+                view.bot = bot_id;
+                view.acting = acting;
+                view.chat = chat;
+                view.origin = origin;
+                view.origin_attended = watched;
+                view.computer = Some(home);
+                view.started = None;
+                if watched && matches!(origin, RunOrigin::User | RunOrigin::BoardTask) {
+                    state.attended_runs.insert(view.id);
+                }
+                view
+            };
         let granted = |state: &State, run: &RunView| -> Vec<Id> {
             resumed_access_with(state, run, &bot_view)
                 .unwrap()
@@ -1543,31 +1549,50 @@ mod tests {
             RunOrigin::SubagentDelivery,
             RunOrigin::ProcessEvent,
         ] {
+            let chat_run = make_run(&mut state, chat, owner, origin, true);
             assert_eq!(
-                granted(&state, &run(chat, owner, origin)),
+                granted(&state, &chat_run),
                 vec![home, laptop],
-                "{origin:?} in the owner's own Chat carries the grant"
+                "watched {origin:?} in the owner's own Chat carries the grant"
             );
+            let board_run = make_run(&mut state, board, owner, origin, true);
             assert_eq!(
-                granted(&state, &run(board, owner, origin)),
+                granted(&state, &board_run),
                 vec![home, laptop],
-                "{origin:?} in a solo Board carries the grant"
+                "watched {origin:?} in a solo Board carries the grant"
             );
         }
+        // Unattended User (Bot handoff), SubagentDelivery, and ProcessEvent
+        // runs never carry a Computer Grant.
+        for origin in [
+            RunOrigin::User,
+            RunOrigin::SubagentDelivery,
+            RunOrigin::ProcessEvent,
+        ] {
+            let unattended = make_run(&mut state, chat, owner, origin, false);
+            assert_eq!(
+                granted(&state, &unattended),
+                vec![home],
+                "unattended {origin:?} carries no Computer Grant"
+            );
+        }
+        let solo_group_run = make_run(&mut state, group, owner, RunOrigin::User, true);
         assert_eq!(
-            granted(&state, &run(group, owner, RunOrigin::User)),
+            granted(&state, &solo_group_run),
             vec![home, laptop],
             "a solo Group carries the owner's grant"
         );
         for origin in [RunOrigin::Automation, RunOrigin::Subagent] {
+            let unattended = make_run(&mut state, chat, owner, origin, false);
             assert_eq!(
-                granted(&state, &run(chat, owner, origin)),
+                granted(&state, &unattended),
                 vec![home],
                 "{origin:?} never carries a Computer Grant"
             );
         }
+        let other_user_run = make_run(&mut state, chat, other, RunOrigin::User, true);
         assert_eq!(
-            granted(&state, &run(chat, other, RunOrigin::User)),
+            granted(&state, &other_user_run),
             vec![home],
             "another acting User never carries the owner's grant"
         );
@@ -1603,13 +1628,15 @@ mod tests {
             RunOrigin::SubagentDelivery,
             RunOrigin::ProcessEvent,
         ] {
+            let shared_board_run = make_run(&mut state, board, owner, origin, true);
             assert_eq!(
-                granted(&state, &run(board, owner, origin)),
+                granted(&state, &shared_board_run),
                 vec![home],
                 "{origin:?} in a shared Board carries no grant"
             );
+            let shared_group_run = make_run(&mut state, group, owner, origin, true);
             assert_eq!(
-                granted(&state, &run(group, owner, origin)),
+                granted(&state, &shared_group_run),
                 vec![home],
                 "{origin:?} in a shared Group carries no grant"
             );

@@ -10,11 +10,13 @@
 //! 3. a Computer Grant names this `(Computer, Bot)` pair;
 //! 4. the Conversation is a solo owner container (the owner's 1:1 Chat, solo
 //!    Group, or solo Board);
-//! 5. the Run came from the acting User, a solo Board Task, a Subagent
-//!    delivery, a background process wake, or an owner-watched Subagent
-//!    inheriting an already-allowed Local Computer, or it is the owner's own
-//!    clean Schedule Automation in a solo owner container (never a Watcher,
-//!    quiet check, Webhook firing, externally tainted Automation, or SSH
+//! 5. the Run is owner-watched (`OwnerWatched`: attended owner `User` Run,
+//!    solo `BoardTask`, or owner-watched `SubagentDelivery` / `ProcessEvent`),
+//!    is the owner's own clean, externally untainted Schedule Automation
+//!    (`OwnerSchedule`: Schedule `Automation`, or a clean Schedule-lineage
+//!    `SubagentDelivery` / `ProcessEvent`), or is an owner-watched `Subagent`
+//!    inheriting an already-allowed Local Computer (never a Bot handoff,
+//!    Watcher, quiet check, Webhook firing, externally tainted Run, or SSH
 //!    Subagent).
 
 use neha::folder::PathStyle;
@@ -25,39 +27,22 @@ use neha_record::state::{BotView, ComputerView, RunView, State};
 
 use crate::ports::BotLinksPort;
 
-/// Returns whether one Run origin may use a granted Computer in a solo owner
-/// container.
-///
-/// `Automation` is gated separately by [`run_allows_granted_computer`]: only
-/// the owner's own clean Schedule Automation qualifies, never a Watcher, quiet
-/// check, Webhook firing, or externally tainted Automation. `ProcessEvent` is
-/// included so a background process the Bot started can wake it to act on the
-/// same granted Local Computer. `Subagent` is gated separately by
-/// [`run_allows_granted_computer`] (solo `OwnerWatched` Local grants only,
-/// never SSH).
-#[must_use]
-pub const fn origin_allows_granted_computer(origin: RunOrigin) -> bool {
-    matches!(
-        origin,
-        RunOrigin::User
-            | RunOrigin::BoardTask
-            | RunOrigin::SubagentDelivery
-            | RunOrigin::ProcessEvent
-    )
-}
-
 /// Returns whether `run` may use the granted `computer` owned by `bot.owner`.
 ///
-/// Top-level owner-driven Runs (`User`, `BoardTask`, `SubagentDelivery`,
-/// `ProcessEvent`) may use any granted Local or SSH Computer in a solo owner
-/// container. The owner's own clean Schedule Automation (`OwnerSchedule`
-/// trust tier: an owner-authored Schedule, never a Watcher, quiet check,
-/// Webhook firing, or externally tainted Automation) may too. A `Subagent`
-/// may inherit a granted **Local** Computer only when it was spawned from an
-/// owner-watched solo Run (`origin_attended`) and the owner has already
-/// permanently allowed the parent Bot on that Local Computer (`Allow`, or
-/// `AskFirst` with prior lasting first-use consent — never `AskEvery`,
-/// `Disabled`, or SSH).
+/// Owner-watched Runs (`OwnerWatched`: an attended owner `User` Run, a solo
+/// `BoardTask`, or an owner-watched `SubagentDelivery` / `ProcessEvent`) may
+/// use any granted Local or SSH Computer in a solo owner container. The
+/// owner's own clean Schedule lineage (`OwnerSchedule`: an owner-authored
+/// Schedule Automation or a clean Schedule-derived `SubagentDelivery` /
+/// `ProcessEvent`) may too, provided it has not picked up external taint
+/// (`known_run_external_tainted(state, run) == Some(false)`). Unattended
+/// origins (Bot handoffs, Watchers, quiet checks, Webhook firings, unattended
+/// wakes/deliveries, or externally tainted Schedule Runs) are refused. A
+/// `Subagent` may inherit a granted **Local** Computer only when it was
+/// spawned from an owner-watched solo Run (`origin_attended`) and the owner
+/// has already permanently allowed the parent Bot on that Local Computer
+/// (`Allow`, or `AskFirst` with prior lasting first-use consent — never
+/// `AskEvery`, `Disabled`, or SSH).
 #[must_use]
 pub fn run_allows_granted_computer(
     state: &State,
@@ -71,23 +56,26 @@ pub fn run_allows_granted_computer(
     if !neha_record::state::StateAccess::is_solo_owner_container(state, run.chat, run.acting) {
         return false;
     }
-    if origin_allows_granted_computer(run.origin) {
-        return true;
+    if run.origin == RunOrigin::Subagent {
+        return run.origin_attended
+            && computer.kind == "local"
+            && match state.effective_local_execution_policy(computer) {
+                neha::record::LocalExecutionPolicy::Allow => true,
+                neha::record::LocalExecutionPolicy::AskFirst => {
+                    state.first_use_allowed(bot.id, run.acting, computer.id)
+                }
+                neha::record::LocalExecutionPolicy::AskEvery
+                | neha::record::LocalExecutionPolicy::Disabled => false,
+            };
     }
-    if run.origin == RunOrigin::Automation {
-        return state.local_trust_tier(run) == neha_record::state::LocalTrustTier::OwnerSchedule;
-    }
-    run.origin == RunOrigin::Subagent
-        && run.origin_attended
-        && computer.kind == "local"
-        && match state.effective_local_execution_policy(computer) {
-            neha::record::LocalExecutionPolicy::Allow => true,
-            neha::record::LocalExecutionPolicy::AskFirst => {
-                state.first_use_allowed(bot.id, run.acting, computer.id)
-            }
-            neha::record::LocalExecutionPolicy::AskEvery
-            | neha::record::LocalExecutionPolicy::Disabled => false,
+    match state.local_trust_tier(run) {
+        neha_record::state::LocalTrustTier::OwnerWatched => true,
+        neha_record::state::LocalTrustTier::OwnerSchedule => {
+            neha_record::state::taint::known_run_external_tainted(state, run) == Some(false)
         }
+        neha_record::state::LocalTrustTier::UnattendedExternal
+        | neha_record::state::LocalTrustTier::Shared => false,
+    }
 }
 
 /// Returns whether a Run is owner-watched for its Computer's local MCP tools.

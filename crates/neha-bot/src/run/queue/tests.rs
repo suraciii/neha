@@ -286,6 +286,8 @@ fn a_resumable_target_gate_reads_the_actual_approval_target() {
     state.chats.insert(chat.id, chat);
     run.computer = Some(home);
     run.status = RunStatus::Running;
+    run.origin_attended = true;
+    state.attended_runs.insert(run.id);
     let approval = neha::id::Id::new();
     run.approval = Some(approval);
     state.runs.insert(run.id, run.clone());
@@ -540,6 +542,8 @@ fn transfer_gate_state(
     state.chats.insert(chat.id, chat);
     run.computer = Some(home);
     run.status = RunStatus::Running;
+    run.origin_attended = true;
+    state.attended_runs.insert(run.id);
     let approval = neha::id::Id::new();
     run.approval = Some(approval);
     state.runs.insert(run.id, run.clone());

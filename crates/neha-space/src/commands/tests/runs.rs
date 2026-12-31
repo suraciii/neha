@@ -12464,6 +12464,13 @@ async fn memory_cutoff_keeps_system_prompt_frozen_until_compaction_commits() {
     use neha_loop::Recorder as _;
 
     let (space, owner, bot, chat, run) = vault_recorder_space().await;
+    {
+        let mut guard = space.plane.state.write().expect("state write");
+        if let Some(view) = guard.runs.get_mut(&run) {
+            view.origin_attended = true;
+        }
+        guard.attended_runs.insert(run);
+    }
     let model = crate::commands::bot_ports::BareModelClient(
         neha_model_client::ModelClient::new(crate::config::SecurityPolicy::default()).unwrap(),
     );
@@ -14893,5 +14900,289 @@ async fn recall_extracts_adjacent_han_filename_and_filters_common_words_in_sql()
     assert!(
         !hints.contains("季度总结"),
         "common phrase exceeding RARE_MAX_HITS must not be recalled: {hints}"
+    );
+}
+
+#[tokio::test]
+async fn resolve_subagent_automation_derived_handles_evicted_parents_two_hop_watchers_and_group_handoffs()
+ {
+    let (space, owner, bot, chat, _parent) = vault_recorder_space().await;
+    let store = space.plane.store.as_ref();
+    let state = &space.plane.state;
+
+    // 1. Watcher Automation parent -> Subagent hop 1 -> Subagent hop 2.
+    // Watcher runs use synthetic anchor Message IDs (no MessageAdded row) and
+    // do not set `origin_automation` (reserved for Schedule trust).
+    let watcher_work = Id::new();
+    let watcher_anchor = Id::new();
+    let watcher_parent = Id::new();
+    let watcher_child_1 = Id::new();
+    let watcher_child_2 = Id::new();
+    space
+        .record(
+            Id::new(),
+            "watcher-subagent-chain",
+            vec![
+                EventDraft::new(
+                    EventKind::AutomationAdded,
+                    Author::Bot(bot),
+                    json!({
+                        "work": watcher_work,
+                        "bot": bot,
+                        "conversation": chat,
+                        "creator": owner,
+                        "name": "Watch errors",
+                        "prompt": "Investigate errors",
+                        "trigger": { "kind": "watch", "command": "true", "every_seconds": 600 },
+                        "time_zone": "UTC",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": watcher_parent,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": watcher_anchor,
+                        "origin": neha::record::RunOrigin::Automation,
+                        "automation": watcher_work,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": watcher_parent,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": watcher_anchor,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": watcher_child_1,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": watcher_anchor,
+                        "origin": neha::record::RunOrigin::Subagent,
+                        "subagent": Id::new(),
+                        "subagent_title": "Hop 1",
+                        "subagent_parent": watcher_parent,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": watcher_child_2,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": watcher_anchor,
+                        "origin": neha::record::RunOrigin::Subagent,
+                        "subagent": Id::new(),
+                        "subagent_title": "Hop 2",
+                        "subagent_parent": watcher_child_1,
+                    }),
+                )
+                .acting(owner),
+                neha_bot::run::finish_run(
+                    bot,
+                    owner,
+                    watcher_parent,
+                    neha_record::state::RunStatus::Succeeded,
+                    None,
+                    neha::usage::Usage::default(),
+                    None,
+                    Some(true),
+                    Some(true),
+                    true,
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+
+    // Evict the finished Watcher parent from Hot state so only SQL holds it.
+    {
+        let mut guard = state.write().expect("state write lock");
+        guard.runs.remove(&watcher_parent);
+        assert!(
+            !neha_bot::run::subagent_is_automation_derived(&guard, &guard.runs[&watcher_child_1]),
+            "Hot fast-path alone misses an evicted Watcher parent"
+        );
+        assert!(
+            !neha_bot::run::subagent_is_automation_derived(&guard, &guard.runs[&watcher_child_2]),
+            "Hot fast-path alone misses a 2-hop Watcher Subagent"
+        );
+    }
+
+    assert!(
+        neha_bot::run::resolve_subagent_automation_derived(store, state, watcher_child_1).await,
+        "evicted Watcher parent must still tighten hop-1 Subagent to Automation budget"
+    );
+    assert!(
+        neha_bot::run::resolve_subagent_automation_derived(store, state, watcher_child_2).await,
+        "2-hop Watcher Subagent must still tighten to Automation budget"
+    );
+
+    // 2. Group Bot-to-Bot handoff Subagent (rooted at a User message in the
+    // Group) is NOT an Automation and keeps the ordinary Subagent budget.
+    let second_bot = Id::new();
+    let second_computer = Id::new();
+    let second_chat = Id::new();
+    let group = Id::new();
+    let user_root_msg = Id::new();
+    let source_run = Id::new();
+    let handoff_msg = Id::new();
+    let handoff_command = Id::new();
+    let handoff_run = Id::new();
+    let handoff_subagent = Id::new();
+    space
+        .record(
+            Id::new(),
+            "group-handoff-subagent",
+            vec![
+                EventDraft::new(
+                    EventKind::ComputerCreated,
+                    Author::User(owner),
+                    json!({
+                        "computer": second_computer,
+                        "owner": owner,
+                        "kind": "hosted",
+                        "workspace": "/tmp/workspace-2",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::BotCreated,
+                    Author::User(owner),
+                    json!({
+                        "bot": second_bot,
+                        "owner": owner,
+                        "name": "Helper",
+                        "computer": second_computer,
+                        "chat": second_chat,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::GroupCreated,
+                    Author::User(owner),
+                    json!({
+                        "group": group,
+                        "owner": owner,
+                        "name": "Team",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::GroupGrantSet,
+                    Author::User(owner),
+                    json!({
+                        "group": group,
+                        "principal": {"kind": "bot", "id": bot},
+                        "role": "post",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::GroupGrantSet,
+                    Author::User(owner),
+                    json!({
+                        "group": group,
+                        "principal": {"kind": "bot", "id": second_bot},
+                        "role": "post",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({
+                        "message": user_root_msg,
+                        "chat": group,
+                        "text": "Coordinate on this task.",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": source_run,
+                        "chat": group,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": user_root_msg,
+                        "origin": neha::record::RunOrigin::User,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::Bot(bot),
+                    json!({
+                        "message": handoff_msg,
+                        "chat": group,
+                        "reply_to": user_root_msg,
+                        "run": source_run,
+                        "text": "@Helper please handle the subagent.",
+                        "mentions": [second_bot],
+                        "runs": [handoff_run],
+                        "handoff": {
+                            "root": user_root_msg,
+                            "hop": 1,
+                            "path": [bot, second_bot],
+                            "command": handoff_command,
+                        },
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(second_bot),
+                    json!({
+                        "run": handoff_run,
+                        "chat": group,
+                        "bot": second_bot,
+                        "command": handoff_command,
+                        "message": handoff_msg,
+                        "origin": neha::record::RunOrigin::User,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(second_bot),
+                    json!({
+                        "run": handoff_subagent,
+                        "chat": group,
+                        "bot": second_bot,
+                        "command": Id::new(),
+                        "message": handoff_msg,
+                        "origin": neha::record::RunOrigin::Subagent,
+                        "subagent": Id::new(),
+                        "subagent_title": "Handoff worker",
+                        "subagent_parent": handoff_run,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+
+    assert!(
+        !state.read().expect("state read").runs[&handoff_subagent].origin_attended,
+        "Group Bot-to-Bot handoff Subagent is not owner-attended"
+    );
+    assert!(
+        !neha_bot::run::resolve_subagent_automation_derived(store, state, handoff_subagent).await,
+        "User-rooted Group Bot-to-Bot handoff Subagent must keep ordinary Subagent budget"
     );
 }

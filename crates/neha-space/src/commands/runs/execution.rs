@@ -549,7 +549,7 @@ pub(crate) async fn finish_quiet_run(
     if log.pod_draining() {
         return Ok(Finished::Draining);
     }
-    if let Some(budget) = log.budget_exceeded() {
+    if let Some(budget) = log.budget_exceeded().await {
         return finish_quiet_terminal(store, state, &pending, runs, false, &budget.message()).await;
     }
     // The gate re-checks the Computer's drain state at the dispatch itself: a
@@ -987,6 +987,8 @@ pub(crate) async fn finish_run(
         },
         history_cursors: history_cursors.clone(),
     };
+    let automation_derived =
+        neha_bot::run::resolve_subagent_automation_derived(store, state, pending.run).await;
     let budget = || {
         // The Pod is handing this Run to a new owner: the compaction before
         // the first step pays for no Model work. The Run's own loop turns the
@@ -996,7 +998,7 @@ pub(crate) async fn finish_run(
         }
         // Hosted Compute draining refuses Computer tools, not the compaction
         // that prepares a textual step.
-        match log.budget_exceeded() {
+        match log.budget_exceeded_with(automation_derived) {
             Some(budget) => Err(budget.message()),
             None => Ok(()),
         }
@@ -2131,9 +2133,26 @@ mod tests {
             view.chat = bot.chat;
             view.acting = bot.owner;
             view.computer = Some(bot.computer);
+            view.origin_attended = true;
             let mut state = State::default();
+            let home = recorded_computer(
+                bot.computer,
+                bot.owner,
+                "hosted".to_owned(),
+                "/home/ada".to_owned(),
+                "Home".to_owned(),
+                neha::record::ComputerSharing::Exclusive,
+                false,
+                None,
+                None,
+                None,
+            )
+            .expect("a Home Computer view");
+            state.computers.insert(bot.computer, home);
+            state.computer_order.push(bot.computer);
             state.bots.insert(bot.id, bot.clone());
             state.runs.insert(run, view);
+            state.attended_runs.insert(run);
             state.chats.insert(bot.chat, private_chat(&bot));
             if granted {
                 for name in ["Laptop", "Studio"] {
