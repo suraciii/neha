@@ -925,22 +925,40 @@ function pushController(
     state?: DevicePushState;
     permission?: NotificationPermission;
     onInitialise?: (setState: (state: DevicePushState) => void) => void;
+    onEnable?: (controls: {
+      setState: (state: DevicePushState) => void;
+      setBusy: (busy: boolean) => void;
+      setError: (error: string | null) => void;
+      setPermission: (permission: NotificationPermission) => void;
+    }) => void | Promise<void>;
   } = {},
 ) {
   const [state, setState] = createSignal<DevicePushState>(options.state ?? "off");
-  const [busy] = createSignal(false);
-  const [error] = createSignal<string | null>(null);
+  const [busy, setBusy] = createSignal(false);
+  const [error, setError] = createSignal<string | null>(null);
+  let permission = options.permission ?? "default";
   const initialise = vi.fn(async () => {
     options.onInitialise?.(setState);
   });
   const enable = vi.fn(async () => {
+    if (options.onEnable) {
+      await options.onEnable({
+        setState,
+        setBusy,
+        setError,
+        setPermission: (next) => {
+          permission = next;
+        },
+      });
+      return;
+    }
     setState("on");
   });
   const controller: DevicePushSettingController = {
     state,
     busy,
     error,
-    permission: () => options.permission ?? "default",
+    permission: () => permission,
     initialise,
     recheck: vi.fn(async () => state()),
     enable,
@@ -950,7 +968,7 @@ function pushController(
     retry: vi.fn(),
     reset: vi.fn(),
   };
-  return { controller, initialise, enable, setState };
+  return { controller, initialise, enable, setState, setBusy, setError };
 }
 
 function renderAutomationsPage(
@@ -1096,6 +1114,59 @@ describe("AutomationsPage notification prompt", () => {
     fireEvent.click(view.getByRole("button", { name: t("notify.prompt.enable") }));
     expect(push.enable).toHaveBeenCalledTimes(1);
     await waitFor(() => expect(view.queryByText(t("notify.prompt.automations.title"))).toBeNull());
+  });
+
+  it("stays hidden when enabling from Settings fails after permission was granted", async () => {
+    const push = pushController({ state: "off", permission: "granted" });
+    const { view } = renderAutomationsPage([work()], {
+      devicePush: push.controller,
+      mutesLoaded: true,
+    });
+    await waitFor(() => expect(view.container.textContent).toContain("every morning"));
+    expect(view.queryByText(t("notify.prompt.automations.title"))).toBeNull();
+
+    flush(() => {
+      push.setBusy(true);
+      push.setError("The notification setting could not be changed.");
+    });
+    expect(view.queryByText(t("notify.prompt.automations.title"))).toBeNull();
+    flush(() => push.setBusy(false));
+    expect(view.queryByText(t("notify.prompt.automations.title"))).toBeNull();
+  });
+
+  it("keeps its prompt and inline error when its own enable fails after permission was granted", async () => {
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const push = pushController({
+      state: "off",
+      permission: "default",
+      onEnable: async ({ setBusy, setError, setPermission }) => {
+        setBusy(true);
+        setPermission("granted");
+        await pending;
+        setBusy(false);
+        setError("The notification setting could not be changed.");
+      },
+    });
+    const { view } = renderAutomationsPage([work()], {
+      devicePush: push.controller,
+      mutesLoaded: true,
+    });
+    await waitFor(() => expect(view.getByText(t("notify.prompt.automations.title"))).toBeTruthy());
+
+    fireEvent.click(view.getByRole("button", { name: t("notify.prompt.enable") }));
+    await waitFor(() =>
+      expect(view.getByRole("button", { name: t("notify.prompt.enabling") })).toBeTruthy(),
+    );
+    expect(view.getByText(t("notify.prompt.automations.title"))).toBeTruthy();
+
+    release();
+    const alert = await waitFor(() => view.getByRole("alert"));
+    expect(alert.textContent).toBe("The notification setting could not be changed.");
+    expect(alert.classList.contains("field__error")).toBe(true);
+    expect(view.getByText(t("notify.prompt.automations.title"))).toBeTruthy();
   });
 
   it("remembers its own dismissal and follows another tab's dismissal", async () => {

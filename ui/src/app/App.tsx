@@ -158,7 +158,10 @@ import {
 import Banner from "@/shared/ui/Banner";
 import FaultBoundary from "@/shared/ui/FaultBoundary";
 import { EntityRefProvider } from "@/shared/ui/Markdown";
-import PushPromptBanner from "@/shared/ui/PushPromptBanner";
+import PushPromptBanner, {
+  createPushPromptAttempt,
+  pushPromptPermissionAllows,
+} from "@/shared/ui/PushPromptBanner";
 import { currentVoiceConfig, loadVoiceConfig, resetVoiceConfig } from "@/shared/voice";
 import PageViewer from "@/widgets/page-viewer";
 
@@ -296,8 +299,12 @@ export default function App() {
   const [pwaHintDismissed, setPwaHintDismissed] = createSignal(
     pushHintDismissed(PWA_PUSH_HINT_DISMISS_KEY),
   );
+  const pwaPromptAttempt = createPushPromptAttempt(() => devicePush);
   onCleanup(
-    subscribeDismissSync(PWA_PUSH_HINT_DISMISS_KEY, (dismissed) => setPwaHintDismissed(dismissed)),
+    subscribeDismissSync(PWA_PUSH_HINT_DISMISS_KEY, (dismissed) => {
+      setPwaHintDismissed(dismissed);
+      if (dismissed) pwaPromptAttempt.reset();
+    }),
   );
   // One shared read of every owned Bot's public template link: the Chat card,
   // the review drawer, and the Bot settings panel all read this map and refresh
@@ -1331,7 +1338,7 @@ export default function App() {
       isStandalone() &&
       pushCapability(currentPushEnvironment()) === "ready" &&
       devicePush.state() === "off" &&
-      (devicePush.permission() === "default" || devicePush.error() !== null || devicePush.busy()) &&
+      pushPromptPermissionAllows(devicePush, pwaPromptAttempt.attempted()) &&
       mutesLoaded() &&
       !notificationMuted({ kind: "space" }) &&
       !pwaHintDismissed() &&
@@ -1339,6 +1346,7 @@ export default function App() {
   );
 
   function dismissPwaPushHint() {
+    pwaPromptAttempt.reset();
     dismissPushHint(PWA_PUSH_HINT_DISMISS_KEY);
     setPwaHintDismissed(true);
   }
@@ -1373,6 +1381,7 @@ export default function App() {
             enablingLabel={t("notify.prompt.enabling")}
             dismissLabel={t("notify.prompt.dismiss")}
             onDismiss={dismissPwaPushHint}
+            onEnableAttempt={pwaPromptAttempt.begin}
           />
         </Show>
         <ThisComputerBanner
@@ -1733,7 +1742,7 @@ export default function App() {
 
   onCleanup(() => {
     invalidateComputers();
-    pushSync.reset();
+    devicePush.reset();
     navigation.dispose();
     chatRuntime.dispose();
     void commands.close();

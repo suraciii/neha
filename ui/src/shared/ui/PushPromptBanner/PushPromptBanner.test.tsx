@@ -36,6 +36,7 @@ function renderBanner(
     enablingLabel?: string;
     dismissLabel?: string;
     onDismiss?: () => void;
+    onEnableAttempt?: () => void;
     wide?: boolean;
   } = {},
 ) {
@@ -49,6 +50,7 @@ function renderBanner(
       enablingLabel={options.enablingLabel ?? "Enabling…"}
       dismissLabel={options.dismissLabel ?? "Dismiss"}
       onDismiss={options.onDismiss ?? (() => {})}
+      onEnableAttempt={options.onEnableAttempt}
       wide={options.wide}
     />
   ));
@@ -64,7 +66,8 @@ describe("PushPromptBanner", () => {
   it("keeps the quiet status card, labelled controls, and no native titles", () => {
     const { controller, enable } = pushController();
     const onDismiss = vi.fn();
-    const view = renderBanner({ controller, onDismiss });
+    const onEnableAttempt = vi.fn();
+    const view = renderBanner({ controller, onDismiss, onEnableAttempt });
 
     const root = view.getByRole("status");
     expect(root.classList.contains("connect-hint")).toBe(true);
@@ -78,7 +81,11 @@ describe("PushPromptBanner", () => {
     expect(dismissButton.hasAttribute("title")).toBe(false);
 
     fireEvent.click(enableButton);
+    expect(onEnableAttempt).toHaveBeenCalledTimes(1);
     expect(enable).toHaveBeenCalledTimes(1);
+    expect(Math.min(...onEnableAttempt.mock.invocationCallOrder)).toBeLessThan(
+      Math.min(...enable.mock.invocationCallOrder),
+    );
     fireEvent.click(dismissButton);
     expect(onDismiss).toHaveBeenCalledTimes(1);
   });

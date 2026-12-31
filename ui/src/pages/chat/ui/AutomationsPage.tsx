@@ -45,7 +45,10 @@ import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
 import PageHeader from "@/shared/ui/PageHeader";
-import PushPromptBanner from "@/shared/ui/PushPromptBanner";
+import PushPromptBanner, {
+  createPushPromptAttempt,
+  pushPromptPermissionAllows,
+} from "@/shared/ui/PushPromptBanner";
 import { LoadingState } from "@/shared/ui/Spinner";
 import Switch from "@/shared/ui/Switch";
 import Tooltip from "@/shared/ui/Tooltip";
@@ -615,6 +618,7 @@ export default function AutomationsPage(props: AutomationsPageProps) {
   const [notifyHintDismissed, setNotifyHintDismissed] = createSignal(
     hintDismissed(AUTOMATIONS_PUSH_HINT_DISMISS_KEY),
   );
+  const notifyHintAttempt = createPushPromptAttempt(() => props.devicePush);
   onCleanup(
     subscribeDismissSync(AUTOMATIONS_PUSH_HINT_DISMISS_KEY, (value) =>
       setNotifyHintDismissed(value),
@@ -638,7 +642,7 @@ export default function AutomationsPage(props: AutomationsPageProps) {
       props.mutesLoaded === true &&
       props.spaceMuted !== true &&
       controller.state() === "off" &&
-      (controller.permission() === "default" || controller.error() !== null || controller.busy())
+      pushPromptPermissionAllows(controller, notifyHintAttempt.attempted())
     );
   };
   const notifyHintController = () => (notifyHintVisible() ? (props.devicePush ?? null) : null);
@@ -661,6 +665,7 @@ export default function AutomationsPage(props: AutomationsPageProps) {
     },
   );
   function dismissNotifyHint() {
+    notifyHintAttempt.reset();
     dismissHint(AUTOMATIONS_PUSH_HINT_DISMISS_KEY);
     setNotifyHintDismissed(true);
   }
@@ -855,6 +860,7 @@ export default function AutomationsPage(props: AutomationsPageProps) {
                   dismissLabel={t("notify.prompt.dismiss")}
                   wide
                   onDismiss={dismissNotifyHint}
+                  onEnableAttempt={notifyHintAttempt.begin}
                 />
               )}
             </Show>

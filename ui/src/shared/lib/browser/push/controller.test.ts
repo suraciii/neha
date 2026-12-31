@@ -132,6 +132,30 @@ describe("device push controller", () => {
     expect(requestPermission).not.toHaveBeenCalled();
   });
 
+  it("skips the push probe when reopening an already confirmed device", async () => {
+    const status = vi.spyOn(api, "pushStatus").mockResolvedValue({ key: "BOr", muted: false });
+    installNotification("granted");
+    const registration = registrationFor({ existing: fakeSubscription() });
+    const subscribe = vi.spyOn(api, "subscribePush").mockResolvedValue({ subscribed: true });
+    const controller = createDevicePushSetting();
+
+    await controller.initialise();
+    expect(controller.state()).toBe("on");
+    expect(status).toHaveBeenCalledTimes(1);
+    expect(subscribe).toHaveBeenCalledTimes(1);
+    status.mockClear();
+
+    await controller.initialise();
+    expect(controller.state()).toBe("on");
+    expect(status).not.toHaveBeenCalled();
+    expect(subscribe).toHaveBeenCalledTimes(1);
+
+    // A forced read still probes and notices the browser subscription is gone.
+    (registration.pushManager.getSubscription as ReturnType<typeof vi.fn>).mockResolvedValue(null);
+    expect(await controller.recheck()).toBe("off");
+    expect(status).toHaveBeenCalledTimes(1);
+  });
+
   it("lets one enable win and ignores a concurrent press", async () => {
     let resolvePermission!: (value: NotificationPermission) => void;
     const pending = new Promise<NotificationPermission>((resolve) => {
