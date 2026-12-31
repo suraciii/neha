@@ -525,5 +525,4 @@ describe("budgetFailureOf and budgetFailureCopy", () => {
       params: { limit: 1000 },
     });
   });
-
 });
