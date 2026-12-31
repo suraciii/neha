@@ -13,8 +13,7 @@ export function collectBareEntityIds(tree: Root | undefined): ReadonlySet<string
   const visit = (node: Nodes): void => {
     if (allowed.size >= BARE_ENTITY_LIMIT) return;
     if (node.type === "text") {
-      const remaining = BARE_ENTITY_LIMIT - allowed.size;
-      for (const id of findBareEntityIds(node.value, remaining)) {
+      for (const id of findBareEntityIds(node.value, BARE_ENTITY_LIMIT)) {
         allowed.add(id);
         if (allowed.size >= BARE_ENTITY_LIMIT) break;
       }
