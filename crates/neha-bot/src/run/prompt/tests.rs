@@ -6474,6 +6474,238 @@ fn zero_action_truncated_and_empty_reply_runs_still_emit_compact_handoff() {
 }
 
 #[test]
+fn zero_action_interrupted_run_emits_compact_handoff() {
+    let fixture = fixture(false, false);
+    let mut run = fixture
+        .state
+        .runs
+        .get(&fixture.run)
+        .expect("the run")
+        .clone();
+    run.status = RunStatus::Failed;
+    run.error_code = Some("interrupted".to_owned());
+    let snapshot = neha_record::store::read::RunSnapshot {
+        run,
+        metadata: None,
+        has_reasoning: false,
+        action_tools: Vec::new(),
+    };
+    let handoff = super::failed_run_handoff(&snapshot, &[])
+        .expect("a zero-action interrupted run gets a handoff");
+    assert!(
+        handoff.chars().count() <= super::MAX_COMPACT_HANDOFF_CHARS,
+        "compact handoff stays <= 400 chars: {} chars",
+        handoff.chars().count()
+    );
+    assert!(
+        handoff.contains(super::INTERRUPTED_HANDOFF_PREFIX),
+        "{handoff}"
+    );
+    assert!(handoff.contains("failed (interrupted)"), "{handoff}");
+    assert!(handoff.contains("Service restarted"), "{handoff}");
+    assert!(handoff.contains("Check current state"), "{handoff}");
+    assert!(
+        handoff.ends_with(']'),
+        "handoff closes its bracket: {handoff}"
+    );
+}
+
+#[test]
+fn interrupted_handoff_names_the_unknown_action_and_check_first_guidance() {
+    use neha::record::ActionStatus;
+    use neha_record::store::read::{RunActionTool, RunSnapshot};
+
+    let fixture = fixture(false, false);
+    let mut run = fixture
+        .state
+        .runs
+        .get(&fixture.run)
+        .expect("the run")
+        .clone();
+    run.status = RunStatus::Failed;
+    run.error_code = Some("interrupted".to_owned());
+    let action = |tool: &str, status: ActionStatus| RunActionTool {
+        tool: tool.to_owned(),
+        server: None,
+        path: None,
+        status,
+        intent: None,
+        screen_kinds: None,
+        browser_url: None,
+        browser_query: None,
+        browser_kinds: None,
+        mcp_arg: None,
+        skill_arg: None,
+        from_path: None,
+        to_path: None,
+        command: None,
+        process_session: None,
+        exit_code: None,
+        script: None,
+        listing_output: None,
+        created_bot: None,
+        instructions_bot: None,
+        error: None,
+    };
+    let mut action_tools = vec![action("read_file", ActionStatus::Succeeded); 12];
+    action_tools.push(action("shell", ActionStatus::Unknown));
+    let snapshot = RunSnapshot {
+        run,
+        metadata: None,
+        has_reasoning: false,
+        action_tools,
+    };
+    let handoff = super::failed_run_handoff(&snapshot, &[])
+        .expect("an interrupted run with progress gets a handoff");
+    assert!(
+        handoff.chars().count() <= super::MAX_INTERRUPTED_HANDOFF_CHARS,
+        "handoff stays within its budget: {} chars",
+        handoff.chars().count()
+    );
+    assert!(handoff.contains("failed (interrupted)"), "{handoff}");
+    assert!(handoff.contains("showing last 12"), "{handoff}");
+    assert!(handoff.contains("shell (unknown)"), "{handoff}");
+    assert!(
+        handoff.contains(
+            "Interrupted by a service restart; any trailing (unknown) action never returned"
+        ),
+        "{handoff}"
+    );
+    assert!(
+        handoff.contains("inspect the current state before re-running side-effecting commands"),
+        "{handoff}"
+    );
+    assert!(handoff.contains("never NO_REPLY"), "{handoff}");
+}
+
+#[test]
+fn select_interrupted_runs_isolates_unattended_origins_and_cross_user_handoffs() {
+    let base = fixture(false, false);
+    let template = base.state.runs.get(&base.run).unwrap().clone();
+    let make_run =
+        |id: Id, message: Id, seq: i64, status: RunStatus, origin: RunOrigin, acting: Id| {
+            let mut run = template.clone();
+            run.id = id;
+            run.message = message;
+            run.seq = Seq::from_i64(seq).unwrap();
+            run.started = Some(Seq::from_i64(seq).unwrap());
+            run.status = status;
+            run.origin = origin;
+            run.acting = acting;
+            neha_record::store::read::RunSnapshot {
+                run,
+                metadata: None,
+                has_reasoning: false,
+                action_tools: Vec::new(),
+            }
+        };
+
+    let (m_proc, m_user, m_board, m_user_new, m_board_ok) =
+        (Id::new(), Id::new(), Id::new(), Id::new(), Id::new());
+    let (r_proc, r_user_failed, r_board, r_board_ok) = (Id::new(), Id::new(), Id::new(), Id::new());
+
+    // A cancelled ProcessEvent reusing an anchor never marks that human
+    // Message stopped and never enters the stopped-Run list.
+    let selected = select_interrupted_runs(
+        vec![make_run(
+            r_proc,
+            m_proc,
+            30,
+            RunStatus::Cancelled,
+            RunOrigin::ProcessEvent,
+            template.acting,
+        )],
+        RunOrigin::User,
+        template.acting,
+        Some(m_user),
+        None,
+        Seq::ZERO,
+    );
+    assert!(selected.stopped_message_ids.is_empty());
+    assert!(selected.stopped_runs.is_empty());
+    assert!(selected.latest_by_message.is_empty());
+    assert!(selected.previous_failed.is_none());
+
+    // A newer failed BoardTask run is the previous failure a same-acting User
+    // continues from.
+    let selected = select_interrupted_runs(
+        vec![
+            make_run(
+                r_user_failed,
+                m_user,
+                10,
+                RunStatus::Failed,
+                RunOrigin::User,
+                template.acting,
+            ),
+            make_run(
+                r_board,
+                m_board,
+                35,
+                RunStatus::Failed,
+                RunOrigin::BoardTask,
+                template.acting,
+            ),
+        ],
+        RunOrigin::User,
+        template.acting,
+        Some(m_board),
+        None,
+        Seq::ZERO,
+    );
+    assert_eq!(
+        selected.previous_failed.map(|snapshot| snapshot.run.id),
+        Some(r_board)
+    );
+
+    // Another acting User never inherits Alice's failed BoardTask handoff.
+    let selected = select_interrupted_runs(
+        vec![make_run(
+            r_board,
+            m_board,
+            35,
+            RunStatus::Failed,
+            RunOrigin::BoardTask,
+            template.acting,
+        )],
+        RunOrigin::User,
+        Id::new(),
+        Some(m_board),
+        None,
+        Seq::ZERO,
+    );
+    assert!(selected.previous_failed.is_none());
+
+    // A newer successful unattended run supersedes an older failed User run.
+    let selected = select_interrupted_runs(
+        vec![
+            make_run(
+                r_user_failed,
+                m_user,
+                10,
+                RunStatus::Failed,
+                RunOrigin::User,
+                template.acting,
+            ),
+            make_run(
+                r_board_ok,
+                m_board_ok,
+                40,
+                RunStatus::Succeeded,
+                RunOrigin::BoardTask,
+                template.acting,
+            ),
+        ],
+        RunOrigin::User,
+        template.acting,
+        Some(m_user_new),
+        None,
+        Seq::ZERO,
+    );
+    assert!(selected.previous_failed.is_none());
+}
+
+#[test]
 fn failed_handoff_checks_summary_up_to_seq_not_compaction_event_seq() {
     let handoff = format!("{INTERRUPTED_HANDOFF_PREFIX}\n- Status: failed]");
     let ctx = InterruptedRunContext {

@@ -632,6 +632,21 @@ fn legacy_template_code(text: &str) -> Option<&'static str> {
     .or_else(|| provider_unavailable(text))
     .or_else(|| budget_exceeded(text).then_some("budget_exceeded"))
     .or_else(|| quota_exceeded(text).then_some("quota_exceeded"))
+    .or_else(|| interrupted_recovery(text).then_some("interrupted"))
+}
+
+/// Whether a failure sentence records a Run the service interrupted before it
+/// could confirm its last action, so the reader can offer to continue.
+fn interrupted_recovery(text: &str) -> bool {
+    text.strip_prefix("I could not continue after the interruption: ")
+        .is_some_and(|rest| !rest.trim().is_empty())
+        || text
+            .strip_prefix("the Space stopped before the run finished: ")
+            .is_some_and(|rest| !rest.trim().is_empty())
+        || text
+            .strip_prefix("I stopped while an action was running. Its result is unknown: ")
+            .and_then(|rest| rest.strip_suffix(" I did not run it again."))
+            .is_some_and(|detail| !detail.trim().is_empty())
 }
 
 /// Whether a Provider transport or stream failure wrote the text.

@@ -1086,6 +1086,30 @@ fn channel_outbound_localizes_truncated_and_empty_reply_in_zh_and_en() {
 }
 
 #[test]
+fn channel_outbound_localizes_interrupted_runs_in_zh_and_en() {
+    let raw = "the Space stopped before the run finished: step 35's shell action never returned and cannot be verified";
+    let legacy = neha_record::state::runs::legacy_error_code(raw);
+    assert_eq!(legacy, Some("interrupted"));
+
+    let zh = copy::localized_run_failure(ChannelLocale::Zh, Some("interrupted"), raw);
+    assert_eq!(
+        zh,
+        "任务失败：服务刚刚重启，上一步操作的结果无法确认，已暂停。回复「继续」让我检查状态后接着处理。"
+    );
+    assert!(!zh.contains("the Space stopped before the run finished"));
+
+    let en = copy::localized_run_failure(ChannelLocale::En, Some("interrupted"), raw);
+    assert_eq!(
+        en,
+        "Task failed: The service restarted before the last action could be confirmed, so I paused here. Reply \"continue\" for me to check the state and pick up."
+    );
+    assert!(!en.contains("the Space stopped before the run finished"));
+
+    let legacy_zh = copy::localized_run_failure(ChannelLocale::Zh, legacy, raw);
+    assert_eq!(legacy_zh, zh);
+}
+
+#[test]
 fn a_media_type_picks_the_channel_kind() {
     assert_eq!(media_kind("image/png"), MediaKind::Image);
     assert_eq!(media_kind("audio/silk"), MediaKind::Voice);

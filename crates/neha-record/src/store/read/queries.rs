@@ -532,6 +532,10 @@ pub struct ConversationUserRunsQuery {
     pub acting: Option<Id>,
     pub before_seq: Seq,
     pub limit: usize,
+    /// Whether unattended handoff origins (`board_task`, `process_event`,
+    /// `subagent_delivery`) also count as prior Runs. Existing callers keep
+    /// `false` so only `User` Runs participate in stopped-Run isolation.
+    pub include_handoff_origins: bool,
 }
 
 /// The child Runs one trace header lists.

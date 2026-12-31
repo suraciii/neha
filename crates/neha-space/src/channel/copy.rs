@@ -631,6 +631,10 @@ pub(crate) fn localized_run_failure(
             "额度已用完，请稍后再试。",
             "Your quota is used up. Please try again later.",
         )),
+        Some("interrupted") => Some((
+            "服务刚刚重启，上一步操作的结果无法确认，已暂停。回复「继续」让我检查状态后接着处理。",
+            "The service restarted before the last action could be confirmed, so I paused here. Reply \"continue\" for me to check the state and pick up.",
+        )),
         _ => None,
     };
     if let Some((zh, en)) = known {

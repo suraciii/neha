@@ -167,7 +167,11 @@ export default function MessageRow(props: {
     if (expandedActivityRun() !== message.run) return false;
     const activity = runActivity();
     if (!activity?.failed || activity.error === null) return false;
-    if (message.text !== activity.error) return false;
+    if (message.text !== activity.error) {
+      const msgCode = failureCodeOf(undefined, message.text);
+      const actCode = failureCodeOf(activity.errorCode, activity.error);
+      if (msgCode === null || msgCode !== actCode) return false;
+    }
     if (messageFiles(message).length > 0 || message.card || createdBots()?.length) {
       return false;
     }
@@ -189,7 +193,12 @@ export default function MessageRow(props: {
     // A failed Run can keep the prose its Model generated before
     // the failure. Only the failure sentence itself is replaced;
     // kept prose stays the Message it is.
-    if (activity?.failed && activity.error !== null && message.text !== activity.error) {
+    if (
+      activity?.failed &&
+      activity.error !== null &&
+      message.text !== activity.error &&
+      failureCodeOf(undefined, message.text) === null
+    ) {
       return message.text;
     }
     const failure = activity?.failed && activity.error !== null ? activity.error : message.text;
@@ -206,7 +215,8 @@ export default function MessageRow(props: {
     }
     const code =
       activity?.failed && activity.error !== null
-        ? failureCodeOf(activity.errorCode, activity.error)
+        ? (failureCodeOf(activity.errorCode, activity.error) ??
+          failureCodeOf(undefined, message.text))
         : failureCodeOf(undefined, message.text);
     const quota = quotaFailureOf(
       activity?.failed ? activity.errorCode : undefined,
@@ -269,7 +279,8 @@ export default function MessageRow(props: {
     if (activity && !activity.failed) return null;
     const code =
       activity?.failed && activity.error !== null
-        ? failureCodeOf(activity.errorCode, activity.error)
+        ? (failureCodeOf(activity.errorCode, activity.error) ??
+          failureCodeOf(undefined, message.text))
         : failureCodeOf(undefined, message.text);
     if (!isTransientRunFailure(code)) return null;
     const threadTarget = !props.view.thread
@@ -284,6 +295,16 @@ export default function MessageRow(props: {
               : {}),
           }
         : undefined;
+    if (code === "interrupted") {
+      const prompt = t("chat.failure.interrupted.continuePrompt");
+      const botName = identity.authorName(message);
+      return {
+        mode: "continue" as const,
+        label: t("chat.failure.interrupted.continue"),
+        text: chat.team.group() ? `@${botName} ${prompt}` : prompt,
+        route: groupRoute(true),
+      };
+    }
     const hasPriorWork =
       (activity?.actions.length ?? 0) > 0 || (message.run_summary?.action_count ?? 0) > 0;
     if (code === "truncated" || hasPriorWork) {
@@ -374,7 +395,13 @@ export default function MessageRow(props: {
   let bubbleEl: HTMLDivElement | undefined;
   const actions = createMessageActionsController({
     get text() {
-      if (isBot()) return hasBubble() ? message.text : cardPlainText(message.card);
+      if (isBot()) {
+        return hasBubble()
+          ? shownText() !== message.text
+            ? shownText()
+            : message.text
+          : cardPlainText(message.card);
+      }
       if (!hasBubble()) return undefined;
       const parsed = screenContext();
       return parsed && parsed.body !== "" ? parsed.body : message.text;

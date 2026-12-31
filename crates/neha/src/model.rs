@@ -750,6 +750,9 @@ pub enum RunFailureCode {
     BudgetExceeded,
     /// A Space or Deployment quota refused the Model call.
     QuotaExceeded,
+    /// The service stopped before an action's result could be confirmed, so
+    /// the Run paused for the User to confirm continuing.
+    Interrupted,
 }
 
 impl RunFailureCode {
@@ -768,6 +771,7 @@ impl RunFailureCode {
             Self::RequestRejected => "request_rejected",
             Self::BudgetExceeded => "budget_exceeded",
             Self::QuotaExceeded => "quota_exceeded",
+            Self::Interrupted => "interrupted",
         }
     }
 }

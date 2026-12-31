@@ -94,6 +94,7 @@ pub async fn load_interrupted_context(
             acting,
             before_seq: snapshot.cutoff,
             limit: 64,
+            include_handoff_origins: true,
         })
         .await
     else {
@@ -106,7 +107,14 @@ pub async fn load_interrupted_context(
             item.run.subagent.is_none()
                 && item.run.id != current_run.id
                 && (snapshot.group || item.run.acting == current_run.acting)
-                && item.run.origin == RunOrigin::User
+                && !item.run.quiet
+                && matches!(
+                    item.run.origin,
+                    RunOrigin::User
+                        | RunOrigin::BoardTask
+                        | RunOrigin::ProcessEvent
+                        | RunOrigin::SubagentDelivery
+                )
                 && item.run.thread_id == thread
                 && item.run.status.is_terminal()
                 && item.run.usage_seq.max(item.run.seq) > compaction_cutoff
@@ -232,6 +240,11 @@ pub(super) fn select_interrupted_runs(
     let mut latest_by_message: HashMap<Id, (Seq, Id, RunStatus)> = HashMap::new();
     let mut stopped_runs: Vec<(Id, Seq, Seq)> = Vec::new();
     for item in &terminal_runs {
+        // Only a human User Run owns a stopped-Message anchor; an unattended
+        // wake reusing the same anchor must never mark a human Message.
+        if item.run.origin != RunOrigin::User {
+            continue;
+        }
         let order = item.run.started.unwrap_or(item.run.seq);
         latest_by_message
             .entry(item.run.message)
@@ -949,6 +962,13 @@ pub(super) fn format_interrupted_handoff(
         out.push_str(" — ");
         out.push_str(&trim_inline(error, 160));
     }
+    if previous.run.error_code.as_deref() == Some("interrupted") {
+        out.push_str(
+            "\n- Interrupted by a service restart; any trailing (unknown) action never \
+             returned—inspect the current state before re-running side-effecting commands, \
+             then continue directly (never NO_REPLY).",
+        );
+    }
     if !delivered.is_empty() {
         out.push_str("\n- Already delivered to the User: ");
         out.push_str(&delivered.join(", "));
@@ -1032,7 +1052,7 @@ pub(super) fn failed_run_handoff(
     }
     matches!(
         previous.run.error_code.as_deref(),
-        Some("truncated" | "empty_reply")
+        Some("truncated" | "empty_reply" | "interrupted")
     )
     .then(|| format_compact_failure_handoff(previous))
 }
@@ -1049,6 +1069,11 @@ pub(super) fn format_compact_failure_handoff(
             "{INTERRUPTED_HANDOFF_PREFIX}\n- Status: failed (truncated).\n- Continue/retry: \
              answer the previous request directly, smaller or step-by-step; no oversized \
              output, never NO_REPLY.]"
+        ),
+        "interrupted" => format!(
+            "{INTERRUPTED_HANDOFF_PREFIX}\n- Status: failed (interrupted).\n- Service restarted \
+             before the previous step could be verified. Check current state if needed and \
+             continue the previous request directly; never NO_REPLY.]"
         ),
         _ => format!(
             "{INTERRUPTED_HANDOFF_PREFIX}\n- Status: failed (empty_reply).\n- Previous reply \

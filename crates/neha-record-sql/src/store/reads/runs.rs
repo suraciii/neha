@@ -495,9 +495,16 @@ pub(super) async fn read_runs(
                 .push("chat_id = ")
                 .bind(query.chat)
                 .push(" AND bot_id = ")
-                .bind(query.bot)
-                .push(" AND subagent IS NULL AND origin = 'user' AND status IN (")
-                .push(TERMINAL_RUN_STATUSES)
+                .bind(query.bot);
+            if query.include_handoff_origins {
+                q.push(
+                    " AND subagent IS NULL AND quiet = 0 AND origin IN ('user', 'board_task', \
+                     'process_event', 'subagent_delivery') AND status IN (",
+                );
+            } else {
+                q.push(" AND subagent IS NULL AND origin = 'user' AND status IN (");
+            }
+            q.push(TERMINAL_RUN_STATUSES)
                 .push(") AND COALESCE(started_seq, seq) < ")
                 .bind(query.before_seq.as_i64());
             match query.thread {

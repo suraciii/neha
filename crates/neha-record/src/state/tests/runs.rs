@@ -5563,6 +5563,7 @@ fn legacy_failure_sentences_name_their_class_and_other_text_names_none() {
         RunFailureCode::RequestRejected,
         RunFailureCode::BudgetExceeded,
         RunFailureCode::QuotaExceeded,
+        RunFailureCode::Interrupted,
     ]
     .into_iter()
     .map(RunFailureCode::as_str)
@@ -5602,6 +5603,44 @@ fn legacy_failure_sentences_name_their_class_and_other_text_names_none() {
         "I could not answer: cannot verify Space spending quota right now; please try again later",
         "I could not answer: this Space enforces monthly spending limits, and Model \"\" has no \
          configured price; ask a Space Admin to set its price or mark it Free ($0) in Settings -> Models",
+        "",
+    ] {
+        assert_eq!(legacy_error_code(text), None, "{text}");
+    }
+}
+
+#[test]
+fn legacy_interrupted_sentences_name_interrupted_and_other_text_names_none() {
+    use crate::state::runs::{legacy_error_code, recorded_error_code};
+
+    for sentence in [
+        "I could not continue after the interruption: step 35's shell action never returned and cannot be verified.",
+        "I could not continue after the interruption: another action's result is unknown.",
+        "the Space stopped before the run finished: step 35's shell action never returned and cannot be verified",
+        "I stopped while an action was running. Its result is unknown: its recorded arguments cannot be read: bad json. I did not run it again.",
+    ] {
+        assert_eq!(
+            legacy_error_code(sentence),
+            Some("interrupted"),
+            "{sentence}"
+        );
+        assert_eq!(
+            recorded_error_code(None, Some(sentence)),
+            Some("interrupted".to_owned()),
+            "{sentence}"
+        );
+    }
+
+    for text in [
+        "I could not continue after the interruption: ",
+        "I could not continue after the interruption:    ",
+        "the Space stopped before the run finished: ",
+        "the Space stopped before the run finished:   ",
+        "I stopped while an action was running. Its result is unknown:  I did not run it again.",
+        "I stopped while an action was running. Its result is unknown: detail.",
+        "Earlier I saw: I could not continue after the interruption: something",
+        "我刚刚说 I could not continue after the interruption: something",
+        "The Space stopped before the run finished: something",
         "",
     ] {
         assert_eq!(legacy_error_code(text), None, "{text}");

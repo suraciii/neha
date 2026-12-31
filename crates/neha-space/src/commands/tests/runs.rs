@@ -14453,6 +14453,388 @@ async fn unattended_wake_mid_run_compaction_and_group_thread_stopped_isolation()
 }
 
 #[tokio::test]
+async fn interrupted_handoff_carries_unattended_origins_without_crossing_users() {
+    let (space, alice, bot, _chat, initial_run) = vault_recorder_space().await;
+    let bob = Id::new();
+    let group = Id::new();
+    let m_board = Id::new();
+    let m_proc = Id::new();
+    let m_anchor = Id::new();
+    let m_continue = Id::new();
+    let m_proc_continue = Id::new();
+    let m_next = Id::new();
+    let m_bob_continue = Id::new();
+    let r_board = Id::new();
+    let r_proc = Id::new();
+    let r_continue = Id::new();
+    let r_proc_continue = Id::new();
+    let r_cancel_proc = Id::new();
+    let r_next = Id::new();
+    let r_bob_continue = Id::new();
+    space
+        .record(
+            Id::new(),
+            "handoff-setup",
+            vec![
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({"run": initial_run, "status": "succeeded", "reply": null, "usage": null, "error": null}),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::UserJoined,
+                    Author::User(bob),
+                    json!({"display_name": "Bob", "is_admin": false}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupCreated,
+                    Author::User(alice),
+                    json!({"group": group, "name": "Shared", "owner": alice}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupMemberAdded,
+                    Author::User(alice),
+                    json!({"group": group, "member": {"kind": "user", "id": bob}, "added_by": alice}),
+                ),
+                EventDraft::new(
+                    EventKind::GroupMemberAdded,
+                    Author::User(alice),
+                    json!({"group": group, "member": {"kind": "bot", "id": bot}, "added_by": alice}),
+                ),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let mut board_events = vec![
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(alice),
+            json!({"message": m_board, "chat": group, "text": "finish the board task"}),
+        ),
+        EventDraft::new(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            json!({
+                "run": r_board,
+                "chat": group,
+                "bot": bot,
+                "command": Id::new(),
+                "message": m_board,
+                "origin": "board_task",
+            }),
+        )
+        .acting(alice),
+        EventDraft::new(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            json!({"run": r_board, "chat": group, "bot": bot, "command": Id::new(), "message": m_board}),
+        )
+        .acting(alice),
+    ];
+    for step in 1..=35_u32 {
+        let action = Id::new();
+        let (tool, arguments) = if step == 35 {
+            ("shell", json!({"command": "ls -d /data/workspaces/*"}))
+        } else {
+            ("read_file", json!({"path": format!("/ws/step-{step}.md")}))
+        };
+        board_events.push(
+            EventDraft::new(
+                EventKind::ActionStarted,
+                Author::Bot(bot),
+                json!({
+                    "action": action,
+                    "run": r_board,
+                    "step": step,
+                    "tool": tool,
+                    "arguments": arguments,
+                }),
+            )
+            .acting(alice),
+        );
+        if step != 35 {
+            board_events.push(
+                EventDraft::new(
+                    EventKind::ActionFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "action": action,
+                        "run": r_board,
+                        "step": step,
+                        "tool": tool,
+                        "status": "succeeded",
+                        "output": "ok",
+                    }),
+                )
+                .acting(alice),
+            );
+        }
+    }
+    board_events.extend([
+        EventDraft::new(
+            EventKind::RunFinished,
+            Author::Bot(bot),
+            json!({
+                "run": r_board,
+                "status": "failed",
+                "reply": null,
+                "usage": null,
+                "error": "the Space stopped before the run finished: step 35's shell action never returned and cannot be verified",
+                "error_code": "interrupted",
+            }),
+        )
+        .acting(alice),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(alice),
+            json!({"message": m_continue, "chat": group, "reply_to": m_board, "text": "继续"}),
+        ),
+        EventDraft::new(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            json!({"run": r_continue, "chat": group, "bot": bot, "command": Id::new(), "message": m_continue}),
+        )
+        .acting(alice),
+        EventDraft::new(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            json!({"run": r_continue, "chat": group, "bot": bot, "command": Id::new(), "message": m_continue}),
+        )
+        .acting(alice),
+    ]);
+    space
+        .record(Id::new(), "handoff-board", board_events, json!({}))
+        .await;
+
+    let mut proc_events = vec![
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(alice),
+            json!({"message": m_proc, "chat": group, "text": "process event task"}),
+        ),
+        EventDraft::new(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            json!({
+                "run": r_proc,
+                "chat": group,
+                "bot": bot,
+                "command": Id::new(),
+                "message": m_proc,
+                "origin": "process_event",
+            }),
+        )
+        .acting(alice),
+        EventDraft::new(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            json!({"run": r_proc, "chat": group, "bot": bot, "command": Id::new(), "message": m_proc}),
+        )
+        .acting(alice),
+    ];
+    let proc_action = Id::new();
+    proc_events.extend([
+        EventDraft::new(
+            EventKind::ActionStarted,
+            Author::Bot(bot),
+            json!({
+                "action": proc_action,
+                "run": r_proc,
+                "step": 1,
+                "tool": "shell",
+                "arguments": {"command": "echo pending"},
+            }),
+        )
+        .acting(alice),
+        EventDraft::new(
+            EventKind::RunFinished,
+            Author::Bot(bot),
+            json!({
+                "run": r_proc,
+                "status": "failed",
+                "reply": null,
+                "usage": null,
+                "error": "the Space stopped before the run finished: step 1's shell action never returned and cannot be verified",
+                "error_code": "interrupted",
+            }),
+        )
+        .acting(alice),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(alice),
+            json!({"message": m_proc_continue, "chat": group, "reply_to": m_proc, "text": "继续"}),
+        ),
+        EventDraft::new(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            json!({"run": r_proc_continue, "chat": group, "bot": bot, "command": Id::new(), "message": m_proc_continue}),
+        )
+        .acting(alice),
+        EventDraft::new(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            json!({"run": r_proc_continue, "chat": group, "bot": bot, "command": Id::new(), "message": m_proc_continue}),
+        )
+        .acting(alice),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(alice),
+            json!({"message": m_anchor, "chat": group, "text": "human anchor"}),
+        ),
+        EventDraft::new(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            json!({
+                "run": r_cancel_proc,
+                "chat": group,
+                "bot": bot,
+                "command": Id::new(),
+                "message": m_anchor,
+                "origin": "process_event",
+            }),
+        )
+        .acting(alice),
+        EventDraft::new(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            json!({"run": r_cancel_proc, "chat": group, "bot": bot, "command": Id::new(), "message": m_anchor}),
+        )
+        .acting(alice),
+        EventDraft::new(
+            EventKind::RunFinished,
+            Author::Bot(bot),
+            json!({"run": r_cancel_proc, "status": "cancelled", "reply": null, "usage": null, "error": null}),
+        )
+        .acting(alice),
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(alice),
+            json!({"message": m_next, "chat": group, "reply_to": m_anchor, "text": "next request"}),
+        ),
+        EventDraft::new(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            json!({"run": r_next, "chat": group, "bot": bot, "command": Id::new(), "message": m_next}),
+        )
+        .acting(alice),
+        EventDraft::new(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            json!({"run": r_next, "chat": group, "bot": bot, "command": Id::new(), "message": m_next}),
+        )
+        .acting(alice),
+    ]);
+    space
+        .record(Id::new(), "handoff-proc", proc_events, json!({}))
+        .await;
+
+    let bob_events = vec![
+        EventDraft::new(
+            EventKind::MessageAdded,
+            Author::User(bob),
+            json!({"message": m_bob_continue, "chat": group, "reply_to": m_board, "text": "bob says continue"}),
+        ),
+        EventDraft::new(
+            EventKind::RunQueued,
+            Author::Bot(bot),
+            json!({"run": r_bob_continue, "chat": group, "bot": bot, "command": Id::new(), "message": m_bob_continue}),
+        )
+        .acting(bob),
+        EventDraft::new(
+            EventKind::RunStarted,
+            Author::Bot(bot),
+            json!({"run": r_bob_continue, "chat": group, "bot": bot, "command": Id::new(), "message": m_bob_continue}),
+        )
+        .acting(bob),
+    ];
+    space
+        .record(Id::new(), "handoff-bob", bob_events, json!({}))
+        .await;
+
+    let store = space.plane.store.as_ref();
+    let state = &space.plane.state;
+    let board_snapshot = {
+        let (snapshot, _guard) = neha_bot::run::load_history_snapshot(store, state, r_continue)
+            .await
+            .unwrap();
+        snapshot
+    };
+    let board_ctx =
+        neha_bot::run::load_interrupted_context(store.backend(), &board_snapshot, None).await;
+    let (_, handoff) = board_ctx
+        .failed_handoff
+        .expect("a board_task interrupted run hands off to the same acting User");
+    assert!(
+        handoff.contains(neha_bot::run::INTERRUPTED_HANDOFF_PREFIX),
+        "{handoff}"
+    );
+    assert!(handoff.contains("failed (interrupted)"), "{handoff}");
+    assert!(handoff.contains("showing last 12"), "{handoff}");
+    assert!(handoff.contains("shell (unknown)"), "{handoff}");
+    assert!(
+        handoff.contains(
+            "Interrupted by a service restart; any trailing (unknown) action never returned"
+        ),
+        "{handoff}"
+    );
+    assert!(
+        handoff.contains("inspect the current state before re-running side-effecting commands"),
+        "{handoff}"
+    );
+    assert!(handoff.contains("never NO_REPLY"), "{handoff}");
+
+    let proc_snapshot = {
+        let (snapshot, _guard) =
+            neha_bot::run::load_history_snapshot(store, state, r_proc_continue)
+                .await
+                .unwrap();
+        snapshot
+    };
+    let proc_ctx =
+        neha_bot::run::load_interrupted_context(store.backend(), &proc_snapshot, None).await;
+    let (_, proc_handoff) = proc_ctx
+        .failed_handoff
+        .expect("a process_event interrupted run hands off to the same acting User");
+    assert!(
+        proc_handoff.contains("failed (interrupted)"),
+        "{proc_handoff}"
+    );
+    assert!(proc_handoff.contains("shell (unknown)"), "{proc_handoff}");
+    assert!(proc_handoff.contains("never NO_REPLY"), "{proc_handoff}");
+
+    let next_snapshot = {
+        let (snapshot, _guard) = neha_bot::run::load_history_snapshot(store, state, r_next)
+            .await
+            .unwrap();
+        snapshot
+    };
+    let next_ctx =
+        neha_bot::run::load_interrupted_context(store.backend(), &next_snapshot, None).await;
+    assert!(
+        next_ctx.stopped_message_seqs.is_empty(),
+        "a cancelled process_event never marks its human anchor as stopped: {:?}",
+        next_ctx.stopped_message_seqs
+    );
+    assert!(next_ctx.failed_handoff.is_none());
+
+    let bob_snapshot = {
+        let (snapshot, _guard) = neha_bot::run::load_history_snapshot(store, state, r_bob_continue)
+            .await
+            .unwrap();
+        snapshot
+    };
+    let bob_ctx =
+        neha_bot::run::load_interrupted_context(store.backend(), &bob_snapshot, None).await;
+    assert!(
+        bob_ctx.failed_handoff.is_none(),
+        "Bob never inherits Alice's interrupted board_task handoff: {:?}",
+        bob_ctx.failed_handoff
+    );
+}
+
+#[tokio::test]
 async fn compacted_history_recall_reads_only_the_summary_span_and_attaches_to_the_last_user_turn() {
     let (space, owner, bot, chat, initial_run) = vault_recorder_space().await;
     space

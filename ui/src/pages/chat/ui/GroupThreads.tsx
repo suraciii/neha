@@ -18,6 +18,13 @@ import {
   type TaskLiveActivity,
   WAITING_KIND_KEYS,
 } from "@/shared/lib/domain";
+import {
+  budgetFailureCopy,
+  failureCodeOf,
+  failureKey,
+  quotaFailureKey,
+  quotaFailureOf,
+} from "@/shared/lib/errors";
 import { dateTimeLabel, dayLabel, isToday, plainPreview, timeOfDay } from "@/shared/lib/format";
 import Avatar from "@/shared/ui/Avatar";
 import Banner from "@/shared/ui/Banner";
@@ -345,14 +352,26 @@ export default function GroupThreads(props: GroupThreadsProps) {
     if (Number.isNaN(date.getTime())) return "";
     return isToday(date) ? timeOfDay(value) : dayLabel(value, locale());
   };
+  const localizedPreview = (raw: string) => {
+    const quota = quotaFailureOf(undefined, raw);
+    if (quota !== null) return t(quotaFailureKey(quota, false));
+    const code = failureCodeOf(undefined, raw);
+    if (code === "budget_exceeded") {
+      const copy = budgetFailureCopy(raw, locale());
+      return t(copy.key, copy.params);
+    }
+    if (code !== null) return t(failureKey(code));
+    return raw;
+  };
   const rowTitle = (summary: ThreadSummary) =>
-    boundTask(summary.thread.id)?.title?.trim() || plainPreview(summary.thread.preview);
+    boundTask(summary.thread.id)?.title?.trim() ||
+    plainPreview(localizedPreview(summary.thread.preview));
   const waitingPrompt = (summary: ThreadSummary): string => {
     const entry = waitingEntry(summary.thread.id);
     if (entry === undefined) return "";
     const prompt = entry.prompt?.trim();
     if (prompt) return prompt;
-    return plainPreview(summary.thread.latest?.preview ?? "").trim();
+    return plainPreview(localizedPreview(summary.thread.latest?.preview ?? "")).trim();
   };
   const authorName = (author: Author) =>
     author.kind === "bot"
@@ -428,7 +447,9 @@ export default function GroupThreads(props: GroupThreadsProps) {
       draft ? t("group.threads.draft") : "",
       runningCoding(id) > 0 ? t("chat.coding.count", { count: runningCoding(id) }) : "",
       rowTitle(summary),
-      plainPreview(last.preview),
+      // The accessible row label carries the same localized preview as the
+      // visible latest line, so screen readers never hear the raw failure text.
+      plainPreview(localizedPreview(last.preview)),
     ].filter((part) => part !== "");
     return parts.join(" · ");
   }
@@ -464,7 +485,7 @@ export default function GroupThreads(props: GroupThreadsProps) {
       activity() === "failed" &&
       task()?.state !== "failed";
     const previewText = () => {
-      const text = plainPreview(last().preview).trim();
+      const text = plainPreview(localizedPreview(last().preview)).trim();
       if (text) return text;
       return summary.thread.reply_count === 0 ? t("group.directory.noReplies") : "";
     };

@@ -15500,6 +15500,11 @@ async fn conversation_user_runs_and_run_input_messages<F: ContractFixture>() {
     let r_active = Id::new();
     let r_subagent = Id::new();
     let subagent = Id::new();
+    let r_board_task = Id::new();
+    let r_delivery = Id::new();
+    let r_automation = Id::new();
+    let r_quiet = Id::new();
+    let a_board = Id::new();
 
     fixture
         .store
@@ -15876,7 +15881,122 @@ async fn conversation_user_runs_and_run_input_messages<F: ContractFixture>() {
         ))
         .await
         .unwrap();
+    let third_append = fixture
+        .store
+        .append(AppendRequest::new(
+            Id::new(),
+            "conv-user-runs:handoff-origins",
+            vec![
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({"run": r_delivery, "chat": group, "bot": bot, "command": Id::new(), "message": root_msg, "origin": "subagent_delivery"}),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({"run": r_delivery, "chat": group, "bot": bot, "command": Id::new(), "message": root_msg}),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({"run": r_delivery, "status": "succeeded", "reply": null, "usage": null, "error": null}),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({"run": r_board_task, "chat": group, "bot": bot, "command": Id::new(), "message": root_msg, "origin": "board_task"}),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({"run": r_board_task, "chat": group, "bot": bot, "command": Id::new(), "message": root_msg}),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::ActionStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "action": a_board,
+                        "run": r_board_task,
+                        "step": 1,
+                        "tool": "read_file",
+                        "arguments": {"path": "/ws/board.md"},
+                    }),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::ActionFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "action": a_board,
+                        "run": r_board_task,
+                        "step": 1,
+                        "tool": "read_file",
+                        "status": "succeeded",
+                        "output": "ok",
+                    }),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({
+                        "run": r_board_task,
+                        "status": "failed",
+                        "reply": null,
+                        "usage": null,
+                        "error": "the Space stopped before the run finished: step 35's shell action never returned and cannot be verified",
+                        "error_code": "interrupted",
+                    }),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({"run": r_automation, "chat": group, "bot": bot, "command": Id::new(), "message": root_msg, "origin": "automation"}),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({"run": r_automation, "chat": group, "bot": bot, "command": Id::new(), "message": root_msg}),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({"run": r_automation, "status": "failed", "reply": null, "usage": null, "error": "automation failed"}),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({"run": r_quiet, "chat": group, "bot": bot, "command": Id::new(), "message": root_msg, "quiet": true}),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({"run": r_quiet, "chat": group, "bot": bot, "command": Id::new(), "message": root_msg}),
+                )
+                .acting(alice),
+                EventDraft::new(
+                    EventKind::RunFinished,
+                    Author::Bot(bot),
+                    json!({"run": r_quiet, "status": "failed", "reply": null, "usage": null, "error": "quiet failed"}),
+                )
+                .acting(alice),
+            ],
+        ))
+        .await
+        .unwrap();
     let max_seq = second_append.last_seq;
+    let handoff_max_seq = third_append.last_seq;
     fixture.rebuild_projections().await;
     let reader = fixture.store.reader();
 
@@ -15892,6 +16012,7 @@ async fn conversation_user_runs_and_run_input_messages<F: ContractFixture>() {
             acting: None,
             before_seq: max_seq,
             limit: 10,
+            include_handoff_origins: false,
         })
         .await
         .unwrap();
@@ -15915,6 +16036,7 @@ async fn conversation_user_runs_and_run_input_messages<F: ContractFixture>() {
             acting: Some(alice),
             before_seq: max_seq,
             limit: 10,
+            include_handoff_origins: false,
         })
         .await
         .unwrap();
@@ -15937,6 +16059,7 @@ async fn conversation_user_runs_and_run_input_messages<F: ContractFixture>() {
             acting: None,
             before_seq: after_alice_failed_seq,
             limit: 10,
+            include_handoff_origins: false,
         })
         .await
         .unwrap();
@@ -15945,6 +16068,43 @@ async fn conversation_user_runs_and_run_input_messages<F: ContractFixture>() {
         vec![r_alice_failed]
     );
     assert_eq!(before_bob.runs[0].action_tools.len(), 1);
+
+    // `include_handoff_origins: true` widens the scan to same-Thread unattended
+    // handoff origins (`board_task`, `process_event`, `subagent_delivery`) while
+    // still excluding `quiet`, `subagent`, `automation`, sibling Threads, and
+    // active Runs. The newest included Failed Run still loads its action_tools.
+    let with_handoffs = reader
+        .conversation_user_runs(ConversationUserRunsQuery {
+            chat: group,
+            bot,
+            thread: Some(root_msg),
+            acting: None,
+            before_seq: handoff_max_seq,
+            limit: 10,
+            include_handoff_origins: true,
+        })
+        .await
+        .unwrap();
+    assert_eq!(
+        with_handoffs
+            .runs
+            .iter()
+            .map(|s| s.run.id)
+            .collect::<Vec<_>>(),
+        vec![
+            r_board_task,
+            r_delivery,
+            r_bob_cancelled,
+            r_proc_event,
+            r_alice_failed,
+        ],
+        "handoff origins join the Thread history while quiet, automation, subagent, sibling-thread, and active runs stay out"
+    );
+    assert_eq!(with_handoffs.runs[0].action_tools.len(), 1);
+    assert_eq!(
+        with_handoffs.runs[0].action_tools[0].path.as_deref(),
+        Some("/ws/board.md")
+    );
 
     // `RunInputMessages` returns both answered Question messages and steered
     // messages across multiple Runs in one read, ignoring skipped Questions and
