@@ -214,5 +214,5 @@ export function createHistoryDialog({
     if (recorded()) history.replaceState(withoutMarker(), "");
   });
 
-  return { open, show, close, leave, dismiss };
+  return { open, show, close, leave, dismiss, recorded };
 }

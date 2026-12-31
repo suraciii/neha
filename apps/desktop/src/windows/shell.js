@@ -71,6 +71,20 @@ function createWindowShell({ ctx, electron, lib, state, permissions, api }) {
     window.on("hide", () => ctx.spaceMonitor?.setForeground(false));
     window.on("minimize", () => ctx.spaceMonitor?.setForeground(false));
     window.on("resize", () => ctx.layout());
+    // Windows and Linux deliver mouse and trackpad back/forward commands here;
+    // macOS delivers a horizontal three-finger swipe. Both use the same guarded
+    // Space history helper as the menu shortcuts.
+    window.on("app-command", (event, command) => {
+      if (command === "browser-backward") {
+        if (api.goBack?.()) event.preventDefault?.();
+      } else if (command === "browser-forward") {
+        if (api.goForward?.()) event.preventDefault?.();
+      }
+    });
+    window.on("swipe", (_event, direction) => {
+      if (direction === "left") api.goForward?.();
+      else if (direction === "right") api.goBack?.();
+    });
     // macOS Hide (Cmd+H) and app-level hides reach the window here rather than
     // through the close path, so dictation still stops and releases the mic.
     window.on("hide", api.notifyWindowHidden);

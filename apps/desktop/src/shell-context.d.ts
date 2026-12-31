@@ -264,6 +264,8 @@ export interface ShellContext {
   ) => WebContentsView;
   createWindow: () => void;
   evictBeyondCap: () => void;
+  goBack: () => boolean;
+  goForward: () => boolean;
   isAllowedExternalLink: (value: unknown) => boolean;
   layout: () => void;
   liveView: <T>(view: T | null | undefined) => T | null;

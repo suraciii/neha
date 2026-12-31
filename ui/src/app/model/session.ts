@@ -182,7 +182,7 @@ export function createSession(deps: SessionDeps) {
     if (shellState.providers.length === 0 || !shellState.models.some((model) => model.is_default)) {
       void deps.chatRuntime.loadVendors();
     }
-    if (deps.isMobile() && deps.chatRuntime.shouldRestoreScreen()) await deps.restoreScreen();
+    if (deps.chatRuntime.shouldRestoreScreen()) await deps.restoreScreen();
   }
 
   /** Reads the workspace again after a failed read. */

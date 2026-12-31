@@ -1594,6 +1594,14 @@ export class FakeCommands {
       case "model_set":
       case "model_reset":
         return providerCommand(space, emit, ensureInitialBot, name, args);
+      case "entity_resolve": {
+        const asked = (args ?? {}) as { items?: Array<{ id: string; kind?: string }> };
+        const resolved = (asked.items ?? []).flatMap((item) => {
+          const entity = space.resolvedEntities[`${item.kind ?? ""}:${item.id}`];
+          return entity ? [structuredClone(entity)] : [];
+        });
+        return { resolved } satisfies CommandResultMap["entity_resolve"];
+      }
       default: {
         // These commands exist in the wire contract but no browser scenario
         // needs yet. A newly generated command reaches this branch too, and
@@ -1631,7 +1639,6 @@ export class FakeCommands {
           | "skill_draft_confirm"
           | "skill_draft_dismiss"
           | "skill_save_undo"
-          | "entity_resolve"
           | "task_complete";
         const unsupported: UnsupportedCommandName = name;
         throw new Error(`the fake Space cannot answer ${unsupported}`);

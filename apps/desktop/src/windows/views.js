@@ -7,6 +7,13 @@ const { WINDOW_HIDDEN_SCRIPT } = require("./policies");
 /**
  * @typedef {import("./policies").SpaceEntry} SpaceEntry
  * @typedef {import("./policies").ViewLike} ViewLike
+ * @typedef {{
+ *   getActiveIndex?: () => number,
+ *   getEntryAtIndex?: (index: number) => { url?: unknown } | null | undefined,
+ *   length?: (() => number) | number,
+ *   goBack?: () => void,
+ *   goForward?: () => void,
+ * }} SpaceNavigationHistory
  */
 
 /**
@@ -585,6 +592,125 @@ function createWindowViews({ ctx, electron, lib, state, permissions, errors, con
     return entry ? entry.view : null;
   }
 
+  /**
+   * The http(s) origin of a Space page address, or null for anything else.
+   * @param {unknown} value
+   * @returns {string | null}
+   */
+  function spaceHttpOrigin(value) {
+    if (typeof value !== "string" || value.trim() === "") return null;
+    let parsed;
+    try {
+      parsed = new URL(value);
+    } catch {
+      return null;
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    return parsed.origin === "null" ? null : parsed.origin;
+  }
+
+  /**
+   * The origin the active Space page is on. The live page URL is authoritative;
+   * an empty URL falls back to the Space entry's own address.
+   * @param {import("electron").WebContents} contents
+   * @param {SpaceEntry} entry
+   * @returns {string | null}
+   */
+  function currentSpaceOrigin(contents, entry) {
+    const current = typeof contents.getURL === "function" ? contents.getURL() : "";
+    if (typeof current === "string" && current.trim() !== "") return spaceHttpOrigin(current);
+    return spaceHttpOrigin(entry?.origin) ?? spaceHttpOrigin(entry?.key);
+  }
+
+  /**
+   * Whether a history entry is an ordinary same-origin Space SPA page the
+   * shell may return to. The strict pathname allowlist keeps auth, login,
+   * console, and every other entry out of Space history navigation.
+   * @param {unknown} value
+   * @param {string} origin
+   * @returns {boolean}
+   */
+  function spaceHistoryTargetAllowed(value, origin) {
+    if (typeof value !== "string" || value.trim() === "") return false;
+    let parsed;
+    try {
+      parsed = new URL(value);
+    } catch {
+      return false;
+    }
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
+    if (parsed.username !== "" || parsed.password !== "") return false;
+    if (parsed.origin !== origin) return false;
+    return (
+      parsed.pathname === "/" ||
+      parsed.pathname === "/settings" ||
+      parsed.pathname.startsWith("/settings/")
+    );
+  }
+
+  /**
+   * Moves the active Space view's web history one entry back or forward only
+   * when the target entry is an ordinary same-origin Space SPA page. Launcher,
+   * root, error, and trusted pages never move; an out-of-range or disallowed
+   * target leaves the history untouched and returns false.
+   * @param {-1 | 1} delta
+   * @returns {boolean}
+   */
+  function navigateSpaceHistory(delta) {
+    if (ctx.errorTarget) return false;
+    if (ctx.rootActive) return false;
+    if (ctx.activeKey === null || ctx.activeKey === ctx.LAUNCHER_KEY) return false;
+    const entry = ctx.spaces.get(ctx.activeKey);
+    const view = activeView();
+    if (!entry || !view || view !== entry.view) return false;
+    const live = liveView(view);
+    if (!live) return false;
+    const contents = live.webContents;
+    if (!contents || contents.isDestroyed?.()) return false;
+    const history = /** @type {SpaceNavigationHistory | null | undefined} */ (
+      /** @type {unknown} */ (contents.navigationHistory)
+    );
+    if (!history) return false;
+    const navigate = delta < 0 ? history.goBack : history.goForward;
+    if (typeof navigate !== "function") return false;
+    const getActiveIndex = history.getActiveIndex;
+    const getEntryAtIndex = history.getEntryAtIndex;
+    if (typeof getActiveIndex !== "function" || typeof getEntryAtIndex !== "function") {
+      return false;
+    }
+    const activeIndex = getActiveIndex.call(history);
+    if (typeof activeIndex !== "number" || !Number.isInteger(activeIndex) || activeIndex < 0) {
+      return false;
+    }
+    const length = typeof history.length === "function" ? history.length() : history.length;
+    if (typeof length !== "number" || !Number.isInteger(length) || length <= 0) return false;
+    const targetIndex = activeIndex + delta;
+    if (targetIndex <= -1 || targetIndex >= length) return false;
+    let target;
+    try {
+      target = getEntryAtIndex.call(history, targetIndex);
+    } catch {
+      return false;
+    }
+    const targetUrl = target?.url;
+    if (typeof targetUrl !== "string" || targetUrl.trim() === "") return false;
+    const origin = currentSpaceOrigin(contents, entry);
+    if (origin === null) return false;
+    if (!spaceHistoryTargetAllowed(targetUrl, origin)) return false;
+    navigate.call(history);
+    return true;
+  }
+
+  /** @returns {boolean} */
+  function goBack() {
+    return navigateSpaceHistory(-1);
+  }
+
+  /** @returns {boolean} */
+  function goForward() {
+    return navigateSpaceHistory(1);
+  }
+
   /** Shows one view alone, in front of the picker.
    * @param {ViewLike} view
    */
@@ -668,6 +794,8 @@ function createWindowViews({ ctx, electron, lib, state, permissions, errors, con
     allViews,
     attach,
     createView,
+    goBack,
+    goForward,
     liveView,
     navigationAllowed,
     notePage,

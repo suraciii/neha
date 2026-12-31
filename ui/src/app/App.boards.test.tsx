@@ -784,6 +784,8 @@ describe("standalone Board shell routing and coordination", () => {
     release();
     await drain();
     inflightView.unmount();
+    // The second client is a fresh visit rather than a reload of the Board.
+    history.replaceState(null, "", "/");
 
     // Case 2: board_list failed -> snapshot resolves Board name, then revocation drops it.
     space.refuse.board_list = new ProtocolError("unavailable", "Board list unavailable");

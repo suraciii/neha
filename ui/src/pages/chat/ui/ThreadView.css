@@ -57,6 +57,38 @@
     height: 18px;
   }
 
+  .thread-view__origin-back {
+    flex: none;
+    color: var(--ink-2);
+  }
+
+  .thread-view__origin-text {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+    min-width: 0;
+  }
+
+  .thread-view__origin-name {
+    max-width: 120px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  @container (max-width: 359px) {
+    .thread-view__origin-name {
+      display: none;
+    }
+  }
+
+  .thread-view__group-link {
+    flex: 0 1 auto;
+    min-width: 0;
+    min-height: var(--h-ctl-lg);
+    justify-content: flex-start;
+  }
+
   .thread-view__status {
     flex: none;
     color: var(--ink-4);

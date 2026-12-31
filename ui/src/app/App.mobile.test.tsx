@@ -585,12 +585,17 @@ describe("the mobile client", () => {
     });
     const view = renderApp();
 
+    const before = history.length;
     await waitFor(() => expect(isDetailOpen(view)).toBe(true));
-    expect(history.state?.chat ?? null).toBeNull();
+    // A wide window anchors its default Chat as the bottom history step, so
+    // narrowing keeps that same entry without growing the stack.
+    expect(history.state?.chat).toBe(space.chat.id);
+    expect(history.length).toBe(before);
 
     narrow = true;
     for (const listener of listeners) listener({ matches: true });
     await waitFor(() => expect(history.state?.chat).toBe(space.chat.id));
+    expect(history.length).toBe(before);
   });
 
   it("closes the sheet from the phone's history as its Close control does", async () => {

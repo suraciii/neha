@@ -58,6 +58,8 @@ function connectPhoneItem(copy, remoteAccess, onClick) {
  *   onAddSpace?: () => void,
  *   onReload?: () => void,
  *   onClearCacheAndReload?: () => void,
+ *   onBack?: () => void,
+ *   onForward?: () => void,
  *   onOpenLogsFolder?: () => void,
  *   onRemoteAccessSettings?: () => void,
  *   onConnectPhone?: () => void,
@@ -95,6 +97,8 @@ function buildMenuTemplate({
   onAddSpace,
   onReload,
   onClearCacheAndReload,
+  onBack,
+  onForward,
   onOpenLogsFolder,
   onRemoteAccessSettings,
   onConnectPhone,
@@ -214,10 +218,34 @@ function buildMenuTemplate({
       : [];
 
   /** @type {import("electron").MenuItemConstructorOptions[]} */
+  const historyItems = [
+    ...(typeof onBack === "function"
+      ? [
+          {
+            label: copy.menuBack,
+            accelerator: platform === "darwin" ? "Command+[" : "Alt+Left",
+            click: onBack,
+          },
+        ]
+      : []),
+    ...(typeof onForward === "function"
+      ? [
+          {
+            label: copy.menuForward,
+            accelerator: platform === "darwin" ? "Command+]" : "Alt+Right",
+            click: onForward,
+          },
+        ]
+      : []),
+  ];
+  /** @type {import("electron").MenuItemConstructorOptions[]} */
   const reloadItems =
-    typeof onReload === "function" || typeof onClearCacheAndReload === "function"
+    historyItems.length > 0 ||
+    typeof onReload === "function" ||
+    typeof onClearCacheAndReload === "function"
       ? [
           { type: "separator" },
+          ...historyItems,
           ...(typeof onReload === "function"
             ? [{ label: copy.menuReload, accelerator: "CommandOrControl+R", click: onReload }]
             : []),

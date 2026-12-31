@@ -9,6 +9,39 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Approval, Group, Message } from "@/shared/api";
 import { pageOf, serveFiles, space } from "@/test/fakeSpace";
 import {
+  boardFixture,
+  chatNameText,
+  clickPageCard,
+  clickThreadLink,
+  dispatchPageLink,
+  draftValue,
+  goBack,
+  groupOf,
+  installNotificationBridge,
+  messageOf,
+  openGroupThreads,
+  openScout,
+  openSearch,
+  pageCardMessage,
+  resolveThread,
+  resultOf,
+  searchDialog,
+  searchRows,
+  seedGroupThread,
+  summaryOf,
+  T1,
+  T2,
+  T3,
+  taskFixture,
+  threadPane,
+  typeDraft,
+  typeSearch,
+  waitForChatName,
+  waitForRoster,
+  waitForThreadHeading,
+} from "@/test/threadNavigation";
+import {
+  desktop,
   drain,
   element,
   mobile,
@@ -302,6 +335,9 @@ describe("App Groups", () => {
     );
     expect(screen.getByRole("heading", { name: "Select a Chat to open it." })).toBeTruthy();
     owned.unmount();
+    // A fresh client starts from a blank entry; the first client's history
+    // entry would otherwise be restored as a reload would.
+    history.replaceState(null, "", "/");
 
     const joined: Group = {
       ...groupFixture(),
@@ -755,5 +791,957 @@ describe("Group conversation cache", () => {
     } finally {
       release();
     }
+  });
+});
+
+describe("Thread back navigation across containers", () => {
+  it("returns from a Thread link to the draft-bearing Chat in one Back on a phone", async () => {
+    mobile();
+    space.groups = [groupOf("g1", "Launch")];
+    space.groupThreads = [];
+    seedGroupThread("g1", T1, "Linked thread root");
+    resolveThread(T1, "Topic title");
+    space.messages = [messageOf("m-link", "h1", `[Topic title](neha:thread/${T1})`)];
+
+    const view = await openScout();
+    typeDraft(view, "keep my draft");
+    await clickThreadLink(view, "Topic title");
+
+    expect(history.state).toMatchObject({
+      chat: "g1",
+      nehaOverlay: { kind: "thread", thread: T1 },
+      nehaNavOrigin: { kind: "chat", label: "Scout" },
+    });
+    const back = view.getByRole("button", { name: "Back to Scout" });
+    flush(() => fireEvent.click(back));
+    await waitForChatName(view, "Scout");
+    await waitFor(() => expect(view.container.querySelector("#thread-pane")).toBeNull());
+    expect(draftValue(view)).toBe("keep my draft");
+    expect(history.state?.chat).toBe("h1");
+
+    await goBack();
+    await waitForRoster(view);
+    expect(history.state?.chat ?? null).toBeNull();
+    expect(rosterRow(view, "Scout")).toBeTruthy();
+  });
+
+  it("returns from a desktop Thread link to the Chat with the draft and its origin label", async () => {
+    desktop();
+    space.groups = [groupOf("g1", "Launch")];
+    space.groupThreads = [];
+    seedGroupThread("g1", T1, "Linked thread root");
+    resolveThread(T1, "Topic title");
+    space.messages = [messageOf("m-link", "h1", `[Topic title](neha:thread/${T1})`)];
+
+    const view = await openScout();
+    typeDraft(view, "desktop draft");
+    await clickThreadLink(view, "Topic title");
+
+    const originBack = view.getByRole("button", { name: "Back to Scout" });
+    expect(originBack.textContent).toContain("Back to");
+    expect(originBack.textContent).toContain("Scout");
+    flush(() => fireEvent.click(originBack));
+    await waitForChatName(view, "Scout");
+    await waitFor(() => expect(view.container.querySelector("#thread-pane")).toBeNull());
+    expect(draftValue(view)).toBe("desktop draft");
+    expect(history.state?.chat).toBe("h1");
+  });
+
+  it("walks a multi-hop Thread chain back step by step and forward again", async () => {
+    desktop();
+    space.groups = [groupOf("g1", "Launch"), groupOf("g2", "Ops")];
+    space.groupThreads = [];
+    resolveThread(T1, "Topic one", "g1");
+    resolveThread(T2, "Topic two", "g1");
+    resolveThread(T3, "Topic three", "g2");
+    seedGroupThread("g1", T1, "Root one", [
+      messageOf("r-one", "g1", "", {
+        thread_id: T1,
+        card: {
+          kind: "task_ref",
+          input: { task: "task-two", group: "g1", thread: T2, title: "Go to two", state: "draft" },
+        } as Message["card"],
+      }),
+    ]);
+    seedGroupThread("g1", T2, "Root two", [
+      messageOf("r-two", "g1", "", {
+        thread_id: T2,
+        card: {
+          kind: "task_ref",
+          input: {
+            task: "task-three",
+            group: "g2",
+            thread: T3,
+            title: "Go to three",
+            state: "draft",
+          },
+        } as Message["card"],
+      }),
+    ]);
+    seedGroupThread("g2", T3, "Root three");
+    space.messages = [messageOf("m-link", "h1", `[Topic one](neha:thread/${T1})`)];
+
+    const view = await openScout();
+    await clickThreadLink(view, "Topic one");
+    expect(history.state).toMatchObject({
+      chat: "g1",
+      nehaOverlay: { kind: "thread", thread: T1 },
+    });
+
+    const openInThread = async (title: string) => {
+      const buttonInThread = await waitFor(() => {
+        const found = within(threadPane(view)).getByRole<HTMLButtonElement>("button", {
+          name: "Open Thread",
+        });
+        if (!found.closest(`[data-task-ref]`)) throw new Error("no task_ref in thread");
+        return found;
+      });
+      void title;
+      flush(() => fireEvent.click(buttonInThread));
+    };
+    await waitFor(() => expect(threadPane(view).textContent).toContain("Go to two"));
+    await openInThread("Go to two");
+    await waitFor(() => expect(threadPane(view).textContent).toContain("Go to three"));
+    expect(history.state).toMatchObject({
+      chat: "g1",
+      nehaOverlay: { kind: "thread", thread: T2 },
+      nehaNavOrigin: { kind: "thread" },
+    });
+    await openInThread("Go to three");
+    await waitForChatName(view, "Ops");
+    await waitFor(() => expect(threadPane(view).textContent).toContain("Root three"));
+    expect(history.state).toMatchObject({
+      chat: "g2",
+      nehaOverlay: { kind: "thread", thread: T3 },
+      nehaNavOrigin: { kind: "thread" },
+    });
+
+    await goBack();
+    await waitForChatName(view, "Launch");
+    await waitFor(() => expect(threadPane(view).textContent).toContain("Go to three"));
+    expect(history.state).toMatchObject({
+      chat: "g1",
+      nehaOverlay: { kind: "thread", thread: T2 },
+    });
+
+    await goBack();
+    await waitFor(() => expect(threadPane(view).textContent).toContain("Go to two"));
+    expect(history.state).toMatchObject({
+      chat: "g1",
+      nehaOverlay: { kind: "thread", thread: T1 },
+    });
+
+    await goBack();
+    await waitForChatName(view, "Scout");
+    await waitFor(() => expect(view.container.querySelector("#thread-pane")).toBeNull());
+    expect(history.state?.chat).toBe("h1");
+    expect(history.state?.nehaOverlay).toBeUndefined();
+
+    history.forward();
+    await waitFor(() => expect(threadPane(view).textContent).toContain("Go to two"));
+    expect(history.state).toMatchObject({
+      chat: "g1",
+      nehaOverlay: { kind: "thread", thread: T1 },
+    });
+    history.forward();
+    await waitFor(() => expect(threadPane(view).textContent).toContain("Go to three"));
+    expect(history.state).toMatchObject({
+      chat: "g1",
+      nehaOverlay: { kind: "thread", thread: T2 },
+    });
+  });
+
+  it("keeps a Group's own Threads tab and focus on phone Back", async () => {
+    mobile();
+    space.groups = [groupOf("g1", "Launch")];
+    space.groupThreads = [];
+    seedGroupThread("g1", T1, "Row thread one");
+    seedGroupThread("g1", T2, "Row thread two");
+
+    const view = await openScout();
+    flush(() => fireEvent.click(rosterRow(view, "Launch")));
+    await waitForChatName(view, "Launch");
+    const directory = await openGroupThreads(view);
+    const row = await waitFor(() => {
+      const found = directory.querySelector<HTMLButtonElement>(`[data-thread-id="${T1}"]`);
+      if (!found) throw new Error("no thread row");
+      return found;
+    });
+    flush(() => fireEvent.click(row));
+    await waitFor(() => expect(view.container.querySelector("#thread-pane")).toBeTruthy());
+
+    await goBack();
+    await waitFor(() => expect(view.container.querySelector("#thread-pane")).toBeNull());
+    expect(view.container.querySelector('[aria-label="Threads of Launch"]')).toBeTruthy();
+    expect(document.activeElement?.getAttribute("data-thread-id")).toBe(T1);
+  });
+
+  it("replaces instead of stacking when a desktop sidebar switches Threads", async () => {
+    desktop();
+    space.groups = [groupOf("g1", "Launch")];
+    space.groupThreads = [];
+    seedGroupThread("g1", T1, "Sidebar thread one");
+    seedGroupThread("g1", T2, "Sidebar thread two");
+
+    const view = await openScout();
+    flush(() => fireEvent.click(rosterRow(view, "Launch")));
+    await waitForChatName(view, "Launch");
+    const directory = await openGroupThreads(view);
+    const steps = history.length;
+    const rowOne = await waitFor(() => {
+      const found = directory.querySelector<HTMLButtonElement>(`[data-thread-id="${T1}"]`);
+      if (!found) throw new Error("no first thread row");
+      return found;
+    });
+    flush(() => fireEvent.click(rowOne));
+    await waitFor(() => expect(threadPane(view).textContent).toContain("Sidebar thread one"));
+    expect(history.length).toBe(steps);
+    expect(history.state?.nehaOverlay).toMatchObject({ kind: "thread", thread: T1 });
+    await drain();
+
+    const rowTwo = await waitFor(() => {
+      const found = view.container.querySelector<HTMLButtonElement>(`[data-thread-id="${T2}"]`);
+      if (!found) throw new Error("no second thread row");
+      return found;
+    });
+    flush(() => fireEvent.click(rowTwo));
+    await waitFor(() => expect(threadPane(view).textContent).toContain("Sidebar thread two"));
+    expect(history.length).toBe(steps);
+    expect(history.state?.nehaOverlay).toMatchObject({ kind: "thread", thread: T2 });
+
+    await goBack();
+    await waitForChatName(view, "Scout");
+  });
+
+  it("keeps desktop close-to-group separate from return-to-origin and restores on refresh", async () => {
+    desktop();
+    space.groups = [groupOf("g1", "Launch")];
+    space.groupThreads = [];
+    seedGroupThread("g1", T1, "Refresh thread root");
+    resolveThread(T1, "Refresh thread");
+    space.messages = [messageOf("m-link", "h1", `[Refresh thread](neha:thread/${T1})`)];
+
+    const view = await openScout();
+    typeDraft(view, "draft before jump");
+    await clickThreadLink(view, "Refresh thread");
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Close Thread" })));
+    await waitFor(() => expect(view.container.querySelector("#thread-pane")).toBeNull());
+    await waitForChatName(view, "Launch");
+    expect(history.state).toMatchObject({ chat: "g1" });
+    expect(history.state?.nehaOverlay).toBeUndefined();
+    expect(history.state?.nehaNavOrigin).toBeUndefined();
+
+    view.unmount();
+    const reloaded = renderApp();
+    await waitForChatName(reloaded, "Launch");
+    expect(reloaded.container.querySelector("#thread-pane")).toBeNull();
+    await goBack();
+    await waitForChatName(reloaded, "Scout");
+    await waitFor(() => expect(draftValue(reloaded)).toBe("draft before jump"));
+  });
+
+  it("restores a Thread on refresh without flashing the Primary Bot and still returns to the Chat", async () => {
+    desktop();
+    space.groups = [groupOf("g1", "Launch")];
+    space.groupThreads = [];
+    seedGroupThread("g1", T1, "Restored thread root");
+    resolveThread(T1, "Restored thread");
+    space.messages = [messageOf("m-link", "h1", `[Restored thread](neha:thread/${T1})`)];
+
+    const view = await openScout();
+    typeDraft(view, "survives refresh");
+    await clickThreadLink(view, "Restored thread");
+    expect(history.state).toMatchObject({
+      chat: "g1",
+      nehaOverlay: { kind: "thread", thread: T1 },
+    });
+    view.unmount();
+
+    let sawScout = false;
+    const observer = new MutationObserver(() => {
+      if (chatNameText() === "Scout") sawScout = true;
+    });
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true });
+    const reloaded = renderApp();
+    try {
+      await waitFor(() => expect(reloaded.container.querySelector("#thread-pane")).toBeTruthy());
+      await waitForChatName(reloaded, "Launch");
+      expect(sawScout).toBe(false);
+    } finally {
+      observer.disconnect();
+    }
+    await goBack();
+    await waitForChatName(reloaded, "Scout");
+    await waitFor(() => expect(draftValue(reloaded)).toBe("survives refresh"));
+  });
+
+  it("returns from the waiting sheet's Group Thread to the source Chat on phone and desktop", async () => {
+    for (const width of ["phone", "desktop"] as const) {
+      history.replaceState(null, "", "/");
+      if (width === "phone") mobile();
+      else desktop();
+      space.reset();
+      space.groups = [groupOf("g1", "Launch")];
+      space.groupThreads = [];
+      seedGroupThread("g1", T1, "Outcome thread root");
+      space.questions = [
+        {
+          question: "q-wait",
+          answer: null,
+          message: "m-q",
+          run: "r-q",
+          chat: "h1",
+          bot: "b1",
+          acting: "u1",
+          step: 1,
+          index: 0,
+          call: "call-q",
+          input: { text: "Which environment?", options: ["Staging", "Production"] },
+          decision: null,
+          expired: false,
+          expires_at: null,
+          closed: false,
+          seq: "1",
+        },
+      ];
+      space.recentOutcomes = [
+        {
+          board: "g1",
+          board_name: "Launch",
+          task: "t-group-done",
+          thread: T1,
+          title: "Finished in group",
+          state: "completed",
+          result_hint: "Done",
+          files: [],
+          pages: [],
+          at: "2026-01-01T09:00:00.000Z",
+          seq: "10",
+        },
+      ];
+
+      const view = await openScout();
+      typeDraft(view, `draft ${width}`);
+      await waitFor(() => expect(element(view, "[data-attention-inbox]")).toBeTruthy());
+      flush(() => fireEvent.click(element(view, "[data-attention-inbox]")));
+      const outcomeRow = await waitFor(() => {
+        const found = view.baseElement.querySelector<HTMLElement>(
+          '[data-completed-task="t-group-done"]',
+        );
+        if (!found) throw new Error("completed group outcome missing");
+        return found;
+      });
+      flush(() => fireEvent.click(within(outcomeRow).getByRole("button", { name: "Open task" })));
+      await waitFor(() => expect(threadPane(view).textContent).toContain("Outcome thread root"));
+      expect(history.state).toMatchObject({
+        chat: "g1",
+        nehaOverlay: { kind: "thread", thread: T1 },
+      });
+
+      await goBack();
+      await waitForChatName(view, "Scout");
+      expect(
+        view.baseElement.querySelector('[role="dialog"][aria-label="Waiting and progress"]'),
+      ).toBeNull();
+      expect(draftValue(view)).toBe(`draft ${width}`);
+      expect(history.state?.chat).toBe("h1");
+      view.unmount();
+    }
+  });
+
+  it("returns from Search's Group Thread to the source Chat on phone and desktop", async () => {
+    for (const width of ["phone", "desktop"] as const) {
+      history.replaceState(null, "", "/");
+      if (width === "phone") mobile();
+      else desktop();
+      space.reset();
+      space.groups = [groupOf("g1", "Launch")];
+      space.groupThreads = [];
+      const root = messageOf(T1, "g1", "Search thread root");
+      const reply = messageOf("r-search", "g1", "Search reply", { thread_id: T1 });
+      space.groupMessages = [root, reply];
+      space.groupThreads = [summaryOf("g1", T1, "Search thread root")];
+      space.searchAnswers.thread = resultOf("message", {
+        id: "r-search",
+        place: "g1",
+        message: "r-search",
+        snippet: "Search reply",
+        author: { kind: "bot", id: "b1" },
+        at: "2026-01-01T09:00:00.000Z",
+      });
+
+      const view = await openScout();
+      typeDraft(view, `search draft ${width}`);
+      await openSearch(view);
+      await typeSearch(view, "thread");
+      await waitFor(() => expect(searchRows(view)).toHaveLength(1));
+      flush(() => fireEvent.click(searchRows(view)[0]!));
+      await waitFor(() => expect(searchDialog(view)).toBeNull());
+      await waitFor(() => expect(threadPane(view).textContent).toContain("Search reply"));
+      expect(history.state).toMatchObject({
+        chat: "g1",
+        nehaOverlay: { kind: "thread", thread: T1 },
+      });
+
+      await goBack();
+      await waitForChatName(view, "Scout");
+      expect(searchDialog(view)).toBeNull();
+      expect(draftValue(view)).toBe(`search draft ${width}`);
+      expect(history.state?.chat).toBe("h1");
+      view.unmount();
+    }
+  });
+
+  it("returns to an independent Board without a ghost Group frame", async () => {
+    mobile();
+    space.groups = [groupOf("g1", "Launch")];
+    space.groupThreads = [];
+    seedGroupThread("g1", T1, "Board link thread root");
+    resolveThread(T1, "Board linked thread");
+    space.boards = [boardFixture()];
+    space.tasks = [taskFixture({ group: "board1", root_message: "m1", thread: "m1" })];
+    space.groupMessages = [
+      messageOf("m1", "board1", "Board task root"),
+      messageOf("m2", "board1", `[Board linked thread](neha:thread/${T1})`, { thread_id: "m1" }),
+    ];
+    space.groupThreads = [...space.groupThreads, summaryOf("board1", "m1", "Board linked thread")];
+
+    const view = await openScout();
+    flush(() => fireEvent.click(rosterRow(view, "Launch")));
+    await waitForChatName(view, "Launch");
+    flush(() => fireEvent.click(rosterRow(view, "Launch Board")));
+    await waitFor(() => expect(view.getByRole("region", { name: "Launch Board" })).toBeTruthy());
+    await waitFor(() => expect(view.container.querySelector('[data-task="task1"]')).toBeTruthy());
+    flush(() =>
+      fireEvent.click(view.container.querySelector<HTMLButtonElement>('[data-task="task1"]')!),
+    );
+    const dialog = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[role="dialog"][data-task="task1"]');
+      if (!found) throw new Error("no task dialog");
+      return found;
+    });
+    const link = await waitFor(() => {
+      const found = within(dialog).getByRole<HTMLButtonElement>("button", {
+        name: /Board linked thread/,
+      });
+      if (!found.classList.contains("md-ref")) throw new Error("not an entity link");
+      return found;
+    });
+    flush(() => fireEvent.click(link));
+    await waitFor(() => expect(view.container.querySelector("#thread-pane")).toBeTruthy());
+    expect(history.state).toMatchObject({
+      chat: "g1",
+      nehaOverlay: { kind: "thread", thread: T1 },
+    });
+
+    let sawGroupStream = false;
+    const observer = new MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (
+            node instanceof HTMLElement &&
+            (node.id === "group-stream-panel" || node.querySelector("#group-stream-panel") !== null)
+          ) {
+            sawGroupStream = true;
+          }
+        }
+      }
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    await goBack();
+    try {
+      await waitFor(() => expect(view.getByRole("region", { name: "Launch Board" })).toBeTruthy());
+      expect(view.container.querySelector("#thread-pane")).toBeNull();
+      expect(sawGroupStream).toBe(false);
+      expect(history.state).toMatchObject({
+        chat: "g1",
+        view: "board",
+        board: "board1",
+      });
+    } finally {
+      observer.disconnect();
+    }
+  });
+
+  it("synthesizes the Group fallback stack for a cold Thread deep link", async () => {
+    space.groups = [groupOf("g1", "Launch")];
+    space.groupThreads = [];
+    seedGroupThread("g1", T1, "Cold link root");
+
+    history.replaceState(null, "", `/?chat=g1&thread=${T1}`);
+    mobile();
+    const view = renderApp();
+    await waitFor(() => expect(view.container.querySelector("#thread-pane")).toBeTruthy());
+    expect(history.state).toMatchObject({
+      chat: "g1",
+      nehaOverlay: { kind: "thread", thread: T1 },
+    });
+
+    await goBack();
+    await waitForChatName(view, "Launch");
+    await waitFor(() => expect(view.container.querySelector("#thread-pane")).toBeNull());
+    expect(history.state?.chat).toBe("g1");
+    expect(history.state?.nehaOverlay).toBeUndefined();
+
+    await goBack();
+    await waitForRoster(view);
+    expect(rosterRow(view, "Scout")).toBeTruthy();
+    view.unmount();
+
+    history.replaceState(null, "", "/");
+    history.replaceState(null, "", `/?chat=g1&thread=${T1}`);
+    desktop();
+    const desktopView = renderApp();
+    await waitFor(() => expect(desktopView.container.querySelector("#thread-pane")).toBeTruthy());
+    await goBack();
+    await waitForChatName(desktopView, "Launch");
+    await waitFor(() => expect(desktopView.container.querySelector("#thread-pane")).toBeNull());
+    expect(history.state?.chat).toBe("g1");
+  });
+
+  it("returns from a desktop hot notification to the Chat and its draft", async () => {
+    desktop();
+    space.groups = [groupOf("g1", "Launch")];
+    space.groupThreads = [];
+    seedGroupThread("g1", T1, "Notification thread root");
+    const bridge = installNotificationBridge();
+    try {
+      const view = await openScout();
+      typeDraft(view, "hot notification draft");
+      await waitFor(() => expect(bridge.emit).toBeTruthy());
+      bridge.emit({ chat: "g1", thread: T1 });
+      await waitFor(() =>
+        expect(threadPane(view).textContent).toContain("Notification thread root"),
+      );
+      expect(history.state).toMatchObject({
+        chat: "g1",
+        nehaOverlay: { kind: "thread", thread: T1 },
+        nehaNavOrigin: { kind: "chat", label: "Scout" },
+      });
+
+      await goBack();
+      await waitForChatName(view, "Scout");
+      expect(draftValue(view)).toBe("hot notification draft");
+      expect(history.state?.chat).toBe("h1");
+    } finally {
+      bridge.restore();
+    }
+  });
+
+  it("offers the Group Up channel from the phone header and the explicit task title menu", async () => {
+    mobile();
+    space.groups = [groupOf("g1", "Launch")];
+    space.groupThreads = [];
+    seedGroupThread("g1", T1, "Up thread root");
+    resolveThread(T1, "Up thread");
+    space.messages = [messageOf("m-link", "h1", `[Up thread](neha:thread/${T1})`)];
+
+    const view = await openScout();
+    await clickThreadLink(view, "Up thread");
+    const groupLink = view.getByRole("button", { name: "Go to Launch" });
+    expect(groupLink.textContent).toContain("Launch");
+    flush(() => fireEvent.click(groupLink));
+    await waitForChatName(view, "Launch");
+    await waitFor(() => expect(view.container.querySelector("#thread-pane")).toBeNull());
+    expect(history.state).toMatchObject({ chat: "g1", view: "chats" });
+    expect(history.state?.nehaOverlay).toBeUndefined();
+
+    await goBack();
+    await waitFor(() => expect(view.container.querySelector("#thread-pane")).toBeTruthy());
+    await waitFor(() => expect(threadPane(view).textContent).toContain("Up thread root"));
+    await goBack();
+    await waitForChatName(view, "Scout");
+    view.unmount();
+
+    // Explicit task title: the header shows the title, so the overflow menu
+    // carries the Group entry.
+    history.replaceState(null, "", "/");
+    space.reset();
+    space.groups = [groupOf("g1", "Launch")];
+    space.groupThreads = [];
+    const root = messageOf(T1, "g1", "Explicit task root", {
+      card: {
+        kind: "task_ref",
+        input: {
+          task: "task-up",
+          group: "g1",
+          thread: T1,
+          title: "Explicit task title",
+          state: "draft",
+        },
+      } as Message["card"],
+    });
+    space.groupMessages = [root];
+    space.groupThreads = [summaryOf("g1", T1, "Explicit task root")];
+    space.tasks = [
+      taskFixture({
+        task: "task-up",
+        group: "g1",
+        root_message: T1,
+        thread: T1,
+        title: "Explicit task title",
+      }),
+    ];
+    resolveThread(T1, "Explicit task title");
+    space.messages = [messageOf("m-link2", "h1", `[Explicit task title](neha:thread/${T1})`)];
+    const second = renderApp();
+    await waitFor(() => expect(rosterRow(second, "Scout")).toBeTruthy());
+    flush(() => fireEvent.click(rosterRow(second, "Scout")));
+    await waitForChatName(second, "Scout");
+    await clickThreadLink(second, "Explicit task title");
+    await waitForThreadHeading(second, "Explicit task title");
+    expect(second.queryByRole("button", { name: "Go to Launch" })).toBeNull();
+    flush(() => fireEvent.click(second.getByRole("button", { name: "More actions" })));
+    const groupItem = await waitFor(() => {
+      const found = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')].find(
+        (item) => item.textContent?.trim() === "Go to Launch",
+      );
+      if (!found) throw new Error("no Go to Launch menu item");
+      return found;
+    });
+    flush(() => fireEvent.click(groupItem));
+    await waitForChatName(second, "Launch");
+    await waitFor(() => expect(second.container.querySelector("#thread-pane")).toBeNull());
+  });
+
+  it("keeps a Chat PageViewer beneath a Thread link on phone and desktop and closes stray Pages first", async () => {
+    for (const width of ["phone", "desktop"] as const) {
+      history.replaceState(null, "", "/");
+      if (width === "phone") mobile();
+      else desktop();
+      space.reset();
+      space.groups = [groupOf("g1", "Launch")];
+      space.groupThreads = [];
+      seedGroupThread("g1", T1, "Page link thread root");
+      resolveThread(T1, "Page linked thread");
+      const page = pageOf({ id: "pg1", chat: "h1", title: "Overview report" });
+      space.pages = [page];
+      space.messages = [pageCardMessage("m-page", "h1", "pg1")];
+
+      const view = await openScout();
+      await clickPageCard(view);
+      await waitFor(() =>
+        expect(view.container.querySelector('[data-page-viewer="pg1"]')).toBeTruthy(),
+      );
+      await dispatchPageLink("pg1", `neha:thread/${T1}`);
+      await waitFor(() => expect(view.container.querySelector("#thread-pane")).toBeTruthy());
+      expect(history.state).toMatchObject({
+        chat: "g1",
+        nehaOverlay: { kind: "thread", thread: T1 },
+        nehaNavOrigin: { kind: "page" },
+      });
+
+      await goBack();
+      await waitFor(() =>
+        expect(view.container.querySelector('[data-page-viewer="pg1"]')).toBeTruthy(),
+      );
+      expect(history.state).toMatchObject({
+        chat: "h1",
+        nehaOverlay: { kind: "page", page: "pg1" },
+      });
+      await goBack();
+      await waitFor(() => expect(view.container.querySelector("[data-page-viewer]")).toBeNull());
+      await waitForChatName(view, "Scout");
+      expect(history.state).toMatchObject({ chat: "h1" });
+      view.unmount();
+    }
+
+    // A stray Page closes before the Thread opens, so Back never reopens it.
+    history.replaceState(null, "", "/");
+    mobile();
+    space.reset();
+    space.groups = [groupOf("g1", "Launch")];
+    space.groupThreads = [];
+    seedGroupThread("g1", T1, "Stray link thread root");
+    resolveThread(T1, "Stray linked thread");
+    space.pages = [pageOf({ id: "pg-stray", chat: "gone", title: "Stray report" })];
+    space.searchAnswers.report = resultOf("page", {
+      id: "pg-stray",
+      place: null,
+      title: "Stray report",
+      at: "2026-01-01T09:00:00.000Z",
+    });
+    const strayView = await openScout();
+    await openSearch(strayView);
+    await typeSearch(strayView, "report");
+    await waitFor(() => expect(searchRows(strayView)).toHaveLength(1));
+    flush(() => fireEvent.click(searchRows(strayView)[0]!));
+    await waitFor(() =>
+      expect(strayView.container.querySelector('[data-page-viewer="pg-stray"]')).toBeTruthy(),
+    );
+    await dispatchPageLink("pg-stray", `neha:thread/${T1}`);
+    await waitFor(() => expect(strayView.container.querySelector("#thread-pane")).toBeTruthy());
+    expect(strayView.container.querySelector("[data-page-viewer]")).toBeNull();
+    await goBack();
+    await waitForChatName(strayView, "Scout");
+    expect(strayView.container.querySelector("[data-page-viewer]")).toBeNull();
+  });
+
+  it("survives breakpoint narrowing, an index-0 close, and a desktop settings deep link", async () => {
+    desktop();
+    space.groups = [groupOf("g1", "Launch")];
+    space.groupThreads = [];
+    seedGroupThread("g1", T1, "Resize thread root");
+    resolveThread(T1, "Resize thread");
+    space.messages = [messageOf("m-link", "h1", `[Resize thread](neha:thread/${T1})`)];
+
+    const view = await openScout();
+    await clickThreadLink(view, "Resize thread");
+    mobile();
+    await waitFor(() => expect(view.getByRole("button", { name: "Back to Scout" })).toBeTruthy());
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Back to Scout" })));
+    await waitForChatName(view, "Scout");
+    await waitFor(() => expect(view.container.querySelector("#thread-pane")).toBeNull());
+    expect(history.state?.chat).toBe("h1");
+    view.unmount();
+
+    // Desktop first entry at index 0, narrowed to phone, close via index-0 fallback.
+    history.replaceState(null, "", "/");
+    desktop();
+    const second = renderApp();
+    await waitForChatName(second, "Scout");
+    mobile();
+    const backButton = await waitFor(() => {
+      const found = second.getByRole<HTMLButtonElement>("button", { name: "Back to Chats" });
+      if (!found) throw new Error("no phone chat back button");
+      return found;
+    });
+    const back = vi.spyOn(window.history, "back").mockImplementation(() => {});
+    flush(() => fireEvent.click(backButton));
+    try {
+      await waitForRoster(second, 1500);
+    } finally {
+      back.mockRestore();
+    }
+    expect(history.state?.chat).toBeNull();
+    expect(rosterRow(second, "Scout")).toBeTruthy();
+    second.unmount();
+
+    history.replaceState(null, "", "/settings/members");
+    desktop();
+    renderApp();
+    await waitFor(() => expect(within(document.body).getByRole("dialog")).toBeTruthy());
+    flush(() =>
+      fireEvent.click(within(document.body).getByRole("button", { name: "Close Settings" })),
+    );
+    await waitFor(() => expect(within(document.body).queryByRole("dialog")).toBeNull());
+    expect(location.pathname).toBe("/");
+    expect(history.state?.settings).toBe(false);
+  });
+
+  it("falls back safely when the source Chat disappears and keeps separate visits isolated", async () => {
+    mobile();
+    space.groups = [groupOf("g1", "Launch")];
+    space.groupThreads = [];
+    seedGroupThread("g1", T1, "Stale source thread root");
+    resolveThread(T1, "Stale source thread");
+    space.messages = [messageOf("m-link", "h1", `[Stale source thread](neha:thread/${T1})`)];
+
+    const view = await openScout();
+    await clickThreadLink(view, "Stale source thread");
+    space.chats = [];
+    space.extraBots = [space.bot];
+    const beforeDelete = space.asked.filter((name) => name === "bot_list").length;
+    record("neha.bot.deleted", { bot: "b1", deleted_by: "u1", groups: [] });
+    await waitFor(() =>
+      expect(space.asked.filter((name) => name === "bot_list").length).toBeGreaterThan(
+        beforeDelete,
+      ),
+    );
+    await drain();
+    await goBack();
+    await waitForRoster(view);
+    expect(view.container.querySelector("#bot-roster")).toBeTruthy();
+    expect(history.state?.chat).toBeNull();
+    expect(history.state?.nehaOverlay).toBeUndefined();
+    expect(history.state?.nehaNavOrigin).toBeUndefined();
+    view.unmount();
+
+    // Desktop falls back to the remaining main Bot and strips the dead overlay.
+    history.replaceState(null, "", "/");
+    space.reset();
+    space.chats = [space.chat, space.otherChat];
+    space.extraBots = [space.otherBot];
+    space.primaryBot = space.otherBot.id;
+    space.groups = [groupOf("g1", "Launch")];
+    space.groupThreads = [];
+    seedGroupThread("g1", T1, "Desktop stale root");
+    resolveThread(T1, "Desktop stale thread");
+    space.messages = [messageOf("m-link", "h1", `[Desktop stale thread](neha:thread/${T1})`)];
+    desktop();
+    const desktopView = renderApp();
+    await waitFor(() => expect(rosterRow(desktopView, "Scout")).toBeTruthy());
+    flush(() => fireEvent.click(rosterRow(desktopView, "Scout")));
+    await waitForChatName(desktopView, "Scout");
+    await clickThreadLink(desktopView, "Desktop stale thread");
+    space.chats = space.chats.filter((chat) => chat.id !== "h1");
+    const beforeDesktopDelete = space.asked.filter((name) => name === "bot_list").length;
+    record("neha.bot.deleted", { bot: "b1", deleted_by: "u1", groups: [] });
+    await waitFor(() =>
+      expect(space.asked.filter((name) => name === "bot_list").length).toBeGreaterThan(
+        beforeDesktopDelete,
+      ),
+    );
+    await drain();
+    await goBack();
+    await waitForChatName(desktopView, "Quill");
+    expect(history.state).toMatchObject({ chat: "h2" });
+    expect(history.state?.nehaOverlay).toBeUndefined();
+    expect(history.state?.nehaNavOrigin).toBeUndefined();
+    desktopView.unmount();
+
+    // A fresh visit with a different history entry does not inherit the old overlay.
+    history.replaceState(
+      { chat: "h2", view: "chats", settings: false, search: false, section: null, bot: null },
+      "",
+    );
+    const isolated = renderApp();
+    await waitForChatName(isolated, "Quill");
+    expect(isolated.container.querySelector("#thread-pane")).toBeNull();
+  });
+
+  it("restores the same-Group Page after Back from a Thread link without a ghost Thread", async () => {
+    mobile();
+    space.groups = [groupOf("g1", "Launch")];
+    space.groupThreads = [];
+    seedGroupThread("g1", T2, "Same group target root");
+    resolveThread(T2, "Same group target");
+    const page = pageOf({ id: "pg-same", chat: "g1", title: "Group report" });
+    space.pages = [page];
+    space.pageContents[page.id] = "<!doctype html><html><body>Group report</body></html>";
+    space.groupMessages = [pageCardMessage("m-page", "g1", "pg-same")];
+    serveFiles();
+
+    const view = await openScout();
+    flush(() => fireEvent.click(rosterRow(view, "Launch")));
+    await waitForChatName(view, "Launch");
+    await clickPageCard(view);
+    await waitFor(() =>
+      expect(document.querySelector('[data-page-viewer="pg-same"]')).toBeTruthy(),
+    );
+    await dispatchPageLink("pg-same", `neha:thread/${T2}`);
+    await waitFor(() => expect(view.container.querySelector("#thread-pane")).toBeTruthy());
+    expect(history.state).toMatchObject({
+      chat: "g1",
+      nehaOverlay: { kind: "thread", thread: T2 },
+      nehaNavOrigin: { kind: "page" },
+    });
+
+    await goBack();
+    await waitFor(() =>
+      expect(document.querySelector('[data-page-viewer="pg-same"]')).toBeTruthy(),
+    );
+    expect(view.container.querySelector("#thread-pane")).toBeNull();
+    expect(history.state).toMatchObject({
+      chat: "g1",
+      nehaOverlay: { kind: "page", page: "pg-same" },
+    });
+
+    await goBack();
+    await waitFor(() => expect(document.querySelector("[data-page-viewer]")).toBeNull());
+    expect(view.container.querySelector("#thread-pane")).toBeNull();
+    expect(history.state).toMatchObject({ chat: "g1" });
+  });
+
+  it("restores a Thread's own Page after Back from another same-Group Thread", async () => {
+    space.groups = [groupOf("g1", "Launch")];
+    const page = pageOf({ id: "pg-thread", chat: "g1", title: "Thread report" });
+    space.pages = [page];
+    space.pageContents[page.id] = "<!doctype html><html><body>Thread report</body></html>";
+    const root: Message = {
+      ...groupMessage(T1, "Thread one root", "user", "u1"),
+      card: { kind: "page", input: { page: page.id, version: 1 } },
+    };
+    space.groupMessages = [root, messageOf(T2, "g1", "Thread two root")];
+    space.groupThreads = [
+      summaryOf("g1", T1, "Thread one root"),
+      summaryOf("g1", T2, "Thread two root"),
+    ];
+    resolveThread(T1, "Thread one");
+    resolveThread(T2, "Thread two");
+    serveFiles();
+
+    const view = await openGroup(space.groupMessages);
+    mobile();
+    openThreadFromStream(view, T1);
+    await waitFor(() => expect(view.container.querySelector("#thread-pane")).toBeTruthy());
+    const pageButton = await waitFor(() => {
+      const found = view.container.querySelector<HTMLButtonElement>(
+        `#thread-pane button[data-page="${page.id}"]`,
+      );
+      if (!found) throw new Error("no page card in ThreadView");
+      return found;
+    });
+    flush(() => fireEvent.click(pageButton));
+    await waitFor(() =>
+      expect(document.querySelector(`[data-page-viewer="${page.id}"]`)).toBeTruthy(),
+    );
+    expect(history.state).toMatchObject({
+      chat: "g1",
+      nehaOverlay: { kind: "page", page: page.id, thread: T1 },
+    });
+
+    await dispatchPageLink(page.id, `neha:thread/${T2}`);
+    await waitFor(() => expect(threadPane(view).textContent).toContain("Thread two root"));
+    expect(history.state).toMatchObject({
+      chat: "g1",
+      nehaOverlay: { kind: "thread", thread: T2 },
+    });
+
+    await goBack();
+    await waitFor(() =>
+      expect(document.querySelector(`[data-page-viewer="${page.id}"]`)).toBeTruthy(),
+    );
+    expect(threadPane(view).textContent).toContain("Thread one root");
+    expect(history.state).toMatchObject({
+      chat: "g1",
+      nehaOverlay: { kind: "page", page: page.id, thread: T1 },
+    });
+
+    await goBack();
+    await waitFor(() => expect(document.querySelector("[data-page-viewer]")).toBeNull());
+    expect(threadPane(view).textContent).toContain("Thread one root");
+    expect(history.state).toMatchObject({
+      chat: "g1",
+      nehaOverlay: { kind: "thread", thread: T1 },
+    });
+  });
+
+  it("names a Board as Search's origin when jumping to a Group Thread", async () => {
+    desktop();
+    space.groups = [groupOf("g1", "Launch")];
+    space.groupThreads = [];
+    const root = messageOf(T1, "g1", "Origin thread root");
+    const reply = messageOf("r-origin", "g1", "Origin reply", { thread_id: T1 });
+    space.groupMessages = [root, reply];
+    space.groupThreads = [summaryOf("g1", T1, "Origin thread root")];
+    space.searchAnswers.origin = resultOf("message", {
+      id: "r-origin",
+      place: "g1",
+      message: "r-origin",
+      snippet: "Origin reply",
+      author: { kind: "bot", id: "b1" },
+      at: "2026-01-01T09:00:00.000Z",
+    });
+    space.boards = [boardFixture()];
+
+    const view = await openScout();
+    flush(() => fireEvent.click(rosterRow(view, "Launch Board")));
+    await waitFor(() => expect(view.getByRole("region", { name: "Launch Board" })).toBeTruthy());
+    await openSearch(view);
+    await typeSearch(view, "origin");
+    await waitFor(() => expect(searchRows(view)).toHaveLength(1));
+    flush(() => fireEvent.click(searchRows(view)[0]!));
+    await waitFor(() => expect(threadPane(view).textContent).toContain("Origin reply"));
+    expect(history.state).toMatchObject({
+      chat: "g1",
+      nehaOverlay: { kind: "thread", thread: T1 },
+      nehaNavOrigin: { kind: "board", label: "Launch Board" },
+    });
+    expect(view.getByRole("button", { name: "Back to Launch Board" })).toBeTruthy();
+
+    await goBack();
+    await waitFor(() => expect(view.getByRole("region", { name: "Launch Board" })).toBeTruthy());
+    expect(view.container.querySelector("#thread-pane")).toBeNull();
   });
 });

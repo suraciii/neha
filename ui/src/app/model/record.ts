@@ -20,6 +20,7 @@ import type {
   SpaceSettings,
 } from "@/shared/api";
 import { clearCursor, isCursor, readCursor, saveCursor } from "@/shared/lib/browser";
+import { hasRestorableScreen } from "@/shared/lib/navigation";
 import type { Screen as ChatRouteScreen } from "./route";
 import type { FlagsStatus } from "./store";
 
@@ -127,12 +128,13 @@ export interface RecordFeedDeps {
   /** Monotonic generation of the open Conversation selection. */
   conversationGeneration?: () => number;
   isMobile(): boolean;
-  remember(screen: ChatRouteScreen, force?: boolean): void;
+  remember(screen: ChatRouteScreen, force?: boolean, replace?: boolean): void;
   selectConversation(
     conversation: Conversation,
     focus?: string | null,
     message?: string | null,
     thread?: string | null,
+    options?: { recordHistory?: boolean; overlayHistoryMode?: "push" | "replace" },
   ): Promise<void>;
   /** Silently re-reads the ready Conversation without forcing a reconnect. */
   retryConversationRefresh?: (reconnect?: boolean) => Promise<void>;
@@ -708,6 +710,11 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
       const matchedConversation = requested
         ? [...chats, ...groups].find((chat) => chat.id === requested)
         : undefined;
+      // A wide window reloading on a screen this client wrote restores that
+      // screen through completeWorkspaceEntry instead of first opening the
+      // default Chat over it (which would overwrite the kept history entry).
+      const restoreDesktop =
+        !isMobile() && !hasRequest && !requestedLanding && hasRestorableScreen(history.state);
       let openedBoard = false;
       if (!active && requested && !matchedConversation && openBoard) {
         try {
@@ -726,7 +733,7 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
         ? undefined
         : (active ??
           matchedConversation ??
-          (!requestedLanding && (!isMobile() || mobileFirstRun)
+          (!requestedLanding && !restoreDesktop && (!isMobile() || mobileFirstRun)
             ? (defaultChat ?? orderedChats[0])
             : undefined));
       // The Chat a link or mobile first-run entry names is a step of its own
@@ -734,30 +741,66 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
       // it opens: the restore that follows reads it there rather than closing
       // the Chat.
       if ((requested || mobileFirstRun) && target) {
-        remember({
-          chat: target.id,
-          view: "chats",
-          settings: false,
-          search: false,
-          section: null,
-          bot: null,
-        });
+        remember(
+          {
+            chat: target.id,
+            view: "chats",
+            settings: false,
+            search: false,
+            section: null,
+            bot: null,
+          },
+          false,
+          !isMobile(),
+        );
+      } else if (
+        target &&
+        !isMobile() &&
+        !active &&
+        !matchedConversation &&
+        !restoreDesktop &&
+        !requestedLanding
+      ) {
+        // A fresh wide window anchors its default Chat as the bottom of the
+        // history stack without growing it.
+        remember(
+          {
+            chat: target.id,
+            view: "chats",
+            settings: false,
+            search: false,
+            section: null,
+            bot: null,
+          },
+          false,
+          true,
+        );
       }
       // A notification names the Card it is about: an Approval or a credential
       // request. Both are Cards in the stream, so the Chat's focus path takes
       // either identifier.
       if (target) {
+        // A wide window that already opened a target from its lists or a deep
+        // link is on its screen; the entry restore must not re-apply an older
+        // step after the first paint. Only a reload that skipped its default
+        // target falls through to restoreScreen().
+        if (!isMobile()) skipRestore = true;
         if (!readStateLoadedThisSession && loadReadState) {
           await loadReadState();
           if (generation !== workspaceLoad) return;
           readStateLoadedThisSession = true;
         }
-        await selectConversation(
-          target,
-          requestedQuestion ?? requestedApproval ?? requestedCredential,
-          requestedMessage,
-          requestedThread,
-        );
+        if (hasRequest) {
+          await selectConversation(
+            target,
+            requestedQuestion ?? requestedApproval ?? requestedCredential,
+            requestedMessage,
+            requestedThread,
+            { overlayHistoryMode: "push" },
+          );
+        } else {
+          await selectConversation(target, null, null, null);
+        }
         // This read consumed the first-open intent; a queued event reread must
         // not reopen the Chat and clear the focus the deep link just set.
         if (selectTarget || (firstSuccess && hasRequest) || firstReadOpensDefault) {

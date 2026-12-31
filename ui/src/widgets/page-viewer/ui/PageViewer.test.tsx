@@ -722,6 +722,7 @@ describe("PageViewer host bridge", () => {
     options: {
       onClose?: () => void | Promise<void>;
       switchPageInPlace?: boolean;
+      keepOpenForNavigation?: (entity: ResolvedEntity) => boolean;
     } = {},
   ) {
     const shown = page();
@@ -745,6 +746,7 @@ describe("PageViewer host bridge", () => {
           boards={[board()]}
           pageEvents={0}
           switchPageInPlace={options.switchPageInPlace}
+          keepOpenForNavigation={options.keepOpenForNavigation}
           onClose={onClose}
         />
       </EntityRefProvider>
@@ -984,6 +986,46 @@ describe("PageViewer host bridge", () => {
       );
       expect(dialog()?.classList.contains("page-viewer--presenting")).toBe(false);
       expect(h.onClose).toHaveBeenCalledTimes(1);
+    } finally {
+      restoreActivation();
+    }
+  });
+
+  it("keeps a Chat PageViewer open for a cross-container Thread while still closing it for other links", async () => {
+    const restoreActivation = withUserActivation(true);
+    try {
+      const opened: ResolvedEntity[] = [];
+      const h = bridgeView(
+        async (id, kind) => ({ id, kind, title: "Topic title", navigable: true }),
+        opened,
+        { keepOpenForNavigation: (entity) => entity.kind === "thread" },
+      );
+      const frame = await waitFor(() => element<HTMLIFrameElement>(h.view.container, "iframe"));
+      flush(() => fireEvent.click(h.view.getByRole("button", { name: "Fullscreen" })));
+      const dialog = () => h.view.container.querySelector("[role='dialog']");
+      expect(dialog()?.classList.contains("page-viewer--presenting")).toBe(true);
+
+      flush(() =>
+        dispatchFromFrame(frame, {
+          neha: "page-open-link",
+          url: `neha:thread/${ENTITY_ID}`,
+        }),
+      );
+      await waitFor(() =>
+        expect(opened).toEqual([
+          { id: ENTITY_ID, kind: "thread", title: "Topic title", navigable: true },
+        ]),
+      );
+      expect(dialog()?.classList.contains("page-viewer--presenting")).toBe(false);
+      expect(h.onClose).not.toHaveBeenCalled();
+
+      flush(() =>
+        dispatchFromFrame(frame, {
+          neha: "page-open-link",
+          url: `neha:page/${ENTITY_ID}`,
+        }),
+      );
+      await waitFor(() => expect(h.onClose).toHaveBeenCalledTimes(1));
     } finally {
       restoreActivation();
     }

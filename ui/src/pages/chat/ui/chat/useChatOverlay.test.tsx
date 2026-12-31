@@ -318,4 +318,161 @@ describe("useChatOverlay closePage history handoff", () => {
       vi.useRealTimers();
     }
   });
+
+  it("drops an external origin when narrowing gives an open Page its own step", () => {
+    const [compact, setCompact] = createSignal(false);
+    history.replaceState({ chat: "g1" }, "");
+    const { overlay, dispose } = mountOverlay(() => false, {
+      compactThread: () => compact(),
+    });
+    try {
+      flush(() => overlay.openThread("t1"));
+      history.replaceState(
+        { ...(history.state ?? {}), nehaNavOrigin: { kind: "chat", label: "Scout" } },
+        "",
+      );
+      flush(() => overlay.showPage("pg1"));
+      expect(history.state).toMatchObject({
+        nehaOverlay: { kind: "thread", thread: "t1" },
+        nehaNavOrigin: { kind: "chat", label: "Scout" },
+      });
+
+      setCompact(true);
+      flush();
+      expect(history.state).toMatchObject({
+        nehaOverlay: { kind: "page", page: "pg1", thread: "t1" },
+      });
+      expect((history.state as { nehaNavOrigin?: unknown } | null)?.nehaNavOrigin).toBeUndefined();
+    } finally {
+      dispose();
+    }
+  });
+});
+
+describe("useChatOverlay Back across a same-Group Page and Thread", () => {
+  it("closes a same-Group Page after Back without leaving the departed Thread beneath it", async () => {
+    history.replaceState({ chat: "g1" }, "");
+    const { overlay, dispose, threadId } = mountOverlay(() => false, {
+      compactThread: () => true,
+    });
+    try {
+      flush(() => overlay.showPage("pg1"));
+      // D3=A: a Page link opens a same-Group Thread atomically and replaces
+      // the open Page with that Thread before the first Back.
+      history.pushState(
+        {
+          chat: "g1",
+          nehaOverlay: { kind: "thread", thread: "t2" },
+          nehaNavOrigin: { kind: "page" },
+        },
+        "",
+      );
+      flush(() => overlay.closePage());
+      flush(() => overlay.openThread("t2"));
+      expect(threadId()).toBe("t2");
+      await settleMicrotasks();
+
+      // First Back restores the Page and closes t2 beneath it.
+      history.replaceState({ chat: "g1", nehaOverlay: { kind: "page", page: "pg1" } }, "");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      flush();
+      expect(overlay.openPage()).toBe("pg1");
+      expect(threadId()).toBeNull();
+
+      // Second Back closes the Page back to the Group with no ghost Thread.
+      history.replaceState({ chat: "g1" }, "");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      flush();
+      expect(overlay.openPage()).toBeNull();
+      expect(threadId()).toBeNull();
+    } finally {
+      dispose();
+    }
+  });
+
+  it("restores the Page's own Thread beneath it when Back leaves another Thread", async () => {
+    history.replaceState({ chat: "g1" }, "");
+    const { overlay, dispose, threadId } = mountOverlay(() => false, {
+      compactThread: () => true,
+    });
+    try {
+      flush(() => overlay.openThread("t1"));
+      flush(() => overlay.showPage("pg1"));
+      // D3=A: from t1's Page the reader jumps to same-Group t2.
+      history.pushState(
+        {
+          chat: "g1",
+          nehaOverlay: { kind: "thread", thread: "t2" },
+          nehaNavOrigin: { kind: "page" },
+        },
+        "",
+      );
+      flush(() => overlay.closePage());
+      flush(() => overlay.openThread("t2"));
+      expect(threadId()).toBe("t2");
+      await settleMicrotasks();
+
+      // Back to the Page scoped to t1 rebuilds t1 under the reader, not t2.
+      history.replaceState(
+        {
+          chat: "g1",
+          nehaOverlay: { kind: "page", page: "pg1", thread: "t1" },
+        },
+        "",
+      );
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      flush();
+      expect(overlay.openPage()).toBe("pg1");
+      expect(threadId()).toBe("t1");
+
+      // Back again closes the Page and leaves t1 matching history.state.
+      history.replaceState({ chat: "g1", nehaOverlay: { kind: "thread", thread: "t1" } }, "");
+      window.dispatchEvent(new PopStateEvent("popstate"));
+      flush();
+      expect(overlay.openPage()).toBeNull();
+      expect(threadId()).toBe("t1");
+    } finally {
+      dispose();
+    }
+  });
+
+  it("shows an atomically recorded Page without pushing a second step", () => {
+    history.replaceState({ chat: "g1" }, "");
+    const { overlay, dispose } = mountOverlay(() => false, {
+      compactThread: () => true,
+    });
+    const push = vi.spyOn(window.history, "pushState");
+    try {
+      history.replaceState({ chat: "g1", nehaOverlay: { kind: "page", page: "pg1" } }, "");
+      flush(() => overlay.showPage("pg1"));
+      expect(overlay.openPage()).toBe("pg1");
+      expect(push).not.toHaveBeenCalled();
+    } finally {
+      dispose();
+    }
+  });
+
+  it("ignores a second backToOrigin while the first history back is pending", async () => {
+    vi.useFakeTimers();
+    try {
+      history.replaceState({ chat: "g1" }, "");
+      const { overlay, dispose, threadId } = mountOverlay(() => false, {
+        compactThread: () => true,
+      });
+      try {
+        flush(() => overlay.openThread("t1"));
+        const back = vi.spyOn(window.history, "back").mockImplementation(() => {});
+        flush(() => overlay.backToOrigin());
+        flush(() => overlay.backToOrigin());
+        expect(back).toHaveBeenCalledTimes(1);
+        await vi.advanceTimersByTimeAsync(300);
+        expect(threadId()).toBeNull();
+        expect((history.state as { nehaOverlay?: unknown } | null)?.nehaOverlay).toBeUndefined();
+      } finally {
+        dispose();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

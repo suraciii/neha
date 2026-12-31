@@ -45,6 +45,7 @@ import {
 import { isAccessLost, messageFor } from "@/shared/lib/errors";
 import { plainPreview, timeOfDay } from "@/shared/lib/format";
 import { createMediaQuery } from "@/shared/lib/interaction";
+import { type HistoryNavOrigin, readHistoryNavOrigin } from "@/shared/lib/navigation";
 import { compareSeq } from "@/shared/lib/primitives";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
@@ -109,6 +110,13 @@ type ThreadViewProps = {
   onEditTask: (task: TaskView, options?: { thenSetReady?: boolean }) => void;
   onTaskChanged: () => void;
   onClose: () => void;
+  // The Thread's own Back (phone <, desktop external ←): steps history back
+  // to the screen the reader came from.
+  onBackToOrigin?: () => void;
+  // Desktop ×: closes the Thread locally and stays in the Group.
+  onCloseToGroup?: () => void;
+  // Phone Up channel: opens the Group's own view as a new step.
+  onGoToGroup?: () => void;
   onOpenPage: (page: string) => void;
   onRefreshThreads?: () => Promise<ThreadSummary[] | null>;
   // True when opened from the Group's Board view so the Back label reflects it.
@@ -894,6 +902,52 @@ export default function ThreadView(props: ThreadViewProps) {
     return waiting && dockQuestion() === null ? waiting : null;
   });
   const compact = () => props.compact === true || view.chrome.mobile() === true;
+  // The origin recorded on the current history step drives the Thread's Back
+  // label, the desktop return control, and the phone Group link.
+  const navOrigin = (): HistoryNavOrigin | null =>
+    readHistoryNavOrigin(
+      (history.state as { nehaNavOrigin?: unknown } | null | undefined)?.nehaNavOrigin,
+    );
+  const isExternalOrigin = () => {
+    const kind = navOrigin()?.kind;
+    return (
+      kind === "chat" ||
+      kind === "thread" ||
+      kind === "board" ||
+      kind === "all-tasks" ||
+      kind === "page"
+    );
+  };
+  const originLabel = () => navOrigin()?.label ?? null;
+  const backLabel = () => {
+    const origin = navOrigin();
+    if (props.openedFromBoard || origin?.kind === "group-board") {
+      return t("group.thread.backToBoard");
+    }
+    if (origin === null) return t("group.thread.backToGroup");
+    switch (origin.kind) {
+      case "group":
+        return t("group.thread.backToGroup");
+      case "chat":
+        return origin.label
+          ? t("group.thread.backToOrigin", { name: origin.label })
+          : t("group.thread.back");
+      case "thread":
+        return t("group.thread.backToThread");
+      case "board":
+        return origin.label
+          ? t("group.thread.backToOrigin", { name: origin.label })
+          : t("group.thread.backToBoard");
+      case "all-tasks":
+        return t("group.thread.backToAllTasks");
+      case "page":
+        return t("group.thread.backToPage");
+      case "roster":
+        return t("group.thread.backToRoster");
+      default:
+        return t("group.thread.back");
+    }
+  };
   const groupPhone = createMediaQuery("(max-width: 900px)");
   const questionWait = () => waitingQuestion() !== null || unknownQuestion();
   const threadReady = () => loaded() && error() === null;
@@ -1625,6 +1679,7 @@ export default function ThreadView(props: ThreadViewProps) {
   const threadMenuActions = () =>
     taskMenuAvailable() ||
     (compact() && canQuickTrackThread()) ||
+    (compact() && isExternalOrigin() && props.onGoToGroup !== undefined) ||
     coding.hostDirectory().entries.length > 0;
   createEffect(
     () => threadMenuActions(),
@@ -1906,6 +1961,23 @@ export default function ThreadView(props: ThreadViewProps) {
     <ChatViewProvider value={threadContext}>
       <section id="thread-pane" class="thread-view" aria-label={title()} ref={threadRoot}>
         <header class="thread-view__head">
+          <Show when={!compact() && isExternalOrigin()}>
+            <Button
+              variant="ghost"
+              size="sm"
+              icon="chevron-left"
+              class="thread-view__origin-back"
+              ariaLabel={backLabel()}
+              onClick={() => (props.onBackToOrigin ?? props.onClose)()}
+            >
+              <span class="thread-view__origin-text">
+                <span class="thread-view__origin-prefix">{t("group.thread.backPrefix")}</span>
+                <Show when={originLabel()}>
+                  {(label) => <span class="thread-view__origin-name">{label()}</span>}
+                </Show>
+              </span>
+            </Button>
+          </Show>
           <Show when={!compact()}>
             <IconButton
               icon="columns"
@@ -1919,18 +1991,34 @@ export default function ThreadView(props: ThreadViewProps) {
           <Show when={compact()}>
             <IconButton
               icon="chevron-left"
-              label={props.openedFromBoard ? t("group.thread.backToBoard") : t("chat.back")}
+              label={backLabel()}
               class="page__back thread-view__back"
-              onClick={props.onClose}
+              onClick={() => (props.onBackToOrigin ?? props.onClose)()}
             />
           </Show>
           <Show
             when={view.chrome.mobile() && !(explicitTaskTitle() && !rootCollapsible())}
             fallback={<h2>{title()}</h2>}
           >
-            <span class="thread-view__group-name" data-thread-group-name="true">
-              {props.group.name}
-            </span>
+            <Show
+              when={isExternalOrigin() && props.onGoToGroup !== undefined}
+              fallback={
+                <span class="thread-view__group-name" data-thread-group-name="true">
+                  {props.group.name}
+                </span>
+              }
+            >
+              <Button
+                variant="ghost"
+                size="sm"
+                class="thread-view__group-name thread-view__group-link"
+                data-thread-group-name="true"
+                ariaLabel={t("group.thread.goToGroup", { name: props.group.name })}
+                onClick={() => props.onGoToGroup?.()}
+              >
+                {props.group.name}
+              </Button>
+            </Show>
           </Show>
           <Show when={taskPresentation()?.placement === "head" ? taskPresentation() : null}>
             {(presentation) => (
@@ -2019,6 +2107,17 @@ export default function ThreadView(props: ThreadViewProps) {
                       class="thread-task-menu"
                       label={t("chat.more")}
                     >
+                      <Show when={compact() && isExternalOrigin() && props.onGoToGroup}>
+                        <MenuItem
+                          icon="users"
+                          label={t("group.thread.goToGroup", { name: props.group.name })}
+                          data-thread-action="go-to-group"
+                          onSelect={() => {
+                            setThreadMenuOpen(false);
+                            props.onGoToGroup?.();
+                          }}
+                        />
+                      </Show>
                       <Show when={compact() && canQuickTrackThread()}>
                         <MenuItem
                           icon="kanban"
@@ -2067,6 +2166,19 @@ export default function ThreadView(props: ThreadViewProps) {
                       }}
                       hasCoding={coding.hostDirectory().entries.length > 0}
                       onCoding={() => coding.openHostDirectory()}
+                      extraAction={
+                        compact() && isExternalOrigin() && props.onGoToGroup
+                          ? {
+                              label: t("group.thread.goToGroup", { name: props.group.name }),
+                              icon: "users",
+                              dataThreadAction: "go-to-group",
+                              onSelect: () => {
+                                setThreadMenuOpen(false);
+                                props.onGoToGroup?.();
+                              },
+                            }
+                          : undefined
+                      }
                       onClose={() => setThreadMenuOpen(false)}
                       onEdit={(next) => props.onEditTask(next)}
                       onSetReady={(next) =>
@@ -2089,7 +2201,7 @@ export default function ThreadView(props: ThreadViewProps) {
                   props.openedFromBoard ? t("group.thread.backToBoard") : t("group.thread.close")
                 }
                 class="thread-view__close"
-                onClick={props.onClose}
+                onClick={() => (props.onCloseToGroup ?? props.onClose)()}
               />
             </Show>
           </div>

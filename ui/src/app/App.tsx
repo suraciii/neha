@@ -321,6 +321,8 @@ export default function App() {
   let chatRuntime!: ReturnType<typeof createChatRuntime>;
   let recordFeed!: ReturnType<typeof createRecordFeed>;
   let session!: ReturnType<typeof createSession>;
+  let navigation!: ReturnType<typeof createAppNavigation>;
+  let dismissUnrecordedOverlays: () => void = () => {};
   let desktopCompanion: ReturnType<typeof installDesktopCompanion> | undefined;
   let invalidateEntityRefs: (() => void) | null = null;
   // A resolved File reference opens the same root lightbox or reader a File
@@ -432,6 +434,7 @@ export default function App() {
         shellState.labs.filter((lab) => lab.scope === "space"),
         LAB_COPY,
       ).length > 0,
+    dismissUnrecordedOverlays: () => dismissUnrecordedOverlays(),
   });
   const {
     isMobile,
@@ -951,6 +954,10 @@ export default function App() {
     deleteBoard,
     refreshBoardSheet,
   } = boardDialogs;
+  dismissUnrecordedOverlays = () => {
+    boardInbox.dismiss();
+    runDetails.close();
+  };
 
   // Opens the chosen Bot's (or Primary Bot's) Chat with a starter prompt
   // waiting in the composer. Nothing is sent until the User presses Enter.
@@ -1016,14 +1023,17 @@ export default function App() {
         const group = chatState.groups.find((known) => known.id === target.chat);
         const chat = chatState.chats.find((known) => known.id === target.chat);
         if (group) {
-          selectView("chats");
-          void selectGroup(group, null, target.message ?? null);
-          if (target.thread) route.openGroupThread(group.id, target.thread);
+          if (target.thread) {
+            void navigation.openGroupThreadTarget(group.id, target.thread, {
+              message: target.message ?? null,
+            });
+            return;
+          }
+          void navigation.openConversationTarget(group, { message: target.message ?? null });
           return;
         }
         if (chat) {
-          selectView("chats");
-          void selectChat(chat, null, target.message ?? null);
+          void navigation.openConversationTarget(chat, { message: target.message ?? null });
           return;
         }
         const boardFocus =
@@ -1060,8 +1070,7 @@ export default function App() {
     shellState,
     inFlightMode: () => settingsState.inFlightMode,
     openChat: async (chat, messageId) => {
-      selectView("chats");
-      await selectChat(chat, null, messageId ?? null);
+      await navigation.openConversationTarget(chat, { message: messageId ?? null });
     },
     openCompanionSettings: () => {
       openSettings();
@@ -1201,7 +1210,7 @@ export default function App() {
       loadConsole: () => useCatalog("console"),
     });
   }
-  const navigation = createAppNavigation({
+  navigation = createAppNavigation({
     commands,
     chatState,
     shellState,
@@ -2126,6 +2135,8 @@ export default function App() {
                                 waiting && waiting.kind !== "control_request"
                                   ? attentionId(waiting)
                                   : null,
+                                null,
+                                { recordHistory: false, overlayHistoryMode: "replace" },
                               );
                             },
                             onCreateGroup: (name, users, bots, isPublic, description) =>
@@ -2205,37 +2216,51 @@ export default function App() {
                                 }}
                                 onOpenApprovalsSettings={openApprovalsSettings}
                                 onOpen={(id, request) => {
+                                  const replaces = boardInbox.recorded();
                                   boardInbox.dismiss();
-                                  openBoardRequest(id, request, { replace: true });
+                                  openBoardRequest(id, request, { replace: replaces });
                                 }}
                                 onOpenConversation={(entry) => {
+                                  const replaces = boardInbox.recorded();
                                   boardInbox.dismiss();
                                   const conversation = entry.conversation;
                                   if (conversation === null) return;
-                                  setView("chats");
-                                  remember({
+                                  const next = {
                                     chat: conversation.id,
-                                    view: "chats",
+                                    view: "chats" as const,
                                     settings: false,
                                     search: false,
                                     section: null,
                                     bot: null,
+                                    board: null,
+                                  };
+                                  route.navigateReplacingTransient(next, {
+                                    ownsStep: replaces,
+                                    origin: navigation.currentOrigin(),
                                   });
+                                  setView("chats");
                                   const waiting =
                                     entry.kind !== "control_request" ? attentionId(entry) : null;
                                   if ("members" in conversation) {
-                                    void selectGroup(conversation, waiting);
+                                    void selectGroup(conversation, waiting, null, {
+                                      recordHistory: false,
+                                      overlayHistoryMode: "replace",
+                                    });
                                   } else {
-                                    void selectChat(conversation, waiting);
+                                    void selectChat(conversation, waiting, null, {
+                                      recordHistory: false,
+                                      overlayHistoryMode: "replace",
+                                    });
                                   }
                                 }}
                                 onOpenOutcome={(outcome) => {
+                                  const replaces = boardInbox.recorded();
                                   boardInbox.dismiss();
                                   if (
                                     chatState.groups.some((group) => group.id === outcome.board)
                                   ) {
                                     void openGroupThreadTarget(outcome.board, outcome.thread, {
-                                      replace: true,
+                                      replace: replaces,
                                     });
                                     return;
                                   }
@@ -2251,35 +2276,49 @@ export default function App() {
                                     },
                                     {
                                       origin: "sheet",
-                                      replaceHistory: true,
+                                      replaceHistory: replaces,
                                       initialTitle: outcome.title ?? undefined,
                                     },
                                     snapshot,
                                   );
                                 }}
                                 onOpenPage={(page, outcome) => {
+                                  const replaces = boardInbox.recorded();
                                   boardInbox.dismiss();
                                   if (
                                     chatState.groups.some((group) => group.id === outcome.board)
                                   ) {
                                     requestPageOpen(outcome.board, page);
+                                    route.navigateReplacingTransient(
+                                      {
+                                        chat: outcome.board,
+                                        view: "chats",
+                                        settings: false,
+                                        search: false,
+                                        section: null,
+                                        bot: null,
+                                        board: null,
+                                      },
+                                      {
+                                        ownsStep: replaces,
+                                        overlay: { kind: "page", page },
+                                        origin: navigation.currentOrigin(),
+                                      },
+                                    );
                                     setView("chats");
-                                    remember({
-                                      chat: outcome.board,
-                                      view: "chats",
-                                      settings: false,
-                                      search: false,
-                                      section: null,
-                                      bot: null,
-                                    });
                                     const group = chatState.groups.find(
                                       (known) => known.id === outcome.board,
                                     );
-                                    if (group) void selectGroup(group);
+                                    if (group) {
+                                      void selectGroup(group, null, null, {
+                                        recordHistory: false,
+                                        overlayHistoryMode: "replace",
+                                      });
+                                    }
                                     return;
                                   }
                                   openBoard(outcome.board, {
-                                    replace: true,
+                                    replace: replaces,
                                     focus: { tab: "library", page },
                                   });
                                 }}

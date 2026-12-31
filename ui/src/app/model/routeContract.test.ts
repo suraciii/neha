@@ -13,7 +13,15 @@ import { pushConsoleHistory, seedConsoleHistory } from "@/pages/console/model/co
 import { clearFragment, clearOAuthError, clearOAuthPending } from "@/shared/authentication";
 import { browserLocation } from "@/shared/lib/navigation";
 import { space } from "@/test/fakeSpace";
-import { element, mobile, openSettingsSurface, renderApp, rosterRow, useView } from "@/test/view";
+import {
+  button,
+  element,
+  mobile,
+  openSettingsSurface,
+  renderApp,
+  rosterRow,
+  useView,
+} from "@/test/view";
 import { chooseWorkspace } from "@/test/workspace";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
@@ -106,6 +114,118 @@ describe("the Android root-state contract", () => {
     fireEvent.click(await waitFor(() => element(view, ".computer__settings")));
     await waitFor(() => expect(history.state?.view).toBe("bots"));
     expect(androidSaysRoot()).toBe(false);
+  });
+
+  it("walks a Chat's Thread link back to the draft and then to the root", async () => {
+    history.replaceState(null, "");
+    mobile();
+    space.groups = [
+      {
+        id: "g1",
+        owner: space.account.id,
+        name: "Launch",
+        created: "2026-01-01T00:00:00.000Z",
+        members: [
+          { member: { kind: "user", id: space.account.id }, role: "manage" },
+          {
+            member: { kind: "bot", id: space.bot.id },
+            added_by: space.account.id,
+            role: "post",
+            subscription: "mentions",
+          },
+        ],
+        status: "idle",
+        active_runs: [],
+      } as never,
+    ];
+    space.groupMessages = [
+      {
+        id: "th1",
+        chat: "g1",
+        author: { kind: "user", id: space.account.id },
+        acting: null,
+        text: "Linked thread root",
+        at: "2026-01-01T00:00:00.000Z",
+        seq: "1",
+        run: null,
+        file: null,
+      } as never,
+    ];
+    space.groupThreads = [
+      {
+        thread: {
+          id: "th1",
+          chat: "g1",
+          author: { kind: "user", id: space.account.id },
+          preview: "Linked thread root",
+          created: "2026-01-01T00:00:00.000Z",
+          created_seq: "1",
+          reply_count: 0,
+          latest: null,
+          participants: [{ kind: "user", id: space.account.id }],
+          last_activity: "2026-01-01T00:00:00.000Z",
+          last_activity_seq: "1",
+        },
+        status: "idle",
+      } as never,
+    ];
+    space.messages = [
+      {
+        id: "m-card",
+        chat: space.chat.id,
+        author: { kind: "bot", id: space.bot.id },
+        acting: null,
+        text: "",
+        at: "2026-01-01T00:00:00.000Z",
+        seq: "2",
+        run: null,
+        file: null,
+        card: {
+          kind: "task_ref",
+          input: {
+            task: "t-thread",
+            group: "g1",
+            thread: "th1",
+            title: "Linked thread",
+            state: "draft",
+          },
+        },
+      } as never,
+    ];
+    const view = renderApp();
+    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+    fireEvent.click(rosterRow(view, "Scout"));
+    const composer = await waitFor(() => {
+      const found = view.container.querySelector<HTMLTextAreaElement>("textarea");
+      if (!found) throw new Error("no composer");
+      return found;
+    });
+    flush(() => fireEvent.input(composer, { target: { value: "keep this draft" } }));
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-task-ref="t-thread"]')).toBeTruthy(),
+    );
+    flush(() => fireEvent.click(button(view, "Open Thread")));
+    await waitFor(() => expect(view.getByRole("button", { name: "Back to Scout" })).toBeTruthy());
+    expect(history.state).toMatchObject({
+      chat: "g1",
+      nehaOverlay: { kind: "thread", thread: "th1" },
+    });
+    expect(androidSaysRoot()).toBe(false);
+
+    history.back();
+    await waitFor(() => expect(view.queryByRole("button", { name: "Back to Scout" })).toBeNull());
+    await waitFor(() =>
+      expect(view.getByRole("heading", { level: 1 }).textContent).toContain("Scout"),
+    );
+    expect(view.container.querySelector<HTMLTextAreaElement>("textarea")?.value).toBe(
+      "keep this draft",
+    );
+    expect(history.state?.chat).toBe(space.chat.id);
+    expect(androidSaysRoot()).toBe(false);
+
+    history.back();
+    await waitFor(() => expect(androidSaysRoot()).toBe(true));
+    expect(rosterRow(view, "Scout")).toBeTruthy();
   });
 
   it("treats an open Board as a step inside the app", async () => {
