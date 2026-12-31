@@ -1407,7 +1407,6 @@ const core = {
   "task.trackOnBoard": "Track on Board",
   "task.promote.board": "Board",
   "task.ref.open": "Open Thread",
-  "task.setState.toDraft": "Move to Draft",
   "task.setState.toReady": "Start",
   "task.promote.empty": "No active Board you can post to yet.",
   "task.promote.emptyHint": "Create a Board first to promote this Message.",

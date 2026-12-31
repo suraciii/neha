@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createSignal, For, Show } from "solid-js";
+import { children, createEffect, createSignal, For, Show } from "solid-js";
 import type { Commands, TaskView } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import type { TaskPermissions } from "@/shared/lib/domain";
@@ -60,9 +60,21 @@ export default function TaskCardMenu(props: TaskCardMenuProps) {
   const [confirmAction, setConfirmAction] = createSignal<"cancel" | "complete" | null>(null);
   const [confirmTask, setConfirmTask] = createSignal<TaskView | null>(null);
   const [confirmError, setConfirmError] = createSignal<string | null>(null);
+  let requestToken = 0;
+  createEffect(
+    () => props.task.task,
+    () => {
+      requestToken += 1;
+      setLocalBusy(false);
+      setConfirmAction(null);
+      setConfirmTask(null);
+      setConfirmError(null);
+    },
+  );
   const label = () => t("task.menu.label", { name: props.title });
   const permissions = () => props.permissions;
   const busy = () => props.busy === true || localBusy();
+  const extraItems = children(() => props.extraItems);
   const groups = () =>
     taskMenuGroups({
       permissions: permissions(),
@@ -74,15 +86,18 @@ export default function TaskCardMenu(props: TaskCardMenuProps) {
       hasCoding: props.onCoding !== undefined && props.hasCoding === true,
     });
   const hasPrimary = () => groups().primary.length > 0;
-  const hasSecondary = () => groups().secondary.length > 0 || props.extraItems !== undefined;
+  const hasSecondary = () => groups().secondary.length > 0 || extraItems.toArray().length > 0;
   const hasDanger = () => groups().danger.length > 0;
 
-  function startBusy(shareBusy: boolean): void {
+  function startBusy(shareBusy: boolean): number {
+    const token = ++requestToken;
     setLocalBusy(true);
     if (shareBusy) props.onBusyChange?.(true);
+    return token;
   }
 
-  function finishBusy(shareBusy: boolean): void {
+  function finishBusy(shareBusy: boolean, token: number): void {
+    if (token !== requestToken) return;
     setLocalBusy(false);
     if (shareBusy) props.onBusyChange?.(false);
   }
@@ -95,14 +110,14 @@ export default function TaskCardMenu(props: TaskCardMenuProps) {
     const task = props.task;
     const shareBusy = options.shareBusy !== false;
     const notifyChanged = options.notifyChanged !== false;
-    startBusy(shareBusy);
+    const token = startBusy(shareBusy);
     try {
       await command();
-      if (notifyChanged) props.onChanged?.(task);
+      if (token === requestToken && notifyChanged) props.onChanged?.(task);
     } catch (reason) {
-      props.onError?.(messageFor(reason), task);
+      if (token === requestToken) props.onError?.(messageFor(reason), task);
     } finally {
-      finishBusy(shareBusy);
+      finishBusy(shareBusy, token);
     }
   }
 
@@ -121,17 +136,18 @@ export default function TaskCardMenu(props: TaskCardMenuProps) {
       setConfirmError(null);
       return;
     }
-    startBusy(true);
+    const token = startBusy(true);
     setConfirmError(null);
     try {
       await props.commands.command("task_cancel", { task: task.task });
+      if (token !== requestToken) return;
       setConfirmAction(null);
       setConfirmTask(null);
       props.onChanged?.(task);
     } catch (reason) {
-      setConfirmError(messageFor(reason));
+      if (token === requestToken) setConfirmError(messageFor(reason));
     } finally {
-      finishBusy(true);
+      finishBusy(true, token);
     }
   }
 
@@ -158,17 +174,18 @@ export default function TaskCardMenu(props: TaskCardMenuProps) {
       setConfirmError(null);
       return;
     }
-    startBusy(true);
+    const token = startBusy(true);
     setConfirmError(null);
     try {
       await props.commands.command("task_complete", { task: task.task });
+      if (token !== requestToken) return;
       setConfirmAction(null);
       setConfirmTask(null);
       props.onChanged?.(task);
     } catch (reason) {
-      setConfirmError(messageFor(reason));
+      if (token === requestToken) setConfirmError(messageFor(reason));
     } finally {
-      finishBusy(true);
+      finishBusy(true, token);
     }
   }
 
@@ -355,7 +372,7 @@ export default function TaskCardMenu(props: TaskCardMenuProps) {
           <MenuSeparator />
         </Show>
         <For each={groups().secondary}>{(id) => menuItem(id)}</For>
-        {props.extraItems}
+        {extraItems()}
         <Show when={(hasPrimary() || hasSecondary()) && hasDanger()}>
           <MenuSeparator />
         </Show>

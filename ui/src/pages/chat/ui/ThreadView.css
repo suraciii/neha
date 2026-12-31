@@ -74,17 +74,6 @@
       overflow: hidden;
       border-left: 0;
     }
-
-    .thread-view__head {
-      min-height: var(--h-head-page);
-      padding: var(--sp-1) var(--gutter-page);
-      gap: var(--sp-1);
-    }
-
-    .thread-view__head .icon-btn {
-      width: var(--h-ctl-lg);
-      height: var(--h-ctl-lg);
-    }
   }
 
   .thread-view__composer {

@@ -1226,7 +1226,6 @@ const core: Record<CoreKey, string> = {
   "task.trackOnBoard": "加入看板",
   "task.promote.board": "看板",
   "task.ref.open": "进入话题",
-  "task.setState.toDraft": "退回草稿",
   "task.setState.toReady": "开始",
   "companion.bar.attachRemove": "移除文件",
   "companion.bar.botWaiting": "{bot} 正在 Neha 中等你回复。",

@@ -124,7 +124,7 @@ function threadView(
     decidingQuestion?: string | null;
     error?: string | null;
     compact?: boolean;
-    mobile?: boolean;
+    mobile?: boolean | (() => boolean);
     files?: Record<string, FileSummary>;
     onRetryQuestions?: () => void;
     onSend?: ChatFlatProps["onSend"];
@@ -255,7 +255,7 @@ function threadView(
       return groupMessageVersion();
     },
     get mobile() {
-      return options.mobile;
+      return typeof options.mobile === "function" ? options.mobile() : options.mobile;
     },
   };
   const Harness = () => (
@@ -2784,6 +2784,34 @@ describe("ThreadView phone layout", () => {
     expect(nonCollapsible.container.querySelector("[data-thread-root-toggle]")).toBeNull();
   });
 
+  it("renders no empty origin extra when a plain-text root expands without a distinct title or images", async () => {
+    const untitled = threadView({
+      mobile: true,
+      background: [],
+      messages: [{ ...root, text: "Plain root body" }, reply],
+    });
+    const untitledBar = await waitFor(() => originBar(untitled.container));
+    flush(() =>
+      fireEvent.click(element<HTMLButtonElement>(untitledBar, "[data-thread-root-toggle]")),
+    );
+    await waitFor(() => expect(untitledBar.dataset.expanded).toBe("true"));
+    expect(untitled.container.querySelector("[data-thread-root-extra]")).toBeNull();
+    cleanup();
+
+    const sameTitle = threadView({
+      mobile: true,
+      background: [],
+      messages: [{ ...root, text: "Same body" }, reply],
+      tasks: [taskOf({ title: "Same body" })],
+    });
+    const sameTitleBar = await waitFor(() => originBar(sameTitle.container));
+    flush(() =>
+      fireEvent.click(element<HTMLButtonElement>(sameTitleBar, "[data-thread-root-toggle]")),
+    );
+    await waitFor(() => expect(sameTitleBar.dataset.expanded).toBe("true"));
+    expect(sameTitle.container.querySelector("[data-thread-root-extra]")).toBeNull();
+  });
+
   it("fuses normal phone Task status into the origin meta and renders one fallback or notice row without a root", async () => {
     const normal = threadView({
       mobile: true,
@@ -2911,6 +2939,123 @@ describe("ThreadView phone layout", () => {
     expect(bar.querySelector("[data-thread-root-extra]")?.textContent).toContain("Full root body");
   });
 
+  it("tracks phone width for the keyboard listener and resets keyboard state across the breakpoint", async () => {
+    let onResize: (() => void) | undefined;
+    let added = 0;
+    let removed = 0;
+    const viewport = {
+      height: 400,
+      offsetTop: 0,
+      offsetLeft: 0,
+      width: 390,
+      addEventListener: (event: string, handler: () => void) => {
+        if (event === "resize") {
+          added += 1;
+          onResize = handler;
+        }
+      },
+      removeEventListener: (event: string) => {
+        if (event === "resize") {
+          removed += 1;
+          onResize = undefined;
+        }
+      },
+    };
+    Object.defineProperty(window, "visualViewport", { configurable: true, value: viewport });
+    const [mobile, setMobile] = createSignal(false);
+    const view = threadView({
+      mobile,
+      messages: [{ ...root, text: "Full root body" }, reply],
+      tasks: [taskOf({ state: "in_progress", title: "Align rollout" })],
+      background: [],
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector('article[data-message="t1"]')).toBeTruthy(),
+    );
+    expect(added).toBe(0);
+
+    // Narrowing to a phone after mount starts the visualViewport listener.
+    flush(() => setMobile(true));
+    const bar = await waitFor(() => originBar(view.container));
+    await waitFor(() => expect(added).toBe(1));
+    flush(() => fireEvent.click(element<HTMLButtonElement>(bar, "[data-thread-root-toggle]")));
+    await waitFor(() => expect(bar.dataset.expanded).toBe("true"));
+    const streamExtra = await waitFor(() => {
+      const found = view.container.querySelector<HTMLElement>(
+        "[data-chat-stream] > [data-thread-root-extra]",
+      );
+      if (!found) throw new Error("no stream-leading origin extra");
+      return found;
+    });
+    expect(streamExtra.textContent).toContain("Full root body");
+    expect(bar.querySelector("[data-thread-root-extra]")).toBeNull();
+
+    // Widening back stops the listener and clears keyboard state: no stale
+    // leading copy renders on the desktop stream.
+    flush(() => setMobile(false));
+    await waitFor(() => expect(removed).toBe(1));
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-thread-root-extra]")).toBeNull(),
+    );
+    expect(view.container.querySelector('article[data-message="t1"]')).toBeTruthy();
+
+    // Returning to phone width with the keyboard closed keeps the body in place.
+    viewport.height = 700;
+    flush(() => setMobile(true));
+    const nextBar = await waitFor(() => originBar(view.container));
+    await waitFor(() => expect(nextBar.dataset.expanded).toBe("true"));
+    await waitFor(() =>
+      expect(nextBar.querySelector("[data-thread-root-extra]")?.textContent).toContain(
+        "Full root body",
+      ),
+    );
+    expect(
+      view.container.querySelector("[data-chat-stream] > [data-thread-root-extra]"),
+    ).toBeNull();
+    viewport.height = 400;
+    flush(() => onResize?.());
+    await waitFor(() =>
+      expect(
+        view.container.querySelector("[data-chat-stream] > [data-thread-root-extra]")?.textContent,
+      ).toContain("Full root body"),
+    );
+    expect(nextBar.querySelector("[data-thread-root-extra]")).toBeNull();
+  });
+
+  it("drops the stream-leading origin when the root stops being collapsible", async () => {
+    const viewport = {
+      height: 400,
+      offsetTop: 0,
+      offsetLeft: 0,
+      width: 390,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+    Object.defineProperty(window, "visualViewport", { configurable: true, value: viewport });
+    let liveRoot: Message = { ...root, text: "Full root body" };
+    const view = threadView({
+      mobile: true,
+      background: [],
+      tasks: [taskOf({ title: "Align rollout" })],
+      onRead: async () => ({ messages: [liveRoot, reply], has_more: false }),
+    });
+    const bar = await waitFor(() => originBar(view.container));
+    flush(() => fireEvent.click(element<HTMLButtonElement>(bar, "[data-thread-root-toggle]")));
+    await waitFor(() =>
+      expect(
+        view.container.querySelector("[data-chat-stream] > [data-thread-root-extra]")?.textContent,
+      ).toContain("Full root body"),
+    );
+
+    liveRoot = { ...liveRoot, card: { kind: "question", question: "q-late" } };
+    flush(() => view.setGroupMessageVersion((version) => version + 1));
+    await waitFor(() => expect(view.container.querySelector("[data-thread-root]")).toBeNull());
+    await waitFor(() =>
+      expect(view.container.querySelector('article[data-message="t1"]')).toBeTruthy(),
+    );
+    expect(view.container.querySelector("[data-thread-root-extra]")).toBeNull();
+  });
+
   it("compensates the stream scroll for header changes and follows the foot", async () => {
     const observers: Array<{ target: Element; callback: ResizeObserverCallback }> = [];
     class FakeResizeObserver {
@@ -2960,6 +3105,112 @@ describe("ThreadView phone layout", () => {
       flush(() => observer.callback([], observer as unknown as ResizeObserver));
       expect(scrollTop).toBe(1544);
     } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("lets the stream ResizeObserver alone compensate CodingSummaryBar visibility", async () => {
+    const observers: Array<{ target: Element; callback: ResizeObserverCallback }> = [];
+    class FakeResizeObserver {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(target: Element) {
+        observers.push({ target, callback: this.callback });
+      }
+      unobserve() {}
+      disconnect() {}
+    }
+    vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+    const originalOffsetHeight = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      "offsetHeight",
+    );
+    Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.classList.contains("chat__coding-bar") ? 44 : 0;
+      },
+    });
+    try {
+      const processes: CommandResultMap["background_process_list"]["sessions"] = [];
+      const view = threadView({
+        tasks: [taskOf()],
+        messages: [root],
+        background: [],
+        processes,
+      });
+      await waitFor(() =>
+        expect(view.container.querySelector('[data-thread-task="task-1"]')).toBeTruthy(),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+      const stream = element<HTMLElement>(view.container, "[data-chat-stream]");
+      const observer = observers.find((entry) => entry.target === stream);
+      if (!observer) throw new Error("stream ResizeObserver not attached");
+      let clientHeight = 500;
+      const scrollHeight = 2000;
+      let scrollTop = 300;
+      Object.defineProperty(stream, "clientHeight", {
+        configurable: true,
+        get: () => clientHeight,
+      });
+      Object.defineProperty(stream, "scrollHeight", {
+        configurable: true,
+        get: () => scrollHeight,
+      });
+      Object.defineProperty(stream, "scrollTop", {
+        configurable: true,
+        get: () => scrollTop,
+        set: (value: number) => {
+          scrollTop = value;
+        },
+      });
+      flush(() => stream.dispatchEvent(new Event("scroll")));
+      expect(view.queryByRole("button", { name: /Coding chat/ })).toBeNull();
+
+      // Showing the bar shrinks the stream; nothing moves before the observer runs.
+      processes.push({
+        session_id: "s-coding-scroll",
+        computer: "p1",
+        bot: bot.id,
+        chat: group.id,
+        thread: "t1",
+        origin_message: "t1",
+        status: "running",
+        pty: true,
+        can_inspect: true,
+        can_stop: true,
+        agent_tool: "dsh",
+        agent_session_id: "as-scroll",
+        label: "Fix parser",
+        started_at: "2026-01-01T09:05:10.000Z",
+        conversation_available: true,
+      });
+      view.commands.onBackgroundProcessesChanged?.("");
+      await waitFor(
+        () => expect(view.queryByRole("button", { name: /Coding chat/ })).toBeTruthy(),
+        { timeout: 2000 },
+      );
+      expect(scrollTop).toBe(300);
+      clientHeight = 456;
+      flush(() => observer.callback([], observer as unknown as ResizeObserver));
+      expect(scrollTop).toBe(344);
+
+      // Hiding the bar grows the stream back; only the observer compensates.
+      processes.length = 0;
+      view.commands.onBackgroundProcessesChanged?.("");
+      await waitFor(() => expect(view.queryByRole("button", { name: /Coding chat/ })).toBeNull(), {
+        timeout: 2000,
+      });
+      expect(scrollTop).toBe(344);
+      clientHeight = 500;
+      flush(() => observer.callback([], observer as unknown as ResizeObserver));
+      expect(scrollTop).toBe(300);
+    } finally {
+      if (originalOffsetHeight) {
+        Object.defineProperty(HTMLElement.prototype, "offsetHeight", originalOffsetHeight);
+      } else {
+        Reflect.deleteProperty(HTMLElement.prototype, "offsetHeight");
+      }
       vi.unstubAllGlobals();
     }
   });

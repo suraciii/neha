@@ -1413,30 +1413,6 @@ export default function ThreadView(props: ThreadViewProps) {
       duration,
     };
   };
-  let threadCodingBarEl: HTMLDivElement | undefined;
-  let lastThreadCodingBarHeight = 0;
-  createEffect(
-    () => !groupPhone() && coding.hostDirectory().active.length > 0,
-    (visible, previous) => {
-      if (visible) {
-        queueMicrotask(() => {
-          const height = threadCodingBarEl?.offsetHeight ?? 0;
-          if (height > 0) lastThreadCodingBarHeight = height;
-          if (previous !== false || height <= 0) return;
-          const stream = threadRoot?.querySelector<HTMLElement>(".chat__stream");
-          if (stream && stream.scrollTop > 0) stream.scrollTop += height;
-        });
-        return;
-      }
-      if (previous !== true || lastThreadCodingBarHeight <= 0) return;
-      const height = lastThreadCodingBarHeight;
-      lastThreadCodingBarHeight = 0;
-      const stream = threadRoot?.querySelector<HTMLElement>(".chat__stream");
-      if (stream && stream.scrollTop > 0) {
-        stream.scrollTop = Math.max(0, stream.scrollTop - height);
-      }
-    },
-  );
   const [threadMenuOpen, setThreadMenuOpen] = createSignal(false);
   const [threadMenuTrigger, setThreadMenuTrigger] = createSignal<HTMLButtonElement>();
   const taskMenuAvailable = () => {
@@ -1660,23 +1636,38 @@ export default function ThreadView(props: ThreadViewProps) {
       </Show>
     </div>
   );
+  const hasRootExtra = () =>
+    (explicitTaskTitle() !== null &&
+      rootPreview() !== "" &&
+      rootPreview() !== explicitTaskTitle()) ||
+    rootImageFiles().length > 0;
 
   // The expanded origin content lives under the title until the phone keyboard
   // opens; then it moves to the stream's leading edge so it scrolls with the
   // conversation instead of pinning the header. The stream observer keeps a
   // reader's place when the space above it changes height.
+  createEffect(
+    () => view.chrome.mobile() === true,
+    (mobile) => {
+      if (!mobile) {
+        setKeyboardOpen(false);
+        return;
+      }
+      const viewport = window.visualViewport;
+      if (!viewport) {
+        setKeyboardOpen(false);
+        return;
+      }
+      const update = () =>
+        setKeyboardOpen(viewport.height > 0 && viewport.height + 120 < window.innerHeight);
+      update();
+      viewport.addEventListener("resize", update);
+      return () => viewport.removeEventListener("resize", update);
+    },
+  );
+
   onSettled(() => {
     const cleanups: Array<() => void> = [];
-    if (view.chrome.mobile() === true) {
-      const viewport = window.visualViewport;
-      if (viewport) {
-        const update = () =>
-          setKeyboardOpen(viewport.height > 0 && viewport.height + 120 < window.innerHeight);
-        update();
-        viewport.addEventListener("resize", update);
-        cleanups.push(() => viewport.removeEventListener("resize", update));
-      }
-    }
     const stream = threadRoot?.querySelector<HTMLElement>(".chat__stream") ?? undefined;
     streamElement = stream;
     if (stream) {
@@ -1967,7 +1958,9 @@ export default function ThreadView(props: ThreadViewProps) {
                   class="thread-root__chev"
                 />
               </button>
-              <Show when={rootExpanded() && !keyboardOpen()}>{rootOriginExtra(root())}</Show>
+              <Show when={rootExpanded() && !keyboardOpen() && hasRootExtra()}>
+                {rootOriginExtra(root())}
+              </Show>
               <Show when={rootLightbox()} keyed>
                 {(lightbox) => (
                   <FileLightbox
@@ -2052,12 +2045,7 @@ export default function ThreadView(props: ThreadViewProps) {
           </Banner>
         </Show>
         <Show when={!groupPhone() && coding.hostDirectory().active.length > 0}>
-          <div
-            class="chat__coding-bar"
-            ref={(element) => {
-              threadCodingBarEl = element;
-            }}
-          >
+          <div class="chat__coding-bar">
             <CodingSummaryBar
               entries={coding.hostDirectory().active}
               onOpen={() => coding.openHostDirectory()}
@@ -2087,7 +2075,14 @@ export default function ThreadView(props: ThreadViewProps) {
           view={timelineView}
           actions={timelineActions}
           leading={() => {
-            const root = keyboardOpen() && rootExpanded() ? threadRootMessage() : null;
+            const root =
+              view.chrome.mobile() === true &&
+              rootCollapsible() &&
+              keyboardOpen() &&
+              rootExpanded() &&
+              hasRootExtra()
+                ? threadRootMessage()
+                : null;
             return root ? rootOriginExtra(root) : null;
           }}
         />
