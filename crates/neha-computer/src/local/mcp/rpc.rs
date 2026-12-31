@@ -39,12 +39,7 @@ pub(super) const MAX_IMAGE_DATA_BYTES: usize = 16 * 1024 * 1024;
 const MAX_SOURCE_IMAGE_EDGE: u32 = 8_192;
 /// How long a cancelled or timed-out call waits for the server to settle its
 /// pending request before the connection is treated as unusable.
-#[cfg(test)]
-const CANCEL_GRACE: Duration = Duration::from_millis(250);
-/// How long a cancelled or timed-out call waits for the server to settle its
-/// pending request before the connection is treated as unusable.
-#[cfg(not(test))]
-const CANCEL_GRACE: Duration = Duration::from_secs(3);
+pub(super) const DEFAULT_CANCEL_GRACE: Duration = Duration::from_secs(3);
 /// The MCP protocol revision this client offers in its handshake.
 pub const MCP_PROTOCOL_VERSION: &str = "2025-06-18";
 /// The MCP protocol revisions this client accepts from a server's handshake.
@@ -280,6 +275,7 @@ pub(super) async fn rpc_call(
     params: Value,
     cancel: Option<&CancelToken>,
     shutdown: &CancelToken,
+    cancel_grace: Duration,
     #[cfg(test)] hooks: &HostTestHooks,
 ) -> Result<Value, RpcFailure> {
     if stopped(cancel, shutdown) {
@@ -346,6 +342,7 @@ pub(super) async fn rpc_call(
         id,
         reason,
         shutdown,
+        cancel_grace,
         #[cfg(test)]
         hooks,
     )
@@ -372,6 +369,7 @@ async fn settle_cancelled(
     id: u64,
     reason: &str,
     shutdown: &CancelToken,
+    cancel_grace: Duration,
     #[cfg(test)] hooks: &HostTestHooks,
 ) -> bool {
     // Record the id before the notification leaves: a server may race a late
@@ -424,7 +422,7 @@ async fn settle_cancelled(
     }
     matches!(
         tokio::time::timeout(
-            CANCEL_GRACE,
+            cancel_grace,
             wait_for_reply(
                 server,
                 ping_id,

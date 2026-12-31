@@ -64,13 +64,26 @@ pub const MAX_PAIR_CONCURRENT: usize = 16;
 /// How long a served pairing connection stays open for the peer to collect
 /// its response and close on its own; after that the server closes it with
 /// code 0 instead of waiting for the transport's idle timeout.
-#[cfg(any(test, feature = "test-support"))]
-pub const PAIR_CLOSE_GRACE: Duration = Duration::from_millis(200);
-/// How long a served pairing connection stays open for the peer to collect
-/// its response and close on its own; after that the server closes it with
-/// code 0 instead of waiting for the transport's idle timeout.
-#[cfg(not(any(test, feature = "test-support")))]
 pub const PAIR_CLOSE_GRACE: Duration = Duration::from_secs(2);
+
+/// Timing bounds for `neha-pair/1` connections served by [`P2pServer`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct PairOptions {
+    /// Deadline for opening the pairing bi-stream and delivering the request frame.
+    pub frame_timeout: Duration,
+    /// How long a served pairing connection stays open for the peer to collect
+    /// its response before the server closes it with code 0.
+    pub close_grace: Duration,
+}
+
+impl Default for PairOptions {
+    fn default() -> Self {
+        Self {
+            frame_timeout: PAIR_FRAME_TIMEOUT,
+            close_grace: PAIR_CLOSE_GRACE,
+        }
+    }
+}
 
 /// Endpoint-wide options shared by servers and clients.
 ///
@@ -431,6 +444,8 @@ struct PairProtocol {
     slots: Arc<Semaphore>,
     /// Deadline for opening the stream and delivering the frame.
     frame_timeout: Duration,
+    /// Grace window before closing a served pairing connection with code 0.
+    close_grace: Duration,
 }
 
 impl fmt::Debug for PairProtocol {
@@ -443,11 +458,12 @@ impl fmt::Debug for PairProtocol {
 }
 
 impl PairProtocol {
-    fn new(handler: Option<PairHandler>) -> Self {
+    fn new(handler: Option<PairHandler>, options: PairOptions) -> Self {
         Self {
             handler,
             slots: Arc::new(Semaphore::new(MAX_PAIR_CONCURRENT)),
-            frame_timeout: PAIR_FRAME_TIMEOUT,
+            frame_timeout: options.frame_timeout,
+            close_grace: options.close_grace,
         }
     }
 
@@ -519,7 +535,7 @@ impl ProtocolHandler for PairProtocol {
         // not read yet, so let the peer close first. Once the grace is over
         // the connection is released instead of idling until the peer or the
         // transport gives up.
-        if tokio::time::timeout(PAIR_CLOSE_GRACE, conn.closed())
+        if tokio::time::timeout(self.close_grace, conn.closed())
             .await
             .is_err()
         {
@@ -586,6 +602,27 @@ impl P2pServer {
         Self::start_routed(identity, options, app.clone(), app, admission, pair_handler).await
     }
 
+    /// Like [`Self::start`], with explicit `neha-pair/1` timing bounds.
+    pub async fn start_with_pair_options(
+        identity: &P2pIdentity,
+        options: EndpointOptions,
+        app: Router,
+        admission: AdmissionGate,
+        pair_handler: Option<PairHandler>,
+        pair_options: PairOptions,
+    ) -> Result<Self, P2pError> {
+        Self::start_routed_with_pair_options(
+            identity,
+            options,
+            app.clone(),
+            app,
+            admission,
+            pair_handler,
+            pair_options,
+        )
+        .await
+    }
+
     /// Binds the endpoint, installs admission/registry hooks, and serves the
     /// three ALPNs through an iroh router, each HTTP ALPN from its own router.
     ///
@@ -605,6 +642,28 @@ impl P2pServer {
         admission: AdmissionGate,
         pair_handler: Option<PairHandler>,
     ) -> Result<Self, P2pError> {
+        Self::start_routed_with_pair_options(
+            identity,
+            options,
+            http_app,
+            computer_app,
+            admission,
+            pair_handler,
+            PairOptions::default(),
+        )
+        .await
+    }
+
+    /// Like [`Self::start_routed`], with explicit `neha-pair/1` timing bounds.
+    pub async fn start_routed_with_pair_options(
+        identity: &P2pIdentity,
+        options: EndpointOptions,
+        http_app: Router,
+        computer_app: Router,
+        admission: AdmissionGate,
+        pair_handler: Option<PairHandler>,
+        pair_options: PairOptions,
+    ) -> Result<Self, P2pError> {
         let registry = ConnectionRegistry::new();
         let pair_available = pair_handler.is_some();
         let user_admission = admission.clone();
@@ -619,7 +678,7 @@ impl P2pServer {
             .hooks(registry.clone())
             .bind()
             .await?;
-        let pair = PairProtocol::new(pair_handler);
+        let pair = PairProtocol::new(pair_handler, pair_options);
         let router = IrohRouter::builder(endpoint.clone())
             .accept(ALPN_PAIR, pair.clone())
             .accept(ALPN_HTTP, HttpProtocol { app: http_app })
@@ -859,6 +918,7 @@ mod tests {
                         handler: Some(pair_handler(|_, _| async { Ok(vec![]) })),
                         slots: Arc::new(Semaphore::new(MAX_PAIR_CONCURRENT)),
                         frame_timeout: FRAME_TIMEOUT,
+                        close_grace: PAIR_CLOSE_GRACE,
                     },
                 )
                 .spawn();

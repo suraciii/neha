@@ -35,17 +35,16 @@ impl LocalRuntime {
     /// never see another Run's credential.
     pub(super) fn configure_shell_command(
         &self,
-        mut process: Command,
+        process: Command,
         environment: &[(String, String)],
     ) -> Command {
-        #[cfg(not(windows))]
-        let path = self.unix_shell_path(&std::env::var_os("PATH").unwrap_or_default());
-        process
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
         #[cfg(windows)]
         {
+            let mut process = process;
+            process
+                .stdin(Stdio::null())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped());
             let (env_clear, env_remove, env_entries) =
                 self.build_windows_env_spec(environment, &[], false);
             if env_clear {
@@ -59,102 +58,66 @@ impl LocalRuntime {
         }
         #[cfg(not(windows))]
         {
-            if matches!(self.mode, Mode::Machine) {
-                // A Local command runs in the machine user's real terminal
-                // environment: keep host variables (HOME/USERPROFILE, proxy,
-                // toolchains, SSH agent, locale, etc.), strip daemon-owned
-                // `NEHA_*` variables, and expose the Bot's folder in
-                // `NEHA_WORKING_DIR` so Bot CLI downloads land there instead of
-                // polluting real `$HOME`.
-                for (key, _) in std::env::vars_os() {
-                    if is_neha_env_key(&key) {
-                        process.env_remove(key);
-                    }
+            self.configure_shell_command_with_env(
+                process,
+                environment,
+                |key| std::env::var_os(key),
+                std::env::vars_os().map(|(key, _)| key),
+            )
+        }
+    }
+
+    #[cfg(not(windows))]
+    pub(super) fn configure_shell_command_with_env(
+        &self,
+        mut process: Command,
+        environment: &[(String, String)],
+        get_env: impl Fn(&str) -> Option<OsString>,
+        host_keys: impl IntoIterator<Item = OsString>,
+    ) -> Command {
+        let machine_home = super::super::toolchain_path::machine_home_from(&get_env);
+        let office_runtime = super::super::office_runtime::office_runtime_enabled_for(
+            get_env("NEHA_OFFICE_RUNTIME").as_deref(),
+        );
+        let path = self.unix_shell_path_with_office_runtime(
+            &get_env("PATH").unwrap_or_default(),
+            machine_home.as_deref(),
+            office_runtime,
+        );
+        process
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        if matches!(self.mode, Mode::Machine) {
+            // A Local command runs in the machine user's real terminal
+            // environment: keep host variables (HOME/USERPROFILE, proxy,
+            // toolchains, SSH agent, locale, etc.), strip daemon-owned
+            // `NEHA_*` variables, and expose the Bot's folder in
+            // `NEHA_WORKING_DIR` so Bot CLI downloads land there instead of
+            // polluting real `$HOME`.
+            for key in host_keys {
+                if is_neha_env_key(&key) {
+                    process.env_remove(key);
                 }
-                process.env("PATH", path);
-                if std::env::var_os("HOME").is_none_or(|value| value.is_empty()) {
-                    process.env("HOME", &self.root);
-                }
-                if std::env::var_os("TMPDIR").is_none_or(|value| value.is_empty()) {
-                    process.env("TMPDIR", SANDBOX_TMPDIR);
-                }
-                // Apply `NEHA_WORKING_DIR` after `environment` so no caller or Vault
-                // entry can shadow the Bot's workspace destination.
-                process
-                    .envs(environment.iter().cloned())
-                    .env("NEHA_WORKING_DIR", &self.root);
-                // `NEHA_OFFICE_PYTHON` is the one daemon-computed machine fact
-                // a Local shell receives. Set it after `environment` so a
-                // host, caller, or Vault entry never supplies a different
-                // path, and drop any such entry when no verified runtime is
-                // available.
-                match super::super::office_runtime::managed_office_python() {
-                    Some(python) => {
-                        process.env("NEHA_OFFICE_PYTHON", python);
-                    }
-                    None => {
-                        process.env_remove("NEHA_OFFICE_PYTHON");
-                    }
-                }
-                process.kill_on_drop(true);
-                return process;
             }
-            let (home, temporary) = if self.container {
-                (
-                    self.cwd.clone().unwrap_or_else(|| self.root.clone()),
-                    PathBuf::from(SANDBOX_TMPDIR),
-                )
-            } else if self.hosted.is_some() {
-                let home = self
-                    .cwd
-                    .as_deref()
-                    .and_then(|cwd| cwd.strip_prefix(&self.root).ok())
-                    .map(|relative| {
-                        let mut path = PathBuf::from(HOSTED_WORKSPACE);
-                        path.push(relative);
-                        path
-                    })
-                    .unwrap_or_else(|| PathBuf::from(HOSTED_WORKSPACE));
-                (home, PathBuf::from(SANDBOX_TMPDIR))
-            } else {
-                let temporary = match self.mode {
-                    Mode::Managed => self.root.join(".tmp"),
-                    Mode::Machine => PathBuf::from(SANDBOX_TMPDIR),
-                };
-                (self.root.clone(), temporary)
-            };
+            process.env("PATH", path);
+            if get_env("HOME").is_none_or(|value| value.is_empty()) {
+                process.env("HOME", &self.root);
+            }
+            if get_env("TMPDIR").is_none_or(|value| value.is_empty()) {
+                process.env("TMPDIR", SANDBOX_TMPDIR);
+            }
+            // Apply `NEHA_WORKING_DIR` after `environment` so no caller or Vault
+            // entry can shadow the Bot's workspace destination.
             process
-                .env_clear()
-                .env("PATH", path)
-                .env("HOME", home)
-                .env("TMPDIR", temporary);
-            if self.container {
-                // The container is the fence, so its shell still needs the
-                // image's locale and package-manager layout: `uv`, `npm`,
-                // and `pnpm` write their caches and global CLIs under the
-                // mounted Workspace, and a restart keeps them. Copy only the
-                // exact list below; no daemon variable and no `NEHA_*`
-                // secret follows the Worker process into a Bot's shell.
-                for (key, default) in CONTAINER_SHELL_ENV {
-                    if let Some(value) = std::env::var_os(key)
-                        .filter(|value| !value.is_empty())
-                        .or_else(|| default.map(OsString::from))
-                    {
-                        process.env(key, value);
-                    }
-                }
-            }
-            process.envs(environment.iter().cloned()).kill_on_drop(true);
-            // `NEHA_OFFICE_PYTHON` never comes from a caller or Vault entry in
-            // a non-Local shell. Only a Worker container gets the image's
-            // office interpreter; every other Managed or Hosted shell removes
-            // the name.
-            let fixed_python = if self.container && matches!(self.mode, Mode::Managed) {
-                container_office_python()
-            } else {
-                None
-            };
-            match fixed_python {
+                .envs(environment.iter().cloned())
+                .env("NEHA_WORKING_DIR", &self.root);
+            // `NEHA_OFFICE_PYTHON` is the one daemon-computed machine fact
+            // a Local shell receives. Set it after `environment` so a
+            // host, caller, or Vault entry never supplies a different
+            // path, and drop any such entry when no verified runtime is
+            // available.
+            match super::super::office_runtime::managed_office_python_from(&get_env) {
                 Some(python) => {
                     process.env("NEHA_OFFICE_PYTHON", python);
                 }
@@ -162,8 +125,73 @@ impl LocalRuntime {
                     process.env_remove("NEHA_OFFICE_PYTHON");
                 }
             }
-            process
+            process.kill_on_drop(true);
+            return process;
         }
+        let (home, temporary) = if self.container {
+            (
+                self.cwd.clone().unwrap_or_else(|| self.root.clone()),
+                PathBuf::from(SANDBOX_TMPDIR),
+            )
+        } else if self.hosted.is_some() {
+            let home = self
+                .cwd
+                .as_deref()
+                .and_then(|cwd| cwd.strip_prefix(&self.root).ok())
+                .map(|relative| {
+                    let mut path = PathBuf::from(HOSTED_WORKSPACE);
+                    path.push(relative);
+                    path
+                })
+                .unwrap_or_else(|| PathBuf::from(HOSTED_WORKSPACE));
+            (home, PathBuf::from(SANDBOX_TMPDIR))
+        } else {
+            let temporary = match self.mode {
+                Mode::Managed => self.root.join(".tmp"),
+                Mode::Machine => PathBuf::from(SANDBOX_TMPDIR),
+            };
+            (self.root.clone(), temporary)
+        };
+        process
+            .env_clear()
+            .env("PATH", path)
+            .env("HOME", home)
+            .env("TMPDIR", temporary);
+        if self.container {
+            // The container is the fence, so its shell still needs the
+            // image's locale and package-manager layout: `uv`, `npm`,
+            // and `pnpm` write their caches and global CLIs under the
+            // mounted Workspace, and a restart keeps them. Copy only the
+            // exact list below; no daemon variable and no `NEHA_*`
+            // secret follows the Worker process into a Bot's shell.
+            for (key, default) in CONTAINER_SHELL_ENV {
+                if let Some(value) = get_env(key)
+                    .filter(|value| !value.is_empty())
+                    .or_else(|| default.map(OsString::from))
+                {
+                    process.env(key, value);
+                }
+            }
+        }
+        process.envs(environment.iter().cloned()).kill_on_drop(true);
+        // `NEHA_OFFICE_PYTHON` never comes from a caller or Vault entry in
+        // a non-Local shell. Only a Worker container gets the image's
+        // office interpreter; every other Managed or Hosted shell removes
+        // the name.
+        let fixed_python = if self.container && matches!(self.mode, Mode::Managed) {
+            container_office_python_from(&get_env)
+        } else {
+            None
+        };
+        match fixed_python {
+            Some(python) => {
+                process.env("NEHA_OFFICE_PYTHON", python);
+            }
+            None => {
+                process.env_remove("NEHA_OFFICE_PYTHON");
+            }
+        }
+        process
     }
 
     /// Computes the authoritative Windows environment policy shared by pipe
@@ -420,6 +448,20 @@ impl LocalRuntime {
         inherited: &OsStr,
         machine_home: Option<&Path>,
     ) -> String {
+        self.unix_shell_path_with_office_runtime(
+            inherited,
+            machine_home,
+            super::super::office_runtime::office_runtime_enabled(),
+        )
+    }
+
+    #[cfg(not(windows))]
+    fn unix_shell_path_with_office_runtime(
+        &self,
+        inherited: &OsStr,
+        machine_home: Option<&Path>,
+        office_runtime: bool,
+    ) -> String {
         if self.hosted.is_some() {
             return match &self.cli_dir {
                 // The CLI is mounted at a fixed sandbox path, not where it
@@ -430,7 +472,9 @@ impl LocalRuntime {
         }
         let toolchain = if matches!(self.mode, Mode::Machine) {
             machine_home
-                .map(super::super::toolchain_path::toolchain_bin_dirs)
+                .map(|home| {
+                    super::super::toolchain_path::toolchain_bin_dirs_with(home, office_runtime)
+                })
                 .unwrap_or_default()
         } else if self.container {
             let bot_home = self.cwd.as_deref().unwrap_or(self.root.as_path());
@@ -581,7 +625,12 @@ pub(in super::super) fn is_neha_env_key(key: &OsStr) -> bool {
 /// Resolve the interpreter from the image, never a caller or Vault entry.
 #[cfg(not(windows))]
 fn container_office_python() -> Option<OsString> {
-    std::env::var_os("NEHA_OFFICE_PYTHON")
+    container_office_python_from(|key| std::env::var_os(key))
+}
+
+#[cfg(not(windows))]
+fn container_office_python_from(get_env: impl Fn(&str) -> Option<OsString>) -> Option<OsString> {
+    get_env("NEHA_OFFICE_PYTHON")
         .into_iter()
         .chain(std::iter::once(OsString::from(CONTAINER_OFFICE_PYTHON)))
         .find(|value| is_executable_file(Path::new(value)))

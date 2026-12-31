@@ -2089,9 +2089,8 @@ async fn read_min_reader_version(
 #[cfg(any(test, feature = "test-support"))]
 pub mod sqlite_template {
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::time::{SystemTime, UNIX_EPOCH};
 
+    use neha::id::Id;
     use sqlx::Connection as _;
     use sqlx::SqliteConnection;
     use sqlx::sqlite::{SqliteConnectOptions, SqliteJournalMode, SqliteSynchronous};
@@ -2112,8 +2111,6 @@ pub mod sqlite_template {
         }
         hash
     }
-
-    static TEMP_SERIAL: AtomicU64 = AtomicU64::new(0);
 
     /// The name of the template for this build's schema version and SQL.
     #[must_use]
@@ -2140,18 +2137,12 @@ pub mod sqlite_template {
     }
 
     fn temp_sibling(template: &Path) -> PathBuf {
-        let serial = TEMP_SERIAL.fetch_add(1, Ordering::Relaxed);
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |elapsed| elapsed.as_nanos());
+        let unique = Id::new();
         let name = template
             .file_name()
             .and_then(|name| name.to_str())
             .unwrap_or("neha-test-sqlite-template");
-        template.with_file_name(format!(
-            ".{name}.{}.{serial}.{nanos}.tmp",
-            std::process::id()
-        ))
+        template.with_file_name(format!(".{name}.{}.{unique}.tmp", std::process::id()))
     }
 
     fn remove_if_present(path: &Path) {

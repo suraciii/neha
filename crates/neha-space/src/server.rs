@@ -314,6 +314,8 @@ pub struct SpaceServer {
     /// The one distributor Computer updates are served through: signed
     /// manifests, verified artifact bytes, and Desktop feed tickets.
     pub(crate) computer_updates: Arc<crate::computer_updates::ComputerUpdates>,
+    /// Bearer token required by `GET /metrics`, defaulting to `NEHA_METRICS_TOKEN`.
+    metrics_token: std::sync::RwLock<Option<String>>,
 }
 
 impl Deref for SpaceServer {
@@ -403,6 +405,24 @@ impl Drop for AcceptedSocket {
 pub type RosterSnapshot = (Vec<(Id, neha::role::Role)>, neha::seq::Seq);
 
 impl SpaceServer {
+    /// Returns the Bearer token required by `GET /metrics`, when enabled.
+    pub(crate) fn metrics_token(&self) -> Option<String> {
+        self.metrics_token
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Overrides the Bearer token required by `GET /metrics` for this server
+    /// instance only (tests only).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_metrics_token_for_test(&self, token: Option<&str>) {
+        *self
+            .metrics_token
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = token.map(str::to_owned);
+    }
+
     /// Grants an accepted invitation's landing authority once its Member's
     /// Space-local identity exists. A deleted target or a lost inviter grant is
     /// a safe no-op; a storage failure is returned so a Cluster provision can

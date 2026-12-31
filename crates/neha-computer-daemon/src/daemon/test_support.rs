@@ -226,6 +226,28 @@ pub async fn serve_channel(
     runtimes: TestRuntimes,
     processes: std::sync::Arc<crate::ProcessManager>,
 ) -> anyhow::Result<()> {
+    serve_channel_with_timings(
+        config,
+        hidden,
+        denied,
+        socket,
+        runtimes,
+        processes,
+        channel::ChannelTimings::default(),
+    )
+    .await
+}
+
+/// Serves one connected channel with explicit channel timeouts.
+pub async fn serve_channel_with_timings(
+    config: &Config,
+    hidden: &[PathBuf],
+    denied: &[PathBuf],
+    socket: TestSocket,
+    runtimes: TestRuntimes,
+    processes: std::sync::Arc<crate::ProcessManager>,
+    timings: channel::ChannelTimings,
+) -> anyhow::Result<()> {
     let mcp = std::sync::Arc::new(neha_computer::local::mcp::McpHost::from_config(
         std::path::PathBuf::new(),
         neha_computer::local::mcp::McpConfig::default(),
@@ -250,6 +272,8 @@ pub async fn serve_channel(
         workspace_store: None,
         work: Arc::new(super::work::WorkTracker::default()),
         space_channel_version: Some(crate::CHANNEL_VERSION),
+        timings,
+        computer_home: None,
     })
     .await
 }

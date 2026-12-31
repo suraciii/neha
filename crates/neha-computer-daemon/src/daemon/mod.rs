@@ -17,7 +17,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use anyhow::{Context as _, Result};
 use rand::RngExt as _;
@@ -45,7 +45,8 @@ mod update_task;
 pub mod work;
 
 pub use channel::{
-    connect_websocket, http_status, refused_by_proxy, refused_credential, unconfirmed_trees,
+    ChannelTimings, connect_websocket, http_status, refused_by_proxy, refused_credential,
+    unconfirmed_trees,
 };
 pub use config::{
     BRIDGE_GATE_ENV, BRIDGE_ORIGIN_ENV, BotBridge, BridgeAccess, Config, DirectTarget,
@@ -161,43 +162,13 @@ const PROXY_REFUSAL_BACKOFF: [Duration; 4] = [
     Duration::from_secs(15),
 ];
 
-/// The first retry delay this crate's unit tests use, so a retry assertion
-/// does not sleep seconds; the reconnect policy itself is unchanged.
-#[cfg(test)]
-const TEST_RECONNECT_MIN: Duration = Duration::from_millis(20);
-
-/// Returns the first retry delay after a channel that never acknowledged.
-fn reconnect_min() -> Duration {
-    #[cfg(test)]
-    {
-        TEST_RECONNECT_MIN
-    }
-    #[cfg(not(test))]
-    {
-        RECONNECT_MIN
-    }
-}
-
 /// Returns the delay before retrying after `refusals` consecutive proxy
 /// refusals (HTTP 403).
-///
-/// Production uses the [`PROXY_REFUSAL_BACKOFF`] schedule as written. This
-/// crate's unit tests scale the same schedule down by a thousand so a refusal
-/// streak is observed without waiting half a minute; the order and count stay
-/// identical, and the tests assert the production constants cover 30s.
 fn proxy_refusal_delay(refusals: u32) -> Duration {
     let index = usize::try_from(refusals.saturating_sub(1))
         .unwrap_or(PROXY_REFUSAL_BACKOFF.len() - 1)
         .min(PROXY_REFUSAL_BACKOFF.len() - 1);
-    let production = PROXY_REFUSAL_BACKOFF[index];
-    #[cfg(test)]
-    {
-        production / 1000
-    }
-    #[cfg(not(test))]
-    {
-        production
-    }
+    PROXY_REFUSAL_BACKOFF[index]
 }
 
 /// The longest retry delay; a Space that stays away is retried at this pace.
@@ -211,22 +182,6 @@ const RECONNECT_MAX: Duration = Duration::from_secs(60);
 /// a Space that catches up, without a reconnect loop that floods stderr or
 /// the Space.
 pub(crate) const VERSION_REJECTION_BACKOFF: Duration = Duration::from_secs(300);
-
-/// Returns the delay before retrying after a version refusal or maintenance
-/// channel end.
-///
-/// Production waits [`VERSION_REJECTION_BACKOFF`]. This crate's unit tests
-/// scale it down so the retry is observed without waiting five minutes.
-fn version_rejection_delay() -> Duration {
-    #[cfg(test)]
-    {
-        VERSION_REJECTION_BACKOFF / 1000
-    }
-    #[cfg(not(test))]
-    {
-        VERSION_REJECTION_BACKOFF
-    }
-}
 
 /// How long a Worker may stay unable to reach any Space before it ends itself.
 ///
@@ -296,7 +251,7 @@ fn next_reconnect_delay(
         } else {
             current
         };
-        return (reconnect_min(), next);
+        return (RECONNECT_MIN, next);
     }
     (current, (current * 2).min(RECONNECT_MAX))
 }
@@ -313,8 +268,14 @@ pub fn machine_controls(lock_path: PathBuf) -> MachineControls {
 ///
 /// A Computer home that cannot be named leaves nothing to settle: the daemon
 /// still serves, and an update that is asked for names the reason.
-fn update_handshake(config: &Config) -> Result<channel::UpdateHandshake> {
-    let Some(computer_home) = config_directory().ok() else {
+fn update_handshake(
+    config: &Config,
+    computer_home: Option<&Path>,
+) -> Result<channel::UpdateHandshake> {
+    let Some(computer_home) = computer_home
+        .map(Path::to_path_buf)
+        .or_else(|| config_directory().ok())
+    else {
         tracing::warn!(
             target: "neha::computer",
             event = "computer.update.skipped",
@@ -413,6 +374,23 @@ pub async fn serve_space(
     .await
 }
 
+/// Runtime dependencies for [`serve_space_with_options`].
+struct ServeSpaceOptions {
+    clock: Arc<dyn neha::clock::Clock>,
+    timings: ChannelTimings,
+    computer_home: Option<PathBuf>,
+}
+
+impl Default for ServeSpaceOptions {
+    fn default() -> Self {
+        Self {
+            clock: Arc::new(neha_net::clock::SystemClock),
+            timings: ChannelTimings::default(),
+            computer_home: None,
+        }
+    }
+}
+
 /// Serves one Space with the work tracker shared by every channel in this
 /// daemon process. Executable replacement interrupts all of them.
 #[allow(clippy::too_many_arguments)]
@@ -421,11 +399,42 @@ pub async fn serve_space_with_work(
     worker: bool,
     hidden: Vec<PathBuf>,
     denied: Vec<PathBuf>,
-    mut stopped: tokio::sync::watch::Receiver<bool>,
+    stopped: tokio::sync::watch::Receiver<bool>,
     machine: Option<MachineControls>,
     workspace_store: Option<WorkspaceStore>,
     work: Arc<work::WorkTracker>,
 ) -> Result<()> {
+    serve_space_with_options(
+        config,
+        worker,
+        hidden,
+        denied,
+        stopped,
+        machine,
+        workspace_store,
+        work,
+        ServeSpaceOptions::default(),
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn serve_space_with_options(
+    config: Config,
+    worker: bool,
+    hidden: Vec<PathBuf>,
+    denied: Vec<PathBuf>,
+    mut stopped: tokio::sync::watch::Receiver<bool>,
+    machine: Option<MachineControls>,
+    workspace_store: Option<WorkspaceStore>,
+    work: Arc<work::WorkTracker>,
+    options: ServeSpaceOptions,
+) -> Result<()> {
+    let ServeSpaceOptions {
+        clock,
+        timings,
+        computer_home,
+    } = options;
     // Refuse a saved Space URL this build cannot serve before opening
     // anything: a Local Computer keeps the origin it paired with (loopback or
     // a remote https Space); a worker must reach the public origin its
@@ -456,7 +465,7 @@ pub async fn serve_space_with_work(
     let handshake: Arc<channel::UpdateHandshake> = if worker {
         Arc::new(channel::UpdateHandshake::none())
     } else {
-        Arc::new(update_handshake(&config)?)
+        Arc::new(update_handshake(&config, computer_home.as_deref())?)
     };
     let _handshake_timer = handshake.deadline().map(|deadline| {
         AbortOnDrop(tokio::spawn({
@@ -496,12 +505,12 @@ pub async fn serve_space_with_work(
             }
         }))
     });
-    let mut retry = reconnect_min();
+    let mut retry = RECONNECT_MIN;
     let mut consecutive_failures = 0_u32;
     let mut proxy_refusals = 0_u32;
     // When this Worker last reached a Space. A Local Computer has no guard, and
     // a Worker that never answered counts its window from boot.
-    let mut last_reached = worker.then(Instant::now);
+    let mut last_reached = worker.then(|| clock.monotonic_now());
     let orphan_after = worker
         .then(orphan_disconnect_timeout)
         .unwrap_or(ORPHAN_DISCONNECT);
@@ -528,6 +537,8 @@ pub async fn serve_space_with_work(
             workspace_store.clone(),
             &handshake,
             work.clone(),
+            timings,
+            computer_home.as_deref(),
         ));
         let (served, stop_asked) = tokio::select! {
             () = stop_requested(&mut stopped) => {
@@ -642,10 +653,11 @@ pub async fn serve_space_with_work(
             // A channel that was acknowledged reached the Space until this
             // failure: only a run of attempts that never got through counts as
             // an orphan.
+            let now = clock.monotonic_now();
             if acknowledged.load(Ordering::Relaxed) {
-                *last_reached = Instant::now();
+                *last_reached = now;
             }
-            let unreachable = last_reached.elapsed();
+            let unreachable = now.saturating_duration_since(*last_reached);
             let background_running = processes
                 .background_processes()
                 .iter()
@@ -673,13 +685,13 @@ pub async fn serve_space_with_work(
         let version_backoff = version_reason.is_some() || maintenance_ended;
         if acknowledged.load(Ordering::Relaxed) || version_backoff {
             consecutive_failures = 0;
-            retry = reconnect_min();
+            retry = RECONNECT_MIN;
             proxy_refusals = 0;
         } else if !proxy_refusal {
             consecutive_failures = consecutive_failures.saturating_add(1);
         }
         let (base, next_retry) = if version_backoff {
-            (version_rejection_delay(), retry)
+            (VERSION_REJECTION_BACKOFF, retry)
         } else if proxy_refusal {
             // A proxy refusal keeps its own schedule and does not advance the
             // ordinary reconnect backoff.
@@ -739,7 +751,7 @@ pub async fn serve_space_with_work(
         let delay = base + Duration::from_millis(rand::rng().random_range(0..250));
         tokio::select! {
             () = stop_requested(&mut stopped) => break Ok(()),
-            () = tokio::time::sleep(delay) => {}
+            () = clock.sleep(delay) => {}
         }
         retry = next_retry;
     };
@@ -809,10 +821,11 @@ mod tests {
     use crate::{DeviceFrame, HostFrame};
 
     use super::{
-        MAX_PROXY_REFUSALS, ORPHAN_DISCONNECT, PROXY_REFUSAL_BACKOFF, RECONNECT_MIN,
-        VERSION_REJECTION_BACKOFF, boot_token, next_reconnect_delay, orphaned,
-        parse_orphan_disconnect, proxy_refusal_delay, reconnect_min, version_rejection_delay,
+        ChannelTimings, MAX_PROXY_REFUSALS, ORPHAN_DISCONNECT, PROXY_REFUSAL_BACKOFF,
+        RECONNECT_MIN, ServeSpaceOptions, VERSION_REJECTION_BACKOFF, boot_token,
+        next_reconnect_delay, orphaned, parse_orphan_disconnect, proxy_refusal_delay,
     };
+    use neha::clock::{Clock as _, ManualClock};
 
     /// A Worker whose Space went away for good must not sit in its container
     /// forever, and a background process must not pin it past its own limit.
@@ -889,7 +902,7 @@ mod tests {
         let mut current = Duration::from_secs(1);
         for failure in 1..=20 {
             let (base, next) = next_reconnect_delay(true, failure, current);
-            assert_eq!(base, reconnect_min(), "failure {failure}");
+            assert_eq!(base, RECONNECT_MIN, "failure {failure}");
             current = next;
         }
         assert_eq!(current, Duration::from_secs(2));
@@ -924,9 +937,10 @@ mod tests {
         let delays = (1..MAX_PROXY_REFUSALS)
             .map(proxy_refusal_delay)
             .collect::<Vec<_>>();
-        assert!(
-            delays.windows(2).all(|pair| pair[0] < pair[1]),
-            "the retry delays follow the production order: {delays:?}"
+        assert_eq!(
+            delays,
+            PROXY_REFUSAL_BACKOFF.to_vec(),
+            "the retry delays use the production schedule directly: {delays:?}"
         );
     }
 
@@ -1066,9 +1080,7 @@ mod tests {
     }
 
     /// Keeps a mock Space socket responsive while the test requests daemon
-    /// shutdown: unit tests shrink `SILENT_READ_TIMEOUT` to 1 second, so a
-    /// silent socket under CPU load could otherwise fail with half-open right
-    /// as `stop` arrives.
+    /// shutdown.
     async fn keep_channel_alive(mut socket: TestStream) {
         loop {
             tokio::time::sleep(Duration::from_millis(100)).await;
@@ -1089,14 +1101,59 @@ mod tests {
         std::future::pending::<()>().await;
     }
 
-    /// Locks the crate's test environment guard and points `NEHA_COMPUTER_HOME`
-    /// at a fresh temporary directory so concurrent tests mutating `HOME` or
-    /// `NEHA_COMPUTER_HOME` never interfere with a local `serve_space` run.
-    async fn isolated_computer_home() -> (crate::test_env::EnvGuard, tempfile::TempDir) {
-        let mut env = crate::test_env::EnvGuard::lock_async().await;
-        let home = tempfile::tempdir().unwrap();
-        env.set("NEHA_COMPUTER_HOME", &home.path().to_string_lossy());
-        (env, home)
+    /// Waits for the daemon's next reconnect backoff sleep on `clock`, asserts
+    /// that its duration matches `[expected_base, expected_base + 250ms)`, and
+    /// advances the clock to wake the reconnect immediately.
+    async fn advance_reconnect_backoff(
+        clock: &ManualClock,
+        expected_registration: u64,
+        expected_base: Duration,
+    ) {
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            clock.wait_for_registrations(expected_registration),
+        )
+        .await
+        .expect("the daemon armed its reconnect backoff sleep");
+        let now = clock.monotonic_now();
+        let deadline = clock
+            .next_monotonic_deadline()
+            .expect("the reconnect backoff sleep has a monotonic deadline");
+        let wait = deadline.saturating_duration_since(now);
+        assert!(
+            wait >= expected_base && wait < expected_base + Duration::from_millis(250),
+            "expected reconnect delay in [{expected_base:?}, {:?}), got {wait:?}",
+            expected_base + Duration::from_millis(250),
+        );
+        clock.advance(wait);
+    }
+
+    /// Serves one Space in tests with an injected clock, timings, and optional
+    /// isolated Computer home directory (never mutating process env vars).
+    async fn serve_space_for_test(
+        config: super::Config,
+        worker: bool,
+        stopped: watch::Receiver<bool>,
+        clock: Arc<ManualClock>,
+        timings: ChannelTimings,
+        computer_home: Option<PathBuf>,
+    ) -> anyhow::Result<()> {
+        super::serve_space_with_options(
+            config,
+            worker,
+            Vec::new(),
+            Vec::new(),
+            stopped,
+            None,
+            None,
+            Arc::new(super::work::WorkTracker::default()),
+            ServeSpaceOptions {
+                clock,
+                timings,
+                computer_home,
+            },
+        )
+        .await
     }
 
     /// Answers one WebSocket upgrade with an HTTP refusal.
@@ -1143,17 +1200,15 @@ mod tests {
     /// the refusal streak so earlier refusals plus one later do not add up to
     /// the fatal count.
     async fn transient_proxy_refusals_recover(worker: bool) {
-        let _env = if worker {
-            None
-        } else {
-            Some(isolated_computer_home().await)
-        };
+        let home = (!worker).then(|| tempfile::tempdir().unwrap());
+        let computer_home = home.as_ref().map(|dir| dir.path().to_path_buf());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let directory = tempfile::tempdir().unwrap();
         let config = space_config(address, directory.path().to_path_buf());
         let (stop, stopped) = watch::channel(false);
         let (connected_tx, connected_rx) = oneshot::channel();
+        let clock = Arc::new(ManualClock::default());
         let mock = tokio::spawn(async move {
             // One short of the fatal count: every retry of the window is
             // tolerated and the next attempt must be allowed through.
@@ -1171,9 +1226,33 @@ mod tests {
             let _ = connected_tx.send(());
             keep_channel_alive(socket).await;
         });
-        let daemon = tokio::spawn(async move {
-            super::serve_space(config, worker, Vec::new(), Vec::new(), stopped, None, None).await
+        let daemon = tokio::spawn({
+            let clock = Arc::clone(&clock);
+            async move {
+                serve_space_for_test(
+                    config,
+                    worker,
+                    stopped,
+                    clock,
+                    ChannelTimings::default(),
+                    computer_home,
+                )
+                .await
+            }
         });
+
+        // Drive the exact production 403 backoff schedule (2s, 5s, 10s, 15s),
+        // then the ordinary 1s reconnect after the served channel drops, then
+        // the reset first 403 delay (2s) before the final healthy connect.
+        let mut reg = 0_u64;
+        for expected in PROXY_REFUSAL_BACKOFF {
+            reg += 1;
+            advance_reconnect_backoff(&clock, reg, expected).await;
+        }
+        reg += 1;
+        advance_reconnect_backoff(&clock, reg, RECONNECT_MIN).await;
+        reg += 1;
+        advance_reconnect_backoff(&clock, reg, PROXY_REFUSAL_BACKOFF[0]).await;
 
         tokio::time::timeout(Duration::from_secs(10), connected_rx)
             .await
@@ -1219,14 +1298,31 @@ mod tests {
             }
         });
         let (_stop, stopped) = watch::channel(false);
+        let clock = Arc::new(ManualClock::default());
+        let daemon = tokio::spawn({
+            let clock = Arc::clone(&clock);
+            async move {
+                serve_space_for_test(
+                    config,
+                    true,
+                    stopped,
+                    clock,
+                    ChannelTimings::default(),
+                    None,
+                )
+                .await
+            }
+        });
 
-        let error = tokio::time::timeout(
-            Duration::from_secs(10),
-            super::serve_space(config, true, Vec::new(), Vec::new(), stopped, None, None),
-        )
-        .await
-        .expect("persistent proxy refusals end the retry loop")
-        .expect_err("a persistent proxy refusal is not retried forever");
+        for (index, expected) in PROXY_REFUSAL_BACKOFF.into_iter().enumerate() {
+            advance_reconnect_backoff(&clock, (index + 1) as u64, expected).await;
+        }
+
+        let error = tokio::time::timeout(Duration::from_secs(10), daemon)
+            .await
+            .expect("persistent proxy refusals end the retry loop")
+            .expect("the daemon task ends")
+            .expect_err("a persistent proxy refusal is not retried forever");
         assert!(super::channel::refused_by_proxy(&error), "{error:#}");
         assert!(
             !super::channel::refused_credential(&error),
@@ -1260,10 +1356,18 @@ mod tests {
             }
         });
         let (_stop, stopped) = watch::channel(false);
+        let clock = Arc::new(ManualClock::default());
 
         let error = tokio::time::timeout(
             Duration::from_secs(5),
-            super::serve_space(config, true, Vec::new(), Vec::new(), stopped, None, None),
+            serve_space_for_test(
+                config,
+                true,
+                stopped,
+                Arc::clone(&clock),
+                ChannelTimings::default(),
+                None,
+            ),
         )
         .await
         .expect("a credential refusal ends the retry loop")
@@ -1271,6 +1375,7 @@ mod tests {
         assert!(super::channel::refused_credential(&error), "{error:#}");
         assert!(!super::channel::refused_by_proxy(&error), "{error:#}");
         assert_eq!(attempts.load(Ordering::SeqCst), 1, "a 401 is not retried");
+        assert_eq!(clock.registrations(), 0, "a 401 never arms a backoff sleep");
         mock.abort();
     }
 
@@ -1284,6 +1389,7 @@ mod tests {
         let config = space_config(address, directory.path().to_path_buf());
         let (stop, stopped) = watch::channel(false);
         let (connected_tx, connected_rx) = oneshot::channel();
+        let clock = Arc::new(ManualClock::default());
         let mock = tokio::spawn(async move {
             let mut first = upgrade(&listener).await;
             greet(&mut first).await;
@@ -1305,9 +1411,16 @@ mod tests {
             let _ = connected_tx.send(());
             keep_channel_alive(second).await;
         });
-        let daemon = tokio::spawn(async move {
-            super::serve_space(config, true, Vec::new(), Vec::new(), stopped, None, None).await
+        let timings = ChannelTimings {
+            silent_read_timeout: Duration::from_millis(300),
+            ..ChannelTimings::default()
+        };
+        let daemon = tokio::spawn({
+            let clock = Arc::clone(&clock);
+            async move { serve_space_for_test(config, true, stopped, clock, timings, None).await }
         });
+
+        advance_reconnect_backoff(&clock, 1, RECONNECT_MIN).await;
 
         tokio::time::timeout(Duration::from_secs(10), connected_rx)
             .await
@@ -1332,6 +1445,7 @@ mod tests {
         let config = space_config(address, directory.path().to_path_buf());
         let (stop, stopped) = watch::channel(false);
         let (connected_tx, connected_rx) = oneshot::channel();
+        let clock = Arc::new(ManualClock::default());
         let mock = tokio::spawn(async move {
             // The first connection is accepted and never answered.
             let blackhole = listener.accept().await.unwrap().0;
@@ -1342,9 +1456,16 @@ mod tests {
             let _ = connected_tx.send(());
             keep_channel_alive(socket).await;
         });
-        let daemon = tokio::spawn(async move {
-            super::serve_space(config, true, Vec::new(), Vec::new(), stopped, None, None).await
+        let timings = ChannelTimings {
+            connect_timeout: Duration::from_millis(200),
+            ..ChannelTimings::default()
+        };
+        let daemon = tokio::spawn({
+            let clock = Arc::clone(&clock);
+            async move { serve_space_for_test(config, true, stopped, clock, timings, None).await }
         });
+
+        advance_reconnect_backoff(&clock, 1, RECONNECT_MIN).await;
 
         tokio::time::timeout(Duration::from_secs(5), connected_rx)
             .await
@@ -1362,7 +1483,6 @@ mod tests {
     #[test]
     fn version_refusals_and_maintenance_use_the_five_minute_backoff() {
         assert_eq!(VERSION_REJECTION_BACKOFF, Duration::from_secs(300));
-        assert_eq!(version_rejection_delay(), VERSION_REJECTION_BACKOFF / 1000);
 
         let rejected: anyhow::Error = super::channel::VersionRejected {
             reason: "space_outdated",
@@ -1392,13 +1512,14 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn an_update_only_greeting_answers_pings_and_reconnects() {
-        let _env = isolated_computer_home().await;
+        let home = tempfile::tempdir().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let directory = tempfile::tempdir().unwrap();
         let config = space_config(address, directory.path().to_path_buf());
         let (stop, stopped) = watch::channel(false);
         let (connected_tx, connected_rx) = oneshot::channel();
+        let clock = Arc::new(ManualClock::default());
         let mock = tokio::spawn(async move {
             let mut first = upgrade(&listener).await;
             let greeting = next_text(&mut first).await;
@@ -1444,9 +1565,23 @@ mod tests {
             let _ = connected_tx.send(());
             keep_channel_alive(second).await;
         });
-        let daemon = tokio::spawn(async move {
-            super::serve_space(config, false, Vec::new(), Vec::new(), stopped, None, None).await
+        let daemon = tokio::spawn({
+            let clock = Arc::clone(&clock);
+            let home_path = home.path().to_path_buf();
+            async move {
+                serve_space_for_test(
+                    config,
+                    false,
+                    stopped,
+                    clock,
+                    ChannelTimings::default(),
+                    Some(home_path),
+                )
+                .await
+            }
         });
+
+        advance_reconnect_backoff(&clock, 1, VERSION_REJECTION_BACKOFF).await;
 
         tokio::time::timeout(Duration::from_secs(5), connected_rx)
             .await
@@ -1463,13 +1598,14 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_hello_rejected_greeting_is_retried_at_the_wide_backoff() {
-        let _env = isolated_computer_home().await;
+        let home = tempfile::tempdir().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let directory = tempfile::tempdir().unwrap();
         let config = space_config(address, directory.path().to_path_buf());
         let (stop, stopped) = watch::channel(false);
         let (connected_tx, connected_rx) = oneshot::channel();
+        let clock = Arc::new(ManualClock::default());
         let mock = tokio::spawn(async move {
             let mut first = upgrade(&listener).await;
             let _hello = next_text(&mut first).await;
@@ -1488,9 +1624,23 @@ mod tests {
             let _ = connected_tx.send(());
             keep_channel_alive(second).await;
         });
-        let daemon = tokio::spawn(async move {
-            super::serve_space(config, false, Vec::new(), Vec::new(), stopped, None, None).await
+        let daemon = tokio::spawn({
+            let clock = Arc::clone(&clock);
+            let home_path = home.path().to_path_buf();
+            async move {
+                serve_space_for_test(
+                    config,
+                    false,
+                    stopped,
+                    clock,
+                    ChannelTimings::default(),
+                    Some(home_path),
+                )
+                .await
+            }
         });
+
+        advance_reconnect_backoff(&clock, 1, VERSION_REJECTION_BACKOFF).await;
 
         tokio::time::timeout(Duration::from_secs(5), connected_rx)
             .await
@@ -1507,7 +1657,7 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread")]
     async fn a_local_daemon_falls_back_once_when_an_older_space_rejects_a_newer_channel() {
-        let _env = isolated_computer_home().await;
+        let home = tempfile::tempdir().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let directory = tempfile::tempdir().unwrap();
@@ -1571,8 +1721,19 @@ mod tests {
             let _ = connected_tx.send(());
             keep_channel_alive(second).await;
         });
-        let daemon = tokio::spawn(async move {
-            super::serve_space(config, false, Vec::new(), Vec::new(), stopped, None, None).await
+        let daemon = tokio::spawn({
+            let home_path = home.path().to_path_buf();
+            async move {
+                serve_space_for_test(
+                    config,
+                    false,
+                    stopped,
+                    Arc::new(ManualClock::default()),
+                    ChannelTimings::default(),
+                    Some(home_path),
+                )
+                .await
+            }
         });
 
         tokio::time::timeout(Duration::from_secs(5), connected_rx)
@@ -1637,7 +1798,7 @@ mod tests {
     /// build, and heartbeats keep flowing the whole time.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_full_channel_serves_an_update_beside_its_heartbeats() {
-        let _env = isolated_computer_home().await;
+        let home = tempfile::tempdir().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let directory = tempfile::tempdir().unwrap();
@@ -1674,8 +1835,19 @@ mod tests {
             let _ = done_tx.send(());
             keep_channel_alive(socket).await;
         });
-        let daemon = tokio::spawn(async move {
-            super::serve_space(config, false, Vec::new(), Vec::new(), stopped, None, None).await
+        let daemon = tokio::spawn({
+            let home_path = home.path().to_path_buf();
+            async move {
+                serve_space_for_test(
+                    config,
+                    false,
+                    stopped,
+                    Arc::new(ManualClock::default()),
+                    ChannelTimings::default(),
+                    Some(home_path),
+                )
+                .await
+            }
         });
 
         tokio::time::timeout(Duration::from_secs(10), done_rx)
@@ -1695,13 +1867,14 @@ mod tests {
     /// its heartbeats at the same time, then reconnects when it ends.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_maintenance_channel_serves_an_update_and_keeps_its_heartbeat() {
-        let _env = isolated_computer_home().await;
+        let home = tempfile::tempdir().unwrap();
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let directory = tempfile::tempdir().unwrap();
         let config = space_config(address, directory.path().to_path_buf());
         let (stop, stopped) = watch::channel(false);
         let (connected_tx, connected_rx) = oneshot::channel();
+        let clock = Arc::new(ManualClock::default());
         let mock = tokio::spawn(async move {
             let mut first = upgrade(&listener).await;
             let _hello = next_text(&mut first).await;
@@ -1725,9 +1898,23 @@ mod tests {
             let _ = connected_tx.send(());
             keep_channel_alive(second).await;
         });
-        let daemon = tokio::spawn(async move {
-            super::serve_space(config, false, Vec::new(), Vec::new(), stopped, None, None).await
+        let daemon = tokio::spawn({
+            let clock = Arc::clone(&clock);
+            let home_path = home.path().to_path_buf();
+            async move {
+                serve_space_for_test(
+                    config,
+                    false,
+                    stopped,
+                    clock,
+                    ChannelTimings::default(),
+                    Some(home_path),
+                )
+                .await
+            }
         });
+
+        advance_reconnect_backoff(&clock, 1, VERSION_REJECTION_BACKOFF).await;
 
         tokio::time::timeout(Duration::from_secs(5), connected_rx)
             .await
@@ -1748,9 +1935,7 @@ mod tests {
     /// the record and the backup afterwards.
     #[cfg(unix)]
     async fn handshake_settles_with(rolled_back: bool, expected: crate::UpdateStage) {
-        let mut env = crate::test_env::EnvGuard::lock_async().await;
         let home = tempfile::tempdir().unwrap();
-        env.set("NEHA_COMPUTER_HOME", &home.path().to_string_lossy());
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let address = listener.local_addr().unwrap();
         let directory = tempfile::tempdir().unwrap();
@@ -1798,8 +1983,19 @@ mod tests {
             let _ = done_tx.send(());
             keep_channel_alive(socket).await;
         });
-        let daemon = tokio::spawn(async move {
-            super::serve_space(config, false, Vec::new(), Vec::new(), stopped, None, None).await
+        let daemon = tokio::spawn({
+            let home_path = home.path().to_path_buf();
+            async move {
+                serve_space_for_test(
+                    config,
+                    false,
+                    stopped,
+                    Arc::new(ManualClock::default()),
+                    ChannelTimings::default(),
+                    Some(home_path),
+                )
+                .await
+            }
         });
 
         tokio::time::timeout(Duration::from_secs(5), done_rx)
@@ -1840,9 +2036,7 @@ mod tests {
     #[cfg(unix)]
     #[tokio::test]
     async fn a_handshake_reads_the_record_for_its_own_space_only() {
-        let mut env = crate::test_env::EnvGuard::lock_async().await;
         let home = tempfile::tempdir().unwrap();
-        env.set("NEHA_COMPUTER_HOME", &home.path().to_string_lossy());
         let record = super::update_pending::PendingUpdate {
             request_id: "update-8".to_owned(),
             space_key: "http://127.0.0.1:7337".to_owned(),

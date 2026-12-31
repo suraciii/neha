@@ -237,16 +237,24 @@ impl Config {
 
     /// Reads the identity, token, origin, and mount a worker container gets.
     pub fn from_worker_env() -> Result<Self> {
-        let space_url = normalized_worker_url(
-            &std::env::var("NEHA_WORKER_SPACE_URL").context("NEHA_WORKER_SPACE_URL is not set")?,
-        )
-        .context("NEHA_WORKER_SPACE_URL is not usable")?;
-        let computer =
-            std::env::var("NEHA_WORKER_COMPUTER").context("NEHA_WORKER_COMPUTER is not set")?;
-        let token = std::env::var("NEHA_WORKER_TOKEN").context("NEHA_WORKER_TOKEN is not set")?;
-        let max_background_processes =
-            worker_max_background_processes_from_lookup(|name| std::env::var_os(name))?;
-        let workspace = worker_workspace_from_lookup(|name| std::env::var_os(name));
+        Self::from_worker_env_from_lookup(|name| std::env::var_os(name))
+    }
+
+    fn from_worker_env_from_lookup(
+        mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
+    ) -> Result<Self> {
+        let mut required_var = |name: &str| -> Result<String> {
+            let value = lookup(name).with_context(|| format!("{name} is not set"))?;
+            value
+                .into_string()
+                .map_err(|_| anyhow::anyhow!("{name} is not valid UTF-8"))
+        };
+        let space_url = normalized_worker_url(&required_var("NEHA_WORKER_SPACE_URL")?)
+            .context("NEHA_WORKER_SPACE_URL is not usable")?;
+        let computer = required_var("NEHA_WORKER_COMPUTER")?;
+        let token = required_var("NEHA_WORKER_TOKEN")?;
+        let max_background_processes = worker_max_background_processes_from_lookup(&mut lookup)?;
+        let workspace = worker_workspace_from_lookup(&mut lookup);
         if token.trim().is_empty() {
             bail!("NEHA_WORKER_TOKEN is empty");
         }
@@ -1069,33 +1077,40 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn worker_env_reads_max_background_processes() {
-        let mut env = crate::test_env::EnvGuard::new();
         let directory = tempfile::tempdir().unwrap();
-        env.set("NEHA_WORKER_SPACE_URL", "https://space.example.com");
-        env.set(
-            "NEHA_WORKER_COMPUTER",
-            "01890a5d-ac96-774b-bcce-b302099a8057",
-        );
-        env.set("NEHA_WORKER_TOKEN", "machine-token");
-        env.set(
-            "NEHA_WORKER_WORKING_DIR",
-            &directory.path().to_string_lossy(),
-        );
-        env.remove("NEHA_MAX_BACKGROUND_PROCESSES");
-        let config = Config::from_worker_env().expect("the worker config loads");
+        let working_dir = directory.path().to_string_lossy().into_owned();
+        let load = |max_bg: Option<&str>| {
+            let mut vars = vec![
+                ("NEHA_WORKER_SPACE_URL", "https://space.example.com"),
+                (
+                    "NEHA_WORKER_COMPUTER",
+                    "01890a5d-ac96-774b-bcce-b302099a8057",
+                ),
+                ("NEHA_WORKER_TOKEN", "machine-token"),
+                ("NEHA_WORKER_WORKING_DIR", working_dir.as_str()),
+            ];
+            if let Some(value) = max_bg {
+                vars.push(("NEHA_MAX_BACKGROUND_PROCESSES", value));
+            }
+            Config::from_worker_env_from_lookup(|name| {
+                vars.iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| std::ffi::OsString::from(value))
+            })
+        };
+
+        let config = load(None).expect("the worker config loads");
         assert_eq!(
             config.max_background_processes,
             super::DEFAULT_MAX_BACKGROUND_PER_COMPUTER
         );
 
-        env.set("NEHA_MAX_BACKGROUND_PROCESSES", "7");
-        let config = Config::from_worker_env().expect("the worker config loads");
+        let config = load(Some("7")).expect("the worker config loads");
         assert_eq!(config.max_background_processes, 7);
 
         for unusable in ["0", "-1", "many"] {
-            env.set("NEHA_MAX_BACKGROUND_PROCESSES", unusable);
             assert!(
-                Config::from_worker_env().is_err(),
+                load(Some(unusable)).is_err(),
                 "{unusable:?} must be refused"
             );
         }

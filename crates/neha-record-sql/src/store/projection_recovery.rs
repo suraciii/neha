@@ -4865,10 +4865,11 @@ mod postgres_tests {
                 .unwrap();
             drop(connection);
         }
+        let active_schema = crate::postgres::test_schema_name(&schema);
         sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
-        "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {schema} TO neha_runtime;\n\
-         REVOKE UPDATE, DELETE ON {schema}.events FROM neha_runtime"
-    )))
+            "GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA {active_schema} TO neha_runtime;\n\
+             REVOKE UPDATE, DELETE ON {active_schema}.events FROM neha_runtime"
+        )))
     .execute(&admin)
     .await
     .unwrap();

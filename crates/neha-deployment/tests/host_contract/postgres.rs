@@ -17,7 +17,7 @@ fn postgres_skip_reason() -> Option<&'static str> {
 async fn open_postgres_contract(isolated: bool) -> ContractStores {
     let url = neha_sql::postgres::test_database_url().unwrap();
     let (pool, schema) = if isolated {
-        neha_deployment::test_support::postgres::test_pool(&url)
+        neha_deployment::test_support::postgres::test_pool_isolated(&url)
             .await
             .unwrap()
     } else {

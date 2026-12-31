@@ -67,11 +67,6 @@ pub fn uptime_seconds() -> u64 {
 
 /// The token the endpoint requires, when it is enabled.
 pub fn token() -> Option<String> {
-    #[cfg(any(test, feature = "test-support"))]
-    if let Some(value) = TEST_TOKEN.lock().expect("metrics test token lock").clone() {
-        return value;
-    }
-
     TOKEN
         .get_or_init(|| {
             let value = std::env::var("NEHA_METRICS_TOKEN").ok()?;
@@ -87,28 +82,6 @@ pub fn token() -> Option<String> {
         })
         .clone()
 }
-
-/// Sets the token for an integration test; `None` restores the environment.
-#[cfg(any(test, feature = "test-support"))]
-pub fn set_token_for_test(value: Option<&str>) {
-    *TEST_TOKEN.lock().expect("metrics test token lock") =
-        value.map(|value| Some(value.to_owned()));
-}
-
-/// Disables the endpoint for an integration test, whatever the environment.
-#[cfg(any(test, feature = "test-support"))]
-pub fn disable_token_for_test() {
-    *TEST_TOKEN.lock().expect("metrics test token lock") = Some(None);
-}
-
-/// Restores the environment token for a test.
-#[cfg(any(test, feature = "test-support"))]
-pub fn restore_token_for_test() {
-    *TEST_TOKEN.lock().expect("metrics test token lock") = None;
-}
-
-#[cfg(any(test, feature = "test-support"))]
-static TEST_TOKEN: std::sync::Mutex<Option<Option<String>>> = std::sync::Mutex::new(None);
 
 /// Why a configured token disabled the endpoint, when it did.
 pub fn token_problem() -> Option<&'static str> {

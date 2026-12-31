@@ -602,6 +602,7 @@ pub(crate) enum CaptureScope {
 #[cfg(target_os = "linux")]
 #[derive(Clone)]
 pub(crate) struct CaptureRegistration {
+    registry: Arc<CaptureShapeRegistry>,
     scope: CaptureScope,
     id: u64,
 }
@@ -620,120 +621,150 @@ struct CaptureScopeShapes {
 type CaptureShapes = std::collections::HashMap<CaptureScope, CaptureScopeShapes>;
 
 #[cfg(target_os = "linux")]
-static CAPTURE_SHAPES: std::sync::OnceLock<std::sync::Mutex<CaptureShapes>> =
-    std::sync::OnceLock::new();
-#[cfg(target_os = "linux")]
-static NEXT_CAPTURE_ID: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-#[cfg(target_os = "linux")]
 const DIRECT_CAPTURE_ID: u64 = 0;
-/// Serializes unit tests that observe the process-wide shape registry.
-#[cfg(all(test, target_os = "linux"))]
-pub(crate) static CAPTURE_SHAPE_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+/// Instance-scoped registry of active capture shapes for pointer mapping.
+#[cfg(target_os = "linux")]
+pub(crate) struct CaptureShapeRegistry {
+    shapes: std::sync::Mutex<CaptureShapes>,
+    next_id: std::sync::atomic::AtomicU64,
+}
 
 #[cfg(target_os = "linux")]
-fn capture_shapes() -> &'static std::sync::Mutex<CaptureShapes> {
-    CAPTURE_SHAPES.get_or_init(|| std::sync::Mutex::new(CaptureShapes::new()))
+impl CaptureShapeRegistry {
+    #[must_use]
+    pub(crate) fn new() -> Self {
+        Self {
+            shapes: std::sync::Mutex::new(CaptureShapes::new()),
+            next_id: std::sync::atomic::AtomicU64::new(1),
+        }
+    }
+
+    fn alloc_id(&self) -> u64 {
+        self.next_id.fetch_add(1, Ordering::SeqCst).max(1)
+    }
+
+    fn note(&self, scope: &CaptureScope, id: u64, shape: CaptureShape) {
+        if shape.display.0 == 0 || shape.display.1 == 0 || shape.frame.0 == 0 || shape.frame.1 == 0
+        {
+            return;
+        }
+        if let Ok(mut shapes) = self.shapes.lock() {
+            let entries = shapes.entry(scope.clone()).or_default();
+            if id == DIRECT_CAPTURE_ID {
+                // The latest direct capture replaces the previous direct slot;
+                // it never accumulates entries of its own.
+                entries.direct = Some(shape);
+            } else {
+                entries.watches.insert(id, shape);
+                // A watch frame is what the viewer's pointer coordinates refer
+                // to. It also supersedes any direct capture made before it, so a
+                // stale direct shape can never resurface after the watch drops.
+                entries.direct = None;
+            }
+        }
+    }
+
+    fn retire(&self, scope: &CaptureScope, id: u64) {
+        if let Ok(mut shapes) = self.shapes.lock() {
+            let empty = if let Some(entries) = shapes.get_mut(scope) {
+                if id == DIRECT_CAPTURE_ID {
+                    entries.direct = None;
+                } else {
+                    entries.watches.remove(&id);
+                }
+                entries.watches.is_empty() && entries.direct.is_none()
+            } else {
+                false
+            };
+            if empty {
+                shapes.remove(scope);
+            }
+        }
+    }
+
+    /// Returns the shape active pointer mapping must use for one display.
+    ///
+    /// While any watch is active, its frame is what the viewer's coordinates
+    /// refer to: conflicts between active watches fail closed (`None`), and a
+    /// direct capture never creates a conflict with them. With no active watch,
+    /// only the latest direct capture remains; a direct capture made before the
+    /// most recent watch frame was retired by that frame, so an older direct
+    /// shape cannot satisfy mapping after the watch drops.
+    pub(crate) fn shape_for(&self, scope: &CaptureScope) -> Option<CaptureShape> {
+        let shapes = self.shapes.lock().ok()?;
+        let entries = shapes.get(scope)?;
+        if !entries.watches.is_empty() {
+            let mut values = entries.watches.values();
+            let first = *values.next()?;
+            return values.all(|shape| *shape == first).then_some(first);
+        }
+        entries.direct
+    }
+
+    /// Records one portal screenshot captured directly by the daemon.
+    pub(crate) fn note_direct(&self, shape: CaptureShape) {
+        self.note(&CaptureScope::Wayland, DIRECT_CAPTURE_ID, shape);
+    }
+
+    /// Returns the capture shape for the Wayland portal display.
+    pub(crate) fn wayland_shape(&self) -> Option<CaptureShape> {
+        self.shape_for(&CaptureScope::Wayland)
+    }
+
+    /// Clears the Wayland direct capture slot (used by tests).
+    #[cfg(test)]
+    pub(crate) fn clear_direct(&self) {
+        self.retire(&CaptureScope::Wayland, DIRECT_CAPTURE_ID);
+    }
+}
+
+#[cfg(target_os = "linux")]
+static CAPTURE_SHAPES: std::sync::OnceLock<Arc<CaptureShapeRegistry>> = std::sync::OnceLock::new();
+
+#[cfg(target_os = "linux")]
+fn global_capture_shapes() -> &'static Arc<CaptureShapeRegistry> {
+    CAPTURE_SHAPES.get_or_init(|| Arc::new(CaptureShapeRegistry::new()))
 }
 
 #[cfg(target_os = "linux")]
 impl CaptureRegistration {
     #[must_use]
     pub(crate) fn new(scope: CaptureScope) -> Self {
+        Self::in_registry(Arc::clone(global_capture_shapes()), scope)
+    }
+
+    #[must_use]
+    pub(crate) fn in_registry(registry: Arc<CaptureShapeRegistry>, scope: CaptureScope) -> Self {
+        let id = registry.alloc_id();
         Self {
+            registry,
             scope,
-            id: NEXT_CAPTURE_ID
-                .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
-                .max(1),
+            id,
         }
     }
 
     /// Records the latest shape this registration captured.
     pub(crate) fn note(&self, shape: CaptureShape) {
-        note_capture_shape_for(&self.scope, self.id, shape);
+        self.registry.note(&self.scope, self.id, shape);
     }
 
     /// Retires every shape this registration recorded. Idempotent.
     pub(crate) fn retire(&self) {
-        retire_capture_shape_for(&self.scope, self.id);
+        self.registry.retire(&self.scope, self.id);
     }
-}
-
-#[cfg(target_os = "linux")]
-fn note_capture_shape_for(scope: &CaptureScope, id: u64, shape: CaptureShape) {
-    if shape.display.0 == 0 || shape.display.1 == 0 || shape.frame.0 == 0 || shape.frame.1 == 0 {
-        return;
-    }
-    if let Ok(mut shapes) = capture_shapes().lock() {
-        let entries = shapes.entry(scope.clone()).or_default();
-        if id == DIRECT_CAPTURE_ID {
-            // The latest direct capture replaces the previous direct slot;
-            // it never accumulates entries of its own.
-            entries.direct = Some(shape);
-        } else {
-            entries.watches.insert(id, shape);
-            // A watch frame is what the viewer's pointer coordinates refer
-            // to. It also supersedes any direct capture made before it, so a
-            // stale direct shape can never resurface after the watch drops.
-            entries.direct = None;
-        }
-    }
-}
-
-#[cfg(target_os = "linux")]
-fn retire_capture_shape_for(scope: &CaptureScope, id: u64) {
-    if let Ok(mut shapes) = capture_shapes().lock() {
-        let empty = if let Some(entries) = shapes.get_mut(scope) {
-            if id == DIRECT_CAPTURE_ID {
-                entries.direct = None;
-            } else {
-                entries.watches.remove(&id);
-            }
-            entries.watches.is_empty() && entries.direct.is_none()
-        } else {
-            false
-        };
-        if empty {
-            shapes.remove(scope);
-        }
-    }
-}
-
-/// Returns the shape active pointer mapping must use for one display.
-///
-/// While any watch is active, its frame is what the viewer's coordinates
-/// refer to: conflicts between active watches fail closed (`None`), and a
-/// direct capture never creates a conflict with them. With no active watch,
-/// only the latest direct capture remains; a direct capture made before the
-/// most recent watch frame was retired by that frame, so an older direct
-/// shape cannot satisfy mapping after the watch drops.
-#[cfg(target_os = "linux")]
-pub(crate) fn capture_shape_for(scope: &CaptureScope) -> Option<CaptureShape> {
-    let shapes = capture_shapes().lock().ok()?;
-    let entries = shapes.get(scope)?;
-    if !entries.watches.is_empty() {
-        let mut values = entries.watches.values();
-        let first = *values.next()?;
-        return values.all(|shape| *shape == first).then_some(first);
-    }
-    entries.direct
 }
 
 /// Records one portal screenshot captured directly by the daemon.
 #[cfg(target_os = "linux")]
 pub(crate) fn note_direct_capture_shape(shape: CaptureShape) {
-    note_capture_shape_for(&CaptureScope::Wayland, DIRECT_CAPTURE_ID, shape);
+    global_capture_shapes().note_direct(shape);
 }
 
 /// Returns the capture shape for the Wayland portal display.
 #[cfg(target_os = "linux")]
 pub(crate) fn wayland_capture_shape() -> Option<CaptureShape> {
-    capture_shape_for(&CaptureScope::Wayland)
-}
-
-/// Clears the Wayland direct capture slot (used by tests).
-#[cfg(all(test, target_os = "linux"))]
-pub(crate) fn clear_direct_capture_shape() {
-    retire_capture_shape_for(&CaptureScope::Wayland, DIRECT_CAPTURE_ID);
+    global_capture_shapes().wayland_shape()
 }
 
 /// The screen selected by the Local Computer's desktop session.

@@ -110,8 +110,7 @@ async fn metrics_are_token_protected_and_readyz_turns_503_when_closed() {
 
     // A disabled endpoint must not reveal that the route exists, whatever the
     // host environment or method.
-    neha_space::metrics::disable_token_for_test();
-    let _restore = MetricsToken;
+    running.set_metrics_token_for_test(None);
     for method in [
         reqwest::Method::GET,
         reqwest::Method::HEAD,
@@ -130,7 +129,7 @@ async fn metrics_are_token_protected_and_readyz_turns_503_when_closed() {
     }
 
     let token = "metrics-test-token-0123456789abcdef";
-    neha_space::metrics::set_token_for_test(Some(token));
+    running.set_metrics_token_for_test(Some(token));
 
     assert_eq!(
         client

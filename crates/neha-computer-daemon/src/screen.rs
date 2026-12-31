@@ -2048,6 +2048,19 @@ fn browser_command(
     proxy: bool,
     ibus_address: Option<&str>,
 ) -> Command {
+    browser_command_with_env(settings, display, folder, proxy, ibus_address, |name| {
+        std::env::var_os(name)
+    })
+}
+
+fn browser_command_with_env(
+    settings: &DesktopSettings,
+    display: u16,
+    folder: &Path,
+    proxy: bool,
+    ibus_address: Option<&str>,
+    mut get_env: impl FnMut(&str) -> Option<std::ffi::OsString>,
+) -> Command {
     let profile = folder.join(".browser");
     // A worker restart reuses the Bot's profile, but Chromium leaves a
     // SingletonLock naming the old container. A stale lock makes the new
@@ -2066,7 +2079,7 @@ fn browser_command(
         // process reaches a desktop program.
         .env(
             "LANG",
-            std::env::var_os("LANG")
+            get_env("LANG")
                 .filter(|value| !value.is_empty())
                 .unwrap_or_else(|| std::ffi::OsString::from(DESKTOP_LANG)),
         );
@@ -2077,7 +2090,7 @@ fn browser_command(
         // standard proxy variables follow; no other Worker process variable
         // does.
         for name in BROWSER_PROXY_ENV {
-            if let Some(value) = std::env::var_os(name).filter(|value| !value.is_empty()) {
+            if let Some(value) = get_env(name).filter(|value| !value.is_empty()) {
                 browser.env(name, value);
             }
         }
@@ -3300,14 +3313,13 @@ pub(crate) mod tests {
                 .map(std::ffi::OsStr::to_os_string)
         }
 
-        let mut env = crate::test_env::EnvGuard::new();
-        env.set("LANG", "de_DE.UTF-8");
-        let command = super::browser_command(
+        let command = super::browser_command_with_env(
             &settings("x"),
             90,
             std::path::Path::new("/workspace/bot-1"),
             true,
             None,
+            |key| (key == "LANG").then(|| std::ffi::OsString::from("de_DE.UTF-8")),
         );
         assert_eq!(
             language(&command),
@@ -3315,13 +3327,13 @@ pub(crate) mod tests {
             "the browser keeps the Worker process locale"
         );
 
-        env.remove("LANG");
-        let command = super::browser_command(
+        let command = super::browser_command_with_env(
             &settings("x"),
             90,
             std::path::Path::new("/workspace/bot-1"),
             true,
             None,
+            |_| None,
         );
         assert_eq!(
             language(&command),
@@ -3364,18 +3376,19 @@ pub(crate) mod tests {
         ];
         const SECRET: &str = "NEHA_MASTER_KEY_SCREEN_TEST";
         const HOST_ONLY: &str = "HTTPS_PROXY_SCREEN_TEST";
-        let mut env = crate::test_env::EnvGuard::new();
+        let mut env_map = std::collections::HashMap::new();
         for (key, value) in PROXIES {
-            env.set(key, value);
+            env_map.insert(key, value);
         }
-        env.set(SECRET, "daemon-master-secret");
-        env.set(HOST_ONLY, "http://127.0.0.1:7890");
-        let command = super::browser_command(
+        env_map.insert(SECRET, "daemon-master-secret");
+        env_map.insert(HOST_ONLY, "http://127.0.0.1:7890");
+        let command = super::browser_command_with_env(
             &settings("x"),
             90,
             std::path::Path::new("/workspace/bot-1"),
             true,
             None,
+            |key| env_map.get(key).map(std::ffi::OsString::from),
         );
         let environment: Vec<(std::ffi::OsString, Option<std::ffi::OsString>)> = command
             .as_std()
@@ -3428,12 +3441,13 @@ pub(crate) mod tests {
 
         // A Local Computer's browser keeps its fixed environment even when the
         // daemon process carries proxy variables.
-        let local = super::browser_command(
+        let local = super::browser_command_with_env(
             &settings("x"),
             90,
             std::path::Path::new("/workspace/bot-1"),
             false,
             None,
+            |key| env_map.get(key).map(std::ffi::OsString::from),
         );
         let local_environment: Vec<(std::ffi::OsString, Option<std::ffi::OsString>)> = local
             .as_std()
@@ -3481,13 +3495,14 @@ pub(crate) mod tests {
         );
 
         // An empty proxy variable is not a configured proxy.
-        env.set("HTTP_PROXY", "");
-        let command = super::browser_command(
+        env_map.insert("HTTP_PROXY", "");
+        let command = super::browser_command_with_env(
             &settings("x"),
             90,
             std::path::Path::new("/workspace/bot-1"),
             true,
             None,
+            |key| env_map.get(key).map(std::ffi::OsString::from),
         );
         assert_eq!(
             command
@@ -3539,9 +3554,8 @@ pub(crate) mod tests {
     fn script(directory: &std::path::Path, body: &str) -> String {
         // Every script gets its own file, and it appears whole: two calls must
         // never share a path, and a spawn must never see one mid-write.
-        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-        let sequence = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let path = directory.join(format!(".test-script-{sequence}.sh"));
+        let id = neha::id::Id::new();
+        let path = directory.join(format!(".test-script-{id}.sh"));
         let partial = path.with_extension("writing");
         std::fs::write(&partial, format!("#!/bin/sh\n{body}\n")).expect("the script is written");
         std::fs::rename(&partial, &path).expect("the script is placed");

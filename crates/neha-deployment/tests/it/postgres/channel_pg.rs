@@ -582,7 +582,7 @@ async fn postgres_pod_claims_by_uuid_and_completes_the_getupdates_loop() {
     };
     let (ilink, mock_server, api_base) = start_mock_ilink().await;
     let kek = test_kek();
-    let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();
+    let (pool, schema) = pg_test::test_pool_isolated(&database_url).await.unwrap();
     let admin = pg_test::test_admin_pool(&database_url, &schema)
         .await
         .unwrap();
@@ -792,7 +792,7 @@ async fn postgres_poller_forwards_to_the_owner_and_retries_once_after_a_421() {
     };
     let (ilink, mock_server, api_base) = start_mock_ilink().await;
     let kek = test_kek();
-    let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();
+    let (pool, schema) = pg_test::test_pool_isolated(&database_url).await.unwrap();
     let admin = pg_test::test_admin_pool(&database_url, &schema)
         .await
         .unwrap();
@@ -1033,7 +1033,7 @@ async fn postgres_draining_or_fenced_pod_hands_the_channel_lease_to_another_pod(
     };
     let (ilink, mock_server, api_base) = start_mock_ilink().await;
     let kek = test_kek();
-    let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();
+    let (pool, schema) = pg_test::test_pool_isolated(&database_url).await.unwrap();
     let admin = pg_test::test_admin_pool(&database_url, &schema)
         .await
         .unwrap();
@@ -1241,7 +1241,7 @@ async fn postgres_a_rejoined_space_pod_stops_polling_under_the_old_identity() {
     let (ilink, mock_server, api_base) = start_mock_ilink().await;
     ilink.longpoll_ms.store(400, Ordering::SeqCst);
     let kek = test_kek();
-    let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();
+    let (pool, schema) = pg_test::test_pool_isolated(&database_url).await.unwrap();
     let admin = pg_test::test_admin_pool(&database_url, &schema)
         .await
         .unwrap();

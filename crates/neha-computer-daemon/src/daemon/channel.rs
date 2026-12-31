@@ -53,19 +53,30 @@ use super::{Config, WorkspaceStore};
 
 pub(super) type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
-/// How long opening one channel may take: DNS, TCP, TLS, and the WebSocket
-/// upgrade all count against it.
-///
-/// Fifteen seconds in production. Only this crate's unit tests shorten it, so
-/// a blackholed handshake is asserted without slowing the suite; the
-/// `test-support` feature is enabled by other crates' integration tests, which
-/// speak to real or fixture Spaces at the production pace.
-#[cfg(not(test))]
-const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+/// Explicit timeouts for one Computer channel connection and its frame loops.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ChannelTimings {
+    /// How long opening one channel may take: DNS, TCP, TLS, and the WebSocket
+    /// upgrade all count against it.
+    pub connect_timeout: Duration,
+    /// How long the reader may wait for a frame before treating the link as
+    /// half-open. The Space pings every 15 seconds, so three missed pings mean
+    /// the Space is unreachable or the link is blackholed.
+    pub silent_read_timeout: Duration,
+    /// How long one socket write or flush may take before the channel is
+    /// dropped.
+    pub write_timeout: Duration,
+}
 
-/// A short connect limit for this crate's unit tests.
-#[cfg(test)]
-const CONNECT_TIMEOUT: Duration = Duration::from_millis(500);
+impl Default for ChannelTimings {
+    fn default() -> Self {
+        Self {
+            connect_timeout: Duration::from_secs(15),
+            silent_read_timeout: Duration::from_secs(45),
+            write_timeout: Duration::from_secs(10),
+        }
+    }
+}
 
 /// Connects a WebSocket request, pinning `*.localhost` targets directly to loopback.
 ///
@@ -83,8 +94,30 @@ pub async fn connect_websocket(
     ),
     tokio_tungstenite::tungstenite::Error,
 > {
+    connect_websocket_with_timeout(
+        request,
+        config,
+        disable_nagle,
+        ChannelTimings::default().connect_timeout,
+    )
+    .await
+}
+
+/// Connects a WebSocket request with an explicit upgrade timeout.
+pub(crate) async fn connect_websocket_with_timeout(
+    request: tokio_tungstenite::tungstenite::handshake::client::Request,
+    config: Option<WebSocketConfig>,
+    disable_nagle: bool,
+    connect_timeout: Duration,
+) -> std::result::Result<
+    (
+        WebSocketStream<MaybeTlsStream<TcpStream>>,
+        tokio_tungstenite::tungstenite::handshake::client::Response,
+    ),
+    tokio_tungstenite::tungstenite::Error,
+> {
     match tokio::time::timeout(
-        CONNECT_TIMEOUT,
+        connect_timeout,
         dial_websocket(request, config, disable_nagle),
     )
     .await
@@ -339,22 +372,6 @@ fn hello_capabilities(version: u32, worker: bool, worker_tools: &[&'static str])
     capabilities
 }
 
-/// How long the reader may wait for a frame before treating the link as
-/// half-open.
-///
-/// The Space pings every 15 seconds, so three missed pings mean the Space is
-/// unreachable or the link is blackholed. The production limit is not
-/// shortened by the `test-support` feature: other crates' integration tests
-/// enable that feature, the real Space still pings at its production cadence,
-/// and fixture Spaces stay quiet between actions for longer than a unit-test
-/// limit. This crate's unit tests get a short limit of their own.
-#[cfg(not(test))]
-const SILENT_READ_TIMEOUT: Duration = Duration::from_secs(45);
-
-/// A short silent-read limit for this crate's unit tests.
-#[cfg(test)]
-const SILENT_READ_TIMEOUT: Duration = Duration::from_millis(1000);
-
 /// Turns one session event into the frame the Space reads.
 fn event_frame(event: neha_computer::local::SessionEvent) -> DeviceFrame {
     match event {
@@ -571,19 +588,6 @@ impl CancelTracker {
 pub(super) const CANCEL_GRACE: Duration = Duration::from_secs(2);
 /// How many frames may wait in one direction of one channel.
 const CHANNEL_QUEUE: usize = 64;
-
-/// How long one socket write may take before the channel is dropped.
-///
-/// Ten seconds in a production build. Only this crate's unit tests shorten
-/// it, so a Space that stopped reading is disconnected without slowing the
-/// suite; other crates' integration tests enable `test-support` but still
-/// exchange frames at the production pace.
-#[cfg(not(test))]
-const CHANNEL_WRITE_TIMEOUT: Duration = Duration::from_secs(10);
-
-/// A short socket-write limit for this crate's unit tests.
-#[cfg(test)]
-const CHANNEL_WRITE_TIMEOUT: Duration = Duration::from_millis(250);
 /// How many unprocessed bytes may wait toward the worker (inbound).
 ///
 /// Two cross-Computer transfer limits in production. A test build uses a
@@ -839,6 +843,7 @@ impl UpdateHandshake {
         socket: &mut Socket,
         stopped: &mut watch::Receiver<bool>,
         report_progress: bool,
+        write_timeout: Duration,
     ) -> Result<bool> {
         let due = {
             let mut guard = self
@@ -865,7 +870,7 @@ impl UpdateHandshake {
                 message: message.clone(),
             };
             let timed_send = async {
-                tokio::time::timeout(CHANNEL_WRITE_TIMEOUT, send(socket, &frame))
+                tokio::time::timeout(write_timeout, send(socket, &frame, write_timeout))
                     .await
                     .context("the channel timed out while reporting the update outcome")?
             };
@@ -929,6 +934,8 @@ pub(super) async fn connect_and_serve(
     workspace_store: Option<WorkspaceStore>,
     handshake: &UpdateHandshake,
     work: Arc<super::work::WorkTracker>,
+    timings: ChannelTimings,
+    computer_home: Option<&Path>,
 ) -> Result<()> {
     // A reconnect starts with fresh runtimes: descriptors opened for an older
     // channel must not outlive it or serve a different access choice.
@@ -988,7 +995,7 @@ pub(super) async fn connect_and_serve(
         return Ok(());
     }
     // Finish discovery before the Space starts its greeting deadline.
-    let local_apps = make_local_apps(worker);
+    let local_apps = make_local_apps(worker, computer_home);
     let (apps, permissions, app_control_driver) = if worker {
         (false, vec![], crate::AppControlDriver::None)
     } else {
@@ -1000,9 +1007,14 @@ pub(super) async fn connect_and_serve(
         local_screen_available().await
     };
     let connecting = async move {
-        connect_websocket(initial_request, Some(frame_limit), true)
-            .await
-            .context(SPACE_UNREACHABLE)
+        connect_websocket_with_timeout(
+            initial_request,
+            Some(frame_limit),
+            true,
+            timings.connect_timeout,
+        )
+        .await
+        .context(SPACE_UNREACHABLE)
     };
     let Some((mut socket, _)) = channel_step(&mut stopped, connecting).await? else {
         return Ok(());
@@ -1011,7 +1023,7 @@ pub(super) async fn connect_and_serve(
     let connection = connection_token();
     // A Computer's MCP servers are its owner's local configuration in
     // `<computer_home>/mcp.json`; the greeting reports only names and state.
-    let mcp = Arc::new(match mcp_directory(config) {
+    let mcp = Arc::new(match mcp_directory(config, computer_home) {
         Ok(directory) => McpHost::open_with_default_cwd(directory, Some(config.workspace.clone())),
         Err(error) => McpHost::unavailable(format!(
             "cannot determine this Computer's configuration directory: {error}"
@@ -1106,7 +1118,7 @@ pub(super) async fn connect_and_serve(
         capabilities: hello_capabilities(version, worker, &worker_tools),
     };
     let hello_frame = build_hello(CHANNEL_VERSION);
-    let hello = send(&mut socket, &hello_frame);
+    let hello = send(&mut socket, &hello_frame, timings.write_timeout);
     if channel_step(&mut stopped, hello).await?.is_none() {
         return Ok(());
     }
@@ -1151,18 +1163,26 @@ pub(super) async fn connect_and_serve(
             );
             let retry_request = build_request()?;
             let reconnecting = async move {
-                connect_websocket(retry_request, Some(frame_limit), true)
-                    .await
-                    .context(SPACE_UNREACHABLE)
+                connect_websocket_with_timeout(
+                    retry_request,
+                    Some(frame_limit),
+                    true,
+                    timings.connect_timeout,
+                )
+                .await
+                .context(SPACE_UNREACHABLE)
             };
             let Some((retry_socket, _)) = channel_step(&mut stopped, reconnecting).await? else {
                 return Ok(());
             };
             socket = retry_socket;
             let retry_hello = build_hello(negotiated_version);
-            if channel_step(&mut stopped, send(&mut socket, &retry_hello))
-                .await?
-                .is_none()
+            if channel_step(
+                &mut stopped,
+                send(&mut socket, &retry_hello, timings.write_timeout),
+            )
+            .await?
+            .is_none()
             {
                 return Ok(());
             }
@@ -1191,6 +1211,7 @@ pub(super) async fn connect_and_serve(
             welcome
                 .space_capabilities
                 .supports(REMOTE_UPDATE_CAPABILITY),
+            timings.write_timeout,
         )
         .await?
     {
@@ -1214,7 +1235,16 @@ pub(super) async fn connect_and_serve(
         emit_desktop_event(DesktopControlEvent::UpdateRequired {
             reason: "version_mismatch".to_owned(),
         });
-        return serve_maintenance(socket, &mut stopped, config, work, space_channel_version).await;
+        return serve_maintenance(
+            socket,
+            &mut stopped,
+            config,
+            work,
+            space_channel_version,
+            timings,
+            computer_home,
+        )
+        .await;
     }
     acknowledged.store(true, Ordering::Relaxed);
     println!("Connected to {}.", config.display_space_url());
@@ -1271,6 +1301,8 @@ pub(super) async fn connect_and_serve(
         workspace_store,
         work,
         space_channel_version,
+        timings,
+        computer_home: computer_home.map(Path::to_path_buf),
     })
     .await;
     if !worker {
@@ -1287,8 +1319,11 @@ pub(super) async fn connect_and_serve(
 /// `NEHA_COMPUTER_HOME` / the platform's configuration directory is the
 /// owner's Computer home. A process without one never falls back to the
 /// Workspace directory, which a Bot can write.
-fn mcp_directory(_config: &Config) -> Result<PathBuf> {
-    super::config::config_directory()
+fn mcp_directory(_config: &Config, computer_home: Option<&Path>) -> Result<PathBuf> {
+    match computer_home {
+        Some(path) => Ok(path.to_path_buf()),
+        None => super::config::config_directory(),
+    }
 }
 
 /// Cancels one in-flight connection step when the daemon stops. The caller
@@ -1427,13 +1462,20 @@ async fn serve_maintenance(
     config: &Config,
     work: Arc<super::work::WorkTracker>,
     space_channel_version: Option<u32>,
+    timings: ChannelTimings,
+    computer_home_override: Option<&Path>,
 ) -> Result<()> {
     let (mut sink, mut stream) = socket.split();
     let closed = |detail: String| -> anyhow::Error { UpdateRequired { detail }.into() };
     let (outgoing, outgoing_rx) = mpsc::channel::<(String, usize)>(CHANNEL_QUEUE);
     let (flush_tx, flush_rx) = mpsc::unbounded_channel::<tokio::sync::oneshot::Sender<()>>();
     let outbound_bytes = Arc::new(AtomicUsize::new(0));
-    let outbound = Outbound::new(outgoing, Arc::clone(&outbound_bytes), flush_tx);
+    let outbound = Outbound::new(
+        outgoing,
+        Arc::clone(&outbound_bytes),
+        flush_tx,
+        timings.write_timeout,
+    );
     let mut outgoing_rx = outgoing_rx;
     let mut flush_rx = flush_rx;
     // Ends the update task with this channel, whichever way it ends; the
@@ -1441,7 +1483,9 @@ async fn serve_maintenance(
     let (session_stop, _) = watch::channel(false);
     // The pending update record lives in the Computer home; a machine whose
     // home cannot be named keeps its heartbeat and refuses an update.
-    let computer_home = super::config::config_directory().ok();
+    let computer_home = computer_home_override
+        .map(Path::to_path_buf)
+        .or_else(|| super::config::config_directory().ok());
     let update_slot = UpdateSlot::default();
     let mut update_task: Option<(tokio::task::JoinHandle<()>, UpdateCommitGate)> = None;
     let result = loop {
@@ -1453,7 +1497,7 @@ async fn serve_maintenance(
             _ = stopped.changed() => break Ok(()),
             frame = outgoing_rx.recv() => {
                 let Some((text, size)) = frame else { break Ok(()) };
-                let sent = tokio::time::timeout(CHANNEL_WRITE_TIMEOUT, sink.send(Message::Text(text.into()))).await;
+                let sent = tokio::time::timeout(timings.write_timeout, sink.send(Message::Text(text.into()))).await;
                 match sent {
                     Ok(Ok(())) => release_bytes(&outbound_bytes, size),
                     Ok(Err(error)) => break Err(closed(format!("the maintenance channel failed while sending an update frame: {error}"))),
@@ -1466,7 +1510,7 @@ async fn serve_maintenance(
                 // replaced behind it.
                 let mut send_failed = false;
                 while let Ok((text, size)) = outgoing_rx.try_recv() {
-                    match tokio::time::timeout(CHANNEL_WRITE_TIMEOUT, sink.send(Message::Text(text.into()))).await {
+                    match tokio::time::timeout(timings.write_timeout, sink.send(Message::Text(text.into()))).await {
                         Ok(Ok(())) => release_bytes(&outbound_bytes, size),
                         _ => {
                             send_failed = true;
@@ -1477,14 +1521,14 @@ async fn serve_maintenance(
                 if send_failed {
                     break Err(closed("the maintenance channel failed while flushing an update frame".to_owned()));
                 }
-                match tokio::time::timeout(CHANNEL_WRITE_TIMEOUT, sink.flush()).await {
+                match tokio::time::timeout(timings.write_timeout, sink.flush()).await {
                     Ok(Ok(())) => {
                         let _ = ack.send(());
                     }
                     _ => break Err(closed("the maintenance channel failed while flushing".to_owned())),
                 }
             }
-            message = tokio::time::timeout(SILENT_READ_TIMEOUT, stream.next()) => {
+            message = tokio::time::timeout(timings.silent_read_timeout, stream.next()) => {
                 let message = match message {
                     Err(_) => {
                         break Err(closed(
@@ -1499,7 +1543,7 @@ async fn serve_maintenance(
                             Ok(HostFrame::Ping) => {
                                 let pong = serde_json::to_string(&DeviceFrame::Pong)?;
                                 match tokio::time::timeout(
-                                    CHANNEL_WRITE_TIMEOUT,
+                                    timings.write_timeout,
                                     sink.send(Message::Text(pong.into())),
                                 )
                                 .await
@@ -1633,6 +1677,8 @@ pub(super) struct ChannelDeps<'a> {
     pub(super) workspace_store: Option<WorkspaceStore>,
     pub(super) work: Arc<super::work::WorkTracker>,
     pub(super) space_channel_version: Option<u32>,
+    pub(super) timings: ChannelTimings,
+    pub(super) computer_home: Option<PathBuf>,
 }
 
 /// How many Computer MCP requests one channel runs at once.
@@ -1679,6 +1725,8 @@ struct ChannelShared {
     frames: mpsc::Sender<(HostFrame, usize)>,
     /// The newest channel version the connected Space reported in its greeting.
     space_channel_version: Option<u32>,
+    timings: ChannelTimings,
+    computer_home: Option<PathBuf>,
 }
 
 /// One control frame the serial control worker applies in order.
@@ -1727,6 +1775,8 @@ pub(super) async fn serve_channel(deps: ChannelDeps<'_>) -> Result<()> {
         workspace_store,
         work,
         space_channel_version,
+        timings,
+        computer_home,
     } = deps;
     let (sink, stream) = socket.split();
     let outbound_bytes = Arc::new(AtomicUsize::new(0));
@@ -1760,6 +1810,7 @@ pub(super) async fn serve_channel(deps: ChannelDeps<'_>) -> Result<()> {
         Arc::clone(&outbound_bytes),
         stop.clone(),
         Arc::clone(&writer_failed),
+        timings.write_timeout,
     );
 
     // A screen outlives one view: the desktop it shows keeps the Bot's browser
@@ -1876,6 +1927,8 @@ pub(super) async fn serve_channel(deps: ChannelDeps<'_>) -> Result<()> {
         writer_failed: Arc::clone(&writer_failed),
         frames: frames.clone(),
         space_channel_version,
+        timings,
+        computer_home,
     });
     let mut control_worker = spawn_control_worker(
         Arc::clone(&shared),
@@ -2046,6 +2099,7 @@ fn spawn_writer(
     outbound_bytes: Arc<AtomicUsize>,
     stop: watch::Sender<bool>,
     writer_failed: Arc<AtomicBool>,
+    write_timeout: Duration,
 ) -> tokio::task::JoinHandle<()> {
     tokio::spawn(async move {
         let mut sink = sink;
@@ -2064,7 +2118,7 @@ fn spawn_writer(
                     // A Space that never drains its socket must not pin
                     // this task (or the answers behind it) forever.
                     let sent = tokio::time::timeout(
-                        CHANNEL_WRITE_TIMEOUT,
+                        write_timeout,
                         sink.send(Message::Text(text.into())),
                     )
                     .await;
@@ -2082,7 +2136,7 @@ fn spawn_writer(
                     // the Computer is about to close behind.
                     while let Ok((text, size)) = outgoing.try_recv() {
                         let sent = tokio::time::timeout(
-                            CHANNEL_WRITE_TIMEOUT,
+                            write_timeout,
                             sink.send(Message::Text(text.into())),
                         )
                         .await;
@@ -2097,7 +2151,7 @@ fn spawn_writer(
                     if failed {
                         break;
                     }
-                    match tokio::time::timeout(CHANNEL_WRITE_TIMEOUT, sink.flush()).await {
+                    match tokio::time::timeout(write_timeout, sink.flush()).await {
                         Ok(Ok(())) => {
                             let _ = ack.send(());
                         }
@@ -2182,7 +2236,7 @@ fn spawn_control_worker(
                         // The Space is waiting for this refusal to explain why
                         // the link closes. Flush what was queued before the
                         // socket goes away.
-                        let _ = flush_answers(&shared.flush).await;
+                        let _ = flush_answers(&shared.flush, shared.timings.write_timeout).await;
                         // The Space closes the link on the error too; closing
                         // here makes the reconnect restate the recorded size
                         // even when the command was cancelled or the answer was
@@ -2378,7 +2432,7 @@ fn spawn_reader(
                     }
                     continue;
                 }
-                message = tokio::time::timeout(SILENT_READ_TIMEOUT, stream.next()) => match message {
+                message = tokio::time::timeout(shared.timings.silent_read_timeout, stream.next()) => match message {
                     Ok(message) => message,
                     // A Space that stopped answering is indistinguishable
                     // from a half-open link; end the channel so the daemon
@@ -2689,7 +2743,11 @@ fn spawn_reader(
                                 let _ = refuse("an update is already in progress on this Computer");
                                 continue;
                             };
-                            if let Ok(computer_home) = super::config::config_directory() {
+                            let computer_home = shared
+                                .computer_home
+                                .clone()
+                                .or_else(|| super::config::config_directory().ok());
+                            if let Some(computer_home) = computer_home {
                                 let commit = UpdateCommitGate::default();
                                 let channel = UpdateChannel {
                                     config: screen_config.clone(),
@@ -2697,6 +2755,7 @@ fn spawn_reader(
                                         answers.clone(),
                                         Arc::clone(&outbound_bytes),
                                         reader_flush.clone(),
+                                        shared.timings.write_timeout,
                                     ),
                                     stop: stop.subscribe(),
                                     busy: Arc::clone(&reader_busy),
@@ -3952,15 +4011,13 @@ async fn queue_answer(
 /// the Space reads the reason instead of a dropped connection.
 pub(super) async fn flush_answers(
     flush: &mpsc::UnboundedSender<tokio::sync::oneshot::Sender<()>>,
+    write_timeout: Duration,
 ) -> bool {
     let (ack, wait) = tokio::sync::oneshot::channel();
     if flush.send(ack).is_err() {
         return false;
     }
-    matches!(
-        tokio::time::timeout(CHANNEL_WRITE_TIMEOUT, wait).await,
-        Ok(Ok(()))
-    )
+    matches!(tokio::time::timeout(write_timeout, wait).await, Ok(Ok(())))
 }
 
 /// Counts `size` unprocessed bytes in one direction, returning false when the
@@ -4523,11 +4580,15 @@ fn platform_os() -> Option<PlatformOs> {
     }
 }
 
-fn make_local_apps(worker: bool) -> Arc<LocalApps> {
+fn make_local_apps(worker: bool, computer_home: Option<&Path>) -> Arc<LocalApps> {
     Arc::new(
         (!worker)
-            .then(super::config::config_directory)
-            .and_then(Result::ok)
+            .then(|| {
+                computer_home
+                    .map(Path::to_path_buf)
+                    .or_else(|| super::config::config_directory().ok())
+            })
+            .flatten()
             .map(|path| LocalApps::new(&path))
             .unwrap_or_default(),
     )
@@ -4574,15 +4635,12 @@ pub(super) fn decode_bytes(text: &str) -> Result<Vec<u8>, String> {
 }
 
 /// Sends one frame to the Space.
-async fn send(socket: &mut Socket, frame: &DeviceFrame) -> Result<()> {
+async fn send(socket: &mut Socket, frame: &DeviceFrame, write_timeout: Duration) -> Result<()> {
     let text = serde_json::to_string(frame).context("cannot write the frame")?;
-    tokio::time::timeout(
-        CHANNEL_WRITE_TIMEOUT,
-        socket.send(Message::Text(text.into())),
-    )
-    .await
-    .context("the Space stopped reading before the frame was sent")?
-    .context("cannot send the frame")
+    tokio::time::timeout(write_timeout, socket.send(Message::Text(text.into())))
+        .await
+        .context("the Space stopped reading before the frame was sent")?
+        .context("cannot send the frame")
 }
 
 /// Returns the WebSocket address of one Space's Computer channel.
@@ -4799,7 +4857,12 @@ mod tests {
 
         let (_stop_tx, mut stopped) = tokio::sync::watch::channel(false);
         handshake
-            .settle(&mut client, &mut stopped, false)
+            .settle(
+                &mut client,
+                &mut stopped,
+                false,
+                super::ChannelTimings::default().write_timeout,
+            )
             .await
             .unwrap();
         assert!(
@@ -5115,7 +5178,7 @@ mod tests {
 
         let error = tokio::time::timeout(
             Duration::from_secs(5),
-            super::connect_websocket(request, None, true),
+            super::connect_websocket_with_timeout(request, None, true, Duration::from_millis(200)),
         )
         .await
         .expect("the handshake times out instead of hanging")
@@ -5136,15 +5199,13 @@ mod tests {
 
     /// A Space that stops reading its answers is disconnected by the socket
     /// write deadline instead of pinning the channel and its queued answers
-    /// forever. This lives in the daemon crate's own unit tests because the
-    /// shortened write deadline is test-only and other crates' integration
-    /// tests keep the production value.
+    /// forever.
     #[tokio::test(flavor = "multi_thread")]
     async fn a_space_that_stops_reading_is_disconnected_by_the_write_deadline() {
         use futures_util::{SinkExt as _, StreamExt as _};
         use tokio_tungstenite::tungstenite::Message;
 
-        use crate::daemon::test_support::{config, runtimes_with, serve_channel};
+        use crate::daemon::test_support::{config, runtimes_with, serve_channel_with_timings};
         use crate::{HostFrame, LocalRuntime, ProcessManager};
         use neha_computer::channel::AccessFrame;
 
@@ -5192,9 +5253,13 @@ mod tests {
                 .await
                 .unwrap();
 
+        let timings = super::ChannelTimings {
+            write_timeout: Duration::from_millis(250),
+            ..super::ChannelTimings::default()
+        };
         let error = tokio::time::timeout(
             Duration::from_secs(10),
-            serve_channel(&config, &[], &[], socket, runtimes, processes),
+            serve_channel_with_timings(&config, &[], &[], socket, runtimes, processes, timings),
         )
         .await
         .expect("a Space that stops reading must not hang the daemon")
@@ -5332,6 +5397,8 @@ mod background_channel_tests {
             workspace_store,
             work: Arc::new(super::super::work::WorkTracker::default()),
             space_channel_version: Some(super::CHANNEL_VERSION),
+            timings: super::ChannelTimings::default(),
+            computer_home: None,
         })
         .await
     }
@@ -8016,7 +8083,12 @@ for line in sys.stdin:
         let (_stop_tx, mut stopped) = tokio::sync::watch::channel(false);
         assert!(
             handshake
-                .settle(&mut client_ws, &mut stopped, true)
+                .settle(
+                    &mut client_ws,
+                    &mut stopped,
+                    true,
+                    super::ChannelTimings::default().write_timeout,
+                )
                 .await
                 .unwrap()
         );
@@ -8072,7 +8144,12 @@ for line in sys.stdin:
         let _ = &stop_tx2;
         assert!(
             !handshake
-                .settle(&mut client_ws2, &mut stopped2, true)
+                .settle(
+                    &mut client_ws2,
+                    &mut stopped2,
+                    true,
+                    super::ChannelTimings::default().write_timeout,
+                )
                 .await
                 .unwrap(),
             "stopped interrupts settle write cleanly"
@@ -8156,6 +8233,8 @@ for line in sys.stdin:
             writer_failed: Arc::new(AtomicBool::new(writer_failed)),
             frames: frames.clone(),
             space_channel_version: Some(super::CHANNEL_VERSION),
+            timings: super::ChannelTimings::default(),
+            computer_home: None,
         });
 
         let reader = super::spawn_reader(

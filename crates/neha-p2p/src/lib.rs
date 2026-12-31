@@ -48,5 +48,5 @@ pub use identity::{IdentityError, P2pIdentity, slug16_of};
 pub use iroh::{EndpointAddr, EndpointId, RelayUrl, TransportAddr};
 pub use server::{
     AdmissionGate, ConnectionRegistry, EndpointOptions, P2pClient, P2pError, P2pServer, PairFuture,
-    PairHandler, pair_handler, relay_entry, remote_addr_from_code,
+    PairHandler, PairOptions, pair_handler, relay_entry, remote_addr_from_code,
 };

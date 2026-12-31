@@ -215,6 +215,9 @@ struct HostInner {
     controls: Mutex<HashMap<u64, Arc<ProcessControl>>>,
     shutdown: AtomicBool,
     next_slot_id: AtomicU64,
+    /// How long a cancelled or timed-out call waits for the server to settle
+    /// before treating the connection as dirty.
+    cancel_grace: Duration,
     /// The test-only rendezvous points installed on this host.
     #[cfg(test)]
     test_hooks: HostTestHooks,
@@ -492,6 +495,7 @@ impl McpHost {
                 controls: Mutex::new(HashMap::new()),
                 shutdown: AtomicBool::new(false),
                 next_slot_id: AtomicU64::new(next_slot_id),
+                cancel_grace: rpc::DEFAULT_CANCEL_GRACE,
                 #[cfg(test)]
                 test_hooks: HostTestHooks::default(),
                 #[cfg(any(test, feature = "test-support"))]
@@ -516,6 +520,7 @@ impl McpHost {
                 controls: Mutex::new(HashMap::new()),
                 shutdown: AtomicBool::new(false),
                 next_slot_id: AtomicU64::new(0),
+                cancel_grace: rpc::DEFAULT_CANCEL_GRACE,
                 #[cfg(test)]
                 test_hooks: HostTestHooks::default(),
                 #[cfg(any(test, feature = "test-support"))]
@@ -524,6 +529,24 @@ impl McpHost {
                 tasks_reaped: std::sync::atomic::AtomicUsize::new(0),
             }),
         }
+    }
+
+    /// Configures how long a cancelled or timed-out call waits for a server to
+    /// settle its pending request before its connection is stopped.
+    ///
+    /// Defaults to 3 seconds (`rpc::DEFAULT_CANCEL_GRACE`).
+    #[must_use]
+    pub fn with_cancel_grace(mut self, cancel_grace: Duration) -> Self {
+        Arc::get_mut(&mut self.inner)
+            .expect("with_cancel_grace requires an unshared McpHost")
+            .cancel_grace = cancel_grace;
+        self
+    }
+
+    #[cfg(test)]
+    #[cfg_attr(windows, allow(dead_code))]
+    pub(super) fn cancel_grace(&self) -> Duration {
+        self.inner.cancel_grace
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -985,6 +1008,7 @@ impl McpHost {
                         params,
                         Some(&token),
                         &self.inner.shutdown_token,
+                        self.inner.cancel_grace,
                         #[cfg(test)]
                         &self.inner.test_hooks,
                     )

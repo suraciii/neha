@@ -74,6 +74,12 @@ struct Fixture {
     secrets: Arc<TestCredentialStore>,
 }
 
+/// Shortened exec interrupt grace used by unit-test pools so timeout-escalation
+/// cases run without burning two wall-clock seconds each.
+const TEST_INTERRUPT_GRACE: Duration = Duration::from_millis(200);
+/// Shortened channel cleanup timeout used by unit-test pools.
+const TEST_CLEANUP_TIMEOUT: Duration = Duration::from_millis(800);
+
 impl Fixture {
     /// The egress policy one fixture Space runs under.
     fn egress(allow_private: bool) -> SshEgress {
@@ -86,7 +92,14 @@ impl Fixture {
 
     async fn new(allow_private: bool) -> Self {
         let secrets = Arc::new(TestCredentialStore::default());
-        let pool = SshPool::new(secrets.clone(), Fixture::egress(allow_private));
+        let pool = SshPool::with_all_timeouts_for_test(
+            secrets.clone(),
+            Fixture::egress(allow_private),
+            Duration::from_secs(10),
+            Duration::from_secs(10),
+            TEST_INTERRUPT_GRACE,
+            TEST_CLEANUP_TIMEOUT,
+        );
 
         Self { pool, secrets }
     }
@@ -98,11 +111,13 @@ impl Fixture {
         setup_timeout: Duration,
     ) -> Self {
         let secrets = Arc::new(TestCredentialStore::default());
-        let pool = SshPool::with_timeouts_for_test(
+        let pool = SshPool::with_all_timeouts_for_test(
             secrets.clone(),
             Self::egress(allow_private),
             dial_timeout,
             setup_timeout,
+            TEST_INTERRUPT_GRACE,
+            TEST_CLEANUP_TIMEOUT,
         );
 
         Self { pool, secrets }
@@ -650,11 +665,11 @@ async fn a_timed_out_command_gets_term_then_kill() {
         .expect("the timeout sent KILL");
     // Server-side receipt timestamps can observe slightly less than the client's
     // full grace wait when TCP/scheduler jitter delays TERM more than KILL.
-    let min_gap = crate::exec::INTERRUPT_GRACE.saturating_sub(Duration::from_millis(50));
+    let min_gap = TEST_INTERRUPT_GRACE.saturating_sub(Duration::from_millis(50));
     assert!(
         kill > term && kill.duration_since(term) >= min_gap,
         "KILL came before the interrupt grace ({:?}, min {:?}): {:?}",
-        crate::exec::INTERRUPT_GRACE,
+        TEST_INTERRUPT_GRACE,
         min_gap,
         kill.duration_since(term)
     );
@@ -723,11 +738,11 @@ async fn a_cancelled_command_still_gets_term_then_kill() {
         .expect("a cancelled command sends KILL");
     // Server-side receipt timestamps can observe slightly less than the client's
     // full grace wait when TCP/scheduler jitter delays TERM more than KILL.
-    let min_gap = crate::exec::INTERRUPT_GRACE.saturating_sub(Duration::from_millis(50));
+    let min_gap = TEST_INTERRUPT_GRACE.saturating_sub(Duration::from_millis(50));
     assert!(
         kill > term && kill.duration_since(term) >= min_gap,
         "KILL came before the interrupt grace ({:?}, min {:?}): {:?}",
-        crate::exec::INTERRUPT_GRACE,
+        TEST_INTERRUPT_GRACE,
         min_gap,
         kill.duration_since(term)
     );
@@ -1445,7 +1460,11 @@ async fn a_kill_cancelled_mid_cleanup_still_schedules_the_channel_cleanup() {
         .await
         .expect("a session channel");
     let stall = CleanupStall::new();
-    let task = tokio::spawn(stall.clone().scope(kill_channel_for_test(channel)));
+    let task = tokio::spawn(stall.clone().scope(kill_channel_for_test(
+        channel,
+        TEST_INTERRUPT_GRACE,
+        TEST_CLEANUP_TIMEOUT,
+    )));
     tokio::time::timeout(Duration::from_secs(5), stall.wait_entered())
         .await
         .expect("kill reached its KILL cleanup step");
@@ -1618,7 +1637,7 @@ async fn concurrent_cancelled_timeout_cleanups_wait_for_the_last_kill_before_dis
     action_a.abort();
     let _ = action_a.await;
     assert!(!fixture.pool.has_cached_connection_for_test(computer));
-    tokio::time::sleep(crate::exec::INTERRUPT_GRACE / 3).await;
+    tokio::time::sleep(TEST_INTERRUPT_GRACE / 3).await;
     action_b.abort();
     let _ = action_b.await;
 

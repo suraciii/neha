@@ -59,56 +59,25 @@ from check_arch import (  # noqa: E402
     strip_comments_and_strings,
 )
 
-# Shrinking exact-match allowlist of legacy unkeyed mutable global test
-# `static`s (`(workspace_relative_path, static_name)`). Never add new entries;
-# delete each entry in the PR that eliminates the static (stale entries fail).
+# Shrinking exact-match allowlist of unkeyed mutable global test `static`s
+# (`(workspace_relative_path, static_name)`). All `crates/*/src/` statics have
+# been eliminated; only two process-wide external-boundary integration-test
+# locks remain under `crates/*/tests/`. Never add new entries; delete each entry
+# in the PR that eliminates the static (stale entries fail).
 UNKEYED_TEST_STATIC_ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
     {
-        # Monotonic test-fixture ID/temp-name counters.
-        ("crates/neha-app/src/computer/local_computer_tests.rs", "FIXTURE_DAEMON"),
-        ("crates/neha-computer-daemon/src/screen.rs", "NEXT"),
-        ("crates/neha-record-sql/src/postgres/mod.rs", "TEMP_SERIAL"),
-        ("crates/neha-record-sql/src/schema.rs", "TEMP_SERIAL"),
-        ("crates/neha-ssh/src/mock.rs", "NEXT_COMMAND_ID"),
-        # Shared-resource serialization locks (PG contract DBs, env vars, screen capture).
-        ("crates/neha-computer/src/lib.rs", "LOCK"),
-        ("crates/neha-computer-daemon/src/lib.rs", "LOCK"),
-        ("crates/neha-computer-daemon/src/screen_backend.rs", "CAPTURE_SHAPE_TEST_LOCK"),
-        ("crates/neha-record-sql/src/store/contract/postgres_fixture.rs", "PG_CONTRACT_LOCK"),
-        ("crates/neha-space/src/store_contract/postgres_tests.rs", "PG_CONTRACT_LOCK"),
-        ("crates/neha-sql/src/postgres.rs", "TEST_CONFIG_LOCK"),
-        # The telemetry registry serves a process-wide metrics endpoint.
-        ("crates/neha-telemetry/src/metrics.rs", "TEST_TOKEN"),
+        # Black-box OS child-process environment inheritance tests.
+        ("crates/neha-computer/tests/it/main.rs", "LOCK"),
+        # Process-wide C FFI Android bridge singleton.
+        ("crates/neha-p2p-ffi/tests/it/main.rs", "BRIDGE_LOCK"),
     }
 )
 
-# Shrinking exact-match allowlist of legacy production `#[cfg(not(...test...))]`
-# / `cfg!(...test...)` timing, durability, and security-cost splits
-# (`(workspace_relative_path, symbol_key)`). Never add new entries; delete each
-# entry in the PR that replaces the fork with configuration (stale entries fail).
-PRODUCTION_TEST_SPLIT_ALLOWLIST: frozenset[tuple[str, str]] = frozenset(
-    {
-        # Remaining timing splits (including deferred `neha-supervisor-client/src/config.rs`
-        # and recent `#1439`/`#1447` additions).
-        ("crates/neha-app/src/computer.rs", "restart_min::Duration"),
-        ("crates/neha-computer-daemon/src/daemon/channel.rs", "CHANNEL_WRITE_TIMEOUT"),
-        ("crates/neha-computer-daemon/src/daemon/channel.rs", "CONNECT_TIMEOUT"),
-        ("crates/neha-computer-daemon/src/daemon/channel.rs", "SILENT_READ_TIMEOUT"),
-        ("crates/neha-computer-daemon/src/daemon/mod.rs", "proxy_refusal_delay::Duration"),
-        ("crates/neha-computer-daemon/src/daemon/mod.rs", "reconnect_min::Duration"),
-        ("crates/neha-computer-daemon/src/daemon/mod.rs", "version_rejection_delay::Duration"),
-        ("crates/neha-computer/src/local/mcp/rpc.rs", "CANCEL_GRACE"),
-        ("crates/neha-p2p/src/server.rs", "PAIR_CLOSE_GRACE"),
-        ("crates/neha-ssh/src/exec.rs", "CLEANUP_TIMEOUT"),
-        ("crates/neha-ssh/src/exec.rs", "INTERRUPT_GRACE"),
-        ("crates/neha-supervisor-client/src/client.rs", "retry_after_duration::Duration"),
-        ("crates/neha-supervisor-client/src/config.rs", "DEFAULT_RESET_LOST_WINDOW"),
-        ("crates/neha-supervisor-client/src/config.rs", "RESET_TIMEOUT"),
-        ("crates/neha-supervisor-docker/src/http.rs", "RESET_WAIT_TIMEOUT"),
-        ("crates/neha-supervisor-docker/src/supervisor.rs", "EGRESS_GUARD_GRACE"),
-        ("crates/neha-supervisor-docker/src/supervisor.rs", "EGRESS_GUARD_POLL"),
-    }
-)
+# Locked empty allowlist for production `#[cfg(not(...test...))]` /
+# `cfg!(...test...)` timing, durability, and security-cost splits.
+# All legacy splits have been replaced with explicit `Clock` / config fields;
+# never add entries back.
+PRODUCTION_TEST_SPLIT_ALLOWLIST: frozenset[tuple[str, str]] = frozenset()
 
 LOCAL_MACRO_RE = re.compile(r"\b(?:tokio\s*::\s*task_local|task_local|thread_local)\s*!\s*\{")
 STATIC_DECL_RE = re.compile(r"(?<!['#])\bstatic\s+(mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*:")
@@ -500,55 +469,61 @@ def find_unkeyed_test_statics(
         return findings
 
     for crate_dir in sorted(crates_dir.iterdir()):
-        src_dir = crate_dir / "src"
-        if not src_dir.is_dir():
-            continue
-        rs_files = (
-            _cache.rs_files(src_dir)
-            if _cache is not None
-            else sorted(src_dir.rglob("*.rs"))
-        )
-        test_only = (
-            _cache.test_only_files(src_dir)
-            if _cache is not None
-            else collect_test_only_files(src_dir)
-        )
-        for path in rs_files:
-            raw = (
-                _cache.raw_text(path)
-                if _cache is not None
-                else path.read_text(encoding="utf-8")
-            )
-            if "static" not in raw:
+        for subdir_name in ("src", "tests"):
+            scan_dir = crate_dir / subdir_name
+            if not scan_dir.is_dir():
                 continue
-            cleaned = strip_comments_and_strings(raw)
-            file_is_test = is_test_path(path, src_dir, test_only)
-            if file_is_test:
-                prod_only = ""
-            else:
-                prod_only, _ = strip_cfg_test_items(cleaned)
+            is_tests_tree = subdir_name == "tests"
+            rs_files = (
+                _cache.rs_files(scan_dir)
+                if _cache is not None
+                else sorted(scan_dir.rglob("*.rs"))
+            )
+            test_only = (
+                frozenset()
+                if is_tests_tree
+                else (
+                    _cache.test_only_files(scan_dir)
+                    if _cache is not None
+                    else collect_test_only_files(scan_dir)
+                )
+            )
+            for path in rs_files:
+                raw = (
+                    _cache.raw_text(path)
+                    if _cache is not None
+                    else path.read_text(encoding="utf-8")
+                )
+                if "static" not in raw:
+                    continue
+                cleaned = strip_comments_and_strings(raw)
+                file_is_test = is_tests_tree or is_test_path(path, scan_dir, test_only)
+                if file_is_test:
+                    prod_only = ""
+                else:
+                    prod_only, _ = strip_cfg_test_items(cleaned)
 
-            scan_src = _blank_balanced_braces(cleaned, LOCAL_MACRO_RE)
-            starts = _line_starts(scan_src)
-            rel = path.relative_to(root).as_posix()
+                scan_src = _blank_balanced_braces(cleaned, LOCAL_MACRO_RE)
+                starts = _line_starts(scan_src)
+                rel = path.relative_to(root).as_posix()
 
-            for match in STATIC_DECL_RE.finditer(scan_src):
-                if not file_is_test:
-                    # Only inspect statics inside test-only #[cfg(...)] regions.
-                    if not prod_only[match.start() : match.end()].isspace():
+                for match in STATIC_DECL_RE.finditer(scan_src):
+                    if not file_is_test:
+                        # Only inspect statics inside test-only #[cfg(...)] regions.
+                        if not prod_only[match.start() : match.end()].isspace():
+                            continue
+                    is_mut = bool(match.group(1))
+                    name = match.group(2)
+                    type_text = _extract_static_type(scan_src, match.end())
+                    if type_text is None:
                         continue
-                is_mut = bool(match.group(1))
-                name = match.group(2)
-                type_text = _extract_static_type(scan_src, match.end())
-                if type_text is None:
-                    continue
-                if not is_mut and not MUTABLE_TYPE_RE.search(type_text):
-                    continue
-                if KEYED_COLLECTION_RE.search(type_text):
-                    continue
-                lineno = _line_of(starts, match.start())
-                compact_type = re.sub(r"\s+", " ", type_text)
-                findings.append((rel, lineno, name, compact_type))
+                    if not is_mut and not MUTABLE_TYPE_RE.search(type_text):
+                        continue
+                    if KEYED_COLLECTION_RE.search(type_text):
+                        continue
+                    lineno = _line_of(starts, match.start())
+                    compact_type = re.sub(r"\s+", " ", type_text)
+                    findings.append((rel, lineno, name, compact_type))
 
     return findings
 

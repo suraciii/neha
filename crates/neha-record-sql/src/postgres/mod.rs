@@ -38,10 +38,10 @@ pub use schema::{
 #[cfg(any(test, feature = "test-support"))]
 pub use schema::clean_space_indexes_valid_excluding;
 
-#[cfg(any(test, feature = "test-support"))]
-pub use neha_sql::postgres::test_database_url;
 pub use neha_sql::postgres::{Database, space_semaphore};
 pub use neha_sql::postgres::{PgPools, pool_max_connections};
+#[cfg(any(test, feature = "test-support"))]
+pub use neha_sql::postgres::{test_database_url, test_schema_name};
 
 /// PostgreSQL startup or configuration failed.
 #[derive(Debug, Error)]
@@ -315,11 +315,11 @@ pub async fn verify_schema_versions(pool: &PgPool) -> Result<(), PostgresError> 
 pub mod shared_verify_cache {
     use std::collections::HashSet;
     use std::path::{Path, PathBuf};
-    use std::sync::atomic::{AtomicU64, Ordering};
     use std::sync::{Mutex, OnceLock};
 
+    use neha::id::Id;
+
     static COMPLETED: OnceLock<Mutex<HashSet<String>>> = OnceLock::new();
-    static TEMP_SERIAL: AtomicU64 = AtomicU64::new(0);
 
     fn fnv1a_64(bytes: &[u8]) -> u64 {
         let mut hash = 0xcbf2_9ce4_8422_2325_u64;
@@ -345,9 +345,9 @@ pub mod shared_verify_cache {
         }
         let target = stamp_path_in(dir, key);
         let hash = fnv1a_64(key.as_bytes());
-        let serial = TEMP_SERIAL.fetch_add(1, Ordering::Relaxed);
+        let unique = Id::new();
         let tmp = dir.join(format!(
-            "neha-test-pg-verified-{hash:016x}-{}-{serial}.stamp",
+            "neha-test-pg-verified-{hash:016x}-{}-{unique}.stamp",
             std::process::id()
         ));
         if std::fs::write(&tmp, key.as_bytes()).is_err() || std::fs::rename(&tmp, &target).is_err()
@@ -595,15 +595,35 @@ where
     Ok((pool, schema.to_owned()))
 }
 
-/// Drops one isolated test schema and its objects.
+/// Compile-time fingerprint of the Space PostgreSQL schema definitions so any
+/// DDL, index, RLS, or grant change invalidates cached template databases
+/// automatically.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+#[must_use]
+pub const fn space_schema_template_fingerprint() -> u64 {
+    let mut hash = 0xcbf2_9ce4_8422_2325_u64;
+    hash = neha_sql::postgres::fnv1a_64_step(hash, include_bytes!("../schema.rs"));
+    hash = neha_sql::postgres::fnv1a_64_step(hash, include_bytes!("schema/catalog.rs"));
+    hash = neha_sql::postgres::fnv1a_64_step(hash, include_bytes!("schema/ddl.rs"));
+    hash = neha_sql::postgres::fnv1a_64_step(hash, include_bytes!("schema/indexes.rs"));
+    hash = neha_sql::postgres::fnv1a_64_step(hash, include_bytes!("schema/security.rs"));
+    hash = neha_sql::postgres::fnv1a_64_step(hash, include_bytes!("schema/upgrades.rs"));
+    hash
+}
+
+/// Drops one isolated test schema or template-cloned test database.
 ///
 /// Tests call this explicitly at the end of DDL-mutating cases: `nextest` runs
 /// each test in its own process, so a synchronous `Drop` cannot await
-/// PostgreSQL cleanup. Keeping leaked schemas out of the shared database stops
-/// catalog bloat from slowing every PostgreSQL probe.
+/// PostgreSQL cleanup. Keeping leaked schemas and databases out of the shared
+/// server stops catalog bloat and connection/disk accumulation.
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub async fn drop_test_schema(url: &str, schema: &str) -> Result<(), PostgresError> {
+    if schema.starts_with(neha_sql::postgres::TEST_TEMPLATE_DB_PREFIX) {
+        return Ok(neha_sql::postgres::drop_test_database(url, schema).await?);
+    }
     assert!(
         schema.starts_with("neha_test_")
             && schema
@@ -622,12 +642,40 @@ pub async fn drop_test_schema(url: &str, schema: &str) -> Result<(), PostgresErr
     Ok(())
 }
 
-/// Creates an isolated Space-only schema and pool for contract tests.
+/// Creates a fresh isolated Space-only schema inside the base database (always
+/// executing the full fresh-baseline DDL path without cloning a template DB).
 #[cfg(any(test, feature = "test-support"))]
-pub async fn test_pool(url: &str) -> Result<(Arc<PgPool>, String), PostgresError> {
+pub async fn test_pool_in_schema(url: &str) -> Result<(Arc<PgPool>, String), PostgresError> {
     test_pool_with(url, |connection| {
         Box::pin(schema::initialize_connection(connection))
     })
+    .await
+}
+
+/// Creates an isolated Space-only fixture cloned from a pre-initialized
+/// template database (falling back to [`test_pool_in_schema`] when the role
+/// lacks `CREATEDB`, when role env overrides are set, or when the build schema
+/// version is overridden).
+#[cfg(any(test, feature = "test-support"))]
+pub async fn test_pool(url: &str) -> Result<(Arc<PgPool>, String), PostgresError> {
+    if crate::schema::build_schema_version() != crate::schema::SCHEMA_VERSION {
+        return test_pool_in_schema(url).await;
+    }
+    let prefix = format!("neha_tpl_space_v{}", crate::schema::SCHEMA_VERSION);
+    neha_sql::postgres::test_pool_from_template_with::<_, PostgresError>(
+        url,
+        &prefix,
+        space_schema_template_fingerprint(),
+        &["neha_schema"],
+        &["events"],
+        |connection| {
+            Box::pin(async move {
+                schema::initialize_connection(connection)
+                    .await
+                    .map_err(PostgresError::from)
+            })
+        },
+    )
     .await
 }
 
@@ -882,7 +930,7 @@ mod tests {
             return;
         }
 
-        let (pool, schema) = test_pool(&url).await.unwrap();
+        let (pool, schema) = super::test_pool_in_schema(&url).await.unwrap();
         let admin = super::test_admin_pool(&url, &schema).await.unwrap();
         super::verify_schema_versions(&pool).await.unwrap();
 
@@ -1044,6 +1092,52 @@ mod tests {
         assert!(!can_delete, "shared schema keeps events append-only");
         first_pool.close().await;
         second_pool.close().await;
+    }
+
+    #[tokio::test]
+    async fn template_test_pool_clones_concurrently_and_drops_cleanly() {
+        let Some(url) = crate::postgres::test_database_url() else {
+            eprintln!("skipping PostgreSQL template-clone test: NEHA_TEST_DATABASE_URL is not set");
+            return;
+        };
+        let ((pool_a, db_a), (pool_b, db_b)) =
+            tokio::try_join!(super::test_pool(&url), super::test_pool(&url)).unwrap();
+        assert_ne!(db_a, db_b);
+        let active_a: String = sqlx::query_scalar("SELECT current_database()::text")
+            .fetch_one(&*pool_a)
+            .await
+            .unwrap();
+        let active_b: String = sqlx::query_scalar("SELECT current_database()::text")
+            .fetch_one(&*pool_b)
+            .await
+            .unwrap();
+        if db_a.starts_with(neha_sql::postgres::TEST_TEMPLATE_DB_PREFIX) {
+            assert_eq!(active_a, db_a);
+            assert_eq!(active_b, db_b);
+        }
+        let schema_a = super::test_schema_name(&db_a);
+        let can_delete: bool =
+            sqlx::query_scalar("SELECT has_table_privilege('neha_runtime', $1, 'DELETE')")
+                .bind(format!("{schema_a}.events"))
+                .fetch_one(&*pool_a)
+                .await
+                .unwrap();
+        assert!(!can_delete, "template clone keeps events append-only");
+        pool_a.close().await;
+        pool_b.close().await;
+        drop_test_schema(&url, &db_a).await.unwrap();
+        drop_test_schema(&url, &db_b).await.unwrap();
+        if db_a.starts_with(neha_sql::postgres::TEST_TEMPLATE_DB_PREFIX) {
+            let admin = build_pool(&url, None).await.unwrap();
+            let remaining: i64 =
+                sqlx::query_scalar("SELECT COUNT(*) FROM pg_database WHERE datname = ANY($1)")
+                    .bind(&[db_a.as_str(), db_b.as_str()][..])
+                    .fetch_one(&admin)
+                    .await
+                    .unwrap();
+            assert_eq!(remaining, 0, "dropped template clones must not leak");
+            admin.close().await;
+        }
     }
 
     #[test]

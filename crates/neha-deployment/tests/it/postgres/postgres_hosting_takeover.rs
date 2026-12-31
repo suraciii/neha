@@ -84,7 +84,7 @@ async fn hosting_keeps_a_live_draining_owner_and_takes_over_an_expired_one() {
         eprintln!("skipping Hosting takeover: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
-    let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();
+    let (pool, schema) = pg_test::test_pool_isolated(&database_url).await.unwrap();
     let admin = pg_test::test_admin_pool(&database_url, &schema)
         .await
         .unwrap();
@@ -301,7 +301,7 @@ async fn a_fenced_space_pod_rejoins_under_a_new_pod_id_and_reopens_its_space() {
         eprintln!("skipping Hosting rejoin: NEHA_TEST_DATABASE_URL is not set");
         return;
     };
-    let (pool, schema) = pg_test::test_pool(&database_url).await.unwrap();
+    let (pool, schema) = pg_test::test_pool_isolated(&database_url).await.unwrap();
     let admin = pg_test::test_admin_pool(&database_url, &schema)
         .await
         .unwrap();

@@ -58,6 +58,9 @@ pub struct WorkerConfig {
     pub(crate) public_host: Option<String>,
     pub(crate) image: Option<String>,
     pub(crate) reset_lost_window: Duration,
+    /// Total time [`crate::SupervisorClient::wait_for_reset`] polls before
+    /// returning an unknown outcome.
+    pub reset_timeout: Duration,
     pub(crate) reset_running_timeout: Duration,
     pub always_on: bool,
     pub idle: Duration,
@@ -98,6 +101,7 @@ impl std::fmt::Debug for WorkerConfig {
             .field("public_host", &self.public_host)
             .field("image", &self.image)
             .field("reset_lost_window", &self.reset_lost_window)
+            .field("reset_timeout", &self.reset_timeout)
             .field("reset_running_timeout", &self.reset_running_timeout)
             .field("always_on", &self.always_on)
             .field("idle", &self.idle)
@@ -178,14 +182,12 @@ const TEST_CONNECT_RETRY_BUDGET: Duration = Duration::from_millis(150);
 /// The wait the Local Supervisor's pull contract defaults to when its
 /// `Retry-After` header is unusable.
 pub(crate) const DEFAULT_IMAGE_PULL_RETRY: Duration = Duration::from_secs(2);
-#[cfg(not(test))]
-pub(crate) const RESET_TIMEOUT: Duration = Duration::from_secs(60);
-#[cfg(test)]
-pub(crate) const RESET_TIMEOUT: Duration = Duration::from_millis(150);
-#[cfg(test)]
-pub(crate) const DEFAULT_RESET_LOST_WINDOW: Duration = Duration::from_millis(50);
-#[cfg(not(test))]
+pub(crate) const DEFAULT_RESET_TIMEOUT: Duration = Duration::from_secs(60);
 pub(crate) const DEFAULT_RESET_LOST_WINDOW: Duration = Duration::from_secs(30);
+#[cfg(any(test, feature = "test-support"))]
+const TEST_RESET_TIMEOUT: Duration = Duration::from_millis(150);
+#[cfg(any(test, feature = "test-support"))]
+const TEST_RESET_LOST_WINDOW: Duration = Duration::from_millis(50);
 /// How long a reset that has reported `running` may keep running before the
 /// Space stops treating it as progress.
 ///
@@ -359,6 +361,7 @@ impl WorkerConfig {
             public_host: None,
             image,
             reset_lost_window: DEFAULT_RESET_LOST_WINDOW,
+            reset_timeout: DEFAULT_RESET_TIMEOUT,
             reset_running_timeout: DEFAULT_RESET_RUNNING_TIMEOUT,
             always_on,
             idle,
@@ -394,7 +397,8 @@ impl WorkerConfig {
             space_id: None,
             public_host: None,
             image: None,
-            reset_lost_window: DEFAULT_RESET_LOST_WINDOW,
+            reset_lost_window: TEST_RESET_LOST_WINDOW,
+            reset_timeout: TEST_RESET_TIMEOUT,
             reset_running_timeout: DEFAULT_RESET_RUNNING_TIMEOUT,
             always_on,
             idle,
@@ -484,6 +488,15 @@ impl WorkerConfig {
     #[must_use]
     pub fn with_reset_lost_window(mut self, window: Duration) -> Self {
         self.reset_lost_window = window;
+        self
+    }
+
+    /// Sets how long `wait_for_reset` polls before returning an unknown
+    /// outcome. Tests use a short deterministic budget.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn with_reset_timeout(mut self, timeout: Duration) -> Self {
+        self.reset_timeout = timeout;
         self
     }
 

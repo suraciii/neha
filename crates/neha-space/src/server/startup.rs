@@ -468,6 +468,9 @@ pub struct SpaceOptions {
     /// The clock unattended waits, expiry, presence, token lifetimes, and
     /// background backoff read.
     pub clock: Arc<dyn neha_record::clock::Clock>,
+    /// Explicit Bearer token override for `GET /metrics` (`None` reads
+    /// `NEHA_METRICS_TOKEN`, `Some(None)` disables it, `Some(Some(t))` sets it).
+    pub metrics_token: Option<Option<String>>,
     /// The Hosting-only seams, present when a Hosting process opens this Space.
     pub delegated: Option<DelegatedSpaceOptions>,
 }
@@ -499,6 +502,7 @@ impl SpaceOptions {
             #[cfg(any(test, feature = "test-support"))]
             fast_sqlite_for_test: false,
             clock: Arc::new(crate::clock::SystemClock),
+            metrics_token: None,
             delegated: None,
         }
     }
@@ -573,6 +577,7 @@ impl SpaceOptions {
             #[cfg(any(test, feature = "test-support"))]
             fast_sqlite_for_test: false,
             clock: Arc::new(crate::clock::SystemClock),
+            metrics_token: None,
             delegated: None,
         })
     }
@@ -819,6 +824,7 @@ impl SpaceServer {
             #[cfg(any(test, feature = "test-support"))]
             fast_sqlite_for_test,
             clock,
+            metrics_token,
             worker_space_url,
             delegated,
         } = options;
@@ -1458,6 +1464,9 @@ impl SpaceServer {
             provisioning: tokio::sync::Mutex::new(()),
             export_gate: Arc::new(tokio::sync::Semaphore::new(1)),
             computer_updates,
+            metrics_token: std::sync::RwLock::new(
+                metrics_token.unwrap_or_else(crate::metrics::token),
+            ),
         };
         server
             .plane
@@ -2749,7 +2758,7 @@ async fn metrics(
     method: axum::http::Method,
     headers: HeaderMap,
 ) -> Response {
-    let Some(expected) = crate::metrics::token() else {
+    let Some(expected) = server.metrics_token() else {
         return StatusCode::NOT_FOUND.into_response();
     };
     if method != axum::http::Method::GET {
@@ -3075,7 +3084,7 @@ async fn diagnostics(
                 Ok(_) => "custom",
                 Err(_) => "json",
             },
-            "metrics_enabled": crate::metrics::token().is_some(),
+            "metrics_enabled": server.metrics_token().is_some(),
         },
     })))
 }
@@ -3662,19 +3671,11 @@ mod projected_store_tests {
 
     #[tokio::test]
     async fn metrics_and_diagnostics_use_projected_run_rows() {
-        struct RestoreToken;
-        impl Drop for RestoreToken {
-            fn drop(&mut self) {
-                crate::metrics::restore_token_for_test();
-            }
-        }
-
         let directory = tempfile::tempdir().unwrap();
         let home = Home::open(directory.path()).unwrap();
         let database = home.db_path();
         let server = Arc::new(SpaceServer::open(home).await.unwrap());
-        crate::metrics::set_token_for_test(Some("projection-metrics-token"));
-        let _restore = RestoreToken;
+        server.set_metrics_token_for_test(Some("projection-metrics-token"));
         let pool = sqlx::SqlitePool::connect(database.to_str().unwrap())
             .await
             .unwrap();

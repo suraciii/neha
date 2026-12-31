@@ -892,6 +892,13 @@ pub struct Running {
 }
 
 impl Running {
+    /// Overrides the Bearer token required by `GET /metrics` for this running
+    /// Space instance only (tests only).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_metrics_token_for_test(&self, token: Option<&str>) {
+        self.server.set_metrics_token_for_test(token);
+    }
+
     /// Returns how many listener/background tasks are still running.
     #[cfg(feature = "test-support")]
     pub fn background_tasks_running_for_test(&self) -> usize {

@@ -1186,6 +1186,13 @@ impl RunningHosting {
         self.setup_url.as_deref()
     }
 
+    /// Overrides the Bearer token required by `GET /metrics` on this Host and
+    /// on any Space it subsequently opens (tests only).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_metrics_token_for_test(&self, token: Option<&str>) {
+        self.hosting.cp.set_metrics_token_for_test(token);
+    }
+
     /// Returns the File store configuration shared by this deployment's Spaces.
     #[must_use]
     pub fn storage(&self) -> &Storage {

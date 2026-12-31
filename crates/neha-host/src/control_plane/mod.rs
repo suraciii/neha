@@ -305,6 +305,8 @@ pub struct ControlPlane {
     /// Readiness answers `503` from the first stop request on, so a Service
     /// removes this Pod before its Spaces release their leases.
     pub draining: std::sync::atomic::AtomicBool,
+    /// Bearer token required by `GET /metrics`, defaulting to `NEHA_METRICS_TOKEN`.
+    metrics_token: std::sync::RwLock<Option<String>>,
     /// Test-only pauses scoped to this Control Plane.
     #[cfg(any(test, feature = "test-support"))]
     barriers: Arc<ControlPlaneTestBarriers>,
@@ -357,9 +359,29 @@ impl ControlPlane {
             direct_access: init.direct_access,
             desktop_ticket_path: init.desktop_ticket_path,
             draining: init.draining,
+            metrics_token: std::sync::RwLock::new(neha_telemetry::metrics::token()),
             #[cfg(any(test, feature = "test-support"))]
             barriers: Arc::new(ControlPlaneTestBarriers::default()),
         }
+    }
+
+    /// Returns the Bearer token required by `GET /metrics`, when enabled.
+    #[must_use]
+    pub fn metrics_token(&self) -> Option<String> {
+        self.metrics_token
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// Overrides the Bearer token required by `GET /metrics` for this Control
+    /// Plane instance only (tests only).
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_metrics_token_for_test(&self, token: Option<&str>) {
+        *self
+            .metrics_token
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = token.map(str::to_owned);
     }
 
     /// Returns the sealer that performs this deployment's keyed operations.

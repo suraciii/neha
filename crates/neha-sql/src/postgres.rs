@@ -46,9 +46,59 @@ static CONTROL_POOLS: LazyLock<Mutex<HashMap<String, Arc<PgPool>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
 static HEARTBEAT_POOLS: LazyLock<Mutex<HashMap<String, Arc<PgPool>>>> =
     LazyLock::new(|| Mutex::new(HashMap::new()));
-static SPACE_SEMAPHORES: LazyLock<Mutex<HashMap<Id, Weak<tokio::sync::Semaphore>>>> =
-    LazyLock::new(|| Mutex::new(HashMap::new()));
-static CONFIGURED_POOL_MAX_CONNECTIONS: AtomicU32 = AtomicU32::new(0);
+static SPACE_SEMAPHORES: LazyLock<SpaceSemaphoreRegistry> =
+    LazyLock::new(SpaceSemaphoreRegistry::new);
+
+struct SpaceSemaphoreRegistry {
+    semaphores: Mutex<HashMap<Id, Weak<tokio::sync::Semaphore>>>,
+    configured_pool_max: AtomicU32,
+}
+
+impl SpaceSemaphoreRegistry {
+    fn new() -> Self {
+        Self {
+            semaphores: Mutex::new(HashMap::new()),
+            configured_pool_max: AtomicU32::new(0),
+        }
+    }
+
+    fn set_pool_max_connections(&self, max_connections: u32) {
+        self.configured_pool_max
+            .store(max_connections, Ordering::Relaxed);
+    }
+
+    fn configured_pool_max(&self) -> u32 {
+        self.configured_pool_max.load(Ordering::Relaxed)
+    }
+
+    fn permits(&self, fallback_pool_max: u32, configured_override: Option<usize>) -> usize {
+        let configured = self.configured_pool_max();
+        let max_connections = if configured > 0 {
+            configured
+        } else {
+            fallback_pool_max
+        };
+        space_semaphore_permits_for(max_connections, configured_override)
+    }
+
+    fn get(
+        &self,
+        space_id: Id,
+        fallback_pool_max: u32,
+        configured_override: Option<usize>,
+    ) -> Arc<tokio::sync::Semaphore> {
+        let mut semaphores = self.semaphores.lock().expect("Space semaphore registry");
+        if let Some(existing) = semaphores.get(&space_id).and_then(Weak::upgrade) {
+            return existing;
+        }
+        semaphores.retain(|_, weak| weak.strong_count() > 0);
+        let semaphore = Arc::new(tokio::sync::Semaphore::new(
+            self.permits(fallback_pool_max, configured_override),
+        ));
+        semaphores.insert(space_id, Arc::downgrade(&semaphore));
+        semaphore
+    }
+}
 
 /// How long a runtime business query waits for a connection.
 const RUNTIME_ACQUIRE_TIMEOUT: Duration = Duration::from_secs(10);
@@ -108,26 +158,13 @@ fn configured_space_semaphore_permits() -> Option<usize> {
     })
 }
 
-fn space_semaphore_permits() -> usize {
-    let configured = CONFIGURED_POOL_MAX_CONNECTIONS.load(Ordering::Relaxed);
-    let max_connections = if configured > 0 {
-        configured
-    } else {
-        pool_max_connections()
-    };
-    space_semaphore_permits_for(max_connections, configured_space_semaphore_permits())
-}
-
 /// Returns the process-wide fairness permit for one Space id.
 pub fn space_semaphore(space_id: Id) -> Arc<tokio::sync::Semaphore> {
-    let mut semaphores = SPACE_SEMAPHORES.lock().expect("Space semaphore registry");
-    if let Some(existing) = semaphores.get(&space_id).and_then(Weak::upgrade) {
-        return existing;
-    }
-    semaphores.retain(|_, weak| weak.strong_count() > 0);
-    let semaphore = Arc::new(tokio::sync::Semaphore::new(space_semaphore_permits()));
-    semaphores.insert(space_id, Arc::downgrade(&semaphore));
-    semaphore
+    SPACE_SEMAPHORES.get(
+        space_id,
+        pool_max_connections(),
+        configured_space_semaphore_permits(),
+    )
 }
 
 /// The default number of connections in a PostgreSQL pool.
@@ -221,7 +258,7 @@ async fn shared_pool_with(
     let pool = match pools.entry(url.to_owned()) {
         std::collections::hash_map::Entry::Occupied(entry) => Arc::clone(entry.get()),
         std::collections::hash_map::Entry::Vacant(entry) => {
-            CONFIGURED_POOL_MAX_CONNECTIONS.store(max_connections, Ordering::Relaxed);
+            SPACE_SEMAPHORES.set_pool_max_connections(max_connections);
             Arc::clone(entry.insert(pool))
         }
     };
@@ -566,6 +603,375 @@ where
     Ok((pool, schema))
 }
 
+/// Prefix identifying ephemeral test databases cloned from a pre-initialized
+/// template database.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub const TEST_TEMPLATE_DB_PREFIX: &str = "neha_test_db_";
+
+/// Fixed schema name inside every pre-initialized template database and its
+/// clones. Extensions (`pg_trgm`, `btree_gin`) stay in `public`.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub const TEST_TEMPLATE_SCHEMA: &str = "neha_fixture";
+
+/// Advisory lock key serializing `CREATE DATABASE` (both against `template1`
+/// and against pre-initialized test templates) across parallel test processes.
+/// PostgreSQL forbids concurrent `CREATE DATABASE ... TEMPLATE <src>` from the
+/// same source database.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub const TEST_DB_CREATE_LOCK_KEY: i64 = 734_220_099;
+
+/// Advisory lock key serializing shared contract schema initialization across
+/// threads and parallel test processes.
+#[cfg(any(test, feature = "test-support"))]
+const TEST_SHARED_CONTRACT_LOCK_KEY: i64 = 734_220_009;
+
+/// Returns the active PostgreSQL schema name for a fixture handle returned by
+/// `test_pool*`. Template-cloned databases use [`TEST_TEMPLATE_SCHEMA`];
+/// same-database schema fixtures return the handle itself.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+#[must_use]
+pub fn test_schema_name(schema_or_db: &str) -> &str {
+    if schema_or_db.starts_with(TEST_TEMPLATE_DB_PREFIX) {
+        TEST_TEMPLATE_SCHEMA
+    } else {
+        schema_or_db
+    }
+}
+
+/// Folds `bytes` into an FNV-1a 64-bit hash at compile time or runtime.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+#[must_use]
+pub const fn fnv1a_64_step(mut hash: u64, bytes: &[u8]) -> u64 {
+    let mut index = 0;
+    while index < bytes.len() {
+        hash ^= bytes[index] as u64;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        index += 1;
+    }
+    hash
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn is_sqlstate(error: &sqlx::Error, code: &str) -> bool {
+    matches!(
+        error,
+        sqlx::Error::Database(db_err) if db_err.code().as_deref() == Some(code)
+    )
+}
+
+#[cfg(any(test, feature = "test-support"))]
+async fn wait_for_zero_backends(admin: &mut PgConnection, db_name: &str) -> Result<(), PgError> {
+    for attempt in 0..25 {
+        let active: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM pg_stat_activity \
+             WHERE datname = $1 AND pid <> pg_backend_pid()",
+        )
+        .bind(db_name)
+        .fetch_one(&mut *admin)
+        .await?;
+        if active == 0 {
+            return Ok(());
+        }
+        if attempt >= 2 {
+            let _ = sqlx::query(
+                "SELECT pg_terminate_backend(pid) FROM pg_stat_activity \
+                 WHERE datname = $1 AND pid <> pg_backend_pid()",
+            )
+            .bind(db_name)
+            .execute(&mut *admin)
+            .await;
+        }
+        let _ = sqlx::query("SELECT pg_sleep(0.005)")
+            .execute(&mut *admin)
+            .await;
+    }
+    Ok(())
+}
+
+/// Clones `db_name` from `template_db` using `STRATEGY FILE_COPY` (falling back
+/// to the default strategy on PostgreSQL < 15 where `STRATEGY` is unsupported).
+///
+/// The caller must hold [`TEST_DB_CREATE_LOCK_KEY`] on `admin`.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub async fn create_database_from_template(
+    admin: &mut PgConnection,
+    db_name: &str,
+    template_db: &str,
+) -> Result<(), PgError> {
+    let mut use_strategy = true;
+    for attempt in 0..6 {
+        let sql = if use_strategy {
+            format!("CREATE DATABASE {db_name} TEMPLATE {template_db} STRATEGY FILE_COPY")
+        } else {
+            format!("CREATE DATABASE {db_name} TEMPLATE {template_db}")
+        };
+        match sqlx::query(sqlx::AssertSqlSafe(sql))
+            .execute(&mut *admin)
+            .await
+        {
+            Ok(_) => return Ok(()),
+            Err(err) if use_strategy && is_sqlstate(&err, "42601") => {
+                use_strategy = false;
+            }
+            Err(err) if is_sqlstate(&err, "55006") && attempt < 5 => {
+                wait_for_zero_backends(admin, template_db).await?;
+                let _ = sqlx::query("SELECT pg_sleep(0.01)")
+                    .execute(&mut *admin)
+                    .await;
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
+    unreachable!("loop returns on final attempt")
+}
+
+/// Drops one ephemeral test database created with [`TEST_TEMPLATE_DB_PREFIX`].
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub async fn drop_test_database(url: &str, db_name: &str) -> Result<(), PgError> {
+    assert!(
+        db_name.starts_with(TEST_TEMPLATE_DB_PREFIX)
+            && db_name
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'),
+        "refusing to drop non-test database {db_name:?}"
+    );
+    let options = url.parse::<PgConnectOptions>()?.statement_cache_capacity(0);
+    let mut admin = PgConnection::connect_with(&options).await?;
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DROP DATABASE IF EXISTS {db_name} WITH (FORCE)"
+    )))
+    .execute(&mut admin)
+    .await?;
+    admin.close().await?;
+    Ok(())
+}
+
+/// Creates an isolated database cloned from a deterministic pre-initialized
+/// template database and opens a runtime pool against it.
+///
+/// The template database is initialized once per `(template_prefix,
+/// schema_fingerprint, gateway_role_present, current_user)` into a staging
+/// database and atomically published via `ALTER DATABASE ... RENAME TO`, then
+/// cloned with `CREATE DATABASE ... TEMPLATE ... STRATEGY FILE_COPY` under
+/// [`TEST_DB_CREATE_LOCK_KEY`].
+///
+/// Falls back to [`test_pool_with`] (an isolated schema in the base database)
+/// when the connecting role lacks `CREATEDB` or when custom role environment
+/// overrides (`NEHA_PG_RUNTIME_ROLE`, `NEHA_PG_GATEWAY_ROLE`) are set.
+#[cfg(any(test, feature = "test-support"))]
+#[doc(hidden)]
+pub async fn test_pool_from_template_with<F, E>(
+    url: &str,
+    template_prefix: &str,
+    schema_fingerprint: u64,
+    required_runtime_reads: &[&str],
+    append_only_tables: &[&str],
+    init: F,
+) -> Result<(Arc<PgPool>, String), E>
+where
+    F: for<'a> FnOnce(&'a mut PgConnection) -> BoxFuture<'a, Result<(), E>>,
+    E: From<PgError> + From<sqlx::Error>,
+{
+    if std::env::var_os("NEHA_PG_RUNTIME_ROLE").is_some()
+        || std::env::var_os("NEHA_PG_GATEWAY_ROLE").is_some()
+    {
+        return test_pool_with(url, required_runtime_reads, append_only_tables, init).await;
+    }
+
+    let parsed = url.parse::<PgConnectOptions>()?;
+    let admin_options = parsed.clone().statement_cache_capacity(0);
+    let mut admin = PgConnection::connect_with(&admin_options).await?;
+    let (can_create_db, can_create_role, current_user): (bool, bool, String) = sqlx::query_as(
+        "SELECT rolsuper OR rolcreatedb, \
+                rolsuper OR rolcreaterole, \
+                current_user::text \
+         FROM pg_roles WHERE rolname = current_user",
+    )
+    .fetch_one(&mut admin)
+    .await?;
+
+    if can_create_role {
+        ensure_test_runtime_role(url, &mut admin).await?;
+    }
+    if !can_create_db {
+        admin.close().await?;
+        return test_pool_with(url, required_runtime_reads, append_only_tables, init).await;
+    }
+
+    let db_name = format!("{TEST_TEMPLATE_DB_PREFIX}{}", uuid::Uuid::new_v4().simple());
+
+    sqlx::query("SELECT pg_advisory_lock($1)")
+        .bind(TEST_DB_CREATE_LOCK_KEY)
+        .execute(&mut admin)
+        .await?;
+
+    let clone_result: Result<(), E> = async {
+        let has_gateway_role: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM pg_roles WHERE rolname = 'neha_gateway')",
+        )
+        .fetch_one(&mut admin)
+        .await?;
+        let mut template_hash = schema_fingerprint;
+        for table in append_only_tables {
+            template_hash = fnv1a_64_step(template_hash, b"|ao:");
+            template_hash = fnv1a_64_step(template_hash, table.as_bytes());
+        }
+        template_hash = fnv1a_64_step(
+            template_hash,
+            if has_gateway_role { b"|gw1|" } else { b"|gw0|" },
+        );
+        template_hash = fnv1a_64_step(template_hash, current_user.as_bytes());
+        let template_db = format!("{template_prefix}_{template_hash:016x}");
+        assert!(
+            template_db.len() <= 63
+                && template_db
+                    .bytes()
+                    .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_'),
+            "invalid template database name {template_db:?}"
+        );
+
+        let template_exists: bool =
+            sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_database WHERE datname = $1)")
+                .bind(&template_db)
+                .fetch_one(&mut admin)
+                .await?;
+
+        if !template_exists {
+            let staging_db = format!("neha_tpl_tmp_{}", uuid::Uuid::new_v4().simple());
+            sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {staging_db}")))
+                .execute(&mut admin)
+                .await?;
+
+            let build_result: Result<(), E> = async {
+                let staging_options = parsed
+                    .clone()
+                    .database(&staging_db)
+                    .statement_cache_capacity(0);
+                let mut staging = PgConnection::connect_with(&staging_options).await?;
+                let inner_result: Result<(), E> = async {
+                    sqlx::raw_sql(
+                        "CREATE EXTENSION IF NOT EXISTS pg_trgm SCHEMA public;\n\
+                         CREATE EXTENSION IF NOT EXISTS btree_gin SCHEMA public;\n",
+                    )
+                    .execute(&mut staging)
+                    .await?;
+                    sqlx::raw_sql(sqlx::AssertSqlSafe(format!(
+                        "CREATE SCHEMA {TEST_TEMPLATE_SCHEMA};\n\
+                         SET search_path TO {TEST_TEMPLATE_SCHEMA}, public;\n"
+                    )))
+                    .execute(&mut staging)
+                    .await?;
+                    let admin_schema: String = sqlx::query_scalar("SELECT current_schema()")
+                        .fetch_one(&mut staging)
+                        .await?;
+                    assert_eq!(admin_schema, TEST_TEMPLATE_SCHEMA);
+                    init(&mut staging).await?;
+                    grant_test_runtime_privileges(
+                        &mut staging,
+                        TEST_TEMPLATE_SCHEMA,
+                        append_only_tables,
+                    )
+                    .await?;
+                    for table in required_runtime_reads {
+                        let granted: bool = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                            "SELECT has_table_privilege('{TEST_RUNTIME_ROLE}', $1, 'SELECT')"
+                        )))
+                        .bind(format!("{TEST_TEMPLATE_SCHEMA}.{table}"))
+                        .fetch_one(&mut staging)
+                        .await?;
+                        assert!(granted, "the runtime role must read {table}");
+                    }
+                    Ok(())
+                }
+                .await;
+                let close_result = staging.close().await;
+                inner_result?;
+                close_result?;
+
+                wait_for_zero_backends(&mut admin, &staging_db).await?;
+                let mut renamed = false;
+                for attempt in 0..6 {
+                    match sqlx::query(sqlx::AssertSqlSafe(format!(
+                        "ALTER DATABASE {staging_db} RENAME TO {template_db}"
+                    )))
+                    .execute(&mut admin)
+                    .await
+                    {
+                        Ok(_) => {
+                            renamed = true;
+                            break;
+                        }
+                        Err(err) if is_sqlstate(&err, "55006") && attempt < 5 => {
+                            wait_for_zero_backends(&mut admin, &staging_db).await?;
+                            let _ = sqlx::query("SELECT pg_sleep(0.01)")
+                                .execute(&mut admin)
+                                .await;
+                        }
+                        Err(err) => return Err(err.into()),
+                    }
+                }
+                assert!(renamed, "failed to publish template database {template_db}");
+                // Flush the new template's dirty pages once so subsequent
+                // `STRATEGY FILE_COPY` clones hit steady-state latency.
+                let _ = sqlx::query("CHECKPOINT").execute(&mut admin).await;
+                Ok(())
+            }
+            .await;
+
+            if let Err(err) = build_result {
+                let _ = sqlx::query(sqlx::AssertSqlSafe(format!(
+                    "DROP DATABASE IF EXISTS {staging_db} WITH (FORCE)"
+                )))
+                .execute(&mut admin)
+                .await;
+                return Err(err);
+            }
+        }
+
+        create_database_from_template(&mut admin, &db_name, &template_db).await?;
+        Ok(())
+    }
+    .await;
+
+    let _ = sqlx::query("SELECT pg_advisory_unlock($1)")
+        .bind(TEST_DB_CREATE_LOCK_KEY)
+        .execute(&mut admin)
+        .await;
+    let close_result = admin.close().await;
+    clone_result?;
+    close_result?;
+
+    let runtime_options = parsed
+        .database(&db_name)
+        .username(TEST_RUNTIME_ROLE)
+        .password(TEST_RUNTIME_PASSWORD)
+        .options([("search_path", format!("{TEST_TEMPLATE_SCHEMA},public"))])
+        .statement_cache_capacity(0);
+    let pool_result: Result<PgPool, PgError> = async {
+        let pool = build_pool(url, Some(runtime_options)).await?;
+        let search_path: String = sqlx::query_scalar("SHOW search_path")
+            .fetch_one(&pool)
+            .await?;
+        assert_eq!(search_path, format!("{TEST_TEMPLATE_SCHEMA},public"));
+        Ok(pool)
+    }
+    .await;
+    match pool_result {
+        Ok(pool) => Ok((Arc::new(pool), db_name)),
+        Err(err) => {
+            let _ = drop_test_database(url, &db_name).await;
+            Err(err.into())
+        }
+    }
+}
+
 /// Creates one shared schema and runtime pool using a caller-supplied owner
 /// initializer.
 ///
@@ -588,29 +994,49 @@ where
     let admin_base = parsed.clone().statement_cache_capacity(0);
     let mut connection = PgConnection::connect_with(&admin_base).await?;
     ensure_test_runtime_role(url, &mut connection).await?;
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "CREATE SCHEMA IF NOT EXISTS {schema}"
-    )))
-    .execute(&mut connection)
-    .await?;
-    let database: String = sqlx::query_scalar("SELECT current_database()")
-        .fetch_one(&mut connection)
+    sqlx::query("SELECT pg_advisory_lock($1)")
+        .bind(TEST_SHARED_CONTRACT_LOCK_KEY)
+        .execute(&mut connection)
         .await?;
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "ALTER DATABASE \"{}\" SET search_path = {schema}, public",
-        database.replace('"', "\"\"")
-    )))
-    .execute(&mut connection)
-    .await?;
-    connection.close().await?;
-    let admin_scoped = parsed
-        .clone()
-        .options([("search_path", format!("{schema},public"))])
-        .statement_cache_capacity(0);
-    let mut scoped = PgConnection::connect_with(&admin_scoped).await?;
-    init(&mut scoped).await?;
-    grant_test_runtime_privileges(&mut scoped, &schema, append_only_tables).await?;
-    scoped.close().await?;
+    let init_result: Result<(), E> = async {
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "CREATE SCHEMA IF NOT EXISTS {schema}"
+        )))
+        .execute(&mut connection)
+        .await?;
+        let database: String = sqlx::query_scalar("SELECT current_database()")
+            .fetch_one(&mut connection)
+            .await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "ALTER DATABASE \"{}\" SET search_path = {schema}, public",
+            database.replace('"', "\"\"")
+        )))
+        .execute(&mut connection)
+        .await?;
+        let admin_scoped = parsed
+            .clone()
+            .options([("search_path", format!("{schema},public"))])
+            .statement_cache_capacity(0);
+        let mut scoped = PgConnection::connect_with(&admin_scoped).await?;
+        let scoped_result: Result<(), E> = async {
+            init(&mut scoped).await?;
+            grant_test_runtime_privileges(&mut scoped, &schema, append_only_tables).await?;
+            Ok(())
+        }
+        .await;
+        let scoped_close = scoped.close().await;
+        scoped_result?;
+        scoped_close?;
+        Ok(())
+    }
+    .await;
+    let _ = sqlx::query("SELECT pg_advisory_unlock($1)")
+        .bind(TEST_SHARED_CONTRACT_LOCK_KEY)
+        .execute(&mut connection)
+        .await;
+    let close_result = connection.close().await;
+    init_result?;
+    close_result?;
     let runtime_options = parsed
         .username(TEST_RUNTIME_ROLE)
         .password(TEST_RUNTIME_PASSWORD)
@@ -620,13 +1046,20 @@ where
     Ok((pool, schema))
 }
 
-/// Opens an owner-role pool that searches a test fixture schema.
+/// Opens an owner-role pool that searches a test fixture schema (or an
+/// isolated template-cloned database when `schema` carries
+/// [`TEST_TEMPLATE_DB_PREFIX`]).
 #[cfg(any(test, feature = "test-support"))]
 #[doc(hidden)]
 pub async fn test_admin_pool(url: &str, schema: &str) -> Result<PgPool, PgError> {
-    let options = url
-        .parse::<PgConnectOptions>()?
-        .options([("search_path", format!("{schema},public"))]);
+    let parsed = url.parse::<PgConnectOptions>()?;
+    let options = if schema.starts_with(TEST_TEMPLATE_DB_PREFIX) {
+        parsed
+            .database(schema)
+            .options([("search_path", format!("{TEST_TEMPLATE_SCHEMA},public"))])
+    } else {
+        parsed.options([("search_path", format!("{schema},public"))])
+    };
     build_pool(url, Some(options)).await
 }
 
@@ -759,88 +1192,75 @@ mod tests {
         verify_runtime_role,
     };
 
-    static TEST_CONFIG_LOCK: std::sync::LazyLock<std::sync::Mutex<()>> =
-        std::sync::LazyLock::new(|| std::sync::Mutex::new(()));
-
-    struct ConfiguredPoolMaxGuard {
-        _lock: std::sync::MutexGuard<'static, ()>,
-    }
-
-    impl ConfiguredPoolMaxGuard {
-        fn lock() -> Self {
-            let lock = TEST_CONFIG_LOCK
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner);
-            super::CONFIGURED_POOL_MAX_CONNECTIONS.store(0, std::sync::atomic::Ordering::Relaxed);
-            Self { _lock: lock }
-        }
-
-        fn set(&self, max_connections: u32) {
-            super::CONFIGURED_POOL_MAX_CONNECTIONS
-                .store(max_connections, std::sync::atomic::Ordering::Relaxed);
-        }
-    }
-
-    impl Drop for ConfiguredPoolMaxGuard {
-        fn drop(&mut self) {
-            super::CONFIGURED_POOL_MAX_CONNECTIONS.store(0, std::sync::atomic::Ordering::Relaxed);
-        }
-    }
-
     #[test]
     fn space_semaphores_reuse_one_fairness_registry_per_space() {
-        let _guard = ConfiguredPoolMaxGuard::lock();
+        let registry = super::SpaceSemaphoreRegistry::new();
         let space = neha::id::Id::new();
-        let first = super::space_semaphore(space);
-        let second = super::space_semaphore(space);
+        let first = registry.get(space, super::DEFAULT_POOL_MAX_CONNECTIONS, None);
+        let second = registry.get(space, super::DEFAULT_POOL_MAX_CONNECTIONS, None);
         assert!(std::sync::Arc::ptr_eq(&first, &second));
         assert_eq!(
             first.available_permits(),
-            (super::pool_max_connections() / 2).max(1) as usize
+            (super::DEFAULT_POOL_MAX_CONNECTIONS / 2).max(1) as usize
         );
+
+        let shared_space = neha::id::Id::new();
+        let global_first = super::space_semaphore(shared_space);
+        let global_second = super::space_semaphore(shared_space);
+        assert!(std::sync::Arc::ptr_eq(&global_first, &global_second));
     }
 
     #[test]
     fn space_semaphores_evict_dropped_entries_on_miss() {
-        let _guard = ConfiguredPoolMaxGuard::lock();
+        let registry = super::SpaceSemaphoreRegistry::new();
         let ephemeral = neha::id::Id::new();
-        let semaphore = super::space_semaphore(ephemeral);
-        assert!(
-            super::SPACE_SEMAPHORES
-                .lock()
-                .unwrap()
-                .contains_key(&ephemeral)
-        );
+        let semaphore = registry.get(ephemeral, super::DEFAULT_POOL_MAX_CONNECTIONS, None);
+        assert!(registry.semaphores.lock().unwrap().contains_key(&ephemeral));
         drop(semaphore);
 
         let active = neha::id::Id::new();
-        let _active_semaphore = super::space_semaphore(active);
-        let registry = super::SPACE_SEMAPHORES.lock().unwrap();
+        let _active_semaphore = registry.get(active, super::DEFAULT_POOL_MAX_CONNECTIONS, None);
+        let map = registry.semaphores.lock().unwrap();
         assert!(
-            !registry.contains_key(&ephemeral),
+            !map.contains_key(&ephemeral),
             "dropped Space semaphores must be evicted from SPACE_SEMAPHORES"
         );
-        assert!(registry.contains_key(&active));
+        assert!(map.contains_key(&active));
     }
 
     #[test]
     fn space_semaphores_sync_with_configured_pool_max_connections() {
-        let guard = ConfiguredPoolMaxGuard::lock();
-        guard.set(20);
-        let space = neha::id::Id::new();
-        let semaphore = super::space_semaphore(space);
+        let registry = super::SpaceSemaphoreRegistry::new();
+        registry.set_pool_max_connections(20);
+        let semaphore = registry.get(
+            neha::id::Id::new(),
+            super::DEFAULT_POOL_MAX_CONNECTIONS,
+            None,
+        );
         assert_eq!(semaphore.available_permits(), 10);
 
-        guard.set(4);
-        let half = super::space_semaphore(neha::id::Id::new());
+        registry.set_pool_max_connections(4);
+        let half = registry.get(
+            neha::id::Id::new(),
+            super::DEFAULT_POOL_MAX_CONNECTIONS,
+            None,
+        );
         assert_eq!(half.available_permits(), 2);
 
-        guard.set(2);
-        let minimum = super::space_semaphore(neha::id::Id::new());
+        registry.set_pool_max_connections(2);
+        let minimum = registry.get(
+            neha::id::Id::new(),
+            super::DEFAULT_POOL_MAX_CONNECTIONS,
+            None,
+        );
         assert_eq!(minimum.available_permits(), 1);
 
-        guard.set(3);
-        let odd = super::space_semaphore(neha::id::Id::new());
+        registry.set_pool_max_connections(3);
+        let odd = registry.get(
+            neha::id::Id::new(),
+            super::DEFAULT_POOL_MAX_CONNECTIONS,
+            None,
+        );
         assert_eq!(odd.available_permits(), 1);
     }
 
@@ -924,9 +1344,9 @@ mod tests {
             "{err}"
         );
         assert_ne!(
-            super::CONFIGURED_POOL_MAX_CONNECTIONS.load(std::sync::atomic::Ordering::Relaxed),
+            super::SPACE_SEMAPHORES.configured_pool_max(),
             1,
-            "rejected pool sizes must never overwrite CONFIGURED_POOL_MAX_CONNECTIONS"
+            "rejected pool sizes must never overwrite configured_pool_max"
         );
         let options = "postgres://127.0.0.1:1/unused"
             .parse::<PgConnectOptions>()
@@ -1040,13 +1460,13 @@ mod tests {
         .await
         .unwrap();
         sqlx::query(sqlx::AssertSqlSafe(format!(
-            "CREATE TABLE {table} (id integer)"
+            "CREATE TABLE public.{table} (id integer)"
         )))
         .execute(&admin)
         .await
         .unwrap();
         sqlx::query(sqlx::AssertSqlSafe(format!(
-            "ALTER TABLE {table} OWNER TO {role}"
+            "ALTER TABLE public.{table} OWNER TO {role}"
         )))
         .execute(&admin)
         .await
@@ -1055,7 +1475,8 @@ mod tests {
             .parse::<PgConnectOptions>()
             .unwrap()
             .username(&role)
-            .password("neha_owner");
+            .password("neha_owner")
+            .options([("search_path", "public")]);
         let pool = build_pool(&url, Some(options)).await.unwrap();
         let error = verify_runtime_role(&pool).await.unwrap_err();
         assert!(
@@ -1063,7 +1484,7 @@ mod tests {
             "{error}"
         );
         pool.close().await;
-        sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE {table}")))
+        sqlx::query(sqlx::AssertSqlSafe(format!("DROP TABLE public.{table}")))
             .execute(&admin)
             .await
             .unwrap();

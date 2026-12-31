@@ -13,7 +13,7 @@ use axum::{Router, extract::Extension, routing::get};
 use neha_p2p::{
     ALPN_COMPUTER, ALPN_HTTP, ALPN_PAIR, AdmissionGate, EndpointOptions, P2pClient, P2pServer,
     PairHandler, PeerTransport, pair_handler,
-    server::{MAX_PAIR_CONCURRENT, PAIR_CLOSE_GRACE},
+    server::{MAX_PAIR_CONCURRENT, PairOptions},
 };
 use tokio::{
     io::{AsyncReadExt as _, AsyncWriteExt as _},
@@ -318,12 +318,17 @@ async fn a_served_pair_connection_is_released_after_the_grace_period() -> Result
             Ok(reply)
         }
     });
-    let server = P2pServer::start(
+    let close_grace = Duration::from_millis(200);
+    let server = P2pServer::start_with_pair_options(
         &identity(31),
         options.clone(),
         app(),
         AdmissionGate::allow_all(),
         Some(handler),
+        PairOptions {
+            close_grace,
+            ..PairOptions::default()
+        },
     )
     .await?;
     let client = P2pClient::start(&identity(32), options).await?;
@@ -336,7 +341,7 @@ async fn a_served_pair_connection_is_released_after_the_grace_period() -> Result
     // The client keeps its side open. The server must keep the connection alive
     // for at least the grace period (so a slow peer can still collect its
     // response) and then close it well before the 30s transport idle timeout.
-    let close = timeout(PAIR_CLOSE_GRACE + Duration::from_secs(5), conn.closed())
+    let close = timeout(close_grace + Duration::from_secs(5), conn.closed())
         .await
         .context("the server kept the served pairing connection open")?;
     let handler_done_at = handler_done_rx
@@ -344,8 +349,8 @@ async fn a_served_pair_connection_is_released_after_the_grace_period() -> Result
         .context("pair handler did not report completion")?;
     let elapsed = handler_done_at.elapsed();
     assert!(
-        elapsed >= PAIR_CLOSE_GRACE,
-        "the server closed the pairing connection before the grace period ({elapsed:?} < {PAIR_CLOSE_GRACE:?})"
+        elapsed >= close_grace,
+        "the server closed the pairing connection before the grace period ({elapsed:?} < {close_grace:?})"
     );
     let close = crate::support::expect_application_close(close, 0)?;
     assert_eq!(close.reason.as_ref(), b"pair complete");
