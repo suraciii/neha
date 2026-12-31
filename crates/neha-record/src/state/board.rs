@@ -183,14 +183,25 @@ where
     let thread = message.thread_id.unwrap_or(message.id);
     if !matches!(
         data.state,
-        TaskState::Draft | TaskState::Waiting | TaskState::Ready
+        TaskState::Draft | TaskState::Waiting | TaskState::Ready | TaskState::InProgress
     ) {
-        return Err("a Task starts draft, waiting, or ready".to_owned());
+        return Err("a Task starts draft, waiting, ready, or in_progress".to_owned());
     }
-    let initial_state = if data.state == TaskState::Draft {
-        TaskState::Draft
-    } else {
-        TaskState::Waiting
+    let initial_state = match data.state {
+        TaskState::Draft => TaskState::Draft,
+        TaskState::InProgress => {
+            let mut needs_complete = true;
+            for need in &data.needs {
+                needs_complete &= optional(cold.task(need))?
+                    .is_some_and(|need| need.state == TaskState::Completed);
+            }
+            if needs_complete {
+                TaskState::InProgress
+            } else {
+                TaskState::Waiting
+            }
+        }
+        _ => TaskState::Waiting,
     };
     let task = TaskView {
         task: data.task,

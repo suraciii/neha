@@ -51,6 +51,7 @@ function createWindows({ ctx, electron, lib }) {
     clearRootLoadError: errors.clearRootLoadError,
     loadErrorShowingFor: errors.loadErrorShowingFor,
     notifyWindowHidden: views.notifyWindowHidden,
+    rekeySpace: spaces.rekeySpace,
     rootLoadErrorShowing: errors.rootLoadErrorShowing,
   });
 
@@ -78,6 +79,7 @@ function createWindows({ ctx, electron, lib }) {
     pushAttention: shell.pushAttention,
     refreshPicker: picker.refreshPicker,
     refreshSpaceLists: spaces.refreshSpaceLists,
+    rekeySpace: spaces.rekeySpace,
     reloadActiveView: spaces.reloadActiveView,
     removeView: views.removeView,
     returnToRootSpace: spaces.returnToRootSpace,

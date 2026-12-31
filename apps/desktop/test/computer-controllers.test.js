@@ -2544,3 +2544,24 @@ test("a newly paired daemon that exits before connecting emits failed and later 
   await publish(spawned.children[1], "connected");
   await until(() => states().includes("connected"), "subsequent connect emitted to the Space view");
 });
+
+test("rekeyController and settleEntry move a Space's controller and resident entry to its settled key", async (t) => {
+  const main = createControllerShell(t);
+  const oldKey = "http://acme-old.example:7337";
+  const nextKey = "https://acme-settled.example";
+  const nextUrl = `${nextKey}/`;
+  const { entry } = seedSpace(main, oldKey);
+  const controller = main.ctx.computerController(oldKey);
+
+  assert.equal(main.ctx.rekeyController("https://absent.example", nextKey), null);
+
+  main.ctx.settleEntry(entry, nextUrl);
+
+  assert.equal(main.ctx.computerControllers.has(oldKey), false);
+  assert.equal(main.ctx.computerControllers.get(nextKey), controller);
+  assert.equal(controller.key, nextKey);
+  assert.equal(main.ctx.spaces.has(oldKey), false);
+  assert.equal(main.ctx.spaces.get(nextKey), entry);
+  assert.equal(entry.key, nextKey);
+  assert.equal(entry.url, nextUrl);
+});

@@ -309,10 +309,10 @@ pub(super) fn memory_specs() -> Vec<ToolSpec> {
         ToolSpec {
             name: REMEMBER.to_owned(),
             description:
-                "Remember one lasting rule or durable fact for future runs (conversation decides \
-                 scope). Distill corrections into reusable rules; skip one-off task needs or \
-                 temporary pitfalls; use YYYY-MM-DD for dated notes; keep secrets in Vault. No \
-                 approval."
+                "Save a user-requested rule or durable objective fact (`note`) for future runs \
+                 (conversation decides scope). Only write `rule` on explicit user request or \
+                 correction; keep `note` factual—never self-authored SOPs or lessons. Use \
+                 YYYY-MM-DD for dates; keep secrets in Vault."
                     .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -320,7 +320,7 @@ pub(super) fn memory_specs() -> Vec<ToolSpec> {
                     "kind": {
                         "type": "string",
                         "enum": ["rule", "note"],
-                        "description": "A lasting instruction or the Bot's own note."
+                        "description": "User-requested lasting rule (`rule`) or objective factual note (`note`, never an operational lesson or SOP)."
                     },
                     "text": {
                         "type": "string",

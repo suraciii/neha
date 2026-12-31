@@ -239,7 +239,7 @@ export default function TaskThread(props: TaskThreadProps) {
   const [answeredCredentials, setAnsweredCredentials] = createSignal<string[]>([]);
   const [busyApproval, setBusyApproval] = createSignal<string | null>(null);
   const [bulkApproving, setBulkApproving] = createSignal(false);
-  const [waitingIndex, setWaitingIndex] = createSignal(0);
+  const [selectedWaitingId, setSelectedWaitingId] = createSignal<string | null>(null);
   const [busyQuestion, setBusyQuestion] = createSignal<string | null>(null);
   const [busyCredential, setBusyCredential] = createSignal<string | null>(null);
   const [busyTakeover, setBusyControlRequest] = createSignal(false);
@@ -610,16 +610,22 @@ export default function TaskThread(props: TaskThreadProps) {
 
   // The local machine id decides whether a Local Screen may be claimed. The
   // shell answers it narrowly; a known answer survives a failed reread.
-  createEffect(
-    () => taskComputer()?.id ?? "",
-    (computer) => {
-      if (computer === "") return;
-      void readLocalComputerId(computer).then(
-        (id) => setLocalComputerId(id),
-        () => setLocalComputerId(null),
-      );
-    },
-  );
+  const taskComputerId = createMemo(() => taskComputer()?.id ?? "");
+  createEffect(taskComputerId, (computer) => {
+    if (computer === "") return;
+    let cancelled = false;
+    void readLocalComputerId(computer).then(
+      (id) => {
+        if (!cancelled) setLocalComputerId(id);
+      },
+      () => {
+        if (!cancelled) setLocalComputerId(null);
+      },
+    );
+    return () => {
+      cancelled = true;
+    };
+  });
 
   createEffect(
     () => ({ settledNow: !loading(), onReady: props.onReady }),
@@ -734,10 +740,20 @@ export default function TaskThread(props: TaskThreadProps) {
       (approval) =>
         approval.decided !== true && approval.decided !== false && approval.expired !== true,
     );
-  const activeWaitingApproval = () => {
+  const activeWaitingApproval = createMemo(() => {
     const list = waitingApprovals();
     if (list.length === 0) return null;
-    return list[Math.min(waitingIndex(), list.length - 1)] ?? null;
+    const selected = selectedWaitingId();
+    if (selected !== null) {
+      const found = list.find((approval) => approval.approval === selected);
+      if (found) return found;
+    }
+    return list[0] ?? null;
+  });
+  const navigateWaitingApproval = (step: number) => {
+    const list = waitingApprovals();
+    const next = list[Math.min(Math.max(step, 0), list.length - 1)];
+    setSelectedWaitingId(next ? next.approval : null);
   };
   const answeredApprovals = () =>
     readableApprovals().filter(
@@ -776,12 +792,6 @@ export default function TaskThread(props: TaskThreadProps) {
     !archived() &&
     waitingApprovals().length > 1 &&
     waitingApprovals().every((card) => !isAudienceApproval(card) && canBulkApproveCard(card));
-  createEffect(
-    () => waitingApprovals().length,
-    (count) => {
-      setWaitingIndex((current) => (count === 0 ? 0 : Math.min(current, count - 1)));
-    },
-  );
   const waitingQuestions = () => {
     const ids = messageIds();
     return questions().filter(
@@ -1398,9 +1408,7 @@ export default function TaskThread(props: TaskThreadProps) {
                         waitingName={userName(approval.waiting_on)}
                         position={active() ? place() : undefined}
                         total={active() ? total() : undefined}
-                        onNavigate={
-                          active() && total() > 1 ? (step) => setWaitingIndex(step) : undefined
-                        }
+                        onNavigate={active() && total() > 1 ? navigateWaitingApproval : undefined}
                         canAnswer={
                           approval.can_answer === true && (approval.direct === true || canPost())
                         }
@@ -1429,9 +1437,7 @@ export default function TaskThread(props: TaskThreadProps) {
                         computers={props.computers}
                         stack={active() && total() > 1 ? waitingApprovals() : undefined}
                         position={active() ? place() : undefined}
-                        onNavigate={
-                          active() && total() > 1 ? (step) => setWaitingIndex(step) : undefined
-                        }
+                        onNavigate={active() && total() > 1 ? navigateWaitingApproval : undefined}
                         onAllowAll={allowAllOffered() ? () => void allowAllApprovals() : undefined}
                         onOpenApprovalsSettings={props.onOpenApprovalsSettings}
                         onPermissionGuide={(approval, permission) =>

@@ -26,7 +26,9 @@ use neha_record::store::read::{BotReplyQuery, PendingDeliveryQuery};
 use serde_json::{Value, json};
 
 use crate::approval::{cautions_for_call_with_script, skill_script_is_read_only};
-use crate::memory::{MemoryWrite, memory_entries_for_call, plan_memory_with_entries};
+use crate::memory::{
+    MemoryWrite, memory_entries_for_call, origin_may_mutate_memory, plan_memory_with_entries,
+};
 use crate::ports::{BotToolFailureStatus, RunWebSearchRefresh};
 
 use super::RunLog;
@@ -255,6 +257,9 @@ pub struct RunRecorder<'a, 'b> {
     /// How long to coalesce rapid follow-up Steers before preempting an
     /// in-flight Pre-Text Model attempt.
     pub steer_preempt_debounce: std::time::Duration,
+    /// Tracks completed steps and compaction for periodic Task status
+    /// reminders on long Group/Board Runs.
+    pub task_reminder: crate::run::prompt::TaskReminderState,
 }
 
 impl RunRecorder<'_, '_> {
@@ -998,6 +1003,19 @@ impl Recorder for RunRecorder<'_, '_> {
             .and_then(|mut runtime| runtime.take_resume_note(&state, self.log.run)))
     }
 
+    async fn step_reminder(&mut self) -> Result<Option<String>, LoopError> {
+        if !self.task_reminder.should_check() {
+            return Ok(None);
+        }
+        let task = crate::run::prompt::load_thread_task(
+            self.log.store().backend(),
+            self.log.state(),
+            self.log.run,
+        )
+        .await;
+        Ok(self.task_reminder.evaluate(task.as_ref()))
+    }
+
     async fn web_search_plan(&mut self) -> Result<Option<neha_loop::WebSearchStepPlan>, LoopError> {
         let Some(refresh) = self.web_search.as_ref() else {
             return Ok(None);
@@ -1228,7 +1246,9 @@ impl Recorder for RunRecorder<'_, '_> {
         with_web_activities(&mut data, &web_activities);
         self.log
             .append(vec![self.log.bot_draft(EventKind::RunStep, data)])
-            .await
+            .await?;
+        self.task_reminder.note_step();
+        Ok(())
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2699,6 +2719,19 @@ impl Recorder for RunRecorder<'_, '_> {
                 neha_loop::Dispatched::default(),
             ));
         }
+        // Non-User Runs cannot mutate memory; skip auto-review and Approval
+        // cards so `plan_memory_with_entries` returns its deterministic refusal.
+        let origin_blocked = self.log.state().read().is_ok_and(|state| {
+            state
+                .runs
+                .get(&self.log.run)
+                .is_some_and(|run| !origin_may_mutate_memory(run.origin))
+        });
+        if origin_blocked {
+            return Ok(neha_loop::Authorization::Allow(
+                neha_loop::Dispatched::default(),
+            ));
+        }
         let denied = self.log.state().read().is_ok_and(|state| {
             state.was_denied_in_run(self.log.run, &call.tool, None, &call.arguments)
         });
@@ -3166,7 +3199,7 @@ impl Recorder for RunRecorder<'_, '_> {
         if attempted {
             return Ok(None);
         }
-        let (chat, bot, thread, cutoff, group, user_cutoff) = {
+        let (chat, bot, thread, cutoff, group, user_cutoff, origin) = {
             let state = self
                 .log
                 .state()
@@ -3182,7 +3215,15 @@ impl Recorder for RunRecorder<'_, '_> {
             let thread = state.run_thread_id(run);
             let user_cutoff =
                 neha_record::store::read::user_message_cutoff_for_run(run.origin, run.seq);
-            (run.chat, run.bot, thread, cutoff, group, user_cutoff)
+            (
+                run.chat,
+                run.bot,
+                thread,
+                cutoff,
+                group,
+                user_cutoff,
+                run.origin,
+            )
         };
         let prior = if group && thread.is_none() {
             None
@@ -3250,10 +3291,11 @@ impl Recorder for RunRecorder<'_, '_> {
         let up_to_seq = visible[summarized - 1].seq;
         let up_to_at = Some(visible[summarized - 1].at);
         // One silent turn writes what the Bot has not written down; then the
-        // summary replaces the Chat history before the cut. A Run that read
-        // untrusted external tool output or a tainted Subagent delivery skips silent
-        // flush so untrusted text never persists into L0 memory without review.
-        if !self.tainted {
+        // summary replaces the Chat history before the cut. Non-User Runs and
+        // Runs that read untrusted external tool output or a tainted Subagent
+        // delivery skip silent flush so untrusted or unattended runs never
+        // alter memory silently.
+        if !self.tainted && origin_may_mutate_memory(origin) {
             let catalog = self.mcp.prompt_catalog();
             // Prune oversized old tool results only when the input exceeds the
             // Model's budget (e.g. during `context_too_large` recovery); inputs
@@ -3404,6 +3446,7 @@ impl Recorder for RunRecorder<'_, '_> {
         let mut projection = Vec::with_capacity(messages.len() - cut + 1);
         projection.push(summary_turn);
         projection.extend_from_slice(&messages[cut..]);
+        self.task_reminder.note_compacted();
 
         Ok(Some(neha_loop::Compaction {
             system: Some(system),

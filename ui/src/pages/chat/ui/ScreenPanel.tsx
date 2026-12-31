@@ -505,11 +505,11 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     setState(next);
   }
   createEffect(
-    () => ({ state: state(), notify: props.onStateChange }),
-    ({ state: next, notify }) => {
+    () => state(),
+    (next) => {
       if (lastReportedState === next) return;
       lastReportedState = next;
-      untrack(() => notify?.(next));
+      untrack(() => props.onStateChange?.(next));
     },
   );
   const restarting = () => restartPhase() === "restarting";
@@ -1133,15 +1133,17 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     try {
       await commands.command("computer_stop", { computer: computer.id });
     } catch {
+      if (token !== restartToken) return;
       restartStopInFlight = false;
-      if (token !== restartToken || props.computer?.id !== computer.id) return;
+      if (props.computer?.id !== computer.id) return;
       setRestartPhase("idle");
       setConfirmCount(null);
       setRestartError(t("computer.panel.stopFailed"));
       return;
     }
+    if (token !== restartToken) return;
     restartStopInFlight = false;
-    if (token !== restartToken || props.computer?.id !== computer.id) return;
+    if (props.computer?.id !== computer.id) return;
     setConsecutiveFailures(0);
     setFailure(null);
     pendingFailure = null;
@@ -1173,7 +1175,7 @@ export default function ScreenPanel(props: ScreenPanelProps) {
     try {
       count = await countRunningProcesses(computer.id);
     } finally {
-      restartCheckInFlight = false;
+      if (token === restartToken) restartCheckInFlight = false;
     }
     if (token !== restartToken || state() !== "failed" || props.computer?.id !== computer.id) {
       return;

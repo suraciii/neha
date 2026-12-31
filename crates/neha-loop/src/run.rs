@@ -878,6 +878,13 @@ pub trait Recorder {
         std::future::ready(Ok(None))
     }
 
+    /// Returns a transient per-request reminder (such as a periodic Task
+    /// status check on a long Run), merged onto the projection's trailing User
+    /// turn without mutating history or the frozen system prefix.
+    fn step_reminder(&mut self) -> impl Future<Output = Result<Option<String>, LoopError>> + Send {
+        std::future::ready(Ok(None))
+    }
+
     /// Returns the sentence that asks a Model to answer instead of writing the
     /// silent sentinel, when this Run must deliver what it just read.
     ///

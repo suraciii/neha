@@ -226,7 +226,7 @@ export function useChatOverlay(ports: ChatViewProps, options: ChatOverlayOptions
       restoreFocus &&
       ports.chrome.retiring() !== true &&
       onThreadClosed?.(closing) === true;
-    if (!restored) {
+    if (restoreFocus && !restored && ports.chrome.retiring() !== true) {
       queueMicrotask(() => {
         if (threadTrigger?.isConnected) threadTrigger.focus({ preventScroll: true });
       });

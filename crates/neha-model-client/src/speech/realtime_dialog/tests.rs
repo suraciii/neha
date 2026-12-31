@@ -18,12 +18,12 @@ use tokio_tungstenite::tungstenite::handshake::server::{Request, Response};
 
 use super::super::ws::Resampler16To24;
 use super::{
-    DialogControl, DialogDialect, DialogState, INPUT_QUEUE_CAPACITY, MAX_SPEECHES,
-    MAX_TOOL_OUTPUT_IMAGE_BYTES, RealtimeDialogConnection, RealtimeDialogEvent,
-    RealtimeDialogRequest, RealtimeDialogSession, RealtimeToolDefinition, RealtimeToolOutputPart,
-    RealtimeUsage, TranscriptSource, UNTRUSTED_TOOL_IMAGE_NOTICE, openai_realtime_endpoint,
-    prepare_tool_output, qwen_omni_endpoint, qwen_session_is_pcm_rates, realtime_usage,
-    session_update,
+    CONTROL_CLOSE_RESERVE, CONTROL_QUEUE_CAPACITY, DialogControl, DialogDialect, DialogState,
+    INPUT_QUEUE_CAPACITY, MAX_SPEECHES, MAX_TOOL_OUTPUT_IMAGE_BYTES, RealtimeDialogConnection,
+    RealtimeDialogEvent, RealtimeDialogRequest, RealtimeDialogSession, RealtimeToolDefinition,
+    RealtimeToolOutputPart, RealtimeUsage, TranscriptSource, UNTRUSTED_TOOL_IMAGE_NOTICE,
+    openai_realtime_endpoint, prepare_tool_output, qwen_omni_endpoint, qwen_session_is_pcm_rates,
+    realtime_usage, session_update,
 };
 use crate::{ModelClient, ModelError, TransportKind};
 
@@ -128,9 +128,7 @@ async fn read_until_close(socket: &mut Socket, seen: &Shared) {
 }
 
 /// The next dialog event; a session that stays silent fails the test.
-async fn next_event(
-    events: &mut mpsc::UnboundedReceiver<RealtimeDialogEvent>,
-) -> RealtimeDialogEvent {
+async fn next_event(events: &mut mpsc::Receiver<RealtimeDialogEvent>) -> RealtimeDialogEvent {
     tokio::time::timeout(Duration::from_secs(5), events.recv())
         .await
         .expect("an event in time")
@@ -138,7 +136,7 @@ async fn next_event(
 }
 
 /// Asserts the session sent no event after its last `Closed`.
-async fn no_more_events(events: &mut mpsc::UnboundedReceiver<RealtimeDialogEvent>) {
+async fn no_more_events(events: &mut mpsc::Receiver<RealtimeDialogEvent>) {
     let next = tokio::time::timeout(Duration::from_secs(1), events.recv())
         .await
         .expect("the event stream ends");
@@ -1702,8 +1700,8 @@ async fn context_injections_are_system_items_with_optional_voice_and_disabled_to
 #[test]
 fn the_input_queue_is_bounded_while_control_work_still_queues() {
     let (audio, mut audio_rx) = mpsc::channel::<Vec<u8>>(INPUT_QUEUE_CAPACITY);
-    let (control, mut control_rx) = mpsc::unbounded_channel();
-    let (_events_tx, events) = mpsc::unbounded_channel();
+    let (control, mut control_rx) = mpsc::channel(CONTROL_QUEUE_CAPACITY + CONTROL_CLOSE_RESERVE);
+    let (_events_tx, events) = mpsc::channel(1);
     let closed = Arc::new(AtomicBool::new(false));
     let session = RealtimeDialogConnection {
         audio,
@@ -1737,6 +1735,49 @@ fn the_input_queue_is_bounded_while_control_work_still_queues() {
     assert!(!session.send_pcm16(&[0, 0]));
     assert!(session.inject_context("x".to_owned(), false).is_err());
     assert!(session.send_tool_output("call_1", "{}").is_err());
+}
+
+#[test]
+fn the_control_queue_is_bounded_and_reserves_close_slot() {
+    let (audio, _audio_rx) = mpsc::channel::<Vec<u8>>(1);
+    let (control, mut control_rx) = mpsc::channel(CONTROL_QUEUE_CAPACITY + CONTROL_CLOSE_RESERVE);
+    let (_events_tx, events) = mpsc::channel(1);
+    let closed = Arc::new(AtomicBool::new(false));
+    let session = RealtimeDialogConnection {
+        audio,
+        control,
+        events,
+        closed: Arc::clone(&closed),
+        dialect: DialogDialect::OpenAi,
+    };
+
+    for _ in 0..CONTROL_QUEUE_CAPACITY {
+        assert!(session.inject_context("ctx".to_owned(), false).is_ok());
+    }
+    let overflow = session.inject_context("overflow".to_owned(), false);
+    assert!(
+        matches!(
+            overflow,
+            Err(ModelError::Transport {
+                kind: TransportKind::Stream,
+                ..
+            })
+        ),
+        "a full control queue must return a stream transport error, got {overflow:?}"
+    );
+    // Lossy controls drop cleanly without panicking or consuming the close reserve.
+    session.cancel();
+    // Close still fits in its reserved slot.
+    session.close();
+    assert!(session.is_closed());
+
+    for _ in 0..CONTROL_QUEUE_CAPACITY {
+        assert!(matches!(
+            control_rx.try_recv(),
+            Ok(DialogControl::InjectContext { .. })
+        ));
+    }
+    assert!(matches!(control_rx.try_recv(), Ok(DialogControl::Close)));
 }
 
 #[tokio::test]
@@ -2212,8 +2253,8 @@ fn tool_output_parts_validate_images_and_join_text() {
     );
 
     let (audio, _audio_rx) = mpsc::channel(1);
-    let (control, mut control_rx) = mpsc::unbounded_channel();
-    let (_events_tx, events) = mpsc::unbounded_channel();
+    let (control, mut control_rx) = mpsc::channel(CONTROL_QUEUE_CAPACITY + CONTROL_CLOSE_RESERVE);
+    let (_events_tx, events) = mpsc::channel(1);
     let session = RealtimeDialogConnection {
         audio,
         control,
@@ -3298,8 +3339,8 @@ async fn qwen_omni_truncate_drops_deferred_response_without_wire_frame() {
 #[test]
 fn qwen_omni_rejects_image_tool_output_parts() {
     let (audio, _audio_rx) = mpsc::channel(1);
-    let (control, mut control_rx) = mpsc::unbounded_channel();
-    let (_events_tx, events) = mpsc::unbounded_channel();
+    let (control, mut control_rx) = mpsc::channel(CONTROL_QUEUE_CAPACITY + CONTROL_CLOSE_RESERVE);
+    let (_events_tx, events) = mpsc::channel(1);
     let session = RealtimeDialogConnection {
         audio,
         control,
@@ -3806,7 +3847,6 @@ fn qwen_dual_transcript_streams_emit_only_the_first_source_per_item() {
 
 #[test]
 fn tool_call_response_id_prefers_the_item_then_the_active_response() {
-    let (events_tx, mut events_rx) = mpsc::unbounded_channel();
     let mut state = DialogState {
         dialect: DialogDialect::OpenAi,
         active_response_id: Some("resp_active".to_owned()),
@@ -3825,8 +3865,7 @@ fn tool_call_response_id_prefers_the_item_then_the_active_response() {
         Some("resp_item"),
     );
     state.tool_calls.get_mut("fc_item").unwrap().finalized = true;
-    state.emit_tool_call("fc_item", &events_tx);
-    match events_rx.try_recv().expect("one tool call") {
+    match state.take_tool_call("fc_item").expect("one tool call") {
         RealtimeDialogEvent::ToolCall {
             call_id,
             item_id,
@@ -3855,8 +3894,7 @@ fn tool_call_response_id_prefers_the_item_then_the_active_response() {
         None,
     );
     state.tool_calls.get_mut("fc_fallback").unwrap().finalized = true;
-    state.emit_tool_call("fc_fallback", &events_tx);
-    match events_rx.try_recv().expect("one tool call") {
+    match state.take_tool_call("fc_fallback").expect("one tool call") {
         RealtimeDialogEvent::ToolCall {
             item_id,
             response_id,
@@ -3881,8 +3919,7 @@ fn tool_call_response_id_prefers_the_item_then_the_active_response() {
         None,
     );
     state.tool_calls.get_mut("fc_unknown").unwrap().finalized = true;
-    state.emit_tool_call("fc_unknown", &events_tx);
-    match events_rx.try_recv().expect("one tool call") {
+    match state.take_tool_call("fc_unknown").expect("one tool call") {
         RealtimeDialogEvent::ToolCall { response_id, .. } => assert_eq!(response_id, None),
         other => panic!("expected a tool call, got {other:?}"),
     }
@@ -4070,7 +4107,7 @@ async fn response_started_reports_authoritative_tools_disabled_and_ignores_image
     });
     let (client, _) = connect_async(format!("ws://{addr}")).await.unwrap();
     let (mut writer, _reader) = client.split();
-    let (events_tx, mut events_rx) = mpsc::unbounded_channel();
+    let (events_tx, mut events_rx) = mpsc::channel(16);
     let secrets = SecretSet::default();
     let mut state = DialogState::default();
 

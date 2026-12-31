@@ -209,6 +209,7 @@ function makeWindows({
         return remote?.url ?? null;
       },
       setRemoteBootstrap: (saved) => saved,
+      withRemote: selection.withRemote,
     },
     send: () => {},
     spaceKey: () => null,
@@ -1221,4 +1222,45 @@ test("createView forgets companion snapshots on Space navigation, load failure, 
   ctx.spaces.delete(entry.key);
   entry.view.webContents.emit("destroyed");
   assert.deepEqual(events, [`forget:${entry.key}`]);
+});
+
+test("rekeySpace and settleEntry rekey resident entries and delegate controller rekeying through ctx.rekeyController", () => {
+  const { windows, ctx } = makeWindows();
+  const rekeyedControllers = [];
+  ctx.rekeyController = (fromKey, toKey) => {
+    rekeyedControllers.push([fromKey, toKey]);
+    return null;
+  };
+  ctx.rekeySpace = windows.rekeySpace;
+  ctx.settleEntry = windows.settleEntry;
+  ctx.writeModel = (next) => {
+    ctx.model = next;
+    return next;
+  };
+
+  const oldKey = "http://old.example:7337";
+  const nextUrl = "https://settled.example/";
+  const nextKey = "https://settled.example";
+  const entry = spaceEntry(oldKey);
+  ctx.spaces.set(oldKey, entry);
+  ctx.activeKey = oldKey;
+  ctx.model = {
+    local: null,
+    remotes: [{ url: `${oldKey}/` }],
+    last: oldKey,
+    roots: [],
+  };
+
+  // rekeySpace returns null for an unknown key and moves an existing resident entry.
+  assert.equal(windows.rekeySpace("https://missing.example", nextKey), null);
+
+  windows.settleEntry(entry, nextUrl);
+
+  assert.deepEqual(rekeyedControllers, [[oldKey, nextKey]]);
+  assert.equal(ctx.spaces.has(oldKey), false);
+  assert.equal(ctx.spaces.get(nextKey), entry);
+  assert.equal(entry.key, nextKey);
+  assert.equal(entry.url, nextUrl);
+  assert.equal(ctx.activeKey, nextKey);
+  assert.equal(ctx.model.last, nextKey);
 });

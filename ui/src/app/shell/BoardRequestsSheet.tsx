@@ -143,6 +143,7 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
   const [localComputer, setLocalComputer] = createSignal<string | null | undefined>(undefined);
   const [loadedComputers, setLoadedComputers] = createSignal<Computer[] | undefined>(undefined);
   let computersRequested = false;
+  let disposed = false;
   const timers = new Set<number>();
 
   // The Sheet can open over a Chat, whose own page has not read the Computer
@@ -157,7 +158,12 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
     (shellHasComputers) => {
       if (computersRequested || shellHasComputers) return;
       computersRequested = true;
-      void props.commands.command("computer_list").then(setLoadedComputers, () => {});
+      void props.commands.command("computer_list").then(
+        (list) => {
+          if (!disposed) setLoadedComputers(list);
+        },
+        () => {},
+      );
     },
   );
 
@@ -166,11 +172,19 @@ export default function BoardRequestsSheet(props: BoardRequestsSheetProps) {
   createEffect(
     () => true,
     () => {
-      void readLocalComputerId().then(setLocalComputer, () => setLocalComputer(null));
+      void readLocalComputerId().then(
+        (id) => {
+          if (!disposed) setLocalComputer(id);
+        },
+        () => {
+          if (!disposed) setLocalComputer(null);
+        },
+      );
     },
   );
 
   onCleanup(() => {
+    disposed = true;
     for (const timer of timers) window.clearTimeout(timer);
     timers.clear();
   });

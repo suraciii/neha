@@ -369,6 +369,20 @@ pub fn append_interrupted_handoff(history: &mut [LoopMessage], handoff: Option<&
 }
 
 pub(super) const TASK_CONTEXT_PREFIX: &str = "[Task context]";
+pub const TASK_REMINDER_PREFIX: &str = "[Task reminder]";
+
+/// Default number of completed Model steps without a Task state change before
+/// a long Run receives a transient status reminder.
+pub const TASK_REMINDER_INTERVAL_STEPS: u32 = 24;
+
+fn task_title_part(task: &neha_record::state::TaskView) -> String {
+    task.title
+        .as_deref()
+        .map(str::trim)
+        .filter(|title| !title.is_empty())
+        .map(|title| format!("\"{}\" ", prompt_line(title)))
+        .unwrap_or_default()
+}
 
 /// Formats the authoritative Task posture anchor for a Run inside a Task
 /// Thread (`draft`, `claimed`, `in_progress`, `blocked`, or `completed`).
@@ -377,28 +391,23 @@ pub(super) const TASK_CONTEXT_PREFIX: &str = "[Task context]";
 /// where no posture anchor applies.
 #[must_use]
 pub fn format_task_context(task: &neha_record::state::TaskView) -> Option<String> {
-    let title_part = task
-        .title
-        .as_deref()
-        .map(str::trim)
-        .filter(|title| !title.is_empty())
-        .map(|title| format!("\"{}\" ", prompt_line(title)))
-        .unwrap_or_default();
+    let title_part = task_title_part(task);
     let id = task.task;
     match task.state {
         TaskState::Draft => Some(format!(
-            "{TASK_CONTEXT_PREFIX} Task {title_part}({id}) is in `draft` (alignment & shaping). \
-             Reply directly to refine the plan and deliverables; keep it in `draft` until the \
-             User confirms alignment and delegates delivery, then call \
-             `task_set_state(task=\"{id}\", state=\"ready\")`."
+            "{TASK_CONTEXT_PREFIX} Task {title_part}({id}) is in `draft` (not started). \
+             If you begin actively working on it now (including design, research, or delegating \
+             work), call `task_set_state(task=\"{id}\", state=\"in_progress\")` and continue in \
+             this turn; if you are only chatting or keeping it parked for later, leave it in \
+             `draft`."
         )),
         TaskState::Claimed | TaskState::InProgress => Some(format!(
-            "{TASK_CONTEXT_PREFIX} Task {title_part}({id}) is in progress (delegated delivery). \
+            "{TASK_CONTEXT_PREFIX} Task {title_part}({id}) is in progress. \
              Ending this turn does not complete the Task: if you are reporting progress or \
              waiting for the next turn, reply directly and end your turn; the Task stays in \
              progress. If the User must decide or unblock something without a card, call \
              `task_set_state(task=\"{id}\", state=\"blocked\", reason=\"...\")`. Once delivery is \
-             verified end to end, call `task_complete(task=\"{id}\")`. For major re-alignment, \
+             verified end to end, call `task_complete(task=\"{id}\")`. To park it for later, \
              call `task_set_state(task=\"{id}\", state=\"draft\")`."
         )),
         TaskState::Blocked => {
@@ -425,6 +434,133 @@ pub fn format_task_context(task: &neha_record::state::TaskView) -> Option<String
              `task_set_state(task=\"{id}\", state=\"in_progress\")` to reopen it first."
         )),
         TaskState::Ready | TaskState::Waiting | TaskState::Failed | TaskState::Canceled => None,
+    }
+}
+
+/// Formats a concise, one-shot runtime reminder for a long Run whose Thread
+/// Task has stayed in an open state (`draft`, `claimed`, `in_progress`, or
+/// `blocked`) without a state change.
+#[must_use]
+pub fn format_task_reminder(task: &neha_record::state::TaskView) -> Option<String> {
+    let title_part = task_title_part(task);
+    let id = task.task;
+    let body = match task.state {
+        TaskState::Draft => format!(
+            "{TASK_REMINDER_PREFIX} Task {title_part}({id}) is still `draft`. If you are \
+             actively working on it, call `task_set_state(task=\"{id}\", state=\"in_progress\")`; \
+             otherwise continue."
+        ),
+        TaskState::Claimed | TaskState::InProgress => format!(
+            "{TASK_REMINDER_PREFIX} Task {title_part}({id}) is `in_progress`. If you need a \
+             User decision without a card, call `task_set_state(task=\"{id}\", \
+             state=\"blocked\", reason=\"...\")`; if deliverables are verified done, call \
+             `task_complete(task=\"{id}\")`; otherwise continue."
+        ),
+        TaskState::Blocked => format!(
+            "{TASK_REMINDER_PREFIX} Task {title_part}({id}) is `blocked`. If work has resumed, \
+             call `task_set_state(task=\"{id}\", state=\"in_progress\")`; if verified done, call \
+             `task_complete(task=\"{id}\")`; otherwise continue."
+        ),
+        TaskState::Ready
+        | TaskState::Waiting
+        | TaskState::Completed
+        | TaskState::Failed
+        | TaskState::Canceled => return None,
+    };
+    Some(format!(
+        "{body} This is a temporary runtime reminder for this turn only; do not save it to Memory or Skills."
+    ))
+}
+
+/// Pure step counter that decides when a long Run should inspect its Thread
+/// Task and emit a transient [`format_task_reminder`] note.
+///
+/// Steps before `interval` skip storage reads altogether; a compaction marks
+/// the next request so the live Task status is re-anchored once early turns
+/// are summarized away.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TaskReminderState {
+    interval: u32,
+    steps_since_change: u32,
+    last_seen_changed_seq: Option<Seq>,
+    compacted_pending: bool,
+}
+
+impl Default for TaskReminderState {
+    fn default() -> Self {
+        Self::new(TASK_REMINDER_INTERVAL_STEPS, None)
+    }
+}
+
+impl TaskReminderState {
+    /// Creates a tracker firing after `interval` steps without a Task change.
+    #[must_use]
+    pub const fn new(interval: u32, initial_changed_seq: Option<Seq>) -> Self {
+        Self {
+            interval: if interval == 0 { 1 } else { interval },
+            steps_since_change: 0,
+            last_seen_changed_seq: initial_changed_seq,
+            compacted_pending: false,
+        }
+    }
+
+    /// Records one completed Model step.
+    pub fn note_step(&mut self) {
+        self.steps_since_change = self.steps_since_change.saturating_add(1);
+    }
+
+    /// Requests one re-anchor on the next Model request after compaction.
+    pub fn note_compacted(&mut self) {
+        self.compacted_pending = true;
+    }
+
+    /// Whether the next Model request should query the Thread's live Task.
+    #[must_use]
+    pub const fn should_check(&self) -> bool {
+        self.compacted_pending || self.steps_since_change >= self.interval
+    }
+
+    /// Evaluates the Thread's live Task and returns a reminder when due.
+    pub fn evaluate(&mut self, task: Option<&neha_record::state::TaskView>) -> Option<String> {
+        let was_compacted = std::mem::take(&mut self.compacted_pending);
+        self.steps_since_change = 0;
+        let Some(task) = task else {
+            self.last_seen_changed_seq = None;
+            return None;
+        };
+        let changed = self
+            .last_seen_changed_seq
+            .is_some_and(|seen| seen != task.changed_seq);
+        self.last_seen_changed_seq = Some(task.changed_seq);
+        if changed && !was_compacted {
+            return None;
+        }
+        format_task_reminder(task)
+    }
+}
+
+/// Loads the live Task bound to one Run or its Group/Board Thread, returning
+/// `None` for 1:1 Chats, Subagents, or untracked Threads.
+pub async fn load_thread_task(
+    store: &dyn neha_record::store::RecordBackend,
+    state: neha_record::state::StateRef<'_>,
+    run_id: Id,
+) -> Option<neha_record::state::TaskView> {
+    let (chat, thread) = {
+        let guard = state.read().ok()?;
+        let run = guard.runs.get(&run_id)?;
+        if run.subagent.is_some()
+            || !neha_record::state::StateAccess::is_threaded_container(&*guard, run.chat)
+        {
+            return None;
+        }
+        (run.chat, guard.run_thread_id(run))
+    };
+    let reader = store.reader();
+    match reader.task_for_active_run(run_id).await {
+        Ok(Some(task)) => Some(task),
+        Ok(None) => reader.task_for_thread(chat, thread?).await.ok().flatten(),
+        Err(_) => None,
     }
 }
 

@@ -25,11 +25,11 @@ Every Task is a lifecycle layer on one Thread (`Task -> Thread`).
   1. Call `list_my_groups` first and reuse the matching Group; if ambiguous, ask one short question naming the candidates.
   2. If no Group exists yet, call `create_group` (owner + this Bot, with initial Canvas if known) then `create_task`, or `present_action` if unavailable.
   3. Set a concise readable `title` (never `@Bot` or a greeting), a self-contained summary, and relevant `file_ids` from this Chat. Use `state="draft"` with `start_run=false` to park or `start_run=true` for immediate alignment, and `state="ready"` once delegated.
-- **`draft` vs `claimed` / `in_progress` & plain Group Threads**:
-  - Keep quick Q&A and one-off lookups as ordinary Threads; never attach casual chat.
-  - Once a Thread needs multi-turn alignment or tracking, call `task_attach` with a readable `title` (`state="draft"` while aligning, `state="ready"` once delegated) instead of a form.
-  - In `draft`, align on specs and mockups before delivery. Once delegated, call `task_set_state(task="<id>", state="ready")` (or `task_attach(state="ready")`) and end your turn so the `claimed` Run takes over.
-  - In `claimed` or `in_progress`, work autonomously and report verified deliverables concisely. Ending a turn never completes the Task: call `task_set_state(..., state="blocked", reason="...")` when the User must decide, and `task_complete(task="<id>")` only after delivery is verified. Use `state="draft"` for major re-alignment.
+- **`draft` vs `in_progress` / `claimed` & plain Group Threads**:
+  - Keep quick Q&A as ordinary Threads; never attach casual chat.
+  - Once a Thread needs real work, design, or tracking, call `task_attach` with a readable `title` (defaults to `in_progress`; use `state="draft"` to park, `state="ready"` to hand off or wait on prerequisites).
+  - `draft` means not started. Once you begin working in this Thread, call `task_set_state(task="<id>", state="in_progress")` and continue in the same turn; reserve `ready` for another Bot or an idle lane.
+  - In `in_progress` or `claimed`, report verified progress concisely. Ending a turn never completes the Task: use `state="blocked"` with `reason` when the User must decide, `task_complete` only after verification, and `state="draft"` to park.
 - **Follow up from 1:1 Chat**: load `containers` (Primary: `neha`), then pass `group` to `task_attach`, `task_set_state`, or `canvas_edit`. A shared Group asks for one-time confirmation.
 
 Managing Bots, members, invites, grants, routing, and multi-Bot teams belongs only to the Primary Bot: explain once and offer `present_action`.

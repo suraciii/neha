@@ -871,6 +871,64 @@ describe("BoardTaskLanes stacked current group", () => {
     expect(document.activeElement).toBe(trigger);
   });
 
+  it("keeps the jump control usable on a Group Board scrolled into the expanded Canceled group", async () => {
+    installNarrow();
+    const layout: LayoutState = {
+      width: 700,
+      boxes: {
+        todo: { top: 0, bottom: 180 },
+        canceled: { top: 200, bottom: 500 },
+      },
+    };
+    installLayout(layout);
+    const scrolling = installScrollIntoView();
+    const view = render(() => (
+      <Harness tasks={[task("todo-1", "ready"), task("canceled-1", "canceled")]} groupReading />
+    ));
+    const details = view.container.querySelector<HTMLDetailsElement>("details");
+    await waitFor(() => expect(details).toBeTruthy());
+    expect(currentLane(view.container)).toBe("todo");
+
+    const summary = details?.querySelector<HTMLElement>("summary");
+    if (!summary) throw new Error("no canceled summary");
+    flush(() => fireEvent.click(summary));
+    await waitFor(() => expect(details?.open).toBe(true));
+    expect(
+      view.container.querySelector("[data-current] button[aria-haspopup='menu']"),
+    ).toBeTruthy();
+
+    const scroller = view.container.querySelector<HTMLElement>("[data-test-scroll]");
+    if (!scroller) throw new Error("no test scroller");
+    installScrollMetrics(scroller);
+    scroller.scrollTop = 600;
+    layout.boxes = {
+      todo: { top: -500, bottom: -20 },
+      canceled: { top: 250, bottom: 650 },
+    };
+    dispatchScroll(view.container);
+    await waitFor(() => expect(currentLane(view.container)).toBe("canceled"));
+    const canceledTrigger = jumpControl(view.container);
+    expect(canceledTrigger.getAttribute("aria-label")).toContain("Canceled");
+    expect(canceledTrigger.getAttribute("aria-label")).toContain("1");
+    expect(canceledTrigger.textContent).toContain("Canceled");
+
+    await openJumpMenu(view.container);
+    const canceledItem = document.querySelector<HTMLButtonElement>('[data-lane-jump="canceled"]');
+    expect(canceledItem?.getAttribute("aria-current")).toBe("page");
+    chooseJump("todo");
+    expect(scrolling).toHaveBeenCalledWith({ block: "start", behavior: "smooth" });
+    expect(scrolling.mock.contexts[0]).toBe(view.container.querySelector('[data-lane="todo"]'));
+
+    layout.boxes = {
+      todo: { top: 0, bottom: 180 },
+      canceled: { top: 400, bottom: 700 },
+    };
+    scroller.scrollTop = 0;
+    dispatchScroll(view.container);
+    await waitFor(() => expect(currentLane(view.container)).toBe("todo"));
+    expect(jumpControl(view.container).getAttribute("aria-label")).toContain("To start");
+  });
+
   it("uses the 56px reading line with a half-pixel boundary tolerance", async () => {
     installNarrow();
     const layout: LayoutState = { width: 700, boxes: defaultBoxes() };
@@ -1476,6 +1534,12 @@ describe("BoardTaskLanes Group reading variant", () => {
     if (!jump) throw new Error("no jump control");
     flush(() => fireEvent.click(jump));
     await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+    expect(view.container.querySelector('[role="menu"]')).toBeNull();
+    const directItem = document.querySelector<HTMLButtonElement>('[data-lane-jump="direct"]');
+    if (!directItem) throw new Error("no direct jump row");
+    const directDot = directItem.querySelector<HTMLElement>('[data-reading-dot="direct"]');
+    expect(directDot?.getAttribute("class")).toContain("board-lanes__dot");
+    expect(directDot?.getAttribute("class")).toContain("board-lanes__dot--waiting");
     const item = document.querySelector<HTMLButtonElement>('[data-lane-jump="attention"]');
     if (!item) throw new Error("no attention jump row");
     flush(() => fireEvent.click(item));

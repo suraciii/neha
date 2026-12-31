@@ -643,7 +643,7 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
     if (list.length === 0) return null;
     const active = current();
     const selected = active !== null && list.includes(active) ? active : (list[0] ?? null);
-    if (groupReading() && (onlyCanceled() || selected === "canceled")) return null;
+    if (groupReading() && onlyCanceled()) return null;
     return selected;
   };
   const jumpable = () =>
@@ -1167,7 +1167,11 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
             </Show>
           }
         >
-          <span class="board-lanes__dot board-lanes__dot--waiting" aria-hidden="true" />
+          <span
+            class="board-lanes__dot board-lanes__dot--waiting"
+            data-reading-dot="direct"
+            aria-hidden="true"
+          />
         </Show>
         <Show
           when={props.lane === "direct"}
@@ -1680,7 +1684,11 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
                 icon={lane === "direct" ? undefined : (LANE_ICONS[lane] ?? undefined)}
                 start={
                   lane === "direct" ? (
-                    <span class="board-lanes__dot board-lanes__dot--waiting" aria-hidden="true" />
+                    <span
+                      class="board-lanes__dot board-lanes__dot--waiting"
+                      data-reading-dot="direct"
+                      aria-hidden="true"
+                    />
                   ) : undefined
                 }
                 label={

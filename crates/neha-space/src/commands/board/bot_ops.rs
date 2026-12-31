@@ -699,7 +699,7 @@ pub(crate) async fn attach_from_bot(
     let BoardRun { bot, run, acting } = run;
     let title = tasks::normalize_optional_title(title)?;
     let requested_state = initial_state;
-    let initial_state = tasks::check_backlog_state(initial_state)?.unwrap_or(TaskState::Draft);
+    let initial_state = tasks::check_attach_state(initial_state)?.unwrap_or(TaskState::InProgress);
     let _group_lock = groups.lock_many(&[group]).await;
     let gate = runs.gate(bot).await;
     let (thread_root, run_message, run_chat, external_taint, cross_container, is_shared) = {
@@ -819,17 +819,28 @@ pub(crate) async fn attach_from_bot(
     let (effective_assignee, effective_state, claim_after_turn) = {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
         require_bot_can_post(&state, group, bot, acting)?;
-        let effective_state = if initial_state == TaskState::Draft {
-            TaskState::Draft
-        } else if needs.iter().all(|need| {
+        let needs_complete = needs.iter().all(|need| {
             projected_tasks
                 .iter()
                 .find(|task| task.task == *need)
                 .is_some_and(|task| task.state == TaskState::Completed)
-        }) {
-            TaskState::Ready
-        } else {
-            TaskState::Waiting
+        });
+        let effective_state = match initial_state {
+            TaskState::Draft => TaskState::Draft,
+            TaskState::InProgress => {
+                if needs_complete {
+                    TaskState::InProgress
+                } else {
+                    TaskState::Waiting
+                }
+            }
+            _ => {
+                if needs_complete {
+                    TaskState::Ready
+                } else {
+                    TaskState::Waiting
+                }
+            }
         };
         let default_assignee = if assignee.is_none()
             && state
@@ -867,6 +878,9 @@ pub(crate) async fn attach_from_bot(
         (default_assignee, effective_state, claim_after_turn)
     };
     let task_id = Id::new();
+    if effective_state == TaskState::InProgress {
+        tasks::require_task_status_honesty_writable(store).await?;
+    }
     let command = Id::new();
     let mut result = json!({
         "task": task_id,
@@ -911,7 +925,7 @@ pub(crate) async fn attach_from_bot(
     .await?;
     drop(gate);
     drop(_group_lock);
-    let queued = if effective_state != TaskState::Draft {
+    let queued = if effective_state == TaskState::Ready {
         schedule_container(
             store,
             state,
@@ -936,9 +950,9 @@ pub(crate) async fn attach_from_bot(
     Ok((result, queued))
 }
 
-/// Moves a Task in the current Group or Board between `draft` and `ready`
-/// (optionally updating its readable title or Bot assignee) from inside a Bot
-/// Run.
+/// Moves a Task in the current Group or Board between `draft`, `ready`,
+/// `in_progress`, and `blocked` (optionally updating its readable title, Bot
+/// assignee, or blocker reason) from inside a Bot Run.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn set_state_from_bot(
     write: BoardWrite<'_>,
@@ -1068,13 +1082,17 @@ pub(crate) async fn set_state_from_bot(
             }
             None => view.assignee,
         };
-        if target == TaskState::Draft && assignee.is_some() {
+        if matches!(
+            target,
+            TaskState::Draft | TaskState::InProgress | TaskState::Blocked
+        ) && assignee.is_some()
+        {
             validate_task_assignee_reason(
                 &state,
                 view.group,
                 acting,
                 effective_assignee,
-                TaskState::Draft,
+                target,
                 TaskWriter::Bot,
             )
             .map_err(ApiError::invalid_argument)?;

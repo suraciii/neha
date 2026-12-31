@@ -287,6 +287,18 @@ where
         );
         rebuild_with_anchor = false;
     }
+    // Read any transient per-request reminder *after* pressure compaction so a
+    // compaction on this step can immediately re-anchor the live Task state on
+    // the compacted request itself.
+    if !disable_tools && let Some(reminder) = recorder.step_reminder().await? {
+        match &mut failure_hint {
+            Some(existing) => {
+                existing.push_str("\n\n");
+                existing.push_str(&reminder);
+            }
+            None => failure_hint = Some(reminder),
+        }
+    }
     // A one-shot sentence a resumed Run owes this request rides the projection
     // only: it is not a Message of the history, and the next request does not
     // read it again.

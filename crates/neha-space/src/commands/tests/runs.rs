@@ -4107,6 +4107,7 @@ async fn a_finished_actions_picture_is_stored_and_named_by_its_digest() {
         web_search: None,
         visible_text_seen: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
         steer_preempt_debounce: neha_bot::run::journal::DEFAULT_STEER_PREEMPT_DEBOUNCE,
+        task_reminder: Default::default(),
     };
     let action = Id::new();
     recorder

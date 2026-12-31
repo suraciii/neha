@@ -2640,4 +2640,91 @@ describe("ApprovalCard", () => {
       "我自己来",
     ]);
   });
+
+  it("ignores stale permission guide results after switching approvals and keeps permission row nodes stable", async () => {
+    const firstApproval: Approval = {
+      ...computerPermission,
+      approval: "a-perm-first",
+      action: "act-perm-first",
+    };
+    const secondApproval: Approval = {
+      ...computerPermission,
+      approval: "a-perm-second",
+      action: "act-perm-second",
+    };
+    const deniedComputer: Computer = {
+      ...macBook,
+      permissions: [{ kind: "accessibility", state: "denied" }],
+    };
+    const resolvers = new Map<string, (message: string | null) => void>();
+    const onPermissionGuide = vi.fn(
+      (approval: Approval) =>
+        new Promise<string | null>((resolve) => {
+          resolvers.set(approval.approval, resolve);
+        }),
+    );
+
+    const [activeApproval, setActiveApproval] = createSignal<Approval>(firstApproval);
+    const [activeComputers, setActiveComputers] = createSignal<Computer[]>([deniedComputer]);
+    const view = render(() => (
+      <ApprovalCard
+        approval={activeApproval()}
+        botName="Scout"
+        pending={false}
+        computers={activeComputers()}
+        onPermissionGuide={onPermissionGuide}
+        onDecide={() => {}}
+      />
+    ));
+
+    // Capture the rendered <li> so we can verify <For> does not recreate it.
+    const rowBefore = view.container.querySelector('li[data-permission="accessibility"]');
+    expect(rowBefore).not.toBeNull();
+
+    // Start permission guide for the first approval, then switch in place.
+    flush(() => fireEvent.click(button(view.container, "Open system permission guide")));
+    expect(button(view.container, "Opening…").disabled).toBe(true);
+
+    flush(() => setActiveApproval(secondApproval));
+    expect(button(view.container, "Open system permission guide").disabled).toBe(false);
+
+    // Start permission guide for the second approval, then settle the stale first one.
+    flush(() => fireEvent.click(button(view.container, "Open system permission guide")));
+    expect(button(view.container, "Opening…").disabled).toBe(true);
+
+    resolvers.get("a-perm-first")?.("Stale message from first approval");
+    await Promise.resolve();
+    await Promise.resolve();
+    flush();
+
+    expect(view.queryByText("Stale message from first approval")).toBeNull();
+    expect(button(view.container, "Opening…").disabled).toBe(true);
+
+    // Settling the live second approval shows its feedback and clears busy.
+    resolvers.get("a-perm-second")?.("Guide opened for second approval");
+    await waitFor(() =>
+      expect(view.getByRole("status").textContent).toBe("Guide opened for second approval"),
+    );
+    expect(button(view.container, "Open system permission guide").disabled).toBe(false);
+
+    // Toggling the permission state updates the existing <li> in place.
+    expect(rowBefore?.textContent).toContain(t("approval.permission.notGranted"));
+    expect(
+      rowBefore?.lastElementChild?.classList.contains("approval__permission-state--granted"),
+    ).toBe(false);
+    flush(() =>
+      setActiveComputers([
+        {
+          ...macBook,
+          permissions: [{ kind: "accessibility", state: "granted" }],
+        },
+      ]),
+    );
+    const rowAfter = view.container.querySelector('li[data-permission="accessibility"]');
+    expect(rowAfter).toBe(rowBefore);
+    expect(rowAfter?.textContent).toContain(t("approval.permission.granted"));
+    expect(
+      rowAfter?.lastElementChild?.classList.contains("approval__permission-state--granted"),
+    ).toBe(true);
+  });
 });
