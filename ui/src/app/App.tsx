@@ -270,6 +270,27 @@ export default function App() {
   // The workspace's one device-push controller feeds the PWA banner, the
   // Automations prompt, and Settings, so one enable updates every surface.
   const devicePush = createDevicePushSetting({ sync: pushSync });
+  // Stable getter-backed views keep SettingsPage reads fine-grained without
+  // allocating fresh prop objects or over-subscribing to sibling store fields.
+  const settingsChat = {
+    get computers() {
+      return chatState.computers;
+    },
+    get bots() {
+      return chatState.bots;
+    },
+    get users() {
+      return chatState.users;
+    },
+  };
+  const settingsShell = {
+    get providers() {
+      return shellState.providers;
+    },
+    get models() {
+      return shellState.models;
+    },
+  };
   const [pwaHintDismissed, setPwaHintDismissed] = createSignal(
     pushHintDismissed(PWA_PUSH_HINT_DISMISS_KEY),
   );
@@ -2539,15 +2560,8 @@ export default function App() {
                                 account={account}
                                 setAccount={(next) => updateShell({ account: next })}
                                 featureFlags={() => shellState.featureFlags}
-                                chat={{
-                                  computers: chatState.computers,
-                                  bots: chatState.bots,
-                                  users: chatState.users,
-                                }}
-                                shell={{
-                                  providers: shellState.providers,
-                                  models: shellState.models,
-                                }}
+                                chat={settingsChat}
+                                shell={settingsShell}
                                 setComputers={(list) =>
                                   updateChat({
                                     computers: list,

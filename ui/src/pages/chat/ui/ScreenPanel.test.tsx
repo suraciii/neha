@@ -952,6 +952,96 @@ describe("the screen panel's failure recovery", () => {
     expect(note(view)).not.toContain("Still unable to show this screen.");
   });
 
+  it("ignores stale check and stop promises from before closeScreen while a newer restart is in flight", async () => {
+    const listResolvers: Array<(value: { sessions: never[] }) => void> = [];
+    const stopSetters: Array<{ resolve: () => void; reject: (error: Error) => void }> = [];
+    const command = vi.fn((name: string) => {
+      if (name === "background_process_list") {
+        return new Promise<{ sessions: never[] }>((resolve) => {
+          listResolvers.push(resolve);
+        });
+      }
+      if (name === "computer_stop") {
+        return new Promise<void>((resolve, reject) => {
+          stopSetters.push({ resolve, reject });
+        });
+      }
+      return Promise.resolve({});
+    });
+    const [readOnly, setReadOnly] = createSignal(false);
+    const view = render(() => (
+      <ScreenPanel
+        bot="b1"
+        computer={hostedComputer()}
+        computerCapability={hostedCapability}
+        accountId="u1"
+        status="idle"
+        readOnly={readOnly()}
+        commands={{ command } as unknown as Commands}
+        onClose={() => {}}
+      />
+    ));
+
+    // Two consecutive failures make the Hosted restart button appear.
+    const initialScreens = opened.screens.length;
+    flush(() => current().callbacks.onState("failed", "disconnected"));
+    fireEvent.click(button(view, "screen__retry"));
+    await waitFor(() => expect(opened.screens).toHaveLength(initialScreens + 1));
+    flush(() => current().callbacks.onState("failed", "disconnected"));
+
+    // First restart starts checking processes; before it resolves, closeScreen
+    // runs via a readOnly toggle, invalidating the first token.
+    fireEvent.click(button(view, "screen__restart"));
+    await waitFor(() => expect(listResolvers).toHaveLength(1));
+    flush(() => setReadOnly(true));
+    flush(() => setReadOnly(false));
+    flush(() => current().callbacks.onState("failed", "disconnected"));
+
+    // Second restart enters checking, then stale check #1 settles.
+    fireEvent.click(button(view, "screen__restart"));
+    await waitFor(() => expect(listResolvers).toHaveLength(2));
+    listResolvers[0]?.({ sessions: [] });
+    await Promise.resolve();
+    await Promise.resolve();
+    // Stale check #1 must not start computer_stop or clear restartCheckInFlight,
+    // even when a subsequent failed state resets restartPhase back to idle.
+    expect(stopSetters).toHaveLength(0);
+    flush(() => current().callbacks.onState("failed", "disconnected"));
+    fireEvent.click(button(view, "screen__restart"));
+    expect(listResolvers).toHaveLength(2);
+
+    // Let check #2 proceed into computer_stop #1.
+    listResolvers[1]?.({ sessions: [] });
+    await waitFor(() => expect(stopSetters).toHaveLength(1));
+
+    // Close and reopen again while computer_stop #1 is still in flight, then
+    // launch restart #3 into computer_stop #2.
+    flush(() => setReadOnly(true));
+    flush(() => setReadOnly(false));
+    flush(() => current().callbacks.onState("failed", "disconnected"));
+    fireEvent.click(button(view, "screen__restart"));
+    await waitFor(() => expect(listResolvers).toHaveLength(3));
+    listResolvers[2]?.({ sessions: [] });
+    await waitFor(() => expect(stopSetters).toHaveLength(2));
+
+    // Stale computer_stop #1 rejects; restart #3 must stay restarting without
+    // showing an error or clearing restartStopInFlight, even if a failed state
+    // resets restartPhase back to idle.
+    stopSetters[0]?.reject(new Error("stale failure"));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(view.getByText("Restarting computer…")).toBeTruthy();
+    flush(() => current().callbacks.onState("failed", "disconnected"));
+    fireEvent.click(button(view, "screen__restart"));
+    expect(listResolvers).toHaveLength(3);
+    expect(stopSetters).toHaveLength(2);
+
+    // Finishing the live computer_stop #2 opens a fresh screen attempt.
+    const beforeRetry = opened.screens.length;
+    stopSetters[1]?.resolve();
+    await waitFor(() => expect(opened.screens).toHaveLength(beforeRetry + 1));
+  });
+
   it("confirms a restart when processes run, focuses Cancel, and keeps Escape inside the card", async () => {
     const onClose = vi.fn();
     const commands = restartCommands({

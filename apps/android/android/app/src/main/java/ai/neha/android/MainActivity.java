@@ -134,6 +134,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
     private Button authClose;
     private FrameLayout rootLayer;
     private WebView rootView;
+    private int rootHandoffGeneration;
     private LinearLayout spaceShell;
     private int openGeneration;
     private boolean spaceCommitted;
@@ -279,6 +280,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
     @Override
     public void onDestroy() {
         openGeneration++;
+        rootHandoffGeneration++;
         if (fileChooser != null) fileChooser.cancelPending();
         if (mediaPermissions != null) mediaPermissions.dismissAll();
         if (deepLinks != null) deepLinks.dismiss();
@@ -504,6 +506,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
 
     void openSpace(String url, boolean discoverBootstrap) {
         if (OidcHandoff.extractSpaceInviteToken(url) != null && customTabsAuth != null) {
+            runOnUiThread(() -> rootHandoffGeneration++);
             customTabsAuth.maybeStartInvite(url, () -> openSpaceDirect(url, discoverBootstrap));
             return;
         }
@@ -997,6 +1000,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         boolean reloadRootOverlay
     ) {
         if (customTabsAuth == null) return;
+        runOnUiThread(() -> rootHandoffGeneration++);
         customTabsAuth.startOAuth(rootOrigin, provider, targetUrl, reloadRootOverlay);
     }
 
@@ -1283,9 +1287,13 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         SpaceBootstrap.Handoff candidate,
         Uri fallbackUri
     ) {
+        final int generation = ++rootHandoffGeneration;
         String normalizedRoot = SpaceBootstrap.normalizeRootOrigin(rootOrigin);
         if (normalizedRoot == null || candidate == null) {
-            runOnUiThread(() -> openExternal(fallbackUri));
+            runOnUiThread(() -> {
+                if (generation != rootHandoffGeneration || isFinishing() || isDestroyed()) return;
+                openExternal(fallbackUri);
+            });
             return;
         }
         new Thread(
@@ -1298,11 +1306,16 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
                         && normalizedRoot.equals(
                             SpaceBootstrap.normalizeRootOrigin(attested.rootOrigin())
                         );
-                if (verified) {
-                    openRootHandoff(normalizedRoot, candidate);
-                } else {
-                    runOnUiThread(() -> openExternal(fallbackUri));
-                }
+                runOnUiThread(() -> {
+                    if (generation != rootHandoffGeneration || isFinishing() || isDestroyed()) {
+                        return;
+                    }
+                    if (verified) {
+                        openRootHandoff(normalizedRoot, candidate);
+                    } else {
+                        openExternal(fallbackUri);
+                    }
+                });
             },
             "neha-verify-custom-domain"
         ).start();
@@ -1318,6 +1331,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
         if (normalizedRoot == null || !SpaceBootstrap.isRootOriginUrl(normalizedRoot, url)) return;
         runOnUiThread(() -> {
             if (isFinishing() || isDestroyed()) return;
+            rootHandoffGeneration++;
             closeAuth();
             closeRoot();
             if (voiceCall.isCallActive()) hangUpVoiceCall();
@@ -1467,6 +1481,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
     }
 
     void closeRoot() {
+        rootHandoffGeneration++;
         WebView view = rootView;
         FrameLayout layer = rootLayer;
         rootView = null;
@@ -1808,6 +1823,7 @@ public class MainActivity extends BridgeActivity implements DirectSession.View {
                     }
                     if (rootView != null) {
                         if (rootView.canGoBack()) {
+                            rootHandoffGeneration++;
                             rootView.goBack();
                         } else {
                             closeRootAndReturn();

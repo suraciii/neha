@@ -924,4 +924,79 @@ describe("VoiceDock", () => {
       beforePermission.view.queryByRole("button", { name: t("chatActions.voiceDock.microphone") }),
     ).toBeNull();
   });
+
+  it("does not re-enumerate microphones across active turn phase transitions and drops stale results after closing", async () => {
+    const twoMics = [
+      {
+        kind: "audioinput",
+        deviceId: "mic-a",
+        label: "Built-in Mic",
+        groupId: "",
+        toJSON: () => ({}),
+      },
+      {
+        kind: "audioinput",
+        deviceId: "mic-b",
+        label: "USB Mic",
+        groupId: "",
+        toJSON: () => ({}),
+      },
+    ];
+    const enumerateDevices = vi.fn(async () => twoMics);
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: { enumerateDevices, addEventListener: vi.fn(), removeEventListener: vi.fn() },
+    });
+
+    const dock = mount({ phase: "connecting" });
+    await waitFor(() => expect(enumerateDevices).toHaveBeenCalledTimes(1));
+    enumerateDevices.mockClear();
+
+    // Entering active conversation enumerates once; later turn phase changes do not.
+    dock.setPhase("listening");
+    await waitFor(() => expect(enumerateDevices).toHaveBeenCalledTimes(1));
+    dock.setPhase("thinking");
+    dock.setPhase("working");
+    dock.setPhase("speaking");
+    dock.setPhase("listening");
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(enumerateDevices).toHaveBeenCalledTimes(1);
+    dock.view.unmount();
+
+    // Closing while enumeration is still in flight cancels the stale promise so
+    // it cannot overwrite microphone state even after re-entering listening.
+    const deferred: { resolve?: (devices: typeof twoMics) => void } = {};
+    const pendingEnumerate = vi
+      .fn<() => Promise<typeof twoMics>>()
+      .mockResolvedValueOnce([])
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            deferred.resolve = resolve;
+          }),
+      )
+      .mockResolvedValueOnce(twoMics.slice(0, 1));
+    Object.defineProperty(navigator, "mediaDevices", {
+      configurable: true,
+      value: {
+        enumerateDevices: pendingEnumerate,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      },
+    });
+    const closing = mount({ phase: "connecting" });
+    await waitFor(() => expect(pendingEnumerate).toHaveBeenCalledTimes(1));
+    closing.setPhase("listening");
+    await waitFor(() => expect(pendingEnumerate).toHaveBeenCalledTimes(2));
+    closing.setPhase("closed");
+    closing.setPhase("listening");
+    await waitFor(() => expect(pendingEnumerate).toHaveBeenCalledTimes(3));
+    deferred.resolve?.(twoMics);
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(
+      closing.view.queryByRole("button", { name: t("chatActions.voiceDock.microphone") }),
+    ).toBeNull();
+  });
 });
