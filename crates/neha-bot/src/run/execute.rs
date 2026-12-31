@@ -935,6 +935,8 @@ fn pending_summon_from_state(
     let mut kind = None;
     let mut reason = String::new();
     let mut users: Vec<Id> = Vec::new();
+    let mut explicit_users = false;
+    let mut implicit_acting = false;
     if let Some(replies) = state.replies.get(&run) {
         for reply in replies {
             for call in &reply.calls {
@@ -957,9 +959,14 @@ fn pending_summon_from_state(
                 }
                 kind = Some(requested_kind);
                 reason = requested_reason;
-                for user in requested_users {
-                    if !users.contains(&user) {
-                        users.push(user);
+                if requested_users.is_empty() {
+                    implicit_acting = true;
+                } else {
+                    explicit_users = true;
+                    for user in requested_users {
+                        if !users.contains(&user) {
+                            users.push(user);
+                        }
                     }
                 }
             }
@@ -991,12 +998,24 @@ fn pending_summon_from_state(
                 .arguments
                 .get("reason")
                 .and_then(serde_json::Value::as_str)
-                .map(str::trim)
-                .filter(|text| !text.is_empty())
-                .map(|text| {
-                    text.chars()
-                        .take(neha::record::MAX_SUMMON_REASON_CHARS)
-                        .collect::<String>()
+                .and_then(|text| {
+                    let cleaned = text
+                        .chars()
+                        .filter(|character| {
+                            !character.is_control()
+                                && !crate::run::redaction::is_format_control(*character)
+                        })
+                        .collect::<String>();
+                    let cleaned = cleaned.trim();
+                    if cleaned.is_empty() {
+                        return None;
+                    }
+                    Some(
+                        cleaned
+                            .chars()
+                            .take(neha::record::MAX_SUMMON_REASON_CHARS)
+                            .collect::<String>(),
+                    )
                 })
                 .unwrap_or_else(|| "Waiting for your reply.".to_owned());
             if let Some((_, existing)) = blocked.iter_mut().find(|(id, _)| *id == task) {
@@ -1017,10 +1036,24 @@ fn pending_summon_from_state(
             .map(|(_, value)| value.clone())
             .unwrap_or_else(|| "Waiting for your reply.".to_owned());
     }
-    if kind.is_some() && users.is_empty() {
-        users.push(acting);
+    if kind.is_some() {
+        if explicit_users {
+            if implicit_acting && !users.contains(&acting) {
+                users.insert(0, acting);
+            }
+        } else if blocked.is_empty() && !users.contains(&acting) {
+            // With blocked Tasks and no explicit targets, keeping `users`
+            // empty lets the audience rule include every Task owner and the
+            // acting User; filling only `acting` here would drop the owners.
+            users.push(acting);
+        }
     }
-    let tasks = blocked.into_iter().map(|(task, _)| task).collect();
+    users.truncate(neha::record::MAX_SUMMON_TARGETS);
+    let tasks = blocked
+        .into_iter()
+        .map(|(task, _)| task)
+        .take(neha::record::MAX_SUMMON_TARGETS)
+        .collect();
     Ok(Some(PendingSummon {
         kind,
         reason,
@@ -3451,6 +3484,200 @@ mod tests {
             error.to_string().contains("empty reply"),
             "the refusal names the empty answer: {error}"
         );
+    }
+
+    #[test]
+    fn a_recorded_ping_user_uses_its_scrubbed_reason_and_a_withheld_reason_never_summons() {
+        use neha::record::{RecordedCall, RunReply};
+
+        let acting = Id::new();
+        let run = Id::new();
+        let recorded_call = |arguments: serde_json::Value| RecordedCall {
+            call: "call-1".to_owned(),
+            tool: neha_loop::tools::PING_USER.to_owned(),
+            server: None,
+            model_name: None,
+            arguments,
+            refused: None,
+        };
+        let reply = |call: RecordedCall| RunReply {
+            run,
+            step: 1,
+            consumed_steers: Vec::new(),
+            content: None,
+            calls: vec![call],
+            usage: None,
+            decision: None,
+            consumed_deliveries: Vec::new(),
+            web_activities: Vec::new(),
+        };
+
+        let mut state = State::default();
+        let mut view = run_view(run);
+        view.acting = acting;
+        state.runs.insert(run, view);
+        state.replies.insert(
+            run,
+            vec![reply(recorded_call(json!({
+                "kind": "decision",
+                "reason": "Use the deploy plan",
+                "users": [],
+            })))],
+        );
+        state.memory_answers.insert(
+            (run, 1, "call-1".to_owned()),
+            "Recorded. The User will see this request when you finish.".to_owned(),
+        );
+        let shared = shared_state(state);
+        let summon = super::pending_summon_from_state(&shared, run, acting)
+            .unwrap()
+            .expect("the recorded ping_user builds a summon");
+        assert_eq!(summon.kind, Some(neha::record::SummonKind::Decision));
+        assert_eq!(summon.reason, "Use the deploy plan");
+        assert_eq!(summon.users, vec![acting]);
+        assert_eq!(
+            settle_completion(
+                &shared,
+                run,
+                true,
+                "NO_REPLY".to_owned(),
+                true,
+                Some(summon.reason.as_str()),
+            )
+            .unwrap(),
+            ("Use the deploy plan".to_owned(), false),
+            "the fallback MessageAdded carries only the recorded scrubbed reason"
+        );
+
+        // record_arguments removes a reason that matched a Vault secret, so
+        // the recorded call no longer parses and no summon or fallback text
+        // can carry the original secret.
+        let mut withheld = State::default();
+        let mut view = run_view(run);
+        view.acting = acting;
+        withheld.runs.insert(run, view);
+        withheld.replies.insert(
+            run,
+            vec![reply(recorded_call(
+                json!({"kind": "decision", "users": []}),
+            ))],
+        );
+        withheld.memory_answers.insert(
+            (run, 1, "call-1".to_owned()),
+            "Recorded. The User will see this request when you finish.".to_owned(),
+        );
+        let shared = shared_state(withheld);
+        assert!(
+            super::pending_summon_from_state(&shared, run, acting)
+                .unwrap()
+                .is_none(),
+            "a withheld reason cannot reconstruct a summon"
+        );
+    }
+
+    #[test]
+    fn pending_summon_blocked_targets_default_to_task_owners_and_acting_and_are_bounded() {
+        use neha::record::{RecordedCall, RunReply};
+
+        let acting = Id::new();
+        let run = Id::new();
+        let mut state = State::default();
+        let mut view = run_view(run);
+        view.acting = acting;
+        let tasks: Vec<Id> = (0..=neha::record::MAX_SUMMON_TARGETS)
+            .map(|_| Id::new())
+            .collect();
+        for (index, task) in tasks.iter().enumerate() {
+            let reason = if index == 0 {
+                "bad\u{0007}reason".to_owned()
+            } else {
+                format!("blocked {index}")
+            };
+            view.actions.push(
+                serde_json::from_value(json!({
+                    "id": Id::new(),
+                    "step": 1,
+                    "tool": neha_loop::tools::TASK_SET_STATE,
+                    "arguments": {
+                        "task": task,
+                        "state": "blocked",
+                        "reason": reason,
+                    },
+                    "status": "succeeded",
+                    "output": json!({"task": task, "state": "blocked"}).to_string(),
+                    "truncated": false,
+                    "omitted_bytes": 0,
+                }))
+                .unwrap(),
+            );
+        }
+        state.runs.insert(run, view);
+        state.replies.insert(
+            run,
+            vec![RunReply {
+                run,
+                step: 1,
+                consumed_steers: Vec::new(),
+                content: None,
+                calls: vec![RecordedCall {
+                    call: "call-ping".to_owned(),
+                    tool: neha_loop::tools::PING_USER.to_owned(),
+                    server: None,
+                    model_name: None,
+                    arguments: json!({"kind": "decision", "reason": "Pick one", "users": []}),
+                    refused: None,
+                }],
+                usage: None,
+                decision: None,
+                consumed_deliveries: Vec::new(),
+                web_activities: Vec::new(),
+            }],
+        );
+        state
+            .memory_answers
+            .insert((run, 1, "call-ping".to_owned()), "Recorded.".to_owned());
+        let shared = shared_state(state);
+        let summon = super::pending_summon_from_state(&shared, run, acting)
+            .unwrap()
+            .expect("the summon exists");
+        assert!(
+            summon.users.is_empty(),
+            "implicit ping_user targets stay empty so Task owners plus acting are included"
+        );
+        assert_eq!(summon.tasks.len(), neha::record::MAX_SUMMON_TARGETS);
+        assert_eq!(summon.reason, "Pick one");
+
+        // A blocked-only turn with no ping_user uses the first blocked
+        // reason, scrubbed of control characters.
+        let mut blocked = State::default();
+        let mut view = run_view(run);
+        view.acting = acting;
+        view.actions.push(
+            serde_json::from_value(json!({
+                "id": Id::new(),
+                "step": 1,
+                "tool": neha_loop::tools::TASK_SET_STATE,
+                "arguments": {
+                    "task": tasks[0],
+                    "state": "blocked",
+                    "reason": "bad\u{0007}reason",
+                },
+                "status": "succeeded",
+                "output": json!({"task": tasks[0], "state": "blocked"}).to_string(),
+                "truncated": false,
+                "omitted_bytes": 0,
+            }))
+            .unwrap(),
+        );
+        blocked.runs.insert(run, view);
+        let shared = shared_state(blocked);
+        let summon = super::pending_summon_from_state(&shared, run, acting)
+            .unwrap()
+            .expect("the blocked Task builds a summon");
+        assert_eq!(summon.kind, None);
+        assert_eq!(summon.reason, "badreason");
+        assert_eq!(summon.tasks, vec![tasks[0]]);
+        assert!(summon.users.is_empty());
     }
 
     #[test]

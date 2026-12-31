@@ -92,8 +92,8 @@ pub trait ReasoningRedactor: Send + Sync {
 /// or `ActionStarted` hits the record so no unredacted Vault secret or hidden
 /// Local Workspace path ever persists or streams to clients. The two
 /// conversation MCP URL tools are scrubbed the same way. On other built-in
-/// tools only `summary` and `process_start.label` are touched. An MCP server
-/// owns its arguments, so they are returned unchanged.
+/// tools only `summary`, `process_start.label`, and `ping_user.reason` are
+/// touched. An MCP server owns its arguments, so they are returned unchanged.
 pub(super) async fn record_arguments<'a>(
     redactor: Option<&dyn ReasoningRedactor>,
     server: Option<Id>,
@@ -165,7 +165,8 @@ pub(super) async fn record_arguments<'a>(
     }
     let summary = neha_loop::tools::takes_summary(tool);
     let label = tool == neha_loop::tools::PROCESS_START;
-    if !summary && !label {
+    let ping_user = tool == neha_loop::tools::PING_USER;
+    if !summary && !label && !ping_user {
         return Cow::Borrowed(arguments);
     }
     let Value::Object(entries) = arguments else {
@@ -182,6 +183,12 @@ pub(super) async fn record_arguments<'a>(
         cleaned.push((
             "label",
             scrub_display_text(redactor, text, neha_loop::tools::MAX_PROCESS_LABEL_CHARS).await,
+        ));
+    }
+    if ping_user && let Some(text) = entries.get("reason").and_then(Value::as_str) {
+        cleaned.push((
+            "reason",
+            scrub_display_text(redactor, text, neha::record::MAX_SUMMON_REASON_CHARS).await,
         ));
     }
     if cleaned.is_empty() {
@@ -747,6 +754,41 @@ mod tests {
         }
     }
 
+    struct SecretSummaryRedactor(crate::run::redaction::Scrubbed);
+
+    impl ReasoningRedactor for SecretSummaryRedactor {
+        fn row(
+            &self,
+            _capture: neha_loop::model::ReasoningCapture,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<
+                        Output = Result<neha_record::store::ReasoningRow, neha_loop::LoopError>,
+                    > + Send
+                    + '_,
+            >,
+        > {
+            Box::pin(async { Err(neha_loop::LoopError::Record("unused".to_owned())) })
+        }
+
+        fn review_texts<'a>(
+            &'a self,
+            _texts: Vec<String>,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<Vec<String>>> + Send + 'a>>
+        {
+            Box::pin(async { None })
+        }
+
+        fn scrub_summary<'a>(
+            &'a self,
+            text: &'a str,
+            limit: usize,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<String>> + Send + 'a>>
+        {
+            Box::pin(async move { crate::run::redaction::sanitize_summary(text, &self.0, limit) })
+        }
+    }
+
     fn minimal_requested() -> ApprovalRequested {
         ApprovalRequested {
             approval: Id::new(),
@@ -1153,6 +1195,53 @@ mod tests {
         let recorded = super::record_arguments(Some(&redactor), None, "shell", &malformed).await;
         assert_eq!(recorded.as_ref(), &malformed);
         assert!(redactor.seen().is_empty());
+    }
+
+    #[tokio::test]
+    async fn ping_user_reason_is_scrubbed_fail_closed_before_it_reaches_the_record() {
+        let secret = "vault-secret-xyz";
+        let redactor = SecretSummaryRedactor(crate::run::redaction::Scrubbed::new(
+            None,
+            &[secret.to_owned()],
+        ));
+        let arguments = json!({
+            "kind": "decision",
+            "reason": format!("Use {secret} to deploy"),
+        });
+        let recorded = super::record_arguments(
+            Some(&redactor),
+            None,
+            neha_loop::tools::PING_USER,
+            &arguments,
+        )
+        .await;
+        assert!(
+            recorded.get("reason").is_none(),
+            "a reason matching a Vault secret is withheld: {recorded}"
+        );
+        assert!(!recorded.to_string().contains(secret));
+        assert_eq!(
+            arguments["reason"],
+            format!("Use {secret} to deploy"),
+            "the live call keeps its argument; only the recorded copy is scrubbed"
+        );
+        assert!(
+            neha_loop::tools::parse(neha_loop::tools::PING_USER, &recorded.to_string()).is_err(),
+            "a withheld reason cannot parse back into a summon"
+        );
+
+        let clean = json!({
+            "kind": "advice",
+            "reason": "Choose the release window",
+            "users": [],
+        });
+        let recorded =
+            super::record_arguments(Some(&redactor), None, neha_loop::tools::PING_USER, &clean)
+                .await;
+        assert_eq!(
+            recorded["reason"], "Choose the release window",
+            "a clean reason is kept after scrubbing"
+        );
     }
 
     #[tokio::test]
