@@ -2297,12 +2297,16 @@ mod tests {
         fn review_chat<'a>(
             &'a self,
             _target: &'a crate::run::auto_review::ReviewTarget,
+            _run: Id,
             _system: &'a str,
             _user: &'a str,
             _max_output: u32,
             _draining: &'a (dyn Fn() -> Result<(), String> + Send + Sync),
             _meter: Option<&'a dyn neha::billing::UsageMeter>,
-        ) -> futures_util::future::BoxFuture<'a, Result<String, ()>> {
+        ) -> futures_util::future::BoxFuture<
+            'a,
+            Result<String, crate::run::auto_review::ReviewFailureKind>,
+        > {
             Box::pin(async { unimplemented!("a compaction Model runs no review chat") })
         }
 
@@ -2665,12 +2669,16 @@ mod tests {
         fn review_chat<'a>(
             &'a self,
             _target: &'a crate::run::auto_review::ReviewTarget,
+            _run: Id,
             _system: &'a str,
             _user: &'a str,
             _max_output: u32,
             _draining: &'a (dyn Fn() -> Result<(), String> + Send + Sync),
             _meter: Option<&'a dyn neha::billing::UsageMeter>,
-        ) -> futures_util::future::BoxFuture<'a, Result<String, ()>> {
+        ) -> futures_util::future::BoxFuture<
+            'a,
+            Result<String, crate::run::auto_review::ReviewFailureKind>,
+        > {
             Box::pin(async { unimplemented!("a compaction Model runs no review chat") })
         }
 

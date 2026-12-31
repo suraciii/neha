@@ -54,7 +54,7 @@ impl Default for ApprovalsConfig {
     fn default() -> Self {
         Self {
             review_model: None,
-            review_timeout: Duration::from_secs(10),
+            review_timeout: Duration::from_secs(20),
         }
     }
 }

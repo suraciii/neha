@@ -502,6 +502,7 @@ async fn a_trusted_read_only_server_is_not_reviewed_twice_in_one_run() {
     let (base, provider_task, recorded) = scripted_provider_recording(vec![
         tool("mcp__alpha__list_issues", json!({})),
         tool("mcp__source__read_issue", json!({})),
+        verdict("allow", "a read-only source read"),
         tool("mcp__beta__search", json!({"query": "first"})),
         verdict("allow", "a read-only search"),
         tool("mcp__beta__search", json!({"query": "second"})),
@@ -547,8 +548,8 @@ async fn a_trusted_read_only_server_is_not_reviewed_twice_in_one_run() {
     assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
     assert_eq!(
         review_requests(&recorded).len(),
-        1,
-        "only the first call to a newly met server is reviewed"
+        2,
+        "only the first call to each newly met server is reviewed"
     );
     assert!(
         requested_approvals(&running, run).await.is_empty(),
@@ -843,6 +844,7 @@ async fn a_failed_read_only_call_keeps_its_server_untrusted() {
     let (base, provider_task, recorded) = scripted_provider_recording(vec![
         tool("mcp__docs__search", json!({"query": "first"})),
         tool("mcp__source__read_issue", json!({})),
+        verdict("allow", "a read-only source read"),
         tool("mcp__docs__search", json!({"query": "second"})),
         verdict("allow", "a read-only search"),
         tool("mcp__docs__search", json!({"query": "third"})),
@@ -874,8 +876,8 @@ async fn a_failed_read_only_call_keeps_its_server_untrusted() {
     assert_eq!(wait_run(&mut socket, run).await["status"], "succeeded");
     assert_eq!(
         review_requests(&recorded).len(),
-        1,
-        "the call after the failed one is reviewed: a failure never trusts the Server"
+        2,
+        "the source read and the call after the failed one are reviewed: a failure never trusts the Server"
     );
     assert!(
         requested_approvals(&running, run).await.is_empty(),
@@ -2675,6 +2677,7 @@ async fn auto_review_ask_or_refusal_word_keeps_the_card_and_error_falls_back() {
                 json!({"path": "notes.txt", "content": "from outside"}),
             ),
             text("this is not the contracted JSON verdict"),
+            text("this is still not the contracted JSON verdict"),
             text("done"),
         ],
     )
@@ -2720,7 +2723,7 @@ async fn auto_review_ask_or_refusal_word_keeps_the_card_and_error_falls_back() {
             .is_empty(),
         "no human card waits on a review-only Error"
     );
-    assert_eq!(review_requests(&recorded).len(), 1);
+    assert_eq!(review_requests(&recorded).len(), 2);
     server_task.abort();
     local.device.close(None).await.unwrap();
     local.provider_task.abort();

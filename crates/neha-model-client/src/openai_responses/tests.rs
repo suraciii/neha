@@ -1522,6 +1522,23 @@ fn responses_request_mixes_function_and_native_tools_but_disable_tools_suppresse
 }
 
 #[tokio::test]
+async fn an_explicit_reasoning_effort_sends_none_on_openai_responses() {
+    let server =
+        ScriptedModelServer::start(vec![ScriptedReply::sse(responses_text_sse("ok"))]).await;
+    let client = ModelClient::fast_retry().unwrap();
+    let mut request = responses_request(server.base_url());
+    request.thinking = None;
+    request.thinking_map = None;
+    request.explicit_reasoning_effort = Some("none");
+    request.max_output = Some(512);
+    let reply = client.chat(request).await.unwrap();
+    assert_eq!(reply.text, "ok");
+    let bodies = server.bodies();
+    assert_eq!(bodies[0]["reasoning"]["effort"], "none");
+    assert_eq!(bodies[0]["max_output_tokens"], 512);
+}
+
+#[tokio::test]
 async fn responses_parses_web_search_calls_and_url_citations_into_activity() {
     let stream = sse(&[
         json!({

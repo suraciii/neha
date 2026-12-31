@@ -779,6 +779,85 @@ impl Thinking {
     }
 }
 
+/// The cheapest reasoning control Auto review sends for one Model.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReviewThinking {
+    /// The textual effort to send on an OpenAI protocol, including `"none"`
+    /// when the Model accepts `Off`; `None` sends no reasoning control.
+    pub effort: Option<String>,
+    /// The stable level label for diagnostics.
+    pub label: &'static str,
+    /// Whether the Model cannot turn thinking off, so its reply budget must
+    /// also cover reasoning tokens.
+    pub thinking_required: bool,
+}
+
+/// Resolves the cheapest reasoning control an Auto review call sends.
+///
+/// Anthropic Messages turns thinking off by sending no parameter. On the
+/// OpenAI protocols, a Model whose mapping accepts `Off` receives an explicit
+/// `"none"` effort, because omitting the field lets a reasoning Model fall
+/// back to its default effort. A Model whose mapping refuses `Off` is forced
+/// to think: it receives the cheapest level its mapping offers and needs a
+/// reply budget that also covers reasoning tokens.
+#[must_use]
+pub fn review_thinking(protocol: ProviderProtocol, thinking: Option<&Thinking>) -> ReviewThinking {
+    if protocol == ProviderProtocol::AnthropicMessages {
+        return ReviewThinking {
+            effort: None,
+            label: "off",
+            thinking_required: false,
+        };
+    }
+    let Some(thinking) = thinking else {
+        return ReviewThinking {
+            effort: None,
+            label: "none",
+            thinking_required: false,
+        };
+    };
+    if let Some(option) = thinking.option(ThinkingLevel::Off) {
+        let effort = match &option.api {
+            Some(ThinkingApi::Text(value)) if !value.trim().is_empty() => value.trim().to_owned(),
+            _ => "none".to_owned(),
+        };
+        return ReviewThinking {
+            effort: Some(effort),
+            label: "none",
+            thinking_required: false,
+        };
+    }
+    let lowest = [
+        ThinkingLevel::Minimal,
+        ThinkingLevel::Low,
+        ThinkingLevel::Medium,
+        ThinkingLevel::High,
+        ThinkingLevel::Max,
+    ]
+    .into_iter()
+    .find_map(|level| thinking.option(level).map(|option| (level, option)));
+    match lowest {
+        Some((level, option)) => {
+            let effort = match &option.api {
+                Some(ThinkingApi::Text(value)) if !value.trim().is_empty() => {
+                    Some(value.trim().to_owned())
+                }
+                _ => None,
+            };
+            ReviewThinking {
+                effort,
+                label: level.as_str(),
+                thinking_required: true,
+            }
+        }
+        None => ReviewThinking {
+            effort: None,
+            label: "none",
+            thinking_required: true,
+        },
+    }
+}
+
 /// One Model's sparse override of the values it otherwise inherits.
 ///
 /// An absent field inherits the catalog, the endpoint's discovery answer, or

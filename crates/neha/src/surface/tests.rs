@@ -6,7 +6,7 @@ use super::{
     McpAdd, MessageSend, PROTOCOL_VERSION, PixelGuildCompanion, PixelGuildVariant,
     ProviderProtocol, QuestionAnswer, ServerFrame, SpaceLimitPatch, SpaceLimitsUpdate, Thinking,
     ThinkingApi, ThinkingLevel, ThinkingOption, VaultSecret, VaultSet, VaultSubmission,
-    VaultUpdate, parse_client_frame, protocol_version_supported,
+    VaultUpdate, parse_client_frame, protocol_version_supported, review_thinking,
 };
 use crate::id::Id;
 use crate::record::QuestionFieldAnswer;
@@ -1040,6 +1040,58 @@ fn the_default_mapping_names_the_value_each_level_sends() {
         None,
         "a level outside the restriction is not offered"
     );
+}
+
+#[test]
+fn review_thinking_picks_the_cheapest_control_from_the_mapping() {
+    let openai = Thinking::defaults(ProviderProtocol::OpenAiResponses);
+    let resolved = review_thinking(ProviderProtocol::OpenAiResponses, Some(&openai));
+    assert_eq!(resolved.effort.as_deref(), Some("none"));
+    assert_eq!(resolved.label, "none");
+    assert!(!resolved.thinking_required);
+
+    let anthropic = Thinking::defaults(ProviderProtocol::AnthropicMessages);
+    let resolved = review_thinking(ProviderProtocol::AnthropicMessages, Some(&anthropic));
+    assert_eq!(resolved.effort, None);
+    assert_eq!(resolved.label, "off");
+    assert!(!resolved.thinking_required);
+
+    let resolved = review_thinking(ProviderProtocol::ChatCompletions, None);
+    assert_eq!(resolved.effort, None);
+    assert!(!resolved.thinking_required);
+
+    let forced = Thinking {
+        levels: vec![
+            ThinkingOption {
+                level: ThinkingLevel::High,
+                api: Some(ThinkingApi::Text("high".to_owned())),
+            },
+            ThinkingOption {
+                level: ThinkingLevel::Low,
+                api: Some(ThinkingApi::Text("low".to_owned())),
+            },
+        ],
+    };
+    let resolved = review_thinking(ProviderProtocol::ChatCompletions, Some(&forced));
+    assert_eq!(resolved.effort.as_deref(), Some("low"));
+    assert_eq!(resolved.label, "low");
+    assert!(resolved.thinking_required);
+
+    let custom_off = Thinking {
+        levels: vec![
+            ThinkingOption {
+                level: ThinkingLevel::Off,
+                api: Some(ThinkingApi::Text("disabled".to_owned())),
+            },
+            ThinkingOption {
+                level: ThinkingLevel::Low,
+                api: Some(ThinkingApi::Text("low".to_owned())),
+            },
+        ],
+    };
+    let resolved = review_thinking(ProviderProtocol::ChatCompletions, Some(&custom_off));
+    assert_eq!(resolved.effort.as_deref(), Some("disabled"));
+    assert!(!resolved.thinking_required);
 }
 
 #[test]

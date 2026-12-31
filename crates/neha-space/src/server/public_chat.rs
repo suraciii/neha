@@ -519,6 +519,7 @@ async fn serve_messages(
             protocol: resolved.protocol,
             thinking: Some(ThinkingLevel::Off),
             thinking_map: None,
+            explicit_reasoning_effort: None,
             continuation: None,
             allow_empty: false,
             cache_key: None,

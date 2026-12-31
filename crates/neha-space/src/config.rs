@@ -2263,7 +2263,7 @@ impl ApprovalsSettings {
             None => default.review_timeout,
             Some(text) => parse_review_timeout(&text).ok_or_else(|| {
                 ConfigError::Invalid(
-                    "approvals.review_timeout must be a duration from 1 second to 30 seconds"
+                    "approvals.review_timeout must be a duration from 1 second to 60 seconds"
                         .to_owned(),
                 )
             })?,
@@ -2278,7 +2278,7 @@ impl ApprovalsSettings {
 
 /// Parses the compact duration of one Auto review call.
 ///
-/// A review holds a Run, so the value is seconds from 1 through 30: a longer
+/// A review holds a Run, so the value is seconds from 1 through 60: a longer
 /// call falls back to asking instead of making the User wait.
 fn parse_review_timeout(text: &str) -> Option<Duration> {
     let text = text.trim();
@@ -2291,7 +2291,7 @@ fn parse_review_timeout(text: &str) -> Option<Duration> {
         return None;
     }
 
-    (1..=30)
+    (1..=60)
         .contains(&amount)
         .then(|| Duration::from_secs(amount))
 }

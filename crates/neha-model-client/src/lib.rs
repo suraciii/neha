@@ -274,6 +274,12 @@ pub struct ChatRequest<'a> {
     /// Absent means the record names no mapping; the protocol's default table
     /// then stands in for it.
     pub thinking_map: Option<&'a Thinking>,
+    /// An explicit textual reasoning effort on an OpenAI protocol.
+    ///
+    /// A low-latency review resolves the Model's cheapest setting itself,
+    /// including OpenAI's explicit `"none"`, and sends it directly. `None`
+    /// leaves the reasoning control to `thinking` and `thinking_map`.
+    pub explicit_reasoning_effort: Option<&'a str>,
     /// Provider-native state from the previous step.
     pub continuation: Option<neha::Continuation>,
     /// Whether an empty reply is valid.
@@ -1489,6 +1495,20 @@ impl Reasoning {
 /// is called. A record written before mappings existed falls back to its
 /// protocol's default table, which is what the adapters used to hardcode.
 fn resolve_thinking(request: &ChatRequest<'_>) -> Result<Reasoning, ModelError> {
+    if let Some(effort) = request.explicit_reasoning_effort {
+        let effort = effort.trim();
+        if effort.is_empty() {
+            return Ok(Reasoning::None);
+        }
+        return match request.protocol {
+            ProviderProtocol::ChatCompletions | ProviderProtocol::OpenAiResponses => {
+                Ok(Reasoning::Effort(effort.to_owned()))
+            }
+            ProviderProtocol::AnthropicMessages => Err(ModelError::Thinking(
+                "Anthropic Messages sends a token budget, not a text reasoning effort".to_owned(),
+            )),
+        };
+    }
     let Some(level) = request.thinking else {
         return Ok(Reasoning::None);
     };
@@ -2719,6 +2739,7 @@ mod tests {
             protocol: ProviderProtocol::ChatCompletions,
             thinking: None,
             thinking_map: None,
+            explicit_reasoning_effort: None,
             continuation: None,
             allow_empty: false,
             cache_key: None,

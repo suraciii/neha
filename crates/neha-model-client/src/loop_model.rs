@@ -352,6 +352,7 @@ impl neha::model::Model for SpaceModel<'_> {
                 protocol: self.protocol,
                 thinking: request.thinking,
                 thinking_map: self.thinking.as_ref(),
+                explicit_reasoning_effort: None,
                 continuation: request.continuation,
                 allow_empty: request.allow_empty,
                 cache_key: self.cache_key.clone(),

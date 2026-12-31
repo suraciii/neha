@@ -11357,13 +11357,17 @@ async fn compaction_anchors_preserve_single_background_block_record_refs_and_rec
         fn review_chat<'a>(
             &'a self,
             _target: &'a neha_bot::run::auto_review::ReviewTarget,
+            _run: Id,
             _system: &'a str,
             _user: &'a str,
             _max_output: u32,
             _budget: &'a (dyn Fn() -> Result<(), String> + Send + Sync + 'a),
             _meter: Option<&'a dyn neha::billing::UsageMeter>,
-        ) -> futures_util::future::BoxFuture<'a, Result<String, ()>> {
-            Box::pin(async { Err(()) })
+        ) -> futures_util::future::BoxFuture<
+            'a,
+            Result<String, neha_bot::run::auto_review::ReviewFailureKind>,
+        > {
+            Box::pin(async { Err(neha_bot::run::auto_review::ReviewFailureKind::ProviderError) })
         }
 
         fn resolve_run_model<'a>(
@@ -13663,12 +13667,16 @@ async fn pre_run_compact_history_annotates_stopped_messages_in_summary_span() {
         fn review_chat<'a>(
             &'a self,
             _target: &'a ReviewTarget,
+            _run: Id,
             _system: &'a str,
             _user: &'a str,
             _max_output: u32,
             _draining: &'a (dyn Fn() -> Result<(), String> + Send + Sync),
             _meter: Option<&'a dyn neha_record::billing::UsageMeter>,
-        ) -> futures_util::future::BoxFuture<'a, Result<String, ()>> {
+        ) -> futures_util::future::BoxFuture<
+            'a,
+            Result<String, neha_bot::run::auto_review::ReviewFailureKind>,
+        > {
             Box::pin(async { unreachable!("compaction runs no review") })
         }
 
