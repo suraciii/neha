@@ -1162,8 +1162,8 @@ async fn telegram_waiting_card(
             let label = label.trim();
             let purpose = purpose.trim();
             let mut out = match (locale, label.is_empty()) {
-                (ChannelLocale::Zh, true) => format!("凭据请求 ({vtag})"),
-                (ChannelLocale::Zh, false) => format!("凭据请求 ({vtag})：{label}"),
+                (ChannelLocale::Zh, true) => format!("凭证请求 ({vtag})"),
+                (ChannelLocale::Zh, false) => format!("凭证请求 ({vtag})：{label}"),
                 (ChannelLocale::En, true) => format!("Credential request ({vtag})"),
                 (ChannelLocale::En, false) => format!("Credential request ({vtag}): {label}"),
             };
@@ -1443,8 +1443,8 @@ fn missed_waiting_summary(card: &ReadyWaiting, locale: ChannelLocale) -> (&'stat
         PendingCard::Credential { label, .. } => {
             let name = short_field(label, 50).unwrap_or_default();
             let summary = match (locale, name.is_empty()) {
-                (ChannelLocale::Zh, false) => format!("[{source}] 凭据请求：{name}"),
-                (ChannelLocale::Zh, true) => format!("[{source}] 凭据请求"),
+                (ChannelLocale::Zh, false) => format!("[{source}] 凭证请求：{name}"),
+                (ChannelLocale::Zh, true) => format!("[{source}] 凭证请求"),
                 (ChannelLocale::En, false) => format!("[{source}] Credential request: {name}"),
                 (ChannelLocale::En, true) => format!("[{source}] Credential request"),
             };
@@ -1590,7 +1590,7 @@ async fn single_waiting_text(
             if cross_bot {
                 match locale {
                     ChannelLocale::Zh => format!(
-                        "有一条待处理凭据请求 ({vtag})，请在 Neha 客户端查看并填写；回复 0 {vtag} 拒绝。"
+                        "有一条待处理凭证请求 ({vtag})，请在 Neha 客户端查看并填写；回复 0 {vtag} 拒绝。"
                     ),
                     ChannelLocale::En => format!(
                         "A credential request ({vtag}) is waiting in Neha; reply 0 {vtag} to decline."

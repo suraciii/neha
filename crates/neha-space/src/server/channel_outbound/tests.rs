@@ -360,8 +360,8 @@ fn waiting_cards_number_every_question_option_and_detail() {
             label: "GitHub token".to_owned(),
             purpose: "push the release branch".to_owned(),
         }),
-        "凭据请求：GitHub token（push the release branch）\n\
-         请打开 Neha 客户端安全填写；回复 0 拒绝。"
+        "凭证请求：GitHub token（push the release branch）\n\
+         请打开 Neha 客户端安全填写，勿在此直接发送密码或验证码；回复 0 拒绝。"
     );
     assert_eq!(
         waiting_text(&WaitingCard::Credential {
@@ -369,7 +369,7 @@ fn waiting_cards_number_every_question_option_and_detail() {
             label: String::new(),
             purpose: String::new(),
         }),
-        "凭据请求\n请打开 Neha 客户端安全填写；回复 0 拒绝。"
+        "凭证请求\n请打开 Neha 客户端安全填写，勿在此直接发送密码或验证码；回复 0 拒绝。"
     );
     assert_eq!(
         waiting_text(&WaitingCard::ControlRequest {
@@ -385,6 +385,22 @@ fn waiting_cards_number_every_question_option_and_detail() {
         }),
         "请求控制屏幕：回复 0 暂不。"
     );
+}
+
+#[test]
+fn channel_outbound_copy_never_uses_the_retired_credential_term() {
+    // Escaped so this guard itself stays clean for the repository-wide grep.
+    let retired = "\u{51ED}\u{636E}";
+    for (name, source) in [
+        ("delivery.rs", include_str!("delivery.rs")),
+        ("waiting.rs", include_str!("waiting.rs")),
+        ("tests.rs", include_str!("tests.rs")),
+    ] {
+        assert!(
+            !source.contains(retired),
+            "{name} uses the retired credential term"
+        );
+    }
 }
 
 #[test]
@@ -678,13 +694,29 @@ fn batch_waiting_text_tags_vault_and_takeover_and_supports_english() {
         "{zh}"
     );
     assert!(
+        zh.contains("[Scout] 凭证请求 (#V1a2b3c4d)：API Key"),
+        "{zh}"
+    );
+    assert!(
+        zh.contains("凭证：请打开 Neha 客户端填写；回复 0 #V1a2b3c4d 拒绝"),
+        "{zh}"
+    );
+    assert!(
         zh.contains("#Tdeadbeef") && zh.contains("0 #Tdeadbeef"),
         "{zh}"
     );
 
     let en = batch_waiting_text_for(&cards, ChannelLocale::En);
     assert!(en.contains("3 pending requests:"), "{en}");
+    assert!(
+        en.contains("[Scout] Credential (#V1a2b3c4d): API Key"),
+        "{en}"
+    );
     assert!(en.contains("0 #V1a2b3c4d to decline"), "{en}");
+    assert!(
+        en.contains("Credential: enter in Neha, or reply 0 #V1a2b3c4d to decline"),
+        "{en}"
+    );
     assert!(en.contains("0 #Tdeadbeef to decline"), "{en}");
 }
 
