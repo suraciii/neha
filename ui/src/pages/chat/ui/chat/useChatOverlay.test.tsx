@@ -249,4 +249,73 @@ describe("useChatOverlay closePage history handoff", () => {
       vi.useRealTimers();
     }
   });
+
+  it("does not wedge overlayClosing when closeThread or closeMembers steps nowhere", async () => {
+    vi.useFakeTimers();
+    try {
+      history.replaceState({ chat: "g1" }, "");
+      const { overlay, dispose, threadId } = mountOverlay(() => false, {
+        compactThread: () => true,
+      });
+      try {
+        flush(() => overlay.openThread("t1"));
+        expect(threadId()).toBe("t1");
+        const back = vi.spyOn(window.history, "back").mockImplementation(() => {});
+
+        flush(() => overlay.closeThread());
+        expect(back).toHaveBeenCalledTimes(1);
+        expect(threadId()).toBe("t1");
+
+        await vi.advanceTimersByTimeAsync(299);
+        expect(threadId()).toBe("t1");
+
+        await vi.advanceTimersByTimeAsync(1);
+        expect(threadId()).toBeNull();
+        expect((history.state as { nehaOverlay?: unknown } | null)?.nehaOverlay).toBeNull();
+
+        // Subsequent overlays can still open and close normally without wedging.
+        flush(() => overlay.openMembers());
+        flush(() => overlay.closeMembers());
+        expect(back).toHaveBeenCalledTimes(2);
+        await vi.advanceTimersByTimeAsync(300);
+        expect((history.state as { nehaOverlay?: unknown } | null)?.nehaOverlay).toBeNull();
+        flush(() => overlay.openThread("t2"));
+        expect(threadId()).toBe("t2");
+      } finally {
+        dispose();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("settles a pending closePage cleanly on dispose without mutating history or restarting back", async () => {
+    vi.useFakeTimers();
+    try {
+      history.replaceState({ chat: "g1" }, "");
+      const { overlay, dispose } = mountOverlay(() => false, {
+        compactThread: () => true,
+      });
+      flush(() => overlay.showPage("pg1"));
+      const stateBeforeClose = history.state;
+      const back = vi.spyOn(window.history, "back").mockImplementation(() => {});
+      const replaceState = vi.spyOn(window.history, "replaceState");
+
+      const first = overlay.closePage();
+      const second = overlay.closePage();
+      expect(first).toBeInstanceOf(Promise);
+      expect(second).toBeInstanceOf(Promise);
+      expect(back).toHaveBeenCalledTimes(1);
+
+      dispose();
+      await Promise.all([first, second]);
+
+      expect(vi.getTimerCount()).toBe(0);
+      expect(back).toHaveBeenCalledTimes(1);
+      expect(replaceState).not.toHaveBeenCalled();
+      expect(history.state).toEqual(stateBeforeClose);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

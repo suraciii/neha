@@ -1,5 +1,6 @@
 import { createEffect, createSignal, onCleanup, untrack } from "solid-js";
 import type { PlanPeekSource } from "@/pages/chat";
+import { type BoundedHistoryBackHandle, stepHistoryBackBounded } from "@/shared/lib/navigation";
 
 interface HistoryState {
   nehaDialog?: unknown;
@@ -77,6 +78,12 @@ export function createRunDetailsOverlay({ isMobile }: { isMobile: () => boolean 
   const [restoreScroll, setRestoreScroll] = createSignal<number | null>(null);
   let disposed = false;
   let closing = false;
+  let pendingBack: BoundedHistoryBackHandle | null = null;
+
+  function cancelPendingBack() {
+    pendingBack?.cancel();
+    pendingBack = null;
+  }
 
   function currentScroll(): number {
     const selector = plan() ? ".plan-peek__body" : ".run-details__body";
@@ -160,7 +167,14 @@ export function createRunDetailsOverlay({ isMobile }: { isMobile: () => boolean 
     if (run() === null || closing) return;
     if (isMobile() && recordedRun() !== null) {
       closing = true;
-      history.back();
+      cancelPendingBack();
+      pendingBack = stepHistoryBackBounded(() => {
+        pendingBack = null;
+        if (disposed || !closing) return;
+        closing = false;
+        if (recordedRun() !== null) history.replaceState(withoutRunDetails(), "");
+        closeNow();
+      });
       return;
     }
     if (recordedRun() !== null) history.replaceState(withoutRunDetails(), "");
@@ -185,6 +199,7 @@ export function createRunDetailsOverlay({ isMobile }: { isMobile: () => boolean 
   }
 
   function onPopState() {
+    cancelPendingBack();
     const dismiss = closing;
     closing = false;
     const next = recordedRun();
@@ -227,6 +242,8 @@ export function createRunDetailsOverlay({ isMobile }: { isMobile: () => boolean 
 
   function teardown() {
     disposed = true;
+    cancelPendingBack();
+    closing = false;
     window.removeEventListener("popstate", onPopState);
     if (recordedRun() !== null) history.replaceState(withoutRunDetails(), "");
     layers = [];
@@ -240,6 +257,7 @@ export function createRunDetailsOverlay({ isMobile }: { isMobile: () => boolean 
   // A session exit drops the card and its history marker without touching the
   // browser's back stack; the next sign-in starts from the surface route.
   function reset() {
+    cancelPendingBack();
     closing = false;
     layers = [];
     setHasParent(false);

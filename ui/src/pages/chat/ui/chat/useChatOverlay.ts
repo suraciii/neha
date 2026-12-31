@@ -2,11 +2,13 @@ import {
   type Accessor,
   createEffect,
   createSignal,
+  onCleanup,
   onSettled,
   type Setter,
   untrack,
 } from "solid-js";
 import { createMediaQuery } from "@/shared/lib/interaction";
+import { type BoundedHistoryBackHandle, stepHistoryBackBounded } from "@/shared/lib/navigation";
 import {
   clearPageOpenRequest,
   PAGE_OPEN_REQUEST_TTL_MS,
@@ -78,7 +80,6 @@ function sameOverlay(left: ChatOverlay | null, right: ChatOverlay | null): boole
 // It is the shell's compact boundary: below it the roster takes a wider share
 // and the conversation has no room for a second pane.
 const PAGE_DOCK_MEDIA = "(min-width: 1080px)";
-const POPSTATE_WAIT_MS = 300;
 
 // The options the Chat view owns for the overlay domain: the sibling signals
 // the overlays open and close, and the view callbacks a closing Thread needs.
@@ -141,9 +142,28 @@ export function useChatOverlay(ports: ChatViewProps, options: ChatOverlayOptions
   // Chat beneath it. Wide windows keep the same Escape behavior without a step.
   const overlayClosers: (() => void)[] = [];
   const overlayStack: ChatOverlay[] = [];
+  let disposed = false;
   let overlayClosing = false;
+  let pendingBack: BoundedHistoryBackHandle | null = null;
+  let closeWaiters: (() => void)[] = [];
   let currentOverlay: ChatOverlay | null = null;
   let threadRestoreFocus = true;
+
+  function cancelPendingBack() {
+    pendingBack?.cancel();
+    pendingBack = null;
+  }
+
+  function resolveCloseWaiters() {
+    if (closeWaiters.length === 0) return;
+    for (const resolve of closeWaiters.splice(0)) resolve();
+  }
+
+  function waitForOverlayClose(): Promise<void> {
+    return new Promise<void>((resolve) => {
+      closeWaiters.push(resolve);
+    });
+  }
   // Whether the open Page stands beside the Chat: the viewport is wide, and
   // the workspace left for this Chat has room for two panes. A Thread or the
   // Canvas dialog already takes that place, so a Page covers it instead.
@@ -248,13 +268,31 @@ export function useChatOverlay(ports: ChatViewProps, options: ChatOverlayOptions
     return null;
   }
 
-  function closeOverlay(close: () => void) {
-    if (overlayClosing) return;
+  // A restored tab at the start of its history can step nowhere: history.back()
+  // leaves the overlay entry in place and never fires popstate. Close the layer
+  // directly and replace the recorded overlay so the next navigation proceeds.
+  function closeLayerFallback(close: () => void) {
+    overlayClosing = false;
+    const at = overlayClosers.lastIndexOf(close);
+    if (at !== -1) {
+      overlayClosers.splice(at, 1);
+      overlayStack.splice(at, 1);
+    }
+    close();
+    currentOverlay = overlayStack.at(-1) ?? null;
+    const conversation = ports.session.conversationId();
+    if (recordedOverlay(conversation) !== null) {
+      history.replaceState({ ...(history.state ?? {}), nehaOverlay: currentOverlay }, "");
+    }
+  }
+
+  function closeOverlay(close: () => void): boolean {
+    if (disposed || overlayClosing) return false;
     const at = overlayClosers.lastIndexOf(close);
     if (at === -1) {
       close();
       currentOverlay = visibleOverlay();
-      return;
+      return false;
     }
     const recorded = recordedOverlay(ports.session.conversationId());
     if (
@@ -265,13 +303,20 @@ export function useChatOverlay(ports: ChatViewProps, options: ChatOverlayOptions
       // popstate owns the close: removing the closer before stepping history
       // would leave the overlay on screen with nothing left to close it.
       overlayClosing = true;
-      history.back();
-      return;
+      cancelPendingBack();
+      pendingBack = stepHistoryBackBounded(() => {
+        pendingBack = null;
+        if (disposed || !overlayClosing) return;
+        closeLayerFallback(close);
+        resolveCloseWaiters();
+      });
+      return overlayClosing;
     }
     overlayClosers.splice(at, 1);
     overlayStack.splice(at, 1);
     close();
     currentOverlay = overlayStack.at(-1) ?? null;
+    return false;
   }
 
   function showPage(page: string) {
@@ -298,60 +343,23 @@ export function useChatOverlay(ports: ChatViewProps, options: ChatOverlayOptions
     openOverlay({ kind: "page", page, ...(thread ? { thread } : {}) });
   }
 
-  // A restored tab at the start of its history can step nowhere: history.back()
-  // leaves the overlay entry in place and never fires popstate. Close the Page
-  // directly and replace the recorded overlay so the next navigation proceeds.
-  function closePageAfterTimeout() {
-    overlayClosing = false;
-    const at = overlayClosers.lastIndexOf(closePageLayer);
-    if (at !== -1) {
-      overlayClosers.splice(at, 1);
-      overlayStack.splice(at, 1);
-    }
-    closePageLayer();
-    currentOverlay = overlayStack.at(-1) ?? null;
-    const conversation = ports.session.conversationId();
-    if (recordedOverlay(conversation) !== null) {
-      history.replaceState({ ...(history.state ?? {}), nehaOverlay: currentOverlay }, "");
-    }
-  }
-
-  function waitForPopState(): Promise<void> {
-    return new Promise<void>((resolve) => {
-      let timer: number | undefined;
-      const done = () => {
-        if (timer !== undefined) window.clearTimeout(timer);
-        window.removeEventListener("popstate", done);
-        resolve();
-      };
-      window.addEventListener("popstate", done);
-      timer = window.setTimeout(done, POPSTATE_WAIT_MS);
-    });
-  }
-
   function closePage(): void | Promise<void> {
-    if (openPage() === null) return;
+    if (disposed || openPage() === null) return;
     if (overlayClosing) {
-      return waitForPopState().then(() => {
-        if (openPage() !== null && overlayClosing) closePageAfterTimeout();
+      return waitForOverlayClose().then(() => {
+        if (disposed) return;
+        if (openPage() !== null && overlayClosing) closeLayerFallback(closePageLayer);
         return closePage();
       });
     }
-    const at = overlayClosers.lastIndexOf(closePageLayer);
-    const recorded = recordedOverlay(ports.session.conversationId());
-    const stepsHistory =
-      at !== -1 &&
-      at === overlayStack.length - 1 &&
-      recorded !== null &&
-      sameOverlay(recorded, currentOverlay);
-    if (!stepsHistory) {
-      closeOverlay(closePageLayer);
+    const stepped = closeOverlay(closePageLayer);
+    if (!stepped || !overlayClosing) {
+      if (!disposed && openPage() !== null) closeLayerFallback(closePageLayer);
       return;
     }
-    const closed = waitForPopState();
-    closeOverlay(closePageLayer);
-    return closed.then(() => {
-      if (openPage() !== null) closePageAfterTimeout();
+    return waitForOverlayClose().then(() => {
+      if (disposed) return;
+      if (openPage() !== null) closeLayerFallback(closePageLayer);
     });
   }
 
@@ -474,40 +482,52 @@ export function useChatOverlay(ports: ChatViewProps, options: ChatOverlayOptions
   onSettled(() => {
     const onPopState = () => {
       if (ports.chrome.retiring()) return;
+      cancelPendingBack();
       overlayClosing = false;
-      const next = recordedOverlay(ports.session.conversationId());
-      if (sameOverlay(next, currentOverlay)) return;
-      const previous = currentOverlay;
-      // A Canvas may sit over any conversation view, Thread, or reader. Back
-      // closes only the Canvas and leaves the surface beneath it untouched;
-      // Forward opens it again without rebuilding that surface.
-      if (previous?.kind === "canvas") {
+      try {
+        const next = recordedOverlay(ports.session.conversationId());
+        if (sameOverlay(next, currentOverlay)) return;
+        const previous = currentOverlay;
+        // A Canvas may sit over any conversation view, Thread, or reader. Back
+        // closes only the Canvas and leaves the surface beneath it untouched;
+        // Forward opens it again without rebuilding that surface.
+        if (previous?.kind === "canvas") {
+          overlayClosers.pop()?.();
+          overlayStack.pop();
+          currentOverlay = next;
+          const beneath = overlayStack.at(-1) ?? null;
+          if (next !== null && (beneath === null || !sameOverlay(beneath, next))) {
+            showOverlay(next);
+          }
+          return;
+        }
+        if (next?.kind === "canvas") {
+          showOverlay(next);
+          return;
+        }
+        // Keep the Thread mounted beneath its reader on Back and Forward.
+        if (isReader(next) && previous?.kind === "thread") {
+          showOverlay(next);
+          return;
+        }
         overlayClosers.pop()?.();
         overlayStack.pop();
         currentOverlay = next;
-        const beneath = overlayStack.at(-1) ?? null;
-        if (next !== null && (beneath === null || !sameOverlay(beneath, next))) {
-          showOverlay(next);
-        }
-        return;
+        if (next?.kind === "thread" && isReader(previous)) return;
+        if (next !== null) showOverlay(next);
+      } finally {
+        resolveCloseWaiters();
       }
-      if (next?.kind === "canvas") {
-        showOverlay(next);
-        return;
-      }
-      // Keep the Thread mounted beneath its reader on Back and Forward.
-      if (isReader(next) && previous?.kind === "thread") {
-        showOverlay(next);
-        return;
-      }
-      overlayClosers.pop()?.();
-      overlayStack.pop();
-      currentOverlay = next;
-      if (next?.kind === "thread" && isReader(previous)) return;
-      if (next !== null) showOverlay(next);
     };
     window.addEventListener("popstate", onPopState);
     return () => window.removeEventListener("popstate", onPopState);
+  });
+
+  onCleanup(() => {
+    disposed = true;
+    cancelPendingBack();
+    overlayClosing = false;
+    resolveCloseWaiters();
   });
 
   // A view the page is retiring takes its overlays with it, so a hidden Chat
@@ -516,6 +536,7 @@ export function useChatOverlay(ports: ChatViewProps, options: ChatOverlayOptions
     () => (ports.chrome.retiring() ? ports.session.conversationId() : null),
     (conversationId) => {
       if (conversationId === null) return;
+      cancelPendingBack();
       onRetiring();
       for (const close of overlayClosers.splice(0)) close();
       overlayStack.splice(0);
@@ -524,6 +545,7 @@ export function useChatOverlay(ports: ChatViewProps, options: ChatOverlayOptions
       if (recordedOverlay(conversationId) !== null) {
         history.replaceState({ ...(history.state ?? {}), nehaOverlay: null }, "");
       }
+      resolveCloseWaiters();
     },
   );
 

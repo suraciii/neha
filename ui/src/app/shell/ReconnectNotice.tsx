@@ -5,7 +5,7 @@
 import { createSignal, onCleanup, Show, untrack } from "solid-js";
 import type { Commands } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { createConnectionUncertainty } from "@/shared/lib/browser";
+import { type ConnectionUncertainty, createConnectionUncertainty } from "@/shared/lib/browser";
 
 // The retry action is offered only after the connection has been down this
 // long in total, measured from the disconnect rather than from the pill.
@@ -14,8 +14,13 @@ const ACTION_DELAY_MS = 15_000;
 // connection that keeps failing cannot become a permanent wait.
 const RETRY_FALLBACK_MS = 6_000;
 
-export default function ReconnectNotice(props: { commands: Commands; onRetry?: () => void }) {
-  const connection = createConnectionUncertainty(props.commands);
+export default function ReconnectNotice(props: {
+  commands: Commands;
+  connection?: ConnectionUncertainty;
+  onRetry?: () => void;
+}) {
+  const ownsConnection = props.connection === undefined;
+  const connection = props.connection ?? createConnectionUncertainty(props.commands);
   const [actionable, setActionable] = createSignal(false, { ownedWrite: true });
   let retrying = false;
   let actionTimer: number | null = null;
@@ -82,7 +87,7 @@ export default function ReconnectNotice(props: { commands: Commands; onRetry?: (
   onCleanup(() => {
     clearTimers();
     removeChangeListener();
-    connection.dispose();
+    if (ownsConnection) connection.dispose();
   });
 
   return (

@@ -269,8 +269,6 @@ function mergeTrace(
 
 function actionSuffix(action: TraceAction): string {
   const parts: string[] = [];
-  const duration = (action as TraceAction & { duration_ms?: number }).duration_ms;
-  if (typeof duration === "number") parts.push(durationLabel(duration));
   const sources =
     action.output.inlined && action.output.text
       ? webActionSources(action.tool, action.server, action.output.text)

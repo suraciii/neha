@@ -18,6 +18,7 @@ import { api } from "@/shared/http";
 import { t } from "@/shared/i18n";
 import { effectiveChannelStatus } from "@/shared/lib/domain";
 import { openShortcutLayer } from "@/shared/lib/interaction";
+import { type BoundedHistoryBackHandle, stepHistoryBackBounded } from "@/shared/lib/navigation";
 import ActionMenu, { type ActionMenuItem } from "@/shared/ui/ActionMenu";
 import Avatar from "@/shared/ui/Avatar";
 import Banner from "@/shared/ui/Banner";
@@ -289,6 +290,12 @@ export default function BotPanel(props: BotPanelPorts) {
   // the Bot's own id moves the draft and the page: a Bot the Space read again
   // keeps what the User has typed since.
   let shown = untrack(() => props.bot.bot()?.id ?? null);
+  let pendingBack: BoundedHistoryBackHandle | null = null;
+  function cancelPendingBack() {
+    pendingBack?.cancel();
+    pendingBack = null;
+  }
+  onCleanup(cancelPendingBack);
   // The one profile request this page already honoured, by identity. The same
   // request never reopens an editor the reader closed; a reset for a fresh Bot
   // forgets it, so that Bot's own request can still land.
@@ -297,6 +304,7 @@ export default function BotPanel(props: BotPanelPorts) {
     const id = props.bot.bot()?.id ?? null;
     if (id === shown) return;
     shown = id;
+    cancelPendingBack();
     setSaving(null);
     setShareOpen(false);
     setDraft(draftOf(props.bot.bot()));
@@ -578,8 +586,10 @@ export default function BotPanel(props: BotPanelPorts) {
   // Moving between pages puts the keyboard on the Back control the new page
   // starts with, and Back returns it to the row that opened the page.
   let homeScroll = 0;
+
   function openSection(next: Section) {
     if (section() === next) return;
+    cancelPendingBack();
     afterSave(() => {
       if (
         props.workspace.mobile() &&
@@ -614,6 +624,7 @@ export default function BotPanel(props: BotPanelPorts) {
 
   onSettled(() => {
     function restore() {
+      cancelPendingBack();
       if (
         !props.workspace.mobile() ||
         history.state?.view !== "bots" ||
@@ -632,9 +643,24 @@ export default function BotPanel(props: BotPanelPorts) {
   });
 
   function back() {
-    if (section() === "info") afterSave(props.nav.onClose);
-    else if (recordedSection() === section()) history.back();
-    else backToHome();
+    if (section() === "info") {
+      cancelPendingBack();
+      afterSave(props.nav.onClose);
+    } else if (recordedSection() === section()) {
+      const from = section();
+      cancelPendingBack();
+      pendingBack = stepHistoryBackBounded(() => {
+        pendingBack = null;
+        if (section() !== from) return;
+        if (recordedSection() === from) {
+          history.replaceState({ ...history.state, nehaBotSection: "info" }, "");
+        }
+        backToHome();
+      });
+    } else {
+      cancelPendingBack();
+      backToHome();
+    }
   }
 
   // Escape steps a detail page back to the home. The home itself is closed by

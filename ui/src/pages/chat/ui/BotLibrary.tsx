@@ -46,7 +46,7 @@ import { locale, t } from "@/shared/i18n";
 import { messageFor } from "@/shared/lib/errors";
 import { dayLabel, timeOfDay } from "@/shared/lib/format";
 import { isContextMenuKey, shouldYieldToNativeContextMenu } from "@/shared/lib/interaction";
-import { downloadPageHtml } from "@/shared/lib/navigation";
+import { downloadPageHtml, stepHistoryBackBounded } from "@/shared/lib/navigation";
 import Banner from "@/shared/ui/Banner";
 import EmptyState from "@/shared/ui/EmptyState";
 import Icon from "@/shared/ui/Icon";
@@ -154,8 +154,6 @@ function LibraryActionButton(props: {
   );
 }
 
-const POPSTATE_WAIT_MS = 300;
-
 export default function BotLibrary(props: BotLibraryProps) {
   const [openPage, setOpenPage] = createSignal<string | null>(null);
   const [answer, setAnswer] = createSignal<PageLibraryView | null>(null);
@@ -217,12 +215,20 @@ export default function BotLibrary(props: BotLibraryProps) {
   // while the previous Bot's write is still on its way.
   const pinWrites = new Map<string, number>();
   let disposed = false;
+  let cancelPendingBack: (() => void) | null = null;
   // Where the row's pin control lives after a pin moves its row to another
   // group, so a keyboard's focus follows the same item.
   let root: HTMLDivElement | undefined;
 
+  function abortPendingBack() {
+    const cancel = cancelPendingBack;
+    cancelPendingBack = null;
+    cancel?.();
+  }
+
   onCleanup(() => {
     disposed = true;
+    abortPendingBack();
     generation += 1;
     actionGeneration += 1;
   });
@@ -238,6 +244,7 @@ export default function BotLibrary(props: BotLibraryProps) {
     ({ bot, account, commands }) => {
       if (bot !== shownBot) {
         shownBot = bot;
+        abortPendingBack();
         actionGeneration += 1;
         setOpenPage(null);
         setAnswer(null);
@@ -563,6 +570,7 @@ export default function BotLibrary(props: BotLibraryProps) {
   }
 
   function showPage(id: string) {
+    abortPendingBack();
     if (history.state?.view === "bot-overview") {
       history.pushState({ ...history.state, libraryBot: props.bot.id, libraryPage: id }, "");
     }
@@ -594,25 +602,35 @@ export default function BotLibrary(props: BotLibraryProps) {
   // A refresh can replace or remove the row while its Page covers the Library.
   function closePage(id: string): void | Promise<void> {
     if (recordedPage() === id) {
+      abortPendingBack();
       return new Promise<void>((resolve) => {
-        let timer: number | undefined;
-        const done = () => {
-          if (timer !== undefined) window.clearTimeout(timer);
-          window.removeEventListener("popstate", done);
+        const handle = stepHistoryBackBounded(
+          () => {
+            cancelPendingBack = null;
+            if (disposed) {
+              resolve();
+              return;
+            }
+            // A restored tab at the start of its history can step nowhere:
+            // history.back() leaves the entry in place and fires no popstate.
+            if (recordedPage() === id) {
+              history.replaceState({ ...(history.state ?? {}), libraryPage: null }, "");
+            }
+            setOpenPage(null);
+            restorePageFocus(id);
+            resolve();
+          },
+          {
+            onPopState: () => {
+              cancelPendingBack = null;
+              resolve();
+            },
+          },
+        );
+        cancelPendingBack = () => {
+          handle.cancel();
           resolve();
         };
-        window.addEventListener("popstate", done);
-        timer = window.setTimeout(() => {
-          // A restored tab at the start of its history can step nowhere:
-          // history.back() leaves the entry in place and fires no popstate.
-          if (recordedPage() === id) {
-            history.replaceState({ ...(history.state ?? {}), libraryPage: null }, "");
-          }
-          setOpenPage(null);
-          restorePageFocus(id);
-          done();
-        }, POPSTATE_WAIT_MS);
-        history.back();
       });
     }
     setOpenPage(null);

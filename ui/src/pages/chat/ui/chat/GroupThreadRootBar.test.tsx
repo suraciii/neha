@@ -45,6 +45,8 @@ function renderBar(options: {
   thread: ThreadSummary;
   unread?: UnreadThreadSummary;
   waiting?: { prompt: string; bot: string | null; kind: "approval" };
+  liveCoding?: { running: number; bot: string | null } | null;
+  connectionUncertain?: boolean;
 }) {
   return render(() => (
     <GroupThreadRootBar
@@ -53,10 +55,11 @@ function renderBar(options: {
       unread={options.unread}
       draft={false}
       waiting={options.waiting}
-      liveCoding={null}
+      liveCoding={options.liveCoding ?? null}
       waitingThreadIds={undefined}
       rootTask={undefined}
       phone={options.phone}
+      connectionUncertain={options.connectionUncertain}
       groupAvatar={() => ({ kind: "user", name: "Ada" })}
       replyLabel={(count) => `${count} replies`}
       onOpen={() => {}}
@@ -144,5 +147,31 @@ describe("GroupThreadRootBar state mark order", () => {
     desktop.unmount();
     const phone = renderBar({ phone: true, thread: summary("waiting"), waiting });
     expect(replyClasses(phone)).toEqual(["group-thread-root__avatar", "group-thread-root__prompt"]);
+  });
+
+  it("suppresses stale working, waiting, and coding marks when connectionUncertain", () => {
+    const view = renderBar({
+      phone: false,
+      thread: summary("working", 2),
+      liveCoding: { running: 2, bot: "b1" },
+      connectionUncertain: true,
+    });
+    const button = view.getByRole("button");
+    expect(button.getAttribute("data-thread-state")).toBe("settled");
+    expect(button.getAttribute("aria-label") ?? "").not.toContain("Working");
+    expect(button.getAttribute("aria-label") ?? "").not.toContain("coding");
+    expect(view.container.textContent).toContain("2 replies");
+    expect(view.container.textContent).not.toContain("Working");
+    expect(view.container.textContent).not.toContain("×2");
+    view.unmount();
+
+    // A zero-reply thread whose only signal was stale live work hides the row offline.
+    const zeroReply = renderBar({
+      phone: false,
+      thread: summary("working", 0),
+      waiting: { prompt: "Needs you", bot: "b1", kind: "approval" },
+      connectionUncertain: true,
+    });
+    expect(zeroReply.queryByRole("button")).toBeNull();
   });
 });

@@ -2,7 +2,7 @@
 // one-shot deferred self-wake (`schedule_wake`) in the current Chat, Group
 // Thread, or Board Task. Renders nothing when no wake is pending.
 
-import { createEffect, createSignal, For, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { Commands, DeferredWakeItem } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import Button from "@/shared/ui/Button";
@@ -45,13 +45,21 @@ export default function DeferredWakeBar(props: DeferredWakeBarProps) {
     },
   );
 
+  // Memoize capability negotiation across connection revisions so a reconnect
+  // where `supportsDeferredWakes()` stays true does not tear down the effect
+  // or clear `wakes([])`: `onDeferredWakeChanged("", undefined)` is the single
+  // reconnect refresh trigger.
+  const supported = createMemo(() => {
+    props.commands?.connectionRevision?.();
+    return props.commands?.supportsDeferredWakes?.() === true;
+  });
+
   createEffect(
     () => ({
       commands: props.commands,
       chatId: props.chatId,
       threadId: props.threadId,
-      revision: props.commands?.connectionRevision?.() ?? 0,
-      supported: props.commands?.supportsDeferredWakes?.() === true,
+      supported: supported(),
     }),
     ({ commands, chatId, threadId, supported }) => {
       requestSeq += 1;
@@ -76,17 +84,19 @@ export default function DeferredWakeBar(props: DeferredWakeBarProps) {
             setWakes(list);
           })
           .catch(() => {
-            if (!disposed && seq === requestSeq) setWakes([]);
+            // Keep existing wakes on transient read failures rather than
+            // clearing the bar while offline or reconnecting.
           });
       };
 
       load();
       const unsubscribe = commands.onDeferredWakeChanged((changedChat, changedThread) => {
         if (disposed) return;
-        if (changedChat === "" || changedChat === chatId) {
-          if (changedChat === "" || !threadId || !changedThread || changedThread === threadId) {
-            load();
-          }
+        if (
+          changedChat === "" ||
+          (changedChat === chatId && (changedThread ?? "") === (threadId ?? ""))
+        ) {
+          load();
         }
       });
 

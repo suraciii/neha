@@ -621,7 +621,7 @@ export default function App() {
     for (const task of boards.tasks()) {
       const summary = summaries[task.group];
       if (!summary) continue;
-      if (task.state === "claimed") summary.working = true;
+      if (!uncertain && task.state === "claimed") summary.working = true;
       if (task.state !== "completed" && task.state !== "canceled" && task.state !== "failed") {
         summary.openCount += 1;
       }
@@ -2328,6 +2328,7 @@ export default function App() {
                               <Loading fallback={null}>
                                 <BoardsPage
                                   section={boardSection}
+                                  connectionUncertain={chatRuntime.connectionUncertain}
                                   soloLocal={soloLocal}
                                   publicPagesEnabled={publicPagesEnabled}
                                   boardId={board}
@@ -2985,6 +2986,7 @@ export default function App() {
                       </Show>
                       <ReconnectNotice
                         commands={commands}
+                        connection={chatRuntime.connection}
                         onRetry={() => void chatRuntime.reloadAfterReconnect()}
                       />
                       <Show keyed when={fileOverlay()}>

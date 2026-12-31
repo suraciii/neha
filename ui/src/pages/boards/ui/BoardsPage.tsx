@@ -42,6 +42,7 @@ export type BoardSection = "boards" | "all-tasks" | "board";
 
 interface BoardsPageProps {
   section: () => BoardSection | null;
+  connectionUncertain?: () => boolean;
   // Whether this is a one-person Local Deployment, so the Board forms drop
   // their human sharing controls. Absent keeps the full collaboration form.
   soloLocal?: () => boolean;
@@ -111,6 +112,7 @@ export default function BoardsPage(props: BoardsPageProps) {
         {(board) => (
           <BoardView
             boardId={board()}
+            connectionUncertain={props.connectionUncertain?.() === true}
             focus={props.focus}
             reveal={props.reveal ?? null}
             onClearBoardReveal={props.onClearBoardReveal}
@@ -171,6 +173,7 @@ export default function BoardsPage(props: BoardsPageProps) {
       <Show when={props.section() === "all-tasks"}>
         <AllTasksView
           account={props.account()}
+          connectionUncertain={props.connectionUncertain?.() === true}
           boards={props.boards()}
           archivedBoards={props.archivedBoards()}
           groups={props.groups()}

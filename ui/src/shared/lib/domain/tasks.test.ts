@@ -351,4 +351,30 @@ describe("task live activity projection", () => {
       }),
     ).toEqual({ activity: "waiting" });
   });
+
+  it("returns null when connectionUncertain so offline active Tasks never claim idle or running", () => {
+    const idleTask = task("t-idle", "in_progress");
+    const runTask = task("t-run", "in_progress", { active_run: "r1" });
+
+    const offlineIdle = resolveTaskLiveInfo({
+      task: idleTask,
+      waiting: false,
+      runningProcesses: 0,
+      liveSourcesReady: true,
+      connectionUncertain: true,
+    });
+    expect(offlineIdle).toBeNull();
+    expect(isLiveInfoNotRunning(idleTask, offlineIdle)).toBe(false);
+
+    expect(
+      resolveTaskLiveInfo({
+        task: runTask,
+        waiting: true,
+        groupActiveRun: true,
+        runningProcesses: 2,
+        liveSourcesReady: true,
+        connectionUncertain: true,
+      }),
+    ).toBeNull();
+  });
 });

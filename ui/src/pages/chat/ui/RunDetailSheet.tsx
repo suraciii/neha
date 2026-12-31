@@ -33,7 +33,7 @@ import {
   hasReadableConversation,
   sessionsOf,
 } from "@/shared/lib/computers";
-import { byteSize, cacheHitPercent, compactTokens, durationLabel } from "@/shared/lib/format";
+import { byteSize, cacheHitPercent, compactTokens } from "@/shared/lib/format";
 import { createCopyFeedback, createNarrowViewport } from "@/shared/lib/interaction";
 import { createHistoryDialog } from "@/shared/lib/navigation";
 import {
@@ -625,10 +625,6 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
         exit !== undefined && exit !== 0 ? t("runDetails.exit", { code: exit }) : null;
       const hint = headline().hint;
       if (hint !== null && hint !== exitText) list.push({ key: "hint", text: hint });
-      const duration = (current as TraceAction & { duration_ms?: number }).duration_ms;
-      if (typeof duration === "number") {
-        list.push({ key: "duration", text: durationLabel(duration) });
-      }
       const bytes = outputBytes();
       if (bytes > 0) {
         const text = sizeChipText(bytes);

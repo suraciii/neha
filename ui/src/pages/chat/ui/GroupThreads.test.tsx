@@ -657,4 +657,39 @@ describe("Group Thread directory", () => {
     const filter: DirectoryFilter = "waiting";
     expect(filter).toBe("waiting");
   });
+
+  it("suppresses stale live indicators when connectionUncertain without falsely marking active Tasks Not running", () => {
+    const view = directory({
+      threads: [
+        summary("t-wait", "Alpha topic", "u1", "waiting"),
+        summary("t-work", "Beta topic", "u2", "working"),
+        {
+          ...summary("t-queue", "Gamma topic", "u2", "idle"),
+          background: [{ subagent: "s1", title: "Sub", status: "queued", run: "r1" }],
+        } as unknown as ThreadSummary,
+        summary("t-task", "Delta topic", "u2", "idle"),
+      ],
+      tasks: [taskOf("tk-active", "t-task", "in_progress")],
+      waitingByThread: new Map([
+        ["t-wait", { prompt: "Approval needed", bot: "b1", kind: "approval" as const }],
+      ]),
+      codingThread: (id) => (id === "t-work" ? { running: 2, bot: "b1" } : null),
+      processesReady: true,
+      connectionUncertain: true,
+    });
+
+    const text = view.container.textContent ?? "";
+    expect(text).not.toContain("Approval needed");
+    expect(text).not.toContain("Working");
+    expect(text).not.toContain("Queued");
+    expect(text).not.toContain("Not running");
+    for (const button of rowButtons(view)) {
+      const label = button.getAttribute("aria-label") ?? "";
+      expect(label).not.toContain("Approval needed");
+      expect(label).not.toContain("Working");
+      expect(label).not.toContain("Queued");
+      expect(label).not.toContain("Not running");
+      expect(label).not.toContain("coding");
+    }
+  });
 });

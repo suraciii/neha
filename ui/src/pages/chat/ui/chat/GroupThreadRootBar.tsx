@@ -39,6 +39,7 @@ export interface GroupThreadRootBarProps {
   waitingThreadIds?: ReadonlySet<string>;
   rootTask: TaskView | undefined;
   phone: boolean;
+  connectionUncertain?: boolean;
   groupAvatar: (
     author: { kind: "user" | "bot"; id: string } | null | undefined,
   ) => GroupAvatar | null;
@@ -59,13 +60,15 @@ export function GroupThreadRootBar(props: GroupThreadRootBarProps) {
   // summary has not landed yet.
   const showReplies = () =>
     summary() !== undefined && (replyCount() > 0 || props.draft || unread() !== undefined);
-  const waiting = () => props.waiting;
-  const liveCoding = () => props.liveCoding;
+  const uncertain = () => props.connectionUncertain === true;
+  const waiting = () => (uncertain() ? undefined : props.waiting);
+  const liveCoding = () => (uncertain() ? null : props.liveCoding);
   const runningCoding = () => liveCoding()?.running ?? 0;
   const isWaiting = () =>
-    waiting() !== undefined || props.waitingThreadIds?.has(props.message.id) === true;
+    !uncertain() &&
+    (waiting() !== undefined || props.waitingThreadIds?.has(props.message.id) === true);
   const isRunning = () => {
-    if (isWaiting()) return false;
+    if (uncertain() || isWaiting()) return false;
     if (runningCoding() > 0) return true;
     const current = summary();
     return current !== undefined && threadHasLiveWork(current, runningCoding());
