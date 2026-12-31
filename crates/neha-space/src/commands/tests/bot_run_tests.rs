@@ -2414,8 +2414,9 @@ mod approval {
             _ => panic!("expected a lasting first-use card"),
         }
 
-        // A clean OwnerSchedule ProcessEvent wake reaches the scheduled gate
-        // instead of being intercepted with an unconditional Review card.
+        // A clean OwnerSchedule ProcessEvent wake follows the scheduled gate:
+        // Run directly allows it under Standard, while Ask once still asks
+        // with a narrowed Rule card.
         let schedule_work = Id::new();
         {
             let mut state = panel.space.state.write().expect("the Space state");
@@ -2459,20 +2460,18 @@ mod approval {
         }
         panel.set_policy(neha::record::LocalExecutionPolicy::Allow);
         set_mode(&panel, neha::record::ApprovalMode::Standard);
-        match panel
-            .plan_async(
-                neha_loop::tools::PROCESS_WRITE,
-                json!({"session": "bg-1", "input": "y\n"}),
-            )
-            .await
-        {
-            ApprovalPlan::Wait(card) => assert_eq!(
-                card.reason,
-                neha::record::ApprovalReason::Rule,
-                "clean OwnerSchedule ProcessEvent reaches the scheduled Rule gate under Standard"
+        assert!(
+            matches!(
+                panel
+                    .plan_async(
+                        neha_loop::tools::PROCESS_WRITE,
+                        json!({"session": "bg-1", "input": "y\n"}),
+                    )
+                    .await,
+                ApprovalPlan::Allow(_)
             ),
-            _ => panic!("expected scheduled Rule card under Standard"),
-        }
+            "clean OwnerSchedule ProcessEvent runs silently under Standard + Run directly"
+        );
         set_mode(&panel, neha::record::ApprovalMode::NeverAsk);
         assert!(
             matches!(
@@ -2486,6 +2485,32 @@ mod approval {
             ),
             "clean OwnerSchedule ProcessEvent runs silently under NeverAsk + Allow"
         );
+        panel.set_policy(neha::record::LocalExecutionPolicy::AskFirst);
+        set_mode(&panel, neha::record::ApprovalMode::Standard);
+        match panel
+            .plan_async(
+                neha_loop::tools::PROCESS_WRITE,
+                json!({"session": "bg-1", "input": "y\n"}),
+            )
+            .await
+        {
+            ApprovalPlan::Wait(card) => {
+                assert_eq!(
+                    card.reason,
+                    neha::record::ApprovalReason::Rule,
+                    "clean OwnerSchedule ProcessEvent keeps the scheduled Rule card under Standard + Ask once"
+                );
+                assert!(!card.auto_review);
+                assert!(
+                    !matches!(
+                        card.lasting_scope,
+                        Some(neha::record::ApprovalScope::LocalComputer { .. })
+                    ),
+                    "the scheduled Ask once card never offers whole-machine LocalComputer scope"
+                );
+            }
+            _ => panic!("expected scheduled Rule card under Standard + Ask once"),
+        }
     }
 
     /// Records one approval mode for the panel's acting User.
