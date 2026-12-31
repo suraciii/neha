@@ -149,10 +149,11 @@ async fn a_background_process_survives_the_channel_and_a_run_bound_one_does_not(
 }
 
 #[tokio::test]
-async fn background_quotas_hold_per_owner_per_bot_and_in_total() {
+async fn the_background_limit_is_machine_wide_and_leaves_run_sessions_independent() {
     let (_directory, runtime) = workspace();
-    let manager = ProcessManager::new();
-    for index in 0..super::MAX_BACKGROUND_PER_OWNER_PER_BOT {
+    let limit = 4;
+    let manager = ProcessManager::new().with_max_background_per_computer(limit);
+    for index in 0..limit {
         manager
             .start_now(
                 &runtime,
@@ -161,102 +162,82 @@ async fn background_quotas_hold_per_owner_per_bot_and_in_total() {
             .await
             .unwrap_or_else(|error| panic!("owner session {index} starts: {error}"));
     }
+
+    // A single Bot and conversation can fill the whole Computer limit.
     let refused = manager
         .start_now(
             &runtime,
             background("bot-1", "run-1", "owner-1", "sleep 30"),
         )
         .await
-        .expect_err("a session past the per-owner bound is refused");
-    assert!(refused.contains("conversation"), "{refused}");
+        .expect_err("a session past the Computer limit is refused");
+    assert_eq!(
+        refused,
+        format!(
+            "This Computer already has {limit}/{limit} running background processes ({limit} in this conversation). Starts are not queued. Do not sleep or poll in a shell script; stop an unneeded process here with process_stop, or end your turn and call schedule_wake to retry later."
+        )
+    );
     assert!(
-        refused.contains("stop one with process_stop first"),
-        "{refused}"
+        !refused.contains("wait for one to finish") && !refused.contains("Activity -> Computer"),
+        "the refusal must not invite polling or name a missing screen: {refused}"
     );
 
-    // Other members of the same shared Bot still have room. Split across two
-    // owners so we can exercise both `in_conversation == 0` and `> 0` when the
-    // Bot's background bound is reached.
-    let remaining_bg = super::MAX_BACKGROUND_PER_BOT - super::MAX_BACKGROUND_PER_OWNER_PER_BOT;
-    let owner2_count = 2.min(remaining_bg);
-    for _ in 0..owner2_count {
-        manager
-            .start_now(
-                &runtime,
-                background("bot-1", "run-1", "owner-2", "sleep 30"),
-            )
-            .await
-            .expect("owner-2's session starts");
-    }
-    for _ in owner2_count..remaining_bg {
-        manager
-            .start_now(
-                &runtime,
-                background("bot-1", "run-1", "owner-4", "sleep 30"),
-            )
-            .await
-            .expect("owner-4's session starts");
-    }
-    let refused = manager
+    // Another Bot and conversation gets the branch where process_stop here
+    // cannot free a slot.
+    let refused_elsewhere = manager
         .start_now(
             &runtime,
-            background("bot-1", "run-1", "owner-3", "sleep 30"),
+            background("bot-2", "run-2", "owner-2", "sleep 30"),
         )
         .await
-        .expect_err("the Bot's background bound is refused");
-    assert!(refused.contains("background sessions"), "{refused}");
-    assert!(
-        refused.contains("none in this conversation")
-            && refused.contains("Activity -> Computer")
-            && refused.contains("or call schedule_wake to retry later")
-            && !refused.contains("stop one with process_stop first"),
-        "a conversation with zero stoppable sessions must not be told to call process_stop first: {refused}"
+        .expect_err("another Bot crosses the same Computer limit");
+    assert_eq!(
+        refused_elsewhere,
+        format!(
+            "This Computer already has {limit}/{limit} running background processes (none in this conversation, so process_stop here cannot free one). Starts are not queued. Do not sleep, poll, or bypass with '&'/'nohup'/'setsid'; call schedule_wake to retry later, use another available Computer, or tell the User they can stop a process in Activity -> Background processes (or raise the limit in Settings -> Computers)."
+        )
     );
-    let refused_owner2 = manager
-        .start_now(
-            &runtime,
-            background("bot-1", "run-1", "owner-2", "sleep 30"),
-        )
-        .await
-        .expect_err("owner-2 also hits the Bot's background bound");
     assert!(
-        refused_owner2.contains(&format!("{owner2_count} in this conversation"))
-            && refused_owner2.contains("stop one here with process_stop"),
-        "a conversation with stoppable background sessions should be told how many it can stop here: {refused_owner2}"
+        !refused_elsewhere.contains("wait for one to finish")
+            && !refused_elsewhere.contains("Activity -> Computer"),
+        "{refused_elsewhere}"
     );
 
-    // Two of the Bot's slots stay free for its Run-bound sessions.
-    manager
+    // The Run-bound pool is independent of the full background pool: a Bot
+    // may still run its full temporary Run session bound, and the next one is
+    // refused by the Run bound alone.
+    for index in 0..super::MAX_RUN_SESSIONS_PER_BOT {
+        manager
+            .start_now(&runtime, request("bot-1", "run-1", "sleep 30"))
+            .await
+            .unwrap_or_else(|error| panic!("run session {index} starts: {error}"));
+    }
+    let refused_run = manager
         .start_now(&runtime, request("bot-1", "run-1", "sleep 30"))
         .await
-        .expect("a Run-bound session still starts");
-    manager
+        .expect_err("the Run bound refuses a ninth temporary session");
+    assert_eq!(
+        refused_run,
+        format!(
+            "this Bot already runs {run_limit} temporary Run sessions on this Computer ({run_limit} in this Run; stop one here with process_stop or finish reading an exited session first)",
+            run_limit = super::MAX_RUN_SESSIONS_PER_BOT
+        )
+    );
+    let refused_other_run = manager
         .start_now(&runtime, request("bot-1", "run-2", "sleep 30"))
         .await
-        .expect("the second Run-bound session still starts");
-    let refused = manager
-        .start_now(&runtime, request("bot-1", "run-3", "sleep 30"))
+        .expect_err("another Run of the same Bot hits the same Run bound");
+    assert_eq!(
+        refused_other_run,
+        format!(
+            "this Bot already runs {run_limit} temporary Run sessions across other active Runs on this Computer (none in this Run; do not sleep or poll—retry after another Run finishes)",
+            run_limit = super::MAX_RUN_SESSIONS_PER_BOT
+        )
+    );
+    manager
+        .start_now(&runtime, request("bot-2", "run-2", "sleep 30"))
         .await
-        .expect_err("the Bot's total bound is refused");
-    assert!(
-        refused.contains(&format!("{} sessions", super::MAX_SESSIONS_PER_BOT)),
-        "{refused}"
-    );
-    assert!(
-        refused.contains("none in this Run")
-            && refused.contains("check process_list")
-            && !refused.contains("process_stop here cannot free a slot"),
-        "a Run-bound start while background sessions exist must not claim process_stop cannot free a slot: {refused}"
-    );
-    let refused_local = manager
-        .start_now(&runtime, request("bot-1", "run-1", "sleep 30"))
-        .await
-        .expect_err("a Run with an existing session still hits the Bot's total bound");
-    assert!(
-        refused_local.contains("1 in this Run")
-            && refused_local.contains("stop one here with process_stop"),
-        "a Run with a local session should learn it can stop one here: {refused_local}"
-    );
+        .expect("another Bot's Run-bound session starts");
     assert_eq!(manager.shutdown_and_wait().await, 0);
 }
 
@@ -1768,58 +1749,50 @@ async fn a_silent_watch_waits_for_its_deadline_instead_of_polling() {
     assert_eq!(manager.shutdown_and_wait().await, 0);
 }
 
-/// Capacity pressure reclaims the requester's own retained exits, never
-/// another owner's: a wake still inside its retention window must survive.
+/// An exited background process releases its running slot for any owner, while
+/// its retained output stays readable inside the retention pool.
 #[tokio::test]
-async fn capacity_pressure_keeps_another_owners_retained_exit() {
+async fn an_exited_background_process_frees_its_slot_for_any_owner() {
     let (_directory, runtime) = workspace();
-    let manager = ProcessManager::new();
-    let mut running = Vec::new();
-    for _ in 0..super::MAX_BACKGROUND_PER_OWNER_PER_BOT {
-        running.push(
-            manager
-                .start_now(
-                    &runtime,
-                    background("bot-1", "run-1", "owner-1", "sleep 30"),
-                )
-                .await
-                .expect("an owner's session starts"),
-        );
-    }
-    let mut exited = Vec::new();
-    for _ in 0..(super::MAX_BACKGROUND_PER_BOT - super::MAX_BACKGROUND_PER_OWNER_PER_BOT) {
-        exited.push(
-            manager
-                .start_now(
-                    &runtime,
-                    background("bot-1", "run-1", "owner-2", "sleep 0.1"),
-                )
-                .await
-                .expect("another owner's session starts"),
-        );
-    }
-    for started in &exited {
-        wait_for_background_exit(&manager, &started.session).await;
-    }
-    assert_eq!(running.len(), super::MAX_BACKGROUND_PER_OWNER_PER_BOT);
-    // The Bot's background slots are full: one owner's live slots and another's retained exits.
-    let refused = manager
+    let manager = ProcessManager::new().with_max_background_per_computer(2);
+    let running = manager
+        .start_now(
+            &runtime,
+            background("bot-1", "run-1", "owner-1", "sleep 30"),
+        )
+        .await
+        .expect("the running session starts");
+    let exited = manager
+        .start_now(
+            &runtime,
+            background("bot-1", "run-1", "owner-2", "sleep 0.1"),
+        )
+        .await
+        .expect("the exiting session starts");
+    wait_for_background_exit(&manager, &exited.session).await;
+    let started = manager
         .start_now(
             &runtime,
             background("bot-1", "run-1", "owner-3", "sleep 30"),
         )
         .await
-        .expect_err("an unrelated owner's retained exits keep the slots");
-    assert!(refused.contains("background sessions"), "{refused}");
-    // The owner whose own process exited may start again: its own retained
-    // exit yields the slot, so its newest work is not blocked by its wake.
-    manager
-        .start_now(
-            &runtime,
-            background("bot-1", "run-1", "owner-2", "sleep 30"),
-        )
-        .await
-        .expect("its own retained exit yields a slot");
+        .expect("an exited background process frees its slot for any owner");
+    let listed = manager.background_processes();
+    assert!(
+        listed
+            .iter()
+            .any(|info| info.session == running.session && !info.exited)
+    );
+    assert!(
+        listed
+            .iter()
+            .any(|info| info.session == exited.session && info.exited)
+    );
+    assert!(
+        listed
+            .iter()
+            .any(|info| info.session == started.session && !info.exited)
+    );
     assert_eq!(manager.shutdown_and_wait().await, 0);
 }
 /// A reconnect that lands between recording an exit and publishing its

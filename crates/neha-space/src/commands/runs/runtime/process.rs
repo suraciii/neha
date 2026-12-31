@@ -4,6 +4,25 @@
 use super::*;
 use neha_bot::run::wall_clock_final_margin;
 
+/// How many running background processes one member who does not own a shared
+/// Computer may keep on it, across all Conversations and Bots.
+pub(crate) const MAX_SHARED_USER_BACKGROUND_PER_COMPUTER: usize = 8;
+
+/// The refusal when a member who does not own a shared Computer reaches
+/// [`MAX_SHARED_USER_BACKGROUND_PER_COMPUTER`].
+fn shared_user_background_refusal(stoppable_here: usize) -> String {
+    let limit = MAX_SHARED_USER_BACKGROUND_PER_COMPUTER;
+    if stoppable_here > 0 {
+        format!(
+            "You already have {limit}/{limit} running background processes on this shared Computer ({stoppable_here} in this conversation). Starts are not queued. Do not sleep or poll; stop one here with process_stop, or call schedule_wake to retry later."
+        )
+    } else {
+        format!(
+            "You already have {limit}/{limit} running background processes on this shared Computer (none in this conversation, so process_stop here cannot free one). Starts are not queued. Do not sleep, poll, or bypass with '&'/'nohup'/'setsid'; call schedule_wake to retry later, or stop one of your processes in Activity -> Background processes."
+        )
+    }
+}
+
 #[cfg(feature = "test-support")]
 static PROCESS_DISPATCH_PAUSES: neha_record::pause::PauseMap<Id> =
     neha_record::pause::PauseMap::new();
@@ -470,6 +489,18 @@ impl RedactingRuntime<'_> {
                     "this Run has no Conversation to own a background process",
                 );
             };
+            let computer_owner = self
+                .state
+                .read()
+                .ok()
+                .and_then(|state| state.computers.get(&target).map(|view| view.owner));
+            if computer_owner.is_some_and(|owner| self.acting != owner)
+                && let Some(reason) = self
+                    .shared_user_background_refusal(target, &owner_key)
+                    .await
+            {
+                return ActionResult::failed(reason);
+            }
             background_start = Some(BackgroundStart { owner_key, ..start });
         }
         // A recorded background session is addressable only through the exact
@@ -967,6 +998,45 @@ impl RedactingRuntime<'_> {
                 hosted,
             },
         ))
+    }
+
+    /// Enforces the shared-Computer fairness cap for a member who does not own
+    /// the Computer: each such member may run at most
+    /// [`MAX_SHARED_USER_BACKGROUND_PER_COMPUTER`] background processes on one
+    /// shared Computer across all Conversations.
+    ///
+    /// A failed read fails open: the Computer's own machine-wide running limit
+    /// remains the hard cap, and a store hiccup must not block a shared member
+    /// from working.
+    async fn shared_user_background_refusal(&self, target: Id, owner_key: &str) -> Option<String> {
+        let rows = match self.store.background_processes_for_computer(target).await {
+            Ok(rows) => rows,
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::process",
+                    event = "process.shared_user_capacity_read_failed",
+                    computer = %target,
+                    error = %error,
+                    "could not read shared background process capacity; allowing the start"
+                );
+                return None;
+            }
+        };
+        let is_running = |row: &neha_record_sql::store::background::BackgroundProcessRow| {
+            row.status == neha_record_sql::store::background::BackgroundProcessStatus::Running
+        };
+        let user_running = rows
+            .iter()
+            .filter(|row| is_running(row) && row.acting_user_id == self.acting)
+            .count();
+        if user_running < MAX_SHARED_USER_BACKGROUND_PER_COMPUTER {
+            return None;
+        }
+        let stoppable_here = rows
+            .iter()
+            .filter(|row| is_running(row) && row.bot_id == self.bot && row.owner_key == owner_key)
+            .count();
+        Some(shared_user_background_refusal(stoppable_here))
     }
 
     fn run_is_owner_schedule(&self) -> bool {
@@ -1947,17 +2017,23 @@ impl RedactingRuntime<'_> {
             .iter()
             .filter(|info| info.background && !info.exited)
             .count();
+        let computer_owner = self
+            .state
+            .read()
+            .ok()
+            .and_then(|state| state.computers.get(&computer).map(|view| view.owner));
+        let shared_non_owner = computer_owner.is_some_and(|owner| self.acting != owner);
         let capacity = match self.store.background_processes_for_computer(computer).await {
             Ok(rows) => {
                 let mut computer_background = 0;
-                let mut bot_background = 0;
-                for row in rows {
+                let mut user_running = 0;
+                for row in &rows {
                     if row.status
                         == neha_record_sql::store::background::BackgroundProcessStatus::Running
                     {
                         computer_background += 1;
-                        if row.bot_id == self.bot {
-                            bot_background += 1;
+                        if row.acting_user_id == self.acting {
+                            user_running += 1;
                         }
                     }
                 }
@@ -1965,17 +2041,19 @@ impl RedactingRuntime<'_> {
                 if let Some(limit) = listed.computer_background_limit {
                     computer_capacity["limit"] = serde_json::json!(limit);
                 }
-                Some(serde_json::json!({
+                let mut capacity = serde_json::json!({
                     "conversation_background": {
                         "running": conversation_background,
-                        "limit": neha_computer::local::MAX_PROCESS_BACKGROUND_PER_OWNER_PER_BOT,
-                    },
-                    "bot_background": {
-                        "running": bot_background,
-                        "limit": neha_computer::local::MAX_PROCESS_BACKGROUND_PER_BOT,
                     },
                     "computer_background": computer_capacity,
-                }))
+                });
+                if shared_non_owner {
+                    capacity["user_shared_background"] = serde_json::json!({
+                        "running": user_running,
+                        "limit": MAX_SHARED_USER_BACKGROUND_PER_COMPUTER,
+                    });
+                }
+                Some(capacity)
             }
             Err(error) => {
                 tracing::warn!(

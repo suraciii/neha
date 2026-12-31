@@ -1147,7 +1147,7 @@ fn every_tool_has_a_strict_schema() {
             .map(|spec| serde_json::to_string(spec).expect("serializes").len())
             .sum();
         assert!(
-            process_cost <= 3_100,
+            process_cost <= 3_140,
             "process schemas for {target:?} cost {process_cost}"
         );
     }
@@ -3985,7 +3985,7 @@ fn the_process_tools_are_offered_and_bounded() {
         .collect();
     let cost: usize = costs.iter().map(|(_, size)| size).sum();
     assert!(
-        cost <= 3_100,
+        cost <= 3_140,
         "the five process schemas cost {cost} characters: {costs:?}"
     );
     for name in PROCESS_NAMES {

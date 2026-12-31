@@ -214,7 +214,8 @@ pub(super) fn process_specs(shell: ShellTarget) -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: PROCESS_LIST.to_owned(),
-            description: "List Run and background sessions.".to_owned(),
+            description: "List Run and background sessions, plus background process capacity."
+                .to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {},

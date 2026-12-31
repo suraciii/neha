@@ -12,23 +12,24 @@ pub use neha::computer::{
     ProcessReply, ProcessScreen, ProcessSignal, SessionEnded, SessionEvent, WatchFired,
 };
 
-/// How many sessions one Bot may keep on one Computer.
-pub const MAX_SESSIONS_PER_BOT: usize = 14;
-/// How many background sessions one Bot may keep at once.
+/// How many Run-bound sessions one Bot may run on one Computer at once.
 ///
-/// Two of the Bot's slots always stay free for a Run's temporary sessions: a
-/// shared Bot must not let one member's long-lived programs starve the owner's
-/// own commands.
-pub const MAX_BACKGROUND_PER_BOT: usize = 12;
-/// How many background sessions one owner keeps for one Bot.
+/// A Run-bound session ends with its Run and never competes with background
+/// processes for capacity: this internal safety bound stays independent of the
+/// Computer's background process limit and stays above the default number of
+/// parallel Runs and Subagents.
+pub const MAX_RUN_SESSIONS_PER_BOT: usize = 8;
+/// How many exited background processes one Computer keeps for output reads.
 ///
-/// A second, tighter bound: one conversation cannot take every background
-/// slot the Bot has, so another member of the same shared Bot still has room.
-pub const MAX_BACKGROUND_PER_OWNER_PER_BOT: usize = 8;
-/// How many background sessions one Computer may keep across all Bots.
+/// An exited process releases its running slot immediately; its retained
+/// output stays readable for up to [`EXITED_BACKGROUND_RETENTION`] and at most
+/// this many sessions, oldest evicted first.
+pub const MAX_RETAINED_EXITED_BACKGROUND: usize = 64;
+/// How many running background processes one Computer may have across all Bots.
 ///
 /// A machine-wide bound independent of any single Bot, matching the industry
-/// default of 20 and staying above one Bot's own limit of 12.
+/// default of 20. Only running processes count; exited sessions keep their
+/// output in the retention pool without holding a slot.
 pub const DEFAULT_MAX_BACKGROUND_PER_COMPUTER: usize = 20;
 /// The longest a Hosted Computer's background session may run.
 pub const HOSTED_BACKGROUND_MAX_TTL: Duration = Duration::from_secs(2 * 60 * 60);

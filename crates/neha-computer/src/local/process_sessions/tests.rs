@@ -1,7 +1,8 @@
 use super::super::LocalRuntime;
 use super::{
-    Cursors, DEFAULT_MAX_BACKGROUND_PER_COMPUTER, MAX_SESSIONS_PER_BOT, Owner, ProcessListReply,
-    ProcessManager, StartRequest, wait_for_exit, wait_for_pid,
+    Cursors, DEFAULT_MAX_BACKGROUND_PER_COMPUTER, MAX_RETAINED_EXITED_BACKGROUND,
+    MAX_RUN_SESSIONS_PER_BOT, Owner, ProcessListReply, ProcessManager, SessionOwner, StartRequest,
+    wait_for_exit, wait_for_pid,
 };
 use crate::channel::{ProcessReadView, ProcessSignal};
 use std::time::Duration;
@@ -318,7 +319,7 @@ async fn a_session_past_the_bot_limit_is_refused() {
         run: "run-1",
     };
     let mut sessions = Vec::new();
-    for _ in 0..MAX_SESSIONS_PER_BOT {
+    for _ in 0..MAX_RUN_SESSIONS_PER_BOT {
         let reply = manager
             .start_now(
                 &runtime,
@@ -458,13 +459,15 @@ async fn a_computer_background_limit_spans_bots_without_leaking_other_bots() {
         .await
         .expect_err("a third background session crosses the Computer limit");
     assert!(
-        refused.contains("this Computer already runs 2 background sessions across all Bots"),
-        "{refused}"
-    );
-    assert!(
-        refused.contains("none in this conversation")
-            && refused.contains("process_stop")
-            && !refused.contains("stop one with process_stop first"),
+        refused.contains("This Computer already has 2/2 running background processes")
+            && refused.contains("none in this conversation")
+            && refused.contains("Starts are not queued")
+            && refused.contains("Do not sleep")
+            && refused.contains("schedule_wake")
+            && refused.contains("Activity -> Background processes")
+            && refused.contains("Settings -> Computers")
+            && !refused.contains("wait for one to finish")
+            && !refused.contains("Activity -> Computer"),
         "{refused}"
     );
     for leaked in [
@@ -474,7 +477,7 @@ async fn a_computer_background_limit_spans_bots_without_leaking_other_bots() {
         "owner-beta",
         "alpha-secret",
         "beta-secret",
-        "sleep",
+        "sleep 30",
         first.session.as_str(),
     ] {
         assert!(
@@ -491,9 +494,9 @@ async fn a_computer_background_limit_spans_bots_without_leaking_other_bots() {
 }
 
 #[tokio::test]
-async fn the_computer_background_limit_reclaims_only_the_requesters_exited_background() {
+async fn an_exited_background_process_releases_its_slot_and_keeps_its_output_readable() {
     let (_directory, runtime) = workspace();
-    let manager = ProcessManager::new().with_max_background_per_computer(2);
+    let manager = ProcessManager::new().with_max_background_per_computer(1);
     let exited = manager
         .start_now(
             &runtime,
@@ -501,13 +504,16 @@ async fn the_computer_background_limit_reclaims_only_the_requesters_exited_backg
                 "bot-alpha",
                 "run-alpha",
                 "owner-alpha",
-                "sleep 0.1",
+                "printf 'alpha-exited-output'",
                 Some("alpha-secret-label"),
             ),
         )
         .await
         .expect("the first Bot's background session starts");
     wait_for_background_exit(&manager, &exited.session).await;
+
+    // The exited process released its running slot immediately: another Bot
+    // starts at the same limit without waiting for the retention window.
     manager
         .start_now(
             &runtime,
@@ -520,37 +526,45 @@ async fn the_computer_background_limit_reclaims_only_the_requesters_exited_backg
             ),
         )
         .await
-        .expect("the second Bot's background session starts");
+        .expect("an exited background process releases its running slot");
 
-    // The retained exit belongs to another Bot, so it keeps its slot and its
-    // wake window: a third Bot is refused and the exited session is untouched.
     let refused = manager
         .start_now(
             &runtime,
             background_request("bot-gamma", "run-gamma", "owner-gamma", "sleep 30", None),
         )
         .await
-        .expect_err("another Bot's retained exit is not reclaimed");
-    assert!(
-        refused.contains("across all Bots"),
-        "the whole-Computer refusal is reported: {refused}"
+        .expect_err("the running background process still holds the slot");
+    assert_eq!(
+        refused,
+        "This Computer already has 1/1 running background processes (none in this conversation, so process_stop here cannot free one). Starts are not queued. Do not sleep, poll, or bypass with '&'/'nohup'/'setsid'; call schedule_wake to retry later, use another available Computer, or tell the User they can stop a process in Activity -> Background processes (or raise the limit in Settings -> Computers)."
     );
+
+    // The exited session's output stays readable while it is retained.
+    let owner = SessionOwner::Background {
+        bot: "bot-alpha",
+        owner_key: "owner-alpha",
+    };
+    let reply = manager
+        .read(
+            owner,
+            &exited.session,
+            Cursors::default(),
+            Duration::ZERO,
+            false,
+            ProcessReadView::Stream,
+            None,
+        )
+        .await
+        .expect("the exited session's output stays readable");
+    assert_eq!(reply.stdout.text, "alpha-exited-output");
     assert!(
         manager
             .background_processes()
             .iter()
-            .any(|info| info.session == exited.session),
-        "another Bot's retained exit survives capacity pressure"
+            .any(|info| info.session == exited.session && info.exited),
+        "the exited session stays listed for output reads"
     );
-
-    // The requester's own retained exit yields its slot.
-    manager
-        .start_now(
-            &runtime,
-            background_request("bot-alpha", "run-alpha", "owner-alpha", "sleep 30", None),
-        )
-        .await
-        .expect("the requester's own exited background yields its slot");
     assert_eq!(manager.shutdown_and_wait().await, 0);
 }
 
@@ -572,7 +586,10 @@ async fn the_computer_background_limit_never_blocks_a_run_bound_session() {
         )
         .await
         .expect_err("another background session crosses the Computer limit");
-    assert!(refused.contains("across all Bots"), "{refused}");
+    assert!(
+        refused.contains("This Computer already has 1/1 running background processes"),
+        "{refused}"
+    );
 
     manager
         .start_now(
@@ -597,6 +614,110 @@ async fn the_computer_background_limit_never_blocks_a_run_bound_session() {
         )
         .await
         .expect("a Run-bound session is not blocked by the background cap");
+    assert_eq!(manager.shutdown_and_wait().await, 0);
+}
+
+#[tokio::test]
+async fn exited_background_retention_evicts_the_oldest_beyond_the_lru_cap() {
+    let (directory, runtime) = workspace();
+    let manager = ProcessManager::new();
+
+    // One old exit held between recording its exit and publishing its wake:
+    // eviction must skip it while `exit_pending` is set.
+    let pending = manager
+        .start_now(
+            &runtime,
+            background_request(
+                "bot-pending",
+                "run-pending",
+                "owner-pending",
+                "while [ ! -f ready ]; do sleep 0.01; done; printf 'pending-output'",
+                None,
+            ),
+        )
+        .await
+        .expect("the pending-exit session starts");
+    let (reached, release) = manager.pause_exit_publish_for_test(&pending.session);
+    let reached = reached.notified();
+    tokio::pin!(reached);
+    reached.as_mut().enable();
+    std::fs::write(directory.path().join("ready"), b"go").expect("release the command");
+    tokio::time::timeout(Duration::from_secs(10), reached)
+        .await
+        .expect("the exit pauses before publishing");
+
+    // One committed start whose answer was never queued stays protected as
+    // unanswered.
+    let mut unanswered_ticket = manager
+        .reserve_background_start("bot-unanswered", "run-unanswered", "owner-unanswered", None)
+        .expect("the unanswered start reserves");
+    let unanswered = manager
+        .start(
+            &mut unanswered_ticket,
+            &runtime,
+            background_request(
+                "bot-unanswered",
+                "run-unanswered",
+                "owner-unanswered",
+                "printf 'unanswered-output'",
+                None,
+            ),
+        )
+        .await
+        .expect("the unanswered start commits");
+    wait_for_background_exit(&manager, &unanswered.session).await;
+
+    // Fill the evictable pool past its cap; the oldest ordinary exit yields.
+    let mut exited = Vec::new();
+    for index in 0..=MAX_RETAINED_EXITED_BACKGROUND {
+        let started = manager
+            .start_now(
+                &runtime,
+                background_request(
+                    "bot-retained",
+                    "run-retained",
+                    "owner-retained",
+                    "true",
+                    None,
+                ),
+            )
+            .await
+            .unwrap_or_else(|error| panic!("retained session {index} starts: {error}"));
+        wait_for_background_exit(&manager, &started.session).await;
+        exited.push(started.session);
+    }
+    assert_eq!(exited.len(), MAX_RETAINED_EXITED_BACKGROUND + 1);
+
+    manager.reclaim_expired_background();
+    let listed: Vec<String> = manager
+        .background_processes()
+        .into_iter()
+        .map(|info| info.session)
+        .collect();
+    assert!(
+        !listed.contains(&exited[0]),
+        "the oldest exited background session is evicted beyond the LRU cap"
+    );
+    assert!(
+        listed.contains(&exited[1]) && listed.contains(exited.last().unwrap()),
+        "the newest retained exits stay readable"
+    );
+    assert!(
+        listed.contains(&pending.session),
+        "a session with an unpublished exit event is never evicted"
+    );
+    assert!(
+        listed.contains(&unanswered.session),
+        "a committed start whose answer is still owed is never evicted"
+    );
+    assert_eq!(
+        listed.len(),
+        MAX_RETAINED_EXITED_BACKGROUND + 2,
+        "the protected records do not count toward the evictable pool"
+    );
+
+    release.notify_one();
+    drop(unanswered_ticket);
     assert_eq!(manager.shutdown_and_wait().await, 0);
 }
 
@@ -1085,7 +1206,7 @@ async fn finished_sessions_are_reclaimed_before_the_limit_is_judged() {
         bot: "bot-1",
         run: "run-1",
     };
-    for _ in 0..MAX_SESSIONS_PER_BOT {
+    for _ in 0..MAX_RUN_SESSIONS_PER_BOT {
         manager
             .start_now(
                 &runtime,
@@ -1113,7 +1234,7 @@ async fn finished_sessions_are_reclaimed_before_the_limit_is_judged() {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
     loop {
         let listed = manager.list(owner).await.sessions;
-        if listed.len() == MAX_SESSIONS_PER_BOT && listed.iter().all(|info| info.exited) {
+        if listed.len() == MAX_RUN_SESSIONS_PER_BOT && listed.iter().all(|info| info.exited) {
             break;
         }
         assert!(
