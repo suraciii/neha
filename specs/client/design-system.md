@@ -29,7 +29,8 @@ Neha is a quiet daily workspace for non-technical users and builders alike—clo
 - **Message and code presentation**: One-to-one Chats start-align Bot replies and end-align ink User bubbles without tails or borders; Group streams use soft neutral bubbles with pictures outside. Code blocks keep a monochrome paper-and-ink base without rainbow themes, allowing semantic diff add/remove highlights and muted ink comments.
 - **Restrained surfaces**: Keep light and dark themes perceptually equivalent, and never nest cards or place uppercase kickers above headings. Elevated surfaces own their hairline edge via ring-shadows without stacking separate borders, and keep high-contrast outlines in forced-colors mode.
 - **Bilingual typography**: Keep CJK letter-spacing closed with generous line-height, and cap interface weights at semibold. Use monospace strictly for code, commands, URLs, and machine data, with tabular figures for metrics and timestamps.
-- **Purposeful motion and cross-shell parity**: Motion explains state changes only, with the desktop welcome die as the single brand exception; Bot roster avatars stay still while active headers MAY animate. Desktop and Android shells MUST mirror core palette, blue focus, bundled typography, control radii, and persistent-error rules while respecting native OS conventions for trays, edit menus, notifications, and system Back.
+- **Purposeful motion**: Motion explains state changes only; the desktop welcome die is the single brand exception. Bot roster avatars stay still, except the owner's Primary Bot portrait on the home roster (at least 72 px, one per page), which MAY move gently only while working.
+- **Cross-shell parity**: Active headers MAY animate. Desktop and Android shells MUST mirror core palette, blue focus, bundled typography, control radii, and persistent-error rules while respecting native OS conventions for trays, edit menus, notifications, and system Back.
 
 ## User stories
 

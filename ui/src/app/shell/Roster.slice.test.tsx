@@ -745,6 +745,137 @@ describe("Roster Bot rows, states, and Primary Bot peek", () => {
     expect(avatarElement(scout).className).toContain("bav--waiting");
   });
 
+  it("gives the owner's Primary Bot working motion from the running tone, even while unread or drafting", () => {
+    const fake = createFakeSpace();
+    const { space } = fake;
+    const primary = { ...space.bot, primary: true };
+    const { view, setState } = mountRoster({
+      bots: [primary, space.otherBot],
+      chats: [space.chat, space.otherChat],
+      activeChat: space.chat,
+      statuses: { h1: "working", h2: "working" },
+    });
+    const primaryRow = botRow(view.container, "b1");
+    const ordinaryRow = botRow(view.container, "b2");
+    expect(avatarElement(primaryRow).getAttribute("data-avatar-motion")).toBe("roster-work");
+    expect(avatarElement(primaryRow).className).toContain("bav--working");
+    // Only the owner's Primary Bot is a moving stage; an ordinary working row stays still.
+    expect(avatarElement(ordinaryRow).getAttribute("data-avatar-motion")).toBeNull();
+    expect(avatarElement(ordinaryRow).className).toContain("bav--working");
+
+    // Unread + progress keep the working motion and the unread corner dot.
+    flush(() =>
+      setState((draft) => {
+        draft.unread = { h1: true };
+        draft.progress = { h1: { done: 1, total: 3 } };
+      }),
+    );
+    expect(botStateText(primaryRow)).toBe("Working 1/3");
+    expect(primaryRow.querySelector('[data-roster-state="working"]')).toBeTruthy();
+    expect(avatarElement(primaryRow).className).toContain("bav--unread");
+    expect(avatarElement(primaryRow).getAttribute("data-avatar-motion")).toBe("roster-work");
+
+    // A draft replaces only the text line; the running fact keeps the motion.
+    flush(() =>
+      setState((draft) => {
+        draft.drafts = { h1: "half typed" };
+      }),
+    );
+    expect(primaryRow.textContent).toContain("half typed");
+    expect(avatarElement(primaryRow).getAttribute("data-avatar-motion")).toBe("roster-work");
+  });
+
+  it("drops the Primary Bot's working motion when waiting takes over", () => {
+    const fake = createFakeSpace();
+    const { space } = fake;
+    const primary = { ...space.bot, primary: true };
+    const { view, setState } = mountRoster({
+      bots: [primary],
+      chats: [space.chat],
+      activeChat: space.chat,
+      statuses: { h1: "working" },
+    });
+    const row = botRow(view.container, "b1");
+    expect(avatarElement(row).getAttribute("data-avatar-motion")).toBe("roster-work");
+
+    flush(() =>
+      setState((draft) => {
+        draft.statuses = { h1: "waiting" };
+        draft.attention = [approvalEntry(space.chat, "Scout", "r2", "printf hi > a.txt")];
+      }),
+    );
+    expect(botStateText(row)).toContain("Waiting");
+    expect(avatarElement(row).getAttribute("data-avatar-motion")).toBeNull();
+    expect(avatarElement(row).className).toContain("bav--waiting");
+  });
+
+  it("does not request working motion while the connection is uncertain", () => {
+    const fake = createFakeSpace();
+    const { space } = fake;
+    const primary = { ...space.bot, primary: true };
+    const { view } = mountRoster({
+      bots: [primary],
+      chats: [space.chat],
+      activeChat: space.chat,
+      statuses: { h1: "working" },
+      connectionUncertain: true,
+    });
+    const uncertainRow = botRow(view.container, "b1");
+    expect(avatarElement(uncertainRow).getAttribute("data-avatar-motion")).toBeNull();
+    expect(uncertainRow.querySelector('[data-roster-state="working"]')).toBeNull();
+  });
+
+  it("does not request working motion for a background preview with the same working text", () => {
+    const fake = createFakeSpace();
+    const { space } = fake;
+    const primary = { ...space.bot, primary: true };
+    const backgroundChat = {
+      ...space.chat,
+      background: [{ subagent: "s1", title: "Research", status: "running", run: "sub1" }],
+    } as Chat;
+    const { view } = mountRoster({
+      bots: [primary],
+      chats: [backgroundChat],
+      activeChat: space.chat,
+      statuses: { h1: "idle" },
+    });
+    const backgroundRow = botRow(view.container, "b1");
+    expect(backgroundRow.textContent).toContain("Working");
+    expect(backgroundRow.querySelector("[data-roster-state]")).toBeNull();
+    expect(avatarElement(backgroundRow).getAttribute("data-avatar-motion")).toBeNull();
+  });
+
+  it("does not request working motion for a non-owner Primary Bot", () => {
+    const fake = createFakeSpace();
+    const { space } = fake;
+    const foreignPrimary = { ...space.otherBot, primary: true, owner: "u2" };
+    const { view } = mountRoster({
+      bots: [foreignPrimary],
+      chats: [space.otherChat],
+      activeChat: space.otherChat,
+      statuses: { h2: "working" },
+    });
+    expect(
+      avatarElement(botRow(view.container, "b2")).getAttribute("data-avatar-motion"),
+    ).toBeNull();
+  });
+
+  it("does not request working motion in a collapsed rail", () => {
+    const fake = createFakeSpace();
+    const { space } = fake;
+    const primary = { ...space.bot, primary: true };
+    const { view } = mountRoster({
+      bots: [primary],
+      chats: [space.chat],
+      activeChat: space.chat,
+      statuses: { h1: "working" },
+      collapsed: true,
+    });
+    expect(
+      avatarElement(botRow(view.container, "b1")).getAttribute("data-avatar-motion"),
+    ).toBeNull();
+  });
+
   it("names a waiting credential request in the row", () => {
     const fake = createFakeSpace();
     const { space } = fake;

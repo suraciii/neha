@@ -1066,6 +1066,11 @@ export default function ActivityCard(props: ActivityCardProps) {
 
   const botState = () =>
     props.failed ? "blocked" : props.stopped ? "idle" : working() ? "working" : "idle";
+  const avatarPose = (): "still" | "front" => {
+    const engine = props.botPicture?.engine;
+    if (engine === "cat_coats" || engine === "cat_ears") return "still";
+    return working() ? "front" : "still";
+  };
   const summaryTitle = () =>
     props.voiceJobline && props.jobline && working() ? t("runDetails.viewProcess") : title();
 
@@ -1078,7 +1083,7 @@ export default function ActivityCard(props: ActivityCardProps) {
             name={props.botName}
             picture={props.botPicture}
             state={botState()}
-            pose={working() ? "front" : "still"}
+            pose={avatarPose()}
             showDot={false}
             size="sm"
           />

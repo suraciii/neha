@@ -319,7 +319,7 @@ function renderExpression(series: CatSeries, n: number, ink: string, v: CatPose)
         const h = bh * openness;
         const rx = Math.min(h / 2, w / 2);
         glyphs.push(
-          `<g transform="${transform}"><rect x="${fmt(-w / 2)}" y="${fmt(-h / 2)}" width="${fmt(w)}" height="${fmt(h)}" rx="${fmt(rx)}" fill="var(--bav-eye)" /></g>`,
+          `<g data-cat-eye transform="${transform}"><rect x="${fmt(-w / 2)}" y="${fmt(-h / 2)}" width="${fmt(w)}" height="${fmt(h)}" rx="${fmt(rx)}" fill="var(--bav-eye)" /></g>`,
         );
       } else {
         const bright = SERIES_B_BRIGHT_EYES[n];
@@ -330,14 +330,14 @@ function renderExpression(series: CatSeries, n: number, ink: string, v: CatPose)
           const pupilX = v.lookx * 0.27 + (n === 2 || n === 8 ? -3.4 : 2.6) * (1 - active);
           const pupilY = (-1.4 + v.looky * 0.15) * openness;
           glyphs.push(
-            `<g transform="${transform}">` +
+            `<g data-cat-eye transform="${transform}">` +
               `<ellipse cx="0" cy="0" rx="${fmt(w)}" ry="${fmt(h * openness)}" fill="${iris}" />` +
               `<ellipse cx="${fmt(pupilX)}" cy="${fmt(pupilY)}" rx="${fmt(w * 0.53)}" ry="${fmt(h * 0.66 * openness)}" fill="#292632" />` +
               `</g>`,
           );
         } else {
           glyphs.push(
-            `<g transform="${transform}"><ellipse cx="0" cy="0" rx="${fmt(bw / 2)}" ry="${fmt((bh * openness) / 2)}" fill="${ink}" /></g>`,
+            `<g data-cat-eye transform="${transform}"><ellipse cx="0" cy="0" rx="${fmt(bw / 2)}" ry="${fmt((bh * openness) / 2)}" fill="${ink}" /></g>`,
           );
         }
       }
@@ -347,7 +347,7 @@ function renderExpression(series: CatSeries, n: number, ink: string, v: CatPose)
       const sw = Math.abs(amp) > 4 ? (isA ? 15.5 : 8.2) : isA ? 9.7 : 6.6;
       const d = `M${fmt(-span)} ${fmt(amp * 0.43)} Q0 ${fmt(-amp * 1.46)} ${fmt(span)} ${fmt(amp * 0.43)}`;
       glyphs.push(
-        `<g transform="${transform}"><path d="${d}" fill="none" stroke="${eyeTint}" stroke-width="${fmt(sw)}" stroke-linecap="round" stroke-linejoin="round" /></g>`,
+        `<g data-cat-eye transform="${transform}"><path d="${d}" fill="none" stroke="${eyeTint}" stroke-width="${fmt(sw)}" stroke-linecap="round" stroke-linejoin="round" /></g>`,
       );
     }
   }
@@ -497,7 +497,7 @@ export function renderCatSvg(
   }
 
   headParts.push(renderExpression(series, n, ink, v));
-  const headGroup = `<g transform="${headTransform}" fill="${base}" stroke-linecap="round" stroke-linejoin="round">${headParts.join("")}</g>`;
+  const headGroup = `<g data-cat-head transform="${headTransform}" fill="${base}" stroke-linecap="round" stroke-linejoin="round">${headParts.join("")}</g>`;
 
   const hasFeet = pawFeet >= 0.001;
   const hasPaw = v.paw >= 0.001;
@@ -507,9 +507,9 @@ export function renderCatSvg(
     const overlays: string[] = [];
     if (hasFeet) {
       const padFill = SERIES_B_PAW_PADS[n - 1] ?? "#FFF8E8";
-      for (const tf of feetTransforms(pawFeet, v.tapL, v.tapR)) {
+      for (const [footIndex, tf] of feetTransforms(pawFeet, v.tapL, v.tapR).entries()) {
         overlays.push(
-          `<g data-cat-feet transform="${tf}">` +
+          `<g data-cat-feet data-cat-foot="${footIndex === 0 ? "left" : "right"}" transform="${tf}">` +
             `<path d="${PAW_B_VISIBLE_FEET}" fill="${padFill}" stroke="${ink}" stroke-width="7.4" stroke-linecap="round" stroke-linejoin="round" />` +
             `<path d="M-10 20V10M10 20V10" fill="none" stroke="${ink}" stroke-width="5.2" stroke-linecap="round" stroke-linejoin="round" />` +
             `</g>`,
@@ -532,12 +532,13 @@ export function renderCatSvg(
     const maskCutouts: string[] = [];
     const visiblePaws: string[] = [];
     if (hasFeet) {
-      for (const tf of feetTransforms(pawFeet, v.tapL, v.tapR)) {
+      for (const [footIndex, tf] of feetTransforms(pawFeet, v.tapL, v.tapR).entries()) {
+        const side = footIndex === 0 ? "left" : "right";
         maskCutouts.push(
-          `<g transform="${tf}"><path d="${PAW_A_MASK_FEET}" fill="black" stroke="none" /></g>`,
+          `<g data-cat-foot-cutout="${side}" transform="${tf}"><path d="${PAW_A_MASK_FEET}" fill="black" stroke="none" /></g>`,
         );
         visiblePaws.push(
-          `<g data-cat-feet transform="${tf}"><path d="${PAW_A_VISIBLE_FEET}" fill="var(--bav-fill)" stroke="none" /></g>`,
+          `<g data-cat-feet data-cat-foot="${side}" transform="${tf}"><path d="${PAW_A_VISIBLE_FEET}" fill="var(--bav-fill)" stroke="none" /></g>`,
         );
       }
     }

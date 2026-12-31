@@ -99,4 +99,10 @@ export {
   isBotColour,
   pictureColour,
 } from "./palette";
-export type { BotAvatarChatCue, BotAvatarProps, BotSize, BotState } from "./types";
+export type {
+  BotAvatarChatCue,
+  BotAvatarMotion,
+  BotAvatarProps,
+  BotSize,
+  BotState,
+} from "./types";

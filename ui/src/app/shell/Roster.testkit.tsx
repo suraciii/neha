@@ -56,6 +56,8 @@ export interface FlatRosterProps {
   drafts?: Record<string, string>;
   // What each Chat is doing right now, from the Space and the record's events.
   statuses: Record<string, ChatStatus>;
+  // Offline or disconnected long enough that live work must not be claimed.
+  connectionUncertain?: boolean;
   // A shell-owned note above the list, such as the home-screen hint a phone
   // gets after its first browser connect.
   homeBanner?: JSX.Element;
@@ -254,6 +256,10 @@ export function rosterPorts(props: FlatRosterProps): RosterPorts {
       previews: () => props.previews,
       drafts: () => props.drafts,
       statuses: () => props.statuses,
+      connectionUncertain:
+        props.connectionUncertain === undefined
+          ? undefined
+          : () => props.connectionUncertain === true,
       progress: () => props.progress,
       groupStatuses: () => props.groupStatuses,
       groupProgress: () => props.groupProgress,
