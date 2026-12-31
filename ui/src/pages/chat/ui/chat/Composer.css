@@ -30,6 +30,10 @@
     line-height: 1.4;
   }
 
+  .composer__queue-cancel {
+    margin-inline-start: auto;
+  }
+
   /* The wait or queue notice and the followed count share one quiet row. */
 
   .composer__status {

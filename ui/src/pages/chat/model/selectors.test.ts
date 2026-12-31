@@ -23,6 +23,8 @@ import {
   isUnfinished,
   newestRequestRun,
   ownGroupRun,
+  queuedCancelTarget,
+  stopTargetRun,
 } from "./selectors";
 import { type ChatState, emptyChatState } from "./store";
 
@@ -291,7 +293,7 @@ describe("chat selectors", () => {
         setActivity(activity("r1"));
         flush();
 
-        expect(shown()).toEqual({ activity: null, canStop: false, step: "queued" });
+        expect(shown()).toEqual({ activity: null, canStop: true, step: "queued" });
         expect(selectors.shownActivities()).toEqual([]);
 
         setChatState((draft) => {
@@ -336,6 +338,44 @@ describe("chat selectors", () => {
         expect(selectors.shownActivities().map((entry) => entry.run)).toEqual(["r1", "r2"]);
       },
     );
+  });
+
+  it("separates the main Stop target from the queued cancel target", () => {
+    inRoot(
+      () =>
+        setup({
+          activeChat: chat("h1", { status: "working", active_run: "q1" }),
+          runs: { h1: { active: { q1: "queued" }, last: null } },
+        }),
+      ({ selectors, setFollowed }) => {
+        setFollowed({ run: "q1", step: "queued" });
+        flush();
+        expect(selectors.canStop()).toBe(true);
+        expect(selectors.queuedCancelTarget()).toBe("q1");
+      },
+    );
+    const runs: ChatState["runs"] = {
+      h1: { active: { pred: "running", q1: "queued" }, last: null },
+    };
+    const followed = { run: "q1", step: "queued" as const };
+    const base = {
+      chatId: "h1",
+      activeChat: chat("h1"),
+      activeGroup: null,
+      runs,
+      followed,
+      isSubagentRun: () => false,
+    };
+    expect(stopTargetRun({ ...base, workingPredecessor: "pred" })).toBe("pred");
+    expect(queuedCancelTarget({ chatId: "h1", runs, followed })).toBe("q1");
+    expect(stopTargetRun({ ...base, workingPredecessor: null })).toBe("q1");
+    expect(
+      queuedCancelTarget({
+        chatId: "h1",
+        runs,
+        followed: { run: "pred", step: "running" },
+      }),
+    ).toBeNull();
   });
 
   it("lists each waiting request once and counts waiting Bots once", () => {

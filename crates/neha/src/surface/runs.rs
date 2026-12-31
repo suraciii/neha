@@ -85,6 +85,24 @@ pub struct RunListResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub next_cursor: Option<Seq>,
+    /// The named Bot's live main concurrency occupancy, when the list names
+    /// one Bot and the caller may use it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub concurrency: Option<BotConcurrency>,
+}
+
+/// One Bot's live main Run concurrency occupancy, scoped to what the caller
+/// may read.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct BotConcurrency {
+    /// Main Runs executing now.
+    pub active_main: u32,
+    /// Main Runs waiting in their lanes' queues.
+    pub queued_main: u32,
+    /// The effective per-Bot main Run limit.
+    pub effective_limit: u32,
 }
 
 /// One Run as a list or a details header reports it.
@@ -213,6 +231,11 @@ pub struct RunTraceResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub position: Option<u32>,
+    /// Whether it is queued at place 1 because the Bot already executes
+    /// `max_concurrent_runs_per_bot` Runs in other Conversations.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub busy_elsewhere: Option<bool>,
     /// The approval it waits on, while that approval is undecided.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]

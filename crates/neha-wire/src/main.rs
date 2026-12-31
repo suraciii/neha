@@ -416,6 +416,7 @@ fn main() {
         neha::surface::RunItemTarget,
         neha::surface::RunList,
         neha::surface::RunListItem,
+        neha::surface::BotConcurrency,
         neha::surface::RunListResult,
         neha::surface::RunCreatedBot,
         neha::surface::RunSummary,

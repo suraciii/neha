@@ -319,6 +319,10 @@ export interface Overrides {
   stopping?: boolean;
   screenOpen?: boolean;
   onStop?: () => void;
+  queue?: ChatViewProps["queue"];
+  queuedOnly?: boolean;
+  connectionUncertain?: boolean;
+  onCancelQueued?: () => void;
   activity?: ChatViewProps["activity"];
   activities?: ChatViewProps["activities"];
   onOpenRun?: ChatViewProps["onOpenRun"];
@@ -422,7 +426,9 @@ export function view(overrides: Overrides = {}) {
     submitting: false,
     status: overrides.status ?? ("idle" as ChatStatus),
     inFlightMode: overrides.inFlightMode ?? ("steer" as const),
-    queue: null,
+    queue: overrides.queue ?? null,
+    queuedOnly: overrides.queuedOnly ?? false,
+    connectionUncertain: overrides.connectionUncertain,
     busy: overrides.busy ?? false,
     canStop: overrides.canStop ?? false,
     background: overrides.background,
@@ -433,6 +439,7 @@ export function view(overrides: Overrides = {}) {
     onRetryWorkStop: overrides.onRetryWorkStop,
     stopping: overrides.stopping ?? false,
     onStop: overrides.onStop ?? (() => undefined),
+    onCancelQueued: overrides.onCancelQueued,
     activity: overrides.activity ?? null,
     activities: overrides.activities,
     onOpenRun: overrides.onOpenRun,

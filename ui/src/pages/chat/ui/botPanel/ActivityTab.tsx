@@ -1,5 +1,13 @@
 import { type Accessor, createEffect, createSignal, For, onCleanup, Show } from "solid-js";
-import type { Bot, ChatStatus, Commands, Computer, RunActivity, RunListItem } from "@/shared/api";
+import type {
+  Bot,
+  ChatStatus,
+  Commands,
+  Computer,
+  RunActivity,
+  RunListItem,
+  RunListResult,
+} from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
 import { dateTimeLabel, durationLabel } from "@/shared/lib/format";
 import { toolDisplayName } from "@/shared/lib/tools";
@@ -87,6 +95,7 @@ export default function ActivityTab(props: ActivityTabProps) {
   );
   const [recentRuns, setRecentRuns] = createSignal<RunListItem[]>([]);
   const [recentCursor, setRecentCursor] = createSignal<string | null>(null);
+  const [concurrency, setConcurrency] = createSignal<RunListResult["concurrency"] | null>(null);
   let recentGeneration = 0;
 
   async function readRecentRuns(bot: string, before: string | null) {
@@ -105,9 +114,13 @@ export default function ActivityTab(props: ActivityTabProps) {
         return [...kept, ...answer.runs.filter((entry) => !seen.has(entry.run))];
       });
       setRecentCursor(answer.next_cursor ?? null);
+      setConcurrency(answer.concurrency ?? null);
       setRecentState("ready");
     } catch {
-      if (generation === recentGeneration) setRecentState("failed");
+      if (generation === recentGeneration) {
+        if (before === null) setConcurrency(null);
+        setRecentState("failed");
+      }
     }
   }
 
@@ -117,6 +130,7 @@ export default function ActivityTab(props: ActivityTabProps) {
       recentGeneration += 1;
       setRecentRuns([]);
       setRecentCursor(null);
+      setConcurrency(null);
       setRecentState("idle");
       if (active && bot !== "") void readRecentRuns(bot, null);
     },
@@ -174,6 +188,26 @@ export default function ActivityTab(props: ActivityTabProps) {
           <Row label={t("bot.activity.status")}>
             <span class={`bot-status bot-status--${props.status()}`}>{runStatus()}</span>
           </Row>
+          <Show when={concurrency()}>
+            {(current) => (
+              <Show when={current().active_main > 0 || current().queued_main > 0}>
+                <Row label={t("bot.activity.concurrency")}>
+                  <span class="bot-activity__concurrency">
+                    {current().queued_main > 0
+                      ? t("bot.activity.concurrency.queued", {
+                          active: current().active_main,
+                          limit: current().effective_limit,
+                          count: current().queued_main,
+                        })
+                      : t("bot.activity.concurrency.value", {
+                          active: current().active_main,
+                          limit: current().effective_limit,
+                        })}
+                  </span>
+                </Row>
+              </Show>
+            )}
+          </Show>
           <Row label={t("bot.activity.computer")}>
             <span>
               {props.computer()?.space

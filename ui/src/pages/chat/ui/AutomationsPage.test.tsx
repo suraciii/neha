@@ -1204,3 +1204,113 @@ describe("AutomationsPage notification prompt", () => {
     );
   });
 });
+
+describe("AutomationsPage throttled concurrency link", () => {
+  function menuItem(label: string): HTMLButtonElement {
+    const item = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(
+      (candidate) => candidate.textContent?.trim() === label,
+    );
+    if (!item) throw new Error(`no menu item ${label}`);
+    return item;
+  }
+
+  it("offers an owner a quiet concurrency settings link from a throttled firing without disturbing the push prompt", async () => {
+    const push = pushController({
+      state: "loading",
+      onInitialise: (setState) => setState("off"),
+    });
+    const { commands: transport } = commands((name) => {
+      if (name === "automation_list") return [work()];
+      if (name === "space_settings") return { automations_paused: false };
+      if (name === "automation_history") {
+        return [
+          {
+            scheduled_at: "2026-01-01T00:05:00Z",
+            fired_at: "2026-01-01T00:05:01Z",
+            outcome: { kind: "skipped", reason: "throttled" },
+          },
+        ];
+      }
+      return {};
+    });
+    const onOpenConcurrencySettings = vi.fn();
+    const view = render(() => (
+      <AutomationsPage
+        open
+        commands={transport}
+        bots={[bot]}
+        account={admin}
+        onOpenConcurrencySettings={onOpenConcurrencySettings}
+        onOpenBot={() => {}}
+        onCompose={() => {}}
+        onBack={() => {}}
+        devicePush={push.controller}
+        mutesLoaded
+      />
+    ));
+    await waitFor(() => expect(view.getByText(t("notify.prompt.automations.title"))).toBeTruthy());
+    flush(() =>
+      fireEvent.click(
+        view.getByRole("button", { name: t("notify.rowMenu", { name: "every morning" }) }),
+      ),
+    );
+    await waitFor(() => expect(document.querySelector('[role="menuitem"]')).toBeTruthy());
+    flush(() => fireEvent.click(menuItem(t("bot.automation.action.history"))));
+    const history = () =>
+      view.container.querySelector<HTMLElement>('[data-automations-history="w1"]');
+    await waitFor(() =>
+      expect(history()?.textContent).toContain("Skipped because the Space's run limit was reached"),
+    );
+    const adjust = within(history()!).getByRole("button", {
+      name: "Adjust concurrency limits",
+    });
+    flush(() => fireEvent.click(adjust));
+    expect(onOpenConcurrencySettings).toHaveBeenCalledTimes(1);
+    expect(view.getByText(t("notify.prompt.automations.title"))).toBeTruthy();
+  });
+
+  it("does not offer the link to a member", async () => {
+    const { commands: transport } = commands((name) => {
+      if (name === "automation_list") return [work()];
+      if (name === "space_settings") return { automations_paused: false };
+      if (name === "automation_history") {
+        return [
+          {
+            scheduled_at: "2026-01-01T00:05:00Z",
+            fired_at: "2026-01-01T00:05:01Z",
+            outcome: { kind: "skipped", reason: "throttled" },
+          },
+        ];
+      }
+      return {};
+    });
+    const view = render(() => (
+      <AutomationsPage
+        open
+        commands={transport}
+        bots={[bot]}
+        account={member}
+        onOpenConcurrencySettings={() => {}}
+        onOpenBot={() => {}}
+        onCompose={() => {}}
+        onBack={() => {}}
+      />
+    ));
+    await waitFor(() => expect(view.container.textContent).toContain("every morning"));
+    flush(() =>
+      fireEvent.click(
+        view.getByRole("button", { name: t("notify.rowMenu", { name: "every morning" }) }),
+      ),
+    );
+    await waitFor(() => expect(document.querySelector('[role="menuitem"]')).toBeTruthy());
+    flush(() => fireEvent.click(menuItem(t("bot.automation.action.history"))));
+    const history = () =>
+      view.container.querySelector<HTMLElement>('[data-automations-history="w1"]');
+    await waitFor(() =>
+      expect(history()?.textContent).toContain("Skipped because the Space's run limit was reached"),
+    );
+    expect(
+      within(history()!).queryByRole("button", { name: "Adjust concurrency limits" }),
+    ).toBeNull();
+  });
+});

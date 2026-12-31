@@ -210,6 +210,8 @@ export interface ChatFlatProps {
   inFlightMode: InFlightMode;
   // The followed Run waits; the Chat shows the place it holds.
   queue: RunProgress | null;
+  // The followed Run is queued with no running predecessor (busy elsewhere).
+  queuedOnly?: boolean;
   // A Run of this Chat is active, whether or not this page follows it. The
   // composer stays live: a Message sent now queues behind the active Runs.
   busy: boolean;
@@ -254,6 +256,8 @@ export interface ChatFlatProps {
   onClearGroupMembersRequest?: () => void;
   // Stops the working target. It answers no approval and sends no Message.
   onStop: () => void;
+  // Cancels the followed queued Run without stopping a working predecessor.
+  onCancelQueued?: () => void;
   // Saves the Model and thinking level of this Chat's Bot in place, from the
   // composer's value. Only the Bot's owner writes it.
   onBotModel?: (model: string | null, thinking: ThinkingLevel | null) => Promise<boolean>;
@@ -561,6 +565,7 @@ export function chatPortsFromFlat(flat: Record<string, unknown>): ChatViewProps 
       status: read("status"),
       inFlightMode: read("inFlightMode"),
       queue: read("queue"),
+      queuedOnly: read("queuedOnly"),
       busy: read("busy"),
       canStop: read("canStop"),
       background: read("background"),
@@ -615,6 +620,7 @@ export function chatPortsFromFlat(flat: Record<string, unknown>): ChatViewProps 
       onDeclineCredential: fn("onDeclineCredential"),
       onAllowAll: fn("onAllowAll"),
       onStop: fn("onStop"),
+      onCancelQueued: fn("onCancelQueued"),
       onBotModel: fn("onBotModel"),
       onRetryConversation: fn("onRetryConversation"),
       onRefreshConversation: fn("onRefreshConversation"),

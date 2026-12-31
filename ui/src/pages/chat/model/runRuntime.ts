@@ -42,6 +42,7 @@ import {
   newestRequestRun,
   ownGroupRun,
   projectRuns,
+  queuedCancelTarget,
   stopTargetRun,
 } from "./selectors";
 import type { ChatState } from "./store";
@@ -838,6 +839,21 @@ export function createRunRuntime(deps: RunDeps) {
     const run = explicitRun ?? target;
     if (!run || deps.chat.stopping) return false;
     if (explicitRun !== undefined && target !== explicitRun) return false;
+    return stopRunId(run);
+  }
+
+  async function cancelQueuedRun() {
+    const run = queuedCancelTarget({
+      chatId: deps.activeId(),
+      runs: deps.chat.runs,
+      followed,
+    });
+    if (!run) return;
+    await stopRunId(run);
+  }
+
+  async function stopRunId(run: string): Promise<boolean> {
+    if (deps.chat.stopping) return false;
     // An explicit User Stop always shows its quiet "Stopped" row even if an
     // earlier send marked this Run as yielding.
     yieldedRuns.delete(run);
@@ -1229,6 +1245,7 @@ export function createRunRuntime(deps: RunDeps) {
     settleChat,
     stopTarget,
     stopRun,
+    cancelQueuedRun,
     refreshRunPlace,
     restoreRun,
     reconcileRun,

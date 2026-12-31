@@ -59,9 +59,11 @@ function threadCommands(
   list: Message[] = messages,
   approvals: Approval[] = [],
   decideGate?: () => Promise<void>,
+  runShow?: Record<string, unknown>,
 ): Commands {
   const command = vi.fn(async (name: string, args?: Record<string, unknown>) => {
     if (name === "conversation_read") return { messages: list, has_more: false };
+    if (name === "run_show") return runShow ?? {};
     if (name === "approval_list") return approvals;
     if (name === "question_list") return [];
     if (name === "approval_decide") {
@@ -148,11 +150,13 @@ interface ThreadOptions {
   commands?: Commands;
   onVaultChanged?: () => void;
   onChanged?: () => void;
+  runShow?: Record<string, unknown>;
 }
 
 function renderThread(list: Message[] = messages, options: ThreadOptions = {}) {
   const approvals = (options.approvals ?? []).map((card) => ({ ...card }));
-  const commands = options.commands ?? threadCommands(list, approvals, options.decideGate);
+  const commands =
+    options.commands ?? threadCommands(list, approvals, options.decideGate, options.runShow);
   const command = commands.command as unknown as ReturnType<typeof vi.fn>;
   const view = render(() => (
     <TaskThread
@@ -1000,5 +1004,47 @@ describe("TaskThread queued Hosted Computer", () => {
     await waitFor(() => expect(document.querySelector('[class~="credential-dialog"]')).toBeNull());
     expect(onVaultChanged).toHaveBeenCalledTimes(1);
     expect(onChanged).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("TaskThread queued concurrency", () => {
+  it("explains a queued Run waiting for the Bot's parallel slot", async () => {
+    const { view } = renderThread(messages, {
+      task: claimedTask,
+      bots: [runBot],
+      runShow: {
+        id: "r1",
+        chat: "g1",
+        bot: "b1",
+        acting: "u1",
+        command: "c1",
+        origin: "board_task",
+        quiet: false,
+        message: "m1",
+        delivered: false,
+        seq: "1",
+        status: "queued",
+        reply: null,
+        usage: null,
+        usage_seq: "0",
+        error: null,
+        approval: null,
+        vault_request: null,
+        question: null,
+        cwd: null,
+        once_grant: null,
+        steps: [],
+        actions: [],
+        plan: [],
+        waiting: null,
+        position: 1,
+        busy_elsewhere: true,
+      },
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-queued-concurrency]")?.textContent).toContain(
+        "Waiting for Scout to free a parallel slot",
+      ),
+    );
   });
 });

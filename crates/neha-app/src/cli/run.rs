@@ -766,6 +766,7 @@ mod tests {
             run,
             usage: None,
             position: None,
+            busy_elsewhere: None,
             approval: None,
             question: None,
             cwd: None,
@@ -986,6 +987,7 @@ mod tests {
         let result = RunListResult {
             runs: vec![run],
             next_cursor: None,
+            concurrency: None,
         };
         let mut shown = Vec::new();
         write_list(&mut shown, &result).unwrap();
@@ -1006,6 +1008,7 @@ mod tests {
             &RunListResult {
                 runs: Vec::new(),
                 next_cursor: None,
+                concurrency: None,
             },
         )
         .unwrap();

@@ -555,6 +555,117 @@ fn selected_main_wake_lanes_wakes_trailing_parked_lanes_when_slot_open_while_con
     );
 }
 
+#[test]
+fn cascade_main_wake_skips_attempted_parked_lanes_and_never_loops() {
+    let bot = Id::new();
+    let acting = Id::new();
+    let computer = Id::new();
+    let first_lane: (Id, Option<Id>) = (Id::new(), None);
+    let second_lane: (Id, Option<Id>) = (Id::new(), None);
+    let mut state = neha_record::state::State::default();
+    let first = queued_or_running_run(
+        bot,
+        first_lane.0,
+        acting,
+        10,
+        RunStatus::Running,
+        RunOrigin::User,
+        computer,
+    );
+    let second = queued_or_running_run(
+        bot,
+        second_lane.0,
+        acting,
+        20,
+        RunStatus::Running,
+        RunOrigin::User,
+        computer,
+    );
+    state.runs.insert(first.id, first);
+    state.runs.insert(second.id, second);
+    let links = FakeLinks::new();
+    let lanes = || {
+        collect_main_wake_lanes(
+            &state,
+            &links,
+            bot,
+            None,
+            state
+                .runs
+                .values()
+                .map(|run| (run.id, (run.chat, run.thread_id))),
+            &|_| false,
+        )
+    };
+
+    assert_eq!(
+        selected_main_wake_lanes(lanes(), 1),
+        vec![first_lane, second_lane],
+        "#1672 wakes every parked lane once a slot is open so an unready head cannot starve a ready lane behind it"
+    );
+    let mut attempted = std::collections::BTreeSet::new();
+    attempted.insert(first_lane);
+    assert_eq!(
+        cascade_main_wake_lanes(lanes(), 1, &attempted),
+        vec![second_lane],
+        "a cascade skips the attempted parked lane and wakes the next ready one"
+    );
+
+    attempted.insert(second_lane);
+    assert!(
+        cascade_main_wake_lanes(lanes(), 1, &attempted).is_empty(),
+        "once every parked lane was attempted the cascade yields none and cannot loop"
+    );
+}
+
+#[test]
+fn main_wake_slots_skip_full_bots_and_offer_free_slots() {
+    assert_eq!(main_wake_slots(3, 3), None, "a full Bot has no wake slot");
+    assert_eq!(
+        main_wake_slots(3, 4),
+        None,
+        "an over-limit Bot still has no wake slot"
+    );
+    assert_eq!(main_wake_slots(3, 2), Some(1));
+    assert_eq!(main_wake_slots(0, 0), None);
+}
+
+#[tokio::test]
+async fn parked_wake_attempts_clear_when_a_bot_retires_or_the_queue_shuts_down() {
+    let queue = RunQueue::new();
+    let bot = Id::new();
+    let lane = (Id::new(), None);
+    queue.record_main_wake_attempts(bot, &[lane]);
+    assert!(
+        queue
+            .parked_wake_attempts
+            .lock()
+            .expect("parked wake attempts lock")
+            .get(&bot)
+            .is_some_and(|attempted| attempted.contains(&lane))
+    );
+    queue.retire_bot(bot).await;
+    assert!(
+        queue
+            .parked_wake_attempts
+            .lock()
+            .expect("parked wake attempts lock")
+            .get(&bot)
+            .is_none(),
+        "retiring a Bot drops its attempted-lane cycle"
+    );
+    queue.record_main_wake_attempts(bot, &[lane]);
+    queue.shutdown().await;
+    assert!(
+        queue
+            .parked_wake_attempts
+            .lock()
+            .expect("parked wake attempts lock")
+            .is_empty(),
+        "shutdown drops every attempted-lane cycle"
+    );
+}
+
 fn queued_or_running_run(
     bot: Id,
     chat: Id,

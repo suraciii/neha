@@ -16,6 +16,7 @@ mod billing;
 mod board;
 mod bot_pull;
 mod bots;
+mod channel;
 mod command_replay;
 mod compaction;
 mod computers;

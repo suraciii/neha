@@ -775,7 +775,7 @@ pub(super) async fn space_limits_update(
             }
         }
     }
-    if run_wake.is_none() {
+    if run_wake.is_none() && new_runs > old_runs {
         queued.extend(main_bots.iter().copied());
     }
     queued.sort_unstable();
@@ -1542,6 +1542,98 @@ mod tests {
             space.plane.runs.bot_lanes_for_test(),
             1,
             "raising the limit wakes the parked Running lane directly"
+        );
+    }
+
+    #[tokio::test]
+    async fn lowering_concurrency_limit_without_live_queue_leaves_queued_fallback_empty() {
+        use neha::surface::SpaceLimitPatch;
+
+        let space = TestSpace::open().await;
+        let (owner, _, _) = seed_space_limits_users(&space).await;
+        let account = Account {
+            id: owner,
+            display_name: "Ada".to_owned(),
+            is_admin: true,
+            role: neha::role::Role::Owner,
+        };
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        space
+            .record(
+                Id::new(),
+                "space-limits-lower-bot",
+                vec![
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({
+                            "computer": computer,
+                            "owner": owner,
+                            "kind": "hosted",
+                            "workspace": "/tmp/workspace",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({
+                            "bot": bot,
+                            "owner": owner,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": chat, "owner": owner, "bot": bot}),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+        let run = space.queue_run_for_test(bot, chat, owner);
+        {
+            let mut state = space.state.write().unwrap();
+            state.runs.get_mut(&run).unwrap().status = RunStatus::Running;
+        }
+        let context = space.context();
+
+        let lowered = space_limits_update(
+            &context.accounts_env(),
+            &account,
+            Id::new(),
+            "lower-no-live".to_owned(),
+            SpaceLimitPatch::Set(2),
+            SpaceLimitPatch::Keep,
+            SpaceLimitPatch::Keep,
+        )
+        .await
+        .unwrap();
+        assert!(
+            lowered.queued.is_empty(),
+            "lowering the limit must not queue any Bot without a live Run queue: {:?}",
+            lowered.queued
+        );
+
+        let raised = space_limits_update(
+            &context.accounts_env(),
+            &account,
+            Id::new(),
+            "raise-no-live".to_owned(),
+            SpaceLimitPatch::Set(4),
+            SpaceLimitPatch::Keep,
+            SpaceLimitPatch::Keep,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            raised.queued,
+            vec![bot],
+            "raising the limit still lists the affected main Bot through the fallback queue"
         );
     }
 

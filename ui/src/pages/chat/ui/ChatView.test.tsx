@@ -2985,3 +2985,72 @@ describe("ChatView cold failure and single top slot", () => {
     expect(screen.queryByRole("button", { name: t("chat.quotaBanner.dismiss") })).toBeNull();
   });
 });
+
+describe("ChatView queued Run controls", () => {
+  it("names a busy-elsewhere queue once in the composer and cancels it quietly", async () => {
+    const onStop = vi.fn();
+    const onCancelQueued = vi.fn();
+    const screen = view({
+      status: "working",
+      busy: true,
+      canStop: true,
+      queuedOnly: true,
+      queue: { status: "queued", position: 1, busyElsewhere: true },
+      onStop,
+      onCancelQueued,
+    });
+    const busyLabel = "Busy in other conversations; waiting for a slot";
+    await waitFor(() => expect(screen.getAllByText(busyLabel)).toHaveLength(1));
+    expect(screen.container.querySelector('[data-jobline="work"]')).toBeNull();
+    expect(screen.queryByRole("button", { name: "Stop work in this chat" })).toBeNull();
+    const cancel = screen.getByRole<HTMLButtonElement>("button", { name: "Cancel queued" });
+    expect(cancel.textContent).toBe("Cancel queued");
+    fireEvent.click(cancel);
+    expect(onCancelQueued).toHaveBeenCalledTimes(1);
+    expect(onStop).not.toHaveBeenCalled();
+
+    // With a running predecessor the main Stop still stops that Run while
+    // the queue bar's owner cancels only the queued follow.
+    screen.unmount();
+    const mixedStop = vi.fn();
+    const mixedCancel = vi.fn();
+    const mixed = view({
+      status: "working",
+      busy: true,
+      canStop: true,
+      queue: { status: "queued", position: 2 },
+      onStop: mixedStop,
+      onCancelQueued: mixedCancel,
+    });
+    await waitFor(() =>
+      expect(mixed.getAllByText("Waiting behind 1 request").length).toBeGreaterThan(0),
+    );
+    const mixedJobline = mixed.container.querySelector<HTMLElement>('[data-jobline="work"]');
+    expect(mixedJobline?.textContent).toContain("Working");
+    expect(mixedJobline?.textContent).not.toContain("Waiting behind 1 request");
+    expect(mixed.getAllByText("Waiting behind 1 request")).toHaveLength(1);
+    fireEvent.click(mixed.getByRole("button", { name: "Stop work in this chat" }));
+    expect(mixedStop).toHaveBeenCalledTimes(1);
+    expect(mixedCancel).not.toHaveBeenCalled();
+    fireEvent.click(mixed.getByRole("button", { name: "Cancel queued" }));
+    expect(mixedCancel).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the queue row but hides Cancel queued while the connection is uncertain", async () => {
+    const onCancelQueued = vi.fn();
+    const screen = view({
+      status: "idle",
+      busy: true,
+      canStop: false,
+      queuedOnly: false,
+      connectionUncertain: true,
+      queue: { status: "queued", position: 1, busyElsewhere: true },
+      onCancelQueued,
+    });
+    const busyLabel = "Busy in other conversations; waiting for a slot";
+    await waitFor(() => expect(screen.getAllByText(busyLabel)).toHaveLength(1));
+    expect(screen.container.querySelector('[data-jobline="work"]')).toBeNull();
+    expect(screen.queryByRole("button", { name: "Stop work in this chat" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Cancel queued" })).toBeNull();
+  });
+});

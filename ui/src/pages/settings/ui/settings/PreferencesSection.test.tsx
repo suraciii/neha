@@ -1028,6 +1028,42 @@ describe("PreferencesSection concurrency limits", () => {
     );
   });
 
+  it("saves only the fields changed in a multi-field draft", async () => {
+    const onSetSpaceLimits = vi.fn(
+      async (_patch: SpaceLimitsPatch): Promise<SpaceLimitsSaveResult> => ({
+        ok: true,
+        activeAboveLimit: false,
+      }),
+    );
+    const view = renderSection({
+      memberCount: 2,
+      spaceLimits: limitsView(),
+      canEditSpaceLimits: true,
+      onSetSpaceLimits,
+    });
+
+    const scope = within(showConcurrencyLimits(view));
+    flush(() => fireEvent.click(scope.getByRole("button", { name: "Change" })));
+    const runs = scope.getByRole<HTMLInputElement>("spinbutton", {
+      name: "Concurrent chats per Bot",
+    });
+    const automations = scope.getByRole<HTMLInputElement>("spinbutton", {
+      name: "Concurrent automations in this Space",
+    });
+    flush(() => fireEvent.input(runs, { target: { value: "5" } }));
+    flush(() => fireEvent.input(automations, { target: { value: "4" } }));
+    flush(() => fireEvent.click(scope.getByRole("button", { name: "Save" })));
+
+    await waitFor(() => expect(onSetSpaceLimits).toHaveBeenCalledTimes(1));
+    const sent = onSetSpaceLimits.mock.calls[0]?.[0];
+    expect(sent).toEqual({
+      max_concurrent_runs_per_bot: 5,
+      automations_concurrent: 4,
+    });
+    expect(Object.hasOwn(sent ?? {}, "max_concurrent_subagents")).toBe(false);
+    await waitFor(() => expect(scope.queryByRole("spinbutton")).toBeNull());
+  });
+
   it("mounts the fold in the Space group for a multi-member Admin and edits with live usage, warnings, and a calm note", async () => {
     const onSetSpaceLimits = vi.fn(
       async (_patch: SpaceLimitsPatch): Promise<SpaceLimitsSaveResult> => ({

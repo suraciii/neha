@@ -228,6 +228,7 @@ export interface ChatPageSurface {
     // Offline or disconnected long enough that live work must not be claimed.
     connectionUncertain: Accessor<boolean>;
     canStop: ChatRuntime["canStop"];
+    queuedCancelTarget: ChatRuntime["queuedCancelTarget"];
     busy: Accessor<boolean>;
     activity: Accessor<RunActivity | null>;
     stopped: Accessor<RunActivity | null>;
@@ -276,6 +277,7 @@ export interface ChatPageSurface {
     saveChatBotModel: ChatPageDeps["saveChatBotModel"];
     stopRun: ChatRuntime["stopRun"];
     stopWork: ChatRuntime["workStop"]["stop"];
+    cancelQueuedRun: ChatRuntime["cancelQueuedRun"];
     closeChat: ChatRuntime["closeChat"];
     changeGroupMember: ChatRuntime["changeGroupMember"];
     changeGroupGrant: ChatRuntime["changeGroupGrant"];
@@ -409,6 +411,7 @@ export function createChatPageSurface(deps: ChatPageDeps): ChatPageSurface {
       status: runtime.chatStatus,
       connectionUncertain: runtime.connectionUncertain,
       canStop: runtime.canStop,
+      queuedCancelTarget: runtime.queuedCancelTarget,
       busy: runtime.busyChat,
       activity: runtime.activity,
       stopped: runtime.stoppedActivity,
@@ -468,6 +471,7 @@ export function createChatPageSurface(deps: ChatPageDeps): ChatPageSurface {
       saveChatBotModel: deps.saveChatBotModel,
       stopRun: runtime.stopRun,
       stopWork: runtime.workStop.stop,
+      cancelQueuedRun: runtime.cancelQueuedRun,
       closeChat: runtime.closeChat,
       changeGroupMember: runtime.changeGroupMember,
       changeGroupGrant: runtime.changeGroupGrant,

@@ -250,20 +250,9 @@ pub(crate) async fn run_stop(
         RunStatus::Succeeded | RunStatus::Failed => Err(ApiError::invalid_argument(
             "the run already finished; there is nothing to stop",
         )),
-        // A Run that waits in the queue has not started, so it has no work to
-        // stop: it starts or joins the queue when its turn comes. A Subagent
-        // Run is the exception: its lane can wait behind a parent that already
-        // ended, and the Chat's Stop ends it without touching another branch.
-        RunStatus::Queued
-            if target.origin != neha::record::RunOrigin::BoardTask
-                && !target.board
-                && target.origin != neha::record::RunOrigin::Subagent
-                && target.origin != neha::record::RunOrigin::SubagentDelivery =>
-        {
-            Err(ApiError::invalid_argument(
-                "the run is queued; it has not started",
-            ))
-        }
+        // A queued Run has not started, so cancelling it ends the queue entry
+        // itself without touching a Model or Computer; the lane and the Bot's
+        // other queued lanes are offered the freed turn below.
         RunStatus::Queued | RunStatus::Running | RunStatus::Waiting => {
             let active = target
                 .active
@@ -329,15 +318,30 @@ pub(crate) async fn run_stop(
             if active.subagent.is_none()
                 && let Some(worker) = context.computers.worker.map(AsRef::as_ref)
             {
-                let thread = {
+                let (thread, other_main_active) = {
                     let state = context
                         .core
                         .state
                         .read()
                         .map_err(|_| ApiError::internal("state lock"))?;
-                    state.run_thread_id(active)
+                    let thread = state.run_thread_id(active);
+                    // Cancelling a queued successor leaves a live predecessor's
+                    // Hosted Computer wake in place; only ending the last live
+                    // main Run of this Conversation drops it.
+                    let other_main_active = status == RunStatus::Queued
+                        && state.runs.values().any(|run| {
+                            run.id != active.id
+                                && run.bot == active.bot
+                                && run.chat == active.chat
+                                && run.subagent.is_none()
+                                && run.status.is_active()
+                                && state.run_thread_id(run) == thread
+                        });
+                    (thread, other_main_active)
                 };
-                worker.clear_deferred_wake_for_conversation(active.chat, active.bot, thread);
+                if !other_main_active {
+                    worker.clear_deferred_wake_for_conversation(active.chat, active.bot, thread);
+                }
             }
             let mut queued = vec![target.bot];
             if status == RunStatus::Queued && active.subagent.is_none() {
@@ -366,6 +370,13 @@ pub(crate) async fn run_stop(
                 .await
                 {
                     queued.extend(extra);
+                }
+                // The cancelled entry may have been the head of its lane or
+                // the wake the Bot's pump was waiting for: offer the released
+                // turn to the next queued lane now that the Bot's gate is
+                // free.
+                if let Some(deps) = context.run_wake {
+                    context.core.runs.wake_queued_mains(deps, target.bot, None);
                 }
             }
             Ok(Outcome {
@@ -532,7 +543,6 @@ struct StopTarget {
     chat: Id,
     thread: Option<Id>,
     subagent: Option<Id>,
-    origin: neha::record::RunOrigin,
     /// The Run works a live Board Task Thread, so Board stop authority applies.
     board: bool,
     active: Option<RunView>,
@@ -594,7 +604,6 @@ async fn stop_target(
                 chat: target.chat,
                 thread: state.run_thread_id(target),
                 subagent: target.subagent,
-                origin: target.origin,
                 board,
                 active: (load_active_body && target.status.is_active()).then(|| target.clone()),
             },
@@ -632,7 +641,6 @@ async fn stop_target(
                 chat: projected.chat,
                 thread: projected.thread,
                 subagent: projected.subagent,
-                origin: projected.origin,
                 board,
                 active: None,
             },
@@ -797,6 +805,37 @@ fn bounded_run(
     Ok(value)
 }
 
+/// Reads a queued Run's place in its Bot lane and whether the Bot is busy in
+/// other Conversations, using the one rule `run_show` and `run_trace` share.
+pub(super) async fn queue_state(
+    context: &RunsEnv<'_>,
+    run: &RunView,
+) -> Result<(Option<u32>, Option<bool>), ApiError> {
+    if run.status != RunStatus::Queued {
+        return Ok((None, None));
+    }
+    let position = context
+        .core
+        .store
+        .reader()
+        .queue_place(neha_record_sql::store::read::QueuePlaceQuery {
+            bot: run.bot,
+            chat: run.chat,
+            thread: run.thread_id,
+            before: run.seq,
+        })
+        .await
+        .map_err(store_error)?;
+    let busy_elsewhere = position == 1
+        && run.subagent.is_none()
+        && context
+            .core
+            .runs
+            .executing_main_count(run.bot, Some(run.id))
+            >= context.core.effective_max_concurrent_runs_per_bot() as usize;
+    Ok((Some(position), busy_elsewhere.then_some(true)))
+}
+
 /// Reads one Run the account acts for, with its queue position when queued.
 pub(crate) async fn run_show(
     context: &RunsEnv<'_>,
@@ -863,31 +902,7 @@ pub(crate) async fn run_show(
     };
     // Only a queued Run holds a place; the projection counts the earlier
     // active Runs of its Bot without scanning Hot.
-    let position = if selected.status == RunStatus::Queued {
-        Some(
-            context
-                .core
-                .store
-                .reader()
-                .queue_place(neha_record_sql::store::read::QueuePlaceQuery {
-                    bot: selected.bot,
-                    chat: selected.chat,
-                    thread: selected.thread_id,
-                    before: selected.seq,
-                })
-                .await
-                .map_err(store_error)?,
-        )
-    } else {
-        None
-    };
-    let busy_elsewhere = position == Some(1)
-        && selected.subagent.is_none()
-        && context
-            .core
-            .runs
-            .executing_main_count(selected.bot, Some(selected.id))
-            >= context.core.effective_max_concurrent_runs_per_bot() as usize;
+    let (position, busy_elsewhere) = queue_state(context, &selected).await?;
     let window_previews = context
         .computers
         .runtime
@@ -898,7 +913,7 @@ pub(crate) async fn run_show(
     Ok(run_outcome(show_run_value(
         &selected,
         position,
-        busy_elsewhere,
+        busy_elsewhere.unwrap_or(false),
         &charms,
         window_previews,
     )?))
@@ -1608,6 +1623,222 @@ mod tests {
         assert!(
             !worker.has_background_wake(computer),
             "and the seat goes with the last Wake"
+        );
+    }
+
+    async fn deferred_wake_fixture(
+        key: &str,
+        runs: &[(&str, RunStatus)],
+    ) -> (
+        crate::commands::fixtures::TestSpace,
+        Id,
+        Id,
+        Id,
+        Id,
+        Vec<Id>,
+    ) {
+        use neha::record::{Author, EventDraft, EventKind};
+
+        let space = crate::commands::fixtures::TestSpace::open().await;
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let chat = Id::new();
+        let mut drafts = vec![
+            EventDraft::new(
+                EventKind::UserJoined,
+                Author::User(owner),
+                json!({"display_name": "Ada", "is_admin": true}),
+            ),
+            EventDraft::new(
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                json!({
+                    "computer": computer,
+                    "owner": owner,
+                    "kind": "hosted",
+                    "workspace": "/tmp/workspace",
+                    "sharing": "shared",
+                }),
+            ),
+            EventDraft::new(
+                EventKind::BotCreated,
+                Author::User(owner),
+                json!({
+                    "bot": bot,
+                    "owner": owner,
+                    "name": "Neha",
+                    "computer": computer,
+                    "chat": chat,
+                }),
+            ),
+            EventDraft::new(
+                EventKind::ChatCreated,
+                Author::User(owner),
+                json!({"chat": chat, "owner": owner, "bot": bot}),
+            ),
+        ];
+        let mut run_ids = Vec::new();
+        for (label, status) in runs {
+            let run = Id::new();
+            let message = Id::new();
+            run_ids.push(run);
+            drafts.push(EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(owner),
+                json!({"message": message, "chat": chat, "text": format!("run {label}")}),
+            ));
+            drafts.push(
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": message,
+                        "settles_command": false,
+                    }),
+                )
+                .acting(owner),
+            );
+            if *status != RunStatus::Queued {
+                drafts.push(
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "chat": chat,
+                            "bot": bot,
+                            "command": Id::new(),
+                            "message": message,
+                        }),
+                    )
+                    .acting(owner),
+                );
+            }
+        }
+        space.record(Id::new(), key, drafts, json!({})).await;
+        (space, owner, computer, bot, chat, run_ids)
+    }
+
+    fn deferred_wake_for(
+        computer: Id,
+        chat: Id,
+        bot: Id,
+        owner: Id,
+        yielded_run_id: Id,
+    ) -> crate::workers::DeferredComputerWake {
+        crate::workers::DeferredComputerWake {
+            computer,
+            chat_id: chat,
+            bot_id: bot,
+            acting_user_id: owner,
+            origin_message_id: Id::new(),
+            thread_id: None,
+            locale: Some("en-US".to_owned()),
+            session_time_zone: None,
+            yielded_run_id,
+            created_at: std::time::Instant::now(),
+        }
+    }
+
+    /// Cancelling a queued successor must keep a live predecessor's deferred
+    /// wake; stopping the last active main Run still clears it.
+    #[tokio::test]
+    async fn stopping_a_queued_successor_keeps_a_live_predecessors_deferred_wake() {
+        let (space, owner, computer, bot, chat, runs) = deferred_wake_fixture(
+            "stop-queued-successor-wake",
+            &[
+                ("main", RunStatus::Running),
+                ("successor", RunStatus::Queued),
+            ],
+        )
+        .await;
+        let worker = crate::workers::WorkerRuntime::new(crate::workers::WorkerConfig::for_test(
+            "http://127.0.0.1:9",
+            "secret",
+            false,
+            std::time::Duration::from_secs(1),
+        ))
+        .unwrap();
+        worker.set_background_wake_for_test(
+            computer,
+            std::time::Instant::now() + std::time::Duration::from_secs(60),
+        );
+        worker.set_deferred_wake_for_test(deferred_wake_for(computer, chat, bot, owner, runs[0]));
+        let account = crate::identity::Account {
+            id: owner,
+            ..crate::commands::fixtures::account(true)
+        };
+
+        let outcome = run_stop(
+            &space.context_with_worker(&worker).runs_env(),
+            &account,
+            Id::new(),
+            format!("stop:{}", runs[1]),
+            runs[1],
+        )
+        .await
+        .expect("cancelling the queued successor succeeds");
+        assert_eq!(outcome.result["status"], json!("cancelled"));
+        assert!(
+            worker.has_deferred_wakes(computer) && worker.has_background_wake(computer),
+            "cancelling a queued successor must leave its live predecessor's deferred wake"
+        );
+
+        let outcome = run_stop(
+            &space.context_with_worker(&worker).runs_env(),
+            &account,
+            Id::new(),
+            format!("stop:{}", runs[0]),
+            runs[0],
+        )
+        .await
+        .expect("stopping the running predecessor succeeds");
+        assert_eq!(outcome.result["status"], json!("cancelled"));
+        assert!(
+            !worker.has_deferred_wakes(computer) && !worker.has_background_wake(computer),
+            "stopping the last active main Run clears the conversation's deferred wake"
+        );
+    }
+
+    #[tokio::test]
+    async fn stopping_a_lone_queued_run_still_clears_its_deferred_wake() {
+        let (space, owner, computer, bot, chat, runs) =
+            deferred_wake_fixture("stop-lone-queued-wake", &[("only", RunStatus::Queued)]).await;
+        let worker = crate::workers::WorkerRuntime::new(crate::workers::WorkerConfig::for_test(
+            "http://127.0.0.1:9",
+            "secret",
+            false,
+            std::time::Duration::from_secs(1),
+        ))
+        .unwrap();
+        worker.set_background_wake_for_test(
+            computer,
+            std::time::Instant::now() + std::time::Duration::from_secs(60),
+        );
+        worker.set_deferred_wake_for_test(deferred_wake_for(computer, chat, bot, owner, runs[0]));
+        let account = crate::identity::Account {
+            id: owner,
+            ..crate::commands::fixtures::account(true)
+        };
+
+        let outcome = run_stop(
+            &space.context_with_worker(&worker).runs_env(),
+            &account,
+            Id::new(),
+            format!("stop:{}", runs[0]),
+            runs[0],
+        )
+        .await
+        .expect("cancelling the lone queued Run succeeds");
+        assert_eq!(outcome.result["status"], json!("cancelled"));
+        assert!(
+            !worker.has_deferred_wakes(computer) && !worker.has_background_wake(computer),
+            "cancelling a lone queued Run clears its deferred wake"
         );
     }
 

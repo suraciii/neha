@@ -123,7 +123,13 @@ describe("App live composer", () => {
     await waitFor(() => expect(space.stoppedRuns).toEqual(["r7"]));
     await waitFor(() => expect(stoppedRow(view)).toContain("Stopped"));
     expect(space.runs.r1?.status).toBe("queued");
-    await waitFor(() => expect(stopControl(view)).toBeNull());
+    // With no working predecessor left, the queue row is the single place that
+    // names the wait and offers its quiet Cancel queued control.
+    await waitFor(() =>
+      expect(view.getByRole("button", { name: "Cancel queued" }).textContent).toBe("Cancel queued"),
+    );
+    expect(stopControl(view)).toBeNull();
+    expect(view.getAllByText("Waiting behind 1 request")).toHaveLength(1);
   });
 
   it("keeps the working predecessor through a queue rollover", async () => {
@@ -245,7 +251,10 @@ describe("App live composer", () => {
     );
     expect(element(view, ".composer__queue").textContent).toBe("Waiting behind 1 request");
     expect(space.runs.r1?.status).toBe("queued");
+    // Once r7 is the stopped predecessor, the queue row's Cancel queued is the
+    // one way out; the work jobline disappears with the running predecessor.
     expect(stopControl(view)).toBeNull();
+    expect(view.getByRole("button", { name: "Cancel queued" })).toBeTruthy();
 
     // The action's end and the Run's end land later: the interrupted tool reads
     // unknown, and the File and the queued follow stay.
@@ -416,9 +425,10 @@ describe("App live composer", () => {
     expect(view.baseElement.querySelector(".roster__state--working")).toBeNull();
   });
 
-  it("shows no Stop for a Run that only waits in the queue, and names the queue", async () => {
-    // Even with the steering preference, a queued successor has no running
-    // work to join: the send names the queue honestly and offers no Stop.
+  it("names the queue and cancels a Run that only waits in the queue", async () => {
+    // With no running predecessor, the composer's queue row is the single
+    // place that names the wait and offers Cancel queued; no work jobline
+    // pretends the queued Run is working.
     space.inFlightMode = "steer";
     space.messages.push(request("m1", "r9"));
     space.runs.r9 = { status: "queued", position: 3 };
@@ -429,14 +439,20 @@ describe("App live composer", () => {
     await waitFor(() =>
       expect(element(view, ".composer__queue").textContent).toBe("Waiting behind 2 requests"),
     );
-    // A queued Run has done nothing to stop.
-    expect(stopControl(view)).toBeNull();
     expect(view.baseElement.querySelector(".chat__live")).toBeNull();
+    expect(view.getAllByText("Waiting behind 2 requests")).toHaveLength(1);
+    expect(stopControl(view)).toBeNull();
+    expect(view.getAllByRole("button", { name: "Cancel queued" })).toHaveLength(1);
+    const cancel = view.getByRole<HTMLButtonElement>("button", { name: "Cancel queued" });
+    expect(cancel.textContent).toBe("Cancel queued");
     expect(view.baseElement.querySelector(".composer__pending")).toBeNull();
     const send = element<HTMLButtonElement>(view, ".composer__send");
     expect(send.textContent).toBe("Queue");
     expect(send.getAttribute("aria-label")).toBe("Queue");
     expect(element<HTMLTextAreaElement>(view, "textarea").placeholder).toBe("Queue for later…");
+
+    flush(() => fireEvent.click(cancel));
+    await waitFor(() => expect(space.stoppedRuns).toEqual(["r9"]));
   });
 
   it("queues each Message behind the Runs already active", async () => {

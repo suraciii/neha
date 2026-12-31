@@ -178,6 +178,7 @@ import type {
 } from "@/generated/state";
 import type {
   ActionDetail,
+  BotConcurrency,
   BotPicture,
   BotPictureColour,
   BotResponseMode,
@@ -348,6 +349,7 @@ export type {
   BoardFileDeleteResult,
   BoardLibraryResult,
   BotAccess,
+  BotConcurrency,
   BotPicture,
   BotPictureColour,
   BotTempChatCreate,

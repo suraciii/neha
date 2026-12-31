@@ -17,7 +17,8 @@ use neha::record::{
     SkillSaveCardState,
 };
 use neha::surface::{
-    CommandCall, FileSummary, MessageSend, MessageSendResult, SkillDraftConfirm, SkillDraftDismiss,
+    CommandCall, DispatchTarget, FileSummary, MessageSend, MessageSendResult, SkillDraftConfirm,
+    SkillDraftDismiss,
 };
 use neha_channel::telegram::{InlineKeyboard, parse_file_url};
 use neha_channel::{ChannelKind, InboundMedia, MediaKind};
@@ -153,6 +154,8 @@ pub(crate) enum Reading {
 struct ChatAttention {
     bot_name: String,
     chat_status: ChatStatus,
+    queued: usize,
+    busy_elsewhere: bool,
     approvals: Vec<(Id, String)>,
     questions: Vec<(Id, String)>,
     takeovers: Vec<(Id, Option<Id>, Option<String>)>,
@@ -1439,7 +1442,8 @@ async fn settle_pending(
     }
 }
 
-/// Stops the Chat's active Run, when it has one.
+/// Stops the Chat's active Run, when it has one; a Run that only waits in the
+/// queue is cancelled and says so.
 async fn stop_run(
     server: &Arc<SpaceServer>,
     connection: &ChannelConnection,
@@ -1449,9 +1453,14 @@ async fn stop_run(
     chat: Id,
     locale: ChannelLocale,
 ) -> Result<(), ApiError> {
-    let Some(run) = active_run(server, chat) else {
+    let Some((run, status)) = active_run(server, chat) else {
         reply(server, connection, copy::no_running_task(locale)).await;
         return Ok(());
+    };
+    let confirmation = if status == RunStatus::Queued {
+        copy::queued_request_cancelled(locale)
+    } else {
+        copy::task_stopped(locale)
     };
     finish(
         server,
@@ -1461,7 +1470,7 @@ async fn stop_run(
         inbound,
         b"run-stop",
         CommandCall::RunStop { run },
-        copy::task_stopped(locale),
+        confirmation,
         locale,
     )
     .await
@@ -2043,23 +2052,27 @@ async fn answer_question(
     .await
 }
 
-/// Returns the Chat's active Run, when one works or waits.
-fn active_run(server: &SpaceServer, chat: Id) -> Option<Id> {
+/// Returns the Chat's active Run and its recorded status, when one works,
+/// waits, or queues.
+fn active_run(server: &SpaceServer, chat: Id) -> Option<(Id, RunStatus)> {
     let state = server.state.read().ok()?;
-    if let Some(run) = state.chats.get(&chat).and_then(|chat| chat.active_run) {
-        return Some(run);
+    if let Some(run) = state.chats.get(&chat).and_then(|chat| chat.active_run)
+        && let Some(view) = state.runs.get(&run)
+    {
+        return Some((run, view.status));
     }
     state
         .runs
         .values()
-        .find(|run| {
+        .filter(|run| {
             run.chat == chat
                 && matches!(
                     run.status,
                     RunStatus::Queued | RunStatus::Running | RunStatus::Waiting
                 )
         })
-        .map(|run| run.id)
+        .min_by_key(|run| run.seq)
+        .map(|run| (run.id, run.status))
 }
 
 /// Builds the `/status` answer from live state.
@@ -2101,6 +2114,31 @@ async fn status_summary(
             .get(&chat)
             .map(|view| view.status)
             .unwrap_or_default();
+        let queued = state
+            .runs
+            .values()
+            .filter(|run| {
+                run.chat == chat
+                    && run.bot == bot
+                    && run.subagent.is_none()
+                    && run.status == RunStatus::Queued
+            })
+            .count();
+        let lane_busy = state.runs.values().any(|run| {
+            run.chat == chat
+                && run.bot == bot
+                && run.subagent.is_none()
+                && matches!(run.status, RunStatus::Running | RunStatus::Waiting)
+        });
+        let effective_limit = neha_bot::concurrency::effective_limits(
+            &state,
+            &server.config.limits,
+            &server.config.ceilings,
+        )
+        .max_concurrent_runs_per_bot;
+        let busy_elsewhere = queued > 0
+            && !lane_busy
+            && server.runs.executing_main_count(bot, None) >= effective_limit as usize;
         let mut approvals: Vec<(neha::seq::Seq, Id, String)> = all_pending_approvals
             .iter()
             .filter(|view| view.chat == chat && view.decided.is_none() && !view.expired)
@@ -2222,6 +2260,8 @@ async fn status_summary(
         ChatAttention {
             bot_name,
             chat_status,
+            queued,
+            busy_elsewhere,
             approvals,
             questions,
             takeovers,
@@ -2247,6 +2287,12 @@ async fn status_summary(
             ));
         }
     }
+    lines.push(copy::queued_status_line(
+        locale,
+        attention.queued,
+        attention.busy_elsewhere,
+        &attention.bot_name,
+    ));
     if attention.approvals.is_empty() {
         lines.push(match locale {
             ChannelLocale::Zh => "待批操作：无".to_owned(),
@@ -2540,7 +2586,7 @@ async fn send_one(
         locale: Some(locale.bcp47().to_owned()),
     });
     match execute(server, account, session, inbound, action, call).await {
-        Ok(_) => {
+        Ok(outcome) => {
             tracing::debug!(
                 target: "neha::channel",
                 event = "channel.inbound.sent",
@@ -2548,6 +2594,33 @@ async fn send_one(
                 message = %inbound.message_id,
                 "a channel message was recorded"
             );
+            // A retried inbound message replays the recorded outcome with no
+            // events; only the first execution may schedule its queue notice.
+            if !outcome.events.is_empty()
+                && let Ok(result) =
+                    serde_json::from_value::<MessageSendResult>(outcome.result.clone())
+            {
+                for target in result.targets {
+                    if let DispatchTarget::Queued {
+                        bot,
+                        run,
+                        position,
+                        busy_elsewhere,
+                        ..
+                    } = target
+                    {
+                        spawn_queued_notice(
+                            server,
+                            connection,
+                            locale,
+                            bot,
+                            run,
+                            position,
+                            busy_elsewhere.unwrap_or(false),
+                        );
+                    }
+                }
+            }
             outbound::trigger_typing(server, connection);
             Ok(())
         }
@@ -2576,6 +2649,72 @@ async fn send_one(
             }
         }
     }
+}
+
+/// How long a channel message must remain queued before its one light notice.
+const QUEUED_NOTICE_DELAY_US: i64 = 5_000_000;
+
+/// Waits five seconds on the Space's clock and sends one short notice only if
+/// the Run is still queued then; a Run that started, finished, or was cancelled
+/// inside the window stays completely silent. The wait ends on Space shutdown.
+fn spawn_queued_notice(
+    server: &Arc<SpaceServer>,
+    connection: &ChannelConnection,
+    locale: ChannelLocale,
+    bot: Id,
+    run: Id,
+    position: u32,
+    busy_elsewhere: bool,
+) {
+    if server.is_closed() {
+        return;
+    }
+    let mut stop_changes = server.runs.stop_changes();
+    if *stop_changes.borrow() {
+        return;
+    }
+    let bot_name = server
+        .state
+        .read()
+        .ok()
+        .and_then(|state| state.bots.get(&bot).map(|view| view.name.clone()))
+        .filter(|name| !name.trim().is_empty())
+        .unwrap_or_else(|| "Bot".to_owned());
+    let clock = server.expiry.clock();
+    let deadline = clock
+        .now()
+        .as_microseconds()
+        .checked_add(QUEUED_NOTICE_DELAY_US)
+        .and_then(neha::time::Timestamp::from_microseconds);
+    let Some(deadline) = deadline else {
+        return;
+    };
+    let server = Arc::clone(server);
+    let connection = connection.clone();
+    let mut stopping = server.subscribe_stopping();
+    tokio::spawn(async move {
+        let wait = clock.sleep_until(deadline);
+        tokio::pin!(wait);
+        tokio::select! {
+            _ = &mut wait => {}
+            _ = stopping.recv() => return,
+            _ = stop_changes.changed() => return,
+        }
+        if server.is_closed() || *stop_changes.borrow() {
+            return;
+        }
+        let still_queued = server.state.read().ok().is_some_and(|state| {
+            state
+                .runs
+                .get(&run)
+                .is_some_and(|view| view.status == RunStatus::Queued)
+        });
+        if !still_queued {
+            return;
+        }
+        let notice = copy::queued_light_notice(locale, busy_elsewhere, position, &bot_name);
+        reply(&server, &connection, &notice).await;
+    });
 }
 
 /// Records every Run a channel Message started as channel-originated.

@@ -2576,6 +2576,63 @@ pub mod test_support {
         id
     }
 
+    /// Seeds a live channel connection with a sealed bot token and loads it
+    /// into the Space's channel cache, for inbound command tests.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn seed_channel_connection_for_test(
+        running: &Running,
+        user: neha::id::Id,
+        kind: &str,
+        target_bot: Option<neha::id::Id>,
+        base_url: String,
+        external_user_id: &str,
+        token: &str,
+    ) -> neha::id::Id {
+        let id = neha::id::Id::new();
+        let now = crate::channel::now_micros();
+        let row = neha_record_sql::store::StoredChannelConnection {
+            id,
+            user_id: user,
+            channel_kind: kind.to_owned(),
+            target_bot_id: target_bot,
+            external_bot_id: "bot@external.example".to_owned(),
+            external_user_id: external_user_id.to_owned(),
+            base_url,
+            sync_cursor: String::new(),
+            last_context_token: String::new(),
+            last_inbound_at: Some(now),
+            sync_mode: "smart".to_owned(),
+            status: "active".to_owned(),
+            token_generation: 1,
+            paused_until: None,
+            last_error: None,
+            poller_pod_id: None,
+            poller_lease_until: None,
+            created_at: now,
+            updated_at: now,
+        };
+        let secret = crate::channel::secret_name_for(kind, id);
+        let sealed = running
+            .server
+            .secrets
+            .seal_named_secret(&secret, token.as_bytes())
+            .expect("the channel token seals");
+        running
+            .server
+            .store
+            .record()
+            .save_channel_connection_with_secret(row, secret, sealed)
+            .await
+            .expect("the channel connection fixture is stored");
+        running
+            .server
+            .channels
+            .refresh_connection(id)
+            .await
+            .expect("the channel connection loads into the cache");
+        id
+    }
+
     /// Returns whether one seeded channel connection still exists.
     pub async fn channel_target_exists_for_test(running: &Running, id: neha::id::Id) -> bool {
         running

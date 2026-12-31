@@ -2268,4 +2268,44 @@ mod tests {
             "a member view without usage omits live occupancy: {text}"
         );
     }
+
+    #[test]
+    fn space_limits_output_omits_platform_limit_at_hard_max() {
+        use neha_space_api::responses::{SpaceLimitEntry, SpaceLimitSource, SpaceLimitsView};
+        let runs_max = neha::config::MAX_CONCURRENT_RUNS_PER_BOT_HARD_MAX;
+        let automations_max = neha::config::AUTOMATIONS_CONCURRENT_HARD_MAX;
+        let entry = |value: u32, ceiling: u32| SpaceLimitEntry {
+            value,
+            default: 3,
+            ceiling,
+            source: SpaceLimitSource::Default,
+            clamped: false,
+        };
+        let view = SpaceLimitsView {
+            max_concurrent_runs_per_bot: entry(runs_max, runs_max),
+            max_concurrent_subagents: entry(4, 5),
+            automations_concurrent: entry(automations_max, automations_max),
+            usage: None,
+        };
+        let mut output = Vec::new();
+        write_space_limits(&mut output, &view).unwrap();
+        let text = String::from_utf8(output).unwrap();
+        let line = |label: &str| {
+            text.lines()
+                .find(|line| line.contains(label))
+                .unwrap_or_else(|| panic!("missing {label} line: {text}"))
+        };
+        assert!(
+            !line("max concurrent runs per bot").contains("platform limit"),
+            "an uncapped runs ceiling at the hard max omits platform limit: {text}"
+        );
+        assert!(
+            !line("max concurrent automations").contains("platform limit"),
+            "an uncapped automations ceiling at the hard max omits platform limit: {text}"
+        );
+        assert!(
+            line("max concurrent subagents").contains("platform limit 5"),
+            "a capped subagents ceiling still prints its platform limit: {text}"
+        );
+    }
 }

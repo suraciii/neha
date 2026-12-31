@@ -92,6 +92,9 @@ interface AutomationsPageProps {
   webhookBaseOrigin?: string | null;
   // Opens Remote Access in the desktop shell, when this shell exposes it.
   onOpenRemoteAccess?: () => void;
+  // Opens Settings → Preferences with the concurrency fold expanded, for a
+  // throttled Automation an admin can unblock by raising the Space limit.
+  onOpenConcurrencySettings?: () => void;
   onOpenBot: (bot: Bot) => void;
   onBack: () => void;
 }
@@ -176,10 +179,17 @@ function webhookStatus(work: AutomationView, configured: boolean): string {
   return parts.join(" · ");
 }
 
-function AutomationFiring(props: { firing: AutomationFireView; timeZone: string }) {
+function AutomationFiring(props: {
+  firing: AutomationFireView;
+  timeZone: string;
+  canAdjustLimits: boolean;
+  onAdjustConcurrency?: () => void;
+}) {
   const outcome = () => outcomeOf(props.firing);
   const skipDetail = () =>
     props.firing.outcome.kind === "skipped" ? props.firing.outcome.detail || null : null;
+  const throttled = () =>
+    props.firing.outcome.kind === "skipped" && props.firing.outcome.reason === "throttled";
   const result = () => runResult(props.firing);
   const hasResult = () => props.firing.run_status !== undefined && props.firing.run_status !== null;
   return (
@@ -198,6 +208,13 @@ function AutomationFiring(props: { firing: AutomationFireView; timeZone: string 
             {detail()}
           </p>
         )}
+      </Show>
+      <Show when={throttled() && props.canAdjustLimits && props.onAdjustConcurrency}>
+        <div class="automations-page__firing-actions">
+          <Button variant="link" size="sm" onClick={() => props.onAdjustConcurrency?.()}>
+            {t("automations.throttled.adjustLimits")}
+          </Button>
+        </div>
       </Show>
       <Show when={hasResult()}>
         <Show when={result()}>
@@ -232,6 +249,8 @@ interface AutomationRowProps {
   webhookSecretConfigured: boolean;
   webhookReachability: WebhookReachability;
   webhookBaseOrigin: string | null;
+  canAdjustLimits: boolean;
+  onAdjustConcurrency?: () => void;
   onPause: (work: AutomationView, paused: boolean) => void;
   onRun: (work: string) => void;
   onOpenBot: (bot: Bot) => void;
@@ -440,7 +459,12 @@ function AutomationRow(props: AutomationRowProps) {
                 <ol class="automations-page__firings">
                   <For each={rows()}>
                     {(firing) => (
-                      <AutomationFiring firing={firing} timeZone={props.work.time_zone} />
+                      <AutomationFiring
+                        firing={firing}
+                        timeZone={props.work.time_zone}
+                        canAdjustLimits={props.canAdjustLimits}
+                        onAdjustConcurrency={props.onAdjustConcurrency}
+                      />
                     )}
                   </For>
                 </ol>
@@ -1013,6 +1037,8 @@ export default function AutomationsPage(props: AutomationsPageProps) {
                           webhookSecretConfigured={webhookSecretConfigured(work())}
                           webhookReachability={props.webhookReachability ?? "local_only"}
                           webhookBaseOrigin={props.webhookBaseOrigin ?? null}
+                          canAdjustLimits={canManagePolicy()}
+                          onAdjustConcurrency={props.onOpenConcurrencySettings}
                           onPause={(target, paused) => void setPaused(target, paused)}
                           onRun={(target) => void runNow(target)}
                           onOpenBot={props.onOpenBot}
