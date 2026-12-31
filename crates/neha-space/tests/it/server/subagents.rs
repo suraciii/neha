@@ -1134,6 +1134,122 @@ async fn a_group_thread_delivers_automatically_up_to_the_budget_between_user_mes
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_unbound_in_progress_task_budget_exhaustion_posts_one_visible_notice() {
+    let (_dir, running, invite) =
+        running_with_config("[limits]\nmax_subagent_deliveries = 1\n").await;
+    let (mut socket, _token) = admin(&running, &invite).await;
+    let (base, provider_task, _parent_gates, child_gates, _recorded) = subagent_gated_provider(
+        vec![
+            tool(
+                neha_loop::tools::SUBAGENT_SPAWN,
+                json!({"title": "First", "prompt": "Find first"}),
+            ),
+            text("spawned the first"),
+            tool(
+                neha_loop::tools::SUBAGENT_SPAWN,
+                json!({"title": "Second", "prompt": "Find second"}),
+            ),
+            text(neha_loop::silent::NO_REPLY),
+        ],
+        vec![hold("the first found 1"), hold(neha_loop::silent::NO_REPLY)],
+    )
+    .await;
+    command(&mut socket, Id::new(), provider_add(base)).await;
+    let (bot, _chat, _computer) = create_bot(&mut socket).await;
+    let created = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::GroupCreate(GroupCreate {
+            description: None,
+            name: "Research".to_owned(),
+            users: Vec::new(),
+            bots: vec![bot],
+            public: false,
+        }),
+    )
+    .await;
+    let group = id_of(&created["group"]);
+    let sent = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::MessageSend(MessageSend {
+            chat: group,
+            text: "Research in the background.".to_owned(),
+            file: None,
+            files: Vec::new(),
+            reply_to: None,
+            cwd: None,
+            cwd_writable: None,
+            mentions: vec![bot],
+            all_bots: false,
+            in_flight_mode: None,
+            app_context: Vec::new(),
+            locale: None,
+        }),
+    )
+    .await;
+    let parent = run_of(&sent);
+    let root = id_of(&sent["message"]);
+    let promoted = command(
+        &mut socket,
+        Id::new(),
+        CommandCall::TaskPromote {
+            message: root,
+            board: None,
+            title: None,
+            state: Some(neha::record::TaskState::InProgress),
+            assignee: Some(bot),
+            tags: Vec::new(),
+            needs: Vec::new(),
+        },
+    )
+    .await;
+    let task = id_of(&promoted["task"]);
+    assert_eq!(
+        command(&mut socket, Id::new(), CommandCall::TaskShow { task }).await["state"],
+        "in_progress"
+    );
+    wait_status(&mut socket, parent, "succeeded").await;
+    child_gates[0].open();
+    let delivery = wait_for_delivery_run(&running, group, 1).await;
+    assert_eq!(wait_run(&mut socket, delivery).await["status"], "succeeded");
+    child_gates[1].open();
+    let children = wait_for_children(&running, group, 2).await;
+    wait_status(&mut socket, children[1], "succeeded").await;
+    wait_for_lanes_to_retire(&running).await;
+    reconcile_after_wake(&running, bot).await;
+    reconcile_after_wake(&running, bot).await;
+
+    let notices: Vec<_> = live_record(&running)
+        .await
+        .into_iter()
+        .filter(|event| {
+            event.kind == EventKind::MessageAdded
+                && event.data["chat"] == json!(group)
+                && event.data["text"]
+                    .as_str()
+                    .is_some_and(|text| text.contains("automatic follow-up limit"))
+        })
+        .collect();
+    assert_eq!(
+        notices.len(),
+        1,
+        "one idempotent notice is recorded for the exhausted budget: {notices:?}"
+    );
+    assert_eq!(notices[0].data["reply_to"], json!(root));
+    let text = notices[0].data["text"].as_str().unwrap();
+    assert!(!text.contains("Subagent"), "{text}");
+    assert!(
+        !delivered(&running, children[1]).await,
+        "the result stays undelivered so a later User Message can deliver it"
+    );
+
+    provider_task.abort();
+    socket.close(None).await.unwrap();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_ordinary_parent_still_stops_its_own_subagent_with_the_tool() {
     let (_dir, running, invite) = running().await;
     let (mut socket, _token) = admin(&running, &invite).await;

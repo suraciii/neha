@@ -117,7 +117,11 @@ async fn task_list_reads_a_cross_container_group_with_a_read_role_and_fails_clos
         .serve_on(
             None,
             Id::new(),
-            SpaceCall::Task(TaskCall::List { group: Some(group) }),
+            SpaceCall::Task(TaskCall::List {
+                group: Some(group),
+                activity: None,
+                mine_only: false,
+            }),
         )
         .await
         .unwrap();
@@ -138,6 +142,8 @@ async fn task_list_reads_a_cross_container_group_with_a_read_role_and_fails_clos
             Id::new(),
             SpaceCall::Task(TaskCall::List {
                 group: Some(Id::new()),
+                activity: None,
+                mine_only: false,
             }),
         )
         .await
@@ -165,7 +171,11 @@ async fn task_list_reads_a_cross_container_group_with_a_read_role_and_fails_clos
         .serve_on(
             None,
             Id::new(),
-            SpaceCall::Task(TaskCall::List { group: Some(group) }),
+            SpaceCall::Task(TaskCall::List {
+                group: Some(group),
+                activity: None,
+                mine_only: false,
+            }),
         )
         .await
         .unwrap();
@@ -198,7 +208,11 @@ async fn task_list_lets_a_primary_bot_read_a_group_it_has_not_joined() {
         .serve_on(
             None,
             Id::new(),
-            SpaceCall::Task(TaskCall::List { group: Some(group) }),
+            SpaceCall::Task(TaskCall::List {
+                group: Some(group),
+                activity: None,
+                mine_only: false,
+            }),
         )
         .await
         .unwrap();

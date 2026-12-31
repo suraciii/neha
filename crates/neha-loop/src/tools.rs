@@ -1678,8 +1678,23 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
         TASK_LIST => {
             let arguments: TaskListArguments =
                 serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+            let activity = match arguments.activity {
+                Some(activity)
+                    if matches!(activity.as_str(), "waiting" | "running" | "failed" | "idle") =>
+                {
+                    Some(activity)
+                }
+                Some(activity) => {
+                    return Err(format!(
+                        "task_list activity must be \"waiting\", \"running\", \"failed\", or \"idle\", got \"{activity}\""
+                    ));
+                }
+                None => None,
+            };
             Ok(Call::Space(SpaceCall::Task(TaskCall::List {
                 group: arguments.group,
+                activity,
+                mine_only: arguments.mine_only,
             })))
         }
         TASK_RELEASE => {

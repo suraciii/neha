@@ -530,7 +530,11 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                         return Ok(ActionResult::failed("the Group run is gone".to_owned()));
                     };
                     match call {
-                        neha_loop::tools::TaskCall::List { group } => {
+                        neha_loop::tools::TaskCall::List {
+                            group,
+                            activity,
+                            mine_only,
+                        } => {
                             let target = {
                                 let state = match self.state.read() {
                                     Ok(state) => state,
@@ -555,6 +559,9 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                                 self.state,
                                 target,
                                 log.acting,
+                                log.bot,
+                                activity,
+                                mine_only,
                             )
                             .await
                             {
@@ -773,6 +780,7 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                                     run: log.run,
                                     acting: log.acting,
                                 },
+                                log.chat,
                                 task,
                                 target,
                                 reason,

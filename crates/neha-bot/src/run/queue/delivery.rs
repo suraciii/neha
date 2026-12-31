@@ -529,6 +529,54 @@ pub(super) async fn enqueue_delivery_inner(
             // A Chat or Group Thread delivers automatically only so many
             // times between two User Messages.
             if delivery_budget_exhausted(&context, deps) {
+                let (thread, deliverable) = {
+                    let state = deps
+                        .plane
+                        .state
+                        .read()
+                        .map_err(|_| BotError::internal("state lock"))?;
+                    let thread = neha_record::state::StateAccess::is_threaded_container(
+                        &*state,
+                        current.chat,
+                    )
+                    .then(|| state.run_thread(&current));
+                    let deliverable = current.status.is_terminal()
+                        && current.status != RunStatus::Cancelled
+                        && !current.delivered
+                        && delivery_needed(
+                            &state,
+                            bot,
+                            &current,
+                            &context.active_runs,
+                            &excluded_runs,
+                        );
+                    (thread, deliverable)
+                };
+                tracing::warn!(
+                    target: "neha::runs",
+                    event = "subagent.delivery.budget_exhausted",
+                    bot = %bot,
+                    chat = %current.chat,
+                    thread = ?thread,
+                    child_run = %current.id,
+                    "the automatic follow-up budget is exhausted; the finished result stays undelivered"
+                );
+                if let Some(thread) = thread
+                    && deliverable
+                    && let Err(error) =
+                        record_delivery_budget_notice(deps, bot, &current, thread).await
+                {
+                    tracing::warn!(
+                        target: "neha::runs",
+                        event = "subagent.delivery.budget_notice.fail",
+                        bot = %bot,
+                        chat = %current.chat,
+                        thread = %thread,
+                        child_run = %current.id,
+                        %error,
+                        "could not record the delivery budget notice"
+                    );
+                }
                 return Ok(());
             }
             None
@@ -669,6 +717,51 @@ pub(super) async fn delivery_context(
 /// so a later rewrite cannot hide the User Message the budget resets on.
 pub(super) fn delivery_budget_exhausted(context: &DeliveryContext, deps: &RunDeps) -> bool {
     context.deliveries_since_user >= u64::from(deps.plane.automation.limits.max_subagent_deliveries)
+}
+
+/// The plain Bot note one Thread receives when a finished result cannot be
+/// delivered because the automatic follow-up budget is spent.
+const DELIVERY_BUDGET_NOTICE: &str = "A result is waiting to be read, but this thread reached its automatic follow-up limit. Send a message to continue.";
+
+/// Records one idempotent Bot note in `thread` for a budget-exhausted child.
+///
+/// The deterministic command and Message ids make repeated reconciliation
+/// passes converge on one note instead of posting again.
+async fn record_delivery_budget_notice(
+    deps: &RunDeps,
+    bot: Id,
+    child: &RunView,
+    thread: Id,
+) -> Result<(), BotError> {
+    let message = Id::from_deterministic(
+        0,
+        &[b"delivery-budget-notice", child.id.as_uuid().as_bytes()],
+    );
+    let command = Id::from_deterministic(
+        0,
+        &[
+            b"delivery-budget-notice-command",
+            child.id.as_uuid().as_bytes(),
+        ],
+    );
+    let data = serde_json::json!({
+        "message": message,
+        "chat": child.chat,
+        "text": DELIVERY_BUDGET_NOTICE,
+        "reply_to": thread,
+    });
+    let draft =
+        EventDraft::new(EventKind::MessageAdded, Author::Bot(bot), data).acting(child.acting);
+    deps.plane
+        .store
+        .append(AppendRequest::new(
+            command,
+            format!("subagent.delivery.budget_notice:{}", child.id),
+            vec![draft],
+        ))
+        .await
+        .map_err(|error| BotError::internal(error.to_string()))?;
+    Ok(())
 }
 
 /// Reconciles suppressed Subagent deliveries, wakes other queued Main lanes

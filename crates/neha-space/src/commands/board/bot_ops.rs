@@ -1333,6 +1333,9 @@ pub(crate) async fn plan_from_bot(
     .await
 }
 
+/// The longest pending-wake reason one Bot-facing Task row carries.
+const MAX_NEXT_WAKE_REASON_CHARS: usize = 120;
+
 /// Returns the Tasks a Group Bot may read.
 /// Live execution-state snapshot derived for one Task's bound Thread.
 #[derive(Clone, Debug)]
@@ -1351,6 +1354,10 @@ pub(crate) struct ThreadLiveSummary {
     pub(crate) latest_author_kind: Option<&'static str>,
     /// Bounded preview of the latest Message in this Thread.
     pub(crate) latest_preview: Option<String>,
+    /// When the earliest pending deferred wake fires, when one is scheduled.
+    pub(crate) next_wake_at: Option<neha::time::Timestamp>,
+    /// Bounded reason of that pending deferred wake, when one is scheduled.
+    pub(crate) next_wake_reason: Option<String>,
 }
 
 /// Attaches a Thread's live execution fields to one Bot-facing Task JSON row.
@@ -1374,6 +1381,12 @@ pub(crate) fn apply_thread_live_fields(
         && title != Some(preview.as_str())
     {
         row["latest_preview"] = json!(preview);
+    }
+    if let Some(next_wake_at) = live.next_wake_at {
+        row["next_wake_at"] = json!(next_wake_at);
+    }
+    if let Some(reason) = &live.next_wake_reason {
+        row["next_wake_reason"] = json!(reason);
     }
 }
 
@@ -1419,14 +1432,18 @@ pub(crate) async fn list_tasks_with_live_from_bot(
             *bg_counts.entry(thread).or_insert(0) += 1;
         }
     }
-    let wake_threads: std::collections::HashSet<Id> = store
+    let mut wake_by_thread: std::collections::HashMap<Id, (neha::time::Timestamp, String)> =
+        std::collections::HashMap::new();
+    for row in store
         .deferred_wakes()
         .pending_deferred_wakes_for_chat(group)
         .await
         .map_err(store_error)?
-        .into_iter()
-        .filter_map(|row| row.thread_id)
-        .collect();
+    {
+        if let (Some(thread), Some(due_at)) = (row.thread_id, row.due_at) {
+            wake_by_thread.entry(thread).or_insert((due_at, row.reason));
+        }
+    }
     let run_signals = {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
         group_read(&state, group, acting)?;
@@ -1436,7 +1453,8 @@ pub(crate) async fn list_tasks_with_live_from_bot(
     for snapshot in snapshots {
         let thread_id = snapshot.thread.id;
         let bg = bg_counts.get(&thread_id).copied().unwrap_or(0);
-        let has_deferred_wake = wake_threads.contains(&thread_id);
+        let wake = wake_by_thread.get(&thread_id);
+        let has_deferred_wake = wake.is_some();
         let (activity, waiting_kind) = neha_record::state::derive_live_activity(
             run_signals.get(&thread_id).copied(),
             snapshot.status,
@@ -1449,6 +1467,12 @@ pub(crate) async fn list_tasks_with_live_from_bot(
         );
         let (latest_author_kind, latest_preview) =
             neha_record::state::latest_message_fields(&snapshot.thread, true);
+        let next_wake_at = wake.map(|(due_at, _)| *due_at);
+        let next_wake_reason = wake.and_then(|(_, reason)| {
+            let cleaned =
+                neha::entity_ref::sanitize_display_text(reason, MAX_NEXT_WAKE_REASON_CHARS);
+            (!cleaned.is_empty()).then_some(cleaned)
+        });
         live_map.insert(
             thread_id,
             ThreadLiveSummary {
@@ -1459,6 +1483,8 @@ pub(crate) async fn list_tasks_with_live_from_bot(
                 running_processes: bg,
                 latest_author_kind,
                 latest_preview,
+                next_wake_at,
+                next_wake_reason,
             },
         );
     }
@@ -1470,10 +1496,31 @@ pub(crate) async fn list_from_bot(
     state: neha_record::state::StateRef<'_>,
     group: Id,
     acting: Id,
+    bot: Id,
+    activity: Option<String>,
+    mine_only: bool,
 ) -> Result<serde_json::Value, ApiError> {
     let (tasks, live_map) = list_tasks_with_live_from_bot(store, state, group, acting).await?;
     let mut rows = Vec::with_capacity(tasks.len());
     for task in tasks {
+        if mine_only && task.claimed_by != Some(bot) && task.assignee != Some(bot) {
+            continue;
+        }
+        if let Some(activity) = activity.as_deref() {
+            let Some(live) = live_map.get(&task.thread) else {
+                continue;
+            };
+            let matches = matches!(
+                (activity, live.activity),
+                ("waiting", neha_record::state::LiveActivity::Waiting)
+                    | ("running", neha_record::state::LiveActivity::Running)
+                    | ("failed", neha_record::state::LiveActivity::Failed)
+                    | ("idle", neha_record::state::LiveActivity::Idle)
+            );
+            if !matches {
+                continue;
+            }
+        }
         let title = task
             .title
             .as_deref()
@@ -1501,6 +1548,7 @@ pub(crate) async fn list_from_bot(
 pub(crate) async fn settle_from_bot(
     write: BoardWrite<'_>,
     run: BoardRun,
+    group: Id,
     task_id: Id,
     target: TaskState,
     reason: Option<String>,
@@ -1514,28 +1562,53 @@ pub(crate) async fn settle_from_bot(
     } = write;
     let BoardRun { bot, run, acting } = run;
     let reason = tasks::normalize_optional_reason(reason)?;
+    let _group_lock = groups.lock_many(&[group]).await;
     let gate = runs.gate(bot).await;
-    {
+    let run_chat = {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-        let live = state
-            .runs
-            .get(&run)
-            .is_some_and(|run| run.status.is_active());
-        if !live {
+        let Some(live) = state.runs.get(&run).filter(|run| run.status.is_active()) else {
             return Err(ApiError::conflict("the Run already ended"));
-        }
-    }
+        };
+        live.chat
+    };
     let view = load_task(store, task_id).await?;
     if view.archived_at.is_some() {
         return Err(ApiError::conflict("the Task is archived; restore it first"));
     }
-    if view.active_run != Some(run) || view.claimed_by != Some(bot) {
-        return Err(ApiError::forbidden("this Run does not own the Task"));
+    // A bound Run settles only the Task it owns. Separately, an unbound
+    // `in_progress` Task whose assignee Bot reports failure has no claim to
+    // resolve, so it follows the explicit completion authority instead.
+    let in_progress_fail = target == TaskState::Failed
+        && view.state == TaskState::InProgress
+        && view.active_run.is_none();
+    if in_progress_fail {
+        if view.group != group || view.group != run_chat {
+            return Err(ApiError::not_found("no such Task in this Group or Board"));
+        }
+        let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+        require_bot_can_post(&state, view.group, bot, acting)?;
+        if view.assignee.is_some_and(|assignee| assignee != bot) {
+            return Err(ApiError::forbidden(
+                "only the Task's assignee Bot can fail it",
+            ));
+        }
+        let allowed = acting == view.owner
+            || state
+                .container_role(view.group, acting)
+                .is_some_and(|role| role.includes(neha::record::GroupRole::Manage));
+        if !allowed {
+            return Err(ApiError::forbidden(
+                "only the Task owner or a Group manager fails it",
+            ));
+        }
+    } else {
+        if view.active_run != Some(run) || view.claimed_by != Some(bot) {
+            return Err(ApiError::forbidden("this Run does not own the Task"));
+        }
+        if view.owner != acting {
+            return Err(ApiError::forbidden("the Task belongs to another User"));
+        }
     }
-    if view.owner != acting {
-        return Err(ApiError::forbidden("the Task belongs to another User"));
-    }
-    let owner = view.owner;
     let result = json!({"task": task_id, "state": target});
     let command = Id::new();
     // The Run settles its Task explicitly, so the child lanes it spawned must
@@ -1550,7 +1623,7 @@ pub(crate) async fn settle_from_bot(
                 state: target,
                 run: None,
                 bot: None,
-                by: owner,
+                by: acting,
                 reason,
                 source: Some(TaskTransitionSource::Bot),
             })
@@ -1558,7 +1631,7 @@ pub(crate) async fn settle_from_bot(
         )
         .acting(acting),
     ];
-    {
+    if !in_progress_fail {
         let view = load_task(store, task_id).await?;
         if view.archived_at.is_some() {
             return Err(ApiError::conflict("the Task is archived; restore it first"));
@@ -1603,14 +1676,21 @@ pub(crate) async fn settle_from_bot(
         None,
     )
     .await?;
+    drop(gate);
+    drop(_group_lock);
     if !appended.existing {
         crate::commands::cleanup::release_ended_executions(
             &plane.runs,
             &plane.screens,
             &appended.events,
         );
+        if in_progress_fail {
+            if let Some(worker) = &plane.worker_runtime {
+                worker.clear_deferred_wakes_for_thread(view.group, view.thread);
+            }
+            crate::commands::deferred_wake::reset_scope(plane, view.group, Some(view.thread)).await;
+        }
     }
-    drop(gate);
     let queued = if target == TaskState::Ready {
         schedule_container(
             store,

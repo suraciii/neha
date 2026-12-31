@@ -1540,6 +1540,79 @@ pub(in crate::commands) async fn task_show(
     })
 }
 
+/// Whether an `in_progress` Task may be reopened because its latest Run failed
+/// and no active Run, running background process, or pending wake remains in
+/// its Thread.
+async fn in_progress_failed_for_reopen(
+    context: &BoardEnv<'_>,
+    view: &TaskView,
+) -> Result<bool, ApiError> {
+    if view.state != TaskState::InProgress
+        || view.active_run.is_some()
+        || view.archived_at.is_some()
+    {
+        return Ok(false);
+    }
+    let Some(snapshot) = context
+        .core
+        .store
+        .reader()
+        .threads_by_ids(&[view.thread])
+        .await
+        .map_err(store_error)?
+        .into_iter()
+        .find(|snapshot| snapshot.thread.id == view.thread)
+    else {
+        return Ok(false);
+    };
+    let running_processes = context
+        .core
+        .store
+        .processes()
+        .background_processes_for_chat(view.group)
+        .await
+        .map_err(store_error)?
+        .into_iter()
+        .filter(|row| {
+            row.status == neha_record::store::background::BackgroundProcessStatus::Running
+                && row.thread_id.unwrap_or(row.origin_message_id) == view.thread
+        })
+        .count();
+    if running_processes > 0 {
+        return Ok(false);
+    }
+    let has_deferred_wake = context
+        .core
+        .store
+        .deferred_wakes()
+        .pending_deferred_wakes_for_chat(view.group)
+        .await
+        .map_err(store_error)?
+        .into_iter()
+        .any(|row| row.thread_id == Some(view.thread));
+    if has_deferred_wake {
+        return Ok(false);
+    }
+    let state = context
+        .core
+        .state
+        .read()
+        .map_err(|_| ApiError::internal("state lock"))?;
+    if state.runs.values().any(|run| {
+        run.chat == view.group && run.status.is_active() && state.run_thread(run) == view.thread
+    }) {
+        return Ok(false);
+    }
+    let signals = state.chat_thread_run_signals(view.group);
+    let (activity, _) = neha_record::state::derive_live_activity(
+        signals.get(&view.thread).copied(),
+        snapshot.status,
+        running_processes,
+        has_deferred_wake,
+    );
+    Ok(activity == neha_record::state::LiveActivity::Failed)
+}
+
 async fn task_state(
     context: &BoardEnv<'_>,
     account: &Account,
@@ -1564,7 +1637,9 @@ async fn task_state(
             ));
         }
         if state == TaskState::Ready {
-            if !matches!(view.state, TaskState::Completed | TaskState::Failed) {
+            let reopenable = matches!(view.state, TaskState::Completed | TaskState::Failed)
+                || in_progress_failed_for_reopen(context, &view).await?;
+            if !reopenable {
                 return Err(ApiError::invalid_argument(
                     "only a completed or failed Task can be reopened",
                 ));

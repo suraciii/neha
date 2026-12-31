@@ -2156,6 +2156,9 @@ async fn revoking_board_bot_stops_active_run_releases_bound_task_and_blocks_bot_
         &scope.space.plane.state,
         scope.board,
         scope.owner.id,
+        scope.scout,
+        None,
+        false,
     )
     .await
     .expect("cross-Board list_from_bot for owner still succeeds");
@@ -3744,6 +3747,7 @@ mod honest_lifecycle {
             let err = crate::commands::settle_from_bot(
                 scope.write(),
                 scope.board_run(bound_run),
+                scope.group,
                 task,
                 neha::record::TaskState::Failed,
                 Some(invalid.clone()),
@@ -3760,6 +3764,331 @@ mod honest_lifecycle {
         assert_eq!(
             task_view(&scope, task).await.state,
             neha::record::TaskState::Claimed
+        );
+    }
+
+    #[tokio::test]
+    async fn in_progress_task_fail_allows_only_the_assignee_and_keeps_release_bound() {
+        use neha_record::store::deferred_wake::{DeferredWakeRow, DeferredWakeStatus};
+
+        let scope = TaskSpace::open().await;
+        let created = scope
+            .user(CommandCall::TaskCreate {
+                group: scope.group,
+                title: None,
+                text: "Blocked work".to_owned(),
+                state: Some(neha::record::TaskState::Draft),
+                start_run: None,
+                assignee: Some(scope.scout),
+                tags: Vec::new(),
+                needs: Vec::new(),
+                file_ids: None,
+                source_chat: None,
+            })
+            .await
+            .unwrap();
+        let task: Id = serde_json::from_value(created["task"].clone()).unwrap();
+        let root: Id = serde_json::from_value(created["message"].clone()).unwrap();
+        scope
+            .user(CommandCall::TaskSetState {
+                task,
+                state: neha::record::TaskState::InProgress,
+                title: None,
+                reason: None,
+            })
+            .await
+            .unwrap();
+        let in_progress = task_view(&scope, task).await;
+        assert_eq!(in_progress.state, neha::record::TaskState::InProgress);
+        assert_eq!(in_progress.active_run, None);
+        assert_eq!(in_progress.assignee, Some(scope.scout));
+
+        let now = scope.space.plane.expiry.clock().now();
+        scope
+            .space
+            .plane
+            .store
+            .deferred_wakes()
+            .upsert_deferred_wake(DeferredWakeRow {
+                bot_id: scope.scout,
+                chat_id: scope.group,
+                thread_id: Some(root),
+                acting_user_id: scope.owner.id,
+                origin_run_id: Id::new(),
+                origin_message_id: root,
+                origin_automation_id: None,
+                origin_attended: true,
+                externally_tainted: false,
+                reason: "wait for CI".to_owned(),
+                due_at: Some(
+                    neha::time::Timestamp::from_microseconds(now.as_microseconds() + 600_000_000)
+                        .unwrap(),
+                ),
+                consecutive_wakes: 0,
+                status: DeferredWakeStatus::Pending,
+                created_at: now,
+                updated_at: now,
+            })
+            .await
+            .unwrap();
+        let run = scope.run_in(scope.group).await;
+        let (failed, _) = crate::commands::settle_from_bot(
+            scope.write(),
+            scope.board_run(run),
+            scope.group,
+            task,
+            neha::record::TaskState::Failed,
+            Some("hard blocker".to_owned()),
+        )
+        .await
+        .expect("the assignee Bot may fail an in_progress Task");
+        assert_eq!(failed["state"], json!("failed"));
+        let view = task_view(&scope, task).await;
+        assert_eq!(view.state, neha::record::TaskState::Failed);
+        assert_eq!(view.state_reason.as_deref(), Some("hard blocker"));
+        assert!(
+            scope
+                .space
+                .plane
+                .store
+                .deferred_wakes()
+                .pending_deferred_wakes_for_scope(scope.group, Some(root))
+                .await
+                .unwrap()
+                .is_empty(),
+            "in_progress task_fail clears the Thread's pending deferred wake"
+        );
+
+        // A non-assignee Bot cannot fail the in_progress Task.
+        let created = scope
+            .user(CommandCall::TaskCreate {
+                group: scope.group,
+                title: None,
+                text: "Another Task".to_owned(),
+                state: Some(neha::record::TaskState::Draft),
+                start_run: None,
+                assignee: Some(scope.scout),
+                tags: Vec::new(),
+                needs: Vec::new(),
+                file_ids: None,
+                source_chat: None,
+            })
+            .await
+            .unwrap();
+        let other_task: Id = serde_json::from_value(created["task"].clone()).unwrap();
+        scope
+            .user(CommandCall::TaskSetState {
+                task: other_task,
+                state: neha::record::TaskState::InProgress,
+                title: None,
+                reason: None,
+            })
+            .await
+            .unwrap();
+        let helper_message = Id::new();
+        let helper_run = Id::new();
+        let helper_command = Id::new();
+        scope
+            .space
+            .record(
+                Id::new(),
+                "helper-run-for-task-fail",
+                vec![
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(scope.owner.id),
+                        json!({
+                            "message": helper_message,
+                            "chat": scope.group,
+                            "text": "Helper work",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::RunQueued,
+                        Author::Bot(scope.helper),
+                        json!({
+                            "run": helper_run,
+                            "chat": scope.group,
+                            "bot": scope.helper,
+                            "command": helper_command,
+                            "message": helper_message,
+                            "origin": "user",
+                        }),
+                    )
+                    .acting(scope.owner.id),
+                    EventDraft::new(
+                        EventKind::RunStarted,
+                        Author::Bot(scope.helper),
+                        json!({
+                            "run": helper_run,
+                            "chat": scope.group,
+                            "bot": scope.helper,
+                            "command": helper_command,
+                            "message": helper_message,
+                        }),
+                    )
+                    .acting(scope.owner.id),
+                ],
+                json!({}),
+            )
+            .await;
+        let refused = crate::commands::settle_from_bot(
+            scope.write(),
+            BoardRun {
+                bot: scope.helper,
+                run: helper_run,
+                acting: scope.owner.id,
+            },
+            scope.group,
+            other_task,
+            neha::record::TaskState::Failed,
+            Some("not my Task".to_owned()),
+        )
+        .await
+        .expect_err("a non-assignee Bot cannot fail an in_progress Task");
+        assert_eq!(refused.code(), neha::error::ErrorCode::Forbidden);
+        assert_eq!(
+            task_view(&scope, other_task).await.state,
+            neha::record::TaskState::InProgress
+        );
+
+        // `task_release` stays bound-only: an unbound in_progress Task is refused.
+        let release_run = scope.run_in(scope.group).await;
+        let release_refused = crate::commands::settle_from_bot(
+            scope.write(),
+            scope.board_run(release_run),
+            scope.group,
+            other_task,
+            neha::record::TaskState::Ready,
+            None,
+        )
+        .await
+        .expect_err("task_release must remain bound to an active claim");
+        assert_eq!(release_refused.code(), neha::error::ErrorCode::Forbidden);
+        assert_eq!(
+            task_view(&scope, other_task).await.state,
+            neha::record::TaskState::InProgress
+        );
+    }
+
+    #[tokio::test]
+    async fn in_progress_task_fail_refuses_a_task_in_another_group_and_keeps_its_wake() {
+        use neha_record::store::deferred_wake::{DeferredWakeRow, DeferredWakeStatus};
+
+        let scope = TaskSpace::open().await;
+        let other_group = Id::new();
+        scope
+            .space
+            .record(
+                Id::new(),
+                "other-group-for-cross-container-fail",
+                vec![
+                    EventDraft::new(
+                        EventKind::GroupCreated,
+                        Author::User(scope.owner.id),
+                        json!({
+                            "group": other_group,
+                            "name": "Other Group",
+                            "owner": scope.owner.id,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupGrantSet,
+                        Author::User(scope.owner.id),
+                        json!({
+                            "group": other_group,
+                            "principal": {"kind": "bot", "id": scope.scout},
+                            "role": "post",
+                        }),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+        let created = scope
+            .user(CommandCall::TaskCreate {
+                group: other_group,
+                title: None,
+                text: "Work in the other group".to_owned(),
+                state: Some(neha::record::TaskState::Draft),
+                start_run: None,
+                assignee: Some(scope.scout),
+                tags: Vec::new(),
+                needs: Vec::new(),
+                file_ids: None,
+                source_chat: None,
+            })
+            .await
+            .unwrap();
+        let other_task: Id = serde_json::from_value(created["task"].clone()).unwrap();
+        let other_root: Id = serde_json::from_value(created["message"].clone()).unwrap();
+        scope
+            .user(CommandCall::TaskSetState {
+                task: other_task,
+                state: neha::record::TaskState::InProgress,
+                title: None,
+                reason: None,
+            })
+            .await
+            .unwrap();
+        let now = scope.space.plane.expiry.clock().now();
+        scope
+            .space
+            .plane
+            .store
+            .deferred_wakes()
+            .upsert_deferred_wake(DeferredWakeRow {
+                bot_id: scope.scout,
+                chat_id: other_group,
+                thread_id: Some(other_root),
+                acting_user_id: scope.owner.id,
+                origin_run_id: Id::new(),
+                origin_message_id: other_root,
+                origin_automation_id: None,
+                origin_attended: true,
+                externally_tainted: false,
+                reason: "wait for CI".to_owned(),
+                due_at: Some(
+                    neha::time::Timestamp::from_microseconds(now.as_microseconds() + 600_000_000)
+                        .unwrap(),
+                ),
+                consecutive_wakes: 0,
+                status: DeferredWakeStatus::Pending,
+                created_at: now,
+                updated_at: now,
+            })
+            .await
+            .unwrap();
+
+        // The active Run lives in `scope.group`; it must not settle a Task in
+        // `other_group` even when the Bot holds Post authority there.
+        let run = scope.run_in(scope.group).await;
+        let refused = crate::commands::settle_from_bot(
+            scope.write(),
+            scope.board_run(run),
+            scope.group,
+            other_task,
+            neha::record::TaskState::Failed,
+            Some("cross-container".to_owned()),
+        )
+        .await
+        .expect_err("a Run in another Group cannot fail an in_progress Task");
+        assert_eq!(refused.code(), neha::error::ErrorCode::NotFound);
+        let unchanged = task_view(&scope, other_task).await;
+        assert_eq!(unchanged.state, neha::record::TaskState::InProgress);
+        assert_eq!(unchanged.state_reason, None);
+        assert_eq!(
+            scope
+                .space
+                .plane
+                .store
+                .deferred_wakes()
+                .pending_deferred_wakes_for_scope(other_group, Some(other_root))
+                .await
+                .unwrap()
+                .len(),
+            1,
+            "a refused cross-container task_fail leaves the target Thread's wake untouched"
         );
     }
 
@@ -4033,6 +4362,7 @@ mod honest_lifecycle {
         crate::commands::settle_from_bot(
             scope.write(),
             scope.board_run(bound_run),
+            scope.group,
             failed_task,
             neha::record::TaskState::Failed,
             Some("failed build".to_owned()),

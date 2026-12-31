@@ -1035,6 +1035,7 @@ async fn an_unreadable_claim_refuses_the_writes_that_need_it() {
                     run: second,
                     acting: scope.owner,
                 },
+                scope.group,
                 scope.task,
                 neha::record::TaskState::Failed,
                 Some("stale".to_owned()),

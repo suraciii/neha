@@ -283,8 +283,9 @@ pub(super) fn task_specs() -> Vec<ToolSpec> {
         ToolSpec {
             name: TASK_LIST.to_owned(),
             description: "List the Tasks in the current Group or Board that the User may read. \
-                          In a 1:1 Chat pass `group` (from `list_my_groups`) to read another \
-                          readable Group or Board."
+                          In a 1:1 Chat pass `group` (from `list_my_groups`). Optional \
+                          `activity` filters live state; `mine_only` keeps this Bot's Tasks; \
+                          rows may include `next_wake_at` and `next_wake_reason`."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -293,6 +294,15 @@ pub(super) fn task_specs() -> Vec<ToolSpec> {
                         "type": "string",
                         "format": "uuid",
                         "description": "Target Group or Board in a 1:1 Chat; omit in a Group or Board."
+                    },
+                    "activity": {
+                        "type": "string",
+                        "enum": ["waiting", "running", "failed", "idle"],
+                        "description": "Only Tasks whose live execution state matches."
+                    },
+                    "mine_only": {
+                        "type": "boolean",
+                        "description": "Only Tasks claimed by or assigned to this Bot."
                     }
                 },
                 "additionalProperties": false
@@ -311,7 +321,10 @@ pub(super) fn task_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: TASK_FAIL.to_owned(),
-            description: "Mark the Task this Run owns failed, with an optional reason.".to_owned(),
+            description: "Mark the Task failed, with an optional reason. A bound Run marks \
+                          the Task it owns; in an in_progress Task with no active Run, its \
+                          assignee Bot may report failure directly."
+                .to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
@@ -398,6 +411,10 @@ pub enum TaskCall {
     List {
         /// A Group or Board to list from a 1:1 Chat, when the call names one.
         group: Option<Id>,
+        /// Only Tasks whose live execution state matches, when named.
+        activity: Option<String>,
+        /// Only Tasks claimed by or assigned to this Bot.
+        mine_only: bool,
     },
     /// Returns this Run's Task to ready.
     Release {
@@ -529,4 +546,8 @@ pub(super) struct TaskArguments {
 pub(super) struct TaskListArguments {
     #[serde(default)]
     pub(super) group: Option<Id>,
+    #[serde(default)]
+    pub(super) activity: Option<String>,
+    #[serde(default)]
+    pub(super) mine_only: bool,
 }

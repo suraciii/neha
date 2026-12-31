@@ -1226,6 +1226,9 @@ async fn board_readers_contract(fixture: &Fixture) {
             running.test_fields().state,
             base.group,
             base.owner.account.id,
+            base.bot,
+            None,
+            false,
         )
         .await
         .unwrap()
