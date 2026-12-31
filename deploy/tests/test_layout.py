@@ -430,6 +430,38 @@ class ReleaseAndNightlyWorkflowTests(unittest.TestCase):
         ).read_text(encoding="utf-8")
         self.assertNotIn("secrets: inherit", release_text)
 
+    def test_distribute_cdn_workflow_callers_and_tag_exclusion(self) -> None:
+        for name, workflow in (
+            ("release.yml", self.release),
+            ("release-promote.yml", self.release_promote),
+        ):
+            cdn_job = workflow["jobs"]["distribute-cdn"]
+            self.assertEqual(
+                cdn_job.get("uses"),
+                "./.github/workflows/distribute-cdn.yml",
+                f"{name}:distribute-cdn must reference ./.github/workflows/distribute-cdn.yml",
+            )
+        channels_step = next(
+            step
+            for step in self.distribute_cdn["jobs"]["distribute"]["steps"]
+            if step.get("id") == "channels"
+        )
+        run_script = str(channels_step.get("run", ""))
+        self.assertNotIn(
+            "--arg",
+            run_script,
+            "gh api does not support --arg; exclude ENVIRON[\"TAG\"] in awk instead",
+        )
+        exclude_pos = run_script.find('ENVIRON["TAG"]')
+        latest_pos = run_script.find("android_release.py latest")
+        self.assertNotEqual(exclude_pos, -1, 'channels step must exclude ENVIRON["TAG"]')
+        self.assertNotEqual(latest_pos, -1, "channels step must invoke android_release.py latest")
+        self.assertLess(
+            exclude_pos,
+            latest_pos,
+            'channels step must exclude ENVIRON["TAG"] before piping to android_release.py latest',
+        )
+
     def test_release_promote_verifies_draft_asset_sizes_and_digests_against_manifest(self) -> None:
         for workflow_name, job in (
             ("release.yml", self.release["jobs"]["publish"]),

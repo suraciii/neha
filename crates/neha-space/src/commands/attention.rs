@@ -1071,17 +1071,13 @@ async fn idle_in_progress_tasks(
     if readable.is_empty() {
         return Ok((Vec::new(), 0));
     }
-    let all_tasks = context
+    let in_progress = context
         .core
         .store
         .reader()
-        .tasks_page(&readable, None, None)
+        .in_progress_tasks_for_groups(&readable)
         .await
         .map_err(store_error)?;
-    let in_progress: Vec<neha_record::state::TaskView> = all_tasks
-        .into_iter()
-        .filter(|task| matches!(task.state, TaskState::Claimed | TaskState::InProgress))
-        .collect();
     if in_progress.is_empty() {
         return Ok((Vec::new(), 0));
     }

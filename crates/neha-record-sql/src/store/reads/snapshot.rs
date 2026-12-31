@@ -338,7 +338,7 @@ pub async fn read_projection_snapshot_with_batch(
         }
         ReadRequest::Tasks {
             groups,
-            ready_only,
+            filter,
             after_task,
             limit,
         } => {
@@ -356,8 +356,14 @@ pub async fn read_projection_snapshot_with_batch(
                     .where_space()
                     .push("group_id ")
                     .in_strings(&group_ids);
-                if ready_only {
-                    q.push(" AND state = 'ready' AND active_run_id IS NULL");
+                match filter {
+                    TaskListFilter::All => {}
+                    TaskListFilter::ReadyUnbound => {
+                        q.push(" AND state = 'ready' AND active_run_id IS NULL");
+                    }
+                    TaskListFilter::InProgress => {
+                        q.push(" AND state IN ('claimed', 'in_progress')");
+                    }
                 }
                 if let Some(after_task) = after_task {
                     q.push(" AND task_id > ").bind(after_task);

@@ -11,6 +11,8 @@
 //! redaction through narrow traits.
 
 mod action;
+#[cfg(feature = "test-support")]
+pub use action::pause_thread_list_after_sql_for_test;
 #[cfg(any(test, feature = "test-support"))]
 pub use action::{
     HistoryScope, THREAD_PREVIEW_BYTES_FOR_TEST, answer, chat_closed_refusal_for_test,

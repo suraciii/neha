@@ -230,10 +230,35 @@ impl StoreReader {
         groups: &[Id],
         ready_only: bool,
     ) -> Result<Vec<crate::state::TaskView>, StoreError> {
+        let filter = if ready_only {
+            read::TaskListFilter::ReadyUnbound
+        } else {
+            read::TaskListFilter::All
+        };
         self.backend
             .projection_read(read::ReadRequest::Tasks {
                 groups: groups.to_vec(),
-                ready_only,
+                filter,
+                after_task: None,
+                limit: None,
+            })
+            .await?
+            .tasks_without_history()
+    }
+
+    /// Reads the `claimed` and `in_progress` Tasks of the named Groups in one
+    /// projection snapshot.
+    pub async fn in_progress_tasks_for_groups(
+        &self,
+        groups: &[Id],
+    ) -> Result<Vec<crate::state::TaskView>, StoreError> {
+        if groups.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.backend
+            .projection_read(read::ReadRequest::Tasks {
+                groups: groups.to_vec(),
+                filter: read::TaskListFilter::InProgress,
                 after_task: None,
                 limit: None,
             })
@@ -251,7 +276,7 @@ impl StoreReader {
         self.backend
             .projection_read(read::ReadRequest::Tasks {
                 groups: groups.to_vec(),
-                ready_only: false,
+                filter: read::TaskListFilter::All,
                 after_task,
                 limit,
             })

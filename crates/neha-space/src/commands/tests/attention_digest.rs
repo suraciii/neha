@@ -2438,3 +2438,156 @@ async fn live_activity_surfaces_idle_in_progress_tasks_across_attention_task_lis
         json!("Dispatched background job")
     );
 }
+
+#[tokio::test]
+async fn list_from_bot_keeps_latest_preview_for_untitled_task_without_replies() {
+    use neha::record::TaskState;
+
+    let space = TestSpace::open().await;
+    let owner = super::super::fixtures::account(false);
+    let other = super::super::fixtures::account(false);
+    seed_people(&space, &owner, &other).await;
+
+    let computer = Id::new();
+    let bot = Id::new();
+    let group = Id::new();
+    let root_untitled = Id::new();
+    let task_untitled = Id::new();
+    let root_titled = Id::new();
+    let task_titled = Id::new();
+
+    space
+        .plane
+        .store
+        .append(neha_record::store::AppendRequest::new(
+            Id::new(),
+            "untitled-task-preview-setup",
+            vec![
+                draft(
+                    EventKind::ComputerCreated,
+                    Author::User(owner.id),
+                    json!({
+                        "computer": computer,
+                        "owner": owner.id,
+                        "kind": "hosted",
+                        "workspace": "/tmp/ws",
+                    }),
+                ),
+                draft(
+                    EventKind::BotCreated,
+                    Author::User(owner.id),
+                    json!({
+                        "bot": bot,
+                        "owner": owner.id,
+                        "name": "Neha Dev",
+                        "computer": computer,
+                        "chat": Id::new(),
+                    }),
+                ),
+                draft(
+                    EventKind::GroupCreated,
+                    Author::User(owner.id),
+                    json!({"group": group, "owner": owner.id, "name": "neha-dev"}),
+                ),
+                draft(
+                    EventKind::GroupMemberAdded,
+                    Author::User(owner.id),
+                    json!({
+                        "group": group,
+                        "member": {"kind": "bot", "id": bot},
+                        "added_by": owner.id,
+                    }),
+                ),
+                draft(
+                    EventKind::MessageAdded,
+                    Author::User(owner.id),
+                    json!({
+                        "message": root_untitled,
+                        "chat": group,
+                        "text": "Untracked follow-up without replies",
+                        "mentions": [],
+                        "all_bots": false,
+                    }),
+                ),
+                draft(
+                    EventKind::TaskCreated,
+                    Author::User(owner.id),
+                    json!({
+                        "task": task_untitled,
+                        "group": group,
+                        "root_message": root_untitled,
+                        "owner": owner.id,
+                        "assignee": bot,
+                        "state": TaskState::Ready,
+                        "tags": [],
+                        "needs": [],
+                    }),
+                )
+                .at_version(2),
+                draft(
+                    EventKind::MessageAdded,
+                    Author::User(owner.id),
+                    json!({
+                        "message": root_titled,
+                        "chat": group,
+                        "text": "Titled task matching root",
+                        "mentions": [],
+                        "all_bots": false,
+                    }),
+                ),
+                draft(
+                    EventKind::TaskCreated,
+                    Author::User(owner.id),
+                    json!({
+                        "task": task_titled,
+                        "group": group,
+                        "root_message": root_titled,
+                        "title": "Titled task matching root",
+                        "owner": owner.id,
+                        "assignee": bot,
+                        "state": TaskState::Ready,
+                        "tags": [],
+                        "needs": [],
+                    }),
+                )
+                .at_version(2),
+            ],
+        ))
+        .await
+        .unwrap();
+
+    let listed = crate::commands::list_from_bot(
+        space.plane.store.as_ref(),
+        &space.plane.state,
+        group,
+        owner.id,
+    )
+    .await
+    .expect("list_from_bot succeeds");
+    let rows = listed.as_array().unwrap();
+
+    let untitled = rows
+        .iter()
+        .find(|row| row["task"] == json!(task_untitled))
+        .expect("untitled task present");
+    assert!(
+        untitled.get("title").is_none(),
+        "untitled task must omit title: {untitled}"
+    );
+    assert_eq!(
+        untitled["latest_preview"],
+        json!("Untracked follow-up without replies"),
+        "untitled task with zero replies must keep latest_preview"
+    );
+    assert_eq!(untitled["latest_author_kind"], json!("user"));
+
+    let titled = rows
+        .iter()
+        .find(|row| row["task"] == json!(task_titled))
+        .expect("titled task present");
+    assert_eq!(titled["title"], json!("Titled task matching root"));
+    assert!(
+        titled.get("latest_preview").is_none(),
+        "explicit title matching root preview still deduplicates latest_preview: {titled}"
+    );
+}
