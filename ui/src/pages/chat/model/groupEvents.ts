@@ -6,6 +6,7 @@ export interface GroupEventHost {
   refreshGroups(): void;
   forgetGroup(id: string): void;
   backToList(): void;
+  retireActiveChat(): void;
   accountId(): string | null;
   taskChanged(): void;
   // A Board event changed what the Board lists and an open Board show.
@@ -69,7 +70,7 @@ function applyGroupEvent(host: GroupEventHost, event: RecordEvent): boolean {
     case "neha.group.deleted": {
       const id = event.data.group;
       host.forgetGroup(id);
-      if (host.read().activeGroup?.id === id) host.backToList();
+      if (host.read().activeGroup?.id === id) host.retireActiveChat();
       return true;
     }
     case "neha.group.canvas_saved": {
@@ -186,7 +187,7 @@ function applyGroupEvent(host: GroupEventHost, event: RecordEvent): boolean {
       );
       if (member.kind === "user" && member.id === host.accountId()) {
         host.forgetGroup(id);
-        if (host.read().activeGroup?.id === id) host.backToList();
+        if (host.read().activeGroup?.id === id) host.retireActiveChat();
       }
       host.refreshGroups();
       return true;

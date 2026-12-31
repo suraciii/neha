@@ -7777,6 +7777,9 @@ fn task_context_covers_five_states_and_appends_without_mutating_prefix() {
     assert!(draft.contains(&format!(
         "task_set_state(task=\"{task_id}\", state=\"in_progress\")"
     )));
+    assert!(draft.contains(&format!(
+        "Refine its title via `task_set_state(task=\"{task_id}\", title=\"...\")` only if"
+    )));
 
     let blocked_call =
         format!("task_set_state(task=\"{task_id}\", state=\"blocked\", reason=\"...\")");
@@ -7789,6 +7792,10 @@ fn task_context_covers_five_states_and_appends_without_mutating_prefix() {
     assert!(claimed_untitled.starts_with(TASK_CONTEXT_PREFIX));
     assert!(claimed_untitled.contains(&format!("Task ({task_id}) is in progress.")));
     assert!(claimed_untitled.contains("Ending this turn does not complete the Task"));
+    assert!(claimed_untitled.contains("This Task has no title yet"));
+    assert!(claimed_untitled.contains(&format!(
+        "task_set_state(task=\"{task_id}\", title=\"...\")"
+    )));
     assert!(claimed_untitled.contains(&blocked_call));
     assert!(claimed_untitled.contains(&complete_call));
     assert!(claimed_untitled.contains(&draft_call));
@@ -7821,6 +7828,7 @@ fn task_context_covers_five_states_and_appends_without_mutating_prefix() {
     assert!(completed.contains("thanking you or asking a brief follow-up"));
     assert!(completed.contains("keep it completed"));
     assert!(completed.contains(&reopen_call));
+    assert!(!completed.contains("title"));
 
     for inactive in [
         TaskState::Ready,
@@ -7918,8 +7926,14 @@ fn task_reminder_state_fires_at_interval_skips_when_updated_and_reanchors_on_com
     assert!(reminder.starts_with(TASK_REMINDER_PREFIX));
     assert!(reminder.contains("\"Design\\npolish\""));
     assert!(reminder.contains("state=\"in_progress\""));
+    assert!(reminder.contains("Refine `title` only if the goal shifted."));
     assert!(reminder.contains("do not save it to Memory or Skills"));
     assert!(!tracker.should_check());
+
+    let mut untitled = make_task(TaskState::InProgress, 11);
+    untitled.title = None;
+    let untitled_reminder = format_task_reminder(&untitled).expect("untitled task reminder");
+    assert!(untitled_reminder.contains("Set a short outcome-based `title` via `task_set_state`."));
 
     // Advancing changed_seq before the next check suppresses redundant reminders.
     for _ in 0..3 {

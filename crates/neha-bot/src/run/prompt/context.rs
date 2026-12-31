@@ -384,6 +384,27 @@ fn task_title_part(task: &neha_record::state::TaskView) -> String {
         .unwrap_or_default()
 }
 
+fn task_has_title(task: &neha_record::state::TaskView) -> bool {
+    task.title
+        .as_deref()
+        .is_some_and(|title| !title.trim().is_empty())
+}
+
+fn task_context_title_note(task: &neha_record::state::TaskView) -> String {
+    let id = task.task;
+    if task_has_title(task) {
+        format!(
+            " Refine its title via `task_set_state(task=\"{id}\", title=\"...\")` only if it is \
+             truncated chat text or no longer matches the goal."
+        )
+    } else {
+        format!(
+            " This Task has no title yet; set a short outcome-based title via \
+             `task_set_state(task=\"{id}\", title=\"...\")`."
+        )
+    }
+}
+
 /// Formats the authoritative Task posture anchor for a Run inside a Task
 /// Thread (`draft`, `claimed`, `in_progress`, `blocked`, or `completed`).
 ///
@@ -392,6 +413,7 @@ fn task_title_part(task: &neha_record::state::TaskView) -> String {
 #[must_use]
 pub fn format_task_context(task: &neha_record::state::TaskView) -> Option<String> {
     let title_part = task_title_part(task);
+    let title_note = task_context_title_note(task);
     let id = task.task;
     match task.state {
         TaskState::Draft => Some(format!(
@@ -399,7 +421,7 @@ pub fn format_task_context(task: &neha_record::state::TaskView) -> Option<String
              If you begin actively working on it now (including design, research, or delegating \
              work), call `task_set_state(task=\"{id}\", state=\"in_progress\")` and continue in \
              this turn; if you are only chatting or keeping it parked for later, leave it in \
-             `draft`."
+             `draft`.{title_note}"
         )),
         TaskState::Claimed | TaskState::InProgress => Some(format!(
             "{TASK_CONTEXT_PREFIX} Task {title_part}({id}) is in progress. \
@@ -408,7 +430,7 @@ pub fn format_task_context(task: &neha_record::state::TaskView) -> Option<String
              progress. If the User must decide or unblock something without a card, call \
              `task_set_state(task=\"{id}\", state=\"blocked\", reason=\"...\")`. Once delivery is \
              verified end to end, call `task_complete(task=\"{id}\")`. To park it for later, \
-             call `task_set_state(task=\"{id}\", state=\"draft\")`."
+             call `task_set_state(task=\"{id}\", state=\"draft\")`.{title_note}"
         )),
         TaskState::Blocked => {
             let reason = task
@@ -424,7 +446,7 @@ pub fn format_task_context(task: &neha_record::state::TaskView) -> Option<String
                  keep the Task blocked and reply concisely. Ending this turn does not complete \
                  the Task: call `task_set_state(task=\"{id}\", state=\"blocked\", reason=\"...\")` \
                  when you still need the User's decision, or call `task_complete(task=\"{id}\")` \
-                 only after delivery is verified."
+                 only after delivery is verified.{title_note}"
             ))
         }
         TaskState::Completed => Some(format!(
@@ -444,22 +466,27 @@ pub fn format_task_context(task: &neha_record::state::TaskView) -> Option<String
 pub fn format_task_reminder(task: &neha_record::state::TaskView) -> Option<String> {
     let title_part = task_title_part(task);
     let id = task.task;
+    let title_tail = if task_has_title(task) {
+        " Refine `title` only if the goal shifted."
+    } else {
+        " Set a short outcome-based `title` via `task_set_state`."
+    };
     let body = match task.state {
         TaskState::Draft => format!(
             "{TASK_REMINDER_PREFIX} Task {title_part}({id}) is still `draft`. If you are \
              actively working on it, call `task_set_state(task=\"{id}\", state=\"in_progress\")`; \
-             otherwise continue."
+             otherwise continue.{title_tail}"
         ),
         TaskState::Claimed | TaskState::InProgress => format!(
             "{TASK_REMINDER_PREFIX} Task {title_part}({id}) is `in_progress`. If you need a \
              User decision without a card, call `task_set_state(task=\"{id}\", \
              state=\"blocked\", reason=\"...\")`; if deliverables are verified done, call \
-             `task_complete(task=\"{id}\")`; otherwise continue."
+             `task_complete(task=\"{id}\")`; otherwise continue.{title_tail}"
         ),
         TaskState::Blocked => format!(
             "{TASK_REMINDER_PREFIX} Task {title_part}({id}) is `blocked`. If work has resumed, \
              call `task_set_state(task=\"{id}\", state=\"in_progress\")`; if verified done, call \
-             `task_complete(task=\"{id}\")`; otherwise continue."
+             `task_complete(task=\"{id}\")`; otherwise continue.{title_tail}"
         ),
         TaskState::Ready
         | TaskState::Waiting

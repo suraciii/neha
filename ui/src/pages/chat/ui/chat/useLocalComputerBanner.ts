@@ -151,14 +151,18 @@ export function useLocalComputerBanner(ports: ChatViewProps, composerOwnsError: 
   // Only the composer-owned error is kept out of the Banner. A failed workspace
   // read still shows its own retry Banner.
   const bannerError = () => (composerOwnsError() ? null : shownError());
-  // When the Space reports a sync/subscription error or the conversation has
-  // not loaded, offer a lossless cache-clearing reload directly on the banner.
+  // When the Space reports a sync/subscription error or the conversation is
+  // not ready, offer a lossless cache-clearing reload directly on the banner.
   const [reloadingApp, setReloadingApp] = createSignal(false);
   const [reloadAppFailed, setReloadAppFailed] = createSignal(false);
+  const conversationNotReady = () => {
+    const loadState = ports.session.conversationLoadState;
+    return loadState ? loadState() !== "ready" : !ports.session.conversationLoaded();
+  };
   const canReloadFromBanner = () =>
     !ports.workspace.readFailed() &&
     bannerError() !== null &&
-    (!ports.session.conversationLoaded() || ports.workspace.syncError() === true);
+    (conversationNotReady() || ports.workspace.syncError() === true);
   createEffect(
     () => [ports.session.conversationId(), ports.workspace.error(), canReloadFromBanner()] as const,
     () => {

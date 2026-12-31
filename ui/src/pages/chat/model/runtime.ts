@@ -51,6 +51,7 @@ import { createCalibrationRuntime } from "./calibrationRuntime";
 import { createComposer } from "./composer";
 import { createComputerInventory } from "./computerInventory";
 import { createControlRuntime } from "./controlRuntime";
+import { createConversationCache } from "./conversationCache";
 import { createConversationRuntime } from "./conversationRuntime";
 import { createDesktopNotifications } from "./desktopNotifications";
 import { createDigestRuntime, type DigestRuntime } from "./digest";
@@ -82,7 +83,14 @@ import { createRuntimeEpochs } from "./runtimeEpochs";
 import { createRunUsage } from "./runUsage";
 import { createChatSelectors } from "./selectors";
 import type { AttentionIdentities, ChatState, DigestTrigger, SpacePolicyState } from "./store";
-import { compareTimestamps, forgetRunAttention, setDraft, setPreview, setWait } from "./store";
+import {
+  compareTimestamps,
+  conversationLoadPatch,
+  forgetRunAttention,
+  setDraft,
+  setPreview,
+  setWait,
+} from "./store";
 import { createVaultRuntime } from "./vaultRuntime";
 import { createWorkStopController } from "./workStop";
 
@@ -295,6 +303,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   const refreshFeatureFlags = deps.refreshFeatureFlags ?? (() => {});
 
   const epochs = createRuntimeEpochs();
+  // The bounded snapshots of Conversations the reader visited. The runtime
+  // owns the one instance; it never lives at module scope.
+  const conversationCache = createConversationCache();
 
   const activeConversation = (): Conversation | null =>
     chatState.activeGroup ?? chatState.activeChat;
@@ -1088,6 +1099,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     followed: runRuntime.followed,
     queueRefresh: () => scheduler.queueRefresh(),
     refreshActive,
+    markDirty: (chat) => conversationCache.markDirty(chat),
   });
   // The reader's next Message ends the stopped row the Chat still carries.
   // Clear it before the send awaits its answer: a Run the reader stops while
@@ -1224,6 +1236,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     updateChat,
     updateShell,
     activeConversation,
+    activeId,
     isCurrentChat,
     isMobile,
     remember,
@@ -1258,6 +1271,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     refreshComputers,
     isBoardConversation: (id) => isBoardConversation(id),
     refreshBots,
+    refreshGroups: () => refreshGroups({ coalesce: true }),
+    reconnectNow: () => commands.reconnectNow?.(),
     isSubagentRun,
     noteRun,
     holdChatRun,
@@ -1265,12 +1280,23 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     refreshActive,
     settleCurrentRun,
     computerChangeGeneration: () => computerChangeGeneration,
+    cache: conversationCache,
+    captureActivity: () => ({ activity: activity(), stoppedActivity: stoppedActivity() }),
+    restoreActivitySnapshot: (nextActivity, nextStopped) => {
+      setActivity(nextActivity);
+      setStoppedActivity(nextStopped);
+    },
+    followCachedRun: (run, step, startedAt) =>
+      followRun(run, step, undefined, startedAt ?? undefined),
+    focus: () => focus(),
+    focusMessage: () => focusMessage(),
   });
   const {
     openBotChat,
     selectConversation,
     selectChat,
     selectGroup,
+    retryConversationRefresh,
     loadEarlierMessages,
     readQuoteSource,
     retireActiveChat,
@@ -1393,6 +1419,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     chatOf: registry.chatOf,
     seedGroups: (list) => seedGroups(list),
     backToList: () => backToList(),
+    retireActiveChat: () => retireActiveChat(),
     selectGroup: (group) => selectGroup(group),
     forgetGroup: (id) => forgetGroup(id),
     noteRun,
@@ -1709,6 +1736,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     refreshGroups: () => void refreshGroups({ coalesce: true }),
     forgetGroup,
     backToList,
+    retireActiveChat: () => retireActiveChat(),
     accountId: () => account()?.id ?? null,
     taskChanged: () => setTaskEvents((count) => count + 1),
     boardChanged: () => setBoardEvents((count) => count + 1),
@@ -2210,7 +2238,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       latestSeqs: {},
       latestMainSeqs: {},
       mainUnreadSeq: {},
+      ...conversationLoadPatch("idle", false),
+      conversationRefreshFailed: false,
     });
+    conversationCache.reset();
     setMutesLoaded(false);
     invalidateBotReads();
     epochs.bumpSession();
@@ -2261,6 +2292,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     computers.dispose();
     scheduler.dispose();
     paneHandoff.dispose();
+    conversationCache.reset();
   }
 
   const recordHost: RecordHost = {
@@ -2301,6 +2333,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     notifications,
     registry,
     retention,
+    cache: conversationCache,
+    noteComputerChanged: () => {
+      computerChangeGeneration += 1;
+    },
     run: runRuntime,
     runUsage,
     scheduler,
@@ -2355,6 +2391,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     calibrate,
     seedRunsFromLists,
     refreshAfterResume,
+    markAllGapped: () => conversationCache.markAllGapped(),
     loadMutes: () => notifications.loadMutes(),
     loadReadState,
     startPresence: () => {
@@ -2485,6 +2522,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     refreshComputers,
     refreshConversation,
     retryConversation,
+    retryConversationRefresh,
     refreshVault,
     saveMemory: botPage.saveMemory,
     removeMemory: botPage.removeMemory,

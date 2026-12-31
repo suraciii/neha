@@ -2454,3 +2454,107 @@ describe("the runtime's Conversation load state", () => {
     expect(fixture.chatState.activeChat?.id).toBe("h2");
   });
 });
+
+describe("the runtime's conversation cache lifecycle", () => {
+  it("hydrates a cached Chat immediately and clears it on session reset", async () => {
+    const first = {
+      id: "h1",
+      owner: "u1",
+      bot: "b1",
+      status: "idle",
+      active_run: null,
+      plan: null,
+    } as unknown as Chat;
+    const second = {
+      id: "h2",
+      owner: "u1",
+      bot: "b2",
+      status: "idle",
+      active_run: null,
+      plan: null,
+    } as unknown as Chat;
+    const m1 = {
+      id: "m1",
+      chat: "h1",
+      author: { kind: "user", id: "u1" },
+      acting: "u1",
+      text: "hello",
+      at: "2026-01-01T00:00:00.000Z",
+      seq: "1",
+      run: null,
+      file: null,
+    } as Message;
+    const { value, chatState } = runtime({
+      state: { chats: [first, second] },
+      messages: [m1],
+    });
+    await value.selectChat(first);
+    expect(chatState.conversationLoadState).toBe("ready");
+    await value.selectChat(second);
+
+    const hot = value.selectChat(first);
+    flush();
+    expect(chatState.conversationLoadState).toBe("ready");
+    expect(chatState.messages.map((message) => message.id)).toEqual(["m1"]);
+    await hot;
+    flush();
+    expect(chatState.conversationLoadState).toBe("ready");
+
+    value.resetSession();
+    flush();
+    expect(chatState.conversationLoadState).toBe("idle");
+    const cold = value.selectChat(first);
+    flush();
+    expect(chatState.conversationLoadState).toBe("loading");
+    await cold;
+    flush();
+    expect(chatState.conversationLoadState).toBe("ready");
+  });
+
+  it("keeps the snapshot on backToList and hydrates it on re-entry", async () => {
+    const first = {
+      id: "h1",
+      owner: "u1",
+      bot: "b1",
+      status: "idle",
+      active_run: null,
+      plan: null,
+    } as unknown as Chat;
+    const second = {
+      id: "h2",
+      owner: "u1",
+      bot: "b2",
+      status: "idle",
+      active_run: null,
+      plan: null,
+    } as unknown as Chat;
+    const m1 = {
+      id: "m1",
+      chat: "h1",
+      author: { kind: "user", id: "u1" },
+      acting: "u1",
+      text: "hello",
+      at: "2026-01-01T00:00:00.000Z",
+      seq: "1",
+      run: null,
+      file: null,
+    } as Message;
+    const { value, chatState } = runtime({
+      state: { chats: [first, second] },
+      messages: [m1],
+    });
+    await value.selectChat(first);
+    value.backToList();
+    flush();
+    expect(chatState.activeChat).toBeNull();
+    expect(chatState.conversationLoadState).toBe("idle");
+
+    const hot = value.selectChat(first);
+    flush();
+    expect(chatState.conversationLoadState).toBe("ready");
+    expect(chatState.messages.map((message) => message.id)).toEqual(["m1"]);
+    await hot;
+    flush();
+    expect(chatState.conversationLoadState).toBe("ready");
+  });
+});

@@ -793,7 +793,7 @@ describe("App with a Chat the Space already knows", () => {
     expect(badges(view)).toEqual(["Waiting on you: Shell command · printf hi > a.txt"]);
   });
 
-  it("opens the composer when the Bot says the Chat is idle, though the list said Working", async () => {
+  it("opens the composer when a Chat revalidates after the Bot says it is idle, though the list said Working", async () => {
     // The list read while the Run worked, and it named no Run for the Chat.
     space.statuses["h1"] = "working";
     space.extraBots.push(space.otherBot);
@@ -811,16 +811,16 @@ describe("App with a Chat the Space already knows", () => {
     // Re-open the Chat by moving to another Bot and back: clicking the already
     // ready Chat itself is a no-op.
     space.statuses["h1"] = "idle";
-    fireEvent.click(rosterRow(view, "Quill"));
+    flush(() => fireEvent.click(rosterRow(view, "Quill")));
     await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Quill"));
-    fireEvent.click(rosterRow(view, "Scout"));
-    await drain();
+    flush(() => fireEvent.click(rosterRow(view, "Scout")));
+    await waitFor(() => expect(element(view, ".chat__name-text").textContent).toBe("Scout"));
+    await waitFor(() => expect(badges(view)).toEqual([]));
 
     // The Bot's word is the newest one the page has, so the Chat is idle.
     expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(false);
     expect(view.container.querySelector(".activity")).toBeNull();
     expect(view.queryByRole("button", { name: "Approval needed" })).toBeNull();
-    expect(badges(view)).toEqual([]);
   });
 
   it("keeps the composer live and free of a sending mode while a Run works", async () => {

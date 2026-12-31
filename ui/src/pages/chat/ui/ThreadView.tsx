@@ -455,8 +455,10 @@ export default function ThreadView(props: ThreadViewProps) {
       .replace(/\s+/g, " ")
       .trim();
 
+  const explicitTaskTitle = () => boundTask()?.title?.trim() || null;
+
   const title = () => {
-    const explicit = boundTask()?.title?.trim();
+    const explicit = explicitTaskTitle();
     if (explicit) return explicit;
     const preview = summary()?.thread.preview?.trim();
     if (preview) {
@@ -1411,6 +1413,7 @@ export default function ThreadView(props: ThreadViewProps) {
       conversationId: () => appContextKey(props.group.id, props.thread),
       conversationLoadState: () => (loaded() ? "ready" : error() !== null ? "failed" : "loading"),
       conversationLoaded: () => loaded() || (!loading() && error() === null),
+      conversationRevalidating: () => false,
       onRetryConversation: () => {
         view.workspace.commands.reconnectNow?.();
         void load(props.thread, props.group.id);
@@ -1538,7 +1541,10 @@ export default function ThreadView(props: ThreadViewProps) {
               onClick={props.onClose}
             />
           </Show>
-          <Show when={view.chrome.mobile()} fallback={<h2>{title()}</h2>}>
+          <Show
+            when={view.chrome.mobile() && !(explicitTaskTitle() && !rootCollapsible())}
+            fallback={<h2>{title()}</h2>}
+          >
             <span class="thread-view__group-name">{props.group.name}</span>
             <Show when={summary()}>
               <span class="thread-view__reply-count">
@@ -1702,12 +1708,19 @@ export default function ThreadView(props: ThreadViewProps) {
               >
                 <span class="thread-root__copy">
                   <span class="thread-root__text">
-                    <Show when={rootPreview()} fallback={cardSummary(root().card) || title()}>
-                      <GroupMentionText
-                        text={rootPreview()}
-                        bots={rootMentionBots(root())}
-                        allBots={root().all_bots === true}
-                      />
+                    <Show
+                      when={explicitTaskTitle() !== null}
+                      fallback={
+                        <Show when={rootPreview()} fallback={cardSummary(root().card) || title()}>
+                          <GroupMentionText
+                            text={rootPreview()}
+                            bots={rootMentionBots(root())}
+                            allBots={root().all_bots === true}
+                          />
+                        </Show>
+                      }
+                    >
+                      {explicitTaskTitle()}
                     </Show>
                   </span>
                   <span class="thread-root__meta">
@@ -1730,6 +1743,22 @@ export default function ThreadView(props: ThreadViewProps) {
                   class="thread-root__chev"
                 />
               </button>
+              <Show
+                when={
+                  rootExpanded() &&
+                  explicitTaskTitle() !== null &&
+                  rootPreview() !== "" &&
+                  rootPreview() !== explicitTaskTitle()
+                }
+              >
+                <p class="thread-root__body">
+                  <GroupMentionText
+                    text={rootPreview()}
+                    bots={rootMentionBots(root())}
+                    allBots={root().all_bots === true}
+                  />
+                </p>
+              </Show>
               <Show when={rootExpanded() && rootImageFiles().length > 0}>
                 <div class="thread-root__images">
                   <For each={rootImageFiles()}>

@@ -4365,6 +4365,110 @@ fn working_folder_flags_are_gone_and_computer_update_takes_a_workspace() {
 }
 
 #[test]
+fn computer_run_parses_and_validates_max_background_processes() {
+    let Top::Computer {
+        command:
+            super::computer::ComputerCommand::Run {
+                max_background_processes,
+                ..
+            },
+    } = parse(&["computer", "run", "--max-background-processes", "7"])
+    else {
+        panic!("expected computer run");
+    };
+    assert_eq!(max_background_processes, Some(7));
+
+    let Top::Computer {
+        command:
+            super::computer::ComputerCommand::Run {
+                max_background_processes,
+                ..
+            },
+    } = parse(&["computer", "run", "--max-background-processes", "1"])
+    else {
+        panic!("expected computer run");
+    };
+    assert_eq!(max_background_processes, Some(1));
+
+    for unusable in ["0", "-1", "many", "1.5", ""] {
+        assert!(
+            Cli::try_parse_from([
+                "neha",
+                "computer",
+                "run",
+                "--max-background-processes",
+                unusable,
+            ])
+            .is_err(),
+            "{unusable:?} must be refused"
+        );
+    }
+}
+
+#[test]
+fn computer_run_reads_max_background_processes_from_the_environment() {
+    let run_probe = |limit: Option<&str>, expect: &str| {
+        let mut command = std::process::Command::new(std::env::current_exe().unwrap());
+        command
+            .args([
+                "--exact",
+                "cli::tests::computer_run_max_background_processes_env_probe_child",
+            ])
+            .env("NEHA_TEST_BACKGROUND_LIMIT_PROBE", expect);
+        match limit {
+            Some(limit) => {
+                command.env("NEHA_MAX_BACKGROUND_PROCESSES", limit);
+            }
+            None => {
+                command.env_remove("NEHA_MAX_BACKGROUND_PROCESSES");
+            }
+        }
+        let output = command.output().expect("the child test process starts");
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(
+            output.status.success() && stdout.contains("1 passed"),
+            "the background limit probe for {limit:?} failed: {stdout}\n{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    };
+    run_probe(None, "none");
+    run_probe(Some("1"), "1");
+    run_probe(Some("7"), "7");
+    run_probe(Some("20"), "20");
+    for unusable in ["0", "-1", "many", "1.5"] {
+        run_probe(Some(unusable), "reject");
+    }
+}
+
+#[test]
+fn computer_run_max_background_processes_env_probe_child() {
+    let Some(expect) = std::env::var_os("NEHA_TEST_BACKGROUND_LIMIT_PROBE") else {
+        return;
+    };
+    let expect = expect.to_str().expect("the probe expectation is UTF-8");
+    let parsed = Cli::try_parse_from(["neha", "computer", "run"]).map(|cli| match cli.command {
+        Top::Computer {
+            command:
+                super::computer::ComputerCommand::Run {
+                    max_background_processes,
+                    ..
+                },
+        } => max_background_processes,
+        _ => panic!("expected computer run"),
+    });
+    if expect == "reject" {
+        assert!(parsed.is_err(), "an unusable limit must be refused");
+    } else if expect == "none" {
+        assert_eq!(parsed.expect("an unset environment limit parses"), None);
+    } else {
+        assert_eq!(
+            parsed.expect("the environment limit parses"),
+            Some(expect.parse().expect("a numeric expectation"))
+        );
+    }
+}
+
+#[test]
 fn feature_list_parses_flags_and_formats_labs_and_details() {
     let Top::Feature {
         command: super::feature::FeatureCommand::List { all, json },

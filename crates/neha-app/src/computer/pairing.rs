@@ -122,6 +122,12 @@ fn validate(config: &Config) -> Result<()> {
     if let Err(error) = recorded_workspace_path(&config.workspace) {
         bail!("the saved computer configuration has an unusable working directory: {error}");
     }
+    if config.max_background_processes == 0 {
+        bail!(
+            "the saved computer configuration has an unusable background process limit; \
+             it must be at least 1"
+        );
+    }
     if let Some(saved) = &config.direct {
         let target = direct_target_from_saved(saved);
         if !target.is_usable() {
@@ -649,6 +655,7 @@ pub async fn pair(
         computer: paired.computer,
         token: paired.credential,
         workspace,
+        max_background_processes: neha_computer::local::DEFAULT_MAX_BACKGROUND_PER_COMPUTER,
         trust_space_builds: false,
         direct: None,
         bridge: None,
@@ -864,6 +871,7 @@ async fn pair_with_code(
         computer,
         token,
         workspace,
+        max_background_processes: neha_computer::local::DEFAULT_MAX_BACKGROUND_PER_COMPUTER,
         trust_space_builds: false,
         direct: None,
         bridge: None,
@@ -1002,6 +1010,7 @@ async fn pair_with_direct_code(
         computer: computer.to_string(),
         token: pending.credential.clone(),
         workspace,
+        max_background_processes: neha_computer::local::DEFAULT_MAX_BACKGROUND_PER_COMPUTER,
         trust_space_builds: false,
         direct: Some(saved_direct_target(&direct)),
         bridge: None,
@@ -1119,6 +1128,7 @@ async fn pair_with_token(
         computer: paired.computer,
         token: paired.credential,
         workspace,
+        max_background_processes: neha_computer::local::DEFAULT_MAX_BACKGROUND_PER_COMPUTER,
         trust_space_builds: false,
         direct: None,
         bridge: None,
@@ -1596,6 +1606,7 @@ fn apply_pairing_update_at(
                 computer: computer.to_string(),
                 token,
                 workspace,
+                max_background_processes: neha_computer::local::DEFAULT_MAX_BACKGROUND_PER_COMPUTER,
                 trust_space_builds: false,
                 direct: None,
                 bridge: None,
@@ -3203,6 +3214,7 @@ mod pairings_tests {
             computer: "01890a5d-ac96-774b-bcce-b302099a8057".to_owned(),
             token: "machine-token".to_owned(),
             workspace: PathBuf::from(workspace),
+            max_background_processes: neha_computer::local::DEFAULT_MAX_BACKGROUND_PER_COMPUTER,
             trust_space_builds: false,
             direct: None,
             bridge: None,
@@ -3299,6 +3311,29 @@ mod pairings_tests {
 
         let error = format!("{:#}", Pairings::load_from(&path).unwrap_err());
         assert!(error.contains("version 3"), "{error}");
+    }
+
+    #[test]
+    fn a_saved_record_with_zero_background_limit_is_refused() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("computer.json");
+        let mut record = record_with(serde_json::json!({
+            "max_background_processes": 0,
+        }));
+        let document = serde_json::json!({ "version": 2, "spaces": [record.clone()] });
+        std::fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+        let error = format!("{:#}", Pairings::load_from(&path).unwrap_err());
+        assert!(
+            error.contains("background process limit") && error.contains("at least 1"),
+            "{error}"
+        );
+        assert!(!error.contains("SECRET-TOKEN-MUST-NOT-APPEAR"), "{error}");
+
+        record["max_background_processes"] = serde_json::json!(1);
+        let document = serde_json::json!({ "version": 2, "spaces": [record] });
+        std::fs::write(&path, serde_json::to_vec(&document).unwrap()).unwrap();
+        let loaded = Pairings::load_from(&path).unwrap();
+        assert_eq!(loaded.spaces()[0].max_background_processes, 1);
     }
 
     /// One usable record, with some of its fields replaced.
@@ -4808,6 +4843,7 @@ mod direct_pairing_tests {
             computer: COMPUTER.to_owned(),
             token: "machine-token".to_owned(),
             workspace: PathBuf::from("/workspaces/direct"),
+            max_background_processes: neha_computer::local::DEFAULT_MAX_BACKGROUND_PER_COMPUTER,
             trust_space_builds: false,
             direct: Some(saved_direct_target(&target)),
             bridge: None,
@@ -4873,6 +4909,7 @@ mod direct_pairing_tests {
             computer: COMPUTER.to_owned(),
             token: "machine-token".to_owned(),
             workspace: PathBuf::from("/workspaces/direct"),
+            max_background_processes: neha_computer::local::DEFAULT_MAX_BACKGROUND_PER_COMPUTER,
             direct: Some(saved_direct_target(&target)),
             bridge: None,
             trust_space_builds: false,

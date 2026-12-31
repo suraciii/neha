@@ -433,3 +433,48 @@ pub(crate) fn take_refuse_background_insert_for_test(
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .remove(&(computer_id, session_id.to_owned()))
 }
+
+#[cfg(any(test, feature = "test-support"))]
+static REFUSED_BACKGROUND_LISTS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashSet<neha::id::Id>>,
+> = std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashSet::new()));
+
+/// Removes a scoped background-list refusal on drop so a panicking test
+/// cannot leave fault injection active.
+#[cfg(any(test, feature = "test-support"))]
+#[must_use]
+pub struct RefuseBackgroundListGuard {
+    computer_id: neha::id::Id,
+}
+
+#[cfg(any(test, feature = "test-support"))]
+impl Drop for RefuseBackgroundListGuard {
+    fn drop(&mut self) {
+        REFUSED_BACKGROUND_LISTS
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&self.computer_id);
+    }
+}
+
+/// Makes the next background-row listing for `computer_id` fail once, for a
+/// test; dropping the returned guard cleans up even on panic.
+#[cfg(any(test, feature = "test-support"))]
+pub fn refuse_next_background_computer_list_for_test(
+    computer_id: neha::id::Id,
+) -> RefuseBackgroundListGuard {
+    REFUSED_BACKGROUND_LISTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(computer_id);
+    RefuseBackgroundListGuard { computer_id }
+}
+
+/// Consumes a pending test refusal for the given Computer.
+#[cfg(any(test, feature = "test-support"))]
+pub(crate) fn take_refuse_background_computer_list_for_test(computer_id: neha::id::Id) -> bool {
+    REFUSED_BACKGROUND_LISTS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(&computer_id)
+}

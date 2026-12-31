@@ -1308,7 +1308,7 @@ async fn draft_tasks_never_auto_claim_and_support_start_run_attach_set_state_and
         Id::new(),
         false,
         attached_view.task,
-        neha::record::TaskState::Draft,
+        Some(neha::record::TaskState::Draft),
         None,
         None,
         None,
@@ -1323,7 +1323,7 @@ async fn draft_tasks_never_auto_claim_and_support_start_run_attach_set_state_and
         Id::new(),
         false,
         attached_view.task,
-        neha::record::TaskState::InProgress,
+        Some(neha::record::TaskState::InProgress),
         None,
         None,
         None,
@@ -1340,7 +1340,7 @@ async fn draft_tasks_never_auto_claim_and_support_start_run_attach_set_state_and
         Id::new(),
         false,
         attached_view.task,
-        neha::record::TaskState::Draft,
+        Some(neha::record::TaskState::Draft),
         None,
         None,
         None,
@@ -1358,7 +1358,7 @@ async fn draft_tasks_never_auto_claim_and_support_start_run_attach_set_state_and
         Id::new(),
         false,
         attached_view.task,
-        neha::record::TaskState::Ready,
+        Some(neha::record::TaskState::Ready),
         Some("Caching rollout".to_owned()),
         None,
         None,
@@ -1464,7 +1464,7 @@ async fn draft_tasks_never_auto_claim_and_support_start_run_attach_set_state_and
         Id::new(),
         false,
         other_thread_task.task,
-        neha::record::TaskState::Ready,
+        Some(neha::record::TaskState::Ready),
         None,
         None,
         None,
@@ -1539,7 +1539,7 @@ async fn draft_tasks_never_auto_claim_and_support_start_run_attach_set_state_and
             Id::new(),
             false,
             attached_view.task,
-            neha::record::TaskState::Draft,
+            Some(neha::record::TaskState::Draft),
             None,
             None,
             None,
@@ -2140,7 +2140,7 @@ async fn revoking_board_bot_stops_active_run_releases_bound_task_and_blocks_bot_
         Id::new(),
         false,
         task_id,
-        neha::record::TaskState::Draft,
+        Some(neha::record::TaskState::Draft),
         None,
         None,
         None,
@@ -2221,7 +2221,7 @@ async fn bot_set_state_in_two_bot_plain_group_self_assigns_or_delegates() {
         Id::new(),
         false,
         self_task.task,
-        neha::record::TaskState::Ready,
+        Some(neha::record::TaskState::Ready),
         None,
         None,
         None,
@@ -2261,7 +2261,7 @@ async fn bot_set_state_in_two_bot_plain_group_self_assigns_or_delegates() {
         Id::new(),
         false,
         delegate_task.task,
-        neha::record::TaskState::Ready,
+        Some(neha::record::TaskState::Ready),
         Some("Docs pass".to_owned()),
         Some(scope.helper),
         None,
@@ -3236,7 +3236,7 @@ mod honest_lifecycle {
             Id::new(),
             false,
             bot_task,
-            neha::record::TaskState::Ready,
+            Some(neha::record::TaskState::Ready),
             None,
             None,
             None,
@@ -3465,7 +3465,7 @@ mod honest_lifecycle {
             Id::new(),
             false,
             draft,
-            neha::record::TaskState::Blocked,
+            Some(neha::record::TaskState::Blocked),
             None,
             None,
             Some("waiting".to_owned()),
@@ -3503,7 +3503,7 @@ mod honest_lifecycle {
             Id::new(),
             false,
             draft,
-            neha::record::TaskState::InProgress,
+            Some(neha::record::TaskState::InProgress),
             None,
             None,
             None,
@@ -3541,7 +3541,7 @@ mod honest_lifecycle {
             Id::new(),
             false,
             completed_task,
-            neha::record::TaskState::Blocked,
+            Some(neha::record::TaskState::Blocked),
             None,
             None,
             Some("blocked".to_owned()),
@@ -3582,7 +3582,7 @@ mod honest_lifecycle {
             Id::new(),
             false,
             failed_task,
-            neha::record::TaskState::Blocked,
+            Some(neha::record::TaskState::Blocked),
             None,
             None,
             Some("blocked".to_owned()),
@@ -3654,7 +3654,7 @@ mod honest_lifecycle {
             Id::new(),
             false,
             dep_blocked,
-            neha::record::TaskState::Ready,
+            Some(neha::record::TaskState::Ready),
             None,
             None,
             None,
@@ -3666,5 +3666,283 @@ mod honest_lifecycle {
             task_view(&scope, dep_blocked).await.state,
             neha::record::TaskState::Waiting
         );
+    }
+
+    #[tokio::test]
+    async fn task_set_state_metadata_only_updates_in_place_and_schedules_ready_reassignment() {
+        let scope = TaskSpace::open().await;
+
+        // 1. Create a Ready Task assigned to Helper so it is unconditionally Claimed.
+        let created = scope
+            .user(CommandCall::TaskCreate {
+                group: scope.group,
+                title: Some("Initial rough title".to_owned()),
+                text: "Ship cache eviction".to_owned(),
+                state: Some(neha::record::TaskState::Ready),
+                start_run: None,
+                assignee: Some(scope.helper),
+                tags: Vec::new(),
+                needs: Vec::new(),
+                file_ids: None,
+                source_chat: None,
+            })
+            .await
+            .unwrap();
+        let claimed = scope.task(&created["task"]).await;
+        assert_eq!(claimed.state, neha::record::TaskState::Claimed);
+        let claiming_run = claimed
+            .active_run
+            .expect("assigned Ready Task must be claimed by Helper");
+        assert_eq!(claimed.claimed_by, Some(scope.helper));
+        let history_before = claimed.state_history.as_ref().map_or(0, Vec::len);
+
+        // Metadata-only title update refines title in place without unbinding the
+        // claimed Run or appending a TaskStateChanged transition.
+        let (refined, refined_queued) = crate::commands::set_state_from_bot(
+            scope.write(),
+            crate::commands::BoardRun {
+                bot: scope.helper,
+                run: claiming_run,
+                acting: scope.owner.id,
+            },
+            scope.group,
+            Id::new(),
+            false,
+            claimed.task,
+            None,
+            Some("Cache eviction rollout".to_owned()),
+            None,
+            None,
+        )
+        .await
+        .expect("metadata-only title refinement on a claimed Task must succeed");
+        assert!(refined_queued.is_empty());
+        assert_eq!(refined["state"], json!("claimed"));
+        assert_eq!(refined["title"], json!("Cache eviction rollout"));
+        let refined_view = scope.task(&created["task"]).await;
+        assert_eq!(refined_view.state, neha::record::TaskState::Claimed);
+        assert_eq!(refined_view.active_run, Some(claiming_run));
+        assert_eq!(refined_view.claimed_by, Some(scope.helper));
+        assert_eq!(
+            refined_view.title.as_deref(),
+            Some("Cache eviction rollout")
+        );
+        assert_eq!(
+            refined_view.state_history.as_ref().map_or(0, Vec::len),
+            history_before,
+            "metadata-only title update must not append a state transition"
+        );
+
+        // Re-specifying the unchanged assignee with no state or title is a no-op
+        // that writes no events.
+        let events_before = scope
+            .space
+            .plane
+            .store
+            .reader()
+            .events_from(neha::seq::Seq::ZERO, 10_000)
+            .await
+            .unwrap()
+            .events
+            .len();
+        let (noop, noop_queued) = crate::commands::set_state_from_bot(
+            scope.write(),
+            crate::commands::BoardRun {
+                bot: scope.helper,
+                run: claiming_run,
+                acting: scope.owner.id,
+            },
+            scope.group,
+            Id::new(),
+            false,
+            claimed.task,
+            None,
+            None,
+            Some(scope.helper),
+            None,
+        )
+        .await
+        .expect("unchanged assignee metadata call succeeds as a no-op");
+        assert!(noop_queued.is_empty());
+        assert_eq!(noop["state"], json!("claimed"));
+        let events_after = scope
+            .space
+            .plane
+            .store
+            .reader()
+            .events_from(neha::seq::Seq::ZERO, 10_000)
+            .await
+            .unwrap()
+            .events
+            .len();
+        assert_eq!(events_after, events_before);
+
+        // Empty call (no state/title/assignee) is rejected.
+        let empty_err = crate::commands::set_state_from_bot(
+            scope.write(),
+            crate::commands::BoardRun {
+                bot: scope.helper,
+                run: claiming_run,
+                acting: scope.owner.id,
+            },
+            scope.group,
+            Id::new(),
+            false,
+            claimed.task,
+            None,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect_err("empty set_state_from_bot must be rejected");
+        assert_eq!(empty_err.code(), neha::error::ErrorCode::InvalidArgument);
+
+        // Another Run cannot mutate a claimed Task even with state=None.
+        let other_run = scope.run_in(scope.group).await;
+        let conflict_err = crate::commands::set_state_from_bot(
+            scope.write(),
+            scope.board_run(other_run),
+            scope.group,
+            Id::new(),
+            false,
+            claimed.task,
+            None,
+            Some("Hijacked title".to_owned()),
+            None,
+            None,
+        )
+        .await
+        .expect_err("non-owning Run must not update a claimed Task");
+        assert_eq!(conflict_err.code(), neha::error::ErrorCode::Conflict);
+
+        // 2. On an unclaimed Ready Task, pure title refinement does not schedule,
+        //    while reassigning to an idle Bot (state=None, assignee=Some) schedules it.
+        // Fill Scout's remaining concurrency slots so the Ready Task assigned to
+        // Scout stays unclaimed in Ready until reassigned to idle Helper.
+        let max_per_bot = scope.space.plane.effective_max_concurrent_runs_per_bot();
+        for _ in 1..max_per_bot {
+            scope.run_in(scope.group).await;
+        }
+        let ready_created = scope
+            .user(CommandCall::TaskCreate {
+                group: scope.group,
+                title: Some("Queued work".to_owned()),
+                text: "Waiting for scout".to_owned(),
+                state: Some(neha::record::TaskState::Ready),
+                start_run: None,
+                assignee: Some(scope.scout),
+                tags: Vec::new(),
+                needs: Vec::new(),
+                file_ids: None,
+                source_chat: None,
+            })
+            .await
+            .unwrap();
+        let ready_task = scope.task(&ready_created["task"]).await;
+        // Scout is busy with `other_run`, so the Ready Task stays unclaimed.
+        assert_eq!(ready_task.state, neha::record::TaskState::Ready);
+
+        // Finish Helper's earlier run so Helper is idle and can claim upon reassignment.
+        scope
+            .space
+            .record(
+                Id::new(),
+                "finish-helper-run-for-reassign-test",
+                vec![
+                    EventDraft::new(
+                        EventKind::RunFinished,
+                        Author::Bot(scope.helper),
+                        json!({
+                            "run": claiming_run,
+                            "status": "succeeded",
+                            "subagents_pending": false,
+                        }),
+                    )
+                    .acting(scope.owner.id),
+                ],
+                json!({}),
+            )
+            .await;
+
+        let (title_only, title_only_queued) = crate::commands::set_state_from_bot(
+            scope.write(),
+            scope.board_run(other_run),
+            scope.group,
+            Id::new(),
+            false,
+            ready_task.task,
+            None,
+            Some("Clarified queued work".to_owned()),
+            None,
+            None,
+        )
+        .await
+        .expect("title refinement on Ready Task succeeds");
+        assert_eq!(title_only["state"], json!("ready"));
+        assert!(
+            title_only_queued.is_empty(),
+            "pure title refinement must not trigger scheduling: {title_only_queued:?}"
+        );
+
+        let (reassigned, reassigned_queued) = crate::commands::set_state_from_bot(
+            scope.write(),
+            scope.board_run(other_run),
+            scope.group,
+            Id::new(),
+            false,
+            ready_task.task,
+            None,
+            None,
+            Some(scope.helper),
+            None,
+        )
+        .await
+        .expect("reassigning a Ready Task with state=None succeeds");
+        assert_eq!(reassigned["assignee"], json!(scope.helper));
+        assert!(
+            reassigned_queued.contains(&scope.helper),
+            "reassigning a Ready Task to idle Helper must schedule Helper: {reassigned_queued:?}"
+        );
+        let reassigned_view = scope.task(&ready_created["task"]).await;
+        assert_eq!(reassigned_view.state, neha::record::TaskState::Claimed);
+        assert_eq!(reassigned_view.claimed_by, Some(scope.helper));
+
+        // 3. Canceled Task refuses metadata-only updates.
+        let canceled_created = scope
+            .user(CommandCall::TaskCreate {
+                group: scope.group,
+                title: Some("Canceled item".to_owned()),
+                text: "Drop this".to_owned(),
+                state: Some(neha::record::TaskState::Draft),
+                start_run: None,
+                assignee: None,
+                tags: Vec::new(),
+                needs: Vec::new(),
+                file_ids: None,
+                source_chat: None,
+            })
+            .await
+            .unwrap();
+        let canceled_id: Id = canceled_created["task"].as_str().unwrap().parse().unwrap();
+        scope
+            .user(CommandCall::TaskCancel { task: canceled_id })
+            .await
+            .unwrap();
+        let canceled_err = crate::commands::set_state_from_bot(
+            scope.write(),
+            scope.board_run(other_run),
+            scope.group,
+            Id::new(),
+            false,
+            canceled_id,
+            None,
+            Some("Late rename".to_owned()),
+            None,
+            None,
+        )
+        .await
+        .expect_err("canceled Task must refuse metadata-only update");
+        assert_eq!(canceled_err.code(), neha::error::ErrorCode::InvalidArgument);
     }
 }

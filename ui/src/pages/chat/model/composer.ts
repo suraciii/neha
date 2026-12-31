@@ -64,6 +64,9 @@ export interface ComposerDeps {
   followed(): { run: string; step: string } | null;
   queueRefresh(): void;
   refreshActive(chat: Conversation, generation: number): Promise<void>;
+  // Marks a Conversation's cached snapshot stale after a send settles while
+  // the reader is looking at another Conversation.
+  markDirty?(chat: string): void;
 }
 
 export interface Composer {
@@ -114,6 +117,7 @@ export function createComposer(deps: ComposerDeps): Composer {
     const uploaded = await uploadAll(chat, files, generation, options);
     if (uploaded === null) {
       if (deps.isCurrentChat(chat, generation)) deps.updateChat({ submitting: false });
+      else deps.markDirty?.(chat.id);
       return "failed";
     }
     const ids = uploaded.map((file) => file.id);
@@ -121,7 +125,10 @@ export function createComposer(deps: ComposerDeps): Composer {
     // The reader moved on before the Message left: the Files the Space took
     // belong to no Message, and nothing was sent, so the composer of the
     // Chat the reader left takes its text back.
-    if (!deps.isCurrentChat(chat, generation)) return "failed";
+    if (!deps.isCurrentChat(chat, generation)) {
+      deps.markDirty?.(chat.id);
+      return "failed";
+    }
 
     const optimistic = {
       id: `optimistic-${Date.now()}`,
@@ -203,6 +210,7 @@ export function createComposer(deps: ComposerDeps): Composer {
       return unknown ? "unknown" : "failed";
     } finally {
       if (deps.isCurrentChat(chat, generation)) deps.updateChat({ submitting: false });
+      else deps.markDirty?.(chat.id);
     }
 
     return "sent";

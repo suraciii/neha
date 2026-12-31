@@ -1520,6 +1520,7 @@ const app: Record<AppKey, string> = {
   "chat.quote.undo": "撤销",
   "chat.quote.open": "回看原句：{text}",
   "chat.quote.missing": "暂时无法查看原消息。",
+  "chat.refreshFailed": "消息可能不是最新的。",
   "chat.offline": "离线",
   "chat.online": "在线",
   "chat.onboarding.admin": "先连接一个模型，我们就能开始聊天。",

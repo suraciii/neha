@@ -53,6 +53,7 @@ async fn answer_background_list(device: &mut Socket, id: u64, session: &str, own
             stdout_cursor: 15,
             stderr_cursor: 0,
         }],
+        computer_background_limit: None,
     };
     send_device(
         device,
@@ -351,6 +352,7 @@ async fn a_chat_drives_an_installed_coding_cli_to_build_verify_and_deliver_a_sma
                         stdout_cursor: 15,
                         stderr_cursor: 0,
                     }],
+                    computer_background_limit: None,
                 };
                 send_device(
                     &mut local.device,

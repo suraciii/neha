@@ -1600,6 +1600,7 @@ const app = {
   "chat.quote.undo": "Undo",
   "chat.quote.open": "Go to quoted text: {text}",
   "chat.quote.missing": "The original message is unavailable.",
+  "chat.refreshFailed": "Messages may be out of date.",
   "chat.offline": "Offline",
   "chat.online": "Online",
   "chat.onboarding.admin": "Connect a model and we can start chatting.",

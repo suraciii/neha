@@ -95,6 +95,18 @@ impl Registry {
                 .count()
     }
 
+    fn background_processes_total(&self) -> usize {
+        self.sessions
+            .values()
+            .filter(|session| session.is_background())
+            .count()
+            + self
+                .starting
+                .values()
+                .filter(|starting| starting.is_background() && !starting.committed)
+                .count()
+    }
+
     fn background_processes_for_owner(&self, bot: &str, owner_key: &str) -> usize {
         self.sessions
             .values()
@@ -220,6 +232,8 @@ pub struct ProcessManager {
     /// Active transcript-producing sessions for concurrent fresh-session
     /// safety, shared with each session's tracker.
     transcript_activities: Arc<TranscriptActivityRegistry>,
+    /// How many background sessions this Computer may keep across all Bots.
+    max_background_per_computer: usize,
 }
 
 impl Default for ProcessManager {
@@ -253,7 +267,16 @@ impl ProcessManager {
             supervisors: Mutex::new(Vec::new()),
             unconfirmed: Arc::new(std::sync::atomic::AtomicUsize::new(0)),
             transcript_activities: TranscriptActivityRegistry::new(),
+            max_background_per_computer: DEFAULT_MAX_BACKGROUND_PER_COMPUTER,
         }
+    }
+
+    /// Sets how many background sessions this Computer may keep across all
+    /// Bots. A limit below one is clamped to one.
+    #[must_use]
+    pub fn with_max_background_per_computer(mut self, limit: usize) -> Self {
+        self.max_background_per_computer = limit.max(1);
+        self
     }
 
     /// Starts delivering every session event to one channel.
@@ -385,7 +408,8 @@ impl ProcessManager {
                 let over = registry.sessions_for_bot(bot) >= MAX_SESSIONS_PER_BOT
                     || registry.background_processes_for_bot(bot) >= MAX_BACKGROUND_PER_BOT
                     || registry.background_processes_for_owner(bot, owner_key)
-                        >= MAX_BACKGROUND_PER_OWNER_PER_BOT;
+                        >= MAX_BACKGROUND_PER_OWNER_PER_BOT
+                    || registry.background_processes_total() >= self.max_background_per_computer;
                 if !over {
                     None
                 } else {
@@ -403,6 +427,13 @@ impl ProcessManager {
                     {
                         Some(format!(
                             "this conversation already runs {MAX_BACKGROUND_PER_OWNER_PER_BOT} background sessions on this Bot; stop one with process_stop first"
+                        ))
+                    } else if registry.background_processes_total()
+                        >= self.max_background_per_computer
+                    {
+                        Some(format!(
+                            "this Computer already runs {} background sessions across all Bots; wait for one to finish or stop one with process_stop first",
+                            self.max_background_per_computer
                         ))
                     } else {
                         None
@@ -1198,7 +1229,10 @@ impl ProcessManager {
             .map(|session| session.info())
             .collect();
         sessions.sort_by(|left, right| left.session.cmp(&right.session));
-        ProcessListReply { sessions }
+        ProcessListReply {
+            sessions,
+            computer_background_limit: Some(self.max_background_per_computer),
+        }
     }
 
     /// Lists every background session this Computer still holds.

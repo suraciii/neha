@@ -6,14 +6,16 @@ import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 
 import { setLocale, t } from "@/shared/i18n";
-import { space } from "@/test/fakeSpace";
+import { messageOf, space } from "@/test/fakeSpace";
 import {
   button,
   drain,
   element,
+  openChat,
   openPlugins,
   record,
   renderApp,
+  rosterRow,
   setViewWidth,
   useView,
   type View,
@@ -282,5 +284,23 @@ describe("Plugins cold mount", () => {
     expect(count("skill_list")).toBe(before.skills);
     expect(count("bot_list")).toBe(before.bots);
     expect(count("plugin_browse")).toBe(before.browse);
+  });
+});
+
+describe("Chat cache across Plugins", () => {
+  it("returns to the open Chat without reloading or flashing loading after Plugins", async () => {
+    space.messages = [messageOf({ id: "m1", chat: "h1", seq: "1", text: "Back home" })];
+    const view = await openChat();
+    await waitFor(() => expect(element(view, 'article[data-message="m1"]')).toBeTruthy());
+    const reads = () => space.asked.filter((name) => name === "chat_read").length;
+    const before = reads();
+    await openPlugins(view);
+    flush(() => fireEvent.click(rosterRow(view, "Scout")));
+    await waitFor(() =>
+      expect(view.getByRole("heading", { level: 1 }).textContent).toContain("Scout"),
+    );
+    expect(view.queryByText("Loading…")).toBeNull();
+    expect(element(view, 'article[data-message="m1"]')).toBeTruthy();
+    expect(reads()).toBe(before);
   });
 });

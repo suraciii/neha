@@ -534,6 +534,9 @@ export default function ChatView(props: ChatViewProps) {
     get conversationLoaded() {
       return ports.session.conversationLoaded();
     },
+    get conversationRevalidating() {
+      return ports.session.conversationRevalidating?.() === true;
+    },
     get focus() {
       return ports.session.focus();
     },
@@ -1774,10 +1777,20 @@ export default function ChatView(props: ChatViewProps) {
   const coldLoadFailed = () =>
     (ports.session.conversationLoadState?.() ??
       (ports.session.conversationLoaded() ? "ready" : "loading")) === "failed";
+  const conversationReady = () =>
+    (ports.session.conversationLoadState?.() ??
+      (ports.session.conversationLoaded() ? "ready" : "loading")) === "ready";
+  const refreshFailedVisible = () =>
+    !localComputerNotice() &&
+    !connectionProblem() &&
+    !coldLoadFailed() &&
+    conversationReady() &&
+    ports.session.conversationRefreshFailed?.() === true;
   const errorBannerVisible = () =>
     !localComputerNotice() &&
     !connectionProblem() &&
     !coldLoadFailed() &&
+    !refreshFailedVisible() &&
     Boolean(
       bannerError() ||
         ports.workspace.readFailed() ||
@@ -1789,6 +1802,7 @@ export default function ChatView(props: ChatViewProps) {
     !localComputerNotice() &&
     !connectionProblem() &&
     !coldLoadFailed() &&
+    !refreshFailedVisible() &&
     !errorBannerVisible() &&
     visibleQuotaBanner() !== null;
 
@@ -2083,6 +2097,23 @@ export default function ChatView(props: ChatViewProps) {
               }
             >
               {restoreGroupError() ?? t("group.archived.banner")}
+            </Banner>
+          </Show>
+          <Show when={refreshFailedVisible()}>
+            <Banner
+              tone="warning"
+              role="status"
+              ariaLive="polite"
+              class="banner--inchat"
+              retryLabel={t("boot.retry")}
+              retryDisabled={ports.session.conversationRevalidating()}
+              onRetry={
+                ports.session.onRetryConversationRefresh
+                  ? () => void ports.session.onRetryConversationRefresh?.()
+                  : undefined
+              }
+            >
+              {t("chat.refreshFailed")}
             </Banner>
           </Show>
           <Show when={errorBannerVisible()}>

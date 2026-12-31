@@ -102,6 +102,20 @@ export interface DigestCardState {
 // Chat or the new-conversation welcome.
 export type ConversationLoadState = "idle" | "loading" | "ready" | "failed";
 
+export interface ConversationLoadPatch {
+  conversationLoadState: ConversationLoadState;
+  conversationLoaded: boolean;
+  conversationRevalidating: boolean;
+}
+
+// A deep link may trust the loaded Messages only once the background
+// revalidation has landed as well.
+export function isConversationAuthoritative(
+  state: Pick<ChatState, "conversationLoadState" | "conversationRevalidating">,
+): boolean {
+  return state.conversationLoadState === "ready" && !state.conversationRevalidating;
+}
+
 export interface ChatState {
   bots: Bot[];
   chats: Chat[];
@@ -137,6 +151,12 @@ export interface ChatState {
   // The first authoritative Message and Card read for the open Conversation has
   // landed. A deep link may release a missing target only after this point.
   conversationLoaded: boolean;
+  // A background read is refreshing the open Conversation while its cached
+  // Messages stay visible.
+  conversationRevalidating: boolean;
+  // The last background refresh failed without discarding the cached content;
+  // the view offers a persistent inline retry until a read succeeds.
+  conversationRefreshFailed: boolean;
   files: Record<string, FileSummary>;
   // The active Chat's approval cards, oldest first: those still waiting and
   // the ones answered on this page.
@@ -302,6 +322,8 @@ export function emptyChatState(): ChatState {
     groupMessageVersion: 0,
     conversationLoadState: "idle",
     conversationLoaded: false,
+    conversationRevalidating: false,
+    conversationRefreshFailed: false,
     files: {},
     approvals: [],
     approvalSeqs: {},
@@ -361,11 +383,18 @@ export function emptyChatState(): ChatState {
 }
 
 // Writes the one load state and its compatibility boolean together, so no
-// caller can leave `conversationLoaded` disagreeing with the load state.
+// caller can leave `conversationLoaded` disagreeing with the load state. A
+// caller that starts or ends a background refresh names it with `revalidating`;
+// ordinary load-state transitions clear the flag.
 export function conversationLoadPatch(
   state: ConversationLoadState,
-): Pick<ChatState, "conversationLoadState" | "conversationLoaded"> {
-  return { conversationLoadState: state, conversationLoaded: state === "ready" };
+  revalidating = false,
+): ConversationLoadPatch {
+  return {
+    conversationLoadState: state,
+    conversationLoaded: state === "ready",
+    conversationRevalidating: revalidating,
+  };
 }
 
 // Writes the composer's draft for one Chat. The page keeps one per Chat, so a

@@ -2632,4 +2632,26 @@ describe("ChatView reading, welcome, and quotas", () => {
       ),
     );
   });
+
+  it("waits for the authoritative read before releasing a missing cached Card focus", async () => {
+    const [revalidating, setRevalidating] = createSignal(true);
+    const [approvals, setApprovals] = createSignal<Approval[]>([]);
+    const [focus, setFocus] = createSignal<string | null>("a2");
+    const onFocused = vi.fn(() => setFocus(null));
+    const screen = view({
+      conversationLoaded: true,
+      conversationRevalidating: revalidating,
+      focus,
+      approvals,
+      onFocused,
+    });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(onFocused).not.toHaveBeenCalled();
+    expect(focus()).toBe("a2");
+    setApprovals([{ ...firstUse, approval: "a2" }]);
+    setRevalidating(false);
+    await waitFor(() => expect(onFocused).toHaveBeenCalled());
+    expect(focus()).toBeNull();
+    expect(screen.container.querySelector('[data-approval="a2"]')).toBeTruthy();
+  });
 });

@@ -2463,6 +2463,62 @@ describe("ThreadView phone layout", () => {
     });
     await waitFor(() => expect(noSummaryView.getByText("Working")).toBeTruthy());
   });
+
+  it("shows the explicit Task title on the mobile origin bar and reveals the full root message on expand, or shows it in the mobile header when the root is not collapsible", async () => {
+    const task: TaskView = {
+      task: "task-mobile-title",
+      group: group.id,
+      root_message: "t1",
+      thread: "t1",
+      title: "Fix mobile header title",
+      owner: account.id,
+      assignee: bot.id,
+      tags: [],
+      needs: [],
+      state: "in_progress",
+      active_run: null,
+      claimed_by: null,
+      created: "2026-04-06T00:00:00Z",
+      changed_seq: "2",
+    };
+    const chattyRoot: Message = {
+      ...root,
+      text: "Hey @Scout can you look at this screenshot?",
+      mentions: [bot.id],
+    };
+    const view = threadView({
+      mobile: true,
+      background: [],
+      messages: [chattyRoot, reply],
+      tasks: [task],
+    });
+    const bar = await waitFor(() => originBar(view.container));
+    expect(within(bar).getByText("Fix mobile header title")).toBeTruthy();
+    expect(within(bar).queryByText(/look at this screenshot/)).toBeNull();
+    flush(() => fireEvent.click(within(bar).getByRole("button", { expanded: false })));
+    await waitFor(() => expect(within(bar).getByText(/look at this screenshot/)).toBeTruthy());
+    expect(within(bar).getByText("@Scout")).toBeTruthy();
+    view.unmount();
+
+    // When the root carries a Card (not collapsible into `.thread-root`), the
+    // mobile header still renders the explicit Task title as its heading.
+    const cardRoot: Message = {
+      ...root,
+      text: "Card root body",
+      card: { kind: "question", question: "q-card-root" },
+    };
+    const nonCollapsible = threadView({
+      mobile: true,
+      background: [],
+      messages: [cardRoot, reply],
+      tasks: [task],
+    });
+    await waitFor(() =>
+      expect(
+        nonCollapsible.getByRole("heading", { level: 2, name: "Fix mobile header title" }),
+      ).toBeTruthy(),
+    );
+  });
 });
 
 describe("ThreadView detail task menu", () => {

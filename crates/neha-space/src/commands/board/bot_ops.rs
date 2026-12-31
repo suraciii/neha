@@ -951,8 +951,8 @@ pub(crate) async fn attach_from_bot(
 }
 
 /// Moves a Task in the current Group or Board between `draft`, `ready`,
-/// `in_progress`, and `blocked` (optionally updating its readable title, Bot
-/// assignee, or blocker reason) from inside a Bot Run.
+/// `in_progress`, and `blocked`, and/or refines its readable title or Bot
+/// assignee without changing state when `target` is `None`.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn set_state_from_bot(
     write: BoardWrite<'_>,
@@ -961,7 +961,7 @@ pub(crate) async fn set_state_from_bot(
     action: Id,
     approved_for_shared: bool,
     task_id: Id,
-    target: TaskState,
+    target: Option<TaskState>,
     title: Option<String>,
     assignee: Option<Id>,
     reason: Option<String>,
@@ -974,25 +974,32 @@ pub(crate) async fn set_state_from_bot(
         plane,
     } = write;
     let BoardRun { bot, run, acting } = run;
-    if !matches!(
-        target,
-        TaskState::Draft | TaskState::Ready | TaskState::InProgress | TaskState::Blocked
-    ) {
+    if let Some(target_state) = target
+        && !matches!(
+            target_state,
+            TaskState::Draft | TaskState::Ready | TaskState::InProgress | TaskState::Blocked
+        )
+    {
         return Err(ApiError::invalid_argument(
             "task_set_state accepts \"draft\", \"ready\", \"in_progress\", or \"blocked\"",
         ));
     }
     let title = tasks::normalize_optional_title(title)?;
     let reason = tasks::normalize_optional_reason(reason)?;
-    if target == TaskState::Blocked && reason.is_none() {
+    if target == Some(TaskState::Blocked) && reason.is_none() {
         return Err(ApiError::invalid_argument("a blocked Task needs a reason"));
     }
-    if reason.is_some() && target != TaskState::Blocked {
+    if reason.is_some() && target != Some(TaskState::Blocked) {
         return Err(ApiError::invalid_argument(
             "a reason is only valid with state=\"blocked\"",
         ));
     }
-    if matches!(target, TaskState::InProgress | TaskState::Blocked) {
+    if target.is_none() && title.is_none() && assignee.is_none() {
+        return Err(ApiError::invalid_argument(
+            "task_set_state needs state, title, or assignee",
+        ));
+    }
+    if matches!(target, Some(TaskState::InProgress | TaskState::Blocked)) {
         tasks::require_task_status_honesty_writable(store).await?;
     }
     let _group_lock = groups.lock_many(&[group]).await;
@@ -1077,22 +1084,18 @@ pub(crate) async fn set_state_from_bot(
             .is_some_and(|group| group.board_id.is_none());
         let effective_assignee = match assignee {
             Some(id) => Some(id),
-            None if target == TaskState::Ready && view.assignee.is_none() && plain_group => {
+            None if target == Some(TaskState::Ready) && view.assignee.is_none() && plain_group => {
                 Some(bot)
             }
             None => view.assignee,
         };
-        if matches!(
-            target,
-            TaskState::Draft | TaskState::InProgress | TaskState::Blocked
-        ) && assignee.is_some()
-        {
+        if target != Some(TaskState::Ready) && assignee.is_some() {
             validate_task_assignee_reason(
                 &state,
                 view.group,
                 acting,
                 effective_assignee,
-                target,
+                target.unwrap_or(view.state),
                 TaskWriter::Bot,
             )
             .map_err(ApiError::invalid_argument)?;
@@ -1102,44 +1105,45 @@ pub(crate) async fn set_state_from_bot(
             .flatten();
         (effective_assignee, next_assignee)
     };
-    let effective = if matches!(
-        target,
-        TaskState::Draft | TaskState::InProgress | TaskState::Blocked
-    ) {
-        target
-    } else {
-        if crate::board::is_bound_task(&view) {
-            return Err(ApiError::invalid_argument(
-                "use task_release to return an active claimed Task to ready",
-            ));
+    let effective = match target {
+        None => view.state,
+        Some(target_state @ (TaskState::Draft | TaskState::InProgress | TaskState::Blocked)) => {
+            target_state
         }
-        {
-            let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
-            tasks::validate_task_ready_claimable(
-                &state,
-                view.group,
-                acting,
-                effective_assignee,
-                TaskWriter::Bot,
-            )
-            .map_err(ApiError::invalid_argument)?;
-        }
-        let need_views = store
-            .reader()
-            .tasks_by_ids(&view.needs)
-            .await
-            .map_err(store_error)?;
-        if view.needs.iter().all(|need| {
-            need_views
-                .get(need)
-                .is_some_and(|need| need.state == TaskState::Completed)
-        }) {
-            TaskState::Ready
-        } else {
-            TaskState::Waiting
+        Some(_) => {
+            if crate::board::is_bound_task(&view) {
+                return Err(ApiError::invalid_argument(
+                    "use task_release to return an active claimed Task to ready",
+                ));
+            }
+            {
+                let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
+                tasks::validate_task_ready_claimable(
+                    &state,
+                    view.group,
+                    acting,
+                    effective_assignee,
+                    TaskWriter::Bot,
+                )
+                .map_err(ApiError::invalid_argument)?;
+            }
+            let need_views = store
+                .reader()
+                .tasks_by_ids(&view.needs)
+                .await
+                .map_err(store_error)?;
+            if view.needs.iter().all(|need| {
+                need_views
+                    .get(need)
+                    .is_some_and(|need| need.state == TaskState::Completed)
+            }) {
+                TaskState::Ready
+            } else {
+                TaskState::Waiting
+            }
         }
     };
-    if !view.state.can_transition_to(effective) {
+    if target.is_some() && !view.state.can_transition_to(effective) {
         return Err(ApiError::invalid_argument(format!(
             "cannot move a {} Task to {}",
             view.state.as_str(),
@@ -1162,30 +1166,32 @@ pub(crate) async fn set_state_from_bot(
             },
         )?);
     }
-    drafts.push(tasks::task_state_changed_event_draft(
-        Author::Bot(bot),
-        Some(acting),
-        TaskStateChanged {
-            task: task_id,
-            state: effective,
-            run: None,
-            bot: None,
-            by: acting,
-            reason: if effective == TaskState::Blocked {
-                reason.clone()
-            } else {
-                None
+    if target.is_some() {
+        drafts.push(tasks::task_state_changed_event_draft(
+            Author::Bot(bot),
+            Some(acting),
+            TaskStateChanged {
+                task: task_id,
+                state: effective,
+                run: None,
+                bot: None,
+                by: acting,
+                reason: if effective == TaskState::Blocked {
+                    reason.clone()
+                } else {
+                    None
+                },
+                source: Some(TaskTransitionSource::Bot),
             },
-            source: Some(TaskTransitionSource::Bot),
-        },
-    )?);
+        )?);
+    }
     let owns_claim = view.active_run == Some(run) && view.claimed_by == Some(bot);
-    if owns_claim
+    let releases_claim = owns_claim
         && matches!(
-            effective,
-            TaskState::Draft | TaskState::InProgress | TaskState::Blocked
-        )
-    {
+            target,
+            Some(TaskState::Draft | TaskState::InProgress | TaskState::Blocked)
+        );
+    if releases_claim {
         let chain = resolve_claim(store, state, &view).await?;
         let caller = std::collections::HashSet::from([run]);
         let cascade_ids: Vec<Id> = {
@@ -1211,7 +1217,8 @@ pub(crate) async fn set_state_from_bot(
             &pending_approvals,
         ));
     }
-    let claim_after_turn = if effective == TaskState::Ready
+    let claim_after_turn = if (target.is_some() || next_assignee.is_some())
+        && effective == TaskState::Ready
         && run_chat == view.group
         && run_thread == Some(view.thread)
     {
@@ -1238,6 +1245,11 @@ pub(crate) async fn set_state_from_bot(
     if let Some(assignee) = next_assignee {
         result["assignee"] = json!(assignee);
     }
+    if drafts.is_empty() {
+        drop(gate);
+        drop(_group_lock);
+        return Ok((result, Vec::new()));
+    }
     let command = Id::new();
     let appended = append(
         store,
@@ -1249,13 +1261,7 @@ pub(crate) async fn set_state_from_bot(
         None,
     )
     .await?;
-    if !appended.existing
-        && owns_claim
-        && matches!(
-            effective,
-            TaskState::Draft | TaskState::InProgress | TaskState::Blocked
-        )
-    {
+    if !appended.existing && releases_claim {
         crate::commands::cleanup::release_ended_executions(
             &plane.runs,
             &plane.screens,
@@ -1267,7 +1273,7 @@ pub(crate) async fn set_state_from_bot(
     }
     drop(gate);
     drop(_group_lock);
-    let queued = if effective == TaskState::Ready {
+    let queued = if (target.is_some() || next_assignee.is_some()) && effective == TaskState::Ready {
         schedule_container(
             store,
             state,

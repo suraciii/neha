@@ -2168,6 +2168,7 @@ async fn a_run_drives_a_managed_process_session_and_ends_it_with_the_run() {
                         stdout_cursor: 19,
                         stderr_cursor: 0,
                     }],
+                    computer_background_limit: None,
                 };
                 send_device(
                     &mut local.device,
@@ -2719,6 +2720,7 @@ async fn a_sweep_calibrates_a_session_the_computer_no_longer_runs() {
                     stdout_cursor: 0,
                     stderr_cursor: 0,
                 }],
+                computer_background_limit: None,
             };
             send_device(
                 &mut device,
@@ -3321,6 +3323,7 @@ async fn reply_live_background_list(device: &mut Socket, id: u64, bot: neha::id:
             stdout_cursor: 0,
             stderr_cursor: 0,
         }],
+        computer_background_limit: None,
     };
     let _ = bot;
     send_device(
