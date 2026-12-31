@@ -1,5 +1,5 @@
 import type { JSX } from "@solidjs/web";
-import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
+import { createEffect, createSignal, For, onSettled, Show, untrack } from "solid-js";
 import { AccountSection } from "@/shared/account";
 import type {
   Account,
@@ -629,7 +629,9 @@ export function SettingsDialogContent(props: SettingsDialogShellProps) {
   let approvalsScroll = 0;
   // The Computer detail page names where it came from, so its Back returns to
   // Permissions instead of the Computers list.
-  const [computerOrigin, setComputerOrigin] = createSignal<"approvals" | null>(null);
+  const [computerOrigin, setComputerOrigin] = createSignal<"approvals" | "approvals-tools" | null>(
+    null,
+  );
   // The wide page keeps its own title in the scrolling pane, and the fixed head
   // names it only after that title has scrolled away.
   const [approvalsLifted, setApprovalsLifted] = createSignal(false);
@@ -841,9 +843,25 @@ export function SettingsDialogContent(props: SettingsDialogShellProps) {
   );
 
   function withComputerOrigin(head: SettingsSectionHead | null): SettingsSectionHead | null {
-    if (head === null || computerOrigin() !== "approvals" || head.onBack === undefined) return head;
-    if (head.subpageDepth !== 1 || sections.computers.selectedComputer() === null) return head;
-    return { ...head, backLabel: t("settings.approvals.tools.back") };
+    if (computerOrigin() === "approvals") {
+      if (head === null || head.onBack === undefined) return head;
+      if (head.subpageDepth !== 1 || sections.computers.selectedComputer() === null) return head;
+      return { ...head, backLabel: t("settings.approvals.tools.back") };
+    }
+    if (
+      computerOrigin() === "approvals-tools" &&
+      shown() === "computers" &&
+      sections.computers.selectedComputer() === null &&
+      !sections.computers.addOpen()
+    ) {
+      return {
+        ...(head ?? {}),
+        backLabel: t("settings.approvals.tools.back"),
+        onBack: returnToApprovalsFromComputer,
+        subpageDepth: 1,
+      };
+    }
+    return head;
   }
 
   function openComputerFromApprovals(computer: string) {
@@ -855,13 +873,40 @@ export function SettingsDialogContent(props: SettingsDialogShellProps) {
     });
   }
 
+  // The add-rule form's "Go to computer settings" opens the Computers
+  // directory without discarding the draft. Back returns to the same tools
+  // page, restores its scroll, and puts the keyboard back on that entry.
+  function openComputersFromApprovalsTools() {
+    if (shown() !== "approvals" || !approvals.toolsOpen()) return;
+    approvalsScroll = approvalsPane()?.scrollTop ?? 0;
+    setComputerOrigin("approvals-tools");
+    const open = () => openSectionNow("computers");
+    if (props.mobile && pushedSteps > 0) {
+      pendingLeave = open;
+      history.go(-pushedSteps);
+    } else {
+      open();
+    }
+  }
+
   function returnToApprovalsFromComputer() {
+    const origin = untrack(computerOrigin);
     setComputerOrigin(null);
     openSectionNow("approvals");
     queueMicrotask(() => {
       const pane = approvalsPane();
-      if (pane) pane.scrollTop = approvalsScroll;
-      approvalsPane()?.focus({ preventScroll: true });
+      if (pane) {
+        pane.scrollTop = approvalsScroll;
+        setApprovalsLifted(pane.scrollTop > 40);
+      }
+      if (origin === "approvals-tools") {
+        const trigger = pane?.querySelector<HTMLElement>(".approvals-hosted .btn");
+        if (trigger?.isConnected) {
+          trigger.focus({ preventScroll: true });
+          return;
+        }
+      }
+      pane?.focus({ preventScroll: true });
     });
   }
 
@@ -1310,7 +1355,10 @@ export function SettingsDialogContent(props: SettingsDialogShellProps) {
       // Leaving Permissions ends its tool page and returns it to the main
       // page next time; a typed rule keeps its own confirmation path.
       if (section !== "approvals") {
-        approvals.setToolsOpen(false);
+        if (section !== "computers" || untrack(computerOrigin) !== "approvals-tools") {
+          approvals.setToolsOpen(false);
+          approvals.toolsForm.reset();
+        }
         setApprovalsLifted(false);
       }
       if (section !== "computers") setComputerOrigin(null);
@@ -1678,14 +1726,17 @@ export function SettingsDialogContent(props: SettingsDialogShellProps) {
               onToggleException={approvalsPort.onToggleException}
               onAddRule={approvalsPort.onAddRule}
               onOpenComputer={openComputerFromApprovals}
+              onOpenComputers={openComputersFromApprovalsTools}
               onSetExecutionPolicy={approvalsPort.onSetExecutionPolicy}
               onRefreshRules={approvalsPort.onRefreshRules}
               onRemoveRules={approvalsPort.onRemoveRules}
               toolsOpen={approvals.toolsOpen()}
               onOpenTools={() => guardedApprovalsLeave(openApprovalsTools)}
+              toolsForm={approvals.toolsForm}
               onDraftChange={(state) => {
                 approvals.setDirty(state.dirty);
                 approvals.setSaving(state.saving);
+                approvals.setRuleDirty(state.ruleDirty === true);
               }}
               onLayerChange={approvals.setLayerOpen}
               discardToken={approvals.discardToken()}
@@ -1968,7 +2019,11 @@ export function SettingsDialogContent(props: SettingsDialogShellProps) {
           never closes the dialog behind it. */}
       <Show when={discardOpen()}>
         <ConfirmDialog
-          title={t("settings.approvals.unsaved.title")}
+          title={
+            approvals.ruleDirty()
+              ? t("settings.approvals.tools.discardTitle")
+              : t("settings.approvals.unsaved.title")
+          }
           message={t("settings.approvals.unsaved.message")}
           cancelLabel={t("settings.approvals.unsaved.stay")}
           confirmLabel={t("settings.approvals.unsaved.discard")}

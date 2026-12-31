@@ -181,15 +181,18 @@ describe("App management", () => {
 
     const rulesSection = within(view.baseElement).getByRole("region", { name: "Approval rules" });
     expect(rulesSection.textContent).toContain("Allow");
-    expect(rulesSection.textContent).toContain("Shell command");
+    expect(rulesSection.textContent).toContain("Run commands");
     expect(view.baseElement.querySelector('fieldset[aria-label="Effect"]')).toBeNull();
     expect(view.baseElement.querySelector('[name="rule_tool"]')).toBeNull();
 
     flush(() =>
       fireEvent.click(
-        within(rulesSection).getByRole("button", { name: "Remove the rule for Shell command" }),
+        within(rulesSection).getByRole("button", {
+          name: "Remove permission for Scout: Allow · Run commands · Workstation",
+        }),
       ),
     );
+    flush(() => fireEvent.click(within(rulesSection).getByRole("button", { name: "Remove" })));
     await waitFor(() => expect(space.ruleRemoves).toEqual(["rule1"]));
     await waitFor(() => expect(rulesSection.textContent).toContain("No rule is set."));
 

@@ -15,9 +15,7 @@ const botGrants: Record<BotGrantsKey, string> = {
   "botGrants.remove.failed": "无法移除这次电脑授权。",
   "botGrants.rules.saved.gone": "目标电脑已移除 · 暂不生效",
   "botGrants.rules.saved.goneComputer": "已移除的电脑",
-  "botGrants.rules.saved.revoked": "目标授权已撤销 · 暂不生效",
   "botGrants.rules.saved.sshUnbound": "未指定 SSH 电脑 · 暂不生效",
-  "botGrants.rules.saved.unpaired": "目标电脑未配对 · 暂不生效",
   "botGrants.section": "已授权的电脑",
   "botGrants.ssh": "SSH",
 };

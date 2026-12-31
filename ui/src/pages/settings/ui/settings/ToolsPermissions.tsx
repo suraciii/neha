@@ -1,7 +1,7 @@
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import type { Account, Bot, Computer, Rule, User } from "@/shared/api";
 import { type MessageKey, t } from "@/shared/i18n";
-import { computerDisplayName } from "@/shared/lib/computers";
+import { computerDisplayName, isCurrentComputer } from "@/shared/lib/computers";
 import {
   type DisplayedRuleItem,
   groupRulesForDisplay,
@@ -9,7 +9,6 @@ import {
   type RuleTargetIssue,
   ruleIssueOf,
   ruleTargets,
-  toolDisplayName,
 } from "@/shared/lib/tools";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
@@ -20,12 +19,20 @@ import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import type { SettingsReadStatus } from "../../model/store";
 import PermissionChoice from "./PermissionChoice";
+import type { ToolsFormState } from "./sectionState";
 
 const ACTION_KEYS: Record<string, MessageKey> = {
   read_file: "settings.approvals.tools.action.read",
   write_file: "settings.approvals.tools.action.write",
   list_files: "settings.approvals.tools.action.list",
   shell: "settings.approvals.tools.action.shell",
+};
+
+const PREVIEW_ACTIONS: Record<string, string> = {
+  read_file: "read",
+  write_file: "write",
+  list_files: "list",
+  shell: "shell",
 };
 
 const EFFECTS = [
@@ -36,6 +43,8 @@ const EFFECTS = [
 export interface ToolsDraftState {
   dirty: boolean;
   saving: boolean;
+  /** The open rule form itself has an unsaved edit. */
+  ruleDirty?: boolean;
 }
 
 interface ToolsPermissionsProps {
@@ -46,6 +55,7 @@ interface ToolsPermissionsProps {
   users: User[];
   account: Account;
   busy: boolean;
+  form: ToolsFormState;
   onAddRule: (rule: {
     bot: string;
     effect: Rule["effect"];
@@ -56,6 +66,7 @@ interface ToolsPermissionsProps {
   }) => Promise<boolean>;
   onRemoveRules: (rules: string[]) => Promise<boolean>;
   onRefreshRules: () => Promise<void>;
+  onOpenComputers?: () => void;
   onState: (state: ToolsDraftState) => void;
   onLayerChange: (open: boolean) => void;
   discardToken?: number;
@@ -69,20 +80,22 @@ interface RuleDraft {
   prefix: string;
 }
 
+interface RuleGroup {
+  botId: string | null;
+  name: string | null;
+  items: DisplayedRuleItem[];
+}
+
+interface FocusTarget {
+  key: string | null;
+  fallback: "add" | "back";
+}
+
 // The tool permissions page: the lasting per-Bot rules the Space stores, in
-// the same display vocabulary as the Bot panel, then the one form that writes
-// the four deterministic file and command rules. Creating an unprefixed Allow
-// is a broad grant; it asks once more before it is written.
+// the same display vocabulary as the Bot panel, then the one folded form that
+// writes the four deterministic file and command rules. Creating an unprefixed
+// Allow is a broad grant; it asks once more before it is written.
 export default function ToolsPermissions(props: ToolsPermissionsProps) {
-  const [botId, setBotId] = createSignal("");
-  const [computerId, setComputerId] = createSignal("");
-  const [action, setAction] = createSignal<string>("read_file");
-  const [effect, setEffect] = createSignal<Rule["effect"]>("ask");
-  // Command and path prefixes are separate: switching between commands and
-  // files and back never turns one kind of grant into the other's text.
-  const [commandPrefix, setCommandPrefix] = createSignal("");
-  const [pathPrefix, setPathPrefix] = createSignal("");
-  const [touched, setTouched] = createSignal(false);
   const [saving, setSaving] = createSignal(false);
   const [formError, setFormError] = createSignal<MessageKey | null>(null);
   const [broad, setBroad] = createSignal<RuleDraft | null>(null);
@@ -90,8 +103,23 @@ export default function ToolsPermissions(props: ToolsPermissionsProps) {
   const [armedRule, setArmedRule] = createSignal<string | null>(null);
   const [removingRule, setRemovingRule] = createSignal<string | null>(null);
   const [ruleError, setRuleError] = createSignal<MessageKey | null>(null);
+  const [discardRuleOpen, setDiscardRuleOpen] = createSignal(false);
+  const [focusAfterRemove, setFocusAfterRemove] = createSignal<FocusTarget | null>(null);
+  const removeButtons = new Map<string, HTMLButtonElement>();
+  let addToggle: HTMLButtonElement | undefined;
+  let prefixInput: HTMLInputElement | undefined;
+
+  const formOpen = () => props.form.open();
+  const botId = () => props.form.botId();
+  const computerId = () => props.form.computerId();
+  const action = () => props.form.action();
+  const effect = () => props.form.effect();
+  const commandPrefix = () => props.form.commandPrefix();
+  const pathPrefix = () => props.form.pathPrefix();
+  const touched = () => props.form.touched();
 
   const ownerBots = createMemo(() => props.bots.filter((bot) => bot.owner === props.account.id));
+  const hasOwnerBot = () => ownerBots().length > 0;
   const defaultBot = () =>
     ownerBots().find((bot) => ruleTargets(bot, props.computers).length > 0) ??
     ownerBots()[0] ??
@@ -108,23 +136,40 @@ export default function ToolsPermissions(props: ToolsPermissionsProps) {
       ? (targets()[0] ?? null)
       : (targets().find((computer) => computer.id === computerId()) ?? null);
 
+  // The entry appears when this account owns a paired Local/SSH Computer, or
+  // when any of its Bots already reaches one. A paired Computer that is not
+  // yet granted to a Bot is still a real Computer, so it must not be covered
+  // by the "pair a computer first" note.
+  const hasAccountComputer = createMemo(() =>
+    props.computers.some(
+      (computer) =>
+        computer.owner === props.account.id &&
+        (computer.kind === "local" || computer.kind === "ssh") &&
+        isCurrentComputer(computer),
+    ),
+  );
+  const hasAnyTarget = createMemo(() =>
+    ownerBots().some((bot) => ruleTargets(bot, props.computers).length > 0),
+  );
+  const canAdd = () => hasAccountComputer() || hasAnyTarget();
+
   const isShell = () => action() === "shell";
   const prefix = () => (isShell() ? commandPrefix() : pathPrefix());
   const setPrefixValue = (value: string) => {
-    if (isShell()) setCommandPrefix(value);
-    else setPathPrefix(value);
+    if (isShell()) props.form.setCommandPrefix(value);
+    else props.form.setPathPrefix(value);
   };
   // The defaults are frozen the first time the form changes, so a Bot or a
   // Computer that later disappears cannot silently become another one.
   function lockSelection() {
     const bot = selectedBot();
-    if (botId() === "" && bot !== null) setBotId(bot.id);
+    if (botId() === "" && bot !== null) props.form.setBotId(bot.id);
     const computer = selectedComputer();
-    if (computerId() === "" && computer !== null) setComputerId(computer.id);
+    if (computerId() === "" && computer !== null) props.form.setComputerId(computer.id);
   }
   function markTouched() {
     lockSelection();
-    setTouched(true);
+    props.form.setTouched(true);
   }
   const botValue = () => (botId() !== "" ? botId() : (selectedBot()?.id ?? ""));
   const computerValue = () => (computerId() !== "" ? computerId() : (selectedComputer()?.id ?? ""));
@@ -151,47 +196,36 @@ export default function ToolsPermissions(props: ToolsPermissionsProps) {
     });
   });
 
-  const note = (): { text: string; error: boolean } => {
-    if (duplicate()) return { text: t("settings.approvals.tools.duplicate"), error: true };
+  const preview = createMemo(() => {
+    const bot = selectedBot();
+    const computer = selectedComputer();
+    if (bot === null || computer === null) return "";
     const value = prefix().trim();
-    if (value !== "") {
-      return {
-        text: t(
-          isShell()
-            ? "settings.approvals.tools.restrict.command"
-            : "settings.approvals.tools.restrict.path",
-          { prefix: value },
-        ),
-        error: false,
-      };
-    }
-    return {
-      text: t(
-        isShell() ? "settings.approvals.tools.all.command" : "settings.approvals.tools.all.path",
-      ),
-      error: false,
-    };
-  };
+    const actionKey = PREVIEW_ACTIONS[action()] ?? "shell";
+    const key =
+      `settings.approvals.tools.preview.${actionKey}.${value === "" ? "any" : "prefix"}.${effect()}` as MessageKey;
+    return t(key, {
+      bot: bot.name,
+      computer: computerDisplayName(computer, props.computers),
+      prefix: value,
+    });
+  });
 
-  const dirty = () => touched() || commandPrefix().trim() !== "" || pathPrefix().trim() !== "";
+  const dirty = () =>
+    formOpen() && (touched() || commandPrefix().trim() !== "" || pathPrefix().trim() !== "");
   const savingState = () => props.busy || saving();
   const botUnavailable = () => botId() !== "" && selectedBot() === null;
   const computerUnavailable = () => computerId() !== "" && selectedComputer() === null;
   const canSave = () =>
     !savingState() && selectedBot() !== null && selectedComputer() !== null && !duplicate();
 
-  function reset() {
-    setBotId("");
-    setComputerId("");
-    setAction("read_file");
-    setEffect("ask");
-    setCommandPrefix("");
-    setPathPrefix("");
-    setTouched(false);
+  function resetTransient() {
     setFormError(null);
     setBroad(null);
     setArmedRule(null);
     setRuleError(null);
+    setOpenChoice(null);
+    setDiscardRuleOpen(false);
   }
 
   createEffect(
@@ -200,6 +234,7 @@ export default function ToolsPermissions(props: ToolsPermissionsProps) {
       state: {
         dirty: dirty(),
         saving: saving() || removingRule() !== null,
+        ruleDirty: dirty(),
       },
     }),
     ({ report, state }) => {
@@ -209,7 +244,7 @@ export default function ToolsPermissions(props: ToolsPermissionsProps) {
 
   createEffect(
     () => ({
-      open: broad() !== null || armedRule() !== null || openChoice() !== null,
+      open: broad() !== null || armedRule() !== null || openChoice() !== null || discardRuleOpen(),
       report: props.onLayerChange,
     }),
     ({ open, report }) => {
@@ -229,7 +264,8 @@ export default function ToolsPermissions(props: ToolsPermissionsProps) {
       }
       if (token === seenDiscard) return;
       seenDiscard = token;
-      reset();
+      resetTransient();
+      props.form.reset();
     },
   );
 
@@ -254,6 +290,46 @@ export default function ToolsPermissions(props: ToolsPermissionsProps) {
       tool: action(),
       prefix: prefix().trim(),
     };
+  }
+
+  function focusAddToggle() {
+    queueMicrotask(() => {
+      if (addToggle?.isConnected) addToggle.focus({ preventScroll: true });
+    });
+  }
+
+  function openForm() {
+    setFormError(null);
+    props.form.setOpen(true);
+    queueMicrotask(() => {
+      document.getElementById("permission-choice-rule_bot")?.focus({ preventScroll: true });
+    });
+  }
+
+  function closeForm() {
+    props.form.reset();
+    setFormError(null);
+    focusAddToggle();
+  }
+
+  function toggleForm() {
+    if (!formOpen()) {
+      openForm();
+      return;
+    }
+    if (dirty()) {
+      setDiscardRuleOpen(true);
+      return;
+    }
+    closeForm();
+  }
+
+  function cancelDiscardRule() {
+    setDiscardRuleOpen(false);
+    queueMicrotask(() => {
+      if (prefixInput?.isConnected) prefixInput.focus({ preventScroll: true });
+      else document.getElementById("permission-choice-rule_bot")?.focus({ preventScroll: true });
+    });
   }
 
   async function save(rule: RuleDraft) {
@@ -297,7 +373,9 @@ export default function ToolsPermissions(props: ToolsPermissionsProps) {
       setSaving(false);
     }
     if (saved) {
-      reset();
+      resetTransient();
+      props.form.reset();
+      focusAddToggle();
     } else {
       setFormError("settings.approvals.tools.addError");
     }
@@ -344,9 +422,9 @@ export default function ToolsPermissions(props: ToolsPermissionsProps) {
       case "gone":
         return t("botGrants.rules.saved.gone");
       case "unpaired":
-        return t("botGrants.rules.saved.unpaired");
+        return t("settings.approvals.rules.unpaired");
       case "revoked":
-        return t("botGrants.rules.saved.revoked");
+        return t("settings.approvals.rules.revoked");
       case "ssh-unbound":
         return t("botGrants.rules.saved.sshUnbound");
     }
@@ -362,6 +440,35 @@ export default function ToolsPermissions(props: ToolsPermissionsProps) {
       accountId: props.account.id,
     });
 
+  const groups = createMemo<RuleGroup[]>(() => {
+    const items = displayItems();
+    if (items.length === 0) return [];
+    const byBot = new Map<string, { botId: string; name: string; items: DisplayedRuleItem[] }>();
+    for (const item of items) {
+      const botId = item.rule.bot;
+      const name = botOf(item.rule)?.name ?? botId;
+      const known = byBot.get(botId);
+      if (known) known.items.push(item);
+      else byBot.set(botId, { botId, name, items: [item] });
+    }
+    if (byBot.size < 2) return [{ botId: null, name: null, items }];
+    return [...byBot.values()]
+      .sort(
+        (left, right) =>
+          left.name.localeCompare(right.name) || left.botId.localeCompare(right.botId),
+      )
+      .map((group) => ({ botId: group.botId, name: group.name, items: group.items }));
+  });
+  const grouped = () => groups().length > 1;
+  const orderedItems = () => groups().flatMap((group) => group.items);
+
+  function scopeLine(item: DisplayedRuleItem): string | null {
+    const scope = presentationOf(item).scope;
+    if (grouped()) return scope?.label ?? null;
+    const botName = botNameOf(item.rule);
+    return scope === null ? botName : `${botName} · ${scope.label}`;
+  }
+
   function issuesOf(item: DisplayedRuleItem): RuleTargetIssue[] {
     const found: RuleTargetIssue[] = [];
     for (const rule of item.rules) {
@@ -371,78 +478,16 @@ export default function ToolsPermissions(props: ToolsPermissionsProps) {
     return found;
   }
 
-  function coveredComputer(item: DisplayedRuleItem): string | null {
-    const rule = item.rule;
-    const bot = botOf(rule);
-    return rule.computer ?? rule.app_computer ?? bot?.computer ?? null;
-  }
-
-  function metaOf(item: DisplayedRuleItem): string {
-    const rule = item.rule;
-    const computer = coveredComputer(item);
-    const known = computer === null ? null : props.computers.find((item) => item.id === computer);
-    const computerName =
-      known !== undefined && known !== null
-        ? computerDisplayName(known, props.computers)
-        : computer === null
-          ? null
-          : t("botGrants.rules.saved.goneComputer");
-    return computerName === null ? botNameOf(rule) : `${botNameOf(rule)} · ${computerName}`;
-  }
-
-  const actionLabel = (tool: string) => {
-    const key = ACTION_KEYS[tool];
-    return key ? t(key) : toolDisplayName(tool);
-  };
-
-  function labelOf(item: DisplayedRuleItem) {
-    const rule = item.rule;
-    if (
-      item.kind === "single" &&
-      rule.server == null &&
-      rule.skill == null &&
-      ACTION_KEYS[rule.tool] !== undefined
-    ) {
-      const prefixValue = rule.tool === "shell" ? rule.command_prefix : rule.path_prefix;
-      return (
-        <>
-          <span class="approvals-row__label">
-            {t(`settings.approvals.tools.effect.${rule.effect}`)} · {actionLabel(rule.tool)}
-            <Show when={prefixValue}>
-              {(value) => <code class="approvals-rule-row__prefix">{value()}</code>}
-            </Show>
-          </span>
-          <span class="approvals-row__hint">{metaOf(item)}</span>
-          <Show when={presentationOf(item).author}>
-            {(author) => (
-              <span class="approvals-row__hint">
-                {t("settings.approvals.rules.author", { name: author() })}
-              </span>
-            )}
-          </Show>
-        </>
-      );
-    }
-    return (
-      <>
-        <span class="approvals-row__label">
-          {t(`settings.approvals.tools.effect.${rule.effect}`)} · {presentationOf(item).label}
-        </span>
-        <Show when={presentationOf(item).author}>
-          {(author) => (
-            <span class="approvals-row__hint">
-              {t("settings.approvals.rules.author", { name: author() })}
-            </span>
-          )}
-        </Show>
-        <span class="approvals-row__hint">{botNameOf(rule)}</span>
-      </>
-    );
-  }
-
   async function removeItem(item: DisplayedRuleItem) {
     if (props.busy || removingRule() !== null) return;
     setRuleError(null);
+    const items = orderedItems();
+    const index = items.findIndex((known) => itemKey(known) === itemKey(item));
+    const next = items[index + 1] ?? items[index - 1] ?? null;
+    setFocusAfterRemove({
+      key: next === null ? null : itemKey(next),
+      fallback: canAdd() ? "add" : "back",
+    });
     setRemovingRule(itemKey(item));
     let removed = false;
     try {
@@ -456,14 +501,39 @@ export default function ToolsPermissions(props: ToolsPermissionsProps) {
     if (!removed) setRuleError("settings.approvals.rules.removeError");
   }
 
+  function focusFallback(): HTMLElement | null {
+    const target = focusAfterRemove();
+    if (target?.key) {
+      const next = removeButtons.get(target.key);
+      if (next?.isConnected) return next;
+    }
+    if (canAdd() && addToggle?.isConnected) return addToggle;
+    return (
+      document.querySelector<HTMLElement>(".settings__back") ??
+      document.querySelector<HTMLElement>(".dialog__close")
+    );
+  }
+
   function ruleRow(item: DisplayedRuleItem) {
     const key = itemKey(item);
     const pending = () => removingRule() === key;
-    let removeButton: HTMLButtonElement | undefined;
+    const armed = () => armedRule() === key;
+    const text = () => presentationOf(item);
     return (
-      <div class="approvals-rule-row" aria-busy={pending() ? "true" : undefined}>
+      <div
+        class={`approvals-rule-row${armed() ? " approvals-rule-row--armed" : ""}`}
+        aria-busy={pending() ? "true" : undefined}
+      >
         <span class="approvals-rule-row__copy">
-          {labelOf(item)}
+          <span class="approvals-row__label">
+            {t(`settings.approvals.tools.effect.${item.rule.effect}`)} · {text().title}
+            <Show when={text().prefix}>
+              {(value) => <code class="approvals-rule-row__prefix">{value()}</code>}
+            </Show>
+          </span>
+          <Show when={scopeLine(item)}>
+            {(line) => <span class="approvals-rule-row__scope">{line()}</span>}
+          </Show>
           <For each={issuesOf(item)}>
             {(issue) => (
               <span class="approvals-row__hint approvals-rule-row__issue">
@@ -472,43 +542,45 @@ export default function ToolsPermissions(props: ToolsPermissionsProps) {
               </span>
             )}
           </For>
+          <Show when={text().author}>
+            {(author) => (
+              <span class="approvals-row__hint">
+                {t("settings.approvals.rules.author", { name: author() })}
+              </span>
+            )}
+          </Show>
           <Show when={pending()}>
             <span class="approvals-row__hint">{t("settings.approvals.rules.removing")}</span>
           </Show>
         </span>
-        <Show when={armedRule() !== key}>
+        <Show when={!armed()}>
           <IconButton
             ref={(element) => {
-              removeButton = element;
+              removeButtons.set(key, element);
             }}
             icon="x"
             size="sm"
-            label={presentationOf(item).removeLabel}
+            label={text().removeLabel}
             tone="danger-hover"
             disabled={props.busy || removingRule() !== null}
             onClick={() => {
               setBroad(null);
+              setOpenChoice(null);
+              setRuleError(null);
+              setFocusAfterRemove({ key, fallback: canAdd() ? "add" : "back" });
               setArmedRule(key);
             }}
           />
         </Show>
         <InlineConfirm
-          armed={armedRule() === key}
+          armed={armed()}
           hiddenTrigger
-          label={presentationOf(item).removeLabel}
-          confirmLabel={t(
-            item.kind === "single"
-              ? "settings.approvals.rules.remove"
-              : "settings.approvals.rules.removeFamily",
-          )}
-          hint={t(
-            item.kind === "single"
-              ? "settings.approvals.rules.removeHint"
-              : "settings.approvals.rules.removeFamilyHint",
-          )}
+          label={text().removeLabel}
+          confirmLabel={t("settings.approvals.rules.remove")}
+          hint={t("settings.approvals.rules.removeHint", { bot: botNameOf(item.rule) })}
           disabled={props.busy || pending()}
           working={pending()}
-          fallback={() => removeButton}
+          fallback={focusFallback}
           onArm={() => setArmedRule(key)}
           onCancel={() => setArmedRule(null)}
           onConfirm={() => removeItem(item)}
@@ -571,179 +643,269 @@ export default function ToolsPermissions(props: ToolsPermissionsProps) {
         </Banner>
       </Show>
 
+      <Show when={props.rulesStatus === "ready" && displayItems().length === 0}>
+        <p class="approvals-empty">{t("settings.approvals.tools.empty")}</p>
+      </Show>
+
       <Show when={displayItems().length > 0}>
-        <section class="approvals-group" aria-labelledby="approvals-saved-title">
-          <h3 class="approvals-group__title" id="approvals-saved-title">
-            {t("settings.approvals.tools.saved")}
-          </h3>
-          <div class="approvals-box">
-            <For each={displayItems()}>{(item) => ruleRow(item)}</For>
-          </div>
-          <Show when={ruleError()}>
-            {(key) => (
-              <p class="approvals-error" role="alert">
-                {t(key())}
-              </p>
-            )}
+        <For each={groups()}>
+          {(group) => (
+            <section
+              class="approvals-group"
+              aria-label={group.name === null ? t("settings.approvals.tools.row") : undefined}
+              aria-labelledby={
+                group.name === null ? undefined : `approvals-bot-title-${group.botId}`
+              }
+            >
+              <Show when={group.name}>
+                {(name) => (
+                  <h2 class="approvals-bot-title" id={`approvals-bot-title-${group.botId}`}>
+                    {name()}
+                  </h2>
+                )}
+              </Show>
+              <div class="approvals-box">
+                <For each={group.items}>{(item) => ruleRow(item)}</For>
+              </div>
+            </section>
+          )}
+        </For>
+      </Show>
+
+      <Show when={ruleError()}>
+        {(key) => (
+          <p class="approvals-error" role="alert">
+            {t(key())}
+          </p>
+        )}
+      </Show>
+
+      <Show
+        when={canAdd()}
+        fallback={<p class="approvals-group__note">{t("settings.approvals.tools.noTargets")}</p>}
+      >
+        <section class="approvals-group" aria-label={t("settings.approvals.tools.add")}>
+          <Show when={!formOpen()}>
+            <div class="approvals-box">
+              <button
+                ref={(element) => {
+                  addToggle = element;
+                }}
+                type="button"
+                class="approvals-add approvals-add--rule"
+                aria-expanded="false"
+                onClick={toggleForm}
+              >
+                <Icon name="plus" size="sm" />
+                {t("settings.approvals.tools.add")}
+              </button>
+            </div>
+          </Show>
+          <Show when={formOpen()}>
+            <button
+              ref={(element) => {
+                addToggle = element;
+              }}
+              type="button"
+              class="approvals-add approvals-add--rule"
+              aria-expanded="true"
+              aria-controls="rule-editor"
+              aria-label={`${t("settings.approvals.tools.add")} · ${t(
+                "settings.approvals.tools.collapse",
+              )}`}
+              onClick={toggleForm}
+            >
+              {t("settings.approvals.tools.add")}
+              <Icon name="chevron-up" size="sm" />
+            </button>
+            <form class="approvals-tool-form" id="rule-editor" onSubmit={submit}>
+              <div class="approvals-box">
+                <div class="approvals-row approvals-form-row">
+                  <span class="approvals-row__label">{botLabel()}</span>
+                  <Show
+                    when={ownerBots().length > 0}
+                    fallback={
+                      <span class="approvals-readonly">{t("settings.approvals.tools.noBot")}</span>
+                    }
+                  >
+                    <PermissionChoice
+                      label={botLabel()}
+                      name="rule_bot"
+                      value={botValue()}
+                      options={botOptions()}
+                      disabled={savingState()}
+                      onChange={(value) => {
+                        const next = ownerBots().find((known) => known.id === value);
+                        props.form.setBotId(value);
+                        props.form.setComputerId(
+                          next === undefined
+                            ? ""
+                            : (ruleTargets(next, props.computers)[0]?.id ?? ""),
+                        );
+                        props.form.setTouched(true);
+                        setFormError(null);
+                      }}
+                      onOpenChange={(open) => choiceLayer("bot", open)}
+                    />
+                  </Show>
+                </div>
+                <Show when={hasOwnerBot() && !noComputer()}>
+                  <div class="approvals-row approvals-form-row">
+                    <span class="approvals-row__label">{computerLabel()}</span>
+                    <Show
+                      when={targets().length > 0 || computerUnavailable()}
+                      fallback={
+                        <span class="approvals-readonly">
+                          {t("settings.approvals.tools.noBot")}
+                        </span>
+                      }
+                    >
+                      <PermissionChoice
+                        label={computerLabel()}
+                        name="rule_computer"
+                        value={computerValue()}
+                        options={computerOptions()}
+                        disabled={savingState() || targets().length === 0}
+                        onChange={(value) => {
+                          const bot = selectedBot();
+                          if (botId() === "" && bot !== null) props.form.setBotId(bot.id);
+                          props.form.setComputerId(value);
+                          props.form.setTouched(true);
+                          setFormError(null);
+                        }}
+                        onOpenChange={(open) => choiceLayer("computer", open)}
+                      />
+                    </Show>
+                  </div>
+                  <div class="approvals-row approvals-form-row">
+                    <span class="approvals-row__label">{actionFieldLabel()}</span>
+                    <PermissionChoice
+                      label={actionFieldLabel()}
+                      name="rule_action"
+                      value={action()}
+                      options={actionOptions()}
+                      disabled={savingState()}
+                      onChange={(value) => {
+                        markTouched();
+                        props.form.setAction(value);
+                        setFormError(null);
+                      }}
+                      onOpenChange={(open) => choiceLayer("action", open)}
+                    />
+                  </div>
+                  <label class="approvals-row approvals-form-row" for="approval-rule-prefix">
+                    <span class="approvals-row__label">{prefixLabel()}</span>
+                    <Input
+                      id="approval-rule-prefix"
+                      class="approvals-tool-input"
+                      name="rule_prefix"
+                      value={prefix()}
+                      placeholder={
+                        isShell()
+                          ? t("settings.approvals.tools.commandPlaceholder", {
+                              command: "git status",
+                            })
+                          : t("settings.approvals.tools.pathPlaceholder")
+                      }
+                      ariaLabel={prefixLabel()}
+                      disabled={savingState()}
+                      spellcheck={false}
+                      autocapitalize="off"
+                      ref={(element) => {
+                        prefixInput = element;
+                      }}
+                      onInput={(event) => {
+                        markTouched();
+                        setPrefixValue(event.currentTarget.value);
+                        setFormError(null);
+                      }}
+                    />
+                  </label>
+                  <div class="approvals-row approvals-form-row">
+                    <span class="approvals-row__label">{handlingLabel()}</span>
+                    <PermissionChoice
+                      label={handlingLabel()}
+                      name="rule_effect"
+                      value={effect()}
+                      options={effectOptions()}
+                      disabled={savingState()}
+                      onChange={(value) => {
+                        markTouched();
+                        props.form.setEffect(value as Rule["effect"]);
+                        setFormError(null);
+                      }}
+                      onOpenChange={(open) => choiceLayer("effect", open)}
+                    />
+                  </div>
+                </Show>
+              </div>
+              <Show when={hasOwnerBot() && noComputer()}>
+                <div class="approvals-hosted">
+                  <span>{t("settings.approvals.tools.hostedOnly")}</span>
+                  <Button
+                    variant="soft"
+                    class="approvals-hosted__button"
+                    disabled={savingState()}
+                    onClick={() => props.onOpenComputers?.()}
+                  >
+                    {t("settings.approvals.tools.openComputers")}
+                  </Button>
+                </div>
+              </Show>
+              <Show when={botUnavailable()}>
+                <p class="approvals-empty" role="alert">
+                  {t("settings.approvals.tools.botGone")}
+                </p>
+              </Show>
+              <Show when={computerUnavailable()}>
+                <p class="approvals-empty" role="alert">
+                  {t("settings.approvals.tools.computerGone")}
+                </p>
+              </Show>
+              <Show when={hasOwnerBot() && !noComputer()}>
+                <div class="approvals-form-foot">
+                  <span
+                    class={`approvals-form-foot__note${duplicate() ? " is-error" : ""}`}
+                    role="status"
+                    aria-live="polite"
+                    aria-atomic="true"
+                  >
+                    {duplicate() ? t("settings.approvals.tools.duplicate") : preview()}
+                  </span>
+                  <Button type="submit" variant="primary" disabled={!canSave()} loading={saving()}>
+                    {saving()
+                      ? t("settings.approvals.tools.saving")
+                      : t("settings.approvals.tools.save")}
+                  </Button>
+                </div>
+                <Show when={formError()}>
+                  {(key) => (
+                    <p class="approvals-error" role="alert">
+                      {t(key())}
+                    </p>
+                  )}
+                </Show>
+              </Show>
+            </form>
           </Show>
         </section>
       </Show>
 
-      <section class="approvals-group" aria-labelledby="approvals-add-title">
-        <h3 class="approvals-group__title" id="approvals-add-title">
-          {t("settings.approvals.tools.add")}
-        </h3>
-        <form class="approvals-tool-form" onSubmit={submit}>
-          <div class="approvals-box">
-            <div class="approvals-row approvals-form-row">
-              <span class="approvals-row__label">{botLabel()}</span>
-              <Show
-                when={ownerBots().length > 0}
-                fallback={
-                  <span class="approvals-readonly">{t("settings.approvals.tools.noBot")}</span>
-                }
-              >
-                <PermissionChoice
-                  label={botLabel()}
-                  name="rule_bot"
-                  value={botValue()}
-                  options={botOptions()}
-                  disabled={savingState()}
-                  onChange={(value) => {
-                    const next = ownerBots().find((known) => known.id === value);
-                    setBotId(value);
-                    setComputerId(
-                      next === undefined ? "" : (ruleTargets(next, props.computers)[0]?.id ?? ""),
-                    );
-                    setTouched(true);
-                    setFormError(null);
-                  }}
-                  onOpenChange={(open) => choiceLayer("bot", open)}
-                />
-              </Show>
-            </div>
-            <Show when={!noComputer()}>
-              <div class="approvals-row approvals-form-row">
-                <span class="approvals-row__label">{computerLabel()}</span>
-                <Show
-                  when={targets().length > 0 || computerUnavailable()}
-                  fallback={
-                    <span class="approvals-readonly">
-                      {t("settings.approvals.tools.noComputer")}
-                    </span>
-                  }
-                >
-                  <PermissionChoice
-                    label={computerLabel()}
-                    name="rule_computer"
-                    value={computerValue()}
-                    options={computerOptions()}
-                    disabled={savingState() || targets().length === 0}
-                    onChange={(value) => {
-                      const bot = selectedBot();
-                      if (botId() === "" && bot !== null) setBotId(bot.id);
-                      setComputerId(value);
-                      setTouched(true);
-                      setFormError(null);
-                    }}
-                    onOpenChange={(open) => choiceLayer("computer", open)}
-                  />
-                </Show>
-              </div>
-              <div class="approvals-row approvals-form-row">
-                <span class="approvals-row__label">{actionFieldLabel()}</span>
-                <PermissionChoice
-                  label={actionFieldLabel()}
-                  name="rule_action"
-                  value={action()}
-                  options={actionOptions()}
-                  disabled={savingState()}
-                  onChange={(value) => {
-                    markTouched();
-                    setAction(value);
-                    setFormError(null);
-                  }}
-                  onOpenChange={(open) => choiceLayer("action", open)}
-                />
-              </div>
-              <label class="approvals-row approvals-form-row" for="approval-rule-prefix">
-                <span class="approvals-row__label">{prefixLabel()}</span>
-                <Input
-                  id="approval-rule-prefix"
-                  class="approvals-tool-input"
-                  name="rule_prefix"
-                  value={prefix()}
-                  placeholder={
-                    isShell()
-                      ? t("settings.approvals.tools.commandPlaceholder", { command: "git status" })
-                      : t("settings.approvals.tools.pathPlaceholder")
-                  }
-                  ariaLabel={prefixLabel()}
-                  disabled={savingState()}
-                  spellcheck={false}
-                  autocapitalize="off"
-                  onInput={(event) => {
-                    markTouched();
-                    setPrefixValue(event.currentTarget.value);
-                    setFormError(null);
-                  }}
-                />
-              </label>
-              <div class="approvals-row approvals-form-row">
-                <span class="approvals-row__label">{handlingLabel()}</span>
-                <PermissionChoice
-                  label={handlingLabel()}
-                  name="rule_effect"
-                  value={effect()}
-                  options={effectOptions()}
-                  disabled={savingState()}
-                  onChange={(value) => {
-                    markTouched();
-                    setEffect(value as Rule["effect"]);
-                    setFormError(null);
-                  }}
-                  onOpenChange={(open) => choiceLayer("effect", open)}
-                />
-              </div>
-            </Show>
-          </div>
-          <Show when={botUnavailable()}>
-            <p class="approvals-empty" role="alert">
-              {t("settings.approvals.tools.botGone")}
-            </p>
-          </Show>
-          <Show when={computerUnavailable()}>
-            <p class="approvals-empty" role="alert">
-              {t("settings.approvals.tools.computerGone")}
-            </p>
-          </Show>
-          <Show when={noComputer()}>
-            <p class="approvals-empty">{t("settings.approvals.tools.noComputer")}</p>
-          </Show>
-          <Show when={!noComputer()}>
-            <div class="approvals-form-foot">
-              <span
-                class={`approvals-form-foot__note${note().error ? " is-error" : ""}`}
-                aria-live="polite"
-              >
-                {note().text}
-              </span>
-              <Button type="submit" variant="primary" disabled={!canSave()} loading={saving()}>
-                {saving()
-                  ? t("settings.approvals.tools.saving")
-                  : t("settings.approvals.tools.save")}
-              </Button>
-            </div>
-            <Show when={formError()}>
-              {(key) => (
-                <p class="approvals-error" role="alert">
-                  {t(key())}
-                </p>
-              )}
-            </Show>
-          </Show>
-        </form>
-      </section>
+      <Show when={discardRuleOpen()}>
+        <ConfirmDialog
+          title={t("settings.approvals.tools.discardTitle")}
+          message={t("settings.approvals.unsaved.message")}
+          cancelLabel={t("settings.approvals.unsaved.stay")}
+          confirmLabel={t("settings.approvals.unsaved.discard")}
+          closeLabel={t("settings.approvals.unsaved.stay")}
+          tone="danger"
+          onCancel={cancelDiscardRule}
+          onConfirm={() => {
+            setDiscardRuleOpen(false);
+            closeForm();
+          }}
+        />
+      </Show>
 
       <Show when={broad()}>
         {(rule) => (

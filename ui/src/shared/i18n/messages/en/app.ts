@@ -950,18 +950,11 @@ const app = {
   "bot.rules.add": "Add rule",
   "bot.rules.adding": "Adding…",
   "bot.rules.commandPrefix": "Command prefix",
-  "bot.rules.effect": "Effect",
-  "bot.rules.effect.allow": "Allow",
-  "bot.rules.effect.ask": "Ask",
   "bot.rules.empty": "No rule is set.",
   "bot.rules.family.app": "App control",
   "bot.rules.family.screen": "Screen control",
   "bot.rules.manage": "Manage in Approvals",
   "bot.rules.pathPrefix": "Path prefix",
-  "bot.rules.remove": "Remove the rule for {tool}",
-  "bot.rules.remove.family": "Remove the rules for {family}",
-  "bot.rules.remove.server": 'Remove the rule for tool "{tool}" on server "{server}"',
-  "bot.rules.remove.skill": 'Remove the rule for script "{script}" in skill "{skill}"',
   "bot.rules.tool": "Tool",
   "bot.rules.tool.choose": "Choose a tool",
   "bot.section.computer": "Computer",
@@ -3146,8 +3139,9 @@ const app = {
   "settings.appearance.dark": "Dark",
   "settings.appearance.light": "Light",
   "settings.appearance.system": "System",
-  "settings.approvals.group.approvals": "General",
-  "settings.approvals.group.exceptions": "Approval exceptions",
+  "settings.approvals.group.exceptions": "Custom preferences",
+  "settings.approvals.exceptions.description":
+    "Describe what you want to be asked about or allow in your own words.",
   "settings.approvals.standard": "Standard",
   "settings.approvals.standard.hint":
     "Routine reads and sandbox work run directly; asks before sending, changing settings, or unapproved local actions.",
@@ -3158,9 +3152,9 @@ const app = {
     "When no review model is available, gated actions come straight to you.",
   "settings.approvals.neverAsk": "Minimal prompts",
   "settings.approvals.neverAsk.hint":
-    "Skip routine prompts in your own chats and personal spaces; explicit rules and high-risk boundaries still ask.",
+    "Skip routine prompts in your own chats and personal boards. High-risk actions and explicit rules still ask.",
   "settings.approvals.alwaysAskNote":
-    'In every mode, payments, saved passwords, outgoing drafts, key permission changes, shared spaces, and your "Ask first" rules still ask.',
+    "In every mode, payments, saved passwords, outgoing drafts, key permission changes, shared work, and your “Ask first” rules still ask.",
   "settings.approvals.error": "The approval mode was not saved.",
   "settings.approvals.mode.title": "Approval mode",
   "settings.approvals.payment.title": "Payment confirmation",
@@ -3183,15 +3177,14 @@ const app = {
   "settings.approvals.model.none": "No usable review model",
   "settings.approvals.model.unavailable":
     "This review model cannot be called right now: its Provider key or runtime is unavailable.",
-  "settings.approvals.model.unreported": "This Space does not report its review model.",
-  "settings.approvals.model.spaceScope": "Everyone in this Space shares it.",
+  "settings.approvals.model.unreported": "This deployment hasn’t reported a review model.",
+  "settings.approvals.model.spaceScope": "Shared by all members.",
   "settings.approvals.model.confirmTitle": "Change the review model?",
-  "settings.approvals.model.confirmDefault": "This Space will use the default review model again.",
-  "settings.approvals.model.confirmModel":
-    "Everyone in this Space will use {model} for Auto review.",
+  "settings.approvals.model.confirmDefault": "Everyone will use the default review model again.",
+  "settings.approvals.model.confirmModel": "Everyone will use {model} for Auto review.",
   "settings.approvals.model.confirm": "Change",
   "settings.approvals.model.error": "The review model was not saved.",
-  "settings.approvals.source.space": "Space default",
+  "settings.approvals.source.space": "Current default",
   "settings.approvals.source.config": "Deployment config",
   "settings.approvals.source.default": "Default model",
   "settings.approvals.source.personal": "your personal model",
@@ -3225,15 +3218,22 @@ const app = {
   "settings.approvals.unsaved.message": "What you entered will not be kept.",
   "settings.approvals.unsaved.stay": "Keep editing",
   "settings.approvals.unsaved.discard": "Discard",
-  "settings.approvals.tools.title": "Approval rules",
+  "settings.approvals.tools.title": "Saved permissions",
   "settings.approvals.tools.back": "Back to Approvals",
-  "settings.approvals.tools.row": "Approval rules",
-  "settings.approvals.tools.hint": "Set approval rules for files and commands.",
-  "settings.approvals.tools.countOne": "1 rule set.",
-  "settings.approvals.tools.count": "{count} rules set.",
-  "settings.approvals.tools.manage": "Manage rules",
-  "settings.approvals.tools.saved": "Saved rules",
+  "settings.approvals.tools.row": "Saved permissions",
+  "settings.approvals.tools.hint":
+    "Actions you chose “Always allow” for and file or command rules you set for each computer appear here.",
+  "settings.approvals.tools.countOne": "1 permission or rule saved.",
+  "settings.approvals.tools.count": "{count} permissions and rules saved.",
+  "settings.approvals.tools.manage": "View and manage",
   "settings.approvals.tools.add": "Add file or command rule",
+  "settings.approvals.tools.empty":
+    "No saved permissions yet. Choose “Always allow” in a chat or add a file or command rule to see it here.",
+  "settings.approvals.tools.noTargets":
+    "Files and commands run directly on hosted computers by default. Pair a local or SSH computer to set rules by path or command here.",
+  "settings.approvals.tools.hostedOnly":
+    "This Bot only uses a hosted computer, so it doesn’t need file or command rules. Choose another Bot or grant it access to a local or SSH computer in computer settings.",
+  "settings.approvals.tools.openComputers": "Go to computer settings",
   "settings.approvals.tools.bot": "Bot",
   "settings.approvals.tools.computer": "Computer",
   "settings.approvals.tools.action": "Action",
@@ -3248,11 +3248,9 @@ const app = {
   "settings.approvals.tools.handling": "Handling",
   "settings.approvals.tools.effect.ask": "Ask first",
   "settings.approvals.tools.effect.allow": "Allow",
-  "settings.approvals.tools.restrict.command": "Only commands starting with “{prefix}”.",
-  "settings.approvals.tools.restrict.path": "Only paths starting with “{prefix}”.",
-  "settings.approvals.tools.all.command": "Applies to every command.",
-  "settings.approvals.tools.all.path": "Applies to every path.",
   "settings.approvals.tools.duplicate": "This rule already exists.",
+  "settings.approvals.tools.collapse": "Collapse the form",
+  "settings.approvals.tools.discardTitle": "Discard this rule?",
   "settings.approvals.tools.save": "Add rule",
   "settings.approvals.tools.saving": "Adding…",
   "settings.approvals.tools.addError": "The rule was not saved.",
@@ -3265,22 +3263,64 @@ const app = {
   "settings.approvals.tools.broadKind.command": "command prefix",
   "settings.approvals.tools.broadKind.path": "path prefix",
   "settings.approvals.tools.broadConfirm": "Add rule",
-  "settings.approvals.tools.noComputer": "This Bot has no paired Local or SSH Computer.",
   "settings.approvals.tools.noBot": "You have no Bot that can hold rules yet.",
   "settings.approvals.tools.botGone": "This Bot is no longer available. Choose another.",
   "settings.approvals.tools.computerGone":
     "This Computer is no longer available for this Bot. Choose another.",
   "settings.approvals.tools.botGoneOption": "Unavailable Bot",
   "settings.approvals.tools.computerGoneOption": "Unavailable Computer",
+  "settings.approvals.tools.preview.shell.prefix.ask":
+    "Ask me before {bot} runs a command starting with “{prefix}” on {computer}.",
+  "settings.approvals.tools.preview.shell.any.ask":
+    "Ask me before {bot} runs any command on {computer}.",
+  "settings.approvals.tools.preview.shell.prefix.allow":
+    "Allow {bot} to run a command starting with “{prefix}” on {computer}.",
+  "settings.approvals.tools.preview.shell.any.allow":
+    "Allow {bot} to run any command on {computer}.",
+  "settings.approvals.tools.preview.read.prefix.ask":
+    "Ask me before {bot} reads a file with a path starting with “{prefix}” on {computer}.",
+  "settings.approvals.tools.preview.read.any.ask":
+    "Ask me before {bot} reads any file on {computer}.",
+  "settings.approvals.tools.preview.read.prefix.allow":
+    "Allow {bot} to read a file with a path starting with “{prefix}” on {computer}.",
+  "settings.approvals.tools.preview.read.any.allow": "Allow {bot} to read any file on {computer}.",
+  "settings.approvals.tools.preview.write.prefix.ask":
+    "Ask me before {bot} writes a file with a path starting with “{prefix}” on {computer}.",
+  "settings.approvals.tools.preview.write.any.ask":
+    "Ask me before {bot} writes any file on {computer}.",
+  "settings.approvals.tools.preview.write.prefix.allow":
+    "Allow {bot} to write a file with a path starting with “{prefix}” on {computer}.",
+  "settings.approvals.tools.preview.write.any.allow":
+    "Allow {bot} to write any file on {computer}.",
+  "settings.approvals.tools.preview.list.prefix.ask":
+    "Ask me before {bot} lists files in a folder with a path starting with “{prefix}” on {computer}.",
+  "settings.approvals.tools.preview.list.any.ask":
+    "Ask me before {bot} lists files in any folder on {computer}.",
+  "settings.approvals.tools.preview.list.prefix.allow":
+    "Allow {bot} to list files in a folder with a path starting with “{prefix}” on {computer}.",
+  "settings.approvals.tools.preview.list.any.allow":
+    "Allow {bot} to list files in any folder on {computer}.",
   "settings.approvals.rules.author": "Made by {name}",
-  "settings.approvals.rules.remove": "Remove rule",
-  "settings.approvals.rules.removeFamily": "Remove rules",
+  "settings.approvals.rules.remove": "Remove",
   "settings.approvals.rules.removeError": "The rule was not removed.",
-  "settings.approvals.rules.removeFamilyHint":
-    "Remove these rules? Other approval rules still apply.",
-  "settings.approvals.rules.removeHint": "Remove this rule? Other approval rules still apply.",
+  "settings.approvals.rules.removeHint":
+    "After removing, {bot} will ask you again next time it tries this.",
+  "settings.approvals.rules.removeLabel": "Remove permission for {bot}: {operation}",
   "settings.approvals.rules.removing": "Removing…",
+  "settings.approvals.rules.hosted": "Hosted computer",
+  "settings.approvals.rules.local": "{computer} · Local computer",
+  "settings.approvals.rules.ssh": "{computer} · SSH computer",
+  "settings.approvals.rules.unpaired":
+    "This computer is no longer paired, so this rule doesn’t apply right now",
+  "settings.approvals.rules.revoked":
+    "Access to this computer was revoked, so this rule doesn’t apply right now",
   "settings.approvals.computers.title": "My computers",
+  "settings.approvals.computers.relation.standard":
+    "Each local and SSH computer uses its setting below to decide whether to ask you first.",
+  "settings.approvals.computers.relation.auto":
+    "For “Ask every time”, the review model checks first. Computers set to “Run directly” run routine tasks without asking.",
+  "settings.approvals.computers.relation.neverAsk":
+    "In your own chats, these computers skip routine prompts and ask only about high-risk actions.",
   "settings.approvals.computers.policy.askEvery": "Ask every time",
   "settings.approvals.computers.policy.askEvery.hint": "Asks before every command or file change.",
   "settings.approvals.computers.policy.askFirst": "Ask once",
@@ -3296,8 +3336,6 @@ const app = {
   "settings.approvals.computers.policy.error": "The execution policy was not saved.",
   "settings.approvals.computers.policyLabel": "Execution for {name}",
   "settings.approvals.computers.openFor": "Computer settings: {name}",
-  "settings.approvals.computers.noteMinimal":
-    "With Minimal prompts, routine actions in your Chats skip this computer's confirmation.",
   "settings.approvals.computers.kind.local": "Local computer",
   "settings.approvals.computers.kind.ssh": "SSH",
   "settings.back": "Back to Settings",

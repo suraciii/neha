@@ -4,12 +4,23 @@
 // display and names each item in the reader's words without repeating the
 // record's scope or Computer.
 import type { Bot, Computer, Rule, User } from "@/shared/api";
-import { t } from "@/shared/i18n";
+import { type MessageKey, t } from "@/shared/i18n";
 import { computerDisplayName } from "@/shared/lib/computers";
 import { isComputerTool } from "../computerTool";
 import { toolDisplayName } from "../toolNames";
 
 export type DisplayedRuleKind = "single" | "screen_family" | "app_family";
+
+const ACTION_KEYS: Record<string, MessageKey> = {
+  read_file: "settings.approvals.tools.action.read",
+  write_file: "settings.approvals.tools.action.write",
+  list_files: "settings.approvals.tools.action.list",
+  shell: "settings.approvals.tools.action.shell",
+};
+
+// The deterministic file and command rules name their machine alone; screen
+// and app control say what kind of machine they reach.
+const PREFIX_RULE_TOOLS = new Set(["shell", "read_file", "write_file", "edit_file", "list_files"]);
 
 export interface DisplayedRuleItem {
   kind: DisplayedRuleKind;
@@ -29,9 +40,25 @@ export interface RulePresentationContext {
   accountId?: string | null;
 }
 
-export interface RulePresentation {
-  /** Main line: family or tool, scope, and a Computer note when needed. */
+export type RuleScopeKind = "hosted" | "local" | "ssh" | "gone";
+
+export interface RuleScope {
+  kind: RuleScopeKind;
+  /** The Computer id the rule targets, when the record names one. */
+  id: string | null;
+  /** The Computer's display name; null for a Hosted or removed Computer. */
+  name: string | null;
+  /** The localized subline under the rule's operation. */
   label: string;
+}
+
+export interface RulePresentation {
+  /** Main line: the operation alone, without its prefix or Computer. */
+  title: string;
+  /** The command or path prefix the rule carries, when it has one. */
+  prefix: string | null;
+  /** The Computer the rule applies to, when it has one. */
+  scope: RuleScope | null;
   /** Another User's display name when the rule was made by someone else. */
   author: string | null;
   /** Accessible label for this item's removal control. */
@@ -140,10 +167,9 @@ function singleTitle(rule: Rule): string {
     const server = rule.server_name ?? rule.server;
     return `${server} · ${toolDisplayName(rule.tool, true)}`;
   }
-  const parts = [toolDisplayName(rule.tool)];
-  if (rule.command_prefix) parts.push(rule.command_prefix);
-  if (rule.path_prefix) parts.push(rule.path_prefix);
-  return parts.join(" · ");
+  const actionKey = ACTION_KEYS[rule.tool];
+  if (actionKey) return t(actionKey);
+  return toolDisplayName(rule.tool);
 }
 
 function itemTitle(item: DisplayedRuleItem): string {
@@ -152,24 +178,60 @@ function itemTitle(item: DisplayedRuleItem): string {
   return singleTitle(item.rule);
 }
 
-function computerNote(item: DisplayedRuleItem, context: RulePresentationContext): string | null {
+function itemPrefix(item: DisplayedRuleItem): string | null {
+  if (item.kind !== "single") return null;
   const rule = item.rule;
-  // MCP tools and Space management actions never run on a Computer, so a
-  // recorded field beside them says nothing about where the rule applies.
-  if (item.kind === "single" && !isComputerTool(rule.tool, rule.server)) return null;
+  if (rule.server || rule.skill || !PREFIX_RULE_TOOLS.has(rule.tool)) return null;
+  const prefix = rule.command_prefix || rule.path_prefix;
+  return prefix ? prefix : null;
+}
+
+function targetComputerId(
+  item: DisplayedRuleItem,
+  context: RulePresentationContext,
+): string | null {
+  const rule = item.rule;
+  const bot = context.bots?.find((known) => known.id === rule.bot);
+  if (item.kind === "app_family") return rule.app_computer ?? null;
+  if (item.kind === "screen_family") return rule.computer ?? bot?.computer ?? null;
+  // MCP tools, Skill calls, and Space management actions never run on a
+  // Computer, so a recorded field beside them says nothing about the target.
+  if (rule.skill || !isComputerTool(rule.tool, rule.server)) return null;
+  return rule.computer ?? rule.app_computer ?? bot?.computer ?? null;
+}
+
+function itemScope(item: DisplayedRuleItem, context: RulePresentationContext): RuleScope | null {
   const computers = context.computers ?? [];
   // An empty list is a read still on its way; it does not prove removal.
   if (computers.length === 0) return null;
-  const bot = context.bots?.find((known) => known.id === rule.bot);
-  const covered =
-    item.kind === "app_family"
-      ? rule.app_computer
-      : (rule.computer ?? rule.app_computer ?? bot?.computer ?? null);
-  if (covered === null || covered === undefined) return null;
-  // The Home Computer is the rule's default; only another machine needs a note.
-  if (bot !== undefined && covered === bot.computer) return null;
-  const known = computers.find((computer) => computer.id === covered);
-  return known ? computerDisplayName(known, computers) : t("botGrants.rules.saved.goneComputer");
+  const target = targetComputerId(item, context);
+  if (target === null) return null;
+  const known = computers.find((computer) => computer.id === target);
+  if (known === undefined) {
+    return {
+      kind: "gone",
+      id: target,
+      name: null,
+      label: t("botGrants.rules.saved.goneComputer"),
+    };
+  }
+  const name = computerDisplayName(known, computers);
+  if (known.kind === "hosted") {
+    return {
+      kind: "hosted",
+      id: known.id,
+      name,
+      label: t("settings.approvals.rules.hosted"),
+    };
+  }
+  const prefixRule = item.kind === "single" && PREFIX_RULE_TOOLS.has(item.rule.tool);
+  const kind = known.kind === "ssh" ? "ssh" : "local";
+  const label = prefixRule
+    ? name
+    : t(kind === "ssh" ? "settings.approvals.rules.ssh" : "settings.approvals.rules.local", {
+        computer: name,
+      });
+  return { kind, id: known.id, name, label };
 }
 
 function authorOf(rule: Rule, context: RulePresentationContext): string | null {
@@ -179,39 +241,33 @@ function authorOf(rule: Rule, context: RulePresentationContext): string | null {
   return known?.display_name ?? rule.user;
 }
 
-function singleRemoveLabel(rule: Rule, label: string): string {
-  if (rule.skill) {
-    const skill = rule.skill_name ?? rule.skill;
-    return rule.script === undefined || rule.script === null
-      ? t("bot.rules.remove", { tool: skill })
-      : t("bot.rules.remove.skill", { skill, script: rule.script });
-  }
-  if (rule.server) {
-    return t("bot.rules.remove.server", {
-      server: rule.server_name ?? rule.server,
-      tool: toolDisplayName(rule.tool, true),
-    });
-  }
-  return t("bot.rules.remove", { tool: label });
+function botNameOf(rule: Rule, context: RulePresentationContext): string {
+  return context.bots?.find((known) => known.id === rule.bot)?.name ?? rule.bot;
 }
 
 /**
- * Names one displayed item. The label carries the tool or family, its scope,
- * and only the Computer note that distinguishes it from the Bot's Home.
+ * Names one displayed item: its pure operation, optional prefix, the Computer
+ * scope it reaches, and the removal control's accessible label.
  */
 export function presentRuleItem(
   item: DisplayedRuleItem,
   context: RulePresentationContext = {},
 ): RulePresentation {
   const title = itemTitle(item);
-  const computer = computerNote(item, context);
-  const label = computer === null ? title : `${title} · ${computer}`;
+  const prefix = itemPrefix(item);
+  const scope = itemScope(item, context);
+  const effect = t(`settings.approvals.tools.effect.${item.rule.effect}`);
+  const operation = `${effect} · ${title}${prefix ? ` ${prefix}` : ""}${
+    scope ? ` · ${scope.label}` : ""
+  }`;
   return {
-    label,
+    title,
+    prefix,
+    scope,
     author: authorOf(item.rule, context),
-    removeLabel:
-      item.kind === "single"
-        ? singleRemoveLabel(item.rule, label)
-        : t("bot.rules.remove.family", { family: label }),
+    removeLabel: t("settings.approvals.rules.removeLabel", {
+      bot: botNameOf(item.rule, context),
+      operation,
+    }),
   };
 }

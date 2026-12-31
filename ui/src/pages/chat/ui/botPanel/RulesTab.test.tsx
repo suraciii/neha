@@ -3,6 +3,7 @@ import { flush } from "solid-js";
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Bot, Computer, MemoryList, Rule } from "@/shared/api";
 import { setLocale, t, useCatalogs } from "@/shared/i18n";
+import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/interaction";
 import RulesTab from "./RulesTab";
 
 const home = {
@@ -81,14 +82,16 @@ beforeAll(async () => {
   await useCatalogs("app");
 });
 beforeEach(() => setLocale("en-US"));
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  forgetShortcutLayers();
+});
 
 describe("RulesTab rule list", () => {
   it("renders current Bot rules read-only with a manage link to Permissions", () => {
     const view = renderTab([rule()], { parts: "rules" });
     expect(view.getByRole("heading", { name: "Approval rules" })).toBeTruthy();
-    expect(view.container.textContent).toContain("Create automation");
-    expect(view.container.querySelector(".badge")?.textContent).toBe("Ask");
+    expect(view.container.textContent).toContain("Ask first · Create automation");
     // Settings → Permissions owns rule creation.
     expect(view.container.querySelector("form")).toBeNull();
     expect(view.container.querySelector('select[name="rule_tool"]')).toBeNull();
@@ -183,15 +186,14 @@ describe("RulesTab memory scopes", () => {
 });
 
 describe("RulesTab Computers", () => {
-  it("names the Computer a rule covers and leaves a Home rule plain", () => {
+  it("names the Computer a prefix rule covers, including the Bot's Home", () => {
     const view = renderTab(
       [rule({ rule: "r1", tool: "shell", computer: "p2" }), rule({ rule: "r2", tool: "shell" })],
       { bot: grantedBot, computers: [home, laptop], parts: "rules" },
     );
-    const names = [...view.container.querySelectorAll(".row__name")].map(
-      (node) => node.textContent,
-    );
-    expect(names).toEqual(["Shell command · My MacBook", "Shell command"]);
+    expect(view.getAllByText("Ask first · Run commands")).toHaveLength(2);
+    expect(view.getByText("My MacBook")).toBeTruthy();
+    expect(view.getByText("Studio Laptop")).toBeTruthy();
   });
 
   it("says why a saved rule cannot act until the grant returns", () => {
@@ -200,7 +202,9 @@ describe("RulesTab Computers", () => {
       computers: [home, laptop],
       parts: "rules",
     });
-    expect(revoked.container.textContent).toContain("Computer access revoked · not in effect");
+    expect(revoked.container.textContent).toContain(
+      "Access to this computer was revoked, so this rule doesn’t apply right now",
+    );
     cleanup();
 
     const restored = renderTab([rule({ rule: "r1", tool: "shell", computer: "p2" })], {
@@ -209,7 +213,8 @@ describe("RulesTab Computers", () => {
       parts: "rules",
     });
     expect(restored.container.textContent).not.toContain("not in effect");
-    expect(restored.container.textContent).toContain("Shell command · My MacBook");
+    expect(restored.container.textContent).toContain("Ask first · Run commands");
+    expect(restored.container.textContent).toContain("My MacBook");
   });
 
   it("keeps an MCP rule effective when its row names a Computer without a grant", () => {
@@ -232,7 +237,7 @@ describe("RulesTab Computers", () => {
       computers: [home, laptop],
       parts: "rules",
     });
-    expect(view.container.querySelector(".row__name")?.textContent).toBe("s1 · search");
+    expect(view.getByText("Ask first · s1 · search")).toBeTruthy();
     expect(view.container.textContent).not.toContain("Removed Computer");
     expect(view.container.textContent).not.toContain("not in effect");
   });
@@ -242,8 +247,11 @@ describe("RulesTab Computers", () => {
       [rule({ rule: "r1", tool: "app_click", computer: null, app_computer: "p2" })],
       { bot, computers: [home, laptop], parts: "rules" },
     );
-    expect(view.container.querySelector(".row__name")?.textContent).toContain("My MacBook");
-    expect(view.container.textContent).toContain("Computer access revoked · not in effect");
+    expect(view.container.textContent).toContain("Ask first · App control");
+    expect(view.container.textContent).toContain("My MacBook · Local computer");
+    expect(view.container.textContent).toContain(
+      "Access to this computer was revoked, so this rule doesn’t apply right now",
+    );
   });
 
   it("marks a rule whose Computer left and ignores an unanswered list", () => {
@@ -262,7 +270,7 @@ describe("RulesTab Computers", () => {
       parts: "rules",
     });
     expect(loading.container.textContent).not.toContain("not in effect");
-    expect(loading.container.querySelector(".row__name")?.textContent).toBe("Shell command");
+    expect(loading.container.textContent).toContain("Ask first · Run commands");
     expect(loading.container.textContent).not.toContain("Removed Computer");
   });
 
@@ -273,7 +281,9 @@ describe("RulesTab Computers", () => {
       computers: [home, unpaired],
       parts: "rules",
     });
-    expect(lost.container.textContent).toContain("Target Computer not paired · not in effect");
+    expect(lost.container.textContent).toContain(
+      "This computer is no longer paired, so this rule doesn’t apply right now",
+    );
     cleanup();
 
     // A Space that predates the field says nothing either way; it is not a
@@ -293,9 +303,7 @@ describe("RulesTab Computers", () => {
       computers: [home, twin],
       parts: "rules",
     });
-    const name = view.container.querySelector(".row__name")?.textContent ?? "";
-    expect(name).toContain("Studio Laptop · ");
-    expect(name).toContain("p3");
+    expect(view.container.textContent).toContain("Studio Laptop · p3");
   });
 
   it("marks an old unbound rule on an SSH Home as not in effect", () => {
@@ -317,9 +325,7 @@ describe("RulesTab rule families", () => {
       ],
       { bot, computers: [home], parts: "rules" },
     );
-    expect(
-      [...view.container.querySelectorAll(".row__name")].map((node) => node.textContent),
-    ).toEqual(["Screen control"]);
+    expect(view.getByText("Ask first · Screen control")).toBeTruthy();
   });
 
   it("folds a screen consent family and removes it in one batch", async () => {
@@ -337,18 +343,29 @@ describe("RulesTab rule families", () => {
       ],
       { onRulesRemove, parts: "rules" },
     );
-    expect(
-      [...view.container.querySelectorAll(".row__name")].map((node) => node.textContent),
-    ).toEqual(["Screen control"]);
+    expect(view.getByText("Ask first · Screen control")).toBeTruthy();
     const remove = view.getByRole("button", {
-      name: "Remove the rules for Screen control",
-    }) as HTMLButtonElement;
+      name: "Remove permission for Scout: Ask first · Screen control · Studio Laptop · Local computer",
+    });
 
     flush(() => fireEvent.click(remove));
+    expect(onRulesRemove).not.toHaveBeenCalled();
+    expect(
+      view.getByText("After removing, Scout will ask you again next time it tries this."),
+    ).toBeTruthy();
+    const confirm = view.getByRole("button", { name: "Remove" }) as HTMLButtonElement;
+    flush(() => fireEvent.click(confirm));
     await waitFor(() => expect(onRulesRemove).toHaveBeenCalledWith(["r1", "r2"]));
-    expect(remove.disabled).toBe(true);
+    expect(confirm.disabled).toBe(true);
     finish();
-    await waitFor(() => expect(remove.disabled).toBe(false));
+    await waitFor(() => expect(view.queryByRole("button", { name: "Remove" })).toBeNull());
+    expect(
+      (
+        view.getByRole("button", {
+          name: "Remove permission for Scout: Ask first · Screen control · Studio Laptop · Local computer",
+        }) as HTMLButtonElement
+      ).disabled,
+    ).toBe(false);
   });
 
   it("shows a family's warning when any underlying rule is not in effect", () => {
@@ -359,11 +376,30 @@ describe("RulesTab rule families", () => {
       ],
       { bot, computers: [home, laptop], parts: "rules" },
     );
-    expect(view.container.querySelector(".row__name")?.textContent).toBe(
-      "App control · My MacBook",
+    expect(view.getByText("Ask first · App control")).toBeTruthy();
+    expect(view.container.textContent).toContain("My MacBook · Local computer");
+    expect(view.container.textContent).toContain(
+      "Access to this computer was revoked, so this rule doesn’t apply right now",
     );
-    expect(view.container.querySelectorAll(".row__warning")).toHaveLength(1);
-    expect(view.container.textContent).toContain("Computer access revoked · not in effect");
+  });
+
+  it("returns focus to the remove control when its confirmation is canceled", async () => {
+    const view = renderTab([rule()], { parts: "rules" });
+    const remove = view.getByRole("button", {
+      name: "Remove permission for Scout: Ask first · Create automation",
+    });
+    flush(() => fireEvent.click(remove));
+    const cancel = view.getByRole("button", { name: "Cancel" });
+    await waitFor(() => expect(document.activeElement).toBe(cancel));
+    flush(() => closeShortcutLayer());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        view.getByRole("button", {
+          name: "Remove permission for Scout: Ask first · Create automation",
+        }),
+      ),
+    );
+    expect(view.onRulesRemove).not.toHaveBeenCalled();
   });
 });
 
@@ -382,7 +418,9 @@ describe("RulesTab historical screen rules", () => {
       computers: [home, laptop],
       parts: "rules",
     });
-    expect(revoked.container.textContent).toContain("Computer access revoked · not in effect");
+    expect(revoked.container.textContent).toContain(
+      "Access to this computer was revoked, so this rule doesn’t apply right now",
+    );
     cleanup();
 
     const unpaired = { ...laptop, paired: false } as Computer;
@@ -391,7 +429,9 @@ describe("RulesTab historical screen rules", () => {
       computers: [home, unpaired],
       parts: "rules",
     });
-    expect(lost.container.textContent).toContain("Target Computer not paired · not in effect");
+    expect(lost.container.textContent).toContain(
+      "This computer is no longer paired, so this rule doesn’t apply right now",
+    );
   });
 
   it("warns when a screen rule family's Computer is gone, revoked, or unpaired", () => {
@@ -401,14 +441,15 @@ describe("RulesTab historical screen rules", () => {
     ];
 
     const gone = renderTab(family("p9"), { bot, computers: [home], parts: "rules" });
-    expect(gone.container.querySelector(".row__name")?.textContent).toBe(
-      "Screen control · Removed Computer",
-    );
+    expect(gone.container.textContent).toContain("Ask first · Screen control");
+    expect(gone.container.textContent).toContain("Removed Computer");
     expect(gone.container.textContent).toContain("Target Computer removed · not in effect");
     cleanup();
 
     const revoked = renderTab(family("p2"), { bot, computers: [home, laptop], parts: "rules" });
-    expect(revoked.container.textContent).toContain("Computer access revoked · not in effect");
+    expect(revoked.container.textContent).toContain(
+      "Access to this computer was revoked, so this rule doesn’t apply right now",
+    );
     cleanup();
 
     const unpaired = { ...laptop, paired: false } as Computer;
@@ -417,6 +458,8 @@ describe("RulesTab historical screen rules", () => {
       computers: [home, unpaired],
       parts: "rules",
     });
-    expect(lost.container.textContent).toContain("Target Computer not paired · not in effect");
+    expect(lost.container.textContent).toContain(
+      "This computer is no longer paired, so this rule doesn’t apply right now",
+    );
   });
 });

@@ -341,7 +341,7 @@ describe("SettingsSurface slice", () => {
     });
     await waitFor(() =>
       expect(getPane("Approvals").textContent).toContain(
-        "This Space does not report its review model.",
+        "This deployment hasn’t reported a review model.",
       ),
     );
     expect(getPane("Approvals").textContent).not.toContain("No usable review model");
@@ -435,7 +435,8 @@ describe("SettingsSurface slice", () => {
 
   it("binds a command rule to the Bot and computer shown in Tool permissions", async () => {
     const { space } = await openApprovals();
-    flush(() => fireEvent.click(approvalButton(/Manage rules/)));
+    flush(() => fireEvent.click(approvalButton(/View and manage/)));
+    flush(() => fireEvent.click(approvalButton(/Add file or command rule/)));
     await pickChoice(/^Action:/, "Run commands");
     const command = within(getPane("Approvals")).getByRole("textbox", {
       name: "Command prefix",
@@ -454,7 +455,7 @@ describe("SettingsSurface slice", () => {
         },
       ]),
     );
-    await waitFor(() => expect(approvalButton(/Remove the rule for .*git status/)).toBeTruthy());
+    await waitFor(() => expect(approvalButton(/Remove permission for .*git status/)).toBeTruthy());
   });
 
   it("changes a Local Computer's execution policy inline in Permissions", async () => {
@@ -486,12 +487,12 @@ describe("SettingsSurface slice", () => {
         ];
       },
     });
-    flush(() => fireEvent.click(approvalButton(/Manage rules/)));
+    flush(() => fireEvent.click(approvalButton(/View and manage/)));
     const dialog = within(getDialog());
-    const remove = await dialog.findByRole("button", { name: /Remove the rule for .*git/ });
+    const remove = await dialog.findByRole("button", { name: /Remove permission for .*git/ });
     flush(() => fireEvent.click(remove));
     expect(space.ruleRemoves).toEqual([]);
-    flush(() => fireEvent.click(dialog.getByRole("button", { name: "Remove rule" })));
+    flush(() => fireEvent.click(dialog.getByRole("button", { name: "Remove" })));
     await waitFor(() => expect(space.ruleRemoves).toEqual(["rule1"]));
     await waitFor(() => expect(dialog.queryByText("git")).toBeNull());
   });
@@ -514,8 +515,8 @@ describe("SettingsSurface slice", () => {
         ];
       },
     });
-    flush(() => fireEvent.click(approvalButton(/Manage rules/)));
-    await waitFor(() => expect(approvalButton(/Remove the rule for .*git/)).toBeTruthy());
+    flush(() => fireEvent.click(approvalButton(/View and manage/)));
+    await waitFor(() => expect(approvalButton(/Remove permission for .*git/)).toBeTruthy());
 
     space.rules = [
       ...space.rules,
@@ -532,7 +533,7 @@ describe("SettingsSurface slice", () => {
       },
     ];
     flush(() => setRuleEvents((count) => count + 1));
-    await waitFor(() => expect(approvalButton(/Remove the rule for .*docker/)).toBeTruthy());
+    await waitFor(() => expect(approvalButton(/Remove permission for .*docker/)).toBeTruthy());
   });
 
   it("follows another client's approval exception change while Permissions is open", async () => {
@@ -650,7 +651,8 @@ describe("SettingsSurface slice", () => {
 
   it("steps out of a phone tool picker before leaving its rule editor", async () => {
     const { space } = await openApprovals({ mobile: true });
-    flush(() => fireEvent.click(approvalButton(/Manage rules/)));
+    flush(() => fireEvent.click(approvalButton(/View and manage/)));
+    flush(() => fireEvent.click(approvalButton(/Add file or command rule/)));
     await waitFor(() => expect(history.state?.nehaSettingsSubpage?.depth).toBe(1));
     const action = approvalButton(/^Action:/);
     flush(() => fireEvent.click(action));
@@ -662,7 +664,7 @@ describe("SettingsSurface slice", () => {
     await waitFor(() => expect(history.state?.nehaSettingsSubpage?.depth).toBe(1));
     expect(approvalButton(/^Action:/)).toBe(action);
     history.back();
-    await waitFor(() => expect(approvalButton(/Manage rules/)).toBeTruthy());
+    await waitFor(() => expect(approvalButton(/View and manage/)).toBeTruthy());
     expect(space.ruleAdds).toEqual([]);
   });
 

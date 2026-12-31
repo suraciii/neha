@@ -756,25 +756,28 @@ describe("BotPanel management slice", () => {
     });
 
     await openSection(view.container, "rules");
-    expect(view.getByText("Shell command · git")).toBeTruthy();
+    expect(view.container.textContent).toContain("Ask first · Run commands");
 
     space.holdRules("b1");
     flush(() =>
       fireEvent.click(
-        view.getByRole("button", { name: "Remove the rule for Shell command · git" }),
+        view.getByRole("button", {
+          name: "Remove permission for Scout: Ask first · Run commands git · Workstation",
+        }),
       ),
     );
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Remove" })));
     await waitFor(() => expect(space.ruleRemoves).toEqual(["rule1"]));
 
     await openBot(space.otherBot);
     await waitFor(() => expect(displayedBotName(view.container)).toBe("Quill"));
     await openSection(view.container, "rules");
-    expect(view.getByText("Write file")).toBeTruthy();
+    expect(view.getByText("Ask first · Write files")).toBeTruthy();
 
     space.releaseRules();
     await drain();
     expect(view.getByRole("heading", { level: 1 }).textContent).toBe("Quill");
-    expect(view.getByText("Write file")).toBeTruthy();
+    expect(view.getByText("Ask first · Write files")).toBeTruthy();
     expect(view.queryByText("No rule is set.")).toBeNull();
   });
 

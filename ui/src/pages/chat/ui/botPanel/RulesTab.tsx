@@ -17,11 +17,11 @@ import {
   type RuleTargetIssue,
   ruleTargetIssue,
 } from "@/shared/lib/tools";
-import Badge from "@/shared/ui/Badge";
 import Button from "@/shared/ui/Button";
 import { Field, Textarea } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
+import InlineConfirm from "@/shared/ui/InlineConfirm";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import type { MemorySave } from "../../model/botPage";
 import { isComputerTool } from "../../model/computer";
@@ -82,6 +82,12 @@ export default function RulesTab(props: RulesTabProps) {
   const [editText, setEditText] = createSignal("");
   // The rule item whose removal is on its way, so a second click waits.
   const [removing, setRemoving] = createSignal<string | null>(null);
+  // The rule item whose inline removal confirmation is open. One row at a
+  // time, just like the Approvals page.
+  const [armedRule, setArmedRule] = createSignal<string | null>(null);
+  const [focusAfterRemove, setFocusAfterRemove] = createSignal<string | null>(null);
+  const removeButtons = new Map<string, HTMLButtonElement>();
+  let manageButton: HTMLButtonElement | undefined;
   // Why a recorded rule cannot act now. It stays in the list: the Space keeps
   // the rule, and a restored authorization makes it effective again.
   function ruleIssue(rule: Rule): RuleTargetIssue | null {
@@ -97,9 +103,9 @@ export default function RulesTab(props: RulesTabProps) {
       case "gone":
         return t("botGrants.rules.saved.gone");
       case "unpaired":
-        return t("botGrants.rules.saved.unpaired");
+        return t("settings.approvals.rules.unpaired");
       case "revoked":
-        return t("botGrants.rules.saved.revoked");
+        return t("settings.approvals.rules.revoked");
       case "ssh-unbound":
         return t("botGrants.rules.saved.sshUnbound");
     }
@@ -169,6 +175,10 @@ export default function RulesTab(props: RulesTabProps) {
 
   async function removeItem(item: DisplayedRuleItem) {
     if (props.busy() || removing() !== null) return;
+    const items = displayedRules();
+    const index = items.findIndex((known) => itemKey(known) === itemKey(item));
+    const next = items[index + 1] ?? items[index - 1] ?? null;
+    setFocusAfterRemove(next === null ? null : itemKey(next));
     setRemoving(itemKey(item));
     try {
       await props.onRulesRemove(item.ruleIds);
@@ -176,18 +186,40 @@ export default function RulesTab(props: RulesTabProps) {
       // The Bot page reports a refused removal; the list stays as it was.
     } finally {
       setRemoving(null);
+      setArmedRule(null);
     }
+  }
+
+  function focusFallback(): HTMLElement | null {
+    const next = focusAfterRemove();
+    if (next !== null) {
+      const button = removeButtons.get(next);
+      if (button?.isConnected) return button;
+    }
+    return manageButton ?? null;
   }
 
   function ruleRow(item: DisplayedRuleItem) {
     const rule = item.rule;
-    const pending = () => removing() === itemKey(item);
+    const key = itemKey(item);
+    const pending = () => removing() === key;
+    const armed = () => armedRule() === key;
     const text = () => presentationOf(item);
     return (
-      <div class="row" aria-busy={pending() ? "true" : undefined}>
-        <Badge>{t(`bot.rules.effect.${rule.effect}`)}</Badge>
+      <div
+        class={`row rules-row${armed() ? " rules-row--armed" : ""}`}
+        aria-busy={pending() ? "true" : undefined}
+      >
         <span class="row__text">
-          <span class={rule.server ? "row__name mono" : "row__name"}>{text().label}</span>
+          <span class={rule.server ? "row__name mono" : "row__name"}>
+            {t(`settings.approvals.tools.effect.${rule.effect}`)} · {text().title}
+            <Show when={text().prefix}>
+              {(prefix) => <code class="approvals-rule-row__prefix">{prefix()}</code>}
+            </Show>
+          </span>
+          <Show when={text().scope}>
+            {(scope) => <span class="approvals-rule-row__scope">{scope().label}</span>}
+          </Show>
           <For each={issuesOf(item)}>
             {(issue) => (
               <span class="row__meta row__warning">
@@ -197,12 +229,33 @@ export default function RulesTab(props: RulesTabProps) {
             )}
           </For>
         </span>
-        <IconButton
-          icon="x"
-          tone="danger-hover"
+        <Show when={!armed()}>
+          <IconButton
+            ref={(element) => {
+              removeButtons.set(key, element);
+            }}
+            icon="x"
+            tone="danger-hover"
+            label={text().removeLabel}
+            disabled={props.busy() || removing() !== null}
+            onClick={() => {
+              setFocusAfterRemove(key);
+              setArmedRule(key);
+            }}
+          />
+        </Show>
+        <InlineConfirm
+          armed={armed()}
+          hiddenTrigger
           label={text().removeLabel}
-          disabled={props.busy() || removing() !== null}
-          onClick={() => void removeItem(item)}
+          confirmLabel={t("settings.approvals.rules.remove")}
+          hint={t("settings.approvals.rules.removeHint", { bot: props.bot().name })}
+          disabled={props.busy() || pending()}
+          working={pending()}
+          fallback={focusFallback}
+          onArm={() => setArmedRule(key)}
+          onCancel={() => setArmedRule(null)}
+          onConfirm={() => removeItem(item)}
         />
       </div>
     );
@@ -269,7 +322,15 @@ export default function RulesTab(props: RulesTabProps) {
             </div>
           </Show>
           <div class="bot-section__foot">
-            <Button variant="quiet" size="sm" onClick={() => props.onOpenApprovals?.()}>
+            <Button
+              ref={(element) => {
+                manageButton = element;
+              }}
+              variant="soft"
+              size="sm"
+              class="rules-manage"
+              onClick={() => props.onOpenApprovals?.()}
+            >
               {t("bot.rules.manage")}
             </Button>
           </div>

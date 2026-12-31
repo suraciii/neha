@@ -13,7 +13,8 @@ import type {
   Rule,
   User,
 } from "@/shared/api";
-import { setLocale } from "@/shared/i18n";
+import { type MessageKey, setLocale, t } from "@/shared/i18n";
+import { closeShortcutLayer, forgetShortcutLayers } from "@/shared/lib/interaction";
 import { LEGACY_SCREEN_TOOLS } from "@/shared/lib/tools";
 import { botUsageOf } from "@/test/builders";
 import ApprovalsSection from "./ApprovalsSection";
@@ -160,6 +161,7 @@ function defaults(overrides: Partial<Props> = {}): Props {
     onRemoveException: async () => true,
     onToggleException: async () => true,
     onOpenComputer: () => {},
+    onOpenComputers: () => {},
     onSetExecutionPolicy: async () => true,
     onRefreshRules: async () => {},
     onRemoveRules: async () => true,
@@ -205,12 +207,17 @@ async function chooseMode(view: ReturnType<typeof renderSection>, label: string)
   flush(() => fireEvent.click(view.getByRole("radio", { name: label })));
 }
 
+function openRuleForm(view: ReturnType<typeof renderSection>) {
+  flush(() => fireEvent.click(view.getByRole("button", { name: "Add file or command rule" })));
+}
+
 beforeEach(() => {
   setLocale("en-US");
 });
 
 afterEach(() => {
   cleanup();
+  forgetShortcutLayers();
 });
 
 describe("ApprovalsSection mode and payment", () => {
@@ -224,7 +231,7 @@ describe("ApprovalsSection mode and payment", () => {
       <ApprovalsSection {...defaults({ approvalMode: mode(), onApprovalMode })} />
     ));
     expect(view.getByRole("heading", { name: "Approvals" })).toBeTruthy();
-    expect(view.getByRole("heading", { name: "General" })).toBeTruthy();
+    expect(view.getByRole("heading", { name: "Approval mode" })).toBeTruthy();
 
     const options = view.getAllByRole("radio") as HTMLInputElement[];
     expect(options.map((option) => option.value)).toEqual(["standard", "auto", "never_ask"]);
@@ -245,7 +252,7 @@ describe("ApprovalsSection mode and payment", () => {
     ).toBeTruthy();
     expect(
       view.getByText(
-        "Skip routine prompts in your own chats and personal spaces; explicit rules and high-risk boundaries still ask.",
+        "Skip routine prompts in your own chats and personal boards. High-risk actions and explicit rules still ask.",
       ),
     ).toBeTruthy();
     flush(() => fireEvent.click(view.getByRole("radio", { name: "Auto review" })));
@@ -282,7 +289,7 @@ describe("ApprovalsSection mode and payment", () => {
         "先由模型按你的要求把关：明确的常规操作自动放行，拿不准或风险较高的再交给你确认。",
       ),
     ).toBeTruthy();
-    expect(view.getByText("当前：GPT-5 mini · 空间默认")).toBeTruthy();
+    expect(view.getByText("当前：GPT-5 mini · 当前默认")).toBeTruthy();
     const fallbackHint = view.getByText("没有可用审核模型时，需要把关的操作会直接交给你确认。");
     expect(fallbackHint.className).toBe("approvals-model__hint");
     const note = view.getByText(
@@ -389,9 +396,7 @@ describe("ApprovalsSection approval model", () => {
     expect(
       within(openDialog()).getByRole("heading", { name: "Change the review model?" }),
     ).toBeTruthy();
-    expect(
-      within(openDialog()).getByText("Everyone in this Space will use Mini for Auto review."),
-    ).toBeTruthy();
+    expect(within(openDialog()).getByText("Everyone will use Mini for Auto review.")).toBeTruthy();
     flush(() => fireEvent.click(within(openDialog()).getByRole("button", { name: "Change" })));
     await waitFor(() => expect(onReviewModel).toHaveBeenCalledWith("m2"));
   });
@@ -405,7 +410,7 @@ describe("ApprovalsSection approval model", () => {
       reviewModelEffective: { id: "m1", name: "Atlas", source: "space" },
     });
     expect(view.queryByRole("button", { name: /^Review model: / })).toBeNull();
-    expect(view_text(view)).toContain("Current: Atlas · Space default");
+    expect(view_text(view)).toContain("Current: Atlas · Current default");
   });
 
   it.each<[ReviewModelSource, string]>([
@@ -663,6 +668,7 @@ describe("ApprovalsSection tool permissions", () => {
         { ...match, rule: "r3", computer: "p1", path_prefix: "/photos", server: null },
       ],
     });
+    openRuleForm(view);
     const add = view.getByRole("button", { name: "Add rule" }) as HTMLButtonElement;
     expect(add.disabled).toBe(false);
     const input = view.getByRole("textbox", { name: "Path prefix" });
@@ -676,6 +682,7 @@ describe("ApprovalsSection tool permissions", () => {
       bots: [bot({ id: "b1", name: "Scout", computer: "p1" })],
       computers: [computer({ id: "p1", name: "Workstation" })],
     });
+    openRuleForm(view);
     await pick(view, /^Action: /, "Run commands");
     const command = view.getByRole("textbox", { name: "Command prefix" });
     fireEvent.input(command, { target: { value: "git status" } });
@@ -700,8 +707,8 @@ describe("ApprovalsSection tool permissions", () => {
       rules: [rule(), rule({ rule: "r2", tool: "read_file", command_prefix: null })],
       onOpenTools,
     });
-    expect(view.getByText("2 rules set.")).toBeTruthy();
-    flush(() => fireEvent.click(view.getByRole("button", { name: "Manage rules" })));
+    expect(view.getByText("2 permissions and rules saved.")).toBeTruthy();
+    flush(() => fireEvent.click(view.getByRole("button", { name: "View and manage" })));
     expect(onOpenTools).toHaveBeenCalledOnce();
   });
 
@@ -737,19 +744,29 @@ describe("ApprovalsSection tool permissions", () => {
     const computers = [computer()];
 
     const entry = renderSection({ rules: raw, bots, computers });
-    expect(entry.getByText("3 rules set.")).toBeTruthy();
-    expect(entry.queryByText("29 rules set.")).toBeNull();
+    expect(entry.getByText("3 permissions and rules saved.")).toBeTruthy();
+    expect(entry.queryByText("29 permissions and rules saved.")).toBeNull();
     entry.unmount();
 
     const tools = toolsRender({ rules: raw, bots, computers });
     expect(
-      tools.getAllByRole("button", { name: "Remove the rules for Screen control" }),
+      tools.getAllByRole("button", {
+        name: /Remove permission for (Scout|Quill): Allow · Screen control · Workstation · Local computer/,
+      }),
     ).toHaveLength(2);
-    expect(tools.getByRole("button", { name: "Remove the rule for Read file" })).toBeTruthy();
+    expect(
+      tools.getByRole("button", {
+        name: "Remove permission for Scout: Allow · Read files · Workstation",
+      }),
+    ).toBeTruthy();
     tools.unmount();
 
     const empty = renderSection({ rules: [], bots, computers });
-    expect(empty.getByText("Set approval rules for files and commands.")).toBeTruthy();
+    expect(
+      empty.getByText(
+        "Actions you chose “Always allow” for and file or command rules you set for each computer appear here.",
+      ),
+    ).toBeTruthy();
   });
 
   it("defaults to the first Bot with a Local or SSH Computer and collapses a Hosted-only form", async () => {
@@ -763,7 +780,8 @@ describe("ApprovalsSection tool permissions", () => {
         computer({ id: "p1", kind: "local", name: "pluto" }),
       ],
     });
-    expect(view.getByRole("heading", { name: "Add file or command rule" })).toBeTruthy();
+    expect(view.getByRole("button", { name: "Add file or command rule" })).toBeTruthy();
+    openRuleForm(view);
     expect(view.getByRole("button", { name: "Bot: Bob" })).toBeTruthy();
     expect(view.getByRole("button", { name: "Computer: pluto" })).toBeTruthy();
     expect((view.getByRole("button", { name: "Add rule" }) as HTMLButtonElement).disabled).toBe(
@@ -772,7 +790,12 @@ describe("ApprovalsSection tool permissions", () => {
 
     await pick(view, /^Bot: /, "Neha");
     expect(view.getByRole("button", { name: "Bot: Neha" })).toBeTruthy();
-    expect(view.getByText("This Bot has no paired Local or SSH Computer.")).toBeTruthy();
+    expect(
+      view.getByText(
+        "This Bot only uses a hosted computer, so it doesn’t need file or command rules. Choose another Bot or grant it access to a local or SSH computer in computer settings.",
+      ),
+    ).toBeTruthy();
+    expect(view.getByRole("button", { name: "Go to computer settings" })).toBeTruthy();
     expect(view.queryByRole("button", { name: "Add rule" })).toBeNull();
     expect(view.queryByRole("textbox", { name: "Path prefix" })).toBeNull();
     expect(view.queryByRole("button", { name: /^Computer:/ })).toBeNull();
@@ -795,13 +818,10 @@ describe("ApprovalsSection tool permissions", () => {
         }),
       ],
     });
-    const saved = view.getByRole("heading", { name: "Saved rules" }).closest(".approvals-group");
-    if (!saved) throw new Error("no Saved rules group");
-    expect(saved.textContent).toContain("Allow · Run commands");
-    expect(saved.textContent).toContain("git status");
-    expect(saved.textContent).toContain("Scout · Workstation");
-    expect(saved.textContent).toContain("Made by Grace");
-    expect(saved.querySelector("code")?.textContent).toBe("git status");
+    expect(view.container.textContent).toContain("Allow · Run commands");
+    expect(view.container.textContent).toContain("Scout · Workstation");
+    expect(view.container.textContent).toContain("Made by Grace");
+    expect(view.getByText("git status").tagName).toBe("CODE");
   });
 
   it("creates a deterministic rule bound to the selected Computer", async () => {
@@ -821,13 +841,16 @@ describe("ApprovalsSection tool permissions", () => {
       ],
       onAddRule,
     });
-    expect(view.getByRole("heading", { name: "Add file or command rule" })).toBeTruthy();
+    expect(view.getByRole("button", { name: "Add file or command rule" })).toBeTruthy();
+    openRuleForm(view);
     await pick(view, /^Computer: /, "Build Box");
     await pick(view, /^Action: /, "Run commands");
     const prefix = view.getByRole("textbox", { name: "Command prefix" });
     fireEvent.input(prefix, { target: { value: "  git status  " } });
     flush();
-    expect(view.getByText("Only commands starting with “git status”.")).toBeTruthy();
+    expect(
+      view.getByText("Ask me before Scout runs a command starting with “git status” on Build Box."),
+    ).toBeTruthy();
     flush(() => fireEvent.click(view.getByRole("button", { name: "Add rule" })));
     await waitFor(() =>
       expect(onAddRule).toHaveBeenCalledWith({
@@ -839,6 +862,9 @@ describe("ApprovalsSection tool permissions", () => {
         computer: "s1",
       }),
     );
+    await waitFor(() =>
+      expect(view.getByRole("button", { name: "Add file or command rule" })).toBeTruthy(),
+    );
   });
 
   it("asks once more before writing an unprefixed Allow for every match", async () => {
@@ -848,8 +874,9 @@ describe("ApprovalsSection tool permissions", () => {
       computers: [computer({ id: "p1", name: "Workstation" })],
       onAddRule,
     });
+    openRuleForm(view);
     await pick(view, /^Handling: /, "Allow");
-    expect(view.getByText("Applies to every path.")).toBeTruthy();
+    expect(view.getByText("Allow Scout to read any file on Workstation.")).toBeTruthy();
     flush(() => fireEvent.click(view.getByRole("button", { name: "Add rule" })));
     expect(onAddRule).not.toHaveBeenCalled();
     await waitFor(() => openDialog());
@@ -889,6 +916,7 @@ describe("ApprovalsSection tool permissions", () => {
         })}
       />
     ));
+    openRuleForm(view);
     await pick(view, /^Bot: /, "Quill");
     await waitFor(() => expect(view.getByRole("button", { name: "Bot: Quill" })).toBeTruthy());
     flush(() => setBots([bot({ id: "b1", name: "Scout", computer: "p1" })]));
@@ -909,12 +937,18 @@ describe("ApprovalsSection tool permissions", () => {
       rules: [rule({ rule: "r1", tool: "read_file", command_prefix: null, path_prefix: null })],
       onRemoveRules,
     });
-    expect(view.getByRole("heading", { name: "Saved rules" })).toBeTruthy();
-    expect(view.getByText("Target Computer not paired · not in effect")).toBeTruthy();
+    expect(view.container.textContent).toContain("Allow · Read files");
+    expect(
+      view.getByText("This computer is no longer paired, so this rule doesn’t apply right now"),
+    ).toBeTruthy();
     flush(() =>
-      fireEvent.click(view.getByRole("button", { name: "Remove the rule for Read file" })),
+      fireEvent.click(
+        view.getByRole("button", {
+          name: "Remove permission for Scout: Allow · Read files · Workstation",
+        }),
+      ),
     );
-    flush(() => fireEvent.click(view.getByRole("button", { name: "Remove rule" })));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Remove" })));
     await waitFor(() => expect(onRemoveRules).toHaveBeenCalledWith(["r1"]));
   });
 
@@ -927,10 +961,10 @@ describe("ApprovalsSection tool permissions", () => {
       onRemoveRules,
     });
     const remove = view.getByRole("button", {
-      name: "Remove the rule for Shell command · git",
+      name: "Remove permission for Scout: Allow · Run commands git · Workstation",
     });
     flush(() => fireEvent.click(remove));
-    flush(() => fireEvent.click(view.getByRole("button", { name: "Remove rule" })));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Remove" })));
     await waitFor(() => expect(onRemoveRules).toHaveBeenCalledWith(["r1"]));
     await waitFor(() => expect(view.getByText("The rule was not removed.")).toBeTruthy());
   });
@@ -941,6 +975,458 @@ describe("ApprovalsSection tool permissions", () => {
     expect(view.getByText("This could not be read.")).toBeTruthy();
     flush(() => fireEvent.click(view.getByRole("button", { name: "Try again" })));
     await waitFor(() => expect(onRefreshRules).toHaveBeenCalledOnce());
+  });
+
+  it("keeps entry, list, and post-removal counts in step", async () => {
+    const screenFamily = (botId: string): Rule[] =>
+      ["screenshot", ...LEGACY_SCREEN_TOOLS].map((tool, index) =>
+        rule({
+          rule: `${botId}-screen-${index}`,
+          bot: botId,
+          tool,
+          screen: true,
+          effect: "allow",
+          command_prefix: null,
+          path_prefix: null,
+          computer: "p1",
+        }),
+      );
+    const raw = [
+      rule({
+        rule: "ordinary",
+        bot: "b1",
+        tool: "read_file",
+        effect: "allow",
+        command_prefix: null,
+        path_prefix: null,
+        computer: "p1",
+      }),
+      ...screenFamily("b1"),
+      ...screenFamily("b2"),
+    ];
+    expect(raw).toHaveLength(29);
+    const bots = [bot({ id: "b1", name: "Scout" }), bot({ id: "b2", name: "Quill" })];
+    const computers = [computer()];
+    const [rules, setRules] = createSignal(raw);
+    const [toolsOpen, setToolsOpen] = createSignal(false);
+    const onRemoveRules = vi.fn(async (ids: string[]) => {
+      setRules((current) => current.filter((entry) => !ids.includes(entry.rule)));
+      return true;
+    });
+    const view = render(() => (
+      <ApprovalsSection
+        {...defaults({
+          rules: rules(),
+          bots,
+          computers,
+          toolsOpen: toolsOpen(),
+          onOpenTools: () => setToolsOpen(true),
+          onRemoveRules,
+        })}
+      />
+    ));
+    expect(view.getByText("3 permissions and rules saved.")).toBeTruthy();
+    flush(() => fireEvent.click(view.getByRole("button", { name: "View and manage" })));
+    expect(toolsOpen()).toBe(true);
+
+    const headings = view
+      .getAllByRole("heading", { level: 2 })
+      .map((heading) => heading.textContent)
+      .filter((text) => text !== "Approvals");
+    expect(headings).toEqual(["Quill", "Scout"]);
+
+    const removeScout = view.getByRole("button", {
+      name: "Remove permission for Scout: Allow · Screen control · Workstation · Local computer",
+    });
+    flush(() => fireEvent.click(removeScout));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Remove" })));
+    await waitFor(() => expect(onRemoveRules).toHaveBeenCalledOnce());
+    expect(onRemoveRules.mock.calls[0]?.[0]).toHaveLength(14);
+    await waitFor(() =>
+      expect(view.getAllByRole("button", { name: /^Remove permission for / })).toHaveLength(2),
+    );
+    flush(() => setToolsOpen(false));
+    expect(view.getByText("2 permissions and rules saved.")).toBeTruthy();
+  });
+
+  it("groups multiple Bots by display name and shows each rule's Computer scope", () => {
+    const bots = [
+      bot({ id: "b2", name: "Neha", computer: "h1" }),
+      bot({ id: "b3", name: "Neha Dev", computer: "p1" }),
+      bot({ id: "b1", name: "Karl", computer: "h1" }),
+    ];
+    const computers = [
+      computer({ id: "h1", kind: "hosted", name: "Hosted" }),
+      computer({ id: "p1", kind: "local", name: "pluto" }),
+      computer({ id: "p2", kind: "local", name: "luna", paired: false }),
+      computer({ id: "s1", kind: "ssh", name: "orion" }),
+    ];
+    const rules = [
+      rule({ rule: "k", bot: "b1", tool: "screenshot", screen: true, computer: "h1" }),
+      rule({ rule: "n", bot: "b2", tool: "space_create_bot", effect: "allow" }),
+      rule({ rule: "s", bot: "b2", tool: "screenshot", screen: true, computer: "h1" }),
+      rule({ rule: "a", bot: "b3", tool: "app_click", app_computer: "p1" }),
+      rule({
+        rule: "sh",
+        bot: "b3",
+        tool: "shell",
+        command_prefix: "git status",
+        computer: "p1",
+      }),
+      rule({ rule: "un", bot: "b3", tool: "read_file", computer: "p2" }),
+      rule({ rule: "rv", bot: "b3", tool: "app_click", app_computer: "s1" }),
+    ];
+    const view = toolsRender({ bots, computers, rules });
+    const headings = view
+      .getAllByRole("heading", { level: 2 })
+      .map((heading) => heading.textContent)
+      .filter((text) => text !== "Approvals");
+    expect(headings).toEqual(["Karl", "Neha", "Neha Dev"]);
+    expect(view.getAllByText("Hosted computer")).toHaveLength(2);
+    expect(view.getByText("pluto · Local computer")).toBeTruthy();
+    expect(view.getByText("pluto")).toBeTruthy();
+    expect(view.getByText("luna")).toBeTruthy();
+    expect(view.getByText("orion · SSH computer")).toBeTruthy();
+    expect(
+      view.getByText("This computer is no longer paired, so this rule doesn’t apply right now"),
+    ).toBeTruthy();
+    expect(
+      view.getByText("Access to this computer was revoked, so this rule doesn’t apply right now"),
+    ).toBeTruthy();
+    expect(view.container.textContent).toContain("Allow · Create Bot");
+    view.unmount();
+
+    const flat = toolsRender({
+      bots: [bot({ id: "b3", name: "Neha Dev", computer: "p1" })],
+      computers: [computer({ id: "p1", kind: "local", name: "pluto" })],
+      rules: [
+        rule({ rule: "a", bot: "b3", tool: "app_click", app_computer: "p1" }),
+        rule({ rule: "sh", bot: "b3", tool: "shell", command_prefix: "git", computer: "p1" }),
+        rule({ rule: "n", bot: "b3", tool: "space_create_bot", effect: "allow" }),
+      ],
+    });
+    expect(flat.queryByRole("heading", { name: "Neha Dev" })).toBeNull();
+    expect(flat.getByText("Neha Dev · pluto · Local computer")).toBeTruthy();
+    expect(flat.getByText("Neha Dev · pluto")).toBeTruthy();
+    expect(flat.getByText("Neha Dev")).toBeTruthy();
+  });
+
+  it("confirms inline removal with the Bot's consequence and moves focus across rows", async () => {
+    const initial = [
+      rule({
+        rule: "s1",
+        tool: "screenshot",
+        screen: true,
+        effect: "allow",
+        computer: "p1",
+      }),
+      rule({
+        rule: "r1",
+        tool: "read_file",
+        effect: "allow",
+        computer: "p1",
+        command_prefix: null,
+        path_prefix: null,
+      }),
+    ];
+    const [rules, setRules] = createSignal(initial);
+    const onRemoveRules = vi.fn(async (ids: string[]) => {
+      setRules((current) => current.filter((entry) => !ids.includes(entry.rule)));
+      return true;
+    });
+    const view = render(() => (
+      <ApprovalsSection
+        {...defaults({
+          toolsOpen: true,
+          rules: rules(),
+          bots: [bot()],
+          computers: [computer()],
+          onRemoveRules,
+        })}
+      />
+    ));
+    const first = view.getByRole("button", {
+      name: "Remove permission for Scout: Allow · Screen control · Workstation · Local computer",
+    });
+    flush(() => fireEvent.click(first));
+    expect(
+      view.getByText("After removing, Scout will ask you again next time it tries this."),
+    ).toBeTruthy();
+    const cancel = view.getByRole("button", { name: "Cancel" });
+    await waitFor(() => expect(document.activeElement).toBe(cancel));
+    flush(() => closeShortcutLayer());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        view.getByRole("button", {
+          name: "Remove permission for Scout: Allow · Screen control · Workstation · Local computer",
+        }),
+      ),
+    );
+
+    flush(() =>
+      fireEvent.click(
+        view.getByRole("button", {
+          name: "Remove permission for Scout: Allow · Screen control · Workstation · Local computer",
+        }),
+      ),
+    );
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Remove" })));
+    await waitFor(() => expect(onRemoveRules).toHaveBeenCalledWith(["s1"]));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        view.getByRole("button", {
+          name: "Remove permission for Scout: Allow · Read files · Workstation",
+        }),
+      ),
+    );
+
+    flush(() =>
+      fireEvent.click(
+        view.getByRole("button", {
+          name: "Remove permission for Scout: Allow · Read files · Workstation",
+        }),
+      ),
+    );
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Remove" })));
+    await waitFor(() => expect(onRemoveRules).toHaveBeenLastCalledWith(["r1"]));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        view.getByRole("button", { name: "Add file or command rule" }),
+      ),
+    );
+  });
+
+  it("falls back to the page Back control when the last rule leaves with no add entry", async () => {
+    const [rules, setRules] = createSignal([
+      rule({
+        rule: "r1",
+        tool: "read_file",
+        effect: "allow",
+        computer: "p1",
+        command_prefix: null,
+        path_prefix: null,
+      }),
+    ]);
+    const onRemoveRules = vi.fn(async (ids: string[]) => {
+      setRules((current) => current.filter((entry) => !ids.includes(entry.rule)));
+      return true;
+    });
+    const view = render(() => (
+      <div>
+        <button type="button" class="settings__back" aria-label="Back">
+          Back
+        </button>
+        <ApprovalsSection
+          {...defaults({
+            toolsOpen: true,
+            rules: rules(),
+            bots: [bot()],
+            computers: [],
+            onRemoveRules,
+          })}
+        />
+      </div>
+    ));
+    const remove = view.getByRole("button", {
+      name: "Remove permission for Scout: Allow · Read files",
+    });
+    flush(() => fireEvent.click(remove));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Remove" })));
+    const back = view.getByRole("button", { name: "Back" });
+    await waitFor(() => expect(document.activeElement).toBe(back));
+  });
+
+  it("collapses the form by default, focuses Bot first, and returns focus on collapse", async () => {
+    const onOpenComputers = vi.fn();
+    const view = toolsRender({
+      bots: [bot({ id: "b1", name: "Neha", computer: "h1" }), bot({ id: "b2", name: "Bob" })],
+      computers: [computer({ id: "h1", kind: "hosted", name: "Hosted" }), computer()],
+      onOpenComputers,
+    });
+    const toggle = view.getByRole("button", { name: "Add file or command rule" });
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(view.queryByRole("button", { name: /^Bot: / })).toBeNull();
+    flush(() => fireEvent.click(toggle));
+    const botChoice = view.getByRole("button", { name: "Bot: Bob" });
+    expect(view.getByRole("button", { name: "Computer: Workstation" })).toBeTruthy();
+    await waitFor(() => expect(document.activeElement).toBe(botChoice));
+
+    await pick(view, /^Bot: /, "Neha");
+    expect(
+      view.getByText(
+        "This Bot only uses a hosted computer, so it doesn’t need file or command rules. Choose another Bot or grant it access to a local or SSH computer in computer settings.",
+      ),
+    ).toBeTruthy();
+    expect(view.queryByRole("button", { name: /^Computer: / })).toBeNull();
+    expect(view.queryByRole("button", { name: "Add rule" })).toBeNull();
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Go to computer settings" })));
+    expect(onOpenComputers).toHaveBeenCalledOnce();
+
+    await pick(view, /^Bot: /, "Bob");
+    const collapse = view.getByRole("button", {
+      name: "Add file or command rule · Collapse the form",
+    });
+    expect(collapse.getAttribute("aria-expanded")).toBe("true");
+    flush(() => fireEvent.click(collapse));
+    flush(() => fireEvent.click(within(document.body).getByRole("button", { name: "Discard" })));
+    const collapsed = view.getByRole("button", { name: "Add file or command rule" });
+    await waitFor(() => expect(document.activeElement).toBe(collapsed));
+    expect(collapsed.getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("asks before discarding a typed rule when collapsing, and resets only on discard", async () => {
+    const view = toolsRender({
+      bots: [bot()],
+      computers: [computer()],
+    });
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Add file or command rule" })));
+    const input = view.getByRole("textbox", { name: "Path prefix" }) as HTMLInputElement;
+    flush(() => fireEvent.input(input, { target: { value: "/photos/" } }));
+    const collapse = () =>
+      view.getByRole("button", { name: "Add file or command rule · Collapse the form" });
+    flush(() => fireEvent.click(collapse()));
+    expect(within(document.body).getByText("Discard this rule?")).toBeTruthy();
+    const keepEditing = within(document.body).getAllByRole("button", { name: "Keep editing" })[0];
+    if (!keepEditing) throw new Error("no Keep editing button");
+    flush(() => fireEvent.click(keepEditing));
+    expect(within(document.body).queryByRole("alertdialog")).toBeNull();
+    expect((view.getByRole("textbox", { name: "Path prefix" }) as HTMLInputElement).value).toBe(
+      "/photos/",
+    );
+
+    flush(() => fireEvent.click(collapse()));
+    flush(() => fireEvent.click(within(document.body).getByRole("button", { name: "Discard" })));
+    const toggle = view.getByRole("button", { name: "Add file or command rule" });
+    await waitFor(() => expect(document.activeElement).toBe(toggle));
+    flush(() => fireEvent.click(toggle));
+    expect((view.getByRole("textbox", { name: "Path prefix" }) as HTMLInputElement).value).toBe("");
+  });
+
+  it("shows only one quiet note when the account has no Local or SSH target", () => {
+    const view = toolsRender({
+      bots: [bot({ id: "b1", name: "Neha", computer: "h1" })],
+      computers: [computer({ id: "h1", kind: "hosted", name: "Hosted" })],
+      rules: [],
+    });
+    expect(
+      view.getByText(
+        "No saved permissions yet. Choose “Always allow” in a chat or add a file or command rule to see it here.",
+      ),
+    ).toBeTruthy();
+    expect(
+      view.getByText(
+        "Files and commands run directly on hosted computers by default. Pair a local or SSH computer to set rules by path or command here.",
+      ),
+    ).toBeTruthy();
+    expect(view.queryByRole("button", { name: "Add file or command rule" })).toBeNull();
+    expect(view.queryByRole("button", { name: "Add rule" })).toBeNull();
+  });
+
+  it("does not call a paired but ungranted Computer missing", async () => {
+    const onOpenComputers = vi.fn();
+    const view = toolsRender({
+      bots: [bot({ id: "b1", name: "Neha", computer: "h1" })],
+      computers: [
+        computer({ id: "h1", kind: "hosted", name: "Hosted" }),
+        computer({ id: "p1", kind: "local", name: "pluto" }),
+      ],
+      onOpenComputers,
+    });
+    expect(view.queryByText(/Pair a local or SSH computer/)).toBeNull();
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Add file or command rule" })));
+    expect(view.getByRole("button", { name: "Go to computer settings" })).toBeTruthy();
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Go to computer settings" })));
+    expect(onOpenComputers).toHaveBeenCalledOnce();
+  });
+
+  const PREVIEW_CASES = [
+    { action: "Read files", key: "read", prefix: "/photos/" },
+    { action: "Write files", key: "write", prefix: "/photos/" },
+    { action: "List files", key: "list", prefix: "/photos/" },
+    { action: "Run commands", key: "shell", prefix: "git status" },
+  ].flatMap(({ action, key, prefix }) =>
+    ["Ask first", "Allow"].flatMap((effectLabel) =>
+      [false, true].map((hasPrefix) => ({
+        action,
+        key,
+        prefix,
+        effectLabel,
+        effect: effectLabel === "Ask first" ? "ask" : "allow",
+        hasPrefix,
+      })),
+    ),
+  );
+
+  it.each(PREVIEW_CASES)(
+    "previews $action · $effectLabel · $hasPrefix with the exact sentence",
+    async ({ action, key, prefix, effectLabel, effect, hasPrefix }) => {
+      const view = toolsRender({
+        bots: [bot()],
+        computers: [computer()],
+      });
+      flush(() => fireEvent.click(view.getByRole("button", { name: "Add file or command rule" })));
+      await pick(view, /^Action: /, action);
+      await pick(view, /^Handling: /, effectLabel);
+      if (hasPrefix) {
+        const input = view.getByRole("textbox", {
+          name: action === "Run commands" ? "Command prefix" : "Path prefix",
+        });
+        flush(() => fireEvent.input(input, { target: { value: `  ${prefix}  ` } }));
+      }
+      const expected = t(
+        `settings.approvals.tools.preview.${key}.${hasPrefix ? "prefix" : "any"}.${effect}` as MessageKey,
+        {
+          bot: "Scout",
+          computer: "Workstation",
+          prefix,
+        },
+      );
+      await waitFor(() => expect(view.getByText(expected)).toBeTruthy());
+    },
+  );
+
+  it("replaces the preview with a red duplicate error and blocks saving", async () => {
+    const match = rule({
+      rule: "r1",
+      effect: "ask",
+      tool: "read_file",
+      command_prefix: null,
+      path_prefix: "/photos/",
+      computer: "p1",
+    });
+    const view = toolsRender({
+      bots: [bot()],
+      computers: [computer()],
+      rules: [match],
+    });
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Add file or command rule" })));
+    const input = view.getByRole("textbox", { name: "Path prefix" });
+    flush(() => fireEvent.input(input, { target: { value: "  /photos/  " } }));
+    const duplicate = view.getByText("This rule already exists.");
+    expect(duplicate.className).toContain("is-error");
+    expect(view.queryByText(/Ask me before Scout reads/)).toBeNull();
+    expect((view.getByRole("button", { name: "Add rule" }) as HTMLButtonElement).disabled).toBe(
+      true,
+    );
+  });
+
+  it("collapses and resets after a successful save", async () => {
+    const onAddRule = vi.fn(async () => true);
+    const view = toolsRender({
+      bots: [bot()],
+      computers: [computer()],
+      onAddRule,
+    });
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Add file or command rule" })));
+    const input = view.getByRole("textbox", { name: "Path prefix" });
+    flush(() => fireEvent.input(input, { target: { value: "/photos/" } }));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Add rule" })));
+    await waitFor(() => expect(onAddRule).toHaveBeenCalledOnce());
+    const toggle = await waitFor(() =>
+      view.getByRole("button", { name: "Add file or command rule" }),
+    );
+    await waitFor(() => expect(document.activeElement).toBe(toggle));
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
   });
 });
 
@@ -1001,27 +1487,48 @@ describe("ApprovalsSection computers", () => {
     expect(view.getByText("Offline")).toBeTruthy();
   });
 
-  it("explains Minimal prompts only while a Local Computer still asks", () => {
-    const asking = renderSection({
-      approvalMode: "never_ask",
-      computers: [computer({ id: "p1", execution_policy: "ask_first" })],
+  it("switches the computers relation note with the mode and hides the group without computers", async () => {
+    const [mode, setMode] = createSignal<ApprovalMode>("standard");
+    const onApprovalMode = vi.fn(async (next: ApprovalMode) => {
+      setMode(next);
+      return true;
     });
+    const view = render(() => (
+      <ApprovalsSection
+        {...defaults({
+          approvalMode: mode(),
+          onApprovalMode,
+          computers: [computer({ id: "p1", execution_policy: "ask_first" })],
+        })}
+      />
+    ));
     expect(
-      asking.getByText(
-        "With Minimal prompts, routine actions in your Chats skip this computer's confirmation.",
+      view.getByText(
+        "Each local and SSH computer uses its setting below to decide whether to ask you first.",
       ),
     ).toBeTruthy();
-    asking.unmount();
 
-    const direct = renderSection({
-      approvalMode: "never_ask",
-      computers: [computer({ id: "p1", execution_policy: "allow" })],
-    });
+    await chooseMode(view, "Auto review");
+    await waitFor(() => expect(mode()).toBe("auto"));
     expect(
-      direct.queryByText(
-        "With Minimal prompts, routine actions in your Chats skip this computer's confirmation.",
+      view.getByText(
+        "For “Ask every time”, the review model checks first. Computers set to “Run directly” run routine tasks without asking.",
       ),
-    ).toBeNull();
+    ).toBeTruthy();
+
+    await chooseMode(view, "Minimal prompts");
+    await waitFor(() => expect(mode()).toBe("never_ask"));
+    expect(
+      view.getByText(
+        "In your own chats, these computers skip routine prompts and ask only about high-risk actions.",
+      ),
+    ).toBeTruthy();
+    expect(view.queryByText(/With Minimal prompts/)).toBeNull();
+    view.unmount();
+
+    const none = renderSection({ approvalMode: "auto", computers: [] });
+    expect(none.queryByRole("heading", { name: "My computers" })).toBeNull();
+    expect(none.queryByText(/review model checks first/)).toBeNull();
   });
 
   it("opens the real Computer detail from both the name and the settings control", () => {

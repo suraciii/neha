@@ -129,10 +129,8 @@ const savedRule: Rule = {
 describe("the Bot's rules page", () => {
   it("shows the Bot's saved rules read-only and links to Permissions to edit them", async () => {
     const view = renderPanel({ rules: [savedRule] });
-    await waitFor(() =>
-      expect(view.container.querySelector(".row__name")?.textContent).toBe("Shell command · git"),
-    );
-    expect(view.container.querySelector(".badge")?.textContent).toBe("Allow");
+    await waitFor(() => expect(view.container.textContent).toContain("Allow · Run commands"));
+    expect(view.container.textContent).toContain("git");
     // Settings → Permissions owns rule creation.
     expect(view.container.querySelector('form[class="bot-form"]')).toBeNull();
     expect(view.container.querySelector('select[name="rule_computer"]')).toBeNull();
@@ -144,12 +142,16 @@ describe("the Bot's rules page", () => {
 
   it("removes a rule from the Bot's list", async () => {
     const view = renderPanel({ rules: [savedRule] });
-    await waitFor(() => expect(view.getByText("Shell command · git")).toBeTruthy());
+    await waitFor(() => expect(view.container.textContent).toContain("Allow · Run commands"));
     flush(() =>
       fireEvent.click(
-        view.getByRole("button", { name: "Remove the rule for Shell command · git" }),
+        view.getByRole("button", {
+          name: "Remove permission for Scout: Allow · Run commands git · Workstation",
+        }),
       ),
     );
+    expect(view.onRulesRemove).not.toHaveBeenCalled();
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Remove" })));
     await waitFor(() => expect(view.onRulesRemove).toHaveBeenCalledWith(["r1"]));
   });
 

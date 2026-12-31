@@ -27,6 +27,7 @@ import Radio from "@/shared/ui/Radio";
 import type { SettingsReadStatus } from "../../model/store";
 import { recordedExecutionPolicy } from "./computers/presentation";
 import PermissionChoice from "./PermissionChoice";
+import { createToolsFormState, type ToolsFormState } from "./sectionState";
 import ToolsPermissions, { type ToolsDraftState } from "./ToolsPermissions";
 import "./SettingsGroup.css";
 import "./ApprovalsSection.css";
@@ -50,6 +51,12 @@ const MODE_COPY: Record<ApprovalMode, { label: MessageKey; hint: MessageKey }> =
     label: "settings.approvals.neverAsk",
     hint: "settings.approvals.neverAsk.hint",
   },
+};
+
+const RELATION_COPY: Record<ApprovalMode, MessageKey> = {
+  standard: "settings.approvals.computers.relation.standard",
+  auto: "settings.approvals.computers.relation.auto",
+  never_ask: "settings.approvals.computers.relation.neverAsk",
 };
 
 const SOURCE_LABEL: Record<ReviewModelSource, MessageKey> = {
@@ -87,6 +94,8 @@ export interface ApprovalsSectionProps {
   onToggleException: (id: string, enabled: boolean) => Promise<boolean>;
   /** Opens the owning Computer's real detail page in Settings → Computers. */
   onOpenComputer: (computer: string) => void;
+  /** Opens the Computers directory, preserving this subpage and its draft. */
+  onOpenComputers?: () => void;
   onSetExecutionPolicy: (computer: Computer, policy: LocalExecutionPolicy) => Promise<boolean>;
   onRefreshRules: () => Promise<void>;
   onRemoveRules: (rules: string[]) => Promise<boolean>;
@@ -101,6 +110,8 @@ export interface ApprovalsSectionProps {
   /** The shell owns navigation to and from the tool subpage. */
   toolsOpen: boolean;
   onOpenTools: () => void;
+  /** The dialog-lifetime draft of the add-rule form. */
+  toolsForm?: ToolsFormState;
   /** The shell asks before discarding drafts; this reports what is at risk. */
   onDraftChange?: (state: ToolsDraftState) => void;
   /** A menu, confirmation, or armed removal is a temporary layer for phone Back. */
@@ -114,6 +125,8 @@ export interface ApprovalsSectionProps {
 // and the owner's Local/SSH computers. Every write is optimistic only until
 // the Space answers; a refusal restores the confirmed value and says so.
 export default function ApprovalsSection(props: ApprovalsSectionProps) {
+  const localToolsForm = createToolsFormState();
+  const toolsForm = createMemo(() => props.toolsForm ?? localToolsForm);
   const [approvalError, setApprovalError] = createSignal<MessageKey | null>(null);
   const [modeDraft, setModeDraft] = createSignal<ApprovalMode | null>(null);
   const [paymentError, setPaymentError] = createSignal<MessageKey | null>(null);
@@ -428,6 +441,16 @@ export default function ApprovalsSection(props: ApprovalsSectionProps) {
     ),
   );
   const visibleRuleCount = createMemo(() => groupRulesForDisplay(props.rules, props.bots).length);
+  const ruleCountLine = () => {
+    if (props.rulesStatus === "error") return t("settings.read.error");
+    if (props.rulesStatus === "idle" || props.rulesStatus === "loading") {
+      return t("common.loading");
+    }
+    const count = visibleRuleCount();
+    if (count === 0) return t("settings.approvals.tools.hint");
+    if (count === 1) return t("settings.approvals.tools.countOne");
+    return t("settings.approvals.tools.count", { count });
+  };
 
   function policyOf(computer: Computer): LocalExecutionPolicy {
     const draft = policyDraft();
@@ -491,12 +514,6 @@ export default function ApprovalsSection(props: ApprovalsSectionProps) {
     if (!saved) setPolicyError("settings.approvals.computers.policy.error");
   }
 
-  const minimalNotice = () =>
-    activeMode() === "never_ask" &&
-    personalComputers().some(
-      (computer) => computer.kind === "local" && policyOf(computer) !== "allow",
-    );
-
   // Only this page's own writes block leaving it. The Space's shared busy
   // flag also covers list reads, which must never trap a close.
   const saving = () =>
@@ -521,6 +538,7 @@ export default function ApprovalsSection(props: ApprovalsSectionProps) {
       report?.({
         dirty: state.draft || state.tools.dirty,
         saving: state.saving || state.tools.saving,
+        ...(state.tools.ruleDirty ? { ruleDirty: true } : {}),
       });
     },
   );
@@ -539,16 +557,11 @@ export default function ApprovalsSection(props: ApprovalsSectionProps) {
 
   // After the User confirms discarding, every draft and armed control returns to
   // its safe state. The shell's confirmation owns the words.
-  let seenDiscard: number | undefined;
   createEffect(
-    () => Number(props.discardToken ?? 0),
-    (token) => {
-      if (seenDiscard === undefined) {
-        seenDiscard = token;
-        return;
-      }
-      if (token === seenDiscard) return;
-      seenDiscard = token;
+    () => ({ token: Number(props.discardToken ?? 0), form: toolsForm() }),
+    ({ token, form }, previous) => {
+      if (previous === undefined) return;
+      if (token === previous.token) return;
       setExceptionDrafts({ ask: "", allow: "" });
       setEditingException(null);
       setExceptionError(null);
@@ -558,26 +571,21 @@ export default function ApprovalsSection(props: ApprovalsSectionProps) {
       setPaymentError(null);
       setModelError(null);
       setPolicyError(null);
+      form.reset();
     },
   );
 
   // The shell moves the page between the permissions list and the tool rules.
   // Returning hands the keyboard back to the entry that opened them.
-  let wasToolsOpen: boolean | undefined;
   createEffect(
-    () => props.toolsOpen,
-    (open) => {
-      if (wasToolsOpen === undefined) {
-        wasToolsOpen = open;
-        return;
-      }
-      if (open === wasToolsOpen) return;
-      wasToolsOpen = open;
+    () => ({ open: props.toolsOpen, form: toolsForm() }),
+    ({ open, form }, previous) => {
+      if (previous === undefined) return;
+      if (open === previous.open) return;
       if (!open) {
         setToolsState({ dirty: false, saving: false });
         setToolsLayer(false);
-      }
-      if (!open) {
+        form.reset();
         queueMicrotask(() => {
           manageButton?.focus({ preventScroll: true });
         });
@@ -820,34 +828,34 @@ export default function ApprovalsSection(props: ApprovalsSectionProps) {
         <h2 class="settings-section__title">{t("settings.section.approvals")}</h2>
         <Show when={!props.toolsOpen}>
           <div class="approvals-page">
-            <section class="approvals-group" aria-labelledby="approvals-approvals-title">
-              <h3 class="approvals-group__title" id="approvals-approvals-title">
-                {t("settings.approvals.group.approvals")}
-              </h3>
-              <p class="approvals-mode-title">{t("settings.approvals.mode.title")}</p>
-              <div
-                class="approvals-box approvals-modes"
-                role="radiogroup"
-                aria-label={t("settings.approvals.mode.title")}
-              >
-                <For each={MODE_ORDER}>
-                  {(mode) => (
-                    <Radio
-                      name="approval_mode"
-                      value={mode}
-                      checked={activeMode() === mode}
-                      disabled={props.busy || modeDraft() !== null}
-                      ariaLabel={t(MODE_COPY[mode].label)}
-                      class="approvals-row approvals-mode"
-                      onChange={() => void chooseMode(mode)}
-                    >
-                      <span class="approvals-row__copy">
-                        <span class="approvals-row__label">{t(MODE_COPY[mode].label)}</span>
-                        <span class="approvals-row__hint">{t(MODE_COPY[mode].hint)}</span>
-                      </span>
-                    </Radio>
-                  )}
-                </For>
+            <section
+              class="approvals-group approvals-mode-group"
+              aria-labelledby="approvals-mode-title"
+            >
+              <header class="approvals-intro">
+                <h3 id="approvals-mode-title">{t("settings.approvals.mode.title")}</h3>
+              </header>
+              <div class="approvals-box approvals-modes">
+                <div role="radiogroup" aria-label={t("settings.approvals.mode.title")}>
+                  <For each={MODE_ORDER}>
+                    {(mode) => (
+                      <Radio
+                        name="approval_mode"
+                        value={mode}
+                        checked={activeMode() === mode}
+                        disabled={props.busy || modeDraft() !== null}
+                        ariaLabel={t(MODE_COPY[mode].label)}
+                        class="approvals-row approvals-mode"
+                        onChange={() => void chooseMode(mode)}
+                      >
+                        <span class="approvals-row__copy">
+                          <span class="approvals-row__label">{t(MODE_COPY[mode].label)}</span>
+                          <span class="approvals-row__hint">{t(MODE_COPY[mode].hint)}</span>
+                        </span>
+                      </Radio>
+                    )}
+                  </For>
+                </div>
                 <div class="approvals-row">
                   <span class="approvals-row__copy">
                     <span class="approvals-row__label">
@@ -929,49 +937,19 @@ export default function ApprovalsSection(props: ApprovalsSectionProps) {
               <p class="approvals-group__note">{t("settings.approvals.alwaysAskNote")}</p>
             </section>
 
-            <section class="approvals-group" aria-labelledby="approvals-exceptions-title">
-              <h3 class="approvals-group__title" id="approvals-exceptions-title">
-                {t("settings.approvals.group.exceptions")}
-              </h3>
-              {exceptionBox("ask")}
-              {exceptionBox("allow")}
-            </section>
-
-            <section class="approvals-group" aria-labelledby="approvals-tools-title">
-              <h3 class="sr-only" id="approvals-tools-title">
-                {t("settings.approvals.tools.row")}
-              </h3>
-              <div class="approvals-box">
-                <div class="approvals-row approvals-row--link">
-                  <span class="approvals-row__copy">
-                    <span class="approvals-row__label">{t("settings.approvals.tools.row")}</span>
-                    <span class="approvals-row__hint">
-                      {visibleRuleCount() === 1
-                        ? t("settings.approvals.tools.countOne")
-                        : visibleRuleCount() > 0
-                          ? t("settings.approvals.tools.count", { count: visibleRuleCount() })
-                          : t("settings.approvals.tools.hint")}
-                    </span>
-                  </span>
-                  <Button
-                    ref={(element) => {
-                      manageButton = element;
-                    }}
-                    variant="soft"
-                    size="sm"
-                    onClick={props.onOpenTools}
-                  >
-                    {t("settings.approvals.tools.manage")}
-                  </Button>
-                </div>
-              </div>
-            </section>
-
             <Show when={personalComputers().length > 0}>
               <section class="approvals-group" aria-labelledby="approvals-computers-title">
-                <h3 class="approvals-group__title" id="approvals-computers-title">
-                  {t("settings.approvals.computers.title")}
-                </h3>
+                <header class="approvals-intro">
+                  <h3 id="approvals-computers-title">{t("settings.approvals.computers.title")}</h3>
+                  <p
+                    class="approvals-group__note"
+                    role="status"
+                    aria-live="polite"
+                    aria-atomic="true"
+                  >
+                    {t(RELATION_COPY[activeMode()])}
+                  </p>
+                </header>
                 <div class="approvals-box approvals-devices">
                   <For each={personalComputers()}>
                     {(computer) => {
@@ -1028,11 +1006,6 @@ export default function ApprovalsSection(props: ApprovalsSectionProps) {
                     }}
                   </For>
                 </div>
-                <Show when={minimalNotice()}>
-                  <p class="approvals-group__note">
-                    {t("settings.approvals.computers.noteMinimal")}
-                  </p>
-                </Show>
                 <Show when={policyError()}>
                   {(key) => (
                     <p class="approvals-error" role="alert">
@@ -1042,6 +1015,45 @@ export default function ApprovalsSection(props: ApprovalsSectionProps) {
                 </Show>
               </section>
             </Show>
+
+            <section class="approvals-group" aria-labelledby="approvals-exceptions-title">
+              <header class="approvals-intro">
+                <h3 id="approvals-exceptions-title">{t("settings.approvals.group.exceptions")}</h3>
+                <p class="approvals-group__note">
+                  {t("settings.approvals.exceptions.description")}
+                </p>
+              </header>
+              {exceptionBox("ask")}
+              {exceptionBox("allow")}
+            </section>
+
+            <section class="approvals-group" aria-labelledby="approvals-tools-title">
+              <h3 class="sr-only" id="approvals-tools-title">
+                {t("settings.approvals.tools.row")}
+              </h3>
+              <div class="approvals-box">
+                <div
+                  class={`approvals-row approvals-row--link${
+                    props.rulesStatus === "ready" && visibleRuleCount() === 0 ? " is-empty" : ""
+                  }`}
+                >
+                  <span class="approvals-row__copy">
+                    <span class="approvals-row__label">{t("settings.approvals.tools.row")}</span>
+                    <span class="approvals-row__hint">{ruleCountLine()}</span>
+                  </span>
+                  <Button
+                    ref={(element) => {
+                      manageButton = element;
+                    }}
+                    variant="soft"
+                    size="sm"
+                    onClick={props.onOpenTools}
+                  >
+                    {t("settings.approvals.tools.manage")}
+                  </Button>
+                </div>
+              </div>
+            </section>
           </div>
         </Show>
 
@@ -1054,9 +1066,11 @@ export default function ApprovalsSection(props: ApprovalsSectionProps) {
             users={props.users}
             account={props.account}
             busy={props.busy}
+            form={toolsForm()}
             onAddRule={props.onAddRule}
             onRemoveRules={props.onRemoveRules}
             onRefreshRules={props.onRefreshRules}
+            onOpenComputers={props.onOpenComputers}
             onState={setToolsState}
             onLayerChange={setToolsLayer}
             discardToken={props.discardToken}

@@ -532,14 +532,8 @@ describe("i18n", () => {
       "desktop.remoteAccess.tokenSaveFailed",
     ]);
     for (const key of diskSpaceKeys) expect(english[key], key).toMatch(/disk space/i);
-    // The approval settings source uses the product-ratified Chinese wording
-    // 空间默认 so the model source no longer mixes English and Chinese.
-    const spaceWordKeys = new Set([
-      "settings.approvals.source.space",
-      "settings.approvals.neverAsk.hint",
-    ]);
-    expect(chinese["settings.approvals.source.space"]).toContain("空间");
-    expect(english["settings.approvals.source.space"]).toContain("Space");
+    expect(chinese["settings.approvals.source.space"]).toBe("当前默认");
+    expect(english["settings.approvals.source.space"]).toBe("Current default");
     // The Group is 群组; 群聊 is only how a messaging channel names the outside
     // group chats it ignores.
     const outsideGroupChatKeys = new Set(["settings.channels.telegram.pair.instructions"]);
@@ -548,7 +542,7 @@ describe("i18n", () => {
     // describes not taking over input, not the retired Control request label.
     const appAccessIntroKeys = new Set(["approval.appAccess.intro.background"]);
     for (const [key, value] of Object.entries(chinese)) {
-      if (!diskSpaceKeys.has(key) && !spaceWordKeys.has(key)) {
+      if (!diskSpaceKeys.has(key)) {
         expect(value, key).not.toContain("空间");
       }
       if (!outsideGroupChatKeys.has(key)) expect(value, key).not.toContain("群聊");
@@ -616,7 +610,90 @@ describe("i18n", () => {
         key.startsWith("approval.")
       ) {
         expect(value, key).not.toMatch(/Space\s*模型/);
+        if (key.startsWith("settings.approvals.")) {
+          expect(value, key).not.toContain("Space");
+        }
         expect(value, key).not.toMatch(/[!！]/);
+      }
+    }
+  });
+
+  it("uses the approval permissions copy in both locales", () => {
+    const english = catalogs["en-US"] as Record<string, string>;
+    const chinese = catalogs["zh-CN"] as Record<string, string>;
+    const copy: Record<string, [string, string]> = {
+      "settings.approvals.computers.relation.standard": [
+        "本地和 SSH 电脑会按下面各自的设置决定是否先问你。",
+        "Each local and SSH computer uses its setting below to decide whether to ask you first.",
+      ],
+      "settings.approvals.computers.relation.auto": [
+        "设为「每次询问」的电脑会先由审核模型把关；设为「直接执行」的电脑在常规任务中直接运行。",
+        "For “Ask every time”, the review model checks first. Computers set to “Run directly” run routine tasks without asking.",
+      ],
+      "settings.approvals.computers.relation.neverAsk": [
+        "你自己的日常对话会跳过下面这些电脑的常规确认，仅保留高风险操作确认。",
+        "In your own chats, these computers skip routine prompts and ask only about high-risk actions.",
+      ],
+      "settings.approvals.tools.count": [
+        "已保存 {count} 项权限与规则。",
+        "{count} permissions and rules saved.",
+      ],
+      "settings.approvals.tools.countOne": [
+        "已保存 1 项权限与规则。",
+        "1 permission or rule saved.",
+      ],
+      "settings.approvals.rules.removeHint": [
+        "移除后，{bot} 再次执行这项操作时会重新向你确认。",
+        "After removing, {bot} will ask you again next time it tries this.",
+      ],
+      "settings.approvals.rules.removeLabel": [
+        "移除 {bot} 的权限：{operation}",
+        "Remove permission for {bot}: {operation}",
+      ],
+      "settings.approvals.rules.unpaired": [
+        "这台电脑已取消配对，这条规则暂不生效",
+        "This computer is no longer paired, so this rule doesn’t apply right now",
+      ],
+      "settings.approvals.rules.revoked": [
+        "这台电脑的授权已撤回，这条规则暂不生效",
+        "Access to this computer was revoked, so this rule doesn’t apply right now",
+      ],
+      "settings.approvals.tools.preview.shell.prefix.ask": [
+        "{bot} 在 {computer} 上运行以「{prefix}」开头的命令时，先问我。",
+        "Ask me before {bot} runs a command starting with “{prefix}” on {computer}.",
+      ],
+      "settings.approvals.tools.preview.write.any.ask": [
+        "{bot} 在 {computer} 上写入任意文件时，先问我。",
+        "Ask me before {bot} writes any file on {computer}.",
+      ],
+      "settings.approvals.tools.preview.list.prefix.allow": [
+        "允许 {bot} 在 {computer} 上列出路径以「{prefix}」开头的目录中的文件。",
+        "Allow {bot} to list files in a folder with a path starting with “{prefix}” on {computer}.",
+      ],
+      "settings.approvals.tools.duplicate": ["这条规则已经存在。", "This rule already exists."],
+      "settings.approvals.tools.discardTitle": ["放弃这条规则？", "Discard this rule?"],
+    };
+    for (const [key, [zh, en]] of Object.entries(copy)) {
+      expect(chinese[key], key).toBe(zh);
+      expect(english[key], key).toBe(en);
+    }
+  });
+
+  it("keeps all sixteen rule preview sentences complete in both locales", () => {
+    const english = catalogs["en-US"] as Record<string, string>;
+    const chinese = catalogs["zh-CN"] as Record<string, string>;
+    for (const action of ["shell", "read", "write", "list"]) {
+      for (const scope of ["prefix", "any"]) {
+        for (const effect of ["ask", "allow"]) {
+          const key = `settings.approvals.tools.preview.${action}.${scope}.${effect}`;
+          for (const catalog of [english, chinese]) {
+            expect(catalog[key], key).toContain("{bot}");
+            expect(catalog[key], key).toContain("{computer}");
+            if (scope === "prefix") expect(catalog[key], key).toContain("{prefix}");
+            else expect(catalog[key], key).not.toContain("{prefix}");
+          }
+          expect(chinese[key], key).not.toMatch(/[!！]/);
+        }
       }
     }
   });
