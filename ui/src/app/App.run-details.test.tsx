@@ -197,7 +197,7 @@ describe("App Run details", () => {
     expect(rows.map((row) => row.querySelector(".bot-recent-runs__origin")?.textContent)).toEqual([
       "Chat",
       "Group",
-      "Automatic task",
+      "Automation",
     ]);
     expect(rows[0]?.textContent).toContain("1 call");
     expect(rows[0]?.textContent).toContain("Succeeded");

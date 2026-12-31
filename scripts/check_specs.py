@@ -173,7 +173,17 @@ DOCS_AVOID_PATTERNS = tuple(
 # aliases so localized docs are never checked as English prose and vice versa.
 ZH_AVOID_TERMS = (
     ("屏幕接管", "屏幕控制"),
-    ("子代理", "子智能体"),
+    ("子代理", "后台处理"),
+    ("子智能体", "后台处理"),
+    ("运维管理员", "部署管理员"),
+    ("独立工作空间", "独立看板"),
+    ("工具与权限", "工具与审批 / 工具与凭证"),
+    ("自动任务", "自动化"),
+    ("推理等级", "思考等级"),
+    ("思考强度", "思考等级"),
+    ("账户", "账号"),
+    ("凭据", "凭证"),
+    ("群聊", "群组"),
     ("部署额度", "账号积分"),
 )
 ZH_AVOID_PATTERNS = tuple(

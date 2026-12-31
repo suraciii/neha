@@ -1309,25 +1309,57 @@ describe("ChatHeader phone Group coding count", () => {
     active_runs: [],
   };
 
-  it("shows the running count badge and opens Coding on a phone Group only", () => {
+  it("moves the running count into More and opens Coding on a phone Group", async () => {
     groupPhoneViewport();
     const onOpenCoding = vi.fn();
-    const view = header({ group, codingRunning: 2, onOpenCoding });
-    const badge = view.getByRole("button", { name: "2 running" });
-    expect(badge.textContent?.trim()).toBe("2");
-    expect(badge.querySelector("span[aria-hidden='true']")).toBeTruthy();
-    flush(() => fireEvent.click(badge));
+    const view = header({ group, codingAvailable: true, codingRunning: 2, onOpenCoding });
+    expect(view.container.querySelector(".chat__head-coding")).toBeNull();
+    flush(() => fireEvent.click(element<HTMLButtonElement>(view.container, ".chat__group-more")));
+    const codingItem = await waitFor(() =>
+      element<HTMLButtonElement>(view.baseElement, '[data-phone-action="coding"]'),
+    );
+    expect(codingItem.getAttribute("role")).toBe("menuitem");
+    expect(codingItem.textContent).toContain(t("chat.coding.entry"));
+    expect(codingItem.textContent).toContain(t("chat.coding.count", { count: 2 }));
+    expect(codingItem.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-coding");
+    codingItem.focus();
+    fireEvent.keyDown(codingItem, { key: "ArrowDown" });
+    expect(document.activeElement).not.toBe(codingItem);
+    expect(document.activeElement?.getAttribute("role")).toBe("menuitem");
+    flush(() => fireEvent.click(codingItem));
     expect(onOpenCoding).toHaveBeenCalledTimes(1);
   });
 
-  it("hides the badge with zero running conversations and on a wide desktop Group", () => {
+  it("draws no fake running count with zero conversations or on a wide desktop Group", async () => {
     groupPhoneViewport();
-    const idle = header({ group, codingRunning: 0, onOpenCoding: vi.fn() });
-    expect(idle.queryByRole("button", { name: "0 running" })).toBeNull();
+    const idle = header({
+      group,
+      codingAvailable: true,
+      codingRunning: 0,
+      onOpenCoding: vi.fn(),
+    });
+    flush(() => fireEvent.click(element<HTMLButtonElement>(idle.container, ".chat__group-more")));
+    const idleItem = await waitFor(() =>
+      element<HTMLButtonElement>(idle.baseElement, '[data-phone-action="coding"]'),
+    );
+    expect(idleItem.textContent).not.toContain("0 running");
+    expect(idleItem.querySelector(".action-menu__count")).toBeNull();
     idle.unmount();
 
     vi.unstubAllGlobals();
-    const desktop = header({ group, codingRunning: 2, onOpenCoding: vi.fn() });
-    expect(desktop.queryByRole("button", { name: "2 running" })).toBeNull();
+    const desktop = header({
+      group,
+      codingAvailable: true,
+      codingRunning: 2,
+      onOpenCoding: vi.fn(),
+    });
+    expect(desktop.container.querySelector(".chat__head-coding")).toBeNull();
+    flush(() =>
+      fireEvent.click(element<HTMLButtonElement>(desktop.container, ".chat__group-more")),
+    );
+    const desktopItem = await waitFor(() =>
+      element<HTMLButtonElement>(desktop.baseElement, '[data-phone-action="coding"]'),
+    );
+    expect(desktopItem.querySelector(".action-menu__count")).toBeNull();
   });
 });

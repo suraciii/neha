@@ -829,7 +829,7 @@ describe("Group creation, settings, members, and row menu slices", () => {
     if (!usersSection) throw new Error("no User members section");
     flush(() =>
       fireEvent.change(
-        usersSection.querySelector<HTMLSelectElement>('select[aria-label="Choose a User"]')!,
+        usersSection.querySelector<HTMLSelectElement>('select[aria-label="Choose a Member"]')!,
         { target: { value: "u2" } },
       ),
     );

@@ -554,7 +554,7 @@ describe("InvitationsSection", () => {
     });
 
     openForm(view);
-    expect(view.getByRole("button", { name: "Shareable link" }).getAttribute("aria-pressed")).toBe(
+    expect(view.getByRole("button", { name: "Invite by link" }).getAttribute("aria-pressed")).toBe(
       "true",
     );
     flush(() => fireEvent.click(view.getByRole("button", { name: "By email" })));
@@ -602,7 +602,7 @@ describe("InvitationsSection", () => {
 
     openForm(view);
     expect(view.queryByText("Invitation kind")).toBeNull();
-    expect(view.queryByRole("button", { name: "Shareable link" })).toBeNull();
+    expect(view.queryByRole("button", { name: "Invite by link" })).toBeNull();
     expect(view.queryByRole("button", { name: "By email" })).toBeNull();
     expect(view.queryByRole("button", { name: "By username" })).toBeNull();
     expect(view.getByLabelText("Uses")).toBeTruthy();
@@ -666,7 +666,7 @@ describe("InvitationsSection", () => {
     flush(() => fireEvent.input(recipient, { target: { value: "grace@example.com" } }));
     expect(view.queryByLabelText("Uses")).toBeNull();
 
-    flush(() => fireEvent.click(view.getByRole("button", { name: "Shareable link" })));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Invite by link" })));
     expect(view.queryByRole("textbox", { name: "Email address" })).toBeNull();
     expect((view.getByLabelText("Uses") as HTMLSelectElement).value).toBe("1");
 
@@ -675,7 +675,7 @@ describe("InvitationsSection", () => {
     expect((view.getByRole("textbox", { name: "Email address" }) as HTMLInputElement).value).toBe(
       "",
     );
-    flush(() => fireEvent.click(view.getByRole("button", { name: "Shareable link" })));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Invite by link" })));
     expect((view.getByLabelText("Uses") as HTMLSelectElement).value).toBe("1");
   });
 

@@ -431,7 +431,7 @@ describe("RunDetailSheet", () => {
       },
       { trace },
     );
-    const dialog = await waitFor(() => screen.getByRole("dialog", { name: "Thinking" }));
+    const dialog = await waitFor(() => screen.getByRole("dialog", { name: "Reasoning" }));
     expect(within(dialog).getByText("Step 2")).toBeTruthy();
     expect(within(dialog).getByText("4.9 KB")).toBeTruthy();
     expect(within(dialog).getByText(/thought 1\b/)).toBeTruthy();
@@ -449,7 +449,7 @@ describe("RunDetailSheet", () => {
       step: 1,
       reasoning: { provided: false, redacted: true, inlined: false, bytes: 0, omitted_bytes: 0 },
     });
-    const dialog = await waitFor(() => screen.getByRole("dialog", { name: "Thinking" }));
+    const dialog = await waitFor(() => screen.getByRole("dialog", { name: "Reasoning" }));
     expect(within(dialog).getByText("Reasoning text not provided by the Provider")).toBeTruthy();
     expect(h.detailCalls()).toHaveLength(0);
     expect(within(dialog).getByRole("button", { name: "Copy" }).hasAttribute("disabled")).toBe(
@@ -479,7 +479,7 @@ describe("RunDetailSheet", () => {
         },
       },
     );
-    const dialog = await waitFor(() => screen.getByRole("dialog", { name: "Thinking" }));
+    const dialog = await waitFor(() => screen.getByRole("dialog", { name: "Reasoning" }));
     expect(within(dialog).getByRole("status").textContent).toContain("Loading…");
     expect(h.detailCalls().map((call) => call.args)).toEqual([
       { run: "r1", target: { kind: "step", step: 3 } },
@@ -498,7 +498,7 @@ describe("RunDetailSheet", () => {
     h.close();
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     h.open();
-    const reopened = await waitFor(() => screen.getByRole("dialog", { name: "Thinking" }));
+    const reopened = await waitFor(() => screen.getByRole("dialog", { name: "Reasoning" }));
     expect(within(reopened).getByText("the loaded reasoning")).toBeTruthy();
     expect(within(reopened).queryByRole("status")).toBeNull();
     expect(h.detailCalls()).toHaveLength(1);
@@ -781,7 +781,7 @@ describe("RunDetailSheet", () => {
     setup({ kind: "usage" }, { trace });
     const dialog = await waitFor(() => screen.getByRole("dialog", { name: "Model and usage" }));
     expect(within(dialog).getByText("deepseek-flash")).toBeTruthy();
-    expect(within(dialog).getByText("Thinking: Max")).toBeTruthy();
+    expect(within(dialog).getByText("Thinking level: Max")).toBeTruthy();
     expect(within(dialog).getByText("Total 5.27M")).toBeTruthy();
     expect(within(dialog).getByText("Uncached input")).toBeTruthy();
     expect(within(dialog).getByText("2.71M")).toBeTruthy();
@@ -1538,7 +1538,7 @@ describe("RunDetailSheet", () => {
     expect(within(dialog).getByText("53.8K of 128K used")).toBeTruthy();
     expect(within(dialog).getByText("Fixed instructions and tools")).toBeTruthy();
     expect(within(dialog).getByText("Memory")).toBeTruthy();
-    expect(within(dialog).getByText("Conversation and attachments")).toBeTruthy();
+    expect(within(dialog).getByText("Conversation and files")).toBeTruthy();
     expect(within(dialog).getByText("Action results")).toBeTruthy();
     expect(within(dialog).getByText(compactTokens(CONTEXT.fixed))).toBeTruthy();
     expect(within(dialog).getByText(compactTokens(CONTEXT.memory))).toBeTruthy();
@@ -1750,9 +1750,7 @@ describe("RunDetailSheet", () => {
     expect(copied).toContain("Current context: 42% (53.8K / 128K)");
     expect(copied).toContain(`Fixed instructions and tools: ${compactTokens(CONTEXT.fixed)}`);
     expect(copied).toContain(`Memory: ${compactTokens(CONTEXT.memory)}`);
-    expect(copied).toContain(
-      `Conversation and attachments: ${compactTokens(CONTEXT.conversation)}`,
-    );
+    expect(copied).toContain(`Conversation and files: ${compactTokens(CONTEXT.conversation)}`);
     expect(copied).toContain(`Action results: ${compactTokens(CONTEXT.actions)}`);
     expect(copied).not.toContain("10,752");
     expect(copied).not.toContain("53,760");
@@ -1815,7 +1813,7 @@ describe("RunDetailSheet", () => {
         expect(text).toContain("已用 53.8K / 128K");
         expect(text).toContain("固定设定与工具");
         expect(text).toContain("记忆");
-        expect(text).toContain("对话与附件");
+        expect(text).toContain("对话与文件");
         expect(text).toContain("操作结果");
       } else {
         expect(within(dialog).getByLabelText("Breakdown of current usage")).toBeTruthy();
@@ -1823,7 +1821,7 @@ describe("RunDetailSheet", () => {
         expect(text).toContain("53.8K of 128K used");
         expect(text).toContain("Fixed instructions and tools");
         expect(text).toContain("Memory");
-        expect(text).toContain("Conversation and attachments");
+        expect(text).toContain("Conversation and files");
         expect(text).toContain("Action results");
       }
       expect(text).not.toMatch(/[!！]/);

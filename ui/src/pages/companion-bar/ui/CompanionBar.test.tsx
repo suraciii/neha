@@ -1287,7 +1287,7 @@ describe("CompanionBar", () => {
       const view = render(() => <CompanionBar />);
       await waitFor(() => expect(view.getByText("正在说")).toBeTruthy());
       expect(view.getByText("Dev")).toBeTruthy();
-      expect(view.getByRole("region", { name: "语音通话" })).toBeTruthy();
+      expect(view.getByRole("region", { name: "语音对话" })).toBeTruthy();
       expect(view.getByRole("button", { name: "取消静音" }).getAttribute("aria-pressed")).toBe(
         "true",
       );

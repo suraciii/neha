@@ -82,6 +82,8 @@ final class AuthWebViewClient extends WebViewClient {
 
     @Override
     public void onPageFinished(WebView view, String url) {
+        super.onPageFinished(view, url);
+        activity.onOverlayPageFinished(view);
         if (!sawSignIn || url == null) return;
         Uri uri = Uri.parse(url);
         if (activity.isSpaceAddress(url) && isSignIn(uri) && !isBind(uri)) {

@@ -302,6 +302,7 @@ export interface Overrides {
   localComputerId?: string | null;
   messages?: Message[] | Accessor<Message[]>;
   unreadThreads?: Record<string, UnreadThreadSummary>;
+  threadDrafts?: Record<string, string>;
   approvals?: Approval[] | Accessor<Approval[]>;
   groupApprovals?: ChatFlatProps["groupApprovals"];
   approvalSeqs?: Record<string, string>;
@@ -586,6 +587,9 @@ export function view(overrides: Overrides = {}) {
     },
     onSend,
     onGroupAction: overrides.onGroupAction,
+    get threadDrafts() {
+      return overrides.threadDrafts;
+    },
   };
   const viewNode = () => <ChatView {...chatPortsFromFlat(flat)} />;
   const resolver = overrides.entityResolver;

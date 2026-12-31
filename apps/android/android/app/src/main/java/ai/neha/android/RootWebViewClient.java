@@ -111,6 +111,12 @@ final class RootWebViewClient extends WebViewClient {
         }
     }
 
+    @Override
+    public void onPageFinished(WebView view, String url) {
+        super.onPageFinished(view, url);
+        activity.onOverlayPageFinished(view);
+    }
+
     private static String lower(String value) {
         return value == null ? "" : value.toLowerCase(Locale.ROOT);
     }
