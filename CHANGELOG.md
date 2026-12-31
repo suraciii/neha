@@ -6,6 +6,26 @@ Neha uses calendar versioning (`YYYY.M.N` for Stable releases and `YYYY.M.N-beta
 
 ## Unreleased
 
+## 2026.12.5 - 2026-12-31
+
+This release upgrades Group Threads, Boards, and Task lifecycle tracking, overhauls Computer Use safety and usability, makes switching and weak-network chat noticeably smoother, and adds longer-running subagents, Webhook automations, and Deepgram Flux transcription.
+
+### Highlights
+
+- **Redesigned Group Threads, Boards, and honest Task lifecycle**: Refreshed Group Thread and Board reading views with Tasks defaulting to in-progress, explicit completion actions, a state-history timeline, in-place title refinement, last-message Thread sorting, and source-Thread context on approval cards.
+- **Safer, clearer Computer Use**: Added per-app consent with plain intent summaries, credential-app protection, in-memory window previews, active-user yield handling, and in-chat OS permission guidance, plus per-Computer background process caps and automatic workspace spilling for oversized shell outputs.
+- **Instant switching and weak-network resilience**: Added conversation, Group Thread, and Board snapshot caching for near-instant switching alongside smoother weak-network loading, clearer offline and credit states, and clickable links in GenUI widgets.
+- **Long-running subagents and Webhook automations**: Lifted subagent autonomous budgets to 24 hours / 1,000 actions with graceful wrap-up, added authenticated Webhook triggers for Automations, and enabled hot-reloading Space concurrency limits without restarts.
+- **Vault public/secret field grading and safer form fill**: Vault credentials now separate public fields from secret fields with explicit HTTP fill approval guards and clearer credential/login retry guidance.
+- **Deepgram Flux transcription and coding-agent transcripts**: Added Deepgram Flux streaming speech-to-text, incremental native coding-agent transcript reading with historical backfill, and in-run continuation when long Bot prose is truncated.
+
+### Fixes & Improvements
+
+- **Voice and screen-control reliability**: Fixed Voice V2 barge-in races, dictation error copy, companion voice recovery, Android audio handling, and Xvnc screen takeover recovery.
+- **Bot memory and approval guardrails**: Restricted Bot memory writes to user-initiated runs and factual notes, blocked cross-Thread "allow all" approvals, and surfaced clearer failed-review details.
+- **Desktop Nightly updates and decoupled CDN distribution**: Added optional standalone CDN mirroring for official releases, zero-rebuild draft release promotion, Desktop Nightly auto-update feed support, and `just nightly-download` for non-release artifacts.
+- **Cross-stack stability**: Fixed Webhook queue wedging, stale chat cache eviction on access loss, WebSocket/compaction races, and Relay Compose naming collisions.
+
 ## 2026.12.4 - 2026-12-30
 
 This release overhauls live voice (Companion Bar calls, new voice providers, and voice screen control), adds Local app control, streamlines Group views with inline entity references, and introduces automatic Local Space backup recovery on Desktop.
