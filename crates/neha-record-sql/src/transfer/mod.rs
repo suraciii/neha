@@ -67,6 +67,7 @@ pub const EXPORT_TABLES: &[&str] = &[
     "user_locales",
     "digest_watermarks",
     "read_watermarks",
+    "deferred_wakes",
     "memory_tombstones",
     "run_steers",
 ];

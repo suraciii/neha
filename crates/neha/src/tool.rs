@@ -77,6 +77,9 @@ pub const GROUP_SEARCH: &str = "group_search";
 pub const CANVAS_READ: &str = "canvas_read";
 /// The plan tool that replaces the run's plan.
 pub const PLAN: &str = "plan";
+/// The Record tool that schedules or cancels a one-shot deferred self-wake for
+/// the current Chat, Thread, or Board Task.
+pub const SCHEDULE_WAKE: &str = "schedule_wake";
 /// The Vault tool that asks the acting User for a credential.
 pub const REQUEST_CREDENTIAL: &str = "request_credential";
 /// The Vault tool that lists the entries the Bot may use.

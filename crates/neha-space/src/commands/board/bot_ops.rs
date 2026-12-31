@@ -1789,9 +1789,22 @@ pub(crate) async fn complete_from_bot(
                 && row.acting_user_id == acting
         })
         .count();
+    let pending_deferred_wakes = store
+        .deferred_wakes()
+        .pending_deferred_wakes_for_scope(view.group, Some(view.thread))
+        .await
+        .map_err(store_error)?
+        .into_iter()
+        .filter(|row| row.bot_id == bot)
+        .count();
     let active_subagents = snapshot.active_children.max(subagents);
     let undelivered = snapshot.undelivered.max(pending_deliveries);
     let unanswered = usize::from(snapshot.waiting).max(pending_waits);
+    if pending_deferred_wakes > 0 {
+        return Err(ApiError::conflict(
+            "cannot complete Task while a scheduled deferred wake is still pending; cancel it with schedule_wake(cancel: true) first".to_owned(),
+        ));
+    }
     if active_subagents > 0 || undelivered > 0 || unanswered > 0 || running_processes > 0 {
         return Err(ApiError::conflict(format!(
             "cannot complete Task while {active_subagents} Subagent, {undelivered} undelivered result, {unanswered} unanswered wait, and {running_processes} background process are still active; wait for them or stop them first",

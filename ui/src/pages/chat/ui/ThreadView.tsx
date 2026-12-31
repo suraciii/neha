@@ -44,6 +44,7 @@ import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
 import { BackgroundProcessPill, CodingSummaryBar } from "@/widgets/background-processes";
+import { DeferredWakeBar } from "@/widgets/deferred-wake";
 import { TaskCardMenu, TaskStateHistory, taskMenuActionCount } from "@/widgets/task-lanes";
 import { appContextKey } from "../model/appContext";
 import { attentionId } from "../model/attention";
@@ -2088,6 +2089,11 @@ export default function ThreadView(props: ThreadViewProps) {
             class={`thread-view__composer${questionWait() ? " thread-view__composer--hidden" : ""}`}
             inert={questionWait()}
           >
+            <DeferredWakeBar
+              chatId={props.group.id}
+              threadId={props.thread}
+              commands={view.workspace.commands}
+            />
             <Composer
               identity={identity}
               status={status}

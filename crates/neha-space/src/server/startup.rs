@@ -1358,6 +1358,7 @@ impl SpaceServer {
                 digests: crate::commands::attention::DigestCache::new(),
                 catalog,
                 events,
+                deferred_wake_changes: tokio::sync::broadcast::channel(128).0,
                 fanout: Arc::clone(&fanout),
                 links,
                 ssh,

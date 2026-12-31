@@ -131,6 +131,8 @@ const ARGUMENT_COMMAND_NAMES = [
   "background_process_list",
   "background_process_inspect",
   "background_process_stop",
+  "deferred_wake_list",
+  "deferred_wake_cancel",
   "computer_stop",
   "computer_admin_stop",
   "computer_delete",
@@ -499,6 +501,14 @@ export class Commands {
   // Computer change it is ephemeral and carries no record cursor, so a client
   // that misses it reads the list again on its next open.
   onBackgroundProcessesChanged: ((computer: string) => void) | null = null;
+  private readonly deferredWakeListeners = new Set<(chat: string, thread?: string) => void>();
+  /** Subscribe to live deferred-wake changes across Conversations and Threads. */
+  onDeferredWakeChanged(listener: (chat: string, thread?: string) => void): () => void {
+    this.deferredWakeListeners.add(listener);
+    return () => {
+      this.deferredWakeListeners.delete(listener);
+    };
+  }
   // A Run's complete process-local window metadata list changed. The list is
   // ephemeral and carries no record cursor; an empty list clears that Run.
   onWindowPreviewsChanged:
@@ -529,6 +539,7 @@ export class Commands {
   // The Space advertises persisted read watermarks (`read_state_v1`).
   private readStateSupported = false;
   private windowPreviewsSupported = false;
+  private deferredWakesSupported = false;
 
   /** Whether the Space's hello has landed, so it speaks this build's protocol. */
   supportsAutomations(): boolean {
@@ -621,6 +632,11 @@ export class Commands {
   /** Whether the Space advertises process-local window previews. */
   supportsWindowPreviews(): boolean {
     return this.windowPreviewsSupported;
+  }
+
+  /** Whether the Space advertises deferred self-wakes (`deferred_wakes`). */
+  supportsDeferredWakes(): boolean {
+    return this.deferredWakesSupported;
   }
 
   /**
@@ -1013,6 +1029,7 @@ export class Commands {
           capabilities: [
             "background_processes",
             "computer_changes",
+            "deferred_wakes",
             "read_state_v1",
             "space_limits",
             "window_previews",
@@ -1044,6 +1061,8 @@ export class Commands {
                 Array.isArray(frame.capabilities) && frame.capabilities.includes("read_state_v1");
               this.windowPreviewsSupported =
                 Array.isArray(frame.capabilities) && frame.capabilities.includes("window_previews");
+              this.deferredWakesSupported =
+                Array.isArray(frame.capabilities) && frame.capabilities.includes("deferred_wakes");
               const serverRelease =
                 typeof frame.release === "string" && frame.release.trim() !== ""
                   ? frame.release.trim()
@@ -1114,6 +1133,7 @@ export class Commands {
             // or fired while the socket was down was never delivered. A wake
             // with no Computer asks every surface to read its list again.
             this.onBackgroundProcessesChanged?.("");
+            for (const listener of this.deferredWakeListeners) listener("", undefined);
           }
           succeed();
         }, fail);
@@ -1137,6 +1157,13 @@ export class Commands {
           case "background_processes_changed":
             if (typeof frame.computer === "string" && frame.computer !== "") {
               this.onBackgroundProcessesChanged?.(frame.computer);
+            }
+            return;
+          case "deferred_wake_changed":
+            if (typeof frame.chat === "string" && frame.chat !== "") {
+              const thread =
+                typeof frame.thread === "string" && frame.thread !== "" ? frame.thread : undefined;
+              for (const listener of this.deferredWakeListeners) listener(frame.chat, thread);
             }
             return;
           case "window_previews_changed":

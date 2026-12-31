@@ -41,6 +41,12 @@ pub(super) async fn dispatch(
         CommandCall::BackgroundProcessStop(request) => {
             processes::background_process_stop(context, account.id, request).await
         }
+        CommandCall::DeferredWakeList(request) => {
+            deferred_wake::list(context, account.id, request).await
+        }
+        CommandCall::DeferredWakeCancel(request) => {
+            deferred_wake::cancel(context, account.id, request).await
+        }
         CommandCall::ComputerCreate(arguments) => {
             computer_create(context, account, command_id, fingerprint, arguments).await
         }

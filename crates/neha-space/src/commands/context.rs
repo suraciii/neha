@@ -81,6 +81,8 @@ pub(crate) struct Core<'a> {
     pub space_id: &'a str,
     /// Automation limits and serialized firing decisions.
     pub automation: &'a AutomationControl,
+    /// Broadcast channel notifying the wakeup loop and clients of deferred-wake changes.
+    pub deferred_wake_changes: &'a broadcast::Sender<(Id, Option<Id>)>,
 }
 
 /// The File bytes a Chat upload reads and writes, and the Space quota they
@@ -376,6 +378,7 @@ impl<'a> CommandContext<'a> {
                 deployment: plane.deployment,
                 space_id: &plane.space_id,
                 automation: &plane.automation,
+                deferred_wake_changes: &plane.deferred_wake_changes,
             },
             files: Files {
                 blobs: &plane.blobs,

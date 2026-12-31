@@ -59,6 +59,15 @@ pub trait AutomationAppend: Send + Sync {
     {
         Box::pin(async { Ok(Vec::new()) })
     }
+
+    /// Returns whether a pending deferred wake (`schedule_wake`) originated
+    /// from `automation_id`, preventing the next schedule tick from overlapping.
+    fn automation_has_pending_deferred_wake(
+        &self,
+        _automation_id: Id,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async { Ok(false) })
+    }
 }
 
 impl AutomationAppend for ProjectedStore {
@@ -87,6 +96,17 @@ impl AutomationAppend for ProjectedStore {
     {
         Box::pin(async move { self.processes().background_processes_for_bot(bot).await })
     }
+
+    fn automation_has_pending_deferred_wake(
+        &self,
+        automation_id: Id,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async move {
+            self.deferred_wakes()
+                .has_pending_deferred_wake_for_automation(automation_id)
+                .await
+        })
+    }
 }
 
 impl AutomationAppend for Arc<ProjectedStore> {
@@ -114,6 +134,14 @@ impl AutomationAppend for Arc<ProjectedStore> {
     ) -> BoxFuture<'_, Result<Vec<neha_record::store::background::BackgroundProcessRow>, StoreError>>
     {
         self.as_ref().automation_background_processes(bot)
+    }
+
+    fn automation_has_pending_deferred_wake(
+        &self,
+        automation_id: Id,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+        self.as_ref()
+            .automation_has_pending_deferred_wake(automation_id)
     }
 }
 
@@ -1308,6 +1336,13 @@ impl<'a> AutomationOps<'a> {
         }
         if check_active && !work_has_active {
             work_has_active = self.work_has_running_background_process(work).await?;
+        }
+        if check_active && !work_has_active {
+            work_has_active = self
+                .store
+                .automation_has_pending_deferred_wake(work.work)
+                .await
+                .map_err(|error| BotError::internal(error.to_string()))?;
         }
         let active_count = active_all.len();
         let admitted_in_hour = self

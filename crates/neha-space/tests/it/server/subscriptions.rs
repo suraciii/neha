@@ -50,6 +50,7 @@ async fn the_socket_requires_a_token_and_answers_hello() {
                 neha::surface::READ_STATE_CAPABILITY.to_owned(),
                 neha::surface::SPACE_LIMITS_CAPABILITY.to_owned(),
                 neha::surface::WINDOW_PREVIEWS_CAPABILITY.to_owned(),
+                neha::surface::DEFERRED_WAKES_CAPABILITY.to_owned(),
             ],
             release: None,
         }
@@ -616,6 +617,7 @@ async fn the_socket_checks_the_protocol_window() {
                 neha::surface::READ_STATE_CAPABILITY.to_owned(),
                 neha::surface::SPACE_LIMITS_CAPABILITY.to_owned(),
                 neha::surface::WINDOW_PREVIEWS_CAPABILITY.to_owned(),
+                neha::surface::DEFERRED_WAKES_CAPABILITY.to_owned(),
             ],
             release: None,
         }

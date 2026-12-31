@@ -252,6 +252,14 @@ fn every_command_variant_has_a_declared_result() {
                     .expect("the map answers background_process_stop");
                 "background_process_stop"
             }
+            CommandCall::DeferredWakeList(..) => {
+                result_type("deferred_wake_list").expect("the map answers deferred_wake_list");
+                "deferred_wake_list"
+            }
+            CommandCall::DeferredWakeCancel(..) => {
+                result_type("deferred_wake_cancel").expect("the map answers deferred_wake_cancel");
+                "deferred_wake_cancel"
+            }
             CommandCall::ComputerCreate(..) => {
                 result_type("computer_create").expect("the map answers computer_create");
                 "computer_create"
@@ -1578,7 +1586,7 @@ fn a_bot_template_result_reads_its_recorded_wire_shape() {
 fn result_map_pins_the_command_variant_count() {
     assert_eq!(
         commands().len(),
-        230,
+        232,
         "the result map and the CommandCall variants disagree; update this pin with the next variant"
     );
 }

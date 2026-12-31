@@ -1155,10 +1155,17 @@ async fn idle_in_progress_tasks(
             .get(&(task.group, task.thread))
             .copied()
             .unwrap_or(0);
+        let has_deferred_wake = context
+            .core
+            .store
+            .deferred_wakes()
+            .pending_deferred_wakes_for_scope(task.group, Some(task.thread))
+            .await
+            .is_ok_and(|rows| !rows.is_empty());
         let (activity, _) = neha_record::state::derive_live_activity(
             run_signals.get(&(task.group, task.thread)).copied(),
             projected_status,
-            bg,
+            bg.saturating_add(usize::from(has_deferred_wake)),
         );
         if !matches!(
             activity,

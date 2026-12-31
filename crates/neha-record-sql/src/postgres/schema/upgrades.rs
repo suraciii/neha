@@ -18,7 +18,7 @@ use super::ddl::{
     FRESH_BASELINE_SQL, OLDEST_SUPPORTED_SPACE_VERSION, V63_SCHEMA, V64_SCHEMA, V65_SCHEMA,
     V66_SCHEMA, V68_SCHEMA, V69_SCHEMA, V69_TABLE_SCHEMA, V70_SCHEMA, V71_SCHEMA, V72_SCHEMA,
     V73_SCHEMA, V74_SCHEMA, V75_SCHEMA, V76_SCHEMA, V77_SCHEMA, V78_SCHEMA, V79_SCHEMA, V80_SCHEMA,
-    V81_SCHEMA, V82_SCHEMA,
+    V81_SCHEMA, V82_SCHEMA, V83_SCHEMA,
 };
 use super::indexes::{
     CLEAN_TABLE_TRGM_INDEXES, V62_ACTIVE_BOT_CHAT_INDEX, all_concurrent_space_indexes_valid,
@@ -143,6 +143,7 @@ pub async fn verify_existing_space_objects_in_tx(
         || !v80_schema_present(connection).await?
         || !v81_schema_present(connection).await?
         || !v82_schema_present(connection).await?
+        || !v83_schema_present(connection).await?
         || !clean_space_indexes_valid(connection).await?
     {
         return Err(SchemaError::Database(
@@ -182,6 +183,7 @@ pub async fn upgrade_space_tables_in_tx(connection: &mut PgConnection) -> Result
     ensure_v80_schema(connection).await?;
     ensure_v81_schema(connection).await?;
     ensure_v82_schema(connection).await?;
+    ensure_v83_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
@@ -232,6 +234,7 @@ pub async fn expand_space_in_tx_for(
     ensure_v80_schema(connection).await?;
     ensure_v81_schema(connection).await?;
     ensure_v82_schema(connection).await?;
+    ensure_v83_schema(connection).await?;
     ensure_event_delete_guard(connection).await?;
     ensure_migrate_reader(connection).await?;
     enable_space_security(connection).await?;
@@ -267,6 +270,7 @@ pub async fn converge_space_tables_in_tx(connection: &mut PgConnection) -> Resul
     ensure_v80_schema(connection).await?;
     ensure_v81_schema(connection).await?;
     ensure_v82_schema(connection).await?;
+    ensure_v83_schema(connection).await?;
     sqlx::raw_sql(sqlx::AssertSqlSafe(BASELINE_SPACE_INDEXES_SQL.as_str()))
         .execute(&mut *connection)
         .await
@@ -435,6 +439,7 @@ pub async fn current_space_schema_converged_in_tx(
         || !v80_schema_present(connection).await?
         || !v81_schema_present(connection).await?
         || !v82_schema_present(connection).await?
+        || !v83_schema_present(connection).await?
     {
         return Ok(false);
     }
@@ -1328,4 +1333,70 @@ pub async fn v82_schema_present(connection: &mut PgConnection) -> Result<bool, S
         )
         .await?
             == 2)
+}
+
+/// Creates the additive schema 83 `deferred_wakes` auxiliary table and its
+/// indexes without changing the physical baseline version.
+pub(crate) async fn ensure_v83_schema(connection: &mut PgConnection) -> Result<(), SchemaError> {
+    if !table_exists(connection, "events").await? {
+        return Ok(());
+    }
+    for statement in V83_SCHEMA {
+        sqlx::query(*statement)
+            .execute(&mut *connection)
+            .await
+            .map_err(crate::schema::schema_database)?;
+    }
+    Ok(())
+}
+
+/// Checks whether the schema 83 `deferred_wakes` auxiliary table carries every
+/// column and its valid indexes are present and accessible to the active role.
+pub async fn v83_schema_present(connection: &mut PgConnection) -> Result<bool, SchemaError> {
+    if existing_table_count(connection, &crate::schema::V83_TABLES).await?
+        != crate::schema::V83_TABLES.len()
+    {
+        return Ok(false);
+    }
+    if existing_column_count(
+        connection,
+        "deferred_wakes",
+        &[
+            "space_id",
+            "bot_id",
+            "chat_id",
+            "thread_key",
+            "thread_id",
+            "acting_user_id",
+            "origin_run_id",
+            "origin_message_id",
+            "origin_automation_id",
+            "origin_attended",
+            "externally_tainted",
+            "reason",
+            "due_at",
+            "consecutive_wakes",
+            "status",
+            "created_at",
+            "updated_at",
+        ],
+    )
+    .await?
+        != 17
+    {
+        return Ok(false);
+    }
+    let valid_indexes: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) \
+         FROM pg_catalog.pg_index i \
+         JOIN pg_catalog.pg_class c ON c.oid = i.indexrelid \
+         JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace \
+         WHERE n.nspname = current_schema() \
+           AND c.relname IN ('deferred_wakes_due', 'deferred_wakes_chat') \
+           AND i.indisvalid",
+    )
+    .fetch_one(&mut *connection)
+    .await
+    .map_err(crate::schema::schema_database)?;
+    Ok(valid_indexes == 2)
 }

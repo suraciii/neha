@@ -76,6 +76,7 @@ export function commandsOf(overrides: CommandHandler | CommandsStubOverrides = {
     supportsVoiceSpeech: () => false,
     supportsVoiceSession: () => false,
     supportsReadState: () => false,
+    supportsDeferredWakes: () => false,
     connectionRevision: () => 0,
     isConnected: () => true,
     close: vi.fn(async () => undefined),

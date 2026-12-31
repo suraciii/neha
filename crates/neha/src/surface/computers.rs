@@ -217,6 +217,82 @@ pub struct BackgroundProcessStop {
     pub session_id: String,
 }
 
+/// The parameters of `deferred_wake_list`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export_to = "surface.ts")]
+pub struct DeferredWakeList {
+    /// The Conversation (Chat, Group, or Board) to inspect.
+    pub chat: Id,
+    /// The Thread inside `chat`, when inspecting one Group or Board Task Thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub thread: Option<Id>,
+}
+
+/// The parameters of `deferred_wake_cancel`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[serde(deny_unknown_fields)]
+#[ts(export_to = "surface.ts")]
+pub struct DeferredWakeCancel {
+    /// The Conversation (Chat, Group, or Board) whose pending wake is cancelled.
+    pub chat: Id,
+    /// The Thread inside `chat`, when cancelling a Thread-scoped wake.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub thread: Option<Id>,
+    /// Only this Bot's wake when named; absent cancels every pending wake in
+    /// `(chat, thread)` that the caller may cancel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub bot: Option<Id>,
+}
+
+/// One pending deferred self-wake shown in a Chat, Group Thread, or Task.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct DeferredWakeItem {
+    /// The Bot that will wake up.
+    pub bot: Id,
+    /// The Conversation the wake belongs to.
+    pub chat: Id,
+    /// The Thread inside `chat`, when Thread-scoped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub thread: Option<Id>,
+    /// The User whose Run scheduled the wake.
+    pub acting: Id,
+    /// Why the Bot will wake up (short, scrubbed text).
+    pub reason: String,
+    /// When the wake is scheduled to fire.
+    pub due_at: crate::time::Timestamp,
+    /// When the wake was scheduled.
+    pub created_at: crate::time::Timestamp,
+    /// How many automatic wakes have already fired since the last human message.
+    pub consecutive_wakes: u32,
+    /// Maximum automatic wakes allowed between human messages.
+    pub max_wakes: u32,
+    /// Whether the caller may cancel this wake.
+    pub can_cancel: bool,
+}
+
+/// The answer to `deferred_wake_list`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct DeferredWakeListResult {
+    /// Active pending wakes for the requested Conversation or Thread.
+    pub wakes: Vec<DeferredWakeItem>,
+}
+
+/// The answer to `deferred_wake_cancel`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, TS)]
+#[ts(export_to = "surface.ts")]
+pub struct DeferredWakeCancelResult {
+    /// How many pending wakes were cancelled.
+    #[ts(type = "number")]
+    pub cancelled: u64,
+}
+
 /// Whether one background process still runs or has ended.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, TS)]
 #[serde(rename_all = "snake_case")]

@@ -6,7 +6,7 @@ use crate::schema::{
     RETIRED_V39_TABLES, SCHEMA_VERSION, V37_TABLES, V38_PROJECTION_TABLES, V38_TABLES, V40_TABLES,
     V42_TABLES, V44_TABLES, V45_TABLES, V50_TABLES, V51_TABLES, V52_TABLES, V54_TABLE_RENAMES,
     V56_TABLES, V58_TABLES, V59_TABLES, V60_TABLES, V61_TABLES, V63_TABLES, V64_TABLES, V65_TABLES,
-    V69_TABLES, V70_TABLES, V74_TABLES, V76_TABLES, V77_TABLES,
+    V69_TABLES, V70_TABLES, V74_TABLES, V76_TABLES, V77_TABLES, V83_TABLES,
 };
 
 use super::indexes::BASELINE_SPACE_INDEXES;
@@ -109,6 +109,7 @@ const SPACE_TABLE_COUNT: usize = BASELINE_V36_TABLE_NAMES.len()
     + V74_TABLES.len()
     + V76_TABLES.len()
     + V77_TABLES.len()
+    + V83_TABLES.len()
     + 1;
 
 const fn all_space_tables() -> [&'static str; SPACE_TABLE_COUNT] {
@@ -249,6 +250,11 @@ const fn all_space_tables() -> [&'static str; SPACE_TABLE_COUNT] {
     let v77_base = v76_base + V76_TABLES.len();
     while index < v77_base + V77_TABLES.len() {
         tables[index] = V77_TABLES[index - v77_base];
+        index += 1;
+    }
+    let v83_base = v77_base + V77_TABLES.len();
+    while index < v83_base + V83_TABLES.len() {
+        tables[index] = V83_TABLES[index - v83_base];
         index += 1;
     }
     tables[tables.len() - 1] = "space_worker_cleanups";
@@ -855,6 +861,32 @@ pub(crate) const V82_SCHEMA: &[&str] = &[
     "ALTER TABLE computers ADD COLUMN IF NOT EXISTS require_foreground_consent INTEGER",
 ];
 
+/// The additive schema 83 `deferred_wakes` auxiliary table and its due-time
+/// and conversation lookup indexes, also used by `--expand` and convergence.
+pub(crate) const V83_SCHEMA: &[&str] = &[
+    "CREATE TABLE IF NOT EXISTS deferred_wakes (\
+        space_id UUID NOT NULL, \
+        bot_id TEXT NOT NULL, \
+        chat_id TEXT NOT NULL, \
+        thread_key TEXT NOT NULL, \
+        thread_id TEXT, \
+        acting_user_id TEXT NOT NULL, \
+        origin_run_id TEXT NOT NULL, \
+        origin_message_id TEXT NOT NULL, \
+        origin_automation_id TEXT, \
+        origin_attended INTEGER NOT NULL DEFAULT 0, \
+        externally_tainted INTEGER NOT NULL DEFAULT 0, \
+        reason TEXT NOT NULL, \
+        due_at BIGINT, \
+        consecutive_wakes INTEGER NOT NULL DEFAULT 0, \
+        status TEXT NOT NULL, \
+        created_at BIGINT NOT NULL, \
+        updated_at BIGINT NOT NULL, \
+        PRIMARY KEY (space_id, bot_id, chat_id, thread_key))",
+    "CREATE INDEX IF NOT EXISTS deferred_wakes_due ON deferred_wakes(space_id, status, due_at)",
+    "CREATE INDEX IF NOT EXISTS deferred_wakes_chat ON deferred_wakes(space_id, chat_id, thread_key, status)",
+];
+
 /// The table locks the schema 69 `Contract` backfill takes before rewriting
 /// each totals table, in the same order as the live writer.
 ///
@@ -1080,6 +1112,9 @@ pub(crate) static FRESH_BASELINE_SQL: LazyLock<String> = LazyLock::new(|| {
         push(statement);
     }
     for statement in V82_SCHEMA {
+        push(statement);
+    }
+    for statement in V83_SCHEMA {
         push(statement);
     }
     for statement in BASELINE_SPACE_INDEXES {

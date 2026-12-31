@@ -547,6 +547,8 @@ async fn message_send_inner(
         account.id,
     )
     .await;
+    crate::commands::deferred_wake::reset_scope_core(context.core, arguments.chat, intended_thread)
+        .await;
 
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
@@ -952,6 +954,7 @@ async fn send_template_import(
         account.id,
     )
     .await;
+    crate::commands::deferred_wake::reset_scope_core(context.core, arguments.chat, None).await;
     Ok(Outcome {
         committed: appended.events.last().map(|event| event.seq),
         result,

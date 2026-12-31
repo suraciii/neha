@@ -6,8 +6,8 @@
 
 pub use neha_record::store::{
     AppendPlanner, AppendRequest, AppendResult, ApprovalRouting, ArchiveStore, ChannelStore,
-    CommandRecord, CommitReactor, Confirmation, ContinuationWrite, DigestWatermark, EventPage,
-    EventPublisher, FileSearchMatch, InboundClaim, MAX_REASONING_BYTES,
+    CommandRecord, CommitReactor, Confirmation, ContinuationWrite, DeferredWakeStore,
+    DigestWatermark, EventPage, EventPublisher, FileSearchMatch, InboundClaim, MAX_REASONING_BYTES,
     MAX_REASONING_PREVIEW_CHARS, MemberQuotaWrite, P2pPeer, P2pPeerKind, PageLibraryRows,
     PageRouting, PlannedAppend, ProcessStore, ProjectedStore, Projection, QuotaPolicyWrite,
     RawEvent, RawEventPage, ReadBackend, ReasoningRow, ReasoningSummary, ReasoningWrite,
@@ -26,6 +26,7 @@ pub mod billing;
 pub mod channel;
 #[cfg(test)]
 mod contract;
+pub mod deferred_wake;
 mod handle;
 #[cfg(feature = "postgres")]
 pub mod postgres;

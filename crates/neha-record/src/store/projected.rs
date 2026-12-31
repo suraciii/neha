@@ -286,6 +286,12 @@ impl ProjectedStore {
         self.inner.record.as_ref()
     }
 
+    /// Borrows the deferred-wake port behind this projection.
+    #[must_use]
+    pub fn deferred_wakes(&self) -> &dyn super::DeferredWakeStore {
+        self.inner.record.as_ref()
+    }
+
     /// Borrows the external-channel port behind this projection.
     #[must_use]
     pub fn channels(&self) -> &dyn super::ChannelStore {

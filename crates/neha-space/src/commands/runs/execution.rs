@@ -1584,6 +1584,7 @@ pub(crate) fn offer_subagent_tools(
             | neha_loop::tools::PRESENT_WIDGET
             | neha_loop::tools::REMEMBER
             | neha_loop::tools::FORGET
+            | neha_loop::tools::SCHEDULE_WAKE
             | neha_loop::tools::REQUEST_CREDENTIAL
             | neha_loop::tools::CANVAS_EDIT => false,
             name => {

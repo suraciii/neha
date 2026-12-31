@@ -45,9 +45,9 @@ use super::rows::{
     UsageRecordRow,
 };
 use super::shared::{
-    PAGE_SIZE, StoreTx, common_archive_methods, common_channel_methods, common_process_methods,
-    common_record_backend_methods, common_store_inherent_methods, common_usage_methods, corrupt,
-    replay_events,
+    PAGE_SIZE, StoreTx, common_archive_methods, common_channel_methods,
+    common_deferred_wake_methods, common_process_methods, common_record_backend_methods,
+    common_store_inherent_methods, common_usage_methods, corrupt, replay_events,
 };
 use super::sql_error::SqlError;
 use neha_record::state::cold_read::{ColdReadBatch, ColdReadError, ColdReadRequest};
@@ -55,12 +55,12 @@ use neha_record::state::cold_read::{ColdReadBatch, ColdReadError, ColdReadReques
 #[cfg(any(test, feature = "test-support"))]
 use super::AppendResult;
 use super::{
-    AppendPlanner, AppendRequest, ArchiveStore, ChannelStore, CommandRecord, EventPage,
-    MemberQuotaWrite, PlannedAppend, ProcessStore, Projection, QuotaPolicyWrite, RawEventPage,
-    ReadBackend, ReasoningSummary, RecordBackend, Routing, RoutingIds, StoreError, StoreReader,
-    StoredChannelConnection, StoredPushSubscription, StoredReasoning, StoredRunMetadata,
-    StoredVaultValue, UsageLedger, WakeupContext, append, archive, auxiliary, background, billing,
-    channel, projection_metadata, reads,
+    AppendPlanner, AppendRequest, ArchiveStore, ChannelStore, CommandRecord, DeferredWakeStore,
+    EventPage, MemberQuotaWrite, PlannedAppend, ProcessStore, Projection, QuotaPolicyWrite,
+    RawEventPage, ReadBackend, ReasoningSummary, RecordBackend, Routing, RoutingIds, StoreError,
+    StoreReader, StoredChannelConnection, StoredPushSubscription, StoredReasoning,
+    StoredRunMetadata, StoredVaultValue, UsageLedger, WakeupContext, append, archive, auxiliary,
+    background, billing, channel, deferred_wake, projection_metadata, reads,
 };
 
 #[cfg(test)]
@@ -818,12 +818,11 @@ impl PostgresStore {
                 (due, Some(rows))
             }
         };
-        let effective = match (base, archive_due) {
-            (Some(base), Some(archive)) => Some(base.min(archive)),
-            (Some(base), None) => Some(base),
-            (None, Some(archive)) => Some(archive),
-            (None, None) => None,
-        };
+        let deferred_due = deferred_wake::earliest_deferred_wake_due_at(exec).await?;
+        let effective = [base, archive_due, deferred_due]
+            .into_iter()
+            .flatten()
+            .min();
         Ok((effective, rows))
     }
 
@@ -1732,6 +1731,10 @@ impl ArchiveStore for PostgresStore {
 
 impl ProcessStore for PostgresStore {
     common_process_methods!();
+}
+
+impl DeferredWakeStore for PostgresStore {
+    common_deferred_wake_methods!();
 }
 
 impl ChannelStore for PostgresStore {

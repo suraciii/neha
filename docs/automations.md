@@ -10,6 +10,8 @@ An Automation is work you give a Bot once, to run later or repeat. Create one by
 | Watcher | A command whose output or exit code matters | "Watch `git status --porcelain` every 15 minutes and tell me when it changes." |
 | Webhook | An authenticated request from an external app or script | "When my deploy webhook fires, write the release notes." |
 
+For a one-off follow-up inside the current conversation or Thread (such as re-checking CI or auto-merge in a few minutes), Bots use `schedule_wake` instead of creating a Space Automation; see [Tools](tools.md#deferred-self-wakes).
+
 A Schedule can run once, daily, weekly, monthly, or at a custom interval. It keeps the time zone from when you created it, so a repeating local time stays local. Every repeating interval, including a Schedule's custom interval, is at least 5 minutes; a shorter interval is refused and tells you the minimum.
 
 A Schedule can also repeat at a local time on a workday calendar. Ask for a Chinese workday (for example `"每个工作日早上 7:30 提醒我备课"`), and the Bot uses the `CN` calendar: built-in tables cover China's official public holidays and adjusted weekend workdays, and later years follow Monday to Friday until a newer table is added. A Space Operator may add future years with a JSON file named by `NEHA_WORKDAY_CALENDARS`; built-in years cannot be overridden. The row shows the next run and notes when a year falls back to Monday–Friday weekdays.
@@ -110,7 +112,7 @@ The default values can be changed by the Space's configuration. The repeating-in
 | Time per Automation Run | 1 hour |
 | Actions per Automation Run | 200 |
 
-An Automation never starts a second Run while its earlier Run—or a background process started by that earlier Run—is still active. The later Firing is `skipped` and stays in history.
+An Automation never starts a second Run while its earlier Run—or a background process or deferred follow-up wake started by that earlier Run—is still active. The later Firing is `skipped` and stays in history.
 
 At the Space's concurrency or hourly limit, the Firing is `skipped` with the reason and starts no Run. Its next run time does not change.
 

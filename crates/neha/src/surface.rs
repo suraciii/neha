@@ -38,7 +38,8 @@ pub use computers::{
     BackgroundProcessScreen, BackgroundProcessSnapshot, BackgroundProcessStatus,
     BackgroundProcessStop, BackgroundProcessStopResult, BackgroundProcessStream,
     BackgroundProcessView, ComputerCreate, ComputerSshCreate, ComputerSshProbe, ComputerSshUpdate,
-    ComputerUpdate, SshAuthInput,
+    ComputerUpdate, DeferredWakeCancel, DeferredWakeCancelResult, DeferredWakeItem,
+    DeferredWakeList, DeferredWakeListResult, SshAuthInput,
 };
 pub use entity_ref::{
     ContainerKind, EntityResolve, EntityResolveQuery, EntityResolveResult,
@@ -121,6 +122,11 @@ pub const COMPUTER_CHANGES_CAPABILITY: &str = "computer_changes";
 /// client that never reads the projection never decodes an unsolicited frame
 /// kind.
 pub const BACKGROUND_PROCESSES_CAPABILITY: &str = "background_processes";
+
+/// The capability a caller names to receive {@link ServerFrame::DeferredWakeChanged}
+/// notifications when a Chat, Thread, or Board Task schedules, fires, or cancels
+/// a deferred self-wake.
+pub const DEFERRED_WAKES_CAPABILITY: &str = "deferred_wakes";
 
 /// The capability the Space advertises for subscriptions that start at the
 /// current end of the record.
@@ -318,6 +324,17 @@ pub enum ServerFrame {
     BackgroundProcessesChanged {
         /// The Computer whose processes changed.
         computer: Id,
+    },
+    /// A deferred self-wake in this Conversation or Thread was scheduled,
+    /// fired, or cancelled. Re-read the active list through
+    /// `deferred_wake_list`.
+    DeferredWakeChanged {
+        /// The Conversation whose deferred wake changed.
+        chat: Id,
+        /// The Thread inside `chat`, when this wake is Thread-scoped.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        thread: Option<Id>,
     },
     /// A Run's process-local application window previews changed.
     ///

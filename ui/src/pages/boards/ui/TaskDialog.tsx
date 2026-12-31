@@ -59,6 +59,7 @@ import {
   dictationNoticeMessageKey,
 } from "@/shared/voice";
 import { BackgroundProcessesPill } from "@/widgets/background-processes";
+import { DeferredWakeBar } from "@/widgets/deferred-wake";
 import PageViewer from "@/widgets/page-viewer";
 import TaskFormSheet from "@/widgets/task-form-sheet";
 import { TaskStateHistory } from "@/widgets/task-lanes";
@@ -1680,6 +1681,15 @@ export default function TaskDialog(props: TaskDialogProps) {
           </Show>
         </Show>
       </div>
+      <Show when={task()}>
+        {(current) => (
+          <DeferredWakeBar
+            chatId={current().group}
+            threadId={current().thread}
+            commands={props.commands}
+          />
+        )}
+      </Show>
       <Show when={canCompose()}>
         <Show
           when={permissions()?.canPost === true}

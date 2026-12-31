@@ -39,6 +39,7 @@ mod space_management;
 mod subagent;
 mod task;
 mod vault;
+mod wake;
 mod web;
 
 pub use bot_template::{
@@ -73,6 +74,7 @@ pub use space_management::{
     space_management_rule_may_cover, space_management_specs, space_management_tool_always_asks,
     space_management_tool_never_covered,
 };
+pub use wake::{MAX_WAKE_DELAY_SECS, MAX_WAKE_REASON_CHARS, MIN_WAKE_DELAY_SECS, ScheduleWakeCall};
 pub use web::{
     DEFAULT_WEB_FETCH_CHARS, MAX_WEB_FETCH_CHARS, MAX_WEB_QUERY_CHARS, MAX_WEB_URL_BYTES,
     WebFetchTarget, specs as web_specs, validate_web_fetch_url,
@@ -85,11 +87,11 @@ pub use neha::tool::{
     GROUP_READ, GROUP_SEARCH, LIBRARY_SEARCH, LIST_CREDENTIALS, LIST_FILES, LIST_MEMORIES,
     LOAD_TOOLS, PLAN, PROCESS_LIST, PROCESS_READ, PROCESS_START, PROCESS_STOP, PROCESS_WRITE,
     READ_FILE, READ_HISTORY, REMEMBER, REQUEST_CONTROL, REQUEST_CREDENTIAL, RUN_SKILL_SCRIPT,
-    SCREEN_ACT, SCREEN_NAMES, SCREENSHOT, SEARCH_HISTORY, SHELL, SKILL, SUBAGENT_LIST,
-    SUBAGENT_NAMES, SUBAGENT_SEND, SUBAGENT_SPAWN, SUBAGENT_STOP, TASK_LIST, WEB_FETCH, WEB_SEARCH,
-    WRITE_FILE, clears_observation, is_browser, is_document, is_document_convert,
-    is_document_recalculate, is_document_render, is_screen, is_subagent, observes_screen,
-    observes_screen_result,
+    SCHEDULE_WAKE, SCREEN_ACT, SCREEN_NAMES, SCREENSHOT, SEARCH_HISTORY, SHELL, SKILL,
+    SUBAGENT_LIST, SUBAGENT_NAMES, SUBAGENT_SEND, SUBAGENT_SPAWN, SUBAGENT_STOP, TASK_LIST,
+    WEB_FETCH, WEB_SEARCH, WRITE_FILE, clears_observation, is_browser, is_document,
+    is_document_convert, is_document_recalculate, is_document_render, is_screen, is_subagent,
+    observes_screen, observes_screen_result,
 };
 
 pub use automation::{
@@ -205,7 +207,7 @@ pub fn browser_specs() -> Vec<ToolSpec> {
 /// `load_tools`. The retired application tool names live in
 /// [`LEGACY_APP_NAMES`] and are included by [`is_builtin`] for historical
 /// replay without taking slots in this current vocabulary.
-pub const NAMES: [&str; 100] = [
+pub const NAMES: [&str; 101] = [
     SHELL,
     READ_FILE,
     WRITE_FILE,
@@ -233,6 +235,7 @@ pub const NAMES: [&str; 100] = [
     CANVAS_EDIT,
     LIBRARY_SEARCH,
     PLAN,
+    SCHEDULE_WAKE,
     ASK_USER,
     REQUEST_CREDENTIAL,
     LIST_CREDENTIALS,
@@ -755,6 +758,7 @@ pub fn specs_for(shell: ShellTarget) -> Vec<ToolSpec> {
     ];
     tools.extend(task_specs());
     tools.extend(memory_specs());
+    tools.push(wake::spec());
     tools.push(ToolSpec {
         name: ASK_USER.to_owned(),
         description: "Ask the acting User a Question. Ask only when it changes what you do \
@@ -1247,6 +1251,8 @@ pub enum SpaceCall {
     InvokeMcp(CallMcpToolCall),
     /// Operates on an Automation in the record.
     Automation(AutomationCall),
+    /// Schedules or cancels a per-Conversation/Thread one-shot deferred self-wake.
+    ScheduleWake(ScheduleWakeCall),
     /// Manages the acting User's Bots and Groups.
     SpaceManagement(SpaceManagementCall),
     /// Presents a navigation-only action bar in the conversation.
@@ -1673,6 +1679,9 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
                 reason,
             })))
         }
+        SCHEDULE_WAKE => Ok(Call::Space(SpaceCall::ScheduleWake(wake::parse(
+            arguments,
+        )?))),
         AUTOMATION_CREATE => {
             let arguments: AutomationCreateArguments =
                 serde_json::from_str(arguments).map_err(|error| error.to_string())?;

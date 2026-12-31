@@ -377,6 +377,7 @@ COMMAND_SHARED_MODULES: frozenset[str] = frozenset({
     "cleanup",
     "computer_views",
     "context",
+    "deferred_wake",
     "dispatch",
     "expiry_loop",
     "file_quota",

@@ -21,7 +21,7 @@ use tokio::task::JoinHandle;
 use crate::commands::plane::CommandPlane;
 use neha_bot::automation::{AutomationOps, fire_command, latest_due_with};
 use neha_bot::run::RunDeps;
-use neha_record::state::{AutomationView, RunStatus, State};
+use neha_record::state::{AutomationView, RunStatus, State, StateAccess as _};
 
 /// A gate the hosting open provides: true once the deployment stopped opening.
 pub(crate) type StartupHalt = Arc<dyn Fn() -> bool + Send + Sync>;
@@ -368,6 +368,7 @@ pub(crate) async fn spawn_with_halt(
         return Ok(tokio::spawn(async {}));
     }
     let mut events = plane.events.subscribe();
+    let mut deferred_wake_changes = plane.deferred_wake_changes();
     let mut automation_runs = AutomationRunTracker::new();
     {
         // The startup scan runs in the starting task; a spawn does not inherit
@@ -408,11 +409,19 @@ pub(crate) async fn spawn_with_halt(
             let next = if pending_check_recovery {
                 Some(now)
             } else {
-                next_wake(&plane, now)
+                next_wake(&plane, now).await
             };
             let clock = plane.expiry.clock();
             tokio::select! {
                 _ = stopping.recv() => return,
+                changed = deferred_wake_changes.recv() => {
+                    if matches!(changed, Err(RecvError::Closed)) {
+                        return;
+                    }
+                    // Recompute `next_wake` on the next loop iteration (and fire
+                    // immediately if a wake is already due).
+                    continue;
+                }
                 result = events.recv() => match result {
                     Ok(event) => {
                         if startup_stopped(&plane, halt.as_ref()) {
@@ -535,6 +544,7 @@ async fn on_event(
     halt: Option<&StartupHalt>,
     automation_runs: &mut AutomationRunTracker,
 ) -> Result<EventAction, String> {
+    cleanup_deferred_wakes_for_event(plane, event).await;
     if event.kind == EventKind::RunQueued {
         // Remember an Automation Run before its end retires it out of Hot
         // state, so a later RunFinished can be classified without a record
@@ -848,6 +858,7 @@ async fn tick_with_halt(
             .await
             .map_err(|_| "cannot drain Webhook deliveries".to_owned())?;
     }
+    crate::commands::deferred_wake::fire_due(plane, deps).await?;
     wake_automation_bots(plane, deps, halt).await?;
     // The tick is complete: a later successful settle may mark the tracker
     // reliable once the broadcast backlog is drained.
@@ -898,21 +909,142 @@ async fn wake_automation_bots(
     Ok(())
 }
 
-fn next_wake(plane: &CommandPlane, now: Timestamp) -> Option<Timestamp> {
-    if let Ok(state) = plane.state.read()
+async fn cleanup_deferred_wakes_for_event(plane: &Arc<CommandPlane>, event: &Event) {
+    match event.kind {
+        EventKind::RunStarted => {
+            if let Ok(started) =
+                serde_json::from_value::<neha::record::RunStarted>(event.data.clone())
+                && started.subagent.is_none()
+            {
+                let (hot_thread, is_threaded) = plane
+                    .state
+                    .read()
+                    .ok()
+                    .map(|state| {
+                        (
+                            state.runs.get(&started.run).map(|run| run.thread_id),
+                            state.is_threaded_container(started.chat),
+                        )
+                    })
+                    .unwrap_or((None, false));
+                let resolved_thread = match hot_thread {
+                    Some(thread) => Some(thread),
+                    None => plane
+                        .store
+                        .reader()
+                        .run_by_id(started.run)
+                        .await
+                        .ok()
+                        .flatten()
+                        .map(|run| run.thread_id),
+                };
+                // Avoid cancelling `(chat, None)` for a threaded container when
+                // the Run's Thread could not be resolved.
+                let Some(thread) = resolved_thread else {
+                    return;
+                };
+                if is_threaded && thread.is_none() {
+                    return;
+                }
+                crate::commands::deferred_wake::cancel_pending_scope(
+                    plane,
+                    started.chat,
+                    thread,
+                    Some(started.bot),
+                    Some(started.run),
+                )
+                .await;
+            }
+        }
+        EventKind::TaskStateChanged => {
+            if let Ok(changed) =
+                serde_json::from_value::<neha::record::TaskStateChanged>(event.data.clone())
+                && matches!(
+                    changed.state,
+                    neha::record::TaskState::Completed
+                        | neha::record::TaskState::Canceled
+                        | neha::record::TaskState::Failed
+                        | neha::record::TaskState::Ready
+                )
+            {
+                let scope = plane
+                    .store
+                    .reader()
+                    .task_by_id(changed.task)
+                    .await
+                    .ok()
+                    .flatten()
+                    .map(|t| (t.group, t.thread));
+                if let Some((group, thread)) = scope {
+                    crate::commands::deferred_wake::reset_scope(plane, group, Some(thread)).await;
+                }
+            }
+        }
+        EventKind::GroupArchived => {
+            if let Ok(data) =
+                serde_json::from_value::<neha::record::GroupArchived>(event.data.clone())
+                && data.archived
+            {
+                crate::commands::deferred_wake::delete_for_chat(plane, data.group).await;
+            }
+        }
+        EventKind::GroupDeleted => {
+            if let Ok(data) =
+                serde_json::from_value::<neha::record::GroupDeleted>(event.data.clone())
+            {
+                crate::commands::deferred_wake::delete_for_chat(plane, data.group).await;
+            }
+        }
+        EventKind::BoardArchived => {
+            if let Ok(data) =
+                serde_json::from_value::<neha::record::BoardArchived>(event.data.clone())
+                && data.archived
+            {
+                crate::commands::deferred_wake::delete_for_chat(plane, data.board).await;
+            }
+        }
+        EventKind::BoardDeleted => {
+            if let Ok(data) =
+                serde_json::from_value::<neha::record::BoardDeleted>(event.data.clone())
+            {
+                crate::commands::deferred_wake::delete_for_chat(plane, data.board).await;
+            }
+        }
+        EventKind::BotDeleted => {
+            if let Ok(data) = serde_json::from_value::<neha::record::BotDeleted>(event.data.clone())
+            {
+                crate::commands::deferred_wake::delete_for_bot(plane, data.bot).await;
+            }
+        }
+        EventKind::UserRemoved => {
+            if let Ok(data) =
+                serde_json::from_value::<neha::record::UserRemoved>(event.data.clone())
+            {
+                crate::commands::deferred_wake::delete_for_user(plane, data.user).await;
+            }
+        }
+        _ => {}
+    }
+}
+
+async fn next_wake(plane: &CommandPlane, now: Timestamp) -> Option<Timestamp> {
+    let deferred = crate::commands::deferred_wake::next_wake_due_at(plane, now).await;
+    let auto_next = if let Ok(state) = plane.state.read()
         && state.automations_paused
     {
         // While every Automation is paused, overdue schedules wait for the
         // resume event instead of waking the watcher repeatedly. A queued Run
         // that will still turn stale keeps its deadline.
-        return state
+        state
             .runs
             .values()
             .filter_map(neha_record::state::schedule::queued_stale_deadline)
             .filter(|stale| *stale > now)
-            .min();
-    }
-    plane.store.next_automation_wake(now).ok().flatten()
+            .min()
+    } else {
+        plane.store.next_automation_wake(now).ok().flatten()
+    };
+    [auto_next, deferred].into_iter().flatten().min()
 }
 
 #[cfg(test)]

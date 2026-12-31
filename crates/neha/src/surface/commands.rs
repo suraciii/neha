@@ -19,13 +19,13 @@ use super::{
     BotTempChatCreate, BotTempChatRevoke, BotTempChatStatus, BotTemplateExport, BotTemplateImport,
     BotTemplatePreview, BotTemplatePublish, BotTemplateRevoke, BotTemplateStatus, BotUpdate,
     CatalogSearch, ComputerCreate, ComputerSshCreate, ComputerSshProbe, ComputerSshUpdate,
-    ComputerUpdate, EntityResolve, GroupCreate, GroupUpdate, LabsSet, LibraryPageCursor,
-    LibraryPinKind, McpAdd, McpAppCall, McpAppResource, McpSignInStart, MessageSend,
-    ModelOverrideField, ModelSet, ModelSetEnabled, ProviderAdd, ProviderConnect, ProviderEdit,
-    ProviderPreview, ProviderProtocol, ProviderTest, RunItemDetail, RunList, RunTrace, Search,
-    SkillAdd, SkillDraftConfirm, SkillDraftDismiss, SkillDraftShow, SkillSaveUndo, SkillUpdate,
-    SpaceQuotaDefaultSet, SpaceQuotaMemberSet, StoredWebSearchConfig, UsageSummaryRequest,
-    VaultSecret, VaultSet, VaultSubmission, VaultUpdate,
+    ComputerUpdate, DeferredWakeCancel, DeferredWakeList, EntityResolve, GroupCreate, GroupUpdate,
+    LabsSet, LibraryPageCursor, LibraryPinKind, McpAdd, McpAppCall, McpAppResource, McpSignInStart,
+    MessageSend, ModelOverrideField, ModelSet, ModelSetEnabled, ProviderAdd, ProviderConnect,
+    ProviderEdit, ProviderPreview, ProviderProtocol, ProviderTest, RunItemDetail, RunList,
+    RunTrace, Search, SkillAdd, SkillDraftConfirm, SkillDraftDismiss, SkillDraftShow,
+    SkillSaveUndo, SkillUpdate, SpaceQuotaDefaultSet, SpaceQuotaMemberSet, StoredWebSearchConfig,
+    UsageSummaryRequest, VaultSecret, VaultSet, VaultSubmission, VaultUpdate,
 };
 // The pagination limits `CommandCall`'s doc links name live in the
 // facade module; rustdoc resolves intra-doc links in this module's
@@ -256,6 +256,10 @@ pub enum CommandCall {
     /// Stops one background process.
     #[serde(alias = "process_session_stop")]
     BackgroundProcessStop(BackgroundProcessStop),
+    /// Lists pending deferred self-wakes for a Conversation or Thread.
+    DeferredWakeList(DeferredWakeList),
+    /// Cancels pending deferred self-wakes for a Conversation or Thread.
+    DeferredWakeCancel(DeferredWakeCancel),
     /// Creates a Hosted Computer.
     ComputerCreate(ComputerCreate),
     /// Changes who may use a Computer.

@@ -10,6 +10,7 @@ mod write;
 pub mod append_rules;
 pub mod archive;
 pub mod background;
+pub mod deferred_wake;
 pub mod p2p;
 pub mod projected;
 pub mod read;
@@ -51,6 +52,7 @@ use crate::projection::ProjectionMetadata;
 use crate::state::cold_read;
 use archive::WorkspaceArchiveRow;
 use background::{BackgroundProcessRow, BackgroundProcessSummary};
+use deferred_wake::DeferredWakeRow;
 use rows::{
     BotCostTotals, ComputeUsageRecordRow, RunCostTotals, StoredMemberQuota, StoredQuotaPolicy,
     UsageRecordRow,
@@ -848,9 +850,160 @@ pub trait ArchiveStore: Send + Sync {
     }
 }
 
+/// The deferred-wake port: per-Conversation/Thread one-shot self-wakes the
+/// Space owns.
+pub trait DeferredWakeStore: Send + Sync {
+    /// Inserts or replaces the single deferred wake slot for
+    /// `(row.bot_id, row.chat_id, row.thread_id)`.
+    fn upsert_deferred_wake(&self, row: DeferredWakeRow) -> BoxFuture<'_, Result<(), StoreError>> {
+        let _ = row;
+        Box::pin(async { Ok(()) })
+    }
+
+    /// Reads one slot by `(bot, chat, thread)`.
+    fn deferred_wake(
+        &self,
+        bot: Id,
+        chat: Id,
+        thread: Option<Id>,
+    ) -> BoxFuture<'_, Result<Option<DeferredWakeRow>, StoreError>> {
+        let _ = (bot, chat, thread);
+        Box::pin(async { Ok(None) })
+    }
+
+    /// Lists all `Pending` deferred wakes in one `(chat, thread)` scope.
+    fn pending_deferred_wakes_for_scope(
+        &self,
+        chat: Id,
+        thread: Option<Id>,
+    ) -> BoxFuture<'_, Result<Vec<DeferredWakeRow>, StoreError>> {
+        let _ = (chat, thread);
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    /// Lists all `Pending` deferred wakes across a Conversation (any Thread).
+    fn pending_deferred_wakes_for_chat(
+        &self,
+        chat: Id,
+    ) -> BoxFuture<'_, Result<Vec<DeferredWakeRow>, StoreError>> {
+        let _ = chat;
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    /// Lists all `Pending` deferred wakes across the Space whose `due_at <= now`.
+    fn due_deferred_wakes(
+        &self,
+        now: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<Vec<DeferredWakeRow>, StoreError>> {
+        let _ = now;
+        Box::pin(async { Ok(Vec::new()) })
+    }
+
+    /// Returns the earliest `due_at` of any `Pending` deferred wake in this Space.
+    fn earliest_deferred_wake_due_at(
+        &self,
+    ) -> BoxFuture<'_, Result<Option<neha::time::Timestamp>, StoreError>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    /// Returns the earliest `due_at` strictly after `after` of any `Pending`
+    /// deferred wake in this Space.
+    fn earliest_deferred_wake_due_after(
+        &self,
+        after: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<Option<neha::time::Timestamp>, StoreError>> {
+        let _ = after;
+        Box::pin(async { Ok(None) })
+    }
+
+    /// Atomically transitions one `Pending` slot whose `due_at <= now` to
+    /// `Fired`, clears `due_at`, and increments `consecutive_wakes`. Returns
+    /// the updated row when this call claimed the firing, or `None` if another
+    /// caller already fired, cancelled, or rescheduled it.
+    fn claim_due_deferred_wake(
+        &self,
+        bot: Id,
+        chat: Id,
+        thread: Option<Id>,
+        expected_due_at: neha::time::Timestamp,
+        now: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<Option<DeferredWakeRow>, StoreError>> {
+        let _ = (bot, chat, thread, expected_due_at, now);
+        Box::pin(async { Ok(None) })
+    }
+
+    /// Cancels `Pending` deferred wakes in `(chat, thread)` (optionally
+    /// narrowed to one Bot and/or excluding wakes scheduled by
+    /// `exclude_origin_run`), keeping `consecutive_wakes` if non-zero. Returns
+    /// how many pending wakes were cancelled.
+    fn cancel_pending_deferred_wakes(
+        &self,
+        chat: Id,
+        thread: Option<Id>,
+        bot: Option<Id>,
+        exclude_origin_run: Option<Id>,
+        now: neha::time::Timestamp,
+    ) -> BoxFuture<'_, Result<u64, StoreError>> {
+        let _ = (chat, thread, bot, exclude_origin_run, now);
+        Box::pin(async { Ok(0) })
+    }
+
+    /// Deletes all deferred wake rows (both pending and wake-budget counters)
+    /// for `(chat, thread)` — called when a human sends a Message or a Task
+    /// settles. Returns how many rows were removed.
+    fn reset_deferred_wakes_for_scope(
+        &self,
+        chat: Id,
+        thread: Option<Id>,
+    ) -> BoxFuture<'_, Result<u64, StoreError>> {
+        let _ = (chat, thread);
+        Box::pin(async { Ok(0) })
+    }
+
+    /// Deletes every deferred wake row belonging to a Conversation (e.g., on
+    /// Group/Board archive or deletion).
+    fn delete_deferred_wakes_for_chat(&self, chat: Id) -> BoxFuture<'_, Result<u64, StoreError>> {
+        let _ = chat;
+        Box::pin(async { Ok(0) })
+    }
+
+    /// Deletes every deferred wake row belonging to a Bot.
+    fn delete_deferred_wakes_for_bot(&self, bot: Id) -> BoxFuture<'_, Result<u64, StoreError>> {
+        let _ = bot;
+        Box::pin(async { Ok(0) })
+    }
+
+    /// Deletes every deferred wake row belonging to a removed User.
+    fn delete_deferred_wakes_for_user(&self, user: Id) -> BoxFuture<'_, Result<u64, StoreError>> {
+        let _ = user;
+        Box::pin(async { Ok(0) })
+    }
+
+    /// Returns whether any `Pending` deferred wake exists anywhere in the Space.
+    fn has_pending_deferred_wakes(&self) -> BoxFuture<'_, Result<bool, StoreError>> {
+        Box::pin(async { Ok(self.earliest_deferred_wake_due_at().await?.is_some()) })
+    }
+
+    /// Returns whether a `Pending` deferred wake originated from `automation_id`.
+    fn has_pending_deferred_wake_for_automation(
+        &self,
+        automation_id: Id,
+    ) -> BoxFuture<'_, Result<bool, StoreError>> {
+        let _ = automation_id;
+        Box::pin(async { Ok(false) })
+    }
+}
+
 /// The core Record port: events, reads, secrets, commands, and lifecycle.
 pub trait RecordBackend:
-    ReadBackend + ProcessStore + ChannelStore + UsageLedger + ArchiveStore + Send + Sync
+    ReadBackend
+    + ProcessStore
+    + DeferredWakeStore
+    + ChannelStore
+    + UsageLedger
+    + ArchiveStore
+    + Send
+    + Sync
 {
     fn reader(&self) -> StoreReader;
 

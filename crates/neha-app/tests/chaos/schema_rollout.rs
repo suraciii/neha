@@ -2,7 +2,7 @@ use anyhow::{Context as _, Result};
 use neha::id::Id;
 use neha::schema::{
     BACKGROUND_PROCESS_ORIGIN_RUN_SCHEMA_VERSION, COMMAND_ACTOR_SCHEMA_VERSION,
-    COMPUTER_APP_POLICY_SCHEMA_VERSION, EVENT_FACTS_SCHEMA_VERSION,
+    COMPUTER_APP_POLICY_SCHEMA_VERSION, DEFERRED_WAKES_SCHEMA_VERSION, EVENT_FACTS_SCHEMA_VERSION,
     MEMORY_TOMBSTONES_SCHEMA_VERSION, MESSAGE_SOURCE_CHANNEL_SCHEMA_VERSION,
     READ_WATERMARKS_SCHEMA_VERSION, SPACE_LIMITS_SCHEMA_VERSION,
     TASK_STATUS_HONESTY_SCHEMA_VERSION, UNIFIED_GROUP_TASK_SCHEMA_VERSION,
@@ -263,6 +263,11 @@ impl Rollout {
                 .execute(&admin)
                 .await?;
             }
+        }
+        if space_version < DEFERRED_WAKES_SCHEMA_VERSION {
+            sqlx::query("DROP TABLE IF EXISTS deferred_wakes")
+                .execute(&admin)
+                .await?;
         }
         if space_version < BACKGROUND_PROCESS_ORIGIN_RUN_SCHEMA_VERSION {
             sqlx::query("ALTER TABLE background_processes DROP COLUMN IF EXISTS origin_run_id")
@@ -678,6 +683,11 @@ impl Rollout {
         Ok(neha_record_sql::postgres::v82_schema_present(&mut connection).await?)
     }
 
+    async fn v83_objects_present(&self) -> Result<bool> {
+        let mut connection = self.admin.acquire().await?;
+        Ok(neha_record_sql::postgres::v83_schema_present(&mut connection).await?)
+    }
+
     async fn host_v20_objects_present(&self) -> Result<bool> {
         let tables: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM pg_catalog.pg_class c \
@@ -881,8 +891,12 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
         "the N-1 binary carries the schema 81 Task state columns"
     );
     assert!(
-        !rollout.v82_objects_present().await?,
-        "the old binary predates the schema 82 application policy columns"
+        rollout.v82_objects_present().await?,
+        "the N-1 binary carries the schema 82 application policy columns"
+    );
+    assert!(
+        !rollout.v83_objects_present().await?,
+        "the old binary predates the schema 83 deferred_wakes table"
     );
     let old_host = rollout.old_host;
     assert_eq!(
@@ -1018,6 +1032,10 @@ async fn expand_keeps_physical_n_minus_one_and_real_old_binary_starts() -> Resul
     assert!(
         rollout.v82_objects_present().await?,
         "expand must install the schema 82 application policy columns"
+    );
+    assert!(
+        rollout.v83_objects_present().await?,
+        "expand must install the schema 83 deferred_wakes table"
     );
     assert!(
         rollout.host_v20_objects_present().await?,
@@ -1225,12 +1243,16 @@ async fn expand_accepts_an_expanded_oldest_supported_baseline() -> Result<()> {
         "the oldest supported fixture carries the schema 80 space limits column"
     );
     assert!(
-        !rollout.v81_objects_present().await?,
-        "the oldest supported fixture predates the schema 81 Task state columns"
+        rollout.v81_objects_present().await?,
+        "the oldest supported fixture carries the schema 81 Task state columns"
     );
     assert!(
         !rollout.v82_objects_present().await?,
         "the oldest supported fixture predates the schema 82 application policy columns"
+    );
+    assert!(
+        !rollout.v83_objects_present().await?,
+        "the oldest supported fixture predates the schema 83 deferred_wakes table"
     );
     // The pinned binary carries the schema 80 space limits and schema 81 Task
     // state columns.
@@ -1330,6 +1352,10 @@ async fn expand_accepts_an_expanded_oldest_supported_baseline() -> Result<()> {
     assert!(
         rollout.v82_objects_present().await?,
         "expand must install the schema 82 application policy columns on the oldest supported baseline"
+    );
+    assert!(
+        rollout.v83_objects_present().await?,
+        "expand must install the schema 83 deferred_wakes table on the oldest supported baseline"
     );
     assert_eq!(
         rollout.versions().await?,
@@ -1528,6 +1554,10 @@ async fn new_binary_completes_expand_and_contract_drops_retired_tables_and_block
     assert!(
         rollout.v82_objects_present().await?,
         "contract must keep the schema 82 application policy columns"
+    );
+    assert!(
+        rollout.v83_objects_present().await?,
+        "contract must keep the schema 83 deferred_wakes table"
     );
     assert!(
         rollout.host_v20_objects_present().await?,
