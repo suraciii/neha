@@ -255,6 +255,7 @@ macro_rules! with_command_results {
             "run_context" => ::neha::surface::RunContextResult,
             "run_stop" => $crate::responses::RunStopResult,
             "run_list" => ::neha::surface::RunListResult,
+            "bot_active_runs" => ::neha::surface::BotActiveRunsResult,
             "run_trace" => ::neha::surface::RunTraceResult,
             "run_item_detail" => ::neha::surface::RunItemDetailResult,
             "subagent_list" => $crate::responses::SubagentListResult,

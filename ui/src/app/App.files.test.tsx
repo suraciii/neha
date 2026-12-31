@@ -55,7 +55,7 @@ function alertText(view: View): string | undefined {
 }
 
 function queueText(view: View): string | undefined {
-  return composerForm(view).querySelector('[role="status"]')?.textContent ?? undefined;
+  return view.queryByRole("button", { name: /^(Queued|Offline)/ })?.textContent ?? undefined;
 }
 
 function type(view: View, text: string) {
@@ -90,7 +90,7 @@ async function openWaitingChat(view: View) {
   const quill = view.container.querySelector<HTMLButtonElement>('[data-bot-row="b2"]');
   if (!quill) throw new Error("no Quill row in the roster");
   fireEvent.click(quill);
-  await waitFor(() => expect(queueText(view)).toBe("Waiting behind 2 requests"));
+  await waitFor(() => expect(queueText(view)).toBe("Queued · 2 ahead"));
 }
 
 function doc(id: string, name: string, mediaType = "application/pdf", size = 2048): FileSummary {
@@ -240,11 +240,11 @@ describe("App shell Roster previews, switching, and routing", () => {
     space.releaseSends();
     await waitFor(() => expect(space.sendsDone).toBe(1));
 
-    expect(queueText(view)).toBe("Waiting behind 2 requests");
+    expect(queueText(view)).toBe("Queued · 2 ahead");
 
     space.runs.r2 = { status: "queued", position: 1 };
     record("neha.run.finished", { run: "r0", status: "succeeded" });
-    await waitFor(() => expect(queueText(view)).toBe("Waiting in the queue"));
+    await waitFor(() => expect(queueText(view)).toBe("Queued"));
     expect(space.runShows.filter((run) => run === "r2").length).toBeGreaterThan(readsBefore);
     expect(alertText(view)).toBeUndefined();
   });
@@ -254,7 +254,7 @@ describe("App shell Roster previews, switching, and routing", () => {
     space.messages.push(request("m1", "h1", "r9"));
     space.runs.r9 = { status: "queued", position: 2 };
     const view = await openChat();
-    await waitFor(() => expect(queueText(view)).toBe("Waiting behind 1 request"));
+    await waitFor(() => expect(queueText(view)).toBe("Queued · 1 ahead"));
 
     space.holdRunShow("r9");
     const showsBefore = space.runShows.filter((run) => run === "r9").length;
@@ -267,7 +267,7 @@ describe("App shell Roster previews, switching, and routing", () => {
     space.runHolds.r9?.fail();
     await drain();
 
-    expect(queueText(view)).toBe("Waiting behind 2 requests");
+    expect(queueText(view)).toBe("Queued · 2 ahead");
     expect(alertText(view)).toBeUndefined();
   });
 

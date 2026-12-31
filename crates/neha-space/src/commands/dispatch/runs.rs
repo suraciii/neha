@@ -34,6 +34,7 @@ pub(super) async fn dispatch(
         CommandCall::RunUsage { run } => run_usage(context, account, run).await,
         CommandCall::RunContext { run } => run_context(context, account, run).await,
         CommandCall::RunList(arguments) => run_list(context, account, arguments).await,
+        CommandCall::BotActiveRuns(arguments) => bot_active_runs(context, account, arguments).await,
         CommandCall::RunTrace(arguments) => run_trace(context, account, arguments).await,
         CommandCall::RunItemDetail(arguments) => run_item_detail(context, account, arguments).await,
         _other => Err(ApiError::internal("command routed to the wrong domain")),

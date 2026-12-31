@@ -485,6 +485,25 @@ pub async fn read_projection_snapshot_with_batch(
                 .transpose()?;
             Ok(ReadResponse::Message(Box::new(view)))
         }
+        ReadRequest::MessagesByIds { ids } => {
+            let ids = sorted_unique_ids(ids);
+            let mut messages = Vec::new();
+            for chunk in batch_chunks(exec.dialect(), &ids) {
+                let message_ids = id_strings(chunk);
+                let mut q = exec.sql();
+                q.push("SELECT ")
+                    .push(MESSAGE_COLUMNS)
+                    .push(" FROM messages WHERE ")
+                    .where_space()
+                    .push("message_id ")
+                    .in_strings(&message_ids);
+                for row in &exec.fetch_all(q).await? {
+                    messages.push(MessageRow::from_db_row(row)?.into_view()?);
+                }
+            }
+            messages.sort_by_key(|message| message.id);
+            Ok(ReadResponse::Messages(messages))
+        }
         ReadRequest::Run { run } => {
             let mut q = exec.sql();
             q.push("SELECT ")

@@ -4988,6 +4988,17 @@ async fn projection_reads_serve_the_recorded_corpus<F: ContractFixture>() {
             .text,
         "first"
     );
+    let by_ids = reader
+        .messages_by_ids(&[message_two, message_one, Id::new()])
+        .await
+        .unwrap();
+    assert_eq!(
+        by_ids.iter().map(|message| message.id).collect::<Vec<_>>(),
+        vec![message_one, message_two]
+    );
+    assert_eq!(by_ids[0].text, "first");
+    assert_eq!(by_ids[1].text, "second");
+    assert!(reader.messages_by_ids(&[]).await.unwrap().is_empty());
     let stored_run = reader
         .run_by_id(run)
         .await

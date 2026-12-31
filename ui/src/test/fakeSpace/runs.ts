@@ -1,6 +1,7 @@
 //! The Run slice of the fake Space: its state, reset, and command answers.
 
 import type {
+  BotActiveRunsResult,
   CommandResultMap,
   PlanEntry,
   RunItemDetail,
@@ -58,6 +59,8 @@ export function runsState() {
     // by the requested `before_seq` (the empty key is the first page); a test can
     // instead set `runList` for the fake's ordinary bot/chat/limit filtering.
     runList: [] as RunListItem[],
+    // The active-work snapshot each Bot answers, when a test sets one.
+    botActiveRuns: {} as Record<string, BotActiveRunsResult>,
     runListNextCursor: null as string | null,
     runListPages: {} as Record<string, RunListResult>,
     runTraces: {} as Record<string, RunTraceResult>,
@@ -79,6 +82,7 @@ export function resetRuns(space: FakeSpace): void {
   space.runShows = [];
   space.windowPreviews = {};
   space.runList = [];
+  space.botActiveRuns = {};
   space.runListNextCursor = null;
   space.runListPages = {};
   space.runTraces = {};
@@ -91,6 +95,12 @@ export function resetRuns(space: FakeSpace): void {
 export function runsCommand(ctx: FakeContext, name: string, args: unknown): unknown {
   const { space, emit, refuseCommand } = ctx;
   switch (name) {
+    case "bot_active_runs": {
+      const asked = args as { bot: string };
+      const answer = space.botActiveRuns[asked.bot];
+      if (!answer) throw refuseCommand("not_found", "no active work for that Bot");
+      return answer satisfies CommandResultMap["bot_active_runs"];
+    }
     case "run_list": {
       const asked = args as {
         bot?: string;

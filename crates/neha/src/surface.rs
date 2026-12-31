@@ -69,9 +69,10 @@ pub use providers::{
     WebSearchProviderKind, WebSearchSettingsView, WebSearchTestResult, review_thinking,
 };
 pub use runs::{
-    ActionDetail, BotConcurrency, RunContextBreakdown, RunContextResult, RunCreatedBot,
-    RunItemDetail, RunItemDetailResult, RunItemTarget, RunList, RunListItem, RunListResult,
-    RunSummary, RunSummaryAction, RunSummaryActionCount, RunTrace, RunTraceResult, RunUsageResult,
+    ActionDetail, BotActiveRuns, BotActiveRunsResult, BotConcurrency, RunContextBreakdown,
+    RunContextResult, RunCreatedBot, RunItemDetail, RunItemDetailResult, RunItemTarget, RunList,
+    RunListItem, RunListResult, RunQueueReason, RunStepKind, RunSummary, RunSummaryAction,
+    RunSummaryActionCount, RunTrace, RunTraceResult, RunUsageResult, RunWaitingKind,
     StepReasoningDetail, TraceAction, TraceDirection, TraceReasoning, TraceStep, TraceText,
     WindowPreviewState, WindowPreviewView,
 };

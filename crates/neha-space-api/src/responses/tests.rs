@@ -665,6 +665,10 @@ fn every_command_variant_has_a_declared_result() {
                 result_type("run_list").expect("the map answers run_list");
                 "run_list"
             }
+            CommandCall::BotActiveRuns(..) => {
+                result_type("bot_active_runs").expect("the map answers bot_active_runs");
+                "bot_active_runs"
+            }
             CommandCall::RunTrace(..) => {
                 result_type("run_trace").expect("the map answers run_trace");
                 "run_trace"
@@ -1603,7 +1607,7 @@ fn a_bot_template_result_reads_its_recorded_wire_shape() {
 fn result_map_pins_the_command_variant_count() {
     assert_eq!(
         commands().len(),
-        236,
+        237,
         "the result map and the CommandCall variants disagree; update this pin with the next variant"
     );
 }

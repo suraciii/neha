@@ -56,6 +56,7 @@ import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
 import { BackgroundProcessPill, CodingSummaryBar } from "@/widgets/background-processes";
 import { DeferredWakeBar } from "@/widgets/deferred-wake";
 import { TaskCardMenu, TaskStateHistoryBody, taskMenuActionCount } from "@/widgets/task-lanes";
+import { createActiveWorkController } from "../model/activeWork";
 import { appContextKey } from "../model/appContext";
 import { attentionId } from "../model/attention";
 import { canManageGroup, canPostGroup } from "../model/groupAuthority";
@@ -1024,17 +1025,21 @@ export default function ThreadView(props: ThreadViewProps) {
   const [threadQueueInfo, setThreadQueueInfo] = createSignal<{
     run: string;
     progress: RunProgress;
-    canCancel: boolean;
+    bot: string | null;
   } | null>(null);
-  const [dismissedQueueRun, setDismissedQueueRun] = createSignal<string | null>(null);
-  const [threadQueueCancelling, setThreadQueueCancelling] = createSignal<string | null>(null);
-  const [threadQueueError, setThreadQueueError] = createSignal<string | null>(null);
   let threadQueueGeneration = 0;
   const threadQueuedRun = createMemo(() => {
     const active = props.group.active_runs ?? [];
     return (
       active.find((summary) => summary.thread_id === props.thread && summary.status === "queued")
         ?.run ?? null
+    );
+  });
+  const threadQueuedBot = createMemo(() => {
+    const active = props.group.active_runs ?? [];
+    return (
+      active.find((summary) => summary.thread_id === props.thread && summary.status === "queued")
+        ?.bot ?? null
     );
   });
   let queueThreadKey: string | null = null;
@@ -1049,17 +1054,13 @@ export default function ThreadView(props: ThreadViewProps) {
       queueThreadKey = key;
       threadQueueGeneration += 1;
       setThreadQueueInfo(null);
-      setDismissedQueueRun(null);
-      setThreadQueueCancelling(null);
-      setThreadQueueError(null);
     },
   );
   createEffect(
-    () => ({ run: threadQueuedRun(), dismissed: dismissedQueueRun() }),
-    ({ run, dismissed }) => {
+    () => threadQueuedRun(),
+    (run) => {
       const generation = ++threadQueueGeneration;
-      setThreadQueueError(null);
-      if (run === null || dismissed === run) {
+      if (run === null) {
         setThreadQueueInfo(null);
         return;
       }
@@ -1078,7 +1079,7 @@ export default function ThreadView(props: ThreadViewProps) {
               ...(shown.position !== undefined ? { position: shown.position } : {}),
               ...(shown.busy_elsewhere === true ? { busyElsewhere: true } : {}),
             },
-            canCancel: shown.acting === view.workspace.account().id,
+            bot: shown.bot,
           });
         })
         .catch(() => {
@@ -1086,7 +1087,7 @@ export default function ThreadView(props: ThreadViewProps) {
             setThreadQueueInfo({
               run,
               progress: { status: "queued" },
-              canCancel: false,
+              bot: null,
             });
           }
         });
@@ -1098,45 +1099,24 @@ export default function ThreadView(props: ThreadViewProps) {
   const threadQueue = (): RunProgress | null => {
     const queued = threadQueuedRun();
     const info = threadQueueInfo();
-    if (queued === null || dismissedQueueRun() === queued) return null;
+    if (queued === null) return null;
     return info !== null && info.run === queued ? info.progress : null;
   };
-  const queuedRunStartedByOther = (run: string): boolean => {
-    const source =
-      [...messages(), ...view.session.messages()].find(
-        (message) =>
-          message.run === run ||
-          message.runs?.includes(run) === true ||
-          message.run_summary?.run === run,
-      ) ?? null;
-    return source?.author.kind === "user" && source.author.id !== view.workspace.account().id;
-  };
-  const queuedThreadRun = () => {
+  const queueBot = () => {
     const queued = threadQueuedRun();
     const info = threadQueueInfo();
-    return queued !== null &&
-      dismissedQueueRun() !== queued &&
-      info !== null &&
-      info.run === queued &&
-      info.canCancel &&
-      !queuedRunStartedByOther(queued)
-      ? queued
-      : null;
+    if (queued === null || info === null || info.run !== queued) return null;
+    const bot = view.team
+      .bots()
+      ?.find((candidate) => candidate.id === (info.bot ?? threadQueuedBot()));
+    return bot ? { id: bot.id, name: bot.name } : null;
   };
-  async function cancelThreadQueuedRun() {
-    const run = queuedThreadRun();
-    if (run === null || threadQueueCancelling() !== null) return;
-    setThreadQueueCancelling(run);
-    setThreadQueueError(null);
-    try {
-      await view.workspace.commands.command("run_stop", { run });
-      setDismissedQueueRun(run);
-    } catch (reason) {
-      setThreadQueueError(messageFor(reason));
-    } finally {
-      setThreadQueueCancelling(null);
-    }
-  }
+  const queueActiveWork = createActiveWorkController({
+    commands: view.workspace.commands,
+    botId: () => queueBot()?.id ?? null,
+    tick: () => view.session.runEvents?.() ?? 0,
+    uncertain: () => connectionUncertain(),
+  });
 
   const status = createChatStatus(
     {
@@ -1747,6 +1727,8 @@ export default function ThreadView(props: ThreadViewProps) {
       activities: () => threadActivities(),
       status: () => threadStatus(),
       queue: () => threadQueue(),
+      queueBot: () => queueBot(),
+      activeWork: () => queueActiveWork.data(),
       submitting: () => busySubmitting() || !threadReady() || questionWait(),
       busy: () =>
         threadStatus() === "working" || threadStatus() === "waiting" || threadQueue() !== null,
@@ -1759,10 +1741,8 @@ export default function ThreadView(props: ThreadViewProps) {
       workStopError: workStop.error,
       onStopWork: () => void workStop.stop(),
       onRetryWorkStop: () => void workStop.retry(),
-      stopping: () => workStop.stopping() || threadQueueCancelling() !== null,
+      stopping: () => workStop.stopping(),
       onStop: () => void workStop.stop(),
-      onCancelQueued: () => void cancelThreadQueuedRun(),
-      canCancelQueued: () => !connectionUncertain() && queuedThreadRun() !== null,
       activity: () => null,
       stopped: () => null,
       focus: () => null,
@@ -2442,13 +2422,6 @@ export default function ThreadView(props: ThreadViewProps) {
               threadId={props.thread}
               commands={view.workspace.commands}
             />
-            <Show when={threadQueueError()}>
-              {(reason) => (
-                <p class="thread-view__queue-error" role="alert">
-                  {reason()}
-                </p>
-              )}
-            </Show>
             <Composer
               identity={identity}
               status={status}

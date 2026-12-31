@@ -366,7 +366,7 @@ function alertText(view: View): string | undefined {
 }
 
 function queueText(view: View): string | undefined {
-  return composerForm(view).querySelector('[role="status"]')?.textContent ?? undefined;
+  return view.queryByRole("button", { name: /^(Queued|Offline)/ })?.textContent ?? undefined;
 }
 
 function docSheets(view: View): HTMLElement[] {
@@ -473,7 +473,7 @@ describe("ChatPage Files slice", () => {
     const download = await waitFor(() =>
       within(view.container).getByRole<HTMLAnchorElement>("link", { name: "Download notes.txt" }),
     );
-    await waitFor(() => expect(queueText(view)).toBe("Waiting in the queue"));
+    await waitFor(() => expect(queueText(view)).toBe("Queued"));
     expect(composerInput(view).disabled).toBe(false);
     expect(attachButton(view).disabled).toBe(false);
     finishRun("r1");

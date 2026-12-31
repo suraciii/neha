@@ -226,6 +226,7 @@ const ARGUMENT_COMMAND_NAMES = [
   "run_show",
   "run_usage",
   "run_list",
+  "bot_active_runs",
   "run_trace",
   "run_item_detail",
   "run_context",

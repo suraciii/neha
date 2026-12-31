@@ -71,6 +71,7 @@ import {
 } from "@/shared/voice";
 import type { ChatQuote } from "../../model/chatQuote";
 import { canPostGroup } from "../../model/groupAuthority";
+import ActiveQueueRow from "../active/ActiveQueueRow";
 import type { ModelPickerHandle } from "../BotModelPicker";
 import ChatModelValue from "../ChatModelValue";
 import { attachmentLabels } from "./attachmentLabels";
@@ -1580,30 +1581,20 @@ export default function Composer(props: ComposerProps) {
       </Show>
       <Show when={statusLine() && !voiceOpen()}>
         <div class="composer__status">
-          <Show when={status.queueLabel()}>
-            {(label) => (
-              <p class="composer__queue" role="status">
-                {label()}
-              </p>
-            )}
-          </Show>
-          <Show
-            when={
-              status.queueLabel() &&
-              !connectionUncertain() &&
-              (view.session.canCancelQueued?.() ?? true) &&
-              view.session.onCancelQueued
-            }
-          >
-            <Button
-              variant="quiet"
-              size="sm"
-              class="composer__queue-cancel"
-              disabled={view.session.stopping()}
-              onClick={() => view.session.onCancelQueued?.()}
-            >
-              {t("chat.queue.cancel")}
-            </Button>
+          <Show when={view.session.queue()}>
+            <ActiveQueueRow
+              queue={view.session.queue}
+              botName={() => view.team.bot()?.name ?? view.session.queueBot?.()?.name ?? null}
+              multiBot={() => Boolean(view.team.group())}
+              uncertain={connectionUncertain}
+              activeWork={() => view.session.activeWork?.() ?? null}
+              onOpen={(trigger) =>
+                view.session.onOpenActiveWork?.(
+                  trigger,
+                  view.session.queueBot?.()?.id ?? view.team.bot()?.id,
+                )
+              }
+            />
           </Show>
           <Show when={approvalNotice()}>
             {(text) => (

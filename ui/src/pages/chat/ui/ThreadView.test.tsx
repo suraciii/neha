@@ -145,6 +145,8 @@ function threadView(
     onRunStop?: (run: string) => Promise<unknown>;
     runShow?: (args?: Record<string, unknown>) => Promise<unknown> | unknown;
     runStop?: (args?: Record<string, unknown>) => Promise<unknown> | unknown;
+    activeWork?: ChatFlatProps["activeWork"];
+    onOpenActiveWork?: ChatFlatProps["onOpenActiveWork"];
   } = {},
 ) {
   const command = vi.fn(async (name: string, args?: Record<string, unknown>) => {
@@ -165,6 +167,10 @@ function threadView(
       if (options.runStop) return await options.runStop(args);
       if (options.onRunStop) return await options.onRunStop(String(args?.run ?? ""));
       return { run: args?.run ?? "rq", status: "cancelled" };
+    }
+    if (name === "bot_active_runs") {
+      if (options.activeWork) return options.activeWork;
+      throw new Error("no active work configured");
     }
     if (name === "task_promote") {
       return {
@@ -286,6 +292,7 @@ function threadView(
     runThreadOf: options.runThreadOf,
     onBack: () => {},
     onBot: () => {},
+    onOpenActiveWork: options.onOpenActiveWork,
   };
   const flat = {
     ...base,
@@ -4018,143 +4025,64 @@ describe("ThreadView detail task menu", () => {
 });
 
 describe("ThreadView queued Run at the bottom", () => {
-  it("shows the single-line queue reason and cancels the reader's queued Run", async () => {
+  const activeWork = {
+    bot: "b1",
+    executing_main: 3,
+    max_concurrent_runs_per_bot: 3,
+    queued_main: 4,
+    waiting_main: 1,
+    opaque_busy_count: 0,
+    runs: [],
+  };
+  it("names the queued Bot and capacity and opens the shared worklist", async () => {
     const queuedGroup: Group = {
       ...group,
       status: "working",
       active_runs: [{ run: "rq", bot: "b1", thread_id: "t1", status: "queued" }],
     };
-    const view = threadView({ group: queuedGroup });
-    await waitFor(() =>
-      expect(view.getByText("Busy in other conversations; waiting for a slot")).toBeTruthy(),
-    );
-    const cancel = view.getByRole<HTMLButtonElement>("button", { name: "Cancel queued" });
-    flush(() => fireEvent.click(cancel));
-    await waitFor(() => expect(view.command).toHaveBeenCalledWith("run_stop", { run: "rq" }));
-    await waitFor(() =>
-      expect(view.queryByText("Busy in other conversations; waiting for a slot")).toBeNull(),
-    );
+    const onOpenActiveWork = vi.fn();
+    const view = threadView({ group: queuedGroup, activeWork, onOpenActiveWork });
+    const row = await waitFor(() => view.getByRole("button", { name: "Scout · Queued 3/3" }));
+    expect(view.queryByRole("button", { name: "Cancel queued" })).toBeNull();
+    flush(() => fireEvent.click(row));
+    expect(onOpenActiveWork).toHaveBeenCalledWith(expect.any(HTMLElement), "b1");
   });
 
-  it("hides Cancel queued for another member's queued Run even when the message names the reader", async () => {
+  it("still names the Bot from the Group projection when run_show is refused", async () => {
     const queuedGroup: Group = {
       ...group,
       status: "working",
-      members: [...group.members, { member: { kind: "user", id: "u2" }, role: "post" }],
       active_runs: [{ run: "rq", bot: "b1", thread_id: "t1", status: "queued" }],
     };
-    const readerMessage: Message = {
-      ...root,
-      author: { kind: "user", id: "u2" },
-      acting: "u2",
-      run: "rq",
-    };
-    // run_show is authoritative: it names another Member as the Run's actor,
-    // so the reader sees the queue state without a cancel control.
-    const other = threadView({
-      account: { ...account, id: "u2" },
+    const onOpenActiveWork = vi.fn();
+    const view = threadView({
       group: queuedGroup,
-      messages: [readerMessage],
-      runShow: (args) => ({
-        id: args?.run ?? "rq",
-        chat: "g1",
-        bot: "b1",
-        acting: "u1",
-        command: "c1",
-        origin: "user",
-        quiet: false,
-        message: "t1",
-        delivered: false,
-        seq: "1",
-        status: "queued",
-        reply: null,
-        usage: null,
-        usage_seq: "0",
-        error: null,
-        approval: null,
-        vault_request: null,
-        question: null,
-        cwd: null,
-        once_grant: null,
-        steps: [],
-        actions: [],
-        plan: [],
-        waiting: null,
-        position: 1,
-        busy_elsewhere: true,
-      }),
-    });
-    await waitFor(() =>
-      expect(other.getByText("Busy in other conversations; waiting for a slot")).toBeTruthy(),
-    );
-    expect(other.queryByRole("button", { name: "Cancel queued" })).toBeNull();
-    other.unmount();
-
-    // A failed run_show (the non-actor receives not_found) also hides cancel
-    // while still naming the queue.
-    const refused = threadView({
-      account: { ...account, id: "u2" },
-      group: queuedGroup,
-      messages: [readerMessage],
+      activeWork,
+      onOpenActiveWork,
       runShow: () => Promise.reject(new Error("no such run")),
     });
-    await waitFor(() => expect(refused.getByText("Waiting in the queue")).toBeTruthy());
-    expect(refused.queryByRole("button", { name: "Cancel queued" })).toBeNull();
+    const row = await waitFor(() => view.getByRole("button", { name: "Scout · Queued 3/3" }));
+    expect(view.queryByRole("button", { name: "Cancel queued" })).toBeNull();
+    flush(() => fireEvent.click(row));
+    expect(onOpenActiveWork).toHaveBeenCalledWith(expect.any(HTMLElement), "b1");
   });
 
-  it("keeps Cancel queued visible and disabled while run_stop is in flight", async () => {
+  it("shows the queue row as offline while the connection is uncertain", async () => {
     const queuedGroup: Group = {
       ...group,
       status: "working",
       active_runs: [{ run: "rq", bot: "b1", thread_id: "t1", status: "queued" }],
     };
-    let release!: () => void;
-    const pending = new Promise<void>((resolve) => {
-      release = resolve;
-    });
+    const onOpenActiveWork = vi.fn();
     const view = threadView({
       group: queuedGroup,
-      runStop: async () => {
-        await pending;
-        return { run: "rq", status: "cancelled" };
-      },
+      activeWork,
+      connectionUncertain: true,
+      onOpenActiveWork,
     });
-    const cancel = await waitFor(() => {
-      const button = view.getByRole<HTMLButtonElement>("button", { name: "Cancel queued" });
-      expect(button.disabled).toBe(false);
-      return button;
-    });
-    flush(() => fireEvent.click(cancel));
-    await waitFor(() => expect(view.command).toHaveBeenCalledWith("run_stop", { run: "rq" }));
-    await waitFor(() =>
-      expect(view.getByRole<HTMLButtonElement>("button", { name: "Cancel queued" }).disabled).toBe(
-        true,
-      ),
-    );
-    release();
-    await waitFor(() =>
-      expect(view.queryByText("Busy in other conversations; waiting for a slot")).toBeNull(),
-    );
-  });
-
-  it("shows a cancel failure inline and clears it when the queued Run leaves", async () => {
-    const queuedGroup: Group = {
-      ...group,
-      status: "working",
-      active_runs: [{ run: "rq", bot: "b1", thread_id: "t1", status: "queued" }],
-    };
-    const view = threadView({
-      group: queuedGroup,
-      runStop: () => Promise.reject(new Error("Space offline")),
-    });
-    const cancel = await waitFor(() => {
-      const button = view.getByRole<HTMLButtonElement>("button", { name: "Cancel queued" });
-      expect(button).toBeTruthy();
-      return button;
-    });
-    flush(() => fireEvent.click(cancel));
-    await waitFor(() => expect(view.getByRole("alert").textContent).toBeTruthy());
-    view.setGroup({ ...queuedGroup, active_runs: [] });
-    await waitFor(() => expect(view.queryByRole("alert")).toBeNull());
+    const row = await waitFor(() => view.getByRole("button", { name: "Offline" }));
+    expect(view.queryByRole("button", { name: "Cancel queued" })).toBeNull();
+    flush(() => fireEvent.click(row));
+    expect(onOpenActiveWork).toHaveBeenCalledWith(expect.any(HTMLElement), "b1");
   });
 });

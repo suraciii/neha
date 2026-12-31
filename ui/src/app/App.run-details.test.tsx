@@ -188,21 +188,24 @@ describe("App Run details", () => {
     const headings = Array.from(
       view.baseElement.querySelectorAll(".bot-panel .bot-section > h2"),
     ).map((heading) => heading.textContent);
-    expect(headings).toEqual(["Run", "Recent work", "Usage"]);
+    expect(headings).toEqual(["Current work", "Recent work", "Usage"]);
     expect(inspectionFrames()).toEqual([
       { name: "run_list", args: { bot: "b1", limit: 1 } },
       { name: "run_list", args: { bot: "b1", limit: 20 } },
     ]);
     const rows = Array.from(view.baseElement.querySelectorAll(".bot-recent-runs__row"));
-    expect(rows.map((row) => row.querySelector(".bot-recent-runs__origin")?.textContent)).toEqual([
+    expect(rows.map((row) => row.querySelector(".bot-recent-runs__title")?.textContent)).toEqual([
       "Chat",
       "Group",
       "Automation",
     ]);
-    expect(rows[0]?.textContent).toContain("1 call");
-    expect(rows[0]?.textContent).toContain("Succeeded");
+    expect(
+      rows.map((row) => row.querySelector('[role="img"]')?.getAttribute("aria-label")),
+    ).toEqual(["Completed", "Completed", "Completed"]);
+    expect(rows[0]?.textContent).toContain("1s");
+    expect(rows[1]?.textContent).toContain("1m");
+    expect(rows[2]?.textContent).toContain("Chat");
     expect(rows[0]?.querySelector(".bot-recent-runs__chev svg")).toBeTruthy();
-    expect(rows[2]?.textContent).toContain("4 calls");
 
     const trigger = rows[0] as HTMLButtonElement;
     trigger.focus();
@@ -450,7 +453,7 @@ describe("App Run details", () => {
     await openBotPanel(view);
     await openBotTab(view, "activity");
     await waitFor(() =>
-      expect(element(view, "#bot-recent-runs-title").textContent).toBe("最近的工作"),
+      expect(element(view, "#bot-recent-runs-title").textContent).toBe("最近运行"),
     );
     expect(element(view, ".bot-recent-runs .rows__empty").textContent).toBe("还没有工作记录。");
   });

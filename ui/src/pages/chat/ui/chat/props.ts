@@ -6,6 +6,7 @@ import type {
   AttentionEntry,
   BoardView,
   Bot,
+  BotActiveRunsResult,
   BotTemplateStatusResult,
   CatalogVendor,
   Chat,
@@ -159,6 +160,14 @@ export interface ChatSessionPort {
   inFlightMode: Accessor<InFlightMode>;
   // The followed Run waits; the Chat shows the place it holds.
   queue: Accessor<RunProgress | null>;
+  // The queued Run's Bot, when a Group Thread shows a queue whose Bot is not
+  // the Team's single Bot. The shared queue row names it and opens its work.
+  queueBot?: Accessor<{ id: string; name: string } | null>;
+  // The Bot's live active work, read by the page; the queue row names its
+  // compact capacity from the same snapshot the drawer shows.
+  activeWork?: Accessor<BotActiveRunsResult | null>;
+  runEvents?: Accessor<number>;
+  onOpenActiveWork?: (trigger: HTMLElement, botId?: string) => void;
   // A Run of this Chat is active, whether or not this page follows it. The
   // composer stays live: a Message sent now queues behind the active Runs.
   busy: Accessor<boolean>;
@@ -308,11 +317,6 @@ export interface ChatSessionPort {
   onAllowAll: (approvals: Approval[]) => void;
   // Stops the working target. It answers no approval and sends no Message.
   onStop: () => void;
-  // Cancels the followed queued Run without stopping a working predecessor.
-  // Undefined while the reader may not cancel it (another Member's queued Run).
-  onCancelQueued?: () => void;
-  // Whether the reader may cancel the followed queued Run right now.
-  canCancelQueued?: Accessor<boolean>;
   // Saves the Model and thinking level of this Chat's Bot in place, from the
   // composer's value. Only the Bot's owner writes it.
   onBotModel?: (model: string | null, thinking: ThinkingLevel | null) => Promise<boolean>;

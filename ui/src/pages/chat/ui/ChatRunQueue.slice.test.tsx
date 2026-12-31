@@ -336,7 +336,7 @@ function submit(view: View) {
 }
 
 function queueText(view: View): string | undefined {
-  return composerForm(view).querySelector('[role="status"]')?.textContent ?? undefined;
+  return view.queryByRole("button", { name: /^(Queued|Offline)/ })?.textContent ?? undefined;
 }
 
 function activityCard(view: View): HTMLElement | null {
@@ -393,15 +393,15 @@ describe("ChatPage Run queue, live refresh, quotes, and pagination slice", () =>
     type(view, "hello");
     submit(view);
 
-    await waitFor(() => expect(queueText(view)).toBe("Waiting in the queue"));
+    await waitFor(() => expect(queueText(view)).toBe("Queued"));
 
     space.runs.r1 = { status: "queued", position: 4 };
     emit("neha.run.queued", { chat: "h1", run: "r1", bot: "b1", command: "c1", message: "m1" });
-    await waitFor(() => expect(queueText(view)).toBe("Waiting behind 3 requests"));
+    await waitFor(() => expect(queueText(view)).toBe("Queued · 3 ahead"));
 
     space.runs.r1 = { status: "queued", position: 1 };
     emit("neha.run.finished", { run: "r0", status: "succeeded" });
-    await waitFor(() => expect(queueText(view)).toBe("Waiting in the queue"));
+    await waitFor(() => expect(queueText(view)).toBe("Queued"));
   });
 
   it("restores a waiting Run when its Chat opens", async () => {
@@ -410,12 +410,13 @@ describe("ChatPage Run queue, live refresh, quotes, and pagination slice", () =>
       space.runs.r9 = { status: "queued", position: 3 };
     });
 
-    await waitFor(() => expect(queueText(view)).toBe("Waiting behind 2 requests"));
+    await waitFor(() => expect(queueText(view)).toBe("Queued · 2 ahead"));
     expect(activityCard(view)).toBeNull();
     expect(composerInput(view).disabled).toBe(false);
     expect(attachButton(view).disabled).toBe(false);
     // The queue place says enough; no second status caption beside it.
-    expect(composerForm(view).querySelectorAll('[role="status"]')).toHaveLength(1);
+    expect(view.queryAllByRole("button", { name: /^Queued/ })).toHaveLength(1);
+    expect(composerForm(view).querySelectorAll('[role="status"]')).toHaveLength(0);
 
     finishRun("r9");
     await waitFor(() => expect(queueText(view)).toBeUndefined());
@@ -434,7 +435,7 @@ describe("ChatPage Run queue, live refresh, quotes, and pagination slice", () =>
       space.runs.r2 = { status: "queued", position: 2 };
     });
 
-    await waitFor(() => expect(queueText(view)).toBe("Waiting behind 1 request"));
+    await waitFor(() => expect(queueText(view)).toBe("Queued · 1 ahead"));
     expect(space.runShows).toContain("r2");
     expect(space.runShows).not.toContain("r1");
   });
@@ -443,13 +444,14 @@ describe("ChatPage Run queue, live refresh, quotes, and pagination slice", () =>
     const { view, startRun, finishRun } = await mountSingleChat();
     type(view, "hello");
     submit(view);
-    await waitFor(() => expect(queueText(view)).toBe("Waiting in the queue"));
+    await waitFor(() => expect(queueText(view)).toBe("Queued"));
     expect(activityCard(view)).toBeNull();
 
     startRun("r1");
     await waitFor(() => expect(activityCard(view)?.textContent).toContain("Thinking…"));
     expect(queueText(view)).toBeUndefined();
     expect(composerInput(view).disabled).toBe(false);
+    expect(view.queryAllByRole("button", { name: /^Queued/ })).toHaveLength(0);
     expect(composerForm(view).querySelectorAll('[role="status"]')).toHaveLength(0);
 
     finishRun("r1", reply("m2", "h1", "r1", "Here is the answer."));
@@ -462,7 +464,7 @@ describe("ChatPage Run queue, live refresh, quotes, and pagination slice", () =>
     const { view, space, emit, startRun } = await mountSingleChat();
     type(view, "first");
     submit(view);
-    await waitFor(() => expect(queueText(view)).toBe("Waiting in the queue"));
+    await waitFor(() => expect(queueText(view)).toBe("Queued"));
     startRun("r1");
     await waitFor(() => expect(activityCard(view)).toBeTruthy());
 
@@ -526,7 +528,7 @@ describe("ChatPage Run queue, live refresh, quotes, and pagination slice", () =>
     });
     type(view, "first");
     submit(view);
-    await waitFor(() => expect(queueText(view)).toBe("Waiting in the queue"));
+    await waitFor(() => expect(queueText(view)).toBe("Queued"));
     startRun("r1");
     await waitFor(() => expect(activityCard(view)).toBeTruthy());
 
@@ -570,7 +572,7 @@ describe("ChatPage Run queue, live refresh, quotes, and pagination slice", () =>
     const { view, space, startRun, finishRun } = await mountSingleChat();
     type(view, "first");
     submit(view);
-    await waitFor(() => expect(queueText(view)).toBe("Waiting in the queue"));
+    await waitFor(() => expect(queueText(view)).toBe("Queued"));
     startRun("r1");
     await waitFor(() => expect(activityCard(view)).toBeTruthy());
 

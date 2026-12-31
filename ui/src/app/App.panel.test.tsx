@@ -257,9 +257,9 @@ describe("the Bot details panel", () => {
     await openBotPanel(view);
 
     await openBotTab(view, "activity");
-    await waitFor(() => expect(panelText(view, "Run")).toContain("Working"));
-    expect(panelText(view, "Run")).toContain("2 of 5 done");
-    expect(panelText(view, "Run")).toContain("Workstation");
+    await waitFor(() => expect(panelText(view, "Current work")).toContain("Working"));
+    expect(panelText(view, "Current work")).toContain("2 of 5 done");
+    expect(panelText(view, "Current work")).toContain("Workstation");
     expect(panelText(view, "Plan")).toContain("Line 3");
     expect(panelText(view, "Plan")).toContain("In progress");
     expect(panelText(view, "Plan")).toContain("Done");

@@ -26,6 +26,7 @@ import type {
   QuotaStatusResult,
   RunActivity,
   RunContextResult,
+  RunListItem,
   RunWait,
   SpaceSettings,
   ThinkingLevel,
@@ -151,6 +152,10 @@ export interface ChatShellPorts {
     onOpenBoardTask: (board: string, task: string) => void;
     onOpenTaskRef?: (reference: TaskRefCardReference) => Promise<string | null> | string | null;
     onOpenRun: (run: string, trigger: HTMLElement) => void;
+    // Opens the Conversation, Thread, or Board Task an active work row names.
+    onOpenActiveRun?: (run: RunListItem) => void;
+    // Opens Settings → Preferences at the Bot concurrency limit.
+    onOpenConcurrencySettings?: () => void;
     // Opens the current Run's plan quick look. The page hands it the live
     // plan and Stop permission for that same Run.
     onOpenPlan: (run: string, trigger: HTMLElement, source: PlanPeekSource) => void;
@@ -217,6 +222,7 @@ export interface ChatPageSurface {
   events: {
     page: ChatRuntime["pageEvents"];
     file: ChatRuntime["fileEvents"];
+    run: ChatRuntime["runEvents"];
     task: Accessor<number>;
     threadRequest: Accessor<ChatThreadRequest | null>;
     clearThreadRequest?: () => void;
@@ -404,6 +410,7 @@ export function createChatPageSurface(deps: ChatPageDeps): ChatPageSurface {
     events: {
       page: runtime.pageEvents,
       file: runtime.fileEvents,
+      run: runtime.runEvents,
       task: deps.taskEvents,
       threadRequest: deps.threadRequest,
       clearThreadRequest: deps.clearThreadRequest,

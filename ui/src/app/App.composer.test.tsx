@@ -1,6 +1,6 @@
 // The composer during a Run: it stays live, a sent Message queues behind it,
 // Stop ends the Run that works, and a queue shows its count.
-import { fireEvent, type render, waitFor } from "@solidjs/testing-library";
+import { fireEvent, type render, screen, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Approval, Message } from "@/shared/api";
@@ -111,7 +111,7 @@ describe("App live composer", () => {
     );
     // The page follows the new queued target while the old Run keeps working.
     await waitFor(() =>
-      expect(element(view, ".composer__queue").textContent).toBe("Waiting behind 1 request"),
+      expect(view.getByRole("button", { name: "Queued · 1 ahead" })).toBeTruthy(),
     );
     expect(space.runs.r7.status).toBe("running");
     expect(element(view, ".activity").textContent).not.toContain("Stopped");
@@ -123,13 +123,13 @@ describe("App live composer", () => {
     await waitFor(() => expect(space.stoppedRuns).toEqual(["r7"]));
     await waitFor(() => expect(stoppedRow(view)).toContain("Stopped"));
     expect(space.runs.r1?.status).toBe("queued");
-    // With no working predecessor left, the queue row is the single place that
-    // names the wait and offers its quiet Cancel queued control.
+    // With no working predecessor left, the queue row stays the way into the
+    // shared worklist; L0 carries no management actions.
     await waitFor(() =>
-      expect(view.getByRole("button", { name: "Cancel queued" }).textContent).toBe("Cancel queued"),
+      expect(element(view, ".composer__queue").textContent).toBe("Queued · 1 ahead"),
     );
     expect(stopControl(view)).toBeNull();
-    expect(view.getAllByText("Waiting behind 1 request")).toHaveLength(1);
+    expect(view.queryByRole("button", { name: "Cancel queued" })).toBeNull();
   });
 
   it("keeps the working predecessor through a queue rollover", async () => {
@@ -173,7 +173,7 @@ describe("App live composer", () => {
     await waitFor(() => expect(title(view)).not.toBe("Read file…"));
     expect(stopControl(view)).toBeTruthy();
     await waitFor(() =>
-      expect(element(view, ".composer__queue").textContent).toBe("Waiting behind 1 request"),
+      expect(element(view, ".composer__queue").textContent).toBe("Queued · 1 ahead"),
     );
     expect(space.runs.r1?.status).toBe("running");
     expect(space.runs.r2?.status).toBe("queued");
@@ -226,7 +226,7 @@ describe("App live composer", () => {
     type(view, "queue this instead");
     submit(view);
     await waitFor(() =>
-      expect(element(view, ".composer__queue").textContent).toBe("Waiting behind 1 request"),
+      expect(element(view, ".composer__queue").textContent).toBe("Queued · 1 ahead"),
     );
     expect(title(view)).toBe("Read file…");
 
@@ -249,12 +249,12 @@ describe("App live composer", () => {
     await waitFor(() =>
       expect(element(view, ".activity--stopped .file-card").textContent).toContain("report.txt"),
     );
-    expect(element(view, ".composer__queue").textContent).toBe("Waiting behind 1 request");
+    expect(element(view, ".composer__queue").textContent).toBe("Queued · 1 ahead");
     expect(space.runs.r1?.status).toBe("queued");
-    // Once r7 is the stopped predecessor, the queue row's Cancel queued is the
-    // one way out; the work jobline disappears with the running predecessor.
+    // Once r7 is the stopped predecessor, the work jobline disappears with
+    // the running predecessor while the queue row remains.
     expect(stopControl(view)).toBeNull();
-    expect(view.getByRole("button", { name: "Cancel queued" })).toBeTruthy();
+    expect(view.queryByRole("button", { name: "Cancel queued" })).toBeNull();
 
     // The action's end and the Run's end land later: the interrupted tool reads
     // unknown, and the File and the queued follow stay.
@@ -270,7 +270,7 @@ describe("App live composer", () => {
     expect(view.baseElement.querySelector(".activity--stopped .file-card")?.textContent).toContain(
       "report.txt",
     );
-    expect(element(view, ".composer__queue").textContent).toBe("Waiting behind 1 request");
+    expect(element(view, ".composer__queue").textContent).toBe("Queued · 1 ahead");
   });
 
   it("keeps the predecessor's card current while a newer Run queues", async () => {
@@ -285,7 +285,7 @@ describe("App live composer", () => {
     // while the Run it waits behind keeps working.
     type(view, "use the other file instead");
     submit(view);
-    await waitFor(() => expect(element(view, ".composer__queue").textContent).toContain("Waiting"));
+    await waitFor(() => expect(element(view, ".composer__queue").textContent).toContain("Queued"));
 
     // The predecessor's actions belong to the card the stream keeps, though
     // the page follows the queued Run.
@@ -334,9 +334,7 @@ describe("App live composer", () => {
     // follows the queue while the waiting Run still owns Stop.
     type(view, "queue this instead");
     submit(view);
-    await waitFor(() =>
-      expect(element(view, ".composer__queue").textContent).toBe("Waiting in the queue"),
-    );
+    await waitFor(() => expect(element(view, ".composer__queue").textContent).toBe("Queued"));
     expect(view.baseElement.querySelector(".approval")).toBeTruthy();
     expect(stopControl(view)).toBeTruthy();
 
@@ -354,11 +352,7 @@ describe("App live composer", () => {
     space.activeRuns.h1 = "r7";
     const view = await openChat();
 
-    await waitFor(() =>
-      expect(element(view, ".composer__queue").textContent).toBe(
-        "Busy in other conversations; waiting for a slot",
-      ),
-    );
+    await waitFor(() => expect(element(view, ".composer__queue").textContent).toBe("Queued"));
   });
 
   it("stops the followed Run and shows the stopped end", async () => {
@@ -425,32 +419,63 @@ describe("App live composer", () => {
     expect(view.baseElement.querySelector(".roster__state--working")).toBeNull();
   });
 
-  it("names the queue and cancels a Run that only waits in the queue", async () => {
-    // With no running predecessor, the composer's queue row is the single
-    // place that names the wait and offers Cancel queued; no work jobline
-    // pretends the queued Run is working.
+  it("opens the shared worklist from the queue row and cancels a Run that only waits", async () => {
+    // With no running predecessor, the composer's queue row names the wait and
+    // opens the shared worklist; no work jobline pretends it is working.
     space.inFlightMode = "steer";
     space.messages.push(request("m1", "r9"));
     space.runs.r9 = { status: "queued", position: 3 };
     space.statuses.h1 = "working";
     space.activeRuns.h1 = "r9";
+    space.botActiveRuns.b1 = {
+      bot: "b1",
+      executing_main: 0,
+      max_concurrent_runs_per_bot: 3,
+      queued_main: 1,
+      waiting_main: 0,
+      opaque_busy_count: 0,
+      runs: [
+        {
+          run: "r9",
+          chat: "h1",
+          bot: "b1",
+          message: "m1",
+          title: "Summarize this",
+          origin: "user",
+          status: "queued",
+          queue_reason: "slot",
+          position: 3,
+          can_stop: true,
+          can_view_process: true,
+          action_count: 0,
+          has_reasoning: false,
+          has_details: false,
+          total_tokens: 0,
+        },
+      ],
+    };
     const view = await openChat();
 
     await waitFor(() =>
-      expect(element(view, ".composer__queue").textContent).toBe("Waiting behind 2 requests"),
+      expect(element(view, ".composer__queue").textContent).toBe("Queued · 2 ahead"),
     );
     expect(view.baseElement.querySelector(".chat__live")).toBeNull();
-    expect(view.getAllByText("Waiting behind 2 requests")).toHaveLength(1);
+    expect(view.getAllByText("Queued · 2 ahead")).toHaveLength(1);
     expect(stopControl(view)).toBeNull();
-    expect(view.getAllByRole("button", { name: "Cancel queued" })).toHaveLength(1);
-    const cancel = view.getByRole<HTMLButtonElement>("button", { name: "Cancel queued" });
-    expect(cancel.textContent).toBe("Cancel queued");
+    expect(view.queryByRole("button", { name: "Cancel queued" })).toBeNull();
     expect(view.baseElement.querySelector(".composer__pending")).toBeNull();
     const send = element<HTMLButtonElement>(view, ".composer__send");
     expect(send.textContent).toBe("Queue");
     expect(send.getAttribute("aria-label")).toBe("Queue");
     expect(element<HTMLTextAreaElement>(view, "textarea").placeholder).toBe("Queue for later…");
 
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Queued · 2 ahead" })));
+    const drawer = await waitFor(() => screen.getByRole("dialog", { name: "Scout · Active" }));
+    await waitFor(() => expect(drawer.textContent).toContain("Summarize this"));
+    flush(() =>
+      fireEvent.click(screen.getByRole("button", { name: "More actions · Summarize this" })),
+    );
+    const cancel = await waitFor(() => screen.getByRole("menuitem", { name: "Cancel" }));
     flush(() => fireEvent.click(cancel));
     await waitFor(() => expect(space.stoppedRuns).toEqual(["r9"]));
   });

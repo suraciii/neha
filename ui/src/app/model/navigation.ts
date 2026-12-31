@@ -284,7 +284,7 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
       liveOverlay?.kind === "thread" &&
       liveOverlay.thread === thread
     ) {
-      if (options.message) {
+      if (options.message || options.focus) {
         void chatRuntime.selectGroup(group, options.focus ?? null, options.message, {
           recordHistory: false,
           overlayHistoryMode: "replace",

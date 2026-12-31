@@ -184,7 +184,7 @@ describe("App with a draft for each Chat", () => {
     const view = await openChat();
     type(view, "send me this");
     submit(view);
-    await waitFor(() => expect(queueText(view)).toBe("Waiting in the queue"));
+    await waitFor(() => expect(queueText(view)).toBe("Queued"));
     expect(draftText(view)).toBe("");
 
     await openOtherChat(view);
@@ -291,7 +291,7 @@ describe("App with a draft for each Chat", () => {
 
     await reopenFirstChat(view);
     submit(view);
-    await waitFor(() => expect(queueText(view)).toBe("Waiting in the queue"));
+    await waitFor(() => expect(queueText(view)).toBe("Queued"));
     expect(draftText(view)).toBe("");
 
     // The send cleared this Chat's draft and no other Chat's.
