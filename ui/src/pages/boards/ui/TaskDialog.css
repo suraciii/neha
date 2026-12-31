@@ -670,6 +670,7 @@
     .task-dialog__composer--multiline .task-dialog__input {
       grid-column: 1 / -1;
       grid-row: 1;
+      padding-inline-end: var(--sp-3);
     }
 
     .task-dialog__composer--multiline .task-dialog__mic {
@@ -693,6 +694,7 @@
     /* Fixed to the one-row box so the overflow answers whether the draft fits. */
     .task-dialog__composer--measuring .task-dialog__input {
       field-sizing: fixed;
+      padding-inline-end: 0;
     }
   }
 

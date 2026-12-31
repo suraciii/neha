@@ -86,6 +86,18 @@ describe("phone composer layout", () => {
         path: composerCss,
       }),
     ).toHaveLength(0);
+    expect(
+      findFlatRules(
+        ".composer--group .composer__pill:has(.composer__attach):not(:has(.composer__send)) .composer__input",
+        { path: composerCss, media: "(max-width: 900px)" },
+      ),
+    ).toHaveLength(1);
+    expect(
+      findFlatRules(
+        ".chat--group .composer__pill:has(.composer__attach):not(:has(.composer__send)) .composer__input",
+        { path: composerCss, media: "(max-width: 900px)" },
+      ),
+    ).toHaveLength(0);
   });
 
   it("keeps the Task reply pill radius fixed as its draft grows and scrolls the cap", () => {
@@ -137,6 +149,14 @@ describe("phone composer layout", () => {
     expect(
       declarations(
         taskDialogCss,
+        ".task-dialog__composer--multiline .task-dialog__input",
+        "padding-inline-end",
+        phoneMedia,
+      ),
+    ).toContain("var(--sp-3)");
+    expect(
+      declarations(
+        taskDialogCss,
         ".task-dialog__composer--multiline .task-dialog__mic",
         "grid-column",
         phoneMedia,
@@ -158,5 +178,13 @@ describe("phone composer layout", () => {
         phoneMedia,
       ),
     ).toContain("fixed");
+    expect(
+      declarations(
+        taskDialogCss,
+        ".task-dialog__composer--measuring .task-dialog__input",
+        "padding-inline-end",
+        phoneMedia,
+      ),
+    ).toContain("0");
   });
 });

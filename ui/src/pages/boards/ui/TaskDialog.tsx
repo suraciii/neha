@@ -1695,7 +1695,7 @@ export default function TaskDialog(props: TaskDialogProps) {
           <form
             ref={(element) => setFitForm(element)}
             class={`task-dialog__composer${
-              replyMultiline() ? " task-dialog__composer--multiline" : ""
+              replyMultiline() && !dictating() ? " task-dialog__composer--multiline" : ""
             }`}
             onSubmit={(event) => void submitDraft(event)}
             onKeyDown={(event) => {

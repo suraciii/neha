@@ -1328,7 +1328,7 @@ export default function Composer(props: ComposerProps) {
           "composer--idle": idlePrompt(),
           "composer--group": mainGroup(),
           "composer--composed": composedGroup(),
-          "composer--multiline": draftMultiline(),
+          "composer--multiline": draftMultiline() && !dictating() && !voiceOpen(),
           "composer--quoting": quoting(),
         },
       ]}

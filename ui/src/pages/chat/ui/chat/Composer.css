@@ -1364,9 +1364,10 @@
       margin-bottom: 0;
     }
 
-    /* An empty phone Group composer ends at the microphone; the idle disabled
-       arrow is not rendered at all. */
-    .chat--group
+    /* An empty phone main Group composer ends at the microphone; the idle
+       disabled arrow is not rendered at all. A Thread keeps the symmetric
+       draft inset for its quoting and multiline sheets. */
+    .composer--group
       .composer__pill:has(.composer__attach):not(:has(.composer__send))
       .composer__input {
       padding-inline-end: 0;
