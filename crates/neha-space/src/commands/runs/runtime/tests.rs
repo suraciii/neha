@@ -2995,6 +2995,7 @@ async fn foreground_process_read_wait_is_capped_before_the_final_wrap_up_window(
                         neha_computer::ToolOutput::full(serde_json::to_string(&reply).unwrap()),
                     ),
                     picture: None,
+                    ui_preview: None,
                 },
             );
             (outgoing, wait_ms)
@@ -3051,6 +3052,7 @@ async fn foreground_process_read_wait_is_capped_before_the_final_wrap_up_window(
                         neha_computer::ToolOutput::full(serde_json::to_string(&reply).unwrap()),
                     ),
                     picture: None,
+                    ui_preview: None,
                 },
             );
             wait_ms
