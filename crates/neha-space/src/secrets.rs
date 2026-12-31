@@ -11,7 +11,7 @@ use std::future::Future;
 use std::io::Write;
 #[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 
@@ -743,6 +743,12 @@ impl Secrets {
         Ok(())
     }
 
+    /// Stores one named auxiliary secret in tests.
+    #[cfg(any(test, feature = "test-support"))]
+    pub async fn store_named_secret(&self, name: &str, value: &[u8]) -> Result<(), SecretsError> {
+        self.put_named_secret(name, value).await
+    }
+
     /// Removes one named auxiliary secret. An absent row is already clean, so
     /// a repeated cleanup of a stopped process is safe.
     pub(crate) async fn delete_named_secret(&self, name: &str) -> Result<(), SecretsError> {
@@ -980,22 +986,67 @@ async fn load_enveloped_master_key(
 }
 
 pub(crate) fn existing_master_key(home: &Home) -> Result<Option<[u8; KEY_BYTES]>, SecretsError> {
-    let path = home.root().join("secrets").join("master.key");
-    if !path.exists() {
-        return Ok(None);
-    }
-    let bytes = fs::read(path)?;
+    existing_master_key_at(home.root())
+}
+
+/// Reads an existing Space master key from `<space_root>/secrets/master.key`
+/// without creating directories or modifying the filesystem.
+pub(crate) fn existing_master_key_at(
+    space_root: &Path,
+) -> Result<Option<[u8; KEY_BYTES]>, SecretsError> {
+    let path = space_root.join("secrets").join("master.key");
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(SecretsError::Io(error)),
+    };
     bytes
         .try_into()
         .map(Some)
         .map_err(|_| SecretsError::Corrupt)
 }
 
+/// Resolves an existing Space master key without creating directories or
+/// minting keys.
+///
+/// - `Local` ignores KEK and reads `<local_root>/secrets/master.key`.
+/// - `Standalone` and `Cluster` unwrap a KEK-sealed `space_master_keys` row
+///   when both the row and a KEK are present; a wrong KEK fails closed
+///   instead of silently falling back to disk.
+/// - When no KEK-sealed key can be unwrapped (Standalone without KEK, or
+///   before a Space first writes its KEK envelope), reads
+///   `<local_root>/secrets/master.key` if `local_root` is provided, or returns
+///   `Ok(None)` when `local_root` is `None` (Cluster).
+pub(crate) fn resolve_read_only_master_key(
+    deployment: DeploymentMode,
+    space_scope: &str,
+    sealed_master: Option<&[u8]>,
+    kek: Option<&dyn KekProvider>,
+    local_root: Option<&Path>,
+) -> Result<Option<[u8; KEY_BYTES]>, SecretsError> {
+    if deployment == DeploymentMode::Local {
+        return local_root
+            .map(existing_master_key_at)
+            .transpose()
+            .map(Option::flatten);
+    }
+    if let Some(sealed) = sealed_master
+        && let Some(key) = open_enveloped_master_key_with_kek(space_scope, sealed, kek)?
+    {
+        return Ok(Some(key));
+    }
+    local_root
+        .map(existing_master_key_at)
+        .transpose()
+        .map(Option::flatten)
+}
+
 /// Opens one connection's sealed master key with an explicitly provided
 /// deployment KEK.
 ///
 /// A Standalone deployment without a KEK stores the master key on local disk,
-/// so the caller falls back to [`existing_master_key`] when this answers `None`.
+/// so the caller falls back to [`existing_master_key_at`] when this answers
+/// `None`.
 pub(crate) fn open_enveloped_master_key_with_kek(
     space_scope: &str,
     sealed: &[u8],
@@ -1009,7 +1060,6 @@ pub(crate) fn open_enveloped_master_key_with_kek(
 }
 
 /// Opens one named auxiliary secret with an already-unsealed master key.
-#[cfg(feature = "postgres")]
 pub(crate) fn open_auxiliary_secret(
     space_scope: &str,
     key: &[u8; KEY_BYTES],
@@ -1032,8 +1082,9 @@ pub(crate) fn open_auxiliary_secret(
 /// environment variables.
 ///
 /// Hosting reads a channel token while a Space is passivated: the read must
-/// not activate the Space, migrate anything, or mint a key. A Space with no
-/// master key or no such row answers `None`.
+/// not activate the Space, migrate anything, or mint a key. Returns `Ok(None)`
+/// when the secret row does not exist, and `Err(SecretsError::MissingMasterKey)`
+/// when the row exists but no master key can be resolved.
 pub async fn open_secret_read_only_with_kek(
     home: &Home,
     store: Arc<dyn neha_record_sql::store::RecordBackend>,
@@ -1041,30 +1092,34 @@ pub async fn open_secret_read_only_with_kek(
     deployment: DeploymentMode,
     kek: Option<&dyn KekProvider>,
 ) -> Result<Option<String>, SecretsError> {
-    let scope = store.space_scope().to_owned();
-    let key = if deployment == DeploymentMode::Local {
-        existing_master_key(home)?
-    } else if let Some(sealed) = store.master_key(store.space_scope()).await? {
-        match open_enveloped_master_key_with_kek(&scope, &sealed, kek)? {
-            Some(key) => Some(key),
-            None => existing_master_key(home)?,
-        }
-    } else {
-        // A Standalone deployment without a KEK keeps the master key on
-        // local disk; only a Cluster or enveloped Standalone has a row.
-        existing_master_key(home)?
-    };
-    let Some(key) = key else {
-        return Ok(None);
-    };
+    open_secret_read_only_at(home.root(), store, name, deployment, kek).await
+}
+
+pub(crate) async fn open_secret_read_only_at(
+    local_root: &Path,
+    store: Arc<dyn neha_record_sql::store::RecordBackend>,
+    name: &str,
+    deployment: DeploymentMode,
+    kek: Option<&dyn KekProvider>,
+) -> Result<Option<String>, SecretsError> {
     let Some(sealed) = store.secret(name).await? else {
         return Ok(None);
     };
-    let secrets = Secrets::from_key(store, scope, key)?;
-    let plain = secrets.open_named(name, &sealed)?;
-    String::from_utf8(plain)
-        .map(Some)
-        .map_err(|_| SecretsError::Corrupt)
+    let scope = store.space_scope().to_owned();
+    let sealed_master = if deployment == DeploymentMode::Local {
+        None
+    } else {
+        store.master_key(&scope).await?
+    };
+    let key = resolve_read_only_master_key(
+        deployment,
+        &scope,
+        sealed_master.as_deref(),
+        kek,
+        Some(local_root),
+    )?
+    .ok_or(SecretsError::MissingMasterKey)?;
+    open_auxiliary_secret(&scope, &key, name, &sealed).map(Some)
 }
 
 fn secret_aad(space_scope: &str, name: &str) -> Vec<u8> {
@@ -2305,6 +2360,129 @@ mod tests {
         assert_eq!(
             reopened.provider_key(provider).await.unwrap(),
             "durable-secret"
+        );
+    }
+
+    #[test]
+    fn read_only_master_key_resolution_covers_all_topologies_and_fails_closed() {
+        let dir = tempfile::tempdir().unwrap();
+        let space_root = dir.path().join("space-existing");
+        let missing_root = dir.path().join("space-missing");
+        std::fs::create_dir_all(space_root.join("secrets")).unwrap();
+        let disk_key = [0x11_u8; super::KEY_BYTES];
+        std::fs::write(space_root.join("secrets/master.key"), disk_key).unwrap();
+
+        let scope = Id::new().to_string();
+        let good_kek: Arc<dyn KekProvider> = Arc::new(EnvKek::from_bytes([0x22_u8; 32]));
+        let wrong_kek: Arc<dyn KekProvider> = Arc::new(EnvKek::from_bytes([0x33_u8; 32]));
+        let enveloped_key = [0x44_u8; super::KEY_BYTES];
+        let sealed =
+            neha_crypto::kek::seal_master_key(&good_kek.load().unwrap(), &scope, &enveloped_key)
+                .unwrap();
+
+        // Local ignores KEK and sealed rows, reading disk key only.
+        assert_eq!(
+            super::resolve_read_only_master_key(
+                DeploymentMode::Local,
+                &scope,
+                Some(&sealed),
+                Some(good_kek.as_ref()),
+                Some(&space_root),
+            )
+            .unwrap(),
+            Some(disk_key)
+        );
+
+        // Standalone without KEK and without space_master_keys reads disk key.
+        assert_eq!(
+            super::resolve_read_only_master_key(
+                DeploymentMode::Standalone,
+                &scope,
+                None,
+                None,
+                Some(&space_root),
+            )
+            .unwrap(),
+            Some(disk_key)
+        );
+
+        // Missing local root stays strictly read-only and creates no directories.
+        assert_eq!(
+            super::resolve_read_only_master_key(
+                DeploymentMode::Standalone,
+                &scope,
+                None,
+                None,
+                Some(&missing_root),
+            )
+            .unwrap(),
+            None
+        );
+        assert!(
+            !missing_root.exists(),
+            "read-only master key lookup must never create directories"
+        );
+
+        // Standalone with KEK + sealed row uses the enveloped key without disk.
+        assert_eq!(
+            super::resolve_read_only_master_key(
+                DeploymentMode::Standalone,
+                &scope,
+                Some(&sealed),
+                Some(good_kek.as_ref()),
+                Some(&missing_root),
+            )
+            .unwrap(),
+            Some(enveloped_key)
+        );
+
+        // Wrong KEK with a sealed row fails closed instead of falling back to disk.
+        assert!(matches!(
+            super::resolve_read_only_master_key(
+                DeploymentMode::Standalone,
+                &scope,
+                Some(&sealed),
+                Some(wrong_kek.as_ref()),
+                Some(&space_root),
+            ),
+            Err(SecretsError::Kek(_))
+        ));
+
+        // Standalone with KEK before first envelope write falls back to disk key.
+        assert_eq!(
+            super::resolve_read_only_master_key(
+                DeploymentMode::Standalone,
+                &scope,
+                None,
+                Some(good_kek.as_ref()),
+                Some(&space_root),
+            )
+            .unwrap(),
+            Some(disk_key)
+        );
+
+        // Cluster (no local_root) opens KEK-sealed rows and returns None otherwise.
+        assert_eq!(
+            super::resolve_read_only_master_key(
+                DeploymentMode::Cluster,
+                &scope,
+                Some(&sealed),
+                Some(good_kek.as_ref()),
+                None,
+            )
+            .unwrap(),
+            Some(enveloped_key)
+        );
+        assert_eq!(
+            super::resolve_read_only_master_key(
+                DeploymentMode::Cluster,
+                &scope,
+                None,
+                Some(good_kek.as_ref()),
+                None,
+            )
+            .unwrap(),
+            None
         );
     }
 }

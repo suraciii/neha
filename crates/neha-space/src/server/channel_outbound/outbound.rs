@@ -798,7 +798,11 @@ async fn handle_send_error(
         ChannelError::StaleToken => {
             server
                 .channels
-                .mark_reauthorization(connection.id, connection.token_generation, "stale token")
+                .mark_reauthorization(
+                    connection.id,
+                    connection.token_generation,
+                    crate::channel::ERROR_STALE_TOKEN,
+                )
                 .await;
             ApiError::forbidden("the channel login expired; reconnect the channel")
         }
@@ -810,7 +814,7 @@ async fn handle_send_error(
                 .mark_paused(
                     connection.id,
                     connection.token_generation,
-                    "rate limited",
+                    crate::channel::ERROR_RATE_LIMITED,
                     until,
                 )
                 .await;

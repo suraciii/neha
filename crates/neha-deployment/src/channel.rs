@@ -29,9 +29,12 @@ use neha_host::store::SpaceStatus;
 use neha_record_sql::store::InboundClaim;
 use neha_space::channel::offline::OfflineSpace;
 use neha_space::channel::{
-    ChannelCallback, ChannelInbound, InboundFile, POLLER_LEASE_US, RECONCILE_INTERVAL,
-    STATUS_ACTIVE, STATUS_PAUSED, STATUS_REAUTH_REQUIRED, now_micros, secret_name_for,
+    ChannelCallback, ChannelInbound, ERROR_CLIENT_FAILED, ERROR_CREDENTIALS_UNAVAILABLE,
+    ERROR_EGRESS_UNAVAILABLE, ERROR_STALE_TOKEN, ERROR_UPSTREAM_UNREACHABLE, InboundFile,
+    POLLER_LEASE_US, RECONCILE_INTERVAL, STATUS_ACTIVE, STATUS_PAUSED, STATUS_REAUTH_REQUIRED,
+    now_micros, secret_name_for,
 };
+use neha_space::secrets::SecretsError;
 
 #[cfg(feature = "postgres")]
 #[path = "channel/postgres.rs"]
@@ -65,6 +68,9 @@ const STOP_GRACE: Duration = Duration::from_secs(2);
 const MAX_LONGPOLL_MS: u64 = 60_000;
 /// The bound on one inbound delivery, local or forwarded to a remote Owner.
 const INBOUND_DELIVERY_TIMEOUT: Duration = Duration::from_secs(120);
+/// Consecutive upstream poll failures (`PollFailure::Other`, ~2 min across
+/// `BACKOFF_SECONDS`) before surfacing `upstream_unreachable` on the connection.
+const UPSTREAM_ERROR_THRESHOLD: usize = 5;
 
 /// Per-deployment channel manager and endpoint configuration.
 #[derive(Clone, Debug)]
@@ -299,6 +305,7 @@ struct DesiredPoll {
     base_url: String,
     token: String,
     cursor: String,
+    has_last_error: bool,
     offline: Arc<OfflineSpace>,
 }
 
@@ -453,21 +460,7 @@ impl Manager {
                 }
             };
             let now = now_micros();
-            for mut row in rows {
-                if row.status == STATUS_PAUSED && row.paused_until.is_none_or(|until| until <= now)
-                {
-                    // Resume in the store before claiming: the claim only
-                    // accepts an active row.
-                    match tokio::time::timeout(
-                        neha_host::types::BACKGROUND_STEP_TIMEOUT,
-                        offline.resume_inbound(row.id, row.token_generation, now),
-                    )
-                    .await
-                    {
-                        Ok(Ok(true)) => row.status = STATUS_ACTIVE.to_owned(),
-                        _ => continue,
-                    }
-                }
+            for row in rows {
                 let Some(kind) = ChannelKind::parse(&row.channel_kind) else {
                     continue;
                 };
@@ -484,71 +477,221 @@ impl Manager {
                 // identity still match the row needs no fresh secret read or
                 // AEAD open: its token is unchanged and the task keeps polling
                 // under this Pod.
-                if self
-                    .tasks
-                    .get(&(space.id, row.id))
-                    .is_some_and(|task| poll_task_matches(task, row.token_generation, &pod_id))
+                if row.status != STATUS_PAUSED
+                    && self
+                        .tasks
+                        .get(&(space.id, row.id))
+                        .is_some_and(|task| poll_task_matches(task, row.token_generation, &pod_id))
                 {
                     preserved.insert((space.id, row.id));
                     continue;
                 }
-                match tokio::time::timeout(
-                    neha_host::types::BACKGROUND_STEP_TIMEOUT,
-                    offline.secret(&secret_name_for(kind.as_str(), row.id)),
-                )
-                .await
-                {
-                    Ok(Ok(Some(token))) if !token.trim().is_empty() => {
-                        desired.insert(
-                            (space.id, row.id),
-                            DesiredPoll {
-                                kind,
-                                generation: row.token_generation,
-                                pod_id: pod_id.clone(),
-                                external_user_id: row.external_user_id,
-                                base_url: row.base_url,
-                                token,
-                                cursor: row.sync_cursor,
-                                offline: Arc::clone(&offline),
-                            },
-                        );
-                    }
-                    Ok(Ok(_)) => {}
-                    Ok(Err(error)) => {
-                        if self.tasks.get(&(space.id, row.id)).is_some_and(|task| {
-                            poll_task_matches(task, row.token_generation, &pod_id)
-                        }) {
-                            preserved.insert((space.id, row.id));
-                        }
-                        tracing::warn!(
-                            target: "neha::channel",
-                            event = "channel.manager.token_unreadable",
-                            space = %space.id,
-                            connection = %row.id,
-                            error_kind = neha_space::channel::service::secret_error_kind(&error),
-                            "a channel token could not be opened; the connection waits for a re-scan"
-                        );
-                    }
-                    Err(_) => {
-                        if self.tasks.get(&(space.id, row.id)).is_some_and(|task| {
-                            poll_task_matches(task, row.token_generation, &pod_id)
-                        }) {
-                            preserved.insert((space.id, row.id));
-                        }
-                        tracing::warn!(
-                            target: "neha::channel",
-                            event = "channel.manager.token_unreadable",
-                            space = %space.id,
-                            connection = %row.id,
-                            "reading a channel token timed out; the connection waits for a re-scan"
-                        );
-                    }
-                }
+                let Some(token) = self
+                    .load_poll_token(
+                        hosting,
+                        space.id,
+                        &row,
+                        kind,
+                        &pod_id,
+                        now,
+                        &offline,
+                        &mut preserved,
+                    )
+                    .await
+                else {
+                    continue;
+                };
+                desired.insert(
+                    (space.id, row.id),
+                    DesiredPoll {
+                        kind,
+                        generation: row.token_generation,
+                        pod_id: pod_id.clone(),
+                        external_user_id: row.external_user_id,
+                        base_url: row.base_url,
+                        token,
+                        cursor: row.sync_cursor,
+                        has_last_error: row.status != STATUS_PAUSED && row.last_error.is_some(),
+                        offline: Arc::clone(&offline),
+                    },
+                );
             }
         }
         self.finish_reconcile(hosting, &unresolved, &preserved, desired)
             .await;
         Ok(())
+    }
+
+    /// Reads one connection's sealed bot token and resumes an expired pause
+    /// only after the token opens cleanly.
+    ///
+    /// Checking the token before resuming prevents `paused <-> active` UI
+    /// flicker while a master-key or credential problem persists, and
+    /// transitions unrecoverable token failures out of a misleading `active`
+    /// state.
+    #[allow(clippy::too_many_arguments)]
+    async fn load_poll_token(
+        &self,
+        hosting: &Arc<DeploymentRuntime>,
+        space: Id,
+        row: &neha_record_sql::store::StoredChannelConnection,
+        kind: ChannelKind,
+        pod_id: &str,
+        now: i64,
+        offline: &Arc<OfflineSpace>,
+        preserved: &mut HashSet<(Id, Id)>,
+    ) -> Option<String> {
+        let connection = row.id;
+        let generation = row.token_generation;
+        match tokio::time::timeout(
+            neha_host::types::BACKGROUND_STEP_TIMEOUT,
+            offline.secret(&secret_name_for(kind.as_str(), connection)),
+        )
+        .await
+        {
+            Ok(Ok(Some(token))) if !token.trim().is_empty() => {
+                if row.status == STATUS_PAUSED {
+                    match tokio::time::timeout(
+                        neha_host::types::BACKGROUND_STEP_TIMEOUT,
+                        offline.resume_inbound(connection, generation, now),
+                    )
+                    .await
+                    {
+                        Ok(Ok(true)) => {
+                            sync_resumed_open_space(hosting, space, connection, generation).await;
+                        }
+                        Ok(Ok(false)) => return None,
+                        Ok(Err(error)) => {
+                            tracing::warn!(
+                                target: "neha::channel",
+                                event = "channel.manager.status_write_failed",
+                                space = %space,
+                                connection = %connection,
+                                error = %error,
+                                "a paused channel connection could not resume"
+                            );
+                            return None;
+                        }
+                        Err(_) => {
+                            tracing::warn!(
+                                target: "neha::channel",
+                                event = "channel.manager.status_write_failed",
+                                space = %space,
+                                connection = %connection,
+                                "resuming a paused channel connection timed out"
+                            );
+                            return None;
+                        }
+                    }
+                }
+                Some(token)
+            }
+            Ok(Ok(_)) => {
+                tracing::warn!(
+                    target: "neha::channel",
+                    event = "channel.manager.token_unreadable",
+                    space = %space,
+                    connection = %connection,
+                    error_kind = "missing",
+                    "a channel token is missing; the connection requires re-authorization"
+                );
+                if let Err(error) =
+                    mark_reauth_for(hosting, space, connection, generation, offline).await
+                {
+                    tracing::warn!(
+                        target: "neha::channel",
+                        event = "channel.manager.status_write_failed",
+                        space = %space,
+                        connection = %connection,
+                        error = %error,
+                        "a reauthorization status could not be saved"
+                    );
+                }
+                None
+            }
+            Ok(Err(error)) => {
+                let error_kind = neha_space::channel::service::secret_error_kind(&error);
+                tracing::warn!(
+                    target: "neha::channel",
+                    event = "channel.manager.token_unreadable",
+                    space = %space,
+                    connection = %connection,
+                    error_kind,
+                    "a channel token could not be opened"
+                );
+                match error {
+                    SecretsError::MissingMasterKey
+                    | SecretsError::Key
+                    | SecretsError::Kek(_)
+                    | SecretsError::Config(_) => {
+                        if let Err(write_error) = pause_connection_for(
+                            hosting,
+                            space,
+                            connection,
+                            generation,
+                            offline,
+                            ERROR_CREDENTIALS_UNAVAILABLE,
+                        )
+                        .await
+                        {
+                            tracing::warn!(
+                                target: "neha::channel",
+                                event = "channel.manager.status_write_failed",
+                                space = %space,
+                                connection = %connection,
+                                error = %write_error,
+                                "a paused channel status could not be saved"
+                            );
+                        }
+                    }
+                    SecretsError::NotFound | SecretsError::Decrypt | SecretsError::Corrupt => {
+                        if let Err(write_error) =
+                            mark_reauth_for(hosting, space, connection, generation, offline).await
+                        {
+                            tracing::warn!(
+                                target: "neha::channel",
+                                event = "channel.manager.status_write_failed",
+                                space = %space,
+                                connection = %connection,
+                                error = %write_error,
+                                "a reauthorization status could not be saved"
+                            );
+                        }
+                    }
+                    SecretsError::Store(_)
+                    | SecretsError::Io(_)
+                    | SecretsError::Database(_)
+                    | SecretsError::Encrypt => {
+                        if self
+                            .tasks
+                            .get(&(space, connection))
+                            .is_some_and(|task| poll_task_matches(task, generation, pod_id))
+                        {
+                            preserved.insert((space, connection));
+                        }
+                    }
+                }
+                None
+            }
+            Err(_) => {
+                if self
+                    .tasks
+                    .get(&(space, connection))
+                    .is_some_and(|task| poll_task_matches(task, generation, pod_id))
+                {
+                    preserved.insert((space, connection));
+                }
+                tracing::warn!(
+                    target: "neha::channel",
+                    event = "channel.manager.token_unreadable",
+                    space = %space,
+                    connection = %connection,
+                    error_kind = "timeout",
+                    "reading a channel token timed out; the connection will retry"
+                );
+                None
+            }
+        }
     }
 
     /// Stops stale poll tasks and starts the desired ones.
@@ -590,6 +733,7 @@ impl Manager {
                 base_url: next.base_url,
                 token: next.token,
                 cursor: next.cursor,
+                has_last_error: next.has_last_error,
                 offline: next.offline,
                 security: hosting.cp.policy.security.clone(),
                 hosting: Weak::clone(&self.hosting),
@@ -759,6 +903,7 @@ struct PollSpec {
     base_url: String,
     token: String,
     cursor: String,
+    has_last_error: bool,
     offline: Arc<OfflineSpace>,
     security: neha_space::config::SecurityPolicy,
     hosting: Weak<DeploymentRuntime>,
@@ -829,7 +974,7 @@ async fn run_telegram_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>
                 error = %error,
                 "the Telegram egress pool could not be built; the connection is paused"
             );
-            let _ = pause_connection(&spec, "the channel egress pool is unavailable").await;
+            let _ = pause_connection(&spec, ERROR_EGRESS_UNAVAILABLE).await;
             return;
         }
     };
@@ -848,7 +993,7 @@ async fn run_telegram_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>
                 error_kind = channel_error_kind(&error),
                 "a Telegram poller could not build its client; the connection is paused"
             );
-            let _ = pause_connection(&spec, "the channel client could not be built").await;
+            let _ = pause_connection(&spec, ERROR_CLIENT_FAILED).await;
             return;
         }
     };
@@ -872,6 +1017,8 @@ async fn run_telegram_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>
     let mut pending_delivery: std::collections::VecDeque<InboundMessage> =
         std::collections::VecDeque::new();
     let mut failures = 0_usize;
+    let mut upstream_failures = 0_usize;
+    let mut upstream_error_reported = spec.has_last_error;
     let mut claim = tokio::time::interval(CLAIM_INTERVAL);
     claim.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
@@ -995,6 +1142,10 @@ async fn run_telegram_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>
         match outcome {
             Ok(updates) => {
                 failures = 0;
+                upstream_failures = 0;
+                if upstream_error_reported && set_poll_last_error(&spec, None).await {
+                    upstream_error_reported = false;
+                }
                 let now_ms = u64::try_from(now_micros().max(0)).unwrap_or(0) / 1000;
                 for update in updates {
                     let candidate = update.update_id.saturating_add(1);
@@ -1105,6 +1256,23 @@ async fn run_telegram_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>
                     }
                     let delay = poll_backoff(&spec, failures);
                     failures = failures.saturating_add(1);
+                    upstream_failures = upstream_failures.saturating_add(1);
+                    tracing::warn!(
+                        target: "neha::channel",
+                        event = "channel.manager.poll_failed",
+                        space = %spec.space,
+                        connection = %spec.connection,
+                        generation = spec.generation,
+                        error_kind = channel_error_kind(&error),
+                        retry_in_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
+                        "a Telegram channel poll failed; retrying"
+                    );
+                    if upstream_failures >= UPSTREAM_ERROR_THRESHOLD
+                        && !upstream_error_reported
+                        && set_poll_last_error(&spec, Some(ERROR_UPSTREAM_UNREACHABLE)).await
+                    {
+                        upstream_error_reported = true;
+                    }
                     if !wait_with_lease(&mut spec, &mut cancel, delay).await {
                         return;
                     }
@@ -1239,7 +1407,7 @@ async fn run_weixin_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) 
                     error = %error,
                     "the channel egress pool could not be built; the connection is paused"
                 );
-                let _ = pause_connection(&spec, "the channel egress pool is unavailable").await;
+                let _ = pause_connection(&spec, ERROR_EGRESS_UNAVAILABLE).await;
                 return;
             }
         };
@@ -1258,9 +1426,7 @@ async fn run_weixin_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) 
                 error_kind = channel_error_kind(&error),
                 "a channel poller could not build its client; the connection is paused"
             );
-            if let Err(error) =
-                pause_connection(&spec, "the channel client could not be built").await
-            {
+            if let Err(error) = pause_connection(&spec, ERROR_CLIENT_FAILED).await {
                 tracing::warn!(
                     target: "neha::channel",
                     event = "channel.manager.status_write_failed",
@@ -1312,6 +1478,8 @@ async fn run_weixin_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) 
     }
     let mut timeout_ms = longpoll_timeout_ms(None);
     let mut failures = 0_usize;
+    let mut upstream_failures = 0_usize;
+    let mut upstream_error_reported = spec.has_last_error;
     let mut claim = tokio::time::interval(CLAIM_INTERVAL);
     claim.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     loop {
@@ -1368,6 +1536,10 @@ async fn run_weixin_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) 
         match outcome {
             Ok(updates) => {
                 failures = 0;
+                upstream_failures = 0;
+                if upstream_error_reported && set_poll_last_error(&spec, None).await {
+                    upstream_error_reported = false;
+                }
                 tracing::debug!(
                     target: "neha::channel",
                     event = "channel.manager.poll",
@@ -1714,6 +1886,7 @@ async fn run_weixin_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) 
                 PollFailure::Other => {
                     let delay = poll_backoff(&spec, failures);
                     failures = failures.saturating_add(1);
+                    upstream_failures = upstream_failures.saturating_add(1);
                     tracing::warn!(
                         target: "neha::channel",
                         event = "channel.manager.poll_failed",
@@ -1724,6 +1897,12 @@ async fn run_weixin_poll(mut spec: PollSpec, mut cancel: watch::Receiver<bool>) 
                         retry_in_ms = u64::try_from(delay.as_millis()).unwrap_or(u64::MAX),
                         "a channel poll failed; retrying"
                     );
+                    if upstream_failures >= UPSTREAM_ERROR_THRESHOLD
+                        && !upstream_error_reported
+                        && set_poll_last_error(&spec, Some(ERROR_UPSTREAM_UNREACHABLE)).await
+                    {
+                        upstream_error_reported = true;
+                    }
                     if !wait_with_lease(&mut spec, &mut cancel, delay).await {
                         return;
                     }
@@ -1939,11 +2118,39 @@ fn media_kind_label(kind: MediaKind) -> &'static str {
 
 /// Records that the token was retired, unless a newer login replaced it.
 async fn mark_reauth(spec: &PollSpec) -> Result<(), String> {
-    let written = store_step(spec.offline.set_status(
+    let Some(hosting) = spec.hosting.upgrade() else {
+        let _ = store_step(spec.offline.set_status(
+            spec.connection,
+            spec.generation,
+            STATUS_REAUTH_REQUIRED,
+            Some(ERROR_STALE_TOKEN),
+            None,
+        ))
+        .await?;
+        return Ok(());
+    };
+    mark_reauth_for(
+        &hosting,
+        spec.space,
         spec.connection,
         spec.generation,
+        &spec.offline,
+    )
+    .await
+}
+
+async fn mark_reauth_for(
+    hosting: &Arc<DeploymentRuntime>,
+    space: Id,
+    connection: Id,
+    generation: i64,
+    offline: &OfflineSpace,
+) -> Result<(), String> {
+    let written = store_step(offline.set_status(
+        connection,
+        generation,
         STATUS_REAUTH_REQUIRED,
-        Some("stale token"),
+        Some(ERROR_STALE_TOKEN),
         None,
     ))
     .await?;
@@ -1952,35 +2159,57 @@ async fn mark_reauth(spec: &PollSpec) -> Result<(), String> {
     }
     // The open runtime keeps its own readable copy for outbound delivery; the
     // database write alone would leave it delivering a token WeChat retired.
-    if let Some(hosting) = spec.hosting.upgrade() {
-        let server = hosting
-            .spaces
-            .read()
-            .await
-            .get(&spec.space)
-            .map(|runtime| std::sync::Arc::clone(&runtime.server));
-        if let Some(server) = server
-            && server.channels.ensure_loaded().await.is_ok()
-            && server
-                .channels
-                .connection(spec.connection)
-                .is_some_and(|connection| connection.token_generation == spec.generation)
-        {
-            server
-                .channels
-                .mark_reauthorization(spec.connection, spec.generation, "stale token")
-                .await;
-        }
+    let server = hosting
+        .spaces
+        .read()
+        .await
+        .get(&space)
+        .map(|runtime| std::sync::Arc::clone(&runtime.server));
+    if let Some(server) = server {
+        server
+            .channels
+            .sync_reauthorization_in_memory(connection, generation, ERROR_STALE_TOKEN);
     }
     Ok(())
 }
 
 /// Pauses one connection that cannot currently deliver.
 async fn pause_connection(spec: &PollSpec, reason: &str) -> Result<(), String> {
-    let until = now_micros().saturating_add(CLIENT_PAUSE_US);
-    let written = store_step(spec.offline.set_status(
+    let Some(hosting) = spec.hosting.upgrade() else {
+        let until = now_micros().saturating_add(CLIENT_PAUSE_US);
+        let _ = store_step(spec.offline.set_status(
+            spec.connection,
+            spec.generation,
+            STATUS_PAUSED,
+            Some(reason),
+            Some(until),
+        ))
+        .await?;
+        return Ok(());
+    };
+    pause_connection_for(
+        &hosting,
+        spec.space,
         spec.connection,
         spec.generation,
+        &spec.offline,
+        reason,
+    )
+    .await
+}
+
+async fn pause_connection_for(
+    hosting: &Arc<DeploymentRuntime>,
+    space: Id,
+    connection: Id,
+    generation: i64,
+    offline: &OfflineSpace,
+    reason: &str,
+) -> Result<(), String> {
+    let until = now_micros().saturating_add(CLIENT_PAUSE_US);
+    let written = store_step(offline.set_status(
+        connection,
+        generation,
         STATUS_PAUSED,
         Some(reason),
         Some(until),
@@ -1989,6 +2218,33 @@ async fn pause_connection(spec: &PollSpec, reason: &str) -> Result<(), String> {
     if !written {
         return Ok(());
     }
+    let server = hosting
+        .spaces
+        .read()
+        .await
+        .get(&space)
+        .map(|runtime| std::sync::Arc::clone(&runtime.server));
+    if let Some(server) = server {
+        server
+            .channels
+            .sync_paused_in_memory(connection, generation, reason, until);
+    }
+    Ok(())
+}
+
+/// Writes or clears `last_error` for an active polled connection and mirrors
+/// the update into any open Space runtime on this Pod.
+async fn set_poll_last_error(spec: &PollSpec, last_error: Option<&str>) -> bool {
+    let Ok(true) = store_step(spec.offline.set_last_error(
+        spec.connection,
+        spec.generation,
+        &spec.pod_id,
+        last_error,
+    ))
+    .await
+    else {
+        return false;
+    };
     if let Some(hosting) = spec.hosting.upgrade() {
         let server = hosting
             .spaces
@@ -1997,14 +2253,34 @@ async fn pause_connection(spec: &PollSpec, reason: &str) -> Result<(), String> {
             .get(&spec.space)
             .map(|runtime| std::sync::Arc::clone(&runtime.server));
         if let Some(server) = server {
-            let _ = server.channels.ensure_loaded().await;
             server
                 .channels
-                .mark_paused(spec.connection, spec.generation, reason, until)
-                .await;
+                .sync_last_error_in_memory(spec.connection, spec.generation, last_error);
         }
     }
-    Ok(())
+    true
+}
+
+/// Mirrors a durable `paused -> active` resume into an open Space runtime on
+/// this Pod so `GET /api/channels` reflects recovery without waiting for a
+/// separate cache reload.
+async fn sync_resumed_open_space(
+    hosting: &Arc<DeploymentRuntime>,
+    space: Id,
+    connection: Id,
+    generation: i64,
+) {
+    let server = hosting
+        .spaces
+        .read()
+        .await
+        .get(&space)
+        .map(|runtime| std::sync::Arc::clone(&runtime.server));
+    if let Some(server) = server {
+        server
+            .channels
+            .sync_resumed_in_memory(connection, generation);
+    }
 }
 
 /// Returns whether a route error leaves the Owner's commit unknown.
@@ -3085,6 +3361,7 @@ mod tests {
             base_url,
             token: "mock-bot-token".to_owned(),
             cursor: "cursor-0".to_owned(),
+            has_last_error: false,
             offline: Arc::clone(&offline),
             security: hosting.cp.policy.security.clone(),
             hosting: Arc::downgrade(&hosting),
@@ -3217,6 +3494,7 @@ mod tests {
                 base_url: String::new(),
                 token: String::new(),
                 cursor: String::new(),
+                has_last_error: false,
                 offline,
                 security: hosting.cp.policy.security.clone(),
                 hosting: Arc::downgrade(&hosting),
@@ -3259,5 +3537,427 @@ mod tests {
                 .await
                 .unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn reconcile_pauses_missing_master_key_without_flicker_and_auto_recovers() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let store = HostStore::open(directory.path())
+            .await
+            .expect("the Host store");
+        let hosting = Hosting::for_test(
+            Config {
+                root: directory.path().to_path_buf(),
+                storage: Storage::Local,
+                domain: "localhost".to_owned(),
+                origin: "http://localhost".to_owned(),
+                external_origin: None,
+                ui: None,
+                multi_space: false,
+                worker_config: None,
+                mailer: None,
+            },
+            store,
+        );
+        let owner = hosting
+            .cp
+            .store()
+            .create_account("channel-owner@example.com", "Owner", "unused", true, 1)
+            .await
+            .expect("the Owner Account");
+        let space = hosting
+            .cp
+            .store()
+            .insert_space(Id::new(), "channel-missing-key", "Channel Space", owner.id)
+            .await
+            .expect("a Space");
+        hosting
+            .cp
+            .spaces()
+            .activate_space(space.id)
+            .await
+            .expect("the Space is active");
+        let runtime = hosting
+            .open_runtime(&space.address)
+            .await
+            .expect("the Space opens");
+        let user = {
+            let state = neha_space::server::test_support::state(&runtime.server);
+            let state = state.read().expect("the Space state");
+            *state.users.keys().next().expect("the Space has a User")
+        };
+        let connection = Id::new();
+        let secret_name = neha_space::channel::secret_name_for("weixin", connection);
+        neha_space::server::test_support::secrets_for_test(&runtime.server)
+            .store_named_secret(&secret_name, b"wx-token-123")
+            .await
+            .expect("stored secret");
+        let now = super::now_micros();
+        runtime
+            .server
+            .store
+            .record()
+            .save_channel_connection(neha_record_sql::store::StoredChannelConnection {
+                id: connection,
+                user_id: user,
+                channel_kind: "weixin".to_owned(),
+                target_bot_id: None,
+                external_bot_id: "bot@im.bot".to_owned(),
+                external_user_id: "user@im.wechat".to_owned(),
+                base_url: "http://127.0.0.1:1".to_owned(),
+                sync_cursor: String::new(),
+                last_context_token: String::new(),
+                last_inbound_at: None,
+                sync_mode: "smart".to_owned(),
+                status: super::STATUS_ACTIVE.to_owned(),
+                token_generation: 1,
+                paused_until: None,
+                last_error: None,
+                poller_pod_id: None,
+                poller_lease_until: None,
+                created_at: now,
+                updated_at: now,
+            })
+            .await
+            .expect("saved connection");
+        drop(runtime);
+        hosting.stop_space_runtime(space.id).await;
+        let space_path = hosting.space_path(space.id);
+
+        // Remove master.key to simulate an unreadable master key.
+        let master_key_path = space_path.join("secrets/master.key");
+        let saved_master_key = std::fs::read(&master_key_path).expect("saved master key");
+        std::fs::remove_file(&master_key_path).expect("removed master key");
+
+        let mut manager = Manager::new(Arc::downgrade(&hosting));
+        manager.reconcile(&hosting).await.expect("first reconcile");
+        assert!(
+            manager.tasks.is_empty(),
+            "poller must not start without key"
+        );
+
+        let offline = hosting.offline_space(space.id).await.unwrap();
+        let row = offline.connection(connection).await.unwrap().unwrap();
+        assert_eq!(row.status, super::STATUS_PAUSED);
+        assert_eq!(
+            row.last_error.as_deref(),
+            Some(super::ERROR_CREDENTIALS_UNAVAILABLE)
+        );
+        assert!(row.paused_until.is_some());
+
+        // Expire paused_until while master.key is still absent: row must stay
+        // paused (zero paused->active flicker) and push paused_until forward.
+        offline
+            .set_status(
+                connection,
+                1,
+                super::STATUS_PAUSED,
+                Some(super::ERROR_CREDENTIALS_UNAVAILABLE),
+                Some(1),
+            )
+            .await
+            .unwrap();
+        manager.reconcile(&hosting).await.expect("second reconcile");
+        assert!(manager.tasks.is_empty());
+        let still_paused = offline.connection(connection).await.unwrap().unwrap();
+        assert_eq!(still_paused.status, super::STATUS_PAUSED);
+        assert_eq!(
+            still_paused.last_error.as_deref(),
+            Some(super::ERROR_CREDENTIALS_UNAVAILABLE)
+        );
+        assert!(still_paused.paused_until.is_some_and(|until| until > 1));
+
+        // Restore master.key and expire pause: reconcile auto-recovers to active
+        // and starts the poller.
+        std::fs::write(&master_key_path, saved_master_key).expect("restored master key");
+        offline
+            .set_status(
+                connection,
+                1,
+                super::STATUS_PAUSED,
+                Some(super::ERROR_CREDENTIALS_UNAVAILABLE),
+                Some(1),
+            )
+            .await
+            .unwrap();
+        manager
+            .reconcile(&hosting)
+            .await
+            .expect("recovery reconcile");
+        let recovered = offline.connection(connection).await.unwrap().unwrap();
+        assert_eq!(recovered.status, super::STATUS_ACTIVE);
+        assert_eq!(recovered.last_error, None);
+        assert_eq!(recovered.paused_until, None);
+        assert!(manager.tasks.contains_key(&(space.id, connection)));
+
+        manager.stop_all().await;
+    }
+
+    #[tokio::test]
+    async fn reconcile_marks_missing_token_secret_reauth_required() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let store = HostStore::open(directory.path())
+            .await
+            .expect("the Host store");
+        let hosting = Hosting::for_test(
+            Config {
+                root: directory.path().to_path_buf(),
+                storage: Storage::Local,
+                domain: "localhost".to_owned(),
+                origin: "http://localhost".to_owned(),
+                external_origin: None,
+                ui: None,
+                multi_space: false,
+                worker_config: None,
+                mailer: None,
+            },
+            store,
+        );
+        let owner = hosting
+            .cp
+            .store()
+            .create_account("channel-owner@example.com", "Owner", "unused", true, 1)
+            .await
+            .expect("the Owner Account");
+        let space = hosting
+            .cp
+            .store()
+            .insert_space(
+                Id::new(),
+                "channel-missing-token",
+                "Channel Space",
+                owner.id,
+            )
+            .await
+            .expect("a Space");
+        hosting
+            .cp
+            .spaces()
+            .activate_space(space.id)
+            .await
+            .expect("the Space is active");
+        let runtime = hosting
+            .open_runtime(&space.address)
+            .await
+            .expect("the Space opens");
+        let user = {
+            let state = neha_space::server::test_support::state(&runtime.server);
+            let state = state.read().expect("the Space state");
+            *state.users.keys().next().expect("the Space has a User")
+        };
+        let connection = Id::new();
+        let now = super::now_micros();
+        runtime
+            .server
+            .store
+            .record()
+            .save_channel_connection(neha_record_sql::store::StoredChannelConnection {
+                id: connection,
+                user_id: user,
+                channel_kind: "weixin".to_owned(),
+                target_bot_id: None,
+                external_bot_id: "bot@im.bot".to_owned(),
+                external_user_id: "user@im.wechat".to_owned(),
+                base_url: "http://127.0.0.1:1".to_owned(),
+                sync_cursor: String::new(),
+                last_context_token: String::new(),
+                last_inbound_at: None,
+                sync_mode: "smart".to_owned(),
+                status: super::STATUS_ACTIVE.to_owned(),
+                token_generation: 1,
+                paused_until: None,
+                last_error: None,
+                poller_pod_id: None,
+                poller_lease_until: None,
+                created_at: now,
+                updated_at: now,
+            })
+            .await
+            .expect("saved connection");
+        drop(runtime);
+        hosting.stop_space_runtime(space.id).await;
+
+        let mut manager = Manager::new(Arc::downgrade(&hosting));
+        manager.reconcile(&hosting).await.expect("reconcile");
+        assert!(manager.tasks.is_empty());
+
+        let offline = hosting.offline_space(space.id).await.unwrap();
+        let row = offline.connection(connection).await.unwrap().unwrap();
+        assert_eq!(row.status, super::STATUS_REAUTH_REQUIRED);
+        assert_eq!(row.last_error.as_deref(), Some(super::ERROR_STALE_TOKEN));
+    }
+
+    #[tokio::test]
+    async fn sustained_upstream_poll_failures_surface_and_clear_on_recovery() {
+        let directory = tempfile::tempdir().expect("a temporary directory");
+        let store = HostStore::open(directory.path())
+            .await
+            .expect("the Host store");
+        let hosting = Hosting::for_test(
+            Config {
+                root: directory.path().to_path_buf(),
+                storage: Storage::Local,
+                domain: "localhost".to_owned(),
+                origin: "http://localhost".to_owned(),
+                external_origin: None,
+                ui: None,
+                multi_space: false,
+                worker_config: None,
+                mailer: None,
+            },
+            store,
+        );
+        let owner = hosting
+            .cp
+            .store()
+            .create_account("channel-owner@example.com", "Owner", "unused", true, 1)
+            .await
+            .expect("the Owner Account");
+        let space = hosting
+            .cp
+            .store()
+            .insert_space(Id::new(), "channel-upstream", "Channel Space", owner.id)
+            .await
+            .expect("a Space");
+        hosting
+            .cp
+            .spaces()
+            .activate_space(space.id)
+            .await
+            .expect("the Space is active");
+        let runtime = hosting
+            .open_runtime(&space.address)
+            .await
+            .expect("the Space opens");
+        let user = {
+            let state = neha_space::server::test_support::state(&runtime.server);
+            let state = state.read().expect("the Space state");
+            *state.users.keys().next().expect("the Space has a User")
+        };
+        let connection = Id::new();
+        let now = super::now_micros();
+        runtime
+            .server
+            .store
+            .record()
+            .save_channel_connection(neha_record_sql::store::StoredChannelConnection {
+                id: connection,
+                user_id: user,
+                channel_kind: "weixin".to_owned(),
+                target_bot_id: None,
+                external_bot_id: "bot@im.bot".to_owned(),
+                external_user_id: "user@im.wechat".to_owned(),
+                base_url: "http://127.0.0.1:1".to_owned(),
+                sync_cursor: "cursor-0".to_owned(),
+                last_context_token: String::new(),
+                last_inbound_at: None,
+                sync_mode: "smart".to_owned(),
+                status: super::STATUS_ACTIVE.to_owned(),
+                token_generation: 1,
+                paused_until: None,
+                last_error: None,
+                poller_pod_id: None,
+                poller_lease_until: None,
+                created_at: now,
+                updated_at: now,
+            })
+            .await
+            .expect("saved connection");
+        drop(runtime);
+        hosting.stop_space_runtime(space.id).await;
+
+        struct FlakyIlink {
+            calls: AtomicU64,
+            recover: watch::Receiver<bool>,
+        }
+        let (recover_tx, recover_rx) = watch::channel(false);
+        let flaky = Arc::new(FlakyIlink {
+            calls: AtomicU64::new(0),
+            recover: recover_rx,
+        });
+        let router = axum::Router::new()
+            .fallback(
+                |axum::extract::State(state): axum::extract::State<Arc<FlakyIlink>>| async move {
+                    use axum::response::IntoResponse as _;
+                    let n = state.calls.fetch_add(1, Ordering::SeqCst) + 1;
+                    if n <= super::UPSTREAM_ERROR_THRESHOLD as u64 {
+                        return axum::http::StatusCode::BAD_GATEWAY.into_response();
+                    }
+                    let mut rx = state.recover.clone();
+                    let _ = rx.wait_for(|&ready| ready).await;
+                    axum::Json(serde_json::json!({
+                        "ret": 0,
+                        "msgs": [],
+                        "get_updates_buf": "cursor-1",
+                        "longpolling_timeout_ms": 50,
+                    }))
+                    .into_response()
+                },
+            )
+            .with_state(Arc::clone(&flaky));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("mock listener");
+        let base_url = format!("http://{}", listener.local_addr().unwrap());
+        let server_task = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+
+        let offline = hosting.offline_space(space.id).await.unwrap();
+        let (cancel, cancel_rx) = watch::channel(false);
+        let spec = PollSpec {
+            space: space.id,
+            connection,
+            kind: neha_channel::ChannelKind::Weixin,
+            generation: 1,
+            external_user_id: "user@im.wechat".to_owned(),
+            base_url,
+            token: "mock-token".to_owned(),
+            cursor: "cursor-0".to_owned(),
+            has_last_error: false,
+            offline: Arc::clone(&offline),
+            security: hosting.cp.policy.security.clone(),
+            hosting: Arc::downgrade(&hosting),
+            pod_id: "local".to_owned(),
+            backoff_override: Some(Duration::from_millis(5)),
+        };
+        let poll_task = tokio::spawn(super::run_poll(spec, cancel_rx));
+
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let row = offline.connection(connection).await.unwrap().unwrap();
+            if row.last_error.as_deref() == Some(super::ERROR_UPSTREAM_UNREACHABLE) {
+                assert_eq!(row.status, super::STATUS_ACTIVE);
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "expected upstream_unreachable after {} failures, got {:?}",
+                super::UPSTREAM_ERROR_THRESHOLD,
+                row.last_error
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        // Release recovery response and verify last_error clears automatically.
+        let _ = recover_tx.send(true);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
+        loop {
+            let row = offline.connection(connection).await.unwrap().unwrap();
+            if row.last_error.is_none() && row.sync_cursor == "cursor-1" {
+                assert_eq!(row.status, super::STATUS_ACTIVE);
+                break;
+            }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "expected last_error to clear on recovery, got {:?}",
+                row.last_error
+            );
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+
+        let _ = cancel.send(true);
+        let _ = tokio::time::timeout(Duration::from_secs(5), poll_task).await;
+        server_task.abort();
     }
 }

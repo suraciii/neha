@@ -46,6 +46,7 @@ export {
   randomBotColour,
 } from "./botColour";
 export { compareBotIds, orderBots } from "./botOrder";
+export { activeChannelError, effectiveChannelStatus } from "./channelStatus";
 export {
   CN_DIRECT_VENDOR_IDS,
   normalizeVendorTerm,

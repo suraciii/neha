@@ -16,6 +16,7 @@ import { BotPictureDialog } from "@/entities/bot";
 import type { Bot, BotAccess, ChannelSummary, ThinkingLevel } from "@/shared/api";
 import { api } from "@/shared/http";
 import { t } from "@/shared/i18n";
+import { effectiveChannelStatus } from "@/shared/lib/domain";
 import { openShortcutLayer } from "@/shared/lib/interaction";
 import ActionMenu, { type ActionMenuItem } from "@/shared/ui/ActionMenu";
 import Avatar from "@/shared/ui/Avatar";
@@ -242,9 +243,10 @@ export default function BotPanel(props: BotPanelPorts) {
                   (channel.target_bot_id === bot || (primary && channel.target_follows_primary)),
               )
             : [];
-          const attention = matching.find(
-            (channel) => channel.status === "reauth_required" || channel.status === "paused",
-          );
+          const attention = matching.find((channel) => {
+            const status = effectiveChannelStatus(channel);
+            return status === "reauth_required" || status === "paused";
+          });
           setChannelState(attention ?? matching[0] ?? null);
           setConnectedChannels(matching);
         })
@@ -263,14 +265,15 @@ export default function BotPanel(props: BotPanelPorts) {
   const channelRowText = () => {
     const current = channelState();
     if (current === null) return t("bot.settings.channels.connect");
+    const status = effectiveChannelStatus(current);
     const names =
-      current.status === "active"
+      status === "active"
         ? (["weixin", "telegram"] as const)
             .filter((kind) => connectedChannels().some((channel) => channel.kind === kind))
             .map(channelName)
             .join(" · ")
         : "";
-    return channelStateLabel(current.status, names || channelName(current.kind));
+    return channelStateLabel(status, names || channelName(current.kind));
   };
   // The reading voice is a device preference, not a Bot field: any reader's
   // choice stays in this browser and never travels through bot_update. Which

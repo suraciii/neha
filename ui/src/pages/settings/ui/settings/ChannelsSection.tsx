@@ -10,6 +10,7 @@ import type {
 } from "@/shared/api";
 import { api } from "@/shared/http";
 import { type MessageKey, t } from "@/shared/i18n";
+import { activeChannelError, effectiveChannelStatus } from "@/shared/lib/domain";
 import { openShortcutLayer } from "@/shared/lib/interaction";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
@@ -52,16 +53,42 @@ interface TelegramPair {
 type ActiveAuth = WeixinScan | TelegramPair;
 
 function pillOf(connection: ChannelSummary): { label: string; state: PillState } {
-  if (connection.status === "reauth_required") {
+  const status = effectiveChannelStatus(connection);
+  if (status === "reauth_required") {
     return { label: t("settings.channels.state.reauth"), state: "attention" };
   }
-  if (connection.status === "disabled") {
+  if (status === "disabled") {
     return { label: t("settings.channels.state.disabled"), state: "idle" };
   }
-  if (connection.status === "paused") {
+  if (status === "paused") {
     return { label: t("settings.channels.state.paused"), state: "attention" };
   }
   return { label: t("settings.channels.state.connected"), state: "connected" };
+}
+
+function channelErrorText(kind: ChannelKindId, raw: string): string {
+  const code = raw.trim();
+  const channel =
+    kind === "telegram" ? t("bot.settings.channels.telegram") : t("bot.settings.channels.weixin");
+  switch (code) {
+    case "credentials_unavailable":
+      return t("settings.channels.lastError.credentialsUnavailable");
+    case "upstream_unreachable":
+      return t("settings.channels.lastError.upstreamUnreachable", { channel });
+    case "stale_token":
+    case "stale token":
+      return t("settings.channels.lastError.staleToken");
+    case "egress_unavailable":
+    case "client_failed":
+    case "the channel egress pool is unavailable":
+    case "the channel client could not be built":
+      return t("settings.channels.lastError.blocked");
+    case "rate_limited":
+    case "rate limited":
+      return t("settings.channels.lastError.rateLimited", { channel });
+    default:
+      return t("settings.channels.lastError", { message: raw });
+  }
 }
 
 function isChannelOnly(mode: string): boolean {
@@ -83,7 +110,7 @@ function qrLifetimeMs(seconds: number): number {
 
 function windowNoticeOf(connection: ChannelSummary): "first" | "asleep" | null {
   if (connection.kind !== "weixin") return null;
-  if (connection.status !== "active") return null;
+  if (effectiveChannelStatus(connection) !== "active") return null;
   if (connection.last_inbound_at === null) return "first";
   return connection.proactive_window_active ? null : "asleep";
 }
@@ -881,11 +908,11 @@ export default function ChannelsSection(props: {
                             )}
                           </Show>
 
-                          <Show when={current().last_error}>
+                          <Show when={activeChannelError(current())}>
                             {(message) => (
-                              <div class="row">
+                              <div class="row" role="status">
                                 <span class="row__meta">
-                                  {t("settings.channels.lastError", { message: message() })}
+                                  {channelErrorText("weixin", message())}
                                 </span>
                               </div>
                             )}
@@ -989,11 +1016,11 @@ export default function ChannelsSection(props: {
                               />
                             </div>
 
-                            <Show when={current().last_error}>
+                            <Show when={activeChannelError(current())}>
                               {(message) => (
-                                <div class="row">
+                                <div class="row" role="status">
                                   <span class="row__meta">
-                                    {t("settings.channels.lastError", { message: message() })}
+                                    {channelErrorText("telegram", message())}
                                   </span>
                                 </div>
                               )}

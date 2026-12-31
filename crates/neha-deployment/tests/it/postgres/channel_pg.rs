@@ -1345,3 +1345,131 @@ async fn postgres_a_rejoined_space_pod_stops_polling_under_the_old_identity() {
     pool.close().await;
     drop_test_schema(&database_url, &schema).await.unwrap();
 }
+
+/// Regression test for Standalone + PostgreSQL without `NEHA_KEK`: the Space
+/// keeps its master key on local disk (`secrets/master.key`, `space_master_keys`
+/// empty), and the background channel poller MUST open the bot token read-only
+/// from disk, claim the poller lease, and deliver inbound WeChat messages.
+#[tokio::test]
+async fn postgres_standalone_without_kek_polls_channel_and_delivers_messages() {
+    init_test_tracing();
+    let Some(database_url) = pg_test::test_database_url() else {
+        eprintln!("skipping PostgreSQL standalone channel test: NEHA_TEST_DATABASE_URL is not set");
+        return;
+    };
+    let (ilink, mock_server, api_base) = start_mock_ilink().await;
+    let (pool, schema) = pg_test::test_pool_isolated(&database_url).await.unwrap();
+    let admin = pg_test::test_admin_pool(&database_url, &schema)
+        .await
+        .unwrap();
+    let control = pg_test::control_pool_from(&pool).await.unwrap();
+
+    let directory = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(directory.path()).expect("the Standalone directory");
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("a Standalone listener");
+    let base = format!("http://{}", listener.local_addr().expect("a local address"));
+    let running = Hosting::start_standalone_postgres_for_test_with_channels(
+        Config {
+            root: directory.path().to_path_buf(),
+            storage: Storage::Local,
+            domain: DOMAIN.to_owned(),
+            origin: ORIGIN.to_owned(),
+            external_origin: None,
+            ui: None,
+            multi_space: true,
+            worker_config: None,
+            mailer: None,
+        },
+        listener,
+        (*pool).clone(),
+        control.clone(),
+        [1; 32],
+        None,
+        channel_config(true, &api_base),
+    )
+    .await
+    .expect("the Standalone PostgreSQL deployment starts");
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .tls_certs_only(std::iter::empty())
+        .build()
+        .expect("a client");
+    let pod = Pod {
+        directory,
+        running,
+        base,
+        client,
+    };
+
+    let host_cookie = setup_host(&pod).await;
+    let space = create_space(&pod, &host_cookie).await;
+    let server = pod
+        .running
+        .open_runtime_for_test(&space.address)
+        .await
+        .expect("Standalone opens the Space");
+    create_primary_bot(&server).await;
+    drop(server);
+
+    // Confirm this Space is genuinely unenveloped (disk master.key, empty space_master_keys).
+    let master_key_path = pod
+        .directory
+        .path()
+        .join("spaces")
+        .join(space.id.to_string())
+        .join("secrets/master.key");
+    assert!(
+        master_key_path.exists(),
+        "Standalone without KEK stores master.key on local disk"
+    );
+    let enveloped_rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM space_master_keys")
+        .fetch_one(&admin)
+        .await
+        .expect("space_master_keys count");
+    assert_eq!(enveloped_rows, 0);
+
+    let cookie = enter_space(&pod, &pod, &space, &host_cookie).await;
+    let connection = bind_channel(&pod, &space, &cookie).await;
+    let pod_id = pod.pod_id().expect("Standalone Pod id");
+    let claimed = wait_for(
+        || async {
+            connection_row(&admin, connection)
+                .await
+                .ok()
+                .flatten()
+                .filter(|row| row.poller_pod_id.as_deref() == Some(pod_id.as_str()))
+        },
+        WAIT,
+    )
+    .await
+    .expect("Standalone without KEK must claim the channel poller lease");
+    assert!(claimed.poller_lease_until.is_some_and(|until| until > 0));
+
+    // Deliver an inbound WeChat message and confirm the Space processes it
+    // and replies end-to-end.
+    ilink.push_help("wx-standalone-msg-1", 1);
+    let replied = wait_for(
+        || async {
+            let texts = ilink.sent_texts();
+            (!texts.is_empty()).then_some(texts)
+        },
+        WAIT,
+    )
+    .await
+    .expect("Standalone poller must deliver inbound WeChat messages and reply");
+    assert!(!replied.is_empty());
+    let delivered = connection_row(&admin, connection)
+        .await
+        .unwrap()
+        .expect("connection row");
+    assert!(delivered.last_inbound_at.is_some());
+
+    mock_server.abort();
+    pod.shutdown().await;
+    control.close().await;
+    admin.close().await;
+    pool.close().await;
+    drop_test_schema(&database_url, &schema).await.unwrap();
+}

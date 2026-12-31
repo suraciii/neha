@@ -119,51 +119,14 @@ impl Manager {
             ) {
                 continue;
             }
-            if status == STATUS_PAUSED {
-                let Some(offline) = self
-                    .offline_space_for(hosting, space, &mut unresolved)
-                    .await
-                else {
-                    continue;
-                };
-                match tokio::time::timeout(
-                    neha_host::types::BACKGROUND_STEP_TIMEOUT,
-                    offline.resume_inbound(connection, token_generation, now),
-                )
-                .await
-                {
-                    Ok(Ok(true)) => {}
-                    Ok(Ok(false)) => continue,
-                    Ok(Err(error)) => {
-                        tracing::warn!(
-                            target: "neha::channel",
-                            event = "channel.manager.status_write_failed",
-                            space = %space,
-                            connection = %connection,
-                            error = %error,
-                            "a paused channel connection could not resume"
-                        );
-                        continue;
-                    }
-                    Err(_) => {
-                        tracing::warn!(
-                            target: "neha::channel",
-                            event = "channel.manager.status_write_failed",
-                            space = %space,
-                            connection = %connection,
-                            "resuming a paused channel connection timed out"
-                        );
-                        continue;
-                    }
-                }
-            }
             // An already-running poll task whose token generation and Pod
             // identity still match the row needs no Space transaction or
             // fresh secret read: its token is unchanged.
-            if self
-                .tasks
-                .get(&(space, connection))
-                .is_some_and(|task| poll_task_matches(task, token_generation, &pod_id))
+            if status != STATUS_PAUSED
+                && self
+                    .tasks
+                    .get(&(space, connection))
+                    .is_some_and(|task| poll_task_matches(task, token_generation, &pod_id))
             {
                 preserved.insert((space, connection));
                 continue;
@@ -212,62 +175,41 @@ impl Manager {
             if !kind_enabled(hosting, kind) {
                 continue;
             }
-            match tokio::time::timeout(
-                neha_host::types::BACKGROUND_STEP_TIMEOUT,
-                offline.secret(&secret_name_for(kind.as_str(), connection)),
-            )
-            .await
-            {
-                Ok(Ok(Some(token))) if !token.trim().is_empty() => {
-                    desired.insert(
-                        (space, connection),
-                        DesiredPoll {
-                            kind,
-                            generation: row.token_generation,
-                            pod_id: pod_id.clone(),
-                            external_user_id: row.external_user_id,
-                            base_url: row.base_url,
-                            token,
-                            cursor: row.sync_cursor,
-                            offline: Arc::clone(&offline),
-                        },
-                    );
-                }
-                Ok(Ok(_)) => {}
-                Ok(Err(error)) => {
-                    if self
-                        .tasks
-                        .get(&(space, connection))
-                        .is_some_and(|task| poll_task_matches(task, row.token_generation, &pod_id))
-                    {
-                        preserved.insert((space, connection));
-                    }
-                    tracing::warn!(
-                        target: "neha::channel",
-                        event = "channel.manager.token_unreadable",
-                        space = %space,
-                        connection = %connection,
-                        error_kind = neha_space::channel::service::secret_error_kind(&error),
-                        "a channel token could not be opened; the connection waits for a re-scan"
-                    );
-                }
-                Err(_) => {
-                    if self
-                        .tasks
-                        .get(&(space, connection))
-                        .is_some_and(|task| poll_task_matches(task, row.token_generation, &pod_id))
-                    {
-                        preserved.insert((space, connection));
-                    }
-                    tracing::warn!(
-                        target: "neha::channel",
-                        event = "channel.manager.token_unreadable",
-                        space = %space,
-                        connection = %connection,
-                        "reading a channel token timed out; the connection waits for a re-scan"
-                    );
-                }
+            // Re-check pollability against the freshly loaded row: the
+            // connection may have been disabled or marked reauth_required
+            // between the cross-Space candidate scan and this read.
+            if !super::pollable(&row.status, row.paused_until, now) {
+                continue;
             }
+            let Some(token) = self
+                .load_poll_token(
+                    hosting,
+                    space,
+                    &row,
+                    kind,
+                    &pod_id,
+                    now,
+                    &offline,
+                    &mut preserved,
+                )
+                .await
+            else {
+                continue;
+            };
+            desired.insert(
+                (space, connection),
+                DesiredPoll {
+                    kind,
+                    generation: row.token_generation,
+                    pod_id: pod_id.clone(),
+                    external_user_id: row.external_user_id,
+                    base_url: row.base_url,
+                    token,
+                    cursor: row.sync_cursor,
+                    has_last_error: row.status != STATUS_PAUSED && row.last_error.is_some(),
+                    offline: Arc::clone(&offline),
+                },
+            );
         }
         self.finish_reconcile(hosting, &unresolved, &preserved, desired)
             .await;
@@ -594,14 +536,17 @@ impl DeploymentRuntime {
     /// Returns the offline backend for one Space, from the deployment's pools.
     pub(super) async fn offline_backend(&self, space: Id) -> Result<OfflineBackend, String> {
         if let ClusterPool::Postgres(pool) = &self.cp.cluster_pool {
-            // A PostgreSQL Space keeps every channel row and every sealed
-            // secret in the shared pools, so the offline handle needs no home
-            // directory. Resolving one would make a stateless Host Pod write
-            // to its disk (and fail on a read-only root) just to revoke a
-            // credential.
+            // Cluster Pods (including stateless Host Pods on a read-only root)
+            // keep every master key sealed under `NEHA_KEK` in PostgreSQL and
+            // must never touch local disk. Standalone PostgreSQL deployments
+            // may keep `secrets/master.key` under the local Space directory
+            // without a KEK; passing the path read-only avoids `Home::resolve`
+            // creating directories.
+            let local_root = (!self.placement.is_cluster()).then(|| self.space_path(space));
             return Ok(OfflineBackend::Postgres {
                 pool: pool.clone(),
                 space,
+                local_root,
             });
         }
         let home = Home::resolve(self.space_path(space)).map_err(|error| error.to_string())?;
