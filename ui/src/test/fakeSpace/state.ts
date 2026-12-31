@@ -8,6 +8,7 @@ import type {
   PageCardReference,
   PageView,
   RecordEvent,
+  ResolvedEntity,
   SubscriptionHandlers,
 } from "@/shared/api";
 import { automationState, resetAutomations } from "./automations";
@@ -82,6 +83,9 @@ function createFakeSpaceState(
     ...pluginsState(),
     ...workspaceState(),
     ...preferencesState(),
+    // Entity links resolve through `entity_resolve`; a test names the entities
+    // it wants the fake Space to know, keyed by `<kind>:<id>`.
+    resolvedEntities: {} as Record<string, ResolvedEntity>,
     account,
     bot,
     otherBot,
@@ -174,6 +178,7 @@ function createFakeSpaceState(
       resetAutomations(space);
       resetBotRegistry(harness);
       resetWorkspace(space);
+      space.resolvedEntities = {};
       space.refuse = {};
       space.seq = 100;
       harness.currentCommands.current = null;

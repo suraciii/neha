@@ -669,6 +669,12 @@ function createTrayShell({ ctx, electron, lib }) {
         ctx.showMainWindow();
         void ctx.showLauncher();
       },
+      onBack: () => {
+        ctx.goBack();
+      },
+      onForward: () => {
+        ctx.goForward();
+      },
       onReload: () => {
         ctx.showMainWindow();
         void ctx

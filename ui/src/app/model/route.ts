@@ -45,6 +45,17 @@ import {
   watchSystemTheme,
   watchViewportHeight,
 } from "@/shared/lib/interaction";
+import {
+  type BoundedHistoryBackHandle,
+  type ChatOverlay,
+  currentHistoryOverlay,
+  type HistoryNavOrigin,
+  readChatOverlay,
+  readHistoryNavOrigin,
+  resolveHistoryOrigin,
+  sameChatOverlay,
+  stepHistoryBackBounded,
+} from "@/shared/lib/navigation";
 
 // What one step of a phone's history says the screen showed. A phone shows one
 // surface at a time, so its system Back walks the same steps the page's own Back
@@ -74,6 +85,35 @@ export interface Screen {
   // The Board the main area shows when the view is the Board's. A pre-Board
   // entry names none, so it is read as no open Board rather than as an error.
   board?: string | null;
+}
+
+// The full history entry this client writes: the Screen fields plus an
+// optional in-conversation overlay and the origin that led to it. Optional
+// keys are omitted when empty, never written as null.
+export interface AtomicHistoryState extends Screen {
+  nehaOverlay?: ChatOverlay;
+  nehaNavOrigin?: HistoryNavOrigin;
+}
+
+export type { ChatOverlay, HistoryNavOrigin } from "@/shared/lib/navigation";
+
+export interface HistoryWriteOptions {
+  replace?: boolean;
+  keepExtras?: boolean;
+}
+
+export interface JumpOptions {
+  overlay?: ChatOverlay | null;
+  origin?: HistoryNavOrigin | null;
+}
+
+export interface TransientJumpOptions extends JumpOptions {
+  ownsStep: boolean;
+}
+
+export interface ConversationSelectionOptions {
+  recordHistory?: boolean;
+  overlayHistoryMode?: "push" | "replace";
 }
 
 // The one surface of the Space page the address bar can name: a Console card's
@@ -109,9 +149,26 @@ function rootScreen(): Screen {
 
 // What the route needs from the chat page and the shell.
 export interface RouteChat {
-  openBotChat(bot: Bot): Promise<void>;
-  selectChat(chat: Chat, focus?: string | null, message?: string | null): Promise<void>;
-  selectGroup(group: Group, focus?: string | null, message?: string | null): Promise<void>;
+  openBotChat(
+    bot: Bot,
+    options?: {
+      leaveSettingsTo?: (chat: Chat) => void;
+      replace?: boolean;
+      recordHistory?: boolean;
+    },
+  ): Promise<void>;
+  selectChat(
+    chat: Chat,
+    focus?: string | null,
+    message?: string | null,
+    options?: ConversationSelectionOptions,
+  ): Promise<void>;
+  selectGroup(
+    group: Group,
+    focus?: string | null,
+    message?: string | null,
+    options?: ConversationSelectionOptions,
+  ): Promise<void>;
   selectPageBot(bot: Bot): Promise<void>;
   closeBotPage(): void;
   invalidateBotReads(): void;
@@ -157,6 +214,9 @@ export interface RouteDeps {
   // Whether the Space currently exposes any localized Space-scoped Labs so
   // an open `/settings/space-labs` section unwinds cleanly when all retire.
   hasVisibleSpaceLabs?: () => boolean;
+  // Dismisses global overlays that never wrote a history step of their own
+  // when a wide window's Back/Forward moves the screen beneath them.
+  dismissUnrecordedOverlays?: () => void;
 }
 
 type ChatShortcutRow = { bot: Bot; chat?: never } | { bot?: never; chat: Chat };
@@ -179,7 +239,15 @@ export function createRoute(deps: RouteDeps) {
   // counter rather than a signal so a read right after a write in the same
   // synchronous step sees the new value before any render batch flushes.
   let navigationRevisionCount = 0;
+  // A bounded Back started by closeBoard/closeSettings. Any newer navigation
+  // cancels it so its timeout can never rewrite the screen the reader moved to.
+  let pendingRouteBack: BoundedHistoryBackHandle | null = null;
+  function cancelPendingRouteBack(): void {
+    pendingRouteBack?.cancel();
+    pendingRouteBack = null;
+  }
   function noteNavigation(): void {
+    cancelPendingRouteBack();
     navigationRevisionCount += 1;
   }
   function navigationRevision(): number {
@@ -189,6 +257,250 @@ export function createRoute(deps: RouteDeps) {
   // move to a Chat, Group, Board, Automations, Settings, or Plugins leaves it.
   function clearStrayPage(): void {
     setStrayPage(null);
+  }
+  // The optional overlay and origin fields of a history entry. Reading through
+  // the shared validators keeps old or foreign entries clean.
+  function extrasOf(written: unknown): {
+    nehaOverlay?: ChatOverlay;
+    nehaNavOrigin?: HistoryNavOrigin;
+  } {
+    if (written === null || typeof written !== "object") return {};
+    const raw = written as Record<string, unknown>;
+    const overlay = readChatOverlay(raw.nehaOverlay);
+    const origin = readHistoryNavOrigin(raw.nehaNavOrigin);
+    return {
+      ...(overlay !== null ? { nehaOverlay: overlay } : {}),
+      ...(origin !== null ? { nehaNavOrigin: origin } : {}),
+    };
+  }
+  function withExtras(
+    next: Screen,
+    extras: {
+      nehaOverlay?: ChatOverlay | null;
+      nehaNavOrigin?: HistoryNavOrigin | null;
+    } = {},
+  ): AtomicHistoryState {
+    const state: AtomicHistoryState = { ...next };
+    if (extras.nehaOverlay) state.nehaOverlay = extras.nehaOverlay;
+    if (extras.nehaNavOrigin) state.nehaNavOrigin = extras.nehaNavOrigin;
+    return state;
+  }
+  function recordedExtrasFor(chat: string | null): {
+    nehaOverlay?: ChatOverlay;
+    nehaNavOrigin?: HistoryNavOrigin;
+  } {
+    if (history.state === null || typeof history.state !== "object") return {};
+    if (screenOf(history.state).chat !== chat) return {};
+    return extrasOf(history.state);
+  }
+  // Extras that belong to the same conversation as `chat`: the overlay the
+  // mounted Chat shows now, or the one its current entry recorded.
+  function preservedExtrasFor(chat: string | null): {
+    nehaOverlay?: ChatOverlay;
+    nehaNavOrigin?: HistoryNavOrigin;
+  } {
+    const recorded = recordedExtrasFor(chat);
+    const live = currentHistoryOverlay(chat);
+    const next: { nehaOverlay?: ChatOverlay; nehaNavOrigin?: HistoryNavOrigin } = {};
+    if (live !== null) next.nehaOverlay = live;
+    else if (recorded.nehaOverlay) next.nehaOverlay = recorded.nehaOverlay;
+    if (recorded.nehaNavOrigin) next.nehaNavOrigin = recorded.nehaNavOrigin;
+    return next;
+  }
+  function defaultChatId(): string | null {
+    const primary = chatState.bots.find((bot) => bot.primary === true)?.viewer_chat;
+    const found = primary ? chatState.chats.find((known) => known.id === primary) : undefined;
+    return (found ?? chatState.chats[0])?.id ?? null;
+  }
+  // The place the reader is leaving, named for the Thread's Back label and
+  // desktop return control. Search consumes its own step but keeps this origin
+  // on the target step so the Thread still names where Back leads.
+  function sourceOrigin(): HistoryNavOrigin {
+    return resolveHistoryOrigin({
+      current: screen(),
+      boardName: (board) => deps.boards().find((known) => known.board === board)?.name,
+      overlay: (chat) => currentHistoryOverlay(chat),
+      groupName: (group) => chatState.groups.find((known) => known.id === group)?.name ?? null,
+      chatName: (chatId) => {
+        const chat = chatState.chats.find((known) => known.id === chatId);
+        if (!chat) return null;
+        const bot = chatState.bots.find((known) => known.id === chat.bot);
+        return bot?.name ?? chat.bot_name ?? "";
+      },
+    });
+  }
+  // A history entry can name a Chat, Board, or Bot details panel that is gone
+  // by the time Back lands on it. Clean the entry in place and return a safe
+  // screen instead of stranding the reader on a dead surface.
+  function sanitizeScreen(shown: Screen): {
+    screen: Screen;
+    replaced: boolean;
+    stripExtras: boolean;
+  } {
+    let next = shown;
+    let replaced = false;
+    let stripExtras = false;
+    if (
+      next.chat !== null &&
+      !chatState.chats.some((known) => known.id === next.chat) &&
+      !chatState.groups.some((known) => known.id === next.chat)
+    ) {
+      next = { ...next, chat: isMobile() ? null : defaultChatId() };
+      replaced = true;
+      stripExtras = true;
+    }
+    if (next.view === "bots" && !chatState.bots.some((bot) => bot.id === next.bot)) {
+      next = { ...next, view: "chats", bot: null };
+      replaced = true;
+    }
+    if (
+      next.view === "board" &&
+      next.board !== null &&
+      !deps.boards().some((known) => known.board === next.board)
+    ) {
+      next = { ...next, view: "boards", board: null };
+      replaced = true;
+      stripExtras = true;
+    }
+    return { screen: next, replaced, stripExtras };
+  }
+  function writeHistory(next: Screen, options: HistoryWriteOptions = {}): void {
+    const extras = options.keepExtras ? preservedExtrasFor(next.chat) : {};
+    const state = withExtras(next, extras);
+    if (options.replace === true) history.replaceState(state, "");
+    else history.pushState(state, "");
+  }
+  // Parallel navigation (sidebar, roster, shortcuts): the phone keeps replacing
+  // between Chats, while a wide window stacks each choice so browser Back and
+  // the desktop shell can walk it.
+  function navigateLateral(next: Screen, options: HistoryWriteOptions = {}): void {
+    noteNavigation();
+    const replace = options.replace === true;
+    const entry = screenOf(history.state);
+    if (!replace && sameScreen(entry, next)) return;
+    const swapping =
+      isMobile() &&
+      entry.view === "chats" &&
+      entry.chat !== null &&
+      next.view === "chats" &&
+      !entry.settings &&
+      !next.settings &&
+      !entry.search &&
+      !next.search &&
+      entry.bot === null &&
+      next.bot === null;
+    const fromNewBot =
+      history.state?.nehaNewBotForm === true &&
+      ((next.view === "chats" && next.chat !== null) || next.settings);
+    writeHistory(next, {
+      replace: replace || swapping || fromNewBot,
+      keepExtras: options.keepExtras === true,
+    });
+  }
+  // Before a contextual jump, make sure the current entry names the screen
+  // and overlay the reader is actually on. A wide-window Page or Thread never
+  // wrote its own step, so it is anchored here before the target is pushed.
+  function anchorCurrentStep(): void {
+    const current = screenOf(history.state);
+    // A wide window's Search and Settings are not history steps of their own;
+    // anchoring the screen beneath a contextual jump must not record them as
+    // if Back should reopen a closed transient surface.
+    const currentScreen: Screen = {
+      ...screen(),
+      search: current.search,
+      settings: current.settings,
+      section: current.settings ? (screen().section ?? null) : null,
+    };
+    const same = sameScreen(current, currentScreen);
+    const sameChat = current.chat === currentScreen.chat;
+    const recorded =
+      history.state !== null && typeof history.state === "object" ? extrasOf(history.state) : {};
+    const recordedOverlay = sameChat ? (recorded.nehaOverlay ?? null) : null;
+    const live = currentScreen.view === "chats" ? currentHistoryOverlay(currentScreen.chat) : null;
+    const overlay = live ?? recordedOverlay;
+    if (
+      history.state !== null &&
+      same &&
+      sameChat &&
+      sameChatOverlay(recordedOverlay, live ?? recordedOverlay)
+    ) {
+      return;
+    }
+    const origin = same && sameChat ? recorded.nehaNavOrigin : undefined;
+    // A wide window's docked Page never wrote a step of its own. Give it one
+    // before the jump, so Back first restores the Page and then the Chat.
+    if (
+      history.state !== null &&
+      same &&
+      sameChat &&
+      live !== null &&
+      !sameChatOverlay(recordedOverlay, live)
+    ) {
+      history.pushState(
+        withExtras(currentScreen, { nehaOverlay: live, nehaNavOrigin: origin ?? null }),
+        "",
+      );
+      return;
+    }
+    history.replaceState(
+      withExtras(currentScreen, { nehaOverlay: overlay, nehaNavOrigin: origin ?? null }),
+      "",
+    );
+  }
+  function pushJump(next: Screen, options: JumpOptions = {}): void {
+    const overlay = options.overlay ?? null;
+    const current = screenOf(history.state);
+    const currentExtras = extrasOf(history.state);
+    if (sameScreen(current, next) && sameChatOverlay(currentExtras.nehaOverlay ?? null, overlay)) {
+      return;
+    }
+    history.pushState(
+      withExtras(next, {
+        nehaOverlay: overlay,
+        nehaNavOrigin: options.origin ?? null,
+      }),
+      "",
+    );
+  }
+  // Contextual jump (entity link, task card, notification): one atomic step on
+  // every viewport, never replacing the source the reader came from.
+  function navigateJump(next: Screen, options: JumpOptions = {}): void {
+    noteNavigation();
+    clearStrayPage();
+    anchorCurrentStep();
+    pushJump(next, options);
+  }
+  // Consuming jump (Search, waiting sheet): replace the transient surface's
+  // step only when it actually owns the current entry; a wide window's
+  // unrecorded overlay pushes over the source instead of erasing it.
+  function navigateReplacingTransient(next: Screen, options: TransientJumpOptions): void {
+    noteNavigation();
+    clearStrayPage();
+    if (options.ownsStep) {
+      history.replaceState(
+        withExtras(next, {
+          nehaOverlay: options.overlay ?? null,
+          nehaNavOrigin: options.origin ?? null,
+        }),
+        "",
+      );
+      return;
+    }
+    anchorCurrentStep();
+    pushJump(next, options);
+  }
+  function replaceHistoryPreservingExtras(next: Screen): void {
+    history.replaceState(withExtras(next, preservedExtrasFor(next.chat)), "");
+  }
+  // Steps history back and runs the local fallback only when no popstate
+  // arrives (a restored tab at the start of its history can step nowhere).
+  // The shared bounded handle is canceled by any newer navigation or unmount.
+  function backWithFallback(fallback: () => void): void {
+    cancelPendingRouteBack();
+    pendingRouteBack = stepHistoryBackBounded(() => {
+      pendingRouteBack = null;
+      fallback();
+    });
   }
   // What the main area shows beside the roster: Chats, a Bot's details, Plugins,
   // or the task boards.
@@ -340,8 +652,9 @@ export function createRoute(deps: RouteDeps) {
       board: id,
     };
     // A search result takes Search's step instead of stacking one over it, so
-    // Back never reopens a blank search.
-    if (options.replace === true && isMobile()) history.replaceState(next, "");
+    // Back never reopens a blank search. The caller only asks for a replace
+    // when the transient surface actually owns the current entry.
+    if (options.replace === true) writeHistory(next, { replace: true });
     else remember(next);
     showView("board");
   }
@@ -350,8 +663,23 @@ export function createRoute(deps: RouteDeps) {
   // through the history entry that opened it.
   function closeBoard() {
     noteNavigation();
-    if (isMobile() && onPhoneStep()) {
-      history.back();
+    if (onPhoneStep()) {
+      backWithFallback(() => {
+        setBoard(null);
+        setBoardReveal(null);
+        setBoardFocus(null);
+        const next: Screen = {
+          ...screen(),
+          view: boardReturnView,
+          settings: false,
+          search: false,
+          section: null,
+          bot: null,
+          board: null,
+        };
+        writeHistory(next, { replace: true });
+        showView(boardReturnView);
+      });
       return;
     }
     setBoard(null);
@@ -430,10 +758,15 @@ export function createRoute(deps: RouteDeps) {
   // Its draft lives only in the mounted form. On reload, or Forward after the
   // form unmounted, restore the underlying screen without a phantom dialog
   // that would keep Android from recognizing the Chats root.
-  function restoredScreen(): Screen {
+  function restoredScreen(): AtomicHistoryState {
     const entry = screenOf(history.state);
-    if (history.state?.nehaNewBotForm === true) history.replaceState(entry, "");
-    return entry;
+    const extras = extrasOf(history.state);
+    if (history.state?.nehaNewBotForm === true) {
+      const next = withExtras(entry, extras);
+      history.replaceState(next, "");
+      return next;
+    }
+    return withExtras(entry, extras);
   }
 
   // Puts the screen the phone's history entry names on the screen, which is how
@@ -443,24 +776,12 @@ export function createRoute(deps: RouteDeps) {
   // so the stack keeps its length and its Back returns to the screen before.
   async function restoreScreen() {
     let shown = restoredScreen();
-    let replaced = false;
-    // An entry that names a Chat the Space no longer has keeps the rest of its
-    // screen, so a Back never lands on a Chat that cannot open.
-    if (
-      shown.chat !== null &&
-      !chatState.chats.some((chat) => chat.id === shown.chat) &&
-      !chatState.groups.some((group) => group.id === shown.chat)
-    ) {
-      shown = { ...shown, chat: null };
-      replaced = true;
+    const checked = sanitizeScreen(shown);
+    if (checked.replaced) {
+      const extras = checked.stripExtras ? {} : extrasOf(history.state);
+      shown = withExtras(checked.screen, extras);
+      history.replaceState(shown, "");
     }
-    // A Bot details screen whose Bot is gone returns to the Chats list instead
-    // of a panel with no Bot to show.
-    if (shown.view === "bots" && !chatState.bots.some((bot) => bot.id === shown.bot)) {
-      shown = { ...shown, view: "chats", bot: null };
-      replaced = true;
-    }
-    if (replaced) history.replaceState(shown, "");
     await showScreen(shown);
   }
 
@@ -577,32 +898,8 @@ export function createRoute(deps: RouteDeps) {
   // the browser kept is already the one on the stack. Moving between Chats
   // replaces the entry rather than stacking one per Chat, because the Chats are
   // one surface. A screen the entry already names writes nothing either.
-  function remember(next: Screen, force = false, replace = false) {
-    noteNavigation();
-    if (!force && !isMobile()) return;
-    const entry = screenOf(history.state);
-    if (!replace && sameScreen(entry, next)) return;
-    // Moving between Chats replaces the entry rather than stacking one per Chat:
-    // the Chats are one surface. A dialog or a details panel over the Chat is a
-    // step of its own, so it pushes.
-    const swapping =
-      entry.view === "chats" &&
-      entry.chat !== null &&
-      next.view === "chats" &&
-      !entry.settings &&
-      !next.settings &&
-      !entry.search &&
-      !next.search &&
-      entry.bot === null &&
-      next.bot === null;
-    // New Bot already owns the step above the roster. A successful create or
-    // import hands that step to its Chat: otherwise Back would land on a stale
-    // dialog marker, leaving Android one step short of the Chats root.
-    const fromNewBot =
-      history.state?.nehaNewBotForm === true &&
-      ((next.view === "chats" && next.chat !== null) || next.settings);
-    if (replace || swapping || fromNewBot) history.replaceState(next, "");
-    else history.pushState(next, "");
+  function remember(next: Screen, _force = false, replace = false) {
+    navigateLateral(next, { replace });
   }
 
   // Puts the screen a history entry names on the screen. It takes the steps the
@@ -610,6 +907,12 @@ export function createRoute(deps: RouteDeps) {
   // screen it left rather than on an empty shell.
   async function showScreen(shown: Screen) {
     noteNavigation();
+    const checked = sanitizeScreen(shown);
+    if (checked.replaced) {
+      const extras = checked.stripExtras ? {} : extrasOf(history.state);
+      history.replaceState(withExtras(checked.screen, extras), "");
+    }
+    shown = checked.screen;
     clearStrayPage();
     if (shown.bot === null) {
       if (chat().pageBotId() !== null) {
@@ -642,10 +945,10 @@ export function createRoute(deps: RouteDeps) {
       if (openId() !== null) chat().backToList();
     } else if (openId() !== shown.chat) {
       const found = chatState.chats.find((known) => known.id === shown.chat);
-      if (found) await chat().selectChat(found);
+      if (found) await chat().selectChat(found, null, null, { recordHistory: false });
       else {
         const group = chatState.groups.find((known) => known.id === shown.chat);
-        if (group) await chat().selectGroup(group);
+        if (group) await chat().selectGroup(group, null, null, { recordHistory: false });
       }
     }
   }
@@ -680,16 +983,21 @@ export function createRoute(deps: RouteDeps) {
     setSettingsOpen(true);
     // The phone's history gets the dialog, so its system Back closes it the way
     // its Close button does.
-    remember({
-      chat: openId(),
-      view: view(),
-      pluginsTab: pluginsTab(),
-      settings: true,
-      search: false,
-      section: settingsSection(),
-      bot: chat().pageBotId(),
-      board: board(),
-    });
+    if (isMobile()) {
+      navigateLateral(
+        {
+          chat: openId(),
+          view: view(),
+          pluginsTab: pluginsTab(),
+          settings: true,
+          search: false,
+          section: settingsSection(),
+          bot: chat().pageBotId(),
+          board: board(),
+        },
+        { keepExtras: true },
+      );
+    }
   }
 
   // Opens Settings from the address bar, which is how a Console card's "Space
@@ -700,13 +1008,17 @@ export function createRoute(deps: RouteDeps) {
   function openSettingsLink(section: SettingsSection): void {
     noteNavigation();
     const effective = effectiveSettingsSection(section, soloLocal()) ?? section;
-    history.replaceState(rootScreen(), "", "/");
+    history.replaceState(withExtras(rootScreen()), "", "/");
     openSettings();
     chooseSettingsSection(effective);
     // The entry names the pane explicitly rather than reading the signals back:
     // a signal write lands with the render, and the history entry must agree
     // with the dialog the link opens, not with the frame before it.
-    const opened: Screen = { ...rootScreen(), settings: true, section: effective };
+    const opened: AtomicHistoryState = withExtras({
+      ...rootScreen(),
+      settings: true,
+      section: effective,
+    });
     // The phone's openSettings wrote the dialog's step; a wide window writes
     // none, so it pushes here. Both then name the pane the link asked for.
     if (isMobile()) history.replaceState(opened, "", settingsAddress(effective));
@@ -751,8 +1063,9 @@ export function createRoute(deps: RouteDeps) {
       const { effective, current, mobile } = pending;
       setSettingsSection(effective);
       const next: Screen = { ...current, section: effective };
-      if (atSettingsAddress()) history.replaceState(next, "", settingsAddress(effective));
-      else if (mobile) history.replaceState(next, "");
+      const state = withExtras(next, preservedExtrasFor(next.chat));
+      if (atSettingsAddress()) history.replaceState(state, "", settingsAddress(effective));
+      else if (mobile) history.replaceState(state, "");
     },
   );
 
@@ -815,17 +1128,31 @@ export function createRoute(deps: RouteDeps) {
   function closeSettings() {
     noteNavigation();
     accountWanted = true;
-    // A phone's system Back closes the dialog the same way its Close button
-    // does, so the Close button asks the history for the step back rather than
-    // taking one of its own: the two must land on the same screen.
-    if (isMobile() && onPhoneStep()) {
-      history.back();
+    // The system Back closes the dialog the same way its Close button does,
+    // so the Close button asks the history for the step back rather than
+    // taking one of its own: the two must land on the same screen. When the
+    // dialog owns no recorded step, write the valid screen beneath it in place
+    // instead of clearing the entry, so the Back stack stays anchored.
+    if ((isMobile() || atSettingsAddress()) && onPhoneStep()) {
+      backWithFallback(finishCloseSettings);
       return;
     }
+    finishCloseSettings();
+  }
+
+  function finishCloseSettings() {
     setSettingsOpen(false);
     // A dialog opened straight from a Settings address owns that address: put
     // the Space root back, so a reload does not reopen the dialog.
-    if (atSettingsAddress()) history.replaceState(null, "", "/");
+    const next: Screen = { ...screen(), settings: false, section: null };
+    const atAddress = atSettingsAddress();
+    if (atAddress || screenOf(history.state).settings) {
+      history.replaceState(
+        withExtras(next, preservedExtrasFor(next.chat)),
+        "",
+        atAddress ? "/" : "",
+      );
+    }
   }
 
   // A close path that walks the phone's history itself still owes the account
@@ -841,7 +1168,7 @@ export function createRoute(deps: RouteDeps) {
     noteNavigation();
     clearStrayPage();
     accountWanted = true;
-    const onStep = isMobile() && onPhoneStep();
+    const onStep = onPhoneStep();
     // A dialog opened from a Settings address leaves that address for the
     // screen it opens: the address bar names the Space root from then on, so
     // Back never reopens the dialog.
@@ -884,25 +1211,34 @@ export function createRoute(deps: RouteDeps) {
   function leaveSearchForChat(chat: string) {
     noteNavigation();
     clearStrayPage();
+    const groupTarget = chatState.groups.some((known) => known.id === chat);
+    // Read the origin before switching to Chats: a Board or all-tasks Search
+    // keeps a background Chat id, and the target Thread must name the surface
+    // Back actually returns to.
+    const origin = groupTarget ? sourceOrigin() : undefined;
     searchReturnFocus = null;
     setPluginsTargetBot(null);
     setPluginsReturnBot(null);
     if (view() === "bots") deps.chat().closeBotPage();
+    setSearchOpen(false);
     setView("chats");
-    if (isMobile()) {
-      history.replaceState(
-        {
-          chat,
-          view: "chats",
-          settings: false,
-          search: false,
-          section: null,
-          bot: null,
-          board: null,
-        },
-        "",
-      );
-    }
+    const next: Screen = {
+      chat,
+      view: "chats",
+      settings: false,
+      search: false,
+      section: null,
+      bot: null,
+      board: null,
+    };
+    navigateReplacingTransient(next, {
+      ownsStep: searchOwnsStep(),
+      origin,
+    });
+  }
+
+  function searchOwnsStep(): boolean {
+    return isMobile() && screenOf(history.state).search === true;
   }
 
   // The Board result takes Search's history step, then opens the Board itself.
@@ -911,7 +1247,7 @@ export function createRoute(deps: RouteDeps) {
     searchReturnFocus = null;
     if (view() === "bots") deps.chat().closeBotPage();
     setSearchOpen(false);
-    openBoard(board, { replace: true, focus: focus ?? null });
+    openBoard(board, { replace: searchOwnsStep(), focus: focus ?? null });
   }
 
   // Opens a Page whose own Chat, Group, and Board are all gone in the shell's
@@ -923,7 +1259,10 @@ export function createRoute(deps: RouteDeps) {
     searchReturnFocus = null;
     if (view() === "plugins") showView("chats");
     if (isMobile()) {
-      history.replaceState({ ...screen(), settings: false, search: false, section: null }, "");
+      history.replaceState(
+        withExtras({ ...screen(), settings: false, search: false, section: null }),
+        "",
+      );
     }
     setStrayPage(page);
   }
@@ -934,8 +1273,14 @@ export function createRoute(deps: RouteDeps) {
     if (kind === "bot") {
       const bot = chatState.bots.find((known) => known.id === result.id);
       if (bot === undefined) return false;
-      leaveSearchForChat(chatState.chats.find((known) => known.bot === bot.id)?.id ?? bot.chat);
-      void chat().openBotChat(bot);
+      const chatId =
+        chatState.chats.find((known) => known.bot === bot.id)?.id ??
+        bot.chat ??
+        bot.viewer_chat ??
+        "";
+      if (chatId === "") return false;
+      leaveSearchForChat(chatId);
+      void chat().openBotChat(bot, { recordHistory: false });
       return true;
     }
     // A Board result names its Board in `place`, so it opens the Board
@@ -956,12 +1301,18 @@ export function createRoute(deps: RouteDeps) {
       // focus, so the request opens it when the Chat mounts.
       if (kind === "canvas") requestGroupView(group.id, "canvas");
       leaveSearchForChat(group.id);
-      void chat().selectGroup(group, null, result.message);
+      void chat().selectGroup(group, null, result.message, {
+        recordHistory: false,
+        overlayHistoryMode: "replace",
+      });
       return true;
     }
     if (found !== undefined && (kind === "message" || kind === "file")) {
       leaveSearchForChat(found.id);
-      void chat().selectChat(found, null, result.message);
+      void chat().selectChat(found, null, result.message, {
+        recordHistory: false,
+        overlayHistoryMode: "replace",
+      });
       return true;
     }
     // A Page opens in the viewer of the conversation that holds it, or of the
@@ -971,13 +1322,19 @@ export function createRoute(deps: RouteDeps) {
       if (group !== undefined) {
         requestPageOpen(group.id, result.id);
         leaveSearchForChat(group.id);
-        void chat().selectGroup(group, null, null);
+        void chat().selectGroup(group, null, null, {
+          recordHistory: false,
+          overlayHistoryMode: "replace",
+        });
         return true;
       }
       if (found !== undefined) {
         requestPageOpen(found.id, result.id);
         leaveSearchForChat(found.id);
-        void chat().selectChat(found, null, null);
+        void chat().selectChat(found, null, null, {
+          recordHistory: false,
+          overlayHistoryMode: "replace",
+        });
         return true;
       }
       if (place !== null && deps.boards().some((known) => known.board === place)) {
@@ -1076,27 +1433,25 @@ export function createRoute(deps: RouteDeps) {
     // The step names the pane this choice shows rather than reading the
     // signal back: a signal write inside the press lands with the render, and
     // the history entry must agree with the pane the User chose.
-    if (isMobile()) {
-      history.replaceState(
-        {
-          chat: openId(),
-          view: view(),
-          pluginsTab: pluginsTab(),
-          settings: true,
-          section: next,
-          bot: chat().pageBotId(),
-          board: board(),
-        },
-        "",
-      );
+    if (isMobile() || screenOf(history.state).settings) {
+      replaceHistoryPreservingExtras({
+        chat: openId(),
+        view: view(),
+        pluginsTab: pluginsTab(),
+        settings: true,
+        search: false,
+        section: next,
+        bot: chat().pageBotId(),
+        board: board(),
+      });
     }
   }
 
   function selectPluginsTab(next: PluginsTab): void {
     noteNavigation();
     setPluginsTab(next);
-    if (isMobile()) {
-      history.replaceState({ ...screen(), pluginsTab: next }, "");
+    if (isMobile() || screenOf(history.state).view === "plugins") {
+      replaceHistoryPreservingExtras({ ...screen(), pluginsTab: next });
     }
   }
 
@@ -1115,7 +1470,7 @@ export function createRoute(deps: RouteDeps) {
     if (view() !== "bot-overview") return;
     clearStrayPage();
     returnFocus = focus;
-    if (isMobile() && onPhoneStep()) history.back();
+    if (onPhoneStep()) history.back();
     else setView("chats");
   }
 
@@ -1131,7 +1486,7 @@ export function createRoute(deps: RouteDeps) {
     // gone: the count moves on, and the answer is dropped when it lands.
     returnFocus = "settings";
     // A phone's system Back leaves the panel the same way the panel's Back does.
-    if (isMobile() && onPhoneStep()) {
+    if (onPhoneStep()) {
       chat().invalidateBotReads();
       history.back();
       return;
@@ -1287,27 +1642,21 @@ export function createRoute(deps: RouteDeps) {
     document.addEventListener("keydown", onKeydown);
 
     onPopState = () => {
-      // A phone's entries name the screen Back and Forward land on. A wide
-      // window writes one entry of its own — a Settings link's — so its Back
-      // closes the dialog the address bar no longer names, and its Forward
-      // reopens it.
-      if (
-        !isMobile() &&
-        !settingsOpen() &&
-        !atSettingsAddress() &&
-        !screenOf(history.state).settings
-      ) {
-        return;
-      }
+      cancelPendingRouteBack();
+      // A wide window's unrecorded overlays (the waiting sheet, Run details)
+      // never owned a history step, so a Back/Forward that moves the screen
+      // beneath them closes them instead of leaving them over another surface.
+      if (!isMobile()) deps.dismissUnrecordedOverlays?.();
       // The entry the User landed on names the screen it showed, so a Back or a
       // Forward restores that screen: out of a detail, out of a surface, out of
       // a Chat, in that order.
-      void showScreen(restoredScreen());
+      void restoreScreen();
     };
     window.addEventListener("popstate", onPopState);
   });
 
   onCleanup(() => {
+    cancelPendingRouteBack();
     if (mediaQuery && onMediaChange) mediaQuery.removeEventListener("change", onMediaChange);
     if (wideQuery && onWideChange) wideQuery.removeEventListener("change", onWideChange);
     if (onPopState) window.removeEventListener("popstate", onPopState);
@@ -1386,6 +1735,9 @@ export function createRoute(deps: RouteDeps) {
     screen,
     screenOf,
     remember,
+    navigateLateral,
+    navigateJump,
+    navigateReplacingTransient,
     showScreen,
     openSettings,
     openSettingsLink,

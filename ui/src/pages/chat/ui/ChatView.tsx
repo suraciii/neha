@@ -429,6 +429,9 @@ export default function ChatView(props: ChatViewProps) {
     closeMembers,
     closePage,
     closeThread,
+    closeThreadToGroup,
+    goToGroup,
+    backToOrigin,
     groupPhone,
     openCanvas,
     openGroupAction,
@@ -782,7 +785,7 @@ export default function ChatView(props: ChatViewProps) {
     },
     (thread) => {
       if (!thread || ports.chrome.retiring()) return;
-      untrack(() => openThread(thread));
+      untrack(() => openThread(thread, false, false, { history: "replace" }));
     },
   );
 
@@ -1563,7 +1566,9 @@ export default function ChatView(props: ChatViewProps) {
         const thread = jumpThreadOf(entry, group);
         if (groupView() !== "stream") chooseGroupView("stream");
         if (thread !== null) {
-          if (threadId() !== thread) openThread(thread);
+          if (threadId() !== thread) {
+            openThread(thread, false, false, { history: "replace" });
+          }
           setThreadWaitFocus({
             thread,
             id: focus,
@@ -2734,6 +2739,9 @@ export default function ChatView(props: ChatViewProps) {
                       }
                     }}
                     onClose={closeThread}
+                    onBackToOrigin={backToOrigin}
+                    onCloseToGroup={() => closeThreadToGroup(true)}
+                    onGoToGroup={goToGroup}
                     onRefreshThreads={() => loadThreads(group().id)}
                     onComposerErrorOwned={setThreadOwnsError}
                     onOpenPage={showPage}
@@ -2902,6 +2910,12 @@ export default function ChatView(props: ChatViewProps) {
                 pageEvents={ports.workspace.pageEvents()}
                 docked={pageDocked()}
                 switchPageInPlace
+                keepOpenForNavigation={(entity) =>
+                  entity.kind === "thread" ||
+                  entity.kind === "group" ||
+                  entity.kind === "bot" ||
+                  entity.kind === "board"
+                }
                 onClose={closePage}
               />
             </Loading>

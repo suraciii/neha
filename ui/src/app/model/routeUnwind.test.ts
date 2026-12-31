@@ -1,6 +1,8 @@
+import { waitFor } from "@solidjs/testing-library";
 import { createRoot, createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { emptyChatState } from "@/pages/chat";
+import { resolveHistoryOrigin } from "@/shared/lib/navigation";
 import { createRoute, type RouteChat } from "./route";
 
 function stubChat(): RouteChat {
@@ -94,7 +96,7 @@ describe("feature-flag route unwind", () => {
     }
   });
 
-  it("keeps /settings/<section> intact when a background gated view unwinds while Settings is open", () => {
+  it("keeps /settings/<section> intact when a background gated view unwinds while Settings is open", async () => {
     const [flags, setFlags] = createSignal<Record<string, boolean>>({
       exp_automations: true,
     });
@@ -127,9 +129,10 @@ describe("feature-flag route unwind", () => {
       expect(location.pathname).toBe("/settings/preferences");
 
       flush(() => route.closeSettings());
-      expect(route.settingsOpen()).toBe(false);
+      await waitFor(() => expect(route.settingsOpen()).toBe(false));
       expect(location.pathname).toBe("/");
-      expect(history.state).toBeNull();
+      expect(history.state?.settings).toBe(false);
+      expect(history.state?.chat).toBeNull();
     } finally {
       dispose();
     }
@@ -173,5 +176,92 @@ describe("feature-flag route unwind", () => {
     } finally {
       dispose();
     }
+  });
+});
+
+describe("route bounded back and history origin", () => {
+  it("cancels a pending close fallback when a newer navigation starts", async () => {
+    vi.useFakeTimers();
+    const board = {
+      board: "board1",
+      owner: "u1",
+      name: "Launch Board",
+      claimants: [],
+      tags: [],
+      created: "2026-01-01T00:00:00.000Z",
+      standalone: true,
+      members: [],
+      archived: false,
+    };
+    const { route, dispose } = createRoot((stop) => ({
+      dispose: stop,
+      route: createRoute({
+        chat: stubChat,
+        chatState: emptyChatState(),
+        boards: () => [board],
+        hostedSpaceName: () => null,
+        shell: { account: { is_admin: true }, providers: [], models: [] },
+        allowPersonalProviders: () => true,
+        soloLocal: () => false,
+        ready: () => true,
+      }),
+    }));
+    const back = vi.spyOn(window.history, "back").mockImplementation(() => {});
+    try {
+      flush(() => route.openBoard("board1"));
+      flush(() => route.closeBoard());
+      expect(back).toHaveBeenCalledTimes(1);
+
+      // A newer navigation cancels the Board close's bounded fallback, so the
+      // late timeout cannot clear the Board the reader moved onto Settings over.
+      flush(() => route.openSettings());
+      await vi.advanceTimersByTimeAsync(300);
+      expect(route.view()).toBe("board");
+      expect(route.board()).toBe("board1");
+      expect(route.settingsOpen()).toBe(true);
+
+      flush(() => route.selectView("chats"));
+      flush(() => route.openSettingsLink("preferences"));
+      flush(() => route.closeSettings());
+      expect(back).toHaveBeenCalledTimes(2);
+      flush(() => route.selectView("automations"));
+      await vi.advanceTimersByTimeAsync(300);
+      expect(route.settingsOpen()).toBe(true);
+      expect(route.view()).toBe("automations");
+    } finally {
+      back.mockRestore();
+      dispose();
+      vi.useRealTimers();
+    }
+  });
+
+  it("resolves the same origin for Boards, All Tasks, Threads, Pages, and Chats", () => {
+    const source = (
+      current: { chat: string | null; view: string; board?: string | null },
+      overlay: { kind: "thread"; thread: string } | { kind: "page"; page: string } | null = null,
+    ) =>
+      resolveHistoryOrigin({
+        current,
+        boardName: (id) => (id === "board1" ? "Launch Board" : undefined),
+        overlay: () => overlay,
+        groupName: (id) => (id === "g1" ? "Launch" : null),
+        chatName: (id) => (id === "h1" ? "Scout" : null),
+      });
+
+    expect(source({ chat: "h1", view: "board", board: "board1" })).toEqual({
+      kind: "board",
+      label: "Launch Board",
+    });
+    expect(source({ chat: "h1", view: "all-tasks" })).toEqual({ kind: "all-tasks" });
+    expect(source({ chat: "h1", view: "boards" })).toEqual({ kind: "board" });
+    expect(source({ chat: "g1", view: "chats" }, { kind: "thread", thread: "t1" })).toEqual({
+      kind: "thread",
+    });
+    expect(source({ chat: "g1", view: "chats" }, { kind: "page", page: "p1" })).toEqual({
+      kind: "page",
+    });
+    expect(source({ chat: "g1", view: "chats" })).toEqual({ kind: "group", label: "Launch" });
+    expect(source({ chat: "h1", view: "chats" })).toEqual({ kind: "chat", label: "Scout" });
+    expect(source({ chat: null, view: "chats" })).toEqual({ kind: "roster" });
   });
 });

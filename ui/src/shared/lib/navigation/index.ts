@@ -9,6 +9,7 @@ export {
 export { isConsoleAddress, isConsolePath, isLegacyConsolePath } from "./consolePath";
 export { ClientDownloadTooLarge, downloadClientFile } from "./download";
 export { createHistoryDialog } from "./historyDialog";
+export * from "./historyState";
 export * from "./landingTarget";
 export { browserLocation } from "./navigation";
 export * from "./pageExport";

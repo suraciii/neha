@@ -6,7 +6,16 @@
 // scroll, draft, and panels.
 
 import { createEffect, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
-import type { Account, BoardView, Commands, Group, PageAccess, PageView, User } from "@/shared/api";
+import type {
+  Account,
+  BoardView,
+  Commands,
+  Group,
+  PageAccess,
+  PageView,
+  ResolvedEntity,
+  User,
+} from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { createWidgetLinkController, ENTITY_KIND_LABEL_KEYS } from "@/shared/lib/domain";
 import {
@@ -65,6 +74,10 @@ interface PageViewerProps {
   // Defaults to false: an independent viewer awaits onClose() so its host
   // opens the target; only ChatView passes true to switch in place.
   switchPageInPlace?: boolean;
+  // Cross-container targets that keep this viewer as the history step beneath
+  // the target. Only ChatView opts in, and only for a Thread, Group, Bot, or
+  // Board link; same-conversation overlays and every other host close first.
+  keepOpenForNavigation?: (entity: ResolvedEntity) => boolean;
   onClose: () => void | Promise<void>;
 }
 
@@ -141,6 +154,7 @@ export default function PageViewer(props: PageViewerProps) {
     beforeOpen: async (entity) => {
       if (presenting()) setPresenting(false);
       if (entity.kind === "page" && props.switchPageInPlace === true) return;
+      if (props.keepOpenForNavigation?.(entity) === true) return;
       await props.onClose();
     },
   });

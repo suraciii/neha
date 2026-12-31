@@ -27,6 +27,7 @@ import {
   mergeGroupApprovals,
 } from "@/shared/lib/chat";
 import { isAccessLost, ProtocolError } from "@/shared/lib/errors";
+import { type BoundedHistoryBackHandle, stepHistoryBackBounded } from "@/shared/lib/navigation";
 import { compareSeq, sameJson } from "@/shared/lib/primitives";
 import type {
   ConversationCache,
@@ -193,13 +194,25 @@ function keepSame<T>(previous: T | null, next: T | null): T | null {
 }
 
 export function createConversationRuntime(deps: ConversationDeps) {
+  // A phone Back close can time out at history index 0; keep its timer
+  // cancelable so a later navigation never lands on a stale Roster fallback.
+  let pendingCloseBack: BoundedHistoryBackHandle | null = null;
+
+  function cancelPendingCloseBack(): void {
+    pendingCloseBack?.cancel();
+    pendingCloseBack = null;
+  }
   // Tracks the active Conversation's cache token so leaving after an eviction
   // cannot resurrect the retired snapshot back into the cache.
   let activeToken: ConversationCacheToken | null = null;
 
   async function openBotChat(
     bot: Bot,
-    options: { leaveSettingsTo?: (chat: Chat) => void; replace?: boolean } = {},
+    options: {
+      leaveSettingsTo?: (chat: Chat) => void;
+      replace?: boolean;
+      recordHistory?: boolean;
+    } = {},
   ) {
     const known = deps.chat.chats.find((chat) => chat.bot === bot.id);
     deps.setView("chats");
@@ -207,22 +220,27 @@ export function createConversationRuntime(deps: ConversationDeps) {
       options.leaveSettingsTo?.(known);
       // Choosing a Chat is a step of its own: the phone's history gets an entry,
       // so its system Back closes the Chat the way the page's own Back does.
-      deps.remember(
-        {
-          chat: known.id,
-          view: "chats",
-          settings: false,
-          search: false,
-          section: null,
-          bot: null,
-        },
-        false,
-        options.replace,
-      );
+      if (options.recordHistory !== false) {
+        deps.remember(
+          {
+            chat: known.id,
+            view: "chats",
+            settings: false,
+            search: false,
+            section: null,
+            bot: null,
+          },
+          false,
+          options.replace,
+        );
+      }
       await selectChat(known);
       return;
     }
     try {
+      // Let the view change's navigation epoch settle before taking the token
+      // this open must not outlive: switching to Chats is this call's own work.
+      await Promise.resolve();
       const navigation = deps.epochs.navigation();
       const opened = await deps.commands.command("chat_open", { bot: bot.id });
       if (
@@ -239,18 +257,20 @@ export function createConversationRuntime(deps: ConversationDeps) {
         });
       }
       options.leaveSettingsTo?.(chat);
-      deps.remember(
-        {
-          chat: chat.id,
-          view: "chats",
-          settings: false,
-          search: false,
-          section: null,
-          bot: null,
-        },
-        false,
-        options.replace,
-      );
+      if (options.recordHistory !== false) {
+        deps.remember(
+          {
+            chat: chat.id,
+            view: "chats",
+            settings: false,
+            search: false,
+            section: null,
+            bot: null,
+          },
+          false,
+          options.replace,
+        );
+      }
       await selectChat(chat);
     } catch (reason) {
       // A Bot the Space no longer allows shows its refusal where the Chat would
@@ -551,6 +571,7 @@ export function createConversationRuntime(deps: ConversationDeps) {
       deepLink?: Message;
       wasManualUnread: boolean;
       optimisticallyRead: boolean;
+      overlayHistoryMode?: "push" | "replace";
     },
   ): { answered: Conversation; merged: Message[] } | null {
     const id = conversation.id;
@@ -584,9 +605,10 @@ export function createConversationRuntime(deps: ConversationDeps) {
         chat: id,
         nehaOverlay: { kind: "thread", thread: deepThread },
       };
-      // The Group entry stays underneath the Thread on a phone, so one Back
-      // closes the Thread and returns to the Group instead of the roster.
-      if (deps.isMobile()) history.pushState(state, "");
+      // A cold-start deep link synthesizes a Group step underneath its Thread,
+      // so one Back closes the Thread and lands on the Group. Every other
+      // resolution (Search, focus, notification) folds into the current step.
+      if ((options.overlayHistoryMode ?? "replace") === "push") history.pushState(state, "");
       else history.replaceState(state, "");
     }
     let newestSeq: string | null = null;
@@ -955,6 +977,7 @@ export function createConversationRuntime(deps: ConversationDeps) {
     token: ConversationCacheToken,
     wasManualUnread: boolean,
     optimisticallyRead: boolean,
+    overlayHistoryMode: "push" | "replace" = "replace",
   ): Promise<void> {
     try {
       const coreRead = withCoreTimeout(fetchCoreRead(conversation));
@@ -989,6 +1012,7 @@ export function createConversationRuntime(deps: ConversationDeps) {
         thread,
         wasManualUnread,
         optimisticallyRead,
+        overlayHistoryMode,
       });
       if (applied === null) return;
       deps.updateChat({
@@ -1082,7 +1106,12 @@ export function createConversationRuntime(deps: ConversationDeps) {
     focus?: string | null,
     message?: string | null,
     thread?: string | null,
+    options: {
+      recordHistory?: boolean;
+      overlayHistoryMode?: "push" | "replace";
+    } = {},
   ) {
+    cancelPendingCloseBack();
     const id = conversation.id;
     const groupTarget = isGroup(conversation);
     const previous = deps.activeConversation();
@@ -1288,6 +1317,7 @@ export function createConversationRuntime(deps: ConversationDeps) {
         deepLink,
         wasManualUnread,
         optimisticallyRead,
+        overlayHistoryMode: options.overlayHistoryMode ?? "replace",
       });
       if (applied === null) return;
       committed = true;
@@ -1426,21 +1456,33 @@ export function createConversationRuntime(deps: ConversationDeps) {
     );
   }
 
-  function selectChat(chat: Chat, focus?: string | null, message?: string | null) {
-    return selectConversation(chat, focus, message);
+  function selectChat(
+    chat: Chat,
+    focus?: string | null,
+    message?: string | null,
+    options?: { recordHistory?: boolean; overlayHistoryMode?: "push" | "replace" },
+  ) {
+    return selectConversation(chat, focus, message, null, options);
   }
 
-  function selectGroup(group: Group, focus?: string | null, message?: string | null) {
+  function selectGroup(
+    group: Group,
+    focus?: string | null,
+    message?: string | null,
+    options?: { recordHistory?: boolean; overlayHistoryMode?: "push" | "replace" },
+  ) {
     deps.setView("chats");
-    deps.remember({
-      chat: group.id,
-      view: "chats",
-      settings: false,
-      search: false,
-      section: null,
-      bot: null,
-    });
-    return selectConversation(group, focus, message);
+    if (options?.recordHistory !== false) {
+      deps.remember({
+        chat: group.id,
+        view: "chats",
+        settings: false,
+        search: false,
+        section: null,
+        bot: null,
+      });
+    }
+    return selectConversation(group, focus, message, null, options);
   }
 
   // A source outside the last page is a detached Message, just like a deep
@@ -1564,6 +1606,7 @@ export function createConversationRuntime(deps: ConversationDeps) {
   }
 
   function backToList() {
+    cancelPendingCloseBack();
     // Leaving to the list is a normal switch: keep the snapshot so returning
     // hydrates without a loading flash. Only destructive paths evict.
     const current = deps.activeConversation();
@@ -1574,8 +1617,29 @@ export function createConversationRuntime(deps: ConversationDeps) {
   }
 
   function closeChat() {
+    cancelPendingCloseBack();
     if (deps.isMobile() && deps.screenOf(history.state).chat !== null) {
-      history.back();
+      // A restored tab at the start of its history can step nowhere:
+      // history.back() leaves the entry in place and never fires popstate.
+      // Land on the Roster in place so the Back control never dead-ends.
+      pendingCloseBack = stepHistoryBackBounded(() => {
+        pendingCloseBack = null;
+        history.replaceState(
+          {
+            chat: null,
+            view: "chats",
+            pluginsTab: "discover",
+            settings: false,
+            search: false,
+            section: null,
+            bot: null,
+            board: null,
+          },
+          "",
+        );
+        deps.setView("chats");
+        backToList();
+      });
       return;
     }
     backToList();

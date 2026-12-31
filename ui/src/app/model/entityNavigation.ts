@@ -126,7 +126,7 @@ export function createEntityNavigation(deps: EntityNavigationDeps) {
           await chatRuntime.refreshBots();
           bot = chatState.bots.find((known) => known.id === entity.id);
         }
-        if (bot !== undefined) await chatRuntime.openBotChat(bot);
+        if (bot !== undefined) await navigation.openBotTarget(bot);
         return;
       }
       case "page": {

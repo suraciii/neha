@@ -8,7 +8,15 @@ import {
   untrack,
 } from "solid-js";
 import { createMediaQuery } from "@/shared/lib/interaction";
-import { type BoundedHistoryBackHandle, stepHistoryBackBounded } from "@/shared/lib/navigation";
+import {
+  type BoundedHistoryBackHandle,
+  type ChatOverlay,
+  type HistoryNavOrigin,
+  readChatOverlay,
+  registerHistoryOverlayProvider,
+  sameChatOverlay,
+  stepHistoryBackBounded,
+} from "@/shared/lib/navigation";
 import {
   clearPageOpenRequest,
   PAGE_OPEN_REQUEST_TTL_MS,
@@ -19,13 +27,6 @@ import type { ChatViewProps } from "./props";
 
 type ChatReader = { kind: "page"; page: string; thread?: string };
 
-type ChatOverlay =
-  | ChatReader
-  | { kind: "members" }
-  | { kind: "thread"; thread: string }
-  | { kind: "group-action"; action: GroupAction }
-  | { kind: "canvas" };
-
 function isReader(overlay: ChatOverlay | null): overlay is ChatReader {
   return overlay?.kind === "page";
 }
@@ -33,47 +34,32 @@ function isReader(overlay: ChatOverlay | null): overlay is ChatReader {
 function recordedOverlay(conversationId: string): ChatOverlay | null {
   const state = history.state as { chat?: unknown; nehaOverlay?: unknown } | null;
   if (state?.chat !== conversationId) return null;
-  const value = state.nehaOverlay;
-  if (value === null || typeof value !== "object") return null;
-  const candidate = value as Record<string, unknown>;
-  const scope =
-    typeof candidate.thread === "string" && candidate.thread !== ""
-      ? { thread: candidate.thread }
-      : {};
-  if (candidate.kind === "page" && typeof candidate.page === "string" && candidate.page !== "") {
-    return { kind: "page", page: candidate.page, ...scope };
-  }
-  if (candidate.kind === "members") return { kind: "members" };
-  if (candidate.kind === "canvas") return { kind: "canvas" };
-  if (
-    candidate.kind === "thread" &&
-    typeof candidate.thread === "string" &&
-    candidate.thread !== ""
-  ) {
-    return { kind: "thread", thread: candidate.thread };
-  }
-  if (
-    candidate.kind === "group-action" &&
-    (candidate.action === "leave" ||
-      candidate.action === "delete" ||
-      candidate.action === "archive")
-  ) {
-    return { kind: "group-action", action: candidate.action };
-  }
-  return null;
+  return readChatOverlay(state.nehaOverlay);
 }
 
 function sameOverlay(left: ChatOverlay | null, right: ChatOverlay | null): boolean {
-  if (left === null || right === null) return left === right;
-  if (left.kind !== right.kind) return false;
-  if (left.kind === "page" && right.kind === "page") {
-    return left.page === right.page && left.thread === right.thread;
-  }
-  if (left.kind === "thread" && right.kind === "thread") return left.thread === right.thread;
-  if (left.kind === "group-action" && right.kind === "group-action") {
-    return left.action === right.action;
-  }
-  return true;
+  return sameChatOverlay(left, right);
+}
+
+// The route's Screen fields, read only to decide whether a Back/Forward left
+// this conversation's Chats view. The route owns the screen when any other
+// field changes (a Board keeps the old chat id while its view changes).
+function screenOfState(written: unknown): {
+  chat: string | null;
+  view: string;
+  settings: boolean;
+  search: boolean;
+  bot: string | null;
+} {
+  const entry = (written ?? {}) as Record<string, unknown>;
+  const view = typeof entry.view === "string" ? entry.view : "chats";
+  return {
+    chat: typeof entry.chat === "string" ? entry.chat : null,
+    view,
+    settings: entry.settings === true || view === "settings" || view === "vault",
+    search: entry.search === true,
+    bot: typeof entry.bot === "string" ? entry.bot : null,
+  };
 }
 
 // The viewport from which a Page opens beside the Chat rather than over it.
@@ -145,7 +131,7 @@ export function useChatOverlay(ports: ChatViewProps, options: ChatOverlayOptions
   let disposed = false;
   let overlayClosing = false;
   let pendingBack: BoundedHistoryBackHandle | null = null;
-  let closeWaiters: (() => void)[] = [];
+  const closeWaiters: (() => void)[] = [];
   let currentOverlay: ChatOverlay | null = null;
   let threadRestoreFocus = true;
 
@@ -164,6 +150,16 @@ export function useChatOverlay(ports: ChatViewProps, options: ChatOverlayOptions
       closeWaiters.push(resolve);
     });
   }
+
+  // The route asks this mounted Chat for the overlay it shows before a
+  // contextual jump, so a wide-window overlay that wrote no history step of
+  // its own is anchored into the current entry before the target is pushed.
+  onCleanup(
+    registerHistoryOverlayProvider(() => ({
+      conversationId: ports.session.conversationId(),
+      overlay: currentOverlay,
+    })),
+  );
   // Whether the open Page stands beside the Chat: the viewport is wide, and
   // the workspace left for this Chat has room for two panes. A Thread or the
   // Canvas dialog already takes that place, so a Page covers it instead.
@@ -197,6 +193,48 @@ export function useChatOverlay(ports: ChatViewProps, options: ChatOverlayOptions
     }
   }
 
+  function stateRecord() {
+    return history.state !== null && typeof history.state === "object"
+      ? (history.state as Record<string, unknown>)
+      : null;
+  }
+
+  // Writes one overlay into the current history step, replacing it in place.
+  // Origin is preserved unless the caller names one; `null` removes it.
+  function replaceOverlayInCurrentStep(
+    overlay: ChatOverlay,
+    origin?: HistoryNavOrigin | null,
+  ): void {
+    const base =
+      stateRecord() ??
+      ({
+        chat: ports.session.conversationId(),
+        view: "chats",
+        settings: false,
+        search: false,
+        section: null,
+        bot: null,
+      } as Record<string, unknown>);
+    const next: Record<string, unknown> = { ...base, nehaOverlay: overlay };
+    if (origin !== undefined) {
+      if (origin === null) delete next.nehaNavOrigin;
+      else next.nehaNavOrigin = origin;
+    }
+    history.replaceState(next, "");
+  }
+
+  // Removes the overlay and origin from the current step without moving
+  // history; used when a wide-window Thread closes to stay in its Group.
+  function stripOverlayFromCurrentStep(): void {
+    const state = stateRecord();
+    if (state === null) return;
+    if (!("nehaOverlay" in state) && !("nehaNavOrigin" in state)) return;
+    const next = { ...state };
+    delete next.nehaOverlay;
+    delete next.nehaNavOrigin;
+    history.replaceState(next, "");
+  }
+
   function openOverlay(overlay: ChatOverlay) {
     // A reader opened from the Thread returns to that same Thread.
     // The Canvas is a modal document over whichever conversation or panel is
@@ -211,7 +249,8 @@ export function useChatOverlay(ports: ChatViewProps, options: ChatOverlayOptions
       if (!(currentOverlay.kind === "page" && pageDocked())) return;
       if (overlay.kind === "thread") replaceDockedPage();
     }
-    if (compactThread()) {
+    const recorded = recordedOverlay(ports.session.conversationId());
+    if (compactThread() && !(recorded !== null && sameOverlay(recorded, overlay))) {
       history.pushState({ ...(history.state ?? {}), nehaOverlay: overlay }, "");
     }
     showOverlay(overlay);
@@ -282,7 +321,12 @@ export function useChatOverlay(ports: ChatViewProps, options: ChatOverlayOptions
     currentOverlay = overlayStack.at(-1) ?? null;
     const conversation = ports.session.conversationId();
     if (recordedOverlay(conversation) !== null) {
-      history.replaceState({ ...(history.state ?? {}), nehaOverlay: currentOverlay }, "");
+      const next = { ...(history.state ?? {}), nehaOverlay: currentOverlay } as Record<
+        string,
+        unknown
+      >;
+      if (currentOverlay === null) delete next.nehaNavOrigin;
+      history.replaceState(next, "");
     }
   }
 
@@ -371,7 +415,12 @@ export function useChatOverlay(ports: ChatViewProps, options: ChatOverlayOptions
     closeOverlay(closeMembersLayer);
   }
 
-  function openThread(thread: string, focus = false, fromBoard = false) {
+  function openThread(
+    thread: string,
+    focus = false,
+    fromBoard = false,
+    options: { history?: "push" | "replace" | "none"; origin?: HistoryNavOrigin | null } = {},
+  ) {
     if (threadId() === thread) {
       if (fromBoard) setOpenedThreadFromBoard(true);
       if (focus) setThreadFocusRequest(++threadFocusSerial);
@@ -390,27 +439,128 @@ export function useChatOverlay(ports: ChatViewProps, options: ChatOverlayOptions
     threadRestoreFocus = true;
     threadTrigger = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     setThreadFocusRequest(focus ? ++threadFocusSerial : 0);
+    const group = ports.team.group();
+    const target: ChatOverlay = { kind: "thread", thread };
+    const recorded = recordedOverlay(ports.session.conversationId());
+    const alreadyRecorded = recorded !== null && sameOverlay(recorded, target);
+    const writeHistory = options.history ?? "push";
     if (currentOverlay?.kind === "thread") {
-      currentOverlay = { kind: "thread", thread };
+      currentOverlay = target;
       const at = overlayStack.length - 1;
-      if (at >= 0) overlayStack[at] = { kind: "thread", thread };
+      if (at >= 0) overlayStack[at] = target;
       setThreadId(thread);
-      if (compactThread() && recordedOverlay(ports.session.conversationId())?.kind === "thread") {
-        history.replaceState(
-          { ...(history.state ?? {}), nehaOverlay: { kind: "thread", thread } },
-          "",
-        );
+      if (!alreadyRecorded && writeHistory !== "none") {
+        // A link inside a Thread already pushed its atomic target step, so the
+        // recorded overlay matches and nothing is written here. A sidebar or
+        // main-pane switch replaces the current step instead of stacking one.
+        replaceOverlayInCurrentStep(target, options.origin);
       }
-      const group = ports.team.group();
       if (group) void loadThreads(group.id);
       return;
     }
-    const group = ports.team.group();
     if (group) void loadThreads(group.id);
-    openOverlay({ kind: "thread", thread });
+    if (currentOverlay?.kind === "page" && pageDocked()) replaceDockedPage();
+    if (alreadyRecorded || writeHistory === "none") {
+      showOverlay(target);
+      return;
+    }
+    if (compactThread()) {
+      if (writeHistory === "replace") {
+        replaceOverlayInCurrentStep(target, options.origin);
+      } else {
+        const origin: HistoryNavOrigin = {
+          kind: fromBoard ? "group-board" : "group",
+          ...(group?.name ? { label: group.name } : {}),
+        };
+        history.pushState(
+          { ...(history.state ?? {}), nehaOverlay: target, nehaNavOrigin: origin },
+          "",
+        );
+      }
+    } else {
+      // A wide window keeps a beside-the-group Thread on the current step;
+      // replacing it never grows the Back stack.
+      replaceOverlayInCurrentStep(target, options.origin);
+    }
+    showOverlay(target);
+  }
+
+  function closeThreadToGroup(restoreFocus = true): void {
+    cancelPendingBack();
+    const closing = threadId();
+    threadRestoreFocus = restoreFocus;
+    onCloseThread?.();
+    const at = overlayClosers.lastIndexOf(closeThreadLayer);
+    if (at !== -1) {
+      overlayClosers.splice(at, 1);
+      overlayStack.splice(at, 1);
+    }
+    closeThreadLayer();
+    currentOverlay = overlayStack.at(-1) ?? null;
+    overlayClosing = false;
+    const state = stateRecord();
+    if (state !== null && state.chat === ports.session.conversationId()) {
+      const overlay = readChatOverlay(state.nehaOverlay);
+      if (overlay?.kind === "thread" && (closing === null || overlay.thread === closing)) {
+        stripOverlayFromCurrentStep();
+      }
+    }
+    resolveCloseWaiters();
+  }
+
+  // Phone Up channel: open the owning Group as a new history step and close
+  // the Thread locally, so Back returns to the Thread and then to the source.
+  function goToGroup(): void {
+    const group = ports.team.group();
+    if (!group) return;
+    cancelPendingBack();
+    history.pushState(
+      {
+        chat: group.id,
+        view: "chats",
+        settings: false,
+        search: false,
+        section: null,
+        bot: null,
+        board: null,
+      },
+      "",
+    );
+    closeThreadToGroup(true);
+  }
+
+  // A Thread's own Back (phone <, desktop ← 返回 {origin}) steps history when
+  // the entry records this overlay; a restored tab at index 0 falls back to
+  // staying in the Group in place.
+  function backToOrigin(): void {
+    if (disposed || overlayClosing) return;
+    const recorded = recordedOverlay(ports.session.conversationId());
+    const at = overlayClosers.lastIndexOf(closeThreadLayer);
+    if (
+      recorded !== null &&
+      sameOverlay(recorded, currentOverlay) &&
+      at !== -1 &&
+      at === overlayStack.length - 1
+    ) {
+      threadRestoreFocus = true;
+      onCloseThread?.();
+      overlayClosing = true;
+      cancelPendingBack();
+      pendingBack = stepHistoryBackBounded(() => {
+        pendingBack = null;
+        if (disposed || !overlayClosing) return;
+        closeThreadToGroup(true);
+      });
+      return;
+    }
+    closeThreadToGroup(true);
   }
 
   function closeThread(restoreFocus = true) {
+    if (!compactThread()) {
+      closeThreadToGroup(restoreFocus);
+      return;
+    }
     threadRestoreFocus = restoreFocus;
     onCloseThread?.();
     closeOverlay(closeThreadLayer);
@@ -474,7 +624,11 @@ export function useChatOverlay(ports: ChatViewProps, options: ChatOverlayOptions
         }
       }
       for (const overlay of overlayStack.slice(recordedAt + 1)) {
-        history.pushState({ ...(history.state ?? {}), nehaOverlay: overlay }, "");
+        // A step pushed by narrowing is a local overlay over the current
+        // Group, not a continuation of an external jump's origin.
+        const next = { ...(history.state ?? {}), nehaOverlay: overlay } as Record<string, unknown>;
+        delete next.nehaNavOrigin;
+        history.pushState(next, "");
       }
     },
   );
@@ -485,6 +639,19 @@ export function useChatOverlay(ports: ChatViewProps, options: ChatOverlayOptions
       cancelPendingBack();
       overlayClosing = false;
       try {
+        // The route owns every move that leaves this conversation's Chats view
+        // (a Board keeps the old chat id while its view changes). Yield silently
+        // so no ghost Group frame flashes before the route renders the target.
+        const nextScreen = screenOfState(history.state);
+        if (
+          nextScreen.chat !== ports.session.conversationId() ||
+          nextScreen.view !== "chats" ||
+          nextScreen.settings ||
+          nextScreen.search ||
+          nextScreen.bot !== null
+        ) {
+          return;
+        }
         const next = recordedOverlay(ports.session.conversationId());
         if (sameOverlay(next, currentOverlay)) return;
         const previous = currentOverlay;
@@ -505,15 +672,36 @@ export function useChatOverlay(ports: ChatViewProps, options: ChatOverlayOptions
           showOverlay(next);
           return;
         }
-        // Keep the Thread mounted beneath its reader on Back and Forward.
-        if (isReader(next) && previous?.kind === "thread") {
+        // Keep the Thread mounted beneath its reader on Back and Forward, but
+        // only when the reader still belongs to that same Thread.
+        if (
+          isReader(next) &&
+          previous?.kind === "thread" &&
+          next.thread !== undefined &&
+          next.thread === previous.thread
+        ) {
           showOverlay(next);
           return;
         }
         overlayClosers.pop()?.();
         overlayStack.pop();
         currentOverlay = next;
-        if (next?.kind === "thread" && isReader(previous)) return;
+        if (
+          next?.kind === "thread" &&
+          isReader(previous) &&
+          sameOverlay(overlayStack.at(-1) ?? null, next)
+        ) {
+          return;
+        }
+        // A reader restored from a Thread owns that Thread as its base. When
+        // Back reaches it from another Thread, rebuild the base first so the
+        // screen and history entry agree on which Thread is underneath.
+        if (isReader(next) && next.thread !== undefined) {
+          const beneath = overlayStack.at(-1) ?? null;
+          if (!sameOverlay(beneath, { kind: "thread", thread: next.thread })) {
+            showOverlay({ kind: "thread", thread: next.thread });
+          }
+        }
         if (next !== null) showOverlay(next);
       } finally {
         resolveCloseWaiters();
@@ -543,7 +731,10 @@ export function useChatOverlay(ports: ChatViewProps, options: ChatOverlayOptions
       overlayClosing = false;
       currentOverlay = null;
       if (recordedOverlay(conversationId) !== null) {
-        history.replaceState({ ...(history.state ?? {}), nehaOverlay: null }, "");
+        const state = { ...(history.state ?? {}) } as Record<string, unknown>;
+        delete state.nehaOverlay;
+        delete state.nehaNavOrigin;
+        history.replaceState(state, "");
       }
       resolveCloseWaiters();
     },
@@ -626,6 +817,9 @@ export function useChatOverlay(ports: ChatViewProps, options: ChatOverlayOptions
     closeMembers,
     closePage,
     closeThread,
+    closeThreadToGroup,
+    goToGroup,
+    backToOrigin,
     groupPhone,
     openCanvas,
     openGroupAction,

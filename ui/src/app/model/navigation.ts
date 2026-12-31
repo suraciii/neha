@@ -15,9 +15,14 @@ import { t } from "@/shared/i18n";
 import { computerDisplayName } from "@/shared/lib/computers";
 import { type TaskOpenOptions, type TaskTarget, taskTargetFor } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
-import { type ActionTarget, browserLocation } from "@/shared/lib/navigation";
+import {
+  type ActionTarget,
+  browserLocation,
+  currentHistoryOverlay,
+  resolveHistoryOrigin,
+} from "@/shared/lib/navigation";
 import type { TaskRefCardReference } from "@/widgets/answer-cards";
-import type { createRoute } from "./route";
+import type { createRoute, HistoryNavOrigin, Screen } from "./route";
 import type { ShellState } from "./store";
 import type { TaskCardController } from "./taskCard";
 
@@ -96,6 +101,22 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
       shellState.account !== null &&
       shellState.workspace === "ready"
     );
+  }
+  // The place the reader is leaving, named the way a Thread's return control
+  // and its accessible label read it.
+  function currentOrigin(): HistoryNavOrigin {
+    return resolveHistoryOrigin({
+      current: route.screen(),
+      boardName: (board) => allBoards().find((known) => known.board === board)?.name,
+      overlay: (chat) => currentHistoryOverlay(chat),
+      groupName: (group) => chatState.groups.find((known) => known.id === group)?.name ?? null,
+      chatName: (chatId) => {
+        const chat = chatState.chats.find((known) => known.id === chatId);
+        if (!chat) return null;
+        const bot = chatState.bots.find((known) => known.id === chat.bot);
+        return bot?.name ?? chat.bot_name ?? "";
+      },
+    });
   }
   // Opens one Bot's Desktop from Settings: its Chat first, then the Screen the
   // Computer offers. The Chat runtime closes the Screen when the Chat changes,
@@ -238,17 +259,41 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
     void taskCard.closeThen(land);
   }
 
-  // A Group Task outcome from the waiting sheet keeps its existing landing:
-  // the Group's Thread, with the sheet's history step replaced on a phone.
+  // A contextual jump into one Group's Thread: write the single atomic step
+  // first, then switch the Conversation without writing history again. The
+  // caller decides whether a transient surface's own step is consumed.
   async function openGroupThreadTarget(
     groupId: string,
     thread: string,
-    options: { replace?: boolean } = {},
+    options: {
+      replace?: boolean;
+      focus?: string | null;
+      message?: string | null;
+      origin?: HistoryNavOrigin;
+    } = {},
   ) {
     const group = chatState.groups.find((known) => known.id === groupId);
     if (!group) return;
-    route.setView("chats");
-    const next: Parameters<typeof route.remember>[0] = {
+    const current = route.screen();
+    const liveOverlay = currentHistoryOverlay(current.chat);
+    if (
+      current.chat === group.id &&
+      current.view === "chats" &&
+      !current.settings &&
+      !current.search &&
+      liveOverlay?.kind === "thread" &&
+      liveOverlay.thread === thread
+    ) {
+      if (options.message) {
+        void chatRuntime.selectGroup(group, options.focus ?? null, options.message, {
+          recordHistory: false,
+          overlayHistoryMode: "replace",
+        });
+      }
+      return;
+    }
+    const origin = options.origin ?? currentOrigin();
+    const next: Screen = {
       chat: group.id,
       view: "chats",
       settings: false,
@@ -257,29 +302,29 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
       bot: null,
       board: null,
     };
-    if (options.replace === true && route.isMobile()) {
-      // A surface change replaces the dialog's entry instead of stacking a
-      // step over the marker Back would reopen.
-      history.replaceState(next, "");
+    const overlay = { kind: "thread" as const, thread };
+    if (options.replace === true) {
+      route.navigateReplacingTransient(next, { ownsStep: true, overlay, origin });
     } else {
-      route.remember(next);
+      route.navigateJump(next, { overlay, origin });
     }
-    const selected = chatRuntime.selectGroup(group);
-    const token = beginNavigation();
-    const chrome = navigationChrome();
+    const sameGroup = chatState.activeGroup?.id === groupId && route.view() === "chats";
+    route.setView("chats");
+    const selected = chatRuntime.selectGroup(
+      group,
+      options.focus ?? null,
+      options.message ?? null,
+      {
+        recordHistory: false,
+        overlayHistoryMode: "replace",
+      },
+    );
+    // A ChatView already mounted on this Group keeps its overlay effect; ask
+    // it to open the new Thread. A freshly mounted Group restores the Thread
+    // from the atomic history entry above, so it needs no late request that
+    // could outlive a Back or an Up to the Group.
+    if (sameGroup) route.openGroupThread(group.id, thread);
     await selected;
-    if (
-      appDisposed ||
-      token !== navigationGeneration ||
-      chrome !== navigationChrome() ||
-      shellState.account === null ||
-      shellState.workspace !== "ready" ||
-      route.view() !== "chats" ||
-      chatState.activeGroup?.id !== group.id
-    ) {
-      return;
-    }
-    route.openGroupThread(group.id, thread);
   }
 
   // Opens a Board named by an action Card or an invite landing. A Board the
@@ -316,23 +361,32 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
   // already-open Group still responds.
   async function openGroupTarget(
     groupId: string,
-    options: { members?: boolean; quiet?: boolean } = {},
+    options: {
+      members?: boolean;
+      quiet?: boolean;
+      origin?: HistoryNavOrigin;
+    } = {},
   ): Promise<string | null> {
     const group = chatState.groups.find((known) => known.id === groupId);
     if (!group) {
       return options.quiet === true ? null : t("action.targetUnavailable");
     }
     route.clearGroupMembersRequest();
-    route.setView("chats");
-    route.remember({
+    const next: Screen = {
       chat: group.id,
       view: "chats",
       settings: false,
       search: false,
       section: null,
       bot: null,
+      board: null,
+    };
+    route.navigateJump(next, { origin: options.origin ?? currentOrigin() });
+    route.setView("chats");
+    const selected = chatRuntime.selectGroup(group, null, null, {
+      recordHistory: false,
+      overlayHistoryMode: "replace",
     });
-    const selected = chatRuntime.selectGroup(group, null, null);
     // The Chat store applies its active-Group switch in the same batch, so the
     // baseline here records the surrounding route chrome and the check after
     // the read asks that the Group on screen is still the one this target
@@ -353,6 +407,66 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
     }
     if (options.members === true) route.openGroupMembersRequest(group.id);
     return null;
+  }
+
+  // A Bot link from a Chat, Thread, Page, or Board: push the Bot's Chat as one
+  // contextual step, then open the Bot's Conversation without another write.
+  async function openBotTarget(
+    bot: Bot,
+    options: { origin?: HistoryNavOrigin } = {},
+  ): Promise<void> {
+    const known = chatState.chats.find((chat) => chat.bot === bot.id);
+    const chatId = known?.id ?? bot.chat ?? bot.viewer_chat ?? null;
+    if (chatId === null) {
+      await chatRuntime.openBotChat(bot);
+      return;
+    }
+    const next: Screen = {
+      chat: chatId,
+      view: "chats",
+      settings: false,
+      search: false,
+      section: null,
+      bot: null,
+      board: null,
+    };
+    route.navigateJump(next, { origin: options.origin ?? currentOrigin() });
+    route.setView("chats");
+    await chatRuntime.openBotChat(bot, { recordHistory: false });
+  }
+
+  // Opens one Chat or Group at an optional Message/focus as a contextual step,
+  // used by Desktop notifications and companion opens.
+  async function openConversationTarget(
+    target: { id: string },
+    options: { focus?: string | null; message?: string | null; origin?: HistoryNavOrigin } = {},
+  ): Promise<void> {
+    const next: Screen = {
+      chat: target.id,
+      view: "chats",
+      settings: false,
+      search: false,
+      section: null,
+      bot: null,
+      board: null,
+    };
+    route.navigateJump(next, { origin: options.origin ?? currentOrigin() });
+    route.setView("chats");
+    const group = chatState.groups.find((known) => known.id === target.id);
+    if (group) {
+      await chatRuntime.selectGroup(group, options.focus ?? null, options.message ?? null, {
+        recordHistory: false,
+        overlayHistoryMode: "replace",
+      });
+      return;
+    }
+    const chat = chatState.chats.find((known) => known.id === target.id);
+    if (chat) {
+      await chatRuntime.selectChat(chat, options.focus ?? null, options.message ?? null, {
+        recordHistory: false,
+        overlayHistoryMode: "replace",
+      });
+    }
   }
 
   // The desktop shell opens Local Remote Access in its own secure window. A
@@ -592,6 +706,9 @@ export function createAppNavigation(inputs: AppNavigationInputs) {
     openGroupThreadTarget,
     openBoardTarget,
     openGroupTarget,
+    openBotTarget,
+    openConversationTarget,
+    currentOrigin,
     openRemoteAccess,
     openActionTarget,
     openLandingTarget,

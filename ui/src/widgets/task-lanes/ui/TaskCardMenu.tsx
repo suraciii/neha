@@ -5,6 +5,7 @@ import { t } from "@/shared/i18n";
 import type { TaskPermissions } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
 import ConfirmDialog from "@/shared/ui/ConfirmDialog";
+import type { IconName } from "@/shared/ui/Icon";
 import { type MenuCloseReason, MenuItem, MenuPanel, MenuSeparator } from "@/shared/ui/Menu";
 import { type TaskMenuActionId, type TaskMenuSource, taskMenuGroups } from "../model/taskMenu";
 
@@ -48,6 +49,14 @@ export interface TaskCardMenuProps {
   align?: "start" | "end";
   // Extra host entries, after History and Coding but before the danger group.
   extraItems?: JSX.Element;
+  // One host action that needs the MenuPanel's own context, such as the Thread
+  // menu's jump to the owning Group.
+  extraAction?: {
+    label: string;
+    icon: IconName;
+    dataThreadAction?: string;
+    onSelect: () => void;
+  };
 }
 
 // One Task's quick actions over any Task surface. The visible items, order,
@@ -86,7 +95,10 @@ export default function TaskCardMenu(props: TaskCardMenuProps) {
       hasCoding: props.onCoding !== undefined && props.hasCoding === true,
     });
   const hasPrimary = () => groups().primary.length > 0;
-  const hasSecondary = () => groups().secondary.length > 0 || extraItems.toArray().length > 0;
+  const hasSecondary = () =>
+    groups().secondary.length > 0 ||
+    props.extraAction !== undefined ||
+    extraItems.toArray().length > 0;
   const hasDanger = () => groups().danger.length > 0;
 
   function startBusy(shareBusy: boolean): number {
@@ -407,6 +419,16 @@ export default function TaskCardMenu(props: TaskCardMenuProps) {
         </Show>
         <For each={groups().secondary}>{(id) => menuItem(id)}</For>
         {extraItems()}
+        <Show when={props.extraAction}>
+          {(action) => (
+            <MenuItem
+              icon={action().icon}
+              label={action().label}
+              data-thread-action={action().dataThreadAction}
+              onSelect={action().onSelect}
+            />
+          )}
+        </Show>
         <Show when={(hasPrimary() || hasSecondary()) && hasDanger()}>
           <MenuSeparator />
         </Show>
