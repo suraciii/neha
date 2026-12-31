@@ -19,6 +19,7 @@ use tempfile::TempDir;
 
 use crate::store::archive::{ARCHIVE_RESUME_MICROS, WorkspaceArchiveRow, WorkspaceArchiveState};
 use crate::store::background::{BackgroundProcessRow, BackgroundProcessStatus};
+use crate::store::deferred_wake::{DeferredWakeRow, DeferredWakeStatus};
 use crate::store::read::{
     AutomationBaselineRequest, BotReplyQuery, ConversationUserRunsQuery, HandoffBudgetRequest,
     HistoryAuthor, HistoryRequest, HistorySearchRequest, HistoryWindowRequest,
@@ -16287,6 +16288,192 @@ async fn in_progress_tasks_for_groups_filters_strictly_to_claimed_and_in_progres
     );
 }
 
+async fn deferred_wakes_round_trip_claim_cancel_and_cascade_deletes<F: ContractFixture>() {
+    let fixture = F::open().await;
+    let wakes = &fixture.store;
+
+    let bot_a = Id::new();
+    let bot_b = Id::new();
+    let chat_1 = Id::new();
+    let chat_2 = Id::new();
+    let thread_1 = Id::new();
+    let user_a = Id::new();
+    let user_b = Id::new();
+    let run_1 = Id::new();
+    let run_2 = Id::new();
+    let msg_1 = Id::new();
+    let automation_id = Id::new();
+
+    let t0 = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
+    let due_1 = Timestamp::from_microseconds(1_700_000_060_000_000).unwrap();
+    let due_2 = Timestamp::from_microseconds(1_700_000_120_000_000).unwrap();
+    let due_3 = Timestamp::from_microseconds(1_700_000_180_000_000).unwrap();
+
+    // Upsert with non-zero INT4 flags and consecutive_wakes, plus automation origin.
+    let first = DeferredWakeRow {
+        bot_id: bot_a,
+        chat_id: chat_1,
+        thread_id: Some(thread_1),
+        acting_user_id: user_a,
+        origin_run_id: run_1,
+        origin_message_id: msg_1,
+        origin_automation_id: Some(automation_id),
+        origin_attended: true,
+        externally_tainted: true,
+        reason: "check CI status".to_owned(),
+        due_at: Some(due_1),
+        consecutive_wakes: 2,
+        status: DeferredWakeStatus::Pending,
+        created_at: t0,
+        updated_at: t0,
+    };
+    wakes.upsert_deferred_wake(first.clone()).await.unwrap();
+
+    // Decode every INT4 and BIGINT field cleanly on both SQLite and PostgreSQL.
+    assert_eq!(
+        wakes
+            .deferred_wake(bot_a, chat_1, Some(thread_1))
+            .await
+            .unwrap(),
+        Some(first.clone())
+    );
+    assert!(
+        wakes
+            .has_pending_deferred_wake_for_automation(automation_id)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !wakes
+            .has_pending_deferred_wake_for_automation(Id::new())
+            .await
+            .unwrap()
+    );
+
+    // Second wake in the same chat (no thread) and third in another chat.
+    let second = DeferredWakeRow {
+        bot_id: bot_b,
+        chat_id: chat_1,
+        thread_id: None,
+        acting_user_id: user_a,
+        origin_run_id: run_2,
+        origin_message_id: msg_1,
+        origin_automation_id: None,
+        origin_attended: false,
+        externally_tainted: false,
+        reason: "follow up".to_owned(),
+        due_at: Some(due_2),
+        consecutive_wakes: 0,
+        status: DeferredWakeStatus::Pending,
+        created_at: t0,
+        updated_at: t0,
+    };
+    let third = DeferredWakeRow {
+        bot_id: bot_a,
+        chat_id: chat_2,
+        thread_id: None,
+        acting_user_id: user_b,
+        origin_run_id: run_2,
+        origin_message_id: msg_1,
+        origin_automation_id: None,
+        origin_attended: true,
+        externally_tainted: false,
+        reason: "other chat".to_owned(),
+        due_at: Some(due_3),
+        consecutive_wakes: 1,
+        status: DeferredWakeStatus::Pending,
+        created_at: t0,
+        updated_at: t0,
+    };
+    wakes.upsert_deferred_wake(second.clone()).await.unwrap();
+    wakes.upsert_deferred_wake(third.clone()).await.unwrap();
+
+    assert_eq!(
+        wakes
+            .pending_deferred_wakes_for_scope(chat_1, Some(thread_1))
+            .await
+            .unwrap(),
+        vec![first.clone()]
+    );
+    assert_eq!(
+        wakes.pending_deferred_wakes_for_chat(chat_1).await.unwrap(),
+        vec![first.clone(), second.clone()]
+    );
+    assert_eq!(
+        wakes.earliest_deferred_wake_due_at().await.unwrap(),
+        Some(due_1)
+    );
+    assert_eq!(
+        wakes.earliest_deferred_wake_due_after(due_1).await.unwrap(),
+        Some(due_2)
+    );
+    assert_eq!(
+        wakes.due_deferred_wakes(due_1).await.unwrap(),
+        vec![first.clone()]
+    );
+
+    // Claiming transitions to Fired, clears due_at, and increments consecutive_wakes.
+    let claimed = wakes
+        .claim_due_deferred_wake(bot_a, chat_1, Some(thread_1), due_1, due_1)
+        .await
+        .unwrap()
+        .expect("due wake must be claimed");
+    assert_eq!(claimed.status, DeferredWakeStatus::Fired);
+    assert_eq!(claimed.due_at, None);
+    assert_eq!(claimed.consecutive_wakes, 3);
+    assert!(claimed.origin_attended);
+    assert!(claimed.externally_tainted);
+    assert!(
+        !wakes
+            .has_pending_deferred_wake_for_automation(automation_id)
+            .await
+            .unwrap()
+    );
+
+    // Cancelling deletes consecutive_wakes == 0 rows and marks > 0 rows Cancelled.
+    assert_eq!(
+        wakes
+            .cancel_pending_deferred_wakes(chat_1, None, None, None, due_2)
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        wakes.deferred_wake(bot_b, chat_1, None).await.unwrap(),
+        None
+    );
+
+    assert_eq!(
+        wakes
+            .cancel_pending_deferred_wakes(chat_2, None, None, None, due_2)
+            .await
+            .unwrap(),
+        1
+    );
+    let cancelled = wakes
+        .deferred_wake(bot_a, chat_2, None)
+        .await
+        .unwrap()
+        .expect("non-zero consecutive_wakes row stays Cancelled");
+    assert_eq!(cancelled.status, DeferredWakeStatus::Cancelled);
+    assert_eq!(cancelled.due_at, None);
+    assert_eq!(cancelled.consecutive_wakes, 1);
+
+    // Scope reset and cascade deletes clear remaining rows cleanly.
+    assert_eq!(
+        wakes
+            .reset_deferred_wakes_for_scope(chat_1, Some(thread_1))
+            .await
+            .unwrap(),
+        1
+    );
+    assert_eq!(
+        wakes.delete_deferred_wakes_for_user(user_b).await.unwrap(),
+        1
+    );
+    assert_eq!(wakes.earliest_deferred_wake_due_at().await.unwrap(), None);
+}
+
 macro_rules! contract_tests {
     ($module:ident, $fixture:ty) => {
         mod $module {
@@ -16461,6 +16648,8 @@ macro_rules! contract_tests {
             contract_case!(
                 in_progress_tasks_for_groups_filters_strictly_to_claimed_and_in_progress
             );
+
+            contract_case!(deferred_wakes_round_trip_claim_cancel_and_cascade_deletes);
         }
     };
 }
