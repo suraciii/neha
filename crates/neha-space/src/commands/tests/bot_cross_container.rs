@@ -1532,3 +1532,144 @@ async fn replay_refuses_a_1to1_group_read_revoked_mid_query() {
         "a 1:1 target revoked mid-query answers the opaque target refusal, not the closed-Chat text"
     );
 }
+
+#[tokio::test]
+async fn an_active_schedule_loses_cross_container_reads_and_group_listing_after_web_fetch() {
+    let fx = seed().await;
+    let work = Id::new();
+    let schedule_run = Id::new();
+    {
+        let mut state = fx.space.plane.state.write().unwrap();
+        state.automation.insert(
+            work,
+            AutomationView {
+                work,
+                bot: fx.specialist,
+                conversation: fx.specialist_chat,
+                creator: fx.owner,
+                name: "Daily".to_owned(),
+                trigger: neha::record::AutomationTrigger::Schedule(
+                    neha::record::AutomationSchedule {
+                        at: None,
+                        every_seconds: Some(300),
+                        daily: None,
+                        weekly: None,
+                        monthly: None,
+                        workdays: None,
+                    },
+                ),
+                prompt: "check".to_owned(),
+                prompt_author: Some(fx.owner),
+                time_zone: "UTC".to_owned(),
+                paused: false,
+                done: false,
+                next_due: None,
+                failures: 0,
+                seq: neha::seq::Seq::from_i64(1).unwrap(),
+                trigger_generation: 0,
+                last_failed_run: None,
+                fingerprint: None,
+                can_manage: None,
+                workday_calendar_known: None,
+                webhook_secret_configured: false,
+                webhook_queued_count: 0,
+            },
+        );
+        let mut schedule = state.runs[&fx.specialist_run].clone();
+        schedule.id = schedule_run;
+        schedule.origin = RunOrigin::Automation;
+        schedule.origin_attended = false;
+        schedule.origin_automation = Some(work);
+        schedule.external_taint = None;
+        state.runs.insert(schedule_run, schedule);
+    }
+
+    let read = MemoryCall::GroupRead(GroupReadCall {
+        group: Some(fx.dev_group),
+        thread: None,
+        limit: 20,
+        before: None,
+    });
+    let allowed = ask(&fx.space, schedule_run, &read).await;
+    assert!(
+        allowed["threads"].as_array().is_some(),
+        "a clean active Schedule reads its Group: {allowed}"
+    );
+    let log = run_log_for(
+        &fx.space,
+        (fx.owner, fx.specialist, fx.specialist_chat, schedule_run),
+    );
+    let listed = crate::commands::runs::self_containers::execute(
+        &fx.space.plane,
+        &log,
+        Id::new(),
+        SelfContainerCall::ListMyGroups {
+            include_archived: false,
+        },
+    )
+    .await
+    .expect("a clean active Schedule lists its Groups");
+    assert!(
+        listed["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["group"] == json!(fx.dev_group)),
+        "the readable Group is listed before external taint: {listed}"
+    );
+
+    // Record a finished web_fetch action on the active Schedule Run.
+    let action = Id::new();
+    fx.space
+        .record(
+            Id::new(),
+            "schedule-web-fetch",
+            vec![
+                draft(
+                    EventKind::ActionStarted,
+                    Author::Bot(fx.specialist),
+                    json!({
+                        "run": schedule_run,
+                        "step": 1,
+                        "action": action,
+                        "tool": neha::tool::WEB_FETCH,
+                        "arguments": {"url": "https://example.com"},
+                    }),
+                )
+                .acting(fx.owner),
+                draft(
+                    EventKind::ActionFinished,
+                    Author::Bot(fx.specialist),
+                    json!({
+                        "run": schedule_run,
+                        "step": 1,
+                        "action": action,
+                        "tool": neha::tool::WEB_FETCH,
+                        "status": "succeeded",
+                        "output": "external content",
+                    }),
+                )
+                .acting(fx.owner),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let refused = ask(&fx.space, schedule_run, &read).await;
+    assert_eq!(
+        refused,
+        json!({"refusal": NO_SUCH_READABLE_CONTAINER}),
+        "an active Schedule tainted mid-run by web_fetch cannot read other containers"
+    );
+    let error = crate::commands::runs::self_containers::execute(
+        &fx.space.plane,
+        &log,
+        Id::new(),
+        SelfContainerCall::ListMyGroups {
+            include_archived: false,
+        },
+    )
+    .await
+    .expect_err("an externally tainted active Schedule cannot list Groups");
+    assert_eq!(error.code(), neha::error::ErrorCode::Forbidden);
+}
