@@ -88,12 +88,21 @@ function unavailableLabel(id: string, fallbackLabel: string | undefined): string
 }
 
 function tooltipLine(entity: ResolvedEntity, label: string): string {
-  if (entity.kind === "bot") return t("chat.entityRef.tooltip.bot");
-  if (entity.kind === "group") return t("chat.entityRef.tooltip.group");
-  if (entity.kind === "board") return t("chat.entityRef.tooltip.board");
-  const subtitle = entity.subtitle?.trim() ?? "";
-  if (subtitle !== "" && subtitle !== label) return `${kindLabel(entity.kind)} · ${subtitle}`;
-  return t(TOOLTIP_FALLBACK_KEYS[entity.kind]);
+  let line: string;
+  if (entity.kind === "bot") {
+    line = t("chat.entityRef.tooltip.bot");
+  } else if (entity.kind === "group") {
+    line = t("chat.entityRef.tooltip.group");
+  } else if (entity.kind === "board") {
+    line = t("chat.entityRef.tooltip.board");
+  } else {
+    const subtitle = entity.subtitle?.trim() ?? "";
+    line =
+      subtitle !== "" && subtitle !== label
+        ? `${kindLabel(entity.kind)} · ${subtitle}`
+        : t(TOOLTIP_FALLBACK_KEYS[entity.kind]);
+  }
+  return entity.archived === true ? `${line} · ${t("chat.entityRef.archived")}` : line;
 }
 
 function isSafeRasterMedia(mediaType: string | null | undefined): boolean {

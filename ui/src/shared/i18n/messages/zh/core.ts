@@ -296,6 +296,7 @@ const core: Record<CoreKey, string> = {
   "canvas.unsaved": "未保存",
   "canvas.updated": "由 {name} 更新 · {time}",
   "canvas.version": "v{revision}",
+  "chat.entityRef.archived": "已归档",
   "chat.entityRef.kind.board": "看板",
   "chat.entityRef.kind.bot": "Bot",
   "chat.entityRef.kind.file": "文件",

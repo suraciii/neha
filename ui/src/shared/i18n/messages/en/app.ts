@@ -3284,6 +3284,7 @@ const app = {
   "search.result.group": "Group",
   "search.results": "Search results",
   "search.retry": "Try again",
+  "search.row.archived": "Archived",
   "search.scope": "Scope",
   "search.scope.all": "All scopes",
   "search.scope.clear": "Clear name",
