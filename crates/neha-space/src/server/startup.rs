@@ -1239,10 +1239,12 @@ impl SpaceServer {
         let worker_runtime = match worker_config {
             Some(config) => {
                 let runtime = match shared.as_ref() {
-                    Some(shared) => {
-                        crate::workers::WorkerRuntime::with_http(config, shared.worker_http())
-                    }
-                    None => crate::workers::WorkerRuntime::new(config),
+                    Some(shared) => crate::workers::WorkerRuntime::with_http_and_clock(
+                        config,
+                        shared.worker_http(),
+                        Arc::clone(&clock),
+                    ),
+                    None => crate::workers::WorkerRuntime::with_clock(config, Arc::clone(&clock)),
                 }
                 .map_err(ServerError::Worker)?;
                 runtime.set_epoch(ownership.fencing_token());
@@ -1299,9 +1301,9 @@ impl SpaceServer {
         // channel table: a drain change and a pending wake must reach clients
         // and viewers without the manager owning the server.
         let links = Arc::new(if worker_runtime.is_some() {
-            ComputerLinks::with_hosted_workers()
+            ComputerLinks::with_hosted_workers_and_clock(Arc::clone(&clock))
         } else {
-            ComputerLinks::new()
+            ComputerLinks::with_clock(Arc::clone(&clock))
         });
         links.set_worker_space_url(worker_space_url);
         if let Some(runtime) = &worker_runtime {
@@ -1351,7 +1353,10 @@ impl SpaceServer {
                 fanout: Arc::clone(&fanout),
                 links,
                 ssh,
-                screens: Arc::new(crate::screens::Screens::with_state(state)),
+                screens: Arc::new(crate::screens::Screens::with_state_and_clock(
+                    state,
+                    Arc::clone(&clock),
+                )),
                 presence: {
                     let presence = crate::presence::Presence::with_clock(Arc::clone(&clock));
                     presence.anchor_digest_baseline(initial_seq);
@@ -1408,7 +1413,8 @@ impl SpaceServer {
             channel_stopping,
             outbound_flushed,
             tool_timeout,
-            voice_timings: super::voice_session::VoiceSessionTimings::default(),
+            #[cfg(any(test, feature = "test-support"))]
+            native_responses_started: std::sync::atomic::AtomicUsize::new(0),
             event_retention_policy,
             pairs: Mutex::new(PairLimiter::default()),
             pair_polls: Mutex::new(PairLimiter::default()),
@@ -1885,7 +1891,8 @@ impl SpaceServer {
         // An upgrade job holds a server handle while it waits on SSH; abort it
         // so the Space can release its home lock instead of waiting out a
         // remote command's timeout.
-        self.ssh_upgrades.abort_all();
+        self.ssh_upgrades
+            .abort_all(self.plane.clock().monotonic_now());
         self.computer_updates.close();
         self.runs.stop();
         self.fanout.clear();

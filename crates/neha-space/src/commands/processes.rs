@@ -9,6 +9,7 @@
 //! a Space Admin gets neither privilege from being an Admin.
 
 use futures_util::future::BoxFuture;
+use neha::clock::ClockExt as _;
 use neha::coding_conversation::{
     CodingAgentKind, CodingConversationTurn, CodingTurnStatus, command_redirects_output,
     detect_coding_agent_command, is_safe_session_id, sanitize_turn_prompt,
@@ -69,12 +70,7 @@ const QUICK_RETRY_MAX_GAP_MS: i64 = 120_000;
 /// The Computer answers a conversation peek from its own session record, so a
 /// healthy one answers at once. A silent or wedged Computer must not hold the
 /// stop: the snapshot is best-effort, while the stop is the action asked for.
-const STOP_CONVERSATION_TIMEOUT: std::time::Duration = if cfg!(any(test, feature = "test-support"))
-{
-    std::time::Duration::from_millis(250)
-} else {
-    std::time::Duration::from_secs(3)
-};
+const STOP_CONVERSATION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(3);
 
 /// Lists the background processes one caller may see.
 pub(crate) async fn background_process_list(
@@ -1313,13 +1309,17 @@ async fn capture_stopping_conversation(
     let scrubber = inspect_scrubber(context, row.acting_user_id, row)
         .await
         .ok()?;
-    let mut turn = tokio::time::timeout(
-        STOP_CONVERSATION_TIMEOUT,
-        read_conversation_turn(context, row),
-    )
-    .await
-    .ok()?
-    .ok()??;
+    let mut turn = context
+        .core
+        .expiry
+        .clock_ref()
+        .timeout(
+            STOP_CONVERSATION_TIMEOUT,
+            read_conversation_turn(context, row),
+        )
+        .await
+        .ok()?
+        .ok()??;
     sanitize_turn_prompt(kind, &mut turn, &row.command_summary);
     neha_bot::process_events::captured_snapshot(&turn, Some(&scrubber), true, true)
 }

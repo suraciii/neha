@@ -20,6 +20,7 @@ use std::time::{Duration, Instant};
 use axum::Json;
 use axum::extract::{Path as PathParams, State};
 use axum::http::StatusCode;
+use neha::clock::ClockExt as _;
 use neha::computer::{ActionResult, ActionStatus};
 use neha::diagnostics::scrub_error;
 use neha::id::Id;
@@ -51,10 +52,6 @@ const LINGER_TIMEOUT: Duration = Duration::from_secs(15);
 /// How long the new Local Computer has to come online after pairing.
 const ONLINE_TIMEOUT: Duration = Duration::from_secs(60);
 /// How long a failed pairing command waits for a late Computer record.
-#[cfg(any(test, feature = "test-support"))]
-const PAIR_REDEEM_GRACE: Duration = Duration::from_millis(100);
-/// How long a failed pairing command waits for a late Computer record.
-#[cfg(not(any(test, feature = "test-support")))]
 const PAIR_REDEEM_GRACE: Duration = Duration::from_secs(3);
 /// The whole job's time budget.
 const JOB_TIMEOUT: Duration = Duration::from_secs(300);
@@ -196,7 +193,7 @@ impl SshUpgrades {
     /// concurrent [`Self::abort_all`] always finds the handle it must abort.
     fn start(&self, server: &Arc<SpaceServer>, plan: Plan) -> Result<Id, ApiError> {
         let mut jobs = self.lock();
-        jobs.prune(Instant::now());
+        jobs.prune(server.clock().monotonic_now());
         if server.is_closed() {
             return Err(ApiError::unavailable(
                 "the Space is stopping; try the upgrade after it starts again",
@@ -247,9 +244,9 @@ impl SshUpgrades {
 
     /// Returns one job's public status when it belongs to this Computer and
     /// this User.
-    fn status(&self, computer: Id, job: Id, owner: Id) -> Option<SshUpgradeStatus> {
+    fn status(&self, computer: Id, job: Id, owner: Id, now: Instant) -> Option<SshUpgradeStatus> {
         let mut jobs = self.lock();
-        jobs.prune(Instant::now());
+        jobs.prune(now);
         let job = jobs.jobs.get(&job)?;
         if job.computer != computer || job.owner != owner {
             return None;
@@ -277,10 +274,9 @@ impl SshUpgrades {
     /// A Running job's task holds a server handle; aborting it drops that
     /// handle so the home lock can be released. The job is marked failed so a
     /// late reader sees why it stopped.
-    pub(crate) fn abort_all(&self) {
+    pub(crate) fn abort_all(&self, now: Instant) {
         let handles: Vec<tokio::task::JoinHandle<()>> = {
             let mut jobs = self.lock();
-            let now = Instant::now();
             let mut handles = Vec::new();
             for job in jobs.jobs.values_mut() {
                 if job.state != JobState::Running {
@@ -370,7 +366,7 @@ impl Failure {
 
 /// Runs one upgrade job to completion and records its outcome.
 async fn run_job(server: Arc<SpaceServer>, job: Id, plan: Plan) {
-    let deadline = tokio::time::Instant::now() + JOB_TIMEOUT;
+    let deadline = server.clock().monotonic_now() + JOB_TIMEOUT;
     let mut task = Task {
         server,
         job,
@@ -384,7 +380,7 @@ async fn run_job(server: Arc<SpaceServer>, job: Id, plan: Plan) {
 
 impl Task {
     /// Runs every step in order, stopping at the first failure.
-    async fn run(&mut self, deadline: tokio::time::Instant) -> Result<Id, Failure> {
+    async fn run(&mut self, deadline: Instant) -> Result<Id, Failure> {
         self.check_open(Step::Probe)?;
         self.check_admitted(Step::Probe).await?;
         let (target, generation) = self
@@ -484,7 +480,7 @@ impl Task {
         &mut self,
         target: &SshTarget,
         generation: u64,
-        deadline: tokio::time::Instant,
+        deadline: Instant,
     ) -> Result<(), Failure> {
         let result = self
             .exec(
@@ -576,7 +572,7 @@ impl Task {
         &self,
         target: &SshTarget,
         generation: u64,
-        deadline: tokio::time::Instant,
+        deadline: Instant,
     ) -> Result<(), Failure> {
         let arch = self
             .arch
@@ -614,7 +610,7 @@ impl Task {
         &self,
         target: &SshTarget,
         generation: u64,
-        deadline: tokio::time::Instant,
+        deadline: Instant,
     ) -> Result<(), Failure> {
         let home = self
             .home
@@ -655,7 +651,7 @@ impl Task {
         &self,
         target: &SshTarget,
         generation: u64,
-        deadline: tokio::time::Instant,
+        deadline: Instant,
     ) -> Result<Zeroizing<String>, Failure> {
         let home = self
             .home
@@ -716,14 +712,20 @@ impl Task {
         // grace before calling pairing a failure.
         let mut local = self.server.pair_tokens.redeemed_computer(&token);
         if local.is_none() {
-            let until = (tokio::time::Instant::now() + PAIR_REDEEM_GRACE).min(deadline);
-            while tokio::time::Instant::now() < until {
-                tokio::time::sleep(WAIT_POLL).await;
-                local = self.server.pair_tokens.redeemed_computer(&token);
-                if local.is_some() {
-                    break;
-                }
-            }
+            let clock = self.server.clock();
+            let remaining = deadline.saturating_duration_since(clock.monotonic_now());
+            let grace = PAIR_REDEEM_GRACE.min(remaining);
+            let _ = clock
+                .timeout(grace, async {
+                    loop {
+                        clock.sleep(WAIT_POLL).await;
+                        local = self.server.pair_tokens.redeemed_computer(&token);
+                        if local.is_some() {
+                            break;
+                        }
+                    }
+                })
+                .await;
         }
         let detail = remote_detail(&result, Some(&token));
         let message = match (local, detail.is_empty()) {
@@ -751,12 +753,7 @@ impl Task {
 
     /// Tries to enable lingering for the SSH account and reports whether the
     /// user service will keep running after the last session ends.
-    async fn linger_enabled(
-        &self,
-        target: &SshTarget,
-        generation: u64,
-        deadline: tokio::time::Instant,
-    ) -> bool {
+    async fn linger_enabled(&self, target: &SshTarget, generation: u64, deadline: Instant) -> bool {
         let user = quote(&self.plan.username);
         let command = format!(
             "loginctl enable-linger {user} >/dev/null 2>&1; loginctl show-user {user} -p Linger 2>/dev/null || true"
@@ -787,8 +784,9 @@ impl Task {
     }
 
     /// Waits for the new Local Computer to come online.
-    async fn wait(&self, token: &str, deadline: tokio::time::Instant) -> Result<Id, Failure> {
-        let limit = (tokio::time::Instant::now() + ONLINE_TIMEOUT).min(deadline);
+    async fn wait(&self, token: &str, deadline: Instant) -> Result<Id, Failure> {
+        let clock = self.server.clock();
+        let limit = (clock.monotonic_now() + ONLINE_TIMEOUT).min(deadline);
         let mut local = None;
         loop {
             if self.server.is_closed() {
@@ -807,11 +805,13 @@ impl Task {
             {
                 return Ok(computer);
             }
-            let now = tokio::time::Instant::now();
+            let now = clock.monotonic_now();
             if now >= limit {
                 break;
             }
-            tokio::time::sleep(WAIT_POLL.min(limit.saturating_duration_since(now))).await;
+            clock
+                .sleep(WAIT_POLL.min(limit.saturating_duration_since(now)))
+                .await;
         }
         let message = match local {
             Some(computer) => format!(
@@ -843,10 +843,10 @@ impl Task {
         command: String,
         stdin: Vec<u8>,
         timeout: Duration,
-        deadline: tokio::time::Instant,
+        deadline: Instant,
         step: Step,
     ) -> Result<ActionResult, Failure> {
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let remaining = deadline.saturating_duration_since(self.server.clock().monotonic_now());
         if remaining.is_zero() {
             return Err(Failure::plain(step, "the upgrade ran past its time budget"));
         }
@@ -953,7 +953,7 @@ impl Task {
                     ));
                 }
             }
-            job.finished_at = Some(Instant::now());
+            job.finished_at = Some(self.server.clock().monotonic_now());
             job.task = None;
         });
     }
@@ -1050,7 +1050,7 @@ pub(super) async fn computer_ssh_upgrade_status(
     let job: Id = job.parse().map_err(|_| not_found())?;
     server
         .ssh_upgrades
-        .status(computer, job, account.id)
+        .status(computer, job, account.id, server.clock().monotonic_now())
         .map(Json)
         .ok_or_else(not_found)
 }

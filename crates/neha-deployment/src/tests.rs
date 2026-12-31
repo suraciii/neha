@@ -446,6 +446,7 @@ struct FixtureBuilder {
     deployment: neha_space::config::DeploymentMode,
     auth: Option<neha_space::config::AuthConfig>,
     client_downloads: Option<neha_host::client_downloads::ClientDownloads>,
+    clock: Option<Arc<dyn neha::clock::Clock>>,
 }
 
 impl Default for FixtureBuilder {
@@ -458,6 +459,7 @@ impl Default for FixtureBuilder {
             deployment: neha_space::config::DeploymentMode::Standalone,
             auth: None,
             client_downloads: None,
+            clock: None,
         }
     }
 }
@@ -498,6 +500,11 @@ impl FixtureBuilder {
         self
     }
 
+    fn clock(mut self, clock: Arc<dyn neha::clock::Clock>) -> Self {
+        self.clock = Some(clock);
+        self
+    }
+
     async fn start(self) -> Fixture {
         let Self {
             worker_config,
@@ -507,6 +514,7 @@ impl FixtureBuilder {
             deployment,
             auth,
             client_downloads,
+            clock,
         } = self;
         let directory = TestTempDir::new();
         let ui = directory.path().join("ui");
@@ -540,22 +548,27 @@ impl FixtureBuilder {
             worker_config,
             mailer,
         };
-        let running = match (auth, client_downloads) {
-            (Some(auth), None) => {
+        let running = match (auth, client_downloads, clock) {
+            (Some(auth), None, None) => {
                 Hosting::start_for_test_with_auth(config, listener, deployment, auth)
                     .await
                     .expect("the deployment starts")
             }
-            (None, Some(downloads)) => Hosting::start_for_test_with_client_downloads(
+            (None, Some(downloads), None) => Hosting::start_for_test_with_client_downloads(
                 config, listener, deployment, downloads,
             )
             .await
             .expect("the deployment starts"),
-            (None, None) => Hosting::start_for_test(config, listener, deployment)
+            (None, None, Some(clock)) => {
+                Hosting::start_for_test_with_clock(config, listener, deployment, clock)
+                    .await
+                    .expect("the deployment starts")
+            }
+            (None, None, None) => Hosting::start_for_test(config, listener, deployment)
                 .await
                 .expect("the deployment starts"),
-            (Some(_), Some(_)) => {
-                panic!("no fixture starts with both an injected auth and a distribution")
+            _ => {
+                panic!("no fixture combines auth, client downloads, and a custom clock")
             }
         };
         let client = reqwest::Client::builder()

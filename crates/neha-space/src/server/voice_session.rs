@@ -15,103 +15,18 @@
 //! User answers on screen. A Question is the one wait a voice answer settles.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
-use std::pin::Pin;
-#[cfg(any(test, feature = "test-support"))]
-use std::sync::atomic::AtomicUsize;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant};
-
-/// Configurable voice session timing budgets.
-///
-/// Production instances use the standard real-time budgets; targeted timeout
-/// and cooldown tests override individual budgets on their own running Space
-/// instance without branching production code on `cfg(test)`.
-pub(crate) struct VoiceSessionTimings {
-    native_start_budget_ms: AtomicU64,
-    inspect_min_interval_ms: AtomicU64,
-    stt_speech_stop_tail_ms: AtomicU64,
-    exit_usage_settle_timeout_ms: AtomicU64,
-    #[cfg(any(test, feature = "test-support"))]
-    native_responses_started: AtomicUsize,
-}
-
-impl Default for VoiceSessionTimings {
-    fn default() -> Self {
-        Self {
-            native_start_budget_ms: AtomicU64::new(8_000),
-            inspect_min_interval_ms: AtomicU64::new(2_000),
-            stt_speech_stop_tail_ms: AtomicU64::new(1_500),
-            exit_usage_settle_timeout_ms: AtomicU64::new(500),
-            #[cfg(any(test, feature = "test-support"))]
-            native_responses_started: AtomicUsize::new(0),
-        }
-    }
-}
-
-impl VoiceSessionTimings {
-    pub(crate) fn native_start_budget(&self) -> Duration {
-        Duration::from_millis(self.native_start_budget_ms.load(Ordering::Relaxed))
-    }
-
-    pub(crate) fn inspect_min_interval(&self) -> Duration {
-        Duration::from_millis(self.inspect_min_interval_ms.load(Ordering::Relaxed))
-    }
-
-    pub(crate) fn stt_speech_stop_tail(&self) -> Duration {
-        Duration::from_millis(self.stt_speech_stop_tail_ms.load(Ordering::Relaxed))
-    }
-
-    pub(crate) fn exit_usage_settle_timeout(&self) -> Duration {
-        Duration::from_millis(self.exit_usage_settle_timeout_ms.load(Ordering::Relaxed))
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn set_native_start_budget(&self, budget: Duration) {
-        let millis = u64::try_from(budget.as_millis()).unwrap_or(u64::MAX);
-        self.native_start_budget_ms.store(millis, Ordering::Relaxed);
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn set_inspect_min_interval(&self, interval: Duration) {
-        let millis = u64::try_from(interval.as_millis()).unwrap_or(u64::MAX);
-        self.inspect_min_interval_ms
-            .store(millis, Ordering::Relaxed);
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn set_stt_speech_stop_tail(&self, tail: Duration) {
-        let millis = u64::try_from(tail.as_millis()).unwrap_or(u64::MAX);
-        self.stt_speech_stop_tail_ms
-            .store(millis, Ordering::Relaxed);
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn set_exit_usage_settle_timeout(&self, timeout: Duration) {
-        let millis = u64::try_from(timeout.as_millis()).unwrap_or(u64::MAX);
-        self.exit_usage_settle_timeout_ms
-            .store(millis, Ordering::Relaxed);
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn note_native_response_started(&self) {
-        self.native_responses_started
-            .fetch_add(1, Ordering::Release);
-    }
-
-    #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn native_responses_started(&self) -> usize {
-        self.native_responses_started.load(Ordering::Acquire)
-    }
-}
 
 use axum::extract::rejection::QueryRejection;
 use axum::extract::ws::{CloseFrame, Message, WebSocket};
 use axum::extract::{Query, State, WebSocketUpgrade};
 use axum::http::StatusCode;
 use axum::response::Response;
+use futures_util::future::BoxFuture;
 use futures_util::{SinkExt as _, StreamExt as _};
 use neha::billing::{CallEstimate, ReservationGuard, UsageMeter as _};
+use neha::clock::ClockInterval;
 use neha::error::ErrorCode;
 use neha::id::Id;
 use neha::model::{SpeechRole, streaming_transcribe_kind, streaming_tts_kind};
@@ -918,7 +833,8 @@ async fn serve(setup: SessionSetup) {
     let Some(slot) = slot else {
         return;
     };
-    let started = Instant::now();
+    let clock = Arc::clone(server.plane.clock());
+    let started = clock.monotonic_now();
     // Subscribe before checking session liveness and server closure so a
     // revocation or shutdown racing the initial checks is never missed.
     let mut revocations = server.revocations.subscribe();
@@ -948,7 +864,9 @@ async fn serve(setup: SessionSetup) {
     let writer = tokio::spawn(async move {
         while let Some(frame) = pending.recv().await {
             // A listener that stopped reading ends the conversation rather
-            // than holding the Chat's slot and a Provider stream open.
+            // than holding the Chat's slot and a Provider stream open. This is
+            // a raw WebSocket I/O watchdog so advancing a logical ManualClock
+            // in tests never aborts live socket writes.
             match tokio::time::timeout(SCREEN_WRITE_LIMIT, sink.send(frame)).await {
                 Ok(Ok(())) => {}
                 _ => break,
@@ -967,8 +885,7 @@ async fn serve(setup: SessionSetup) {
     let (events, mut events_rx) = mpsc::unbounded_channel::<LoopEvent>();
     let (audio, mut audio_rx) = mpsc::channel::<AudioEvent>(AUDIO_CHANNEL_CAPACITY);
     let (epoch, _) = watch::channel(0_u64);
-    let mut liveness = tokio::time::interval(LIVENESS_INTERVAL);
-    liveness.tick().await;
+    let mut liveness = ClockInterval::new(Arc::clone(&clock), LIVENESS_INTERVAL);
     let mut cascade_slot = Some(slot);
     let mut switch_reason: Option<String> = None;
     let mut switch_client_info: Option<(bool, bool)> = None;
@@ -1269,7 +1186,10 @@ async fn serve(setup: SessionSetup) {
             event = "voice.session.close",
             chat_id = %chat,
             bot_id = %bot,
-            elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            elapsed_ms = u64::try_from(
+                clock.monotonic_now().saturating_duration_since(started).as_millis()
+            )
+            .unwrap_or(u64::MAX),
             "the voice conversation ended"
         );
     }
@@ -1288,7 +1208,7 @@ struct LoopChannels<'a> {
     revocations: &'a mut tokio::sync::broadcast::Receiver<Id>,
     run_events: &'a mut tokio::sync::broadcast::Receiver<Arc<Event>>,
     stopping: &'a mut tokio::sync::broadcast::Receiver<()>,
-    liveness: &'a mut tokio::time::Interval,
+    liveness: &'a mut ClockInterval,
     writer_done: &'a mut oneshot::Receiver<()>,
 }
 
@@ -1305,13 +1225,12 @@ async fn run_loop(conversation: &mut Conversation, channels: LoopChannels<'_>) {
         liveness,
         writer_done,
     } = channels;
-    let far_ahead = Duration::from_secs(3600);
-    let mut working = Box::pin(tokio::time::sleep(far_ahead));
-    let mut finalize = Box::pin(tokio::time::sleep(far_ahead));
-    let (mut working_armed, mut finalize_armed) = (false, false);
+    let clock = Arc::clone(conversation.server.plane.clock());
+    let mut working: Option<BoxFuture<'static, ()>> = None;
+    let mut finalize: Option<BoxFuture<'static, ()>> = None;
     // The continuous transcription stream's own deadlines: a speech-stop tail
     // window and its periodic quota renewal.
-    let mut stt_timer = Box::pin(tokio::time::sleep(far_ahead));
+    let mut stt_timer: Option<BoxFuture<'static, ()>> = None;
     let mut stt_deadline: Option<Instant> = None;
     #[cfg(any(test, feature = "test-support"))]
     let mut held_record_events: VecDeque<Arc<Event>> = VecDeque::new();
@@ -1342,27 +1261,24 @@ async fn run_loop(conversation: &mut Conversation, channels: LoopChannels<'_>) {
                 continue;
             }
         }
-        sync_timer(
-            &mut working,
-            &mut working_armed,
-            conversation.working_wanted(),
-            conversation.server.plane.voice.working_delay(WORKING_AFTER),
-            far_ahead,
-        );
-        sync_timer(
-            &mut finalize,
-            &mut finalize_armed,
-            conversation.finalizing,
-            FINAL_WAIT,
-            far_ahead,
-        );
+        if conversation.working_wanted() {
+            if working.is_none() {
+                working =
+                    Some(clock.sleep(conversation.server.plane.voice.working_delay(WORKING_AFTER)));
+            }
+        } else {
+            working = None;
+        }
+        if conversation.finalizing {
+            if finalize.is_none() {
+                finalize = Some(clock.sleep(FINAL_WAIT));
+            }
+        } else {
+            finalize = None;
+        }
         let deadline = conversation.stt_timer_deadline();
         if deadline != stt_deadline {
-            stt_timer.as_mut().reset(
-                deadline
-                    .map(tokio::time::Instant::from_std)
-                    .unwrap_or_else(|| tokio::time::Instant::now() + far_ahead),
-            );
+            stt_timer = deadline.map(|at| clock.sleep_until_monotonic(at));
             stt_deadline = deadline;
         }
         tokio::select! {
@@ -1438,16 +1354,31 @@ async fn run_loop(conversation: &mut Conversation, channels: LoopChannels<'_>) {
                 }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             },
-            () = &mut working, if conversation.working_wanted() => {
+            () = async {
+                if let Some(sleep) = working.as_mut() {
+                    sleep.await;
+                }
+            }, if working.is_some() => {
+                working = None;
                 conversation.on_working_timer().await;
             }
-            () = &mut finalize, if conversation.finalizing => {
+            () = async {
+                if let Some(sleep) = finalize.as_mut() {
+                    sleep.await;
+                }
+            }, if finalize.is_some() => {
+                finalize = None;
                 conversation.on_finalize_deadline().await;
             }
-            () = &mut stt_timer, if stt_deadline.is_some() => {
+            () = async {
+                if let Some(sleep) = stt_timer.as_mut() {
+                    sleep.await;
+                }
+            }, if stt_timer.is_some() => {
                 // Force the next loop turn to re-arm the sleep from the
                 // deadline the handler leaves behind, so a completed timer
                 // can never fire again without a fresh deadline.
+                stt_timer = None;
                 stt_deadline = None;
                 conversation.on_stt_timer().await;
             }
@@ -1458,34 +1389,24 @@ async fn run_loop(conversation: &mut Conversation, channels: LoopChannels<'_>) {
     conversation.on_stt_closed().await;
 }
 
-/// Keeps one loop timer in step with the wait it measures.
-fn sync_timer(
-    timer: &mut Pin<Box<tokio::time::Sleep>>,
-    armed: &mut bool,
-    wanted: bool,
-    delay: Duration,
-    far_ahead: Duration,
-) {
-    if wanted && !*armed {
-        timer.as_mut().reset(tokio::time::Instant::now() + delay);
-        *armed = true;
-    } else if !wanted && *armed {
-        timer
-            .as_mut()
-            .reset(tokio::time::Instant::now() + far_ahead);
-        *armed = false;
-    }
-}
-
 /// Records a voice conversation the Space refused before it began.
 fn log_refused(server: &SpaceServer, chat: Id, bot: Id, code: &str, started: Instant) {
+    let elapsed_ms = u64::try_from(
+        server
+            .plane
+            .clock()
+            .monotonic_now()
+            .saturating_duration_since(started)
+            .as_millis(),
+    )
+    .unwrap_or(u64::MAX);
     tracing::warn!(
         target: "neha::voice",
         event = "voice.session.refused",
         chat_id = %chat,
         bot_id = %bot,
         code,
-        elapsed_ms = u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        elapsed_ms,
         stage = if server.is_closed() { "stopping" } else { "socket" },
         "a voice conversation was refused"
     );

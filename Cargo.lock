@@ -4104,6 +4104,7 @@ dependencies = [
 name = "neha-net"
 version = "2026.12.4"
 dependencies = [
+ "futures-util",
  "http",
  "neha",
  "proptest",

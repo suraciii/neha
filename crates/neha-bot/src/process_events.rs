@@ -360,10 +360,7 @@ pub async fn delete_launch_secrets(secrets: &dyn BotSecrets, computer: Id, sessi
     true
 }
 
-#[cfg(not(any(test, feature = "test-support")))]
 const CAPTURE_RETRY_DELAYS: [Duration; 2] = [Duration::from_secs(2), Duration::from_secs(8)];
-#[cfg(any(test, feature = "test-support"))]
-const CAPTURE_RETRY_DELAYS: [Duration; 2] = [Duration::from_millis(10), Duration::from_millis(25)];
 
 /// Whether a conversation-capture read error is permanent and should not retry.
 fn is_permanent_capture_error(error: &str) -> bool {
@@ -451,7 +448,7 @@ async fn fetch_conversation_turn(
                     );
                     return None;
                 }
-                tokio::time::sleep(CAPTURE_RETRY_DELAYS[attempt]).await;
+                plane.clock().sleep(CAPTURE_RETRY_DELAYS[attempt]).await;
                 attempt += 1;
                 if plane.is_closed() {
                     return None;

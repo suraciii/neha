@@ -11,6 +11,10 @@ use neha::cluster::CapacityPressure;
 /// Compute usage.
 pub const DEFAULT_COMPUTE_SETTLE_INTERVAL: Duration = Duration::from_secs(60);
 
+/// How often the manager reads the Supervisor's capacity while this Space has
+/// an idle online Worker that could be released under pressure.
+pub const DEFAULT_PRESSURE_POLL_INTERVAL: Duration = Duration::from_secs(4);
+
 /// Returns the Supervisor's base URL when the deployment named a usable one.
 fn supervisor_url_from_lookup(
     mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
@@ -73,6 +77,12 @@ pub struct WorkerConfig {
     pub compute_drain_grace: Duration,
     /// How often an idle pass re-reads the clock and retries a failed stop.
     pub reconcile_interval: Duration,
+    /// How often the manager reads the Supervisor's capacity while this Space
+    /// has an idle online Worker that could be released under pressure.
+    pub pressure_poll_interval: Duration,
+    /// Whether deterministic per-Computer/per-Space jitter spreads queue
+    /// polls, pressure polls, and pressured idle grace windows.
+    pub jitter_enabled: bool,
     /// Bounded connect-refusal retry policy across a Supervisor `Recreate` window.
     pub(crate) connect_retry: ConnectRetryPolicy,
     /// The polling, timeout, and retry budget of Workspace archive and restore.
@@ -108,6 +118,8 @@ impl std::fmt::Debug for WorkerConfig {
             .field("compute_settle", &self.compute_settle)
             .field("compute_drain_grace", &self.compute_drain_grace)
             .field("reconcile_interval", &self.reconcile_interval)
+            .field("pressure_poll_interval", &self.pressure_poll_interval)
+            .field("jitter_enabled", &self.jitter_enabled)
             .field("connect_retry", &self.connect_retry)
             .field("workspace_archive", &self.workspace_archive)
             .finish()
@@ -358,6 +370,8 @@ impl WorkerConfig {
             compute_settle: DEFAULT_COMPUTE_SETTLE_INTERVAL,
             compute_drain_grace: COMPUTE_DRAIN_GRACE,
             reconcile_interval: RECONCILE_INTERVAL,
+            pressure_poll_interval: DEFAULT_PRESSURE_POLL_INTERVAL,
+            jitter_enabled: true,
             connect_retry: ConnectRetryPolicy::production(),
             workspace_archive: WorkspaceArchiveTimings::production(),
         };
@@ -392,6 +406,8 @@ impl WorkerConfig {
             compute_settle: DEFAULT_COMPUTE_SETTLE_INTERVAL,
             compute_drain_grace: COMPUTE_DRAIN_GRACE,
             reconcile_interval: TEST_RECONCILE_INTERVAL,
+            pressure_poll_interval: Duration::ZERO,
+            jitter_enabled: false,
             connect_retry: ConnectRetryPolicy::for_test(),
             workspace_archive: WorkspaceArchiveTimings::production(),
         }
@@ -434,6 +450,22 @@ impl WorkerConfig {
     #[must_use]
     pub fn with_reconcile_interval(mut self, interval: Duration) -> Self {
         self.reconcile_interval = interval;
+        self
+    }
+
+    /// Sets how often the manager polls Supervisor capacity for one test Space.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn with_pressure_poll_interval(mut self, interval: Duration) -> Self {
+        self.pressure_poll_interval = interval;
+        self
+    }
+
+    /// Enables or disables deterministic manager jitter for one test Space.
+    #[cfg(any(test, feature = "test-support"))]
+    #[must_use]
+    pub fn with_jitter_enabled(mut self, enabled: bool) -> Self {
+        self.jitter_enabled = enabled;
         self
     }
 

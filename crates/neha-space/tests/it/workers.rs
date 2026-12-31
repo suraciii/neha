@@ -713,6 +713,57 @@ async fn worker_owner_with_config(
     (running, socket)
 }
 
+async fn start_with_worker_config_and_clock(
+    home: Home,
+    config: WorkerConfig,
+    clock: Arc<dyn neha::clock::Clock>,
+) -> neha_space::Running {
+    let mut options = neha_space::server::SpaceOptions::from_env_for_test(home).unwrap();
+    options.public_url = None;
+    options.workers = neha_space::WorkerPlan::from_parts(Some(config), false);
+    options.clock = clock;
+    neha_space::test_support::server::start_with_options_for_test(options, 0)
+        .await
+        .unwrap()
+}
+
+async fn worker_owner_with_config_and_clock(
+    directory: &tempfile::TempDir,
+    config: WorkerConfig,
+    clock: Arc<dyn neha::clock::Clock>,
+) -> (neha_space::Running, Socket) {
+    let running = start_with_worker_config_and_clock(worker_home(directory), config, clock).await;
+    let session = neha_space::test_support::server::sign_in(&running, "Ada").await;
+    let token = session["token"].as_str().unwrap().to_owned();
+    let socket = open_socket(&running.url(), &token).await;
+    (running, socket)
+}
+
+/// Advances a test Space's `ManualClock` by `step` `count` times, waiting for
+/// the worker manager's `ClockInterval` timers to arm and re-arm on each step.
+async fn advance_worker_ticks(
+    clock: &neha_space::test_support::expiry::ManualClock,
+    step: Duration,
+    count: usize,
+) {
+    tokio::time::timeout(Duration::from_secs(5), clock.wait_for_sleepers(3))
+        .await
+        .expect("worker manager intervals armed on the manual clock");
+    for _ in 0..count {
+        let before = clock.registrations();
+        clock.advance(step);
+        tokio::time::timeout(
+            Duration::from_secs(5),
+            clock.wait_for_registrations(before + 1),
+        )
+        .await
+        .expect("worker manager re-armed its reconcile interval");
+        tokio::time::timeout(Duration::from_secs(5), clock.wait_for_sleepers(3))
+            .await
+            .expect("worker manager intervals re-armed after advancing clock");
+    }
+}
+
 /// Adds a Member through the Space's invitation and returns its socket.
 async fn join_member(running: &neha_space::Running, owner: &mut Socket, name: &str) -> Socket {
     join_member_with_token(running, owner, name).await.0
@@ -1680,7 +1731,20 @@ async fn the_manager_does_not_release_a_foreground_reset_while_its_post_is_pendi
     let dir = tempfile::tempdir().unwrap();
     let (supervisor, _calls, _supervisor_task, gates) =
         fake_supervisor_with_reset(false, "retry-then-delayed").await;
-    let (running, mut socket) = worker_owner(&dir, supervisor, (3, 10)).await;
+    let clock = Arc::new(neha_space::test_support::expiry::ManualClock::new(
+        neha::time::Timestamp::now(),
+    ));
+    let config = WorkerConfig::for_test(
+        supervisor,
+        "supervisor-secret",
+        false,
+        Duration::from_secs(3600),
+    )
+    .with_desktop_limits(3, 10)
+    .with_reset_lost_window(Duration::from_millis(50))
+    .with_reconcile_interval(Duration::from_secs(1));
+    let (running, mut socket) =
+        worker_owner_with_config_and_clock(&dir, config, clock.clone()).await;
     let created = command(
         &mut socket,
         CommandCall::ComputerCreate(neha::surface::ComputerCreate {
@@ -1698,7 +1762,7 @@ async fn the_manager_does_not_release_a_foreground_reset_while_its_post_is_pendi
     tokio::time::timeout(Duration::from_secs(5), gates.reset_post_received.notified())
         .await
         .expect("the reset POST reached the Supervisor");
-    tokio::time::sleep(Duration::from_millis(1100)).await;
+    advance_worker_ticks(&clock, Duration::from_secs(1), 3).await;
     assert!(
         running.is_resetting_for_test(computer),
         "the manager must not judge a foreground-owned POST lost"
@@ -3357,27 +3421,49 @@ async fn a_restarted_space_adopts_an_online_worker_and_stops_it_after_idle() {
     // daemon reconnects to the restarted Space with its sealed token.
     running.shutdown().await;
     calls.lock().unwrap().clear();
-    let restarted = start_with_worker_config(
+    let clock = Arc::new(neha_space::test_support::expiry::ManualClock::new(
+        neha::time::Timestamp::now(),
+    ));
+    let restarted = start_with_worker_config_and_clock(
         worker_home(&dir),
-        0,
-        Some(
-            WorkerConfig::for_test(
-                supervisor,
-                "supervisor-secret",
-                false,
-                Duration::from_secs(3600),
-            )
-            .with_idle(Duration::from_millis(200), Duration::from_millis(200))
-            .with_reconcile_interval(Duration::from_millis(50)),
-        ),
+        WorkerConfig::for_test(
+            supervisor,
+            "supervisor-secret",
+            false,
+            Duration::from_secs(3600),
+        )
+        .with_idle(Duration::from_secs(20), Duration::from_secs(20))
+        .with_reconcile_interval(Duration::from_secs(5)),
+        clock.clone(),
     )
-    .await
-    .unwrap();
+    .await;
     let mut device = connect_worker_channel(&restarted, &worker_token, computer).await;
     assert!(matches!(
         next_device_frame(&mut device).await,
         neha_computer::channel::HostFrame::Welcome { .. }
     ));
+
+    let restarted_worker = worker_manager(&restarted);
+    wait_for_phase(
+        &restarted_worker,
+        computer,
+        neha_space::workers::WorkerPhase::Awake,
+    )
+    .await;
+    assert_eq!(
+        actions_for(&calls, computer, "stop"),
+        0,
+        "the adopted Worker must stay awake before its idle window elapses"
+    );
+
+    // Advance the manual clock past the adopted Worker's idle window; a second
+    // short tick guarantees the reconcile pass runs even if the adoption
+    // outcome was still applying on the first tick.
+    advance_worker_ticks(&clock, Duration::from_secs(20), 1).await;
+    let _ = restarted_worker.lock_lifecycle_for_test(computer).await;
+    if actions_for(&calls, computer, "stop") == 0 {
+        advance_worker_ticks(&clock, Duration::from_secs(5), 1).await;
+    }
 
     // The adopted Worker is stopped once its idle window passes. Adoption made
     // no Supervisor create or start request.
@@ -4392,18 +4478,16 @@ async fn a_deleted_computer_is_not_recreated_by_a_queued_manager_task() {
     gates
         .delete_blocks
         .store(true, std::sync::atomic::Ordering::SeqCst);
-    let running = start_with_worker_config(
+    let clock = Arc::new(neha_space::test_support::expiry::ManualClock::new(
+        neha::time::Timestamp::now(),
+    ));
+    let running = start_with_worker_config_and_clock(
         worker_home(&dir),
-        0,
-        Some(WorkerConfig::for_test(
-            supervisor,
-            "supervisor-secret",
-            false,
-            Duration::ZERO,
-        )),
+        WorkerConfig::for_test(supervisor, "supervisor-secret", false, Duration::ZERO)
+            .with_reconcile_interval(Duration::from_secs(1)),
+        clock.clone(),
     )
-    .await
-    .unwrap();
+    .await;
     let session = neha_space::test_support::server::sign_in(&running, "Ada").await;
     let token = session["token"].as_str().unwrap().to_owned();
     let owner: Id = serde_json::from_value(session["account"]["id"].clone()).unwrap();
@@ -4477,9 +4561,14 @@ async fn a_deleted_computer_is_not_recreated_by_a_queued_manager_task() {
     // here queues behind it, so its calls are already made or impossible.
     let queued = worker.lock_lifecycle_for_test(doomed).await;
     drop(queued);
-    // A queued task cannot be observed directly, so allow one short window for
-    // a wrongly re-created Worker to reach the fake Supervisor.
-    tokio::time::sleep(Duration::from_millis(250)).await;
+    // Drive deterministic manager passes after the deletion settled so any
+    // wrongly retained state for the deleted Computer would reach the fake
+    // Supervisor immediately without sleeping in wall time.
+    let probes = creates_for(&calls, probe);
+    worker.notify_demand();
+    wait_for_creates(&calls, probe, probes + 1).await;
+    advance_worker_ticks(&clock, Duration::from_secs(1), 2).await;
+    let _ = worker.lock_lifecycle_for_test(doomed).await;
 
     {
         let calls = calls.lock().unwrap();
@@ -4756,18 +4845,21 @@ async fn a_single_demand_event_does_not_keep_two_in_flight_computers_churning() 
     gates
         .start_fails
         .store(true, std::sync::atomic::Ordering::SeqCst);
-    let running = start_with_worker_config(
+    let clock = Arc::new(neha_space::test_support::expiry::ManualClock::new(
+        neha::time::Timestamp::now(),
+    ));
+    let running = start_with_worker_config_and_clock(
         worker_home(&dir),
-        0,
-        Some(WorkerConfig::for_test(
+        WorkerConfig::for_test(
             supervisor,
             "supervisor-secret",
             false,
             Duration::from_secs(3600),
-        )),
+        )
+        .with_reconcile_interval(Duration::from_secs(1)),
+        clock.clone(),
     )
-    .await
-    .unwrap();
+    .await;
     let owner = owner_account(&running).await;
     let worker = worker_manager(&running);
     let (first, second, probe) = (Id::new(), Id::new(), Id::new());
@@ -4812,7 +4904,16 @@ async fn a_single_demand_event_does_not_keep_two_in_flight_computers_churning() 
     // idle Computer, and the two completions could keep scheduling each other.
     let probes_before = creates_for(&calls, probe);
     release_gated_calls(&gates);
-    tokio::time::sleep(Duration::from_millis(150)).await;
+
+    // The owed pass for each Computer still runs.
+    wait_for_creates(&calls, first, 2).await;
+    wait_for_creates(&calls, second, 2).await;
+    wait_for_actions(&calls, first, "start", 2).await;
+    wait_for_actions(&calls, second, "start", 2).await;
+    let _ = worker.lock_lifecycle_for_test(first).await;
+    let _ = worker.lock_lifecycle_for_test(second).await;
+    advance_worker_ticks(&clock, Duration::from_secs(1), 2).await;
+    let _ = worker.lock_lifecycle_for_test(probe).await;
     let probes_after = creates_for(&calls, probe);
     assert!(
         probes_after - probes_before <= 2,
@@ -4820,12 +4921,6 @@ async fn a_single_demand_event_does_not_keep_two_in_flight_computers_churning() 
         probes_before,
         probes_after
     );
-
-    // The owed pass for each Computer still runs.
-    wait_for_creates(&calls, first, 2).await;
-    wait_for_creates(&calls, second, 2).await;
-    wait_for_actions(&calls, first, "start", 2).await;
-    wait_for_actions(&calls, second, "start", 2).await;
 
     running.shutdown().await;
 }
@@ -5038,21 +5133,25 @@ async fn a_draining_computer_stops_a_reconnecting_worker() {
 async fn an_always_on_computer_still_drains() {
     let dir = tempfile::tempdir().unwrap();
     let (supervisor, calls, _supervisor_task, _gates) = fake_supervisor_with(false).await;
+    let clock = Arc::new(neha_space::test_support::expiry::ManualClock::new(
+        neha::time::Timestamp::now(),
+    ));
     let config = WorkerConfig::for_test(
         supervisor,
         "supervisor-secret",
         true,
         Duration::from_secs(3600),
-    );
-    let running = start_with_worker_config(worker_home(&dir), 0, Some(config))
-        .await
-        .unwrap();
+    )
+    .with_reconcile_interval(Duration::from_secs(1));
+    let running =
+        start_with_worker_config_and_clock(worker_home(&dir), config, clock.clone()).await;
     let owner = owner_account(&running).await;
     let worker = worker_manager(&running);
     let computer = Id::new();
     insert_hosted_computer(&running, hosted_view(computer, owner, "AlwaysOn"));
     // `always_on` is demand by itself: the manager starts the Worker with no
     // Wake and no Run.
+    worker.notify_demand();
     wait_for_actions(&calls, computer, "start", 1).await;
 
     worker.mark_draining(
@@ -5064,7 +5163,8 @@ async fn an_always_on_computer_still_drains() {
     wait_for_actions(&calls, computer, "stop", 1).await;
     // `always_on` demand never goes away, so the drain stays: clearing it here
     // would retry admission on every manager pass.
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    advance_worker_ticks(&clock, Duration::from_secs(1), 3).await;
+    let _ = worker.lock_lifecycle_for_test(computer).await;
     assert!(
         worker.is_draining(computer),
         "an always_on Computer cleared its drain without a policy recovery"
@@ -5085,13 +5185,18 @@ async fn a_drained_computer_answers_a_computer_tool_without_starting() {
     let dir = tempfile::tempdir().unwrap();
     let (supervisor, calls, _supervisor_task, _gates) = fake_supervisor_with(false).await;
     let (provider, provider_task) = fake_tool_then_text_provider().await;
+    let clock = Arc::new(neha_space::test_support::expiry::ManualClock::new(
+        neha::time::Timestamp::now(),
+    ));
     let config = WorkerConfig::for_test(
         supervisor,
         "supervisor-secret",
         true,
         Duration::from_secs(3600),
-    );
-    let (running, mut socket) = worker_owner_with_config(&dir, config).await;
+    )
+    .with_reconcile_interval(Duration::from_secs(1));
+    let (running, mut socket) =
+        worker_owner_with_config_and_clock(&dir, config, clock.clone()).await;
     command(
         &mut socket,
         CommandCall::ProviderAdd(neha::surface::ProviderAdd {
@@ -5131,14 +5236,16 @@ async fn a_drained_computer_answers_a_computer_tool_without_starting() {
     let computer: Id = serde_json::from_value(bot["computer"]["id"].clone()).unwrap();
     let chat: Id = serde_json::from_value(bot["chat"]["id"].clone()).unwrap();
     // `always_on` starts the Worker with no demand and no channel.
+    let worker = worker_manager(&running);
+    worker.notify_demand();
     wait_for_actions(&calls, computer, "start", 1).await;
 
-    let worker = worker_manager(&running);
     let reason = "the Deployment Hosted Compute credit is exhausted";
     worker.mark_draining(computer, reason);
     worker.notify_demand();
     wait_for_actions(&calls, computer, "stop", 1).await;
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    advance_worker_ticks(&clock, Duration::from_secs(1), 3).await;
+    let _ = worker.lock_lifecycle_for_test(computer).await;
     assert!(
         worker.is_draining(computer),
         "the drained always_on Computer lost its drain after the stop"
@@ -5188,7 +5295,8 @@ async fn a_drained_computer_answers_a_computer_tool_without_starting() {
         "the failed Action did not name the drain: {shown:?}"
     );
     // The Computer must not have started a Worker to pick the Action up.
-    tokio::time::sleep(Duration::from_millis(150)).await;
+    advance_worker_ticks(&clock, Duration::from_secs(1), 3).await;
+    let _ = worker.lock_lifecycle_for_test(computer).await;
     assert_eq!(actions_for(&calls, computer, "start"), 1);
 
     provider_task.abort();
@@ -5810,17 +5918,19 @@ async fn a_waiting_run_releases_the_worker_demand_its_turn_used() {
 async fn a_hosted_watcher_wakes_its_asleep_worker_for_the_quiet_check() {
     let dir = tempfile::tempdir().unwrap();
     let (supervisor, calls, _supervisor_task) = fake_supervisor().await;
+    let clock = Arc::new(neha_space::test_support::expiry::ManualClock::new(
+        neha::time::Timestamp::now(),
+    ));
     let config = WorkerConfig::for_test(
         supervisor,
         "supervisor-secret",
         false,
         Duration::from_secs(3600),
     )
-    .with_idle(Duration::from_secs(600), Duration::from_millis(100))
-    .with_reconcile_interval(Duration::from_millis(50));
-    let running = start_with_worker_config(worker_home(&dir), 0, Some(config))
-        .await
-        .unwrap();
+    .with_idle(Duration::from_secs(600), Duration::from_secs(20))
+    .with_reconcile_interval(Duration::from_secs(5));
+    let running =
+        start_with_worker_config_and_clock(worker_home(&dir), config, clock.clone()).await;
     let session = neha_space::test_support::server::sign_in(&running, "Ada").await;
     let token = session["token"].as_str().unwrap().to_owned();
     let mut socket = open_socket_with(&running.url(), &token, &[]).await;
@@ -5952,12 +6062,17 @@ async fn a_hosted_watcher_wakes_its_asleep_worker_for_the_quiet_check() {
     assert_eq!(firing["outcome"]["run"], json!(check_run), "{firing}");
 
     // The silent check is not interactive work: the Worker it woke stops after
-    // the short Watcher idle window, not the interactive one.
+    // the short Watcher idle window (20s), not the interactive one (600s).
+    let worker = worker_manager(&running);
+    advance_worker_ticks(&clock, Duration::from_secs(20), 1).await;
+    let _ = worker.lock_lifecycle_for_test(computer).await;
+    if actions_for(&calls, computer, "stop") == 0 {
+        advance_worker_ticks(&clock, Duration::from_secs(20), 1).await;
+    }
     wait_for_actions(&calls, computer, "stop", 1).await;
 
     // With the Home draining, a later quiet check is refused at its first
     // Computer Action and never starts another Worker.
-    let worker = worker_manager(&running);
     let reason = "the Deployment Hosted Compute credit is exhausted";
     worker.mark_draining(computer, reason);
     worker.notify_demand();

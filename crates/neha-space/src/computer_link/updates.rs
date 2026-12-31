@@ -96,8 +96,10 @@ impl TrackedUpdate {
 }
 
 /// Settles one tracked update when its reporting deadline has passed.
-pub(super) fn settle_if_timed_out(tracked: &mut TrackedUpdate) -> bool {
-    if tracked.is_settled() || tracked.last_progress_at.elapsed() < UPDATE_REPORT_TIMEOUT {
+pub(super) fn settle_if_timed_out(tracked: &mut TrackedUpdate, now: Instant) -> bool {
+    if tracked.is_settled()
+        || now.saturating_duration_since(tracked.last_progress_at) < UPDATE_REPORT_TIMEOUT
+    {
         return false;
     }
     let never_reported = tracked.progress.stage == UpdateStage::Queued;

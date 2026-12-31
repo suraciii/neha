@@ -12,8 +12,11 @@ use axum::Router;
 use axum::routing::get;
 use flate2::Compression;
 use flate2::write::GzEncoder;
+use neha::clock::{Clock as _, ManualClock};
 use neha::surface::{ComputerSshCreate, SshAuthInput};
-use neha_space::test_support::server::{close, server_for_test, ssh_upgrades_running_for_test};
+use neha_space::test_support::server::{
+    close, server_for_test, ssh_upgrades_running_for_test, start_with_clock,
+};
 use neha_space::test_support::ssh::{ExecAnswer, ExecHook, MockHooks, MockSshServer};
 
 use super::*;
@@ -232,8 +235,43 @@ async fn get_upgrade(running: &Running, token: &str, computer: Id, job: Id) -> r
         .unwrap()
 }
 
+/// Starts a Space backed by a controllable test clock.
+async fn running_with_clock(clock: Arc<ManualClock>) -> (tempfile::TempDir, Running, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let running = start_with_clock(
+        test_home(dir.path()),
+        0,
+        Arc::clone(&clock) as Arc<dyn neha::clock::Clock>,
+    )
+    .await
+    .unwrap();
+    (dir, running, String::new())
+}
+
 /// Polls one upgrade job until it ends and returns its final status.
 async fn wait_for_job(running: &Running, token: &str, computer: Id, job: Id) -> Value {
+    wait_for_job_inner(running, token, computer, job, None).await
+}
+
+/// Polls one upgrade job until it ends, advancing `clock` past the pairing
+/// redeem grace window as soon as the job enters it.
+async fn wait_for_job_with_clock(
+    running: &Running,
+    token: &str,
+    computer: Id,
+    job: Id,
+    clock: &ManualClock,
+) -> Value {
+    wait_for_job_inner(running, token, computer, job, Some(clock)).await
+}
+
+async fn wait_for_job_inner(
+    running: &Running,
+    token: &str,
+    computer: Id,
+    job: Id,
+    clock: Option<&ManualClock>,
+) -> Value {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(40);
     loop {
         let response = get_upgrade(running, token, computer, job).await;
@@ -241,6 +279,13 @@ async fn wait_for_job(running: &Running, token: &str, computer: Id, job: Id) -> 
         let status: Value = response.json().await.unwrap();
         if status["state"] != json!("running") {
             return status;
+        }
+        if let Some(clock) = clock
+            && status["step"] == json!("pair")
+            && let Some(next) = clock.next_monotonic_deadline()
+            && next.saturating_duration_since(clock.monotonic_now()) <= Duration::from_millis(250)
+        {
+            clock.advance(Duration::from_secs(3));
         }
         assert!(
             tokio::time::Instant::now() < deadline,
@@ -629,7 +674,8 @@ async fn an_unsupported_architecture_is_refused_with_its_name() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failed_pairing_returns_a_manual_fallback_and_keeps_the_ssh_computer() {
-    let (_dir, running, invite) = running().await;
+    let clock = Arc::new(ManualClock::default());
+    let (_dir, running, invite) = running_with_clock(Arc::clone(&clock)).await;
     let (mut socket, token) = admin(&running, &invite).await;
     let server = mock_server().await;
     let computer = add_ssh_computer(&mut socket, &server, "Build Box", false).await;
@@ -647,7 +693,7 @@ async fn a_failed_pairing_returns_a_manual_fallback_and_keeps_the_ssh_computer()
     assert_eq!(response.status(), reqwest::StatusCode::ACCEPTED);
     let started: Value = response.json().await.unwrap();
     let job: Id = serde_json::from_value(started["job"].clone()).unwrap();
-    let status = wait_for_job(&running, &token, computer, job).await;
+    let status = wait_for_job_with_clock(&running, &token, computer, job, &clock).await;
 
     assert_eq!(status["state"], "failed", "{status}");
     assert_eq!(status["step"], "pair", "{status}");
@@ -769,7 +815,8 @@ async fn a_pairing_that_landed_before_a_service_failure_reports_the_new_computer
 
 #[tokio::test(flavor = "multi_thread")]
 async fn an_upgrade_requires_confirmation_ownership_and_a_valid_release_base() {
-    let (_dir, running, invite) = running().await;
+    let clock = Arc::new(ManualClock::default());
+    let (_dir, running, invite) = running_with_clock(Arc::clone(&clock)).await;
     let (mut socket, token) = admin(&running, &invite).await;
     let server = mock_server().await;
     let computer = add_ssh_computer(&mut socket, &server, "Build Box", false).await;
@@ -834,7 +881,7 @@ async fn an_upgrade_requires_confirmation_ownership_and_a_valid_release_base() {
     assert_eq!(response.status(), reqwest::StatusCode::ACCEPTED);
     let started: Value = response.json().await.unwrap();
     let job: Id = serde_json::from_value(started["job"].clone()).unwrap();
-    let failed = wait_for_job(&running, &token, computer, job).await;
+    let failed = wait_for_job_with_clock(&running, &token, computer, job, &clock).await;
     assert_eq!(failed["state"], "failed", "{failed}");
     let response = get_upgrade(&running, &bob_token, computer, job).await;
     assert_eq!(

@@ -3677,3 +3677,67 @@ fn note_mcp_tools_updates_inventory_cache_and_cooldown_atomically() {
         assert_eq!(mcp.servers[0].tool_count, Some(1));
     }
 }
+
+#[tokio::test]
+async fn mcp_cooldown_update_timeout_and_frame_timeout_follow_manual_clock() {
+    let clock = Arc::new(neha::clock::ManualClock::default());
+    let links = ComputerLinks::with_clock(Arc::clone(&clock) as Arc<dyn neha::clock::Clock>);
+    let computer = Id::new();
+    let (link, _outgoing) = connect_full(
+        &links,
+        computer,
+        CHANNEL_VERSION,
+        HelloMetadata {
+            capabilities: vec![neha::computer::REMOTE_UPDATE_CAPABILITY.to_owned()],
+            ..HelloMetadata::default()
+        },
+    );
+
+    // MCP discovery failure cooldown follows ManualClock.
+    link.set_mcp_servers(vec![neha_computer::channel::McpServerInfo {
+        name: "docs".to_owned(),
+        state: neha_computer::channel::McpServerState::Idle,
+        tool_count: None,
+    }]);
+    link.mcp_note_discovery_failure("docs");
+    assert!(link.mcp_discovery_in_cooldown("docs"));
+    clock.advance(super::MCP_DISCOVERY_FAILURE_COOLDOWN - std::time::Duration::from_millis(1));
+    assert!(link.mcp_discovery_in_cooldown("docs"));
+    clock.advance(std::time::Duration::from_millis(1));
+    assert!(!link.mcp_discovery_in_cooldown("docs"));
+
+    // Tracked update reporting deadline follows ManualClock.
+    links
+        .dispatch_update(computer, apply_update_frame("upd-manual-clock"))
+        .expect("update dispatched");
+    assert_eq!(
+        links.tracked_update(computer).unwrap().progress.stage,
+        UpdateStage::Queued
+    );
+    clock.advance(UPDATE_REPORT_TIMEOUT - std::time::Duration::from_secs(1));
+    assert_eq!(
+        links.tracked_update(computer).unwrap().progress.stage,
+        UpdateStage::Queued
+    );
+    clock.advance(std::time::Duration::from_secs(1));
+    assert_eq!(
+        links.tracked_update(computer).unwrap().progress.stage,
+        UpdateStage::Failed
+    );
+
+    // Full writer queue hits FRAME_TIMEOUT when ManualClock advances.
+    let (full_frames, _never_read) = mpsc::channel(1);
+    full_frames
+        .try_send(HostFrame::Cancel { id: 0 })
+        .expect("fills the 1-slot queue");
+    let full_link = links.connect(computer, full_frames, AccessCapabilities::SUPPORTED);
+    let before = clock.registrations();
+    let req = tokio::spawn({
+        let full_link = Arc::clone(&full_link);
+        async move { full_link.request(1, HostFrame::Cancel { id: 1 }).await }
+    });
+    clock.wait_for_registrations(before + 1).await;
+    clock.advance(super::FRAME_TIMEOUT);
+    assert!(matches!(req.await.unwrap(), Answer::Gone(_)));
+    assert!(full_link.is_closed());
+}

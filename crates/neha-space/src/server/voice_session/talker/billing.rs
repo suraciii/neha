@@ -9,6 +9,7 @@ use std::collections::VecDeque;
 use std::time::Duration;
 
 use neha::billing::{CallEstimate, ReservationGuard, UsageMeter};
+use neha::clock::{Clock, ClockExt as _};
 use neha::id::Id;
 use neha::model::RealtimeDialogKind;
 use neha::usage::{ModelPricing, RealtimeUsage};
@@ -31,6 +32,8 @@ pub(super) const INSPECT_IMAGE_TOKEN_UPPER_BOUND: u64 = 4_096;
 const OPENAI_OUTPUT_TOKENS_PER_SECOND: u64 = 20;
 /// Estimated output audio tokens per second for Qwen-Omni audio.
 const QWEN_OUTPUT_TOKENS_PER_SECOND: u64 = 25;
+/// How long exit waits for Provider `Usage` before recording fallback billing.
+const EXIT_USAGE_SETTLE_TIMEOUT: Duration = Duration::from_millis(500);
 
 /// Audio bytes attributable to one in-flight Provider response until its
 /// `Usage` or `ResponseFinished` arrives.
@@ -420,14 +423,14 @@ impl BillingLedger {
         &mut self,
         session: &mut dyn RealtimeDialogSession,
         target: &Target,
-        settle_timeout: Duration,
+        clock: &dyn Clock,
     ) {
         if !self.accounting.needs_exit_settle() {
             return;
         }
         if self.accounting.awaiting_usage() && !session.is_closed() {
-            let deadline = tokio::time::Instant::now() + settle_timeout;
-            while let Ok(event) = tokio::time::timeout_at(deadline, session.events().recv()).await {
+            let deadline = clock.monotonic_now() + EXIT_USAGE_SETTLE_TIMEOUT;
+            while let Ok(event) = clock.timeout_at(deadline, session.events().recv()).await {
                 match event {
                     Some(RealtimeDialogEvent::Usage(usage)) => {
                         self.meter.record_realtime_attempt(0, usage, None).await;
