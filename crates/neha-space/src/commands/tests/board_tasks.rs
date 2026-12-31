@@ -1090,8 +1090,113 @@ async fn draft_tasks_never_auto_claim_and_support_start_run_attach_set_state_and
     assert_eq!(stepped_back.state, neha::record::TaskState::Draft);
     assert_eq!(stepped_back.active_run, None);
 
-    // 4. Bot task_attach attaches a Draft Task in place on the current Group
-    //    Thread without copying into a new Thread, and is idempotent.
+    // 3b. User task_promote accepts `in_progress` in place without requiring an
+    //     assignee or posting an "Assigned to the Bot." message.
+    let promote_root = Id::new();
+    scope
+        .space
+        .record(
+            Id::new(),
+            "seed-group-thread-for-in-progress-promote",
+            vec![EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(scope.owner.id),
+                json!({
+                    "message": promote_root,
+                    "chat": scope.group,
+                    "text": "Investigate checkout latency",
+                    "mentions": [],
+                    "all_bots": false,
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+    let promoted_ip = scope
+        .user(CommandCall::TaskPromote {
+            message: promote_root,
+            board: None,
+            title: Some("Checkout latency".to_owned()),
+            state: Some(neha::record::TaskState::InProgress),
+            assignee: None,
+            tags: Vec::new(),
+            needs: Vec::new(),
+        })
+        .await
+        .expect("in-place task_promote as in_progress without assignee must succeed");
+    assert_eq!(promoted_ip["state"], json!("in_progress"));
+    let promoted_ip_view = scope.task(&promoted_ip["task"]).await;
+    assert_eq!(promoted_ip_view.state, neha::record::TaskState::InProgress);
+    assert_eq!(promoted_ip_view.assignee, None);
+    assert_eq!(promoted_ip_view.active_run, None);
+
+    // 3c. In-place assigned `in_progress` promotion does not post an
+    //     "Assigned to the Bot." reply, and cross-Board promotion rejects `in_progress`.
+    let assigned_promote_root = Id::new();
+    scope
+        .space
+        .record(
+            Id::new(),
+            "seed-group-thread-for-assigned-in-progress-promote",
+            vec![EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(scope.owner.id),
+                json!({
+                    "message": assigned_promote_root,
+                    "chat": scope.group,
+                    "text": "Audit webhook retries",
+                    "mentions": [],
+                    "all_bots": false,
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+    let cross_board_err = scope
+        .user(CommandCall::TaskPromote {
+            message: assigned_promote_root,
+            board: Some(scope.board),
+            title: Some("Audit retries".to_owned()),
+            state: Some(neha::record::TaskState::InProgress),
+            assignee: Some(scope.scout),
+            tags: Vec::new(),
+            needs: Vec::new(),
+        })
+        .await
+        .expect_err("cross-Board task_promote must reject in_progress");
+    assert_eq!(
+        cross_board_err.code(),
+        neha::error::ErrorCode::InvalidArgument
+    );
+    let assigned_ip = scope
+        .user(CommandCall::TaskPromote {
+            message: assigned_promote_root,
+            board: None,
+            title: Some("Audit retries".to_owned()),
+            state: Some(neha::record::TaskState::InProgress),
+            assignee: Some(scope.scout),
+            tags: Vec::new(),
+            needs: Vec::new(),
+        })
+        .await
+        .unwrap();
+    assert_eq!(assigned_ip["state"], json!("in_progress"));
+    let thread_summary = scope
+        .space
+        .plane
+        .store
+        .reader()
+        .thread(Some(scope.group), assigned_promote_root)
+        .await
+        .unwrap()
+        .expect("promoted thread exists");
+    assert_eq!(
+        thread_summary.reply_count, 0,
+        "in-place in_progress promote must not post an Assigned to the Bot. reply"
+    );
+
+    // 4. Bot task_attach attaches an InProgress Task in place on the current Group
+    //    Thread by default without copying into a new Thread, and is idempotent.
     let existing_root = Id::new();
     let run_id = Id::new();
     scope
@@ -1139,12 +1244,15 @@ async fn draft_tasks_never_auto_claim_and_support_start_run_attach_set_state_and
     )
     .await
     .unwrap();
-    assert!(queued.is_empty(), "default Draft attach does not schedule");
+    assert!(
+        queued.is_empty(),
+        "default InProgress attach does not schedule"
+    );
     assert_eq!(attached.get("will_claim_after_turn"), None);
     let attached_view = scope.task(&attached["task"]).await;
     assert_eq!(attached_view.root_message, existing_root);
     assert_eq!(attached_view.thread, existing_root);
-    assert_eq!(attached_view.state, neha::record::TaskState::Draft);
+    assert_eq!(attached_view.state, neha::record::TaskState::InProgress);
     assert_eq!(attached_view.title.as_deref(), Some("Caching strategy"));
     let (repeat, _) = crate::commands::attach_from_bot(
         scope.write(),
@@ -1160,6 +1268,49 @@ async fn draft_tasks_never_auto_claim_and_support_start_run_attach_set_state_and
     .unwrap();
     assert_eq!(repeat["task"], attached["task"]);
     assert_eq!(repeat["existing"], json!(true));
+
+    // 4a-bis. Stepping back to Draft and moving Draft -> InProgress directly
+    //         works in place without triggering a self-claim handoff.
+    let (back_to_draft, _) = crate::commands::set_state_from_bot(
+        scope.write(),
+        scope.board_run(run_id),
+        scope.group,
+        attached_view.task,
+        neha::record::TaskState::Draft,
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert_eq!(back_to_draft["state"], json!("draft"));
+    let (direct_in_progress, direct_ip_queued) = crate::commands::set_state_from_bot(
+        scope.write(),
+        scope.board_run(run_id),
+        scope.group,
+        attached_view.task,
+        neha::record::TaskState::InProgress,
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
+    assert!(direct_ip_queued.is_empty());
+    assert_eq!(direct_in_progress["state"], json!("in_progress"));
+    assert_eq!(direct_in_progress.get("will_claim_after_turn"), None);
+    crate::commands::set_state_from_bot(
+        scope.write(),
+        scope.board_run(run_id),
+        scope.group,
+        attached_view.task,
+        neha::record::TaskState::Draft,
+        None,
+        None,
+        None,
+    )
+    .await
+    .unwrap();
 
     // 4b. Bot set_state_from_bot moves a Draft Task to Ready (signaling
     //     will_claim_after_turn while the current Run holds the Thread lane),
@@ -3213,7 +3364,8 @@ mod honest_lifecycle {
         let scope = TaskSpace::open().await;
         let run = scope.run_in(scope.group).await;
 
-        // 1. Draft -> InProgress and Draft -> Blocked fail with 400 for both User and Bot.
+        // 1. Draft -> Blocked still fails with 400 for both User and Bot,
+        //    while Draft -> InProgress succeeds for both without scheduling.
         let draft = serde_json::from_value::<Id>(
             scope
                 .user(CommandCall::TaskCreate {
@@ -3233,35 +3385,69 @@ mod honest_lifecycle {
                 .clone(),
         )
         .unwrap();
-        for (target, reason) in [
-            (neha::record::TaskState::InProgress, None),
-            (neha::record::TaskState::Blocked, Some("waiting".to_owned())),
-        ] {
-            let user_err = scope
-                .user(CommandCall::TaskSetState {
-                    task: draft,
-                    state: target,
-                    title: None,
-                    reason: reason.clone(),
-                })
-                .await
-                .expect_err("Draft -> target must be rejected for User");
-            assert_eq!(user_err.code(), neha::error::ErrorCode::InvalidArgument);
-
-            let bot_err = crate::commands::set_state_from_bot(
-                scope.write(),
-                scope.board_run(run),
-                scope.group,
-                draft,
-                target,
-                None,
-                None,
-                reason,
-            )
+        let user_err = scope
+            .user(CommandCall::TaskSetState {
+                task: draft,
+                state: neha::record::TaskState::Blocked,
+                title: None,
+                reason: Some("waiting".to_owned()),
+            })
             .await
-            .expect_err("Draft -> target must be rejected for Bot");
-            assert_eq!(bot_err.code(), neha::error::ErrorCode::InvalidArgument);
-        }
+            .expect_err("Draft -> Blocked must be rejected for User");
+        assert_eq!(user_err.code(), neha::error::ErrorCode::InvalidArgument);
+
+        let bot_err = crate::commands::set_state_from_bot(
+            scope.write(),
+            scope.board_run(run),
+            scope.group,
+            draft,
+            neha::record::TaskState::Blocked,
+            None,
+            None,
+            Some("waiting".to_owned()),
+        )
+        .await
+        .expect_err("Draft -> Blocked must be rejected for Bot");
+        assert_eq!(bot_err.code(), neha::error::ErrorCode::InvalidArgument);
+
+        scope
+            .user(CommandCall::TaskSetState {
+                task: draft,
+                state: neha::record::TaskState::InProgress,
+                title: None,
+                reason: None,
+            })
+            .await
+            .expect("User may move Draft directly to InProgress");
+        assert_eq!(
+            task_view(&scope, draft).await.state,
+            neha::record::TaskState::InProgress
+        );
+        scope
+            .user(CommandCall::TaskSetState {
+                task: draft,
+                state: neha::record::TaskState::Draft,
+                title: None,
+                reason: None,
+            })
+            .await
+            .unwrap();
+        crate::commands::set_state_from_bot(
+            scope.write(),
+            scope.board_run(run),
+            scope.group,
+            draft,
+            neha::record::TaskState::InProgress,
+            None,
+            None,
+            None,
+        )
+        .await
+        .expect("Bot may move Draft directly to InProgress");
+        assert_eq!(
+            task_view(&scope, draft).await.state,
+            neha::record::TaskState::InProgress
+        );
 
         // 2. Completed -> Blocked fails with 400 for both User and Bot.
         let (completed_task, _) = create_ready(&scope, Vec::new()).await;

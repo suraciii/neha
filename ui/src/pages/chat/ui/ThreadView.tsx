@@ -251,7 +251,7 @@ export default function ThreadView(props: ThreadViewProps) {
       const soleAssignee = groupBots.length === 1 ? (groupBots[0]?.id ?? null) : null;
       await view.workspace.commands.command("task_promote", {
         message: props.thread,
-        state: "draft",
+        state: "in_progress",
         ...(inferred !== "" ? { title: inferred } : {}),
         assignee: soleAssignee,
         tags: [],
@@ -838,27 +838,6 @@ export default function ThreadView(props: ThreadViewProps) {
     identity,
   );
 
-  // The Thread header names the state the roster row and the Chat header name:
-  // an unanswered Approval, Question, or Credential request first, then work in
-  // progress, then idle. The Thread's own projection can lag the Cards, so all
-  // of them enter.
-  const state = () =>
-    botStateOf({
-      status: summary()?.status ?? null,
-      waiting:
-        status.waiting().length > 0 || status.questionWaiting() || status.credentialWaiting(),
-    });
-  // A failed Thread keeps its own terminal mark; the helper's three tones do not
-  // include one.
-  const statusTone = () => (summary()?.status === "failed" ? "failed" : state().tone);
-  const statusLabel = () => {
-    if (summary()?.status === "failed") return t("chat.failed");
-    // L1 waits are named by the jump capsule; L2/L3 never draw an isolated
-    // "Waiting" label in the Thread head.
-    if (state().tone === "attention") return null;
-    return state().text ?? t("group.threads.status.idle");
-  };
-
   // L1 waits that belong to this Thread. The Thread head names them only when
   // their Card is off-screen; the Group header counts the whole Group.
   const threadWaitingEntries = createMemo(() => {
@@ -1213,6 +1192,31 @@ export default function ThreadView(props: ThreadViewProps) {
       queueMicrotask(() => focusThreadControl()?.focus({ preventScroll: true }));
     },
   });
+  // The Thread header shares one "working" truth with GroupThreadRootBar:
+  // either the Thread's main Run is working or a live coding conversation is
+  // running in this Thread. Idle Threads stay quiet instead of printing "Idle".
+  const hasRunningCoding = () => coding.hostDirectory().active.length > 0;
+  const effectiveThreadStatus = () =>
+    summary()?.status === "working" || hasRunningCoding() ? "working" : (summary()?.status ?? null);
+  const state = () =>
+    botStateOf({
+      status: effectiveThreadStatus(),
+      waiting:
+        status.waiting().length > 0 || status.questionWaiting() || status.credentialWaiting(),
+    });
+  const statusTone = () =>
+    effectiveThreadStatus() !== "working" && summary()?.status === "failed"
+      ? "failed"
+      : state().tone;
+  const statusLabel = () => {
+    if (effectiveThreadStatus() !== "working" && summary()?.status === "failed") {
+      return t("chat.failed");
+    }
+    // L1 waits are named by the jump capsule; L2/L3 never draw an isolated
+    // "Waiting" label in the Thread head.
+    if (state().tone === "attention") return null;
+    return state().text;
+  };
   const botPicture = (botId: string) =>
     view.team.bots()?.find((bot) => bot.id === botId)?.picture ?? null;
   const codingActionForThreadMessage = (message: Message) => {
@@ -1468,14 +1472,12 @@ export default function ThreadView(props: ThreadViewProps) {
             <Show when={threadWaitJump()}>
               {(summary) => <WaitJumpButton summary={summary()} onJump={jumpThreadWait} />}
             </Show>
-            <Show when={summary()}>
-              <Show when={statusLabel()}>
-                {(label) => (
-                  <span class={`thread-view__status thread-view__status--${statusTone()}`}>
-                    {label()}
-                  </span>
-                )}
-              </Show>
+            <Show when={statusLabel()}>
+              {(label) => (
+                <span class={`thread-view__status thread-view__status--${statusTone()}`}>
+                  {label()}
+                </span>
+              )}
             </Show>
             {/* The Thread's own processes: the Group container plus this Thread, so
               another Thread's command never shows in this head. */}
@@ -1681,7 +1683,7 @@ export default function ThreadView(props: ThreadViewProps) {
                   when={boundTaskPermissions()?.canSetState === true && task().state === "draft"}
                 >
                   <Button
-                    variant="primary"
+                    variant="quiet"
                     size="sm"
                     disabled={taskBusy()}
                     onClick={() => void changeBoundTaskState("ready")}

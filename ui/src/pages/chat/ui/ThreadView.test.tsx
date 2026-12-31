@@ -118,6 +118,7 @@ function threadView(
     parentMessages?: Message[];
     onRead?: (args?: Record<string, unknown>) => Promise<unknown>;
     tasks?: TaskView[];
+    summaries?: ThreadSummary[];
     locateMessage?: () => { thread: string; message: string; seq: number } | null;
     onNoteThreads?: (messages: Message[]) => void;
     runThreadOf?: (run: string) => string | undefined;
@@ -251,7 +252,7 @@ function threadView(
       <ThreadView
         group={base.group}
         thread={thread()}
-        summaries={[summary("t1", threadBackground()), summary("t2", [])]}
+        summaries={options.summaries ?? [summary("t1", threadBackground()), summary("t2", [])]}
         tasks={tasks()}
         onEditTask={() => {}}
         onTaskChanged={() => {}}
@@ -946,7 +947,7 @@ describe("ThreadView message bubble menu", () => {
         "task_promote",
         expect.objectContaining({
           message: "t1",
-          state: "draft",
+          state: "in_progress",
           title: "Research this",
         }),
       ),
@@ -1146,10 +1147,10 @@ describe("ThreadView Task bar and archived Group", () => {
       return found;
     });
     expect(bar.textContent).toContain("Draft");
-    const readyButton = [...bar.querySelectorAll<HTMLButtonElement>("button")].find((button) =>
-      button.textContent?.includes("Ready"),
+    const readyButton = [...bar.querySelectorAll<HTMLButtonElement>("button")].find(
+      (button) => button.textContent?.trim() === "Start",
     );
-    if (!readyButton) throw new Error("no Ready button on Draft Task bar");
+    if (!readyButton) throw new Error("no Start button on Draft Task bar");
     flush(() => fireEvent.click(readyButton));
     await waitFor(() =>
       expect(view.command).toHaveBeenCalledWith("task_set_state", {
@@ -2131,11 +2132,12 @@ describe("ThreadView phone layout", () => {
     );
     flush(() => fireEvent.click(more));
 
-    // Desktop-only Thread DOM stays intact: <h2> title, status badge, root in stream,
+    // Desktop-only Thread DOM stays intact: <h2> title, root in stream,
     // no .thread-root origin bar, desktop reply placeholder, and right-click context menu.
+    // Idle Threads stay quiet instead of printing an affirmative "Idle" badge.
     expect(view.getByRole("heading", { level: 2, name: "Research this" })).toBeTruthy();
     expect(view.queryByText("Team")).toBeNull();
-    expect(view.getByText("Idle")).toBeTruthy();
+    expect(view.queryByText("Idle")).toBeNull();
     expect(view.queryByRole("region", { name: "Threads" })).toBeNull();
     expect(view.getByRole("combobox").getAttribute("placeholder")).not.toBe("Reply…");
 
@@ -2186,5 +2188,63 @@ describe("ThreadView phone layout", () => {
     const contextBar = await waitFor(() => originBar(contextOnly.container));
     expect(contextBar.textContent).toContain("Preview — Exam #12");
     expect(contextBar.textContent).not.toContain("[Screen context:");
+  });
+
+  it("shows Working in the Thread header when a coding session is active on an idle summary and renders Start as a quiet button on draft Tasks", async () => {
+    const draftTask: TaskView = {
+      task: "task-1",
+      group: group.id,
+      root_message: "t1",
+      thread: "t1",
+      title: "Product design",
+      owner: account.id,
+      assignee: bot.id,
+      tags: [],
+      needs: [],
+      state: "draft",
+      active_run: null,
+      claimed_by: null,
+      created: "2026-04-06T00:00:00Z",
+      changed_seq: "2",
+    };
+    const runningCoding: BackgroundProcessItem = {
+      session_id: "s-coding-1",
+      computer: "c1",
+      bot: bot.id,
+      chat: group.id,
+      thread: "t1",
+      origin_message: "t1",
+      status: "running",
+      pty: true,
+      can_inspect: true,
+      can_stop: true,
+      agent_tool: "agy",
+      agent_session_id: "sess-1",
+      label: "Product design",
+      started_at: "2026-04-06T00:00:01Z",
+      conversation_available: true,
+    };
+    const view = threadView({
+      background: [],
+      messages: [root, reply],
+      tasks: [draftTask],
+      processes: [runningCoding],
+    });
+    await waitFor(() => expect(view.getByText("Working")).toBeTruthy());
+    expect(view.queryByText("Idle")).toBeNull();
+    const startBtn = view.getByRole("button", { name: "Start" });
+    expect(startBtn.className).not.toContain("btn--primary");
+    view.unmount();
+
+    // Even before the Thread summary arrives, an active coding session still
+    // surfaces "Working" in the Thread header instead of hiding it.
+    const noSummaryView = threadView({
+      background: [],
+      summaries: [],
+      messages: [root, reply],
+      tasks: [draftTask],
+      processes: [runningCoding],
+    });
+    await waitFor(() => expect(noSummaryView.getByText("Working")).toBeTruthy());
   });
 });

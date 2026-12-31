@@ -56,12 +56,21 @@ pub(super) fn task_backlog_state_schema() -> serde_json::Value {
     })
 }
 
+/// The optional `state` property (`in_progress`, `draft`, or `ready`) of `task_attach`.
+pub(super) fn task_attach_state_schema() -> serde_json::Value {
+    json!({
+        "type": "string",
+        "enum": ["in_progress", "draft", "ready"],
+        "description": "Defaults to \"in_progress\" when you are already working on this Thread; use \"draft\" only to park for later, or \"ready\" to hand off to another Bot or wait on needs."
+    })
+}
+
 /// The optional `state` property of `task_set_state`.
 pub(super) fn task_set_state_schema() -> serde_json::Value {
     json!({
         "type": "string",
         "enum": ["draft", "ready", "in_progress", "blocked"],
-        "description": "Use \"draft\" to park in Backlog, \"ready\" to release for execution, \"in_progress\" to return a completed Task to active work (or mark between-Runs work), or \"blocked\" with a reason when waiting on a person's decision."
+        "description": "Use \"draft\" to park in Backlog, \"in_progress\" when actively working (or reopening), \"ready\" to queue for autonomous claim, or \"blocked\" with a reason when waiting on a person's decision."
     })
 }
 
@@ -113,6 +122,14 @@ pub(super) fn check_draft_or_ready(state: TaskState) -> Result<TaskState, String
     }
 }
 
+/// Ensures an explicit `task_attach` initial state is `in_progress`, `draft`, or `ready`.
+pub(super) fn check_attach_state(state: TaskState) -> Result<TaskState, String> {
+    match state {
+        TaskState::InProgress | TaskState::Draft | TaskState::Ready => Ok(state),
+        _ => Err("state must be \"in_progress\", \"draft\", or \"ready\"".to_owned()),
+    }
+}
+
 /// Returns the Board Task tool schemas.
 pub(super) fn task_specs() -> Vec<ToolSpec> {
     vec![
@@ -144,14 +161,15 @@ pub(super) fn task_specs() -> Vec<ToolSpec> {
         ToolSpec {
             name: TASK_ATTACH.to_owned(),
             description: "Track the current Group Thread in place as a Task (keeps replies and \
-                          files). Defaults to state=\"draft\"; when state=\"ready\" hands work to \
-                          yourself here, confirm briefly and end your turn."
+                          files). Defaults to state=\"in_progress\" while you are working on it; \
+                          pass state=\"draft\" only to park for later, or state=\"ready\" to hand \
+                          off or wait on needs."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
                 "properties": {
                     "title": task_title_schema(),
-                    "state": task_backlog_state_schema(),
+                    "state": task_attach_state_schema(),
                     "tags": {"type": "array", "items": {"type": "string"}},
                     "needs": {"type": "array", "items": {"type": "string"}},
                     "assignee": task_assignee_schema()
@@ -161,11 +179,9 @@ pub(super) fn task_specs() -> Vec<ToolSpec> {
         },
         ToolSpec {
             name: TASK_SET_STATE.to_owned(),
-            description: "Move a Task between \"draft\" (Backlog), \"ready\" (execution), \
-                          \"in_progress\" (between Runs / reopen), and \"blocked\" (waiting on a \
-                          person; needs reason), optionally refining title or assignee. When \
-                          setting this Thread's Task to \"ready\" for yourself, confirm briefly \
-                          and end your turn."
+            description: "Move a Task between \"draft\" (parked), \"in_progress\" (underway / \
+                          reopen), \"ready\" (queue for claim), and \"blocked\" (waiting on a \
+                          person; needs reason), optionally refining title or assignee."
                 .to_owned(),
             parameters: json!({
                 "type": "object",
@@ -306,7 +322,7 @@ pub enum TaskCall {
     Attach {
         /// Optional concise readable title.
         title: Option<String>,
-        /// Initial state (`draft` or `ready`), defaulting to `draft`.
+        /// Initial state (`in_progress`, `draft`, or `ready`), defaulting to `in_progress`.
         state: Option<TaskState>,
         /// Its labels.
         tags: Vec<String>,

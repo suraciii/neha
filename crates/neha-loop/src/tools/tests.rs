@@ -2181,6 +2181,24 @@ fn task_plan_parses_whole_or_not_at_all_and_binds_its_call() {
         ),
         Ok(Call::Space(SpaceCall::Task(super::TaskCall::Attach { .. })))
     ));
+    assert!(matches!(
+        parse(
+            TASK_ATTACH,
+            &serde_json::json!({"title": "Underway work", "state": "in_progress"}).to_string()
+        ),
+        Ok(Call::Space(SpaceCall::Task(super::TaskCall::Attach {
+            state: Some(neha::record::TaskState::InProgress),
+            ..
+        })))
+    ));
+    assert!(
+        parse(
+            TASK_ATTACH,
+            &serde_json::json!({"title": "Invalid state", "state": "completed"}).to_string()
+        )
+        .is_err(),
+        "task_attach rejects non-attachable states"
+    );
     let assignee = neha::id::Id::new();
     assert!(matches!(
         parse(

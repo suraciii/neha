@@ -1211,9 +1211,9 @@ async fn task_context_tracks_draft_alignment_parked_draft_and_claimed_delivery()
         .await
         .expect("Draft alignment Run gets Task context");
     assert!(draft_ctx.contains("\"Mobile run details redesign\""));
-    assert!(draft_ctx.contains("`draft` (alignment & shaping)"));
+    assert!(draft_ctx.contains("`draft` (not started)"));
     assert!(draft_ctx.contains(&format!(
-        "task_set_state(task=\"{draft_task_id}\", state=\"ready\")"
+        "task_set_state(task=\"{draft_task_id}\", state=\"in_progress\")"
     )));
 
     // Recovery/resume keeps the `[Task context]` anchor intact on a recovered Run.
@@ -1281,7 +1281,7 @@ async fn task_context_tracks_draft_alignment_parked_draft_and_claimed_delivery()
         recovered_history
             .last()
             .and_then(|msg| msg.content.as_deref())
-            .is_some_and(|text| text.contains("`draft` (alignment & shaping)")),
+            .is_some_and(|text| text.contains("`draft` (not started)")),
         "recovered Draft Run history retains `[Task context]`"
     );
 
@@ -1341,7 +1341,7 @@ async fn task_context_tracks_draft_alignment_parked_draft_and_claimed_delivery()
             .await
             .expect("Claimed delivery Run gets Task context");
     assert!(claimed_ctx.contains("\"Remember to audit dark mode contrast\""));
-    assert!(claimed_ctx.contains("is in progress (delegated delivery)"));
+    assert!(claimed_ctx.contains("is in progress."));
     assert!(claimed_ctx.contains("Ending this turn does not complete the Task"));
     assert!(claimed_ctx.contains(&format!("task_complete(task=\"{parked_id}\")")));
     assert!(claimed_ctx.contains(&format!(
@@ -1478,7 +1478,7 @@ async fn primary_bot_cold_start_creates_group_with_canvas_draft_task_and_chat_ca
         .expect("Primary Bot Group Draft Run gets Task context");
     assert!(ctx.contains("\"Design billing export feature\""));
     assert!(ctx.contains(&format!(
-        "task_set_state(task=\"{task_id}\", state=\"ready\")"
+        "task_set_state(task=\"{task_id}\", state=\"in_progress\")"
     )));
 }
 

@@ -64,13 +64,14 @@ fn assignable_bots_suffix(state: &State, container: Id, account: Id) -> String {
 
 /// The single authoritative check for who can work a Task in `container`.
 ///
-/// - A `Draft` Task may stay unassigned in both Groups and Boards while still
-///   being shaped, though any explicitly supplied assignee must be assignable.
-/// - A non-`Draft` Task in a plain Group (not a Board, and not attached to a
-///   legacy Board) has no claimants, so it must name an assignable Bot on both
-///   User and Bot paths.
+/// - A `Draft` or `InProgress` Task may stay unassigned in both Groups and
+///   Boards because neither is auto-claimed by the scheduler, though any
+///   explicitly supplied assignee must be assignable.
+/// - A claimable (`Ready` / `Waiting`) Task in a plain Group (not a Board, and
+///   not attached to a legacy Board) has no claimants, so it must name an
+///   assignable Bot on both User and Bot paths.
 /// - A standalone Board allows Users to leave a Task unassigned (claimants may
-///   be added later), while a Bot may leave a non-`Draft` Task unassigned only
+///   be added later), while a Bot may leave a claimable Task unassigned only
 ///   when the Board already has a live claimant that can post there.
 /// - Legacy attached Boards keep their historical behavior.
 pub(super) fn validate_task_assignee_reason(
@@ -91,7 +92,7 @@ pub(super) fn validate_task_assignee_reason(
     }
     match state.container_kind(container) {
         Some(neha_record::state::ContainerKind::Group) => {
-            if task_state == TaskState::Draft {
+            if matches!(task_state, TaskState::Draft | TaskState::InProgress) {
                 return Ok(());
             }
             if state
@@ -107,7 +108,7 @@ pub(super) fn validate_task_assignee_reason(
             Ok(())
         }
         Some(neha_record::state::ContainerKind::Board) => {
-            if task_state == TaskState::Draft {
+            if matches!(task_state, TaskState::Draft | TaskState::InProgress) {
                 return Ok(());
             }
             if writer == TaskWriter::Bot {
@@ -319,6 +320,15 @@ pub(super) fn check_backlog_state(state: Option<TaskState>) -> Result<Option<Tas
         None | Some(TaskState::Draft | TaskState::Ready) => Ok(state),
         Some(_) => Err(ApiError::invalid_argument(
             "Task state must be \"draft\" or \"ready\"",
+        )),
+    }
+}
+
+pub(super) fn check_attach_state(state: Option<TaskState>) -> Result<Option<TaskState>, ApiError> {
+    match state {
+        None | Some(TaskState::InProgress | TaskState::Draft | TaskState::Ready) => Ok(state),
+        Some(_) => Err(ApiError::invalid_argument(
+            "Task state must be \"in_progress\", \"draft\", or \"ready\"",
         )),
     }
 }
@@ -896,7 +906,11 @@ pub(in crate::commands) async fn task_promote(
         fingerprint,
     } = command;
     let title = normalize_optional_title(title)?;
-    let initial_state = check_backlog_state(initial_state)?;
+    let initial_state = if board.is_some() {
+        check_backlog_state(initial_state)?
+    } else {
+        check_attach_state(initial_state)?
+    };
     if let Some(outcome) =
         replay_owned(context.core.store, command_id, &fingerprint, account).await?
     {
@@ -1026,17 +1040,28 @@ pub(in crate::commands) async fn task_promote(
             });
         }
         let task_id = Id::new();
-        let effective_state = if initial_state == Some(TaskState::Draft) {
-            TaskState::Draft
-        } else if needs.iter().all(|need| {
+        let needs_complete = needs.iter().all(|need| {
             projected_tasks
                 .iter()
                 .find(|task| task.task == *need)
                 .is_some_and(|task| task.state == TaskState::Completed)
-        }) {
-            TaskState::Ready
-        } else {
-            TaskState::Waiting
+        });
+        let effective_state = match initial_state {
+            Some(TaskState::Draft) => TaskState::Draft,
+            Some(TaskState::InProgress) => {
+                if needs_complete {
+                    TaskState::InProgress
+                } else {
+                    TaskState::Waiting
+                }
+            }
+            _ => {
+                if needs_complete {
+                    TaskState::Ready
+                } else {
+                    TaskState::Waiting
+                }
+            }
         };
         validate_task_assignee(
             &state,
@@ -1064,6 +1089,9 @@ pub(in crate::commands) async fn task_promote(
         };
         (task_id, effective_state, data)
     };
+    if state == TaskState::InProgress {
+        require_task_status_honesty_writable(context.core.store).await?;
+    }
     let result = serde_json::to_value(TaskCreateResult {
         task: task_id,
         message,
@@ -1076,7 +1104,7 @@ pub(in crate::commands) async fn task_promote(
         data,
     )?];
     if let Some(assignee) = assignee
-        && state != TaskState::Draft
+        && !matches!(state, TaskState::Draft | TaskState::InProgress)
     {
         drafts.push(EventDraft::new(
             EventKind::MessageAdded,
@@ -1110,7 +1138,7 @@ pub(in crate::commands) async fn task_promote(
         queued: Vec::new(),
         events: appended.events,
     };
-    if state != TaskState::Draft {
+    if state == TaskState::Ready {
         outcome.queued = schedule_container_locked(
             context.core.store,
             context.core.state,
@@ -2551,41 +2579,44 @@ mod tests {
             )
             .is_err()
         );
-        // Draft Tasks in a plain Group may stay unassigned until released,
-        // while moving to Ready requires a live assignable Bot.
-        assert!(
-            validate_task_assignee_reason(
-                &state,
-                plain_group,
-                owner,
-                None,
-                TaskState::Draft,
-                TaskWriter::User
-            )
-            .is_ok()
-        );
-        assert!(
-            validate_task_assignee_reason(
-                &state,
-                plain_group,
-                owner,
-                None,
-                TaskState::Draft,
-                TaskWriter::Bot
-            )
-            .is_ok()
-        );
-        assert!(
-            validate_task_assignee_reason(
-                &state,
-                plain_group,
-                owner,
-                Some(bot_read),
-                TaskState::Draft,
-                TaskWriter::User
-            )
-            .is_err()
-        );
+        // Draft and InProgress Tasks in a plain Group may stay unassigned
+        // because neither is auto-claimed, while moving to Ready requires a
+        // live assignable Bot and any explicit assignee is still validated.
+        for state_kind in [TaskState::Draft, TaskState::InProgress] {
+            assert!(
+                validate_task_assignee_reason(
+                    &state,
+                    plain_group,
+                    owner,
+                    None,
+                    state_kind,
+                    TaskWriter::User
+                )
+                .is_ok()
+            );
+            assert!(
+                validate_task_assignee_reason(
+                    &state,
+                    plain_group,
+                    owner,
+                    None,
+                    state_kind,
+                    TaskWriter::Bot
+                )
+                .is_ok()
+            );
+            assert!(
+                validate_task_assignee_reason(
+                    &state,
+                    plain_group,
+                    owner,
+                    Some(bot_read),
+                    state_kind,
+                    TaskWriter::User
+                )
+                .is_err()
+            );
+        }
         assert!(
             validate_task_ready_claimable(&state, plain_group, owner, None, TaskWriter::User)
                 .is_err()

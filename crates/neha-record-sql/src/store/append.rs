@@ -79,6 +79,13 @@ pub(crate) async fn append_in_tx(
         && min_reader_version.unwrap_or(0) < neha::schema::TASK_STATUS_HONESTY_SCHEMA_VERSION
     {
         for draft in &mut request.events {
+            if draft.kind == neha::record::EventKind::TaskCreated
+                && draft.data.get("state").and_then(|value| value.as_str()) == Some("in_progress")
+            {
+                return Err(StoreError::UpgradeRequired {
+                    kind: "neha.task.created".to_owned(),
+                });
+            }
             if draft.kind == neha::record::EventKind::TaskStateChanged {
                 let data = &mut draft.data;
                 let state = data.get("state").and_then(|value| value.as_str());
