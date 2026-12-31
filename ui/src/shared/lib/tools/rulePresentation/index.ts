@@ -63,6 +63,8 @@ export interface RulePresentation {
   author: string | null;
   /** Accessible label for this item's removal control. */
   removeLabel: string;
+  /** Consequence shown in the inline removal confirmation. */
+  removeHint: string;
 }
 
 interface FamilyDraft {
@@ -194,9 +196,9 @@ function targetComputerId(
   const bot = context.bots?.find((known) => known.id === rule.bot);
   if (item.kind === "app_family") return rule.app_computer ?? null;
   if (item.kind === "screen_family") return rule.computer ?? bot?.computer ?? null;
-  // MCP tools, Skill calls, and Space management actions never run on a
-  // Computer, so a recorded field beside them says nothing about the target.
-  if (rule.skill || !isComputerTool(rule.tool, rule.server)) return null;
+  // MCP tools, non-Computer Skill calls, and Space management actions never run
+  // on a Computer, so a recorded field beside them says nothing about the target.
+  if (!isComputerTool(rule.tool, rule.server)) return null;
   return rule.computer ?? rule.app_computer ?? bot?.computer ?? null;
 }
 
@@ -247,7 +249,7 @@ function botNameOf(rule: Rule, context: RulePresentationContext): string {
 
 /**
  * Names one displayed item: its pure operation, optional prefix, the Computer
- * scope it reaches, and the removal control's accessible label.
+ * scope it reaches, and the removal control's accessible label and hint.
  */
 export function presentRuleItem(
   item: DisplayedRuleItem,
@@ -260,14 +262,21 @@ export function presentRuleItem(
   const operation = `${effect} · ${title}${prefix ? ` ${prefix}` : ""}${
     scope ? ` · ${scope.label}` : ""
   }`;
+  const bot = botNameOf(item.rule, context);
   return {
     title,
     prefix,
     scope,
     author: authorOf(item.rule, context),
     removeLabel: t("settings.approvals.rules.removeLabel", {
-      bot: botNameOf(item.rule, context),
+      bot,
       operation,
     }),
+    removeHint: t(
+      item.rule.effect === "ask"
+        ? "settings.approvals.rules.removeAskHint"
+        : "settings.approvals.rules.removeHint",
+      { bot },
+    ),
   };
 }

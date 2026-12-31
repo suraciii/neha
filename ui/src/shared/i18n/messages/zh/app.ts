@@ -3148,6 +3148,7 @@ const app: Record<AppKey, string> = {
   "settings.approvals.rules.author": "由 {name} 创建",
   "settings.approvals.rules.remove": "移除",
   "settings.approvals.rules.removeError": "规则未移除。",
+  "settings.approvals.rules.removeAskHint": "移除后，{bot} 再次执行这项操作时可能不再先向你确认。",
   "settings.approvals.rules.removeHint": "移除后，{bot} 再次执行这项操作时会重新向你确认。",
   "settings.approvals.rules.removeLabel": "移除 {bot} 的权限：{operation}",
   "settings.approvals.rules.removing": "正在移除…",

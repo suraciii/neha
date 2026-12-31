@@ -175,19 +175,22 @@ export default function RulesTab(props: RulesTabProps) {
 
   async function removeItem(item: DisplayedRuleItem) {
     if (props.busy() || removing() !== null) return;
+    const key = itemKey(item);
     const items = displayedRules();
-    const index = items.findIndex((known) => itemKey(known) === itemKey(item));
+    const index = items.findIndex((known) => itemKey(known) === key);
     const next = items[index + 1] ?? items[index - 1] ?? null;
-    setFocusAfterRemove(next === null ? null : itemKey(next));
-    setRemoving(itemKey(item));
+    setRemoving(key);
+    let removed = false;
     try {
-      await props.onRulesRemove(item.ruleIds);
+      removed = (await props.onRulesRemove(item.ruleIds)) !== false;
     } catch {
       // The Bot page reports a refused removal; the list stays as it was.
+      removed = false;
     } finally {
       setRemoving(null);
-      setArmedRule(null);
     }
+    setFocusAfterRemove(removed ? (next === null ? null : itemKey(next)) : key);
+    setArmedRule(null);
   }
 
   function focusFallback(): HTMLElement | null {
@@ -249,7 +252,7 @@ export default function RulesTab(props: RulesTabProps) {
           hiddenTrigger
           label={text().removeLabel}
           confirmLabel={t("settings.approvals.rules.remove")}
-          hint={t("settings.approvals.rules.removeHint", { bot: props.bot().name })}
+          hint={text().removeHint}
           disabled={props.busy() || pending()}
           working={pending()}
           fallback={focusFallback}

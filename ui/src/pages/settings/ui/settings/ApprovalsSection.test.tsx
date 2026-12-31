@@ -923,10 +923,97 @@ describe("ApprovalsSection tool permissions", () => {
     await waitFor(() =>
       expect(view.getByText("This Bot is no longer available. Choose another.")).toBeTruthy(),
     );
-    expect((view.getByRole("button", { name: "Add rule" }) as HTMLButtonElement).disabled).toBe(
-      true,
-    );
+    expect(
+      view.queryByText("This Computer is no longer available for this Bot. Choose another."),
+    ).toBeNull();
+    expect(view.queryByRole("button", { name: /^Computer:/ })).toBeNull();
+    expect(view.queryByText("Computer")).toBeNull();
+    expect(view.queryByRole("button", { name: "Add rule" })).toBeNull();
     expect(onAddRule).not.toHaveBeenCalled();
+  });
+
+  it("hides the Computer row when a Hosted-only Bot disappears and recovers on choosing another Bot", async () => {
+    const [bots, setBots] = createSignal([
+      bot({ id: "b1", name: "Scout", computer: "p1" }),
+      bot({ id: "b2", name: "Neha", computer: "h1" }),
+    ]);
+    const view = render(() => (
+      <ApprovalsSection
+        {...defaults({
+          toolsOpen: true,
+          bots: bots(),
+          computers: [
+            computer({ id: "p1", name: "Workstation" }),
+            computer({ id: "h1", kind: "hosted", name: "Hosted" }),
+          ],
+        })}
+      />
+    ));
+    openRuleForm(view);
+    await pick(view, /^Bot: /, "Neha");
+    await waitFor(() => expect(view.getByRole("button", { name: "Bot: Neha" })).toBeTruthy());
+    flush(() => setBots([bot({ id: "b1", name: "Scout", computer: "p1" })]));
+    await waitFor(() =>
+      expect(view.getByText("This Bot is no longer available. Choose another.")).toBeTruthy(),
+    );
+    expect(view.queryByText("Computer")).toBeNull();
+    expect(
+      view.queryByText("This Computer is no longer available for this Bot. Choose another."),
+    ).toBeNull();
+    expect(view.queryByRole("button", { name: "Add rule" })).toBeNull();
+
+    await pick(view, /^Bot: /, "Scout");
+    await waitFor(() =>
+      expect(view.getByRole("button", { name: "Computer: Workstation" })).toBeTruthy(),
+    );
+    expect((view.getByRole("button", { name: "Add rule" }) as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+  });
+
+  it("clears reported dirty state when the rule form becomes unavailable without losing the draft", async () => {
+    const [computers, setComputers] = createSignal([computer({ id: "p1", name: "Workstation" })]);
+    const onDraftChange = vi.fn();
+    const view = render(() => (
+      <ApprovalsSection
+        {...defaults({
+          toolsOpen: true,
+          bots: [bot({ id: "b1", name: "Scout", computer: "p1" })],
+          computers: computers(),
+          onDraftChange,
+        })}
+      />
+    ));
+    openRuleForm(view);
+    const input = view.getByRole("textbox", { name: "Path prefix" });
+    flush(() => fireEvent.input(input, { target: { value: "/photos/" } }));
+    await waitFor(() =>
+      expect(onDraftChange).toHaveBeenLastCalledWith({
+        dirty: true,
+        saving: false,
+        ruleDirty: true,
+      }),
+    );
+
+    flush(() => setComputers([computer({ id: "h1", kind: "hosted", name: "Hosted" })]));
+    await waitFor(() =>
+      expect(onDraftChange).toHaveBeenLastCalledWith({ dirty: false, saving: false }),
+    );
+    expect(view.queryByRole("textbox", { name: "Path prefix" })).toBeNull();
+
+    flush(() => setComputers([computer({ id: "p1", name: "Workstation" })]));
+    await waitFor(() =>
+      expect((view.getByRole("textbox", { name: "Path prefix" }) as HTMLInputElement).value).toBe(
+        "/photos/",
+      ),
+    );
+    await waitFor(() =>
+      expect(onDraftChange).toHaveBeenLastCalledWith({
+        dirty: true,
+        saving: false,
+        ruleDirty: true,
+      }),
+    );
   });
 
   it("keeps an unpaired Home Computer's saved rule visible and removable", async () => {
@@ -952,21 +1039,29 @@ describe("ApprovalsSection tool permissions", () => {
     await waitFor(() => expect(onRemoveRules).toHaveBeenCalledWith(["r1"]));
   });
 
-  it("removes a saved rule after confirmation and reports a refusal", async () => {
+  it("removes a saved rule after confirmation, reports a refusal, and keeps focus on the failed row", async () => {
     const onRemoveRules = vi.fn(async () => false);
     const view = toolsRender({
       bots: [bot({ id: "b1", name: "Scout", computer: "p1" })],
       computers: [computer({ id: "p1", name: "Workstation" })],
-      rules: [rule({ rule: "r1", tool: "shell", command_prefix: "git" })],
+      rules: [
+        rule({ rule: "r1", effect: "ask", tool: "shell", command_prefix: "git" }),
+        rule({ rule: "r2", effect: "allow", tool: "read_file", command_prefix: null }),
+      ],
       onRemoveRules,
     });
-    const remove = view.getByRole("button", {
-      name: "Remove permission for Scout: Allow · Run commands git · Workstation",
-    });
+    const firstLabel = "Remove permission for Scout: Ask first · Run commands git · Workstation";
+    const remove = view.getByRole("button", { name: firstLabel });
     flush(() => fireEvent.click(remove));
+    expect(
+      view.getByText("After removing, Scout may do this without asking you first."),
+    ).toBeTruthy();
     flush(() => fireEvent.click(view.getByRole("button", { name: "Remove" })));
     await waitFor(() => expect(onRemoveRules).toHaveBeenCalledWith(["r1"]));
     await waitFor(() => expect(view.getByText("The rule was not removed.")).toBeTruthy());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole("button", { name: firstLabel })),
+    );
   });
 
   it("shows a load error with retry", async () => {

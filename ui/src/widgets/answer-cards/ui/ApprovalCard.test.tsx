@@ -492,6 +492,19 @@ describe("ApprovalCard", () => {
     expect(rule.getByText("A rule you set asks before this action.")).toBeTruthy();
     rule.unmount();
 
+    const processWake = card({ ...ghost, review_context: "process_wake", script: "run.sh" });
+    expect(processWake.getByText("Background process wake requires confirmation.")).toBeTruthy();
+    processWake.unmount();
+
+    const processWakeExternal = card({
+      ...ghost,
+      review_context: "process_wake_external",
+    });
+    expect(
+      processWakeExternal.getByText("Background process wake using external content."),
+    ).toBeTruthy();
+    processWakeExternal.unmount();
+
     const automation = card({ ...ghost, review_context: "automation", script: "run.sh" });
     expect(automation.getByText("Automation run requires confirmation.")).toBeTruthy();
     automation.unmount();
