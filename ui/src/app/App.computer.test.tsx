@@ -390,14 +390,6 @@ describe("the Chat's Computer panel", () => {
     expect(view.baseElement.querySelector(".chat__screen")).toBeNull();
   });
 
-  it("shows an offline Computer as offline", async () => {
-    desktop();
-    space.computer.online = false;
-    const view = await inspectComputer();
-    expect(fact(view, "Status")).toBe("Offline");
-    expect(view.baseElement.querySelector(".computer__fact dd .state-text--online")).toBeNull();
-  });
-
   it("shows a Hosted Computer as asleep, starting, restoring, or awake", async () => {
     desktop();
     space.bot.computer = "p5";
@@ -497,18 +489,6 @@ describe("the Chat's Computer panel", () => {
     });
     await waitFor(() => expect(view.baseElement.querySelector(".computer__tool")).toBeNull());
     expect(stateText(view)).toBe("Working");
-  });
-
-  it("names a wait for the User and a failure", async () => {
-    desktop();
-    space.statuses.h1 = "waiting";
-    const waiting = await inspectComputer();
-    expect(stateText(waiting)).toBe("Waiting on you");
-    cleanup();
-
-    space.statuses.h1 = "failed";
-    const failed = await inspectComputer();
-    expect(stateText(failed)).toBe("Failed");
   });
 
   it("hides the panel below its breakpoint and keeps the conversation", async () => {

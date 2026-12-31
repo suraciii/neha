@@ -35,6 +35,18 @@ pub(crate) fn http_client() -> &'static reqwest::Client {
     &CLIENT
 }
 
+/// One process-wide loopback HTTP client that does not follow redirects.
+pub(crate) fn no_redirect_http_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::LazyLock<reqwest::Client> = std::sync::LazyLock::new(|| {
+        reqwest::Client::builder()
+            .tls_certs_only(std::iter::empty())
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .expect("loopback no-redirect HTTP client")
+    });
+    &CLIENT
+}
+
 /// Opens a home whose local ticket stays inside this test's directory.
 pub(crate) fn test_home(root: &std::path::Path) -> Home {
     test_home_in(root, &root.join("config"))

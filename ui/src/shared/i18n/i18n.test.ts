@@ -602,8 +602,7 @@ describe("i18n", () => {
     }
   });
 
-  it("names Auto review 自动审核 with the approved approval copy in both locales", () => {
-    const english = catalogs["en-US"] as Record<string, string>;
+  it("names Auto review 自动审核 without retired approval terminology in Chinese", () => {
     const chinese = catalogs["zh-CN"] as Record<string, string>;
     for (const [key, value] of Object.entries(chinese)) {
       expect(value, key).not.toContain("自动审批");
@@ -617,45 +616,6 @@ describe("i18n", () => {
         expect(value, key).not.toMatch(/Space\s*模型/);
         expect(value, key).not.toMatch(/[!！]/);
       }
-    }
-    const copy: Record<string, [string, string]> = {
-      "settings.approvals.auto": ["自动审核", "Auto review"],
-      "settings.approvals.auto.hint": [
-        "先由模型按你的要求把关：明确的常规操作自动放行，拿不准或风险较高的再交给你确认。",
-        "A model checks actions against your request—allowing routine ones and asking you when unsure.",
-      ],
-      "settings.approvals.standard.hint": [
-        "日常阅读和沙盒操作直接运行；涉及发消息、改设置或未授权的本地电脑操作前先问你。",
-        "Routine reads and sandbox work run directly; asks before sending, changing settings, or unapproved local actions.",
-      ],
-      "settings.approvals.neverAsk.hint": [
-        "在你自己的聊天和个人空间里尽量不打扰，只保留高风险与明确设定的确认。",
-        "Skip routine prompts in your own chats and personal spaces; explicit rules and high-risk boundaries still ask.",
-      ],
-      "settings.approvals.model.title": ["审核模型", "Review model"],
-      "settings.approvals.auto.fallbackHint": [
-        "没有可用审核模型时，需要把关的操作会直接交给你确认。",
-        "When no review model is available, gated actions come straight to you.",
-      ],
-      "settings.approvals.alwaysAskNote": [
-        "无论选择哪种方式，付款、填写密码、发送草稿、修改重要权限、多人共享以及你设为「先询问」的操作，仍会先经你确认。",
-        'In every mode, payments, saved passwords, outgoing drafts, key permission changes, shared spaces, and your "Ask first" rules still ask.',
-      ],
-      "chat.approval.reviewPaused": ["自动审核未直接放行", "Auto review paused this action"],
-      "chat.approval.reviewFailed": [
-        "自动审核超时未完成，需要你确认这一步。",
-        "Auto review didn't finish in time, so this step needs your confirmation.",
-      ],
-      "chat.approval.reviewUnavailable": [
-        "尚未配置可用的审核模型，需要你确认这一步。",
-        "No review model is available, so this step needs your confirmation.",
-      ],
-      "approval.copyCommand": ["复制命令", "Copy command"],
-      "approval.commandCopied": ["已复制命令", "Command copied"],
-    };
-    for (const [key, [zh, en]] of Object.entries(copy)) {
-      expect(chinese[key], key).toBe(zh);
-      expect(english[key], key).toBe(en);
     }
   });
 

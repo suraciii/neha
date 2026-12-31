@@ -2071,7 +2071,7 @@ async fn single_origin_authority_validation_is_strict_and_redirects_only_local_a
 #[tokio::test]
 async fn single_origin_refuses_an_invalid_host_space_layout() {
     let directory = tempfile::tempdir().expect("a temporary directory");
-    let store = HostStore::open(directory.path())
+    let store = HostStore::open_fast_for_test(directory.path())
         .await
         .expect("the HostStore");
     let password = neha_host::password::PasswordHashParams::FAST_FOR_TEST
@@ -2209,7 +2209,7 @@ async fn single_origin_default_space_creation_is_serialized_across_retries() {
 async fn single_origin_start_recovers_a_missing_or_creating_default_space() {
     for creating in [false, true] {
         let directory = TestTempDir::new();
-        let store = HostStore::open(directory.path())
+        let store = HostStore::open_fast_for_test(directory.path())
             .await
             .expect("the HostStore");
         let hash = neha_host::password::PasswordHashParams::FAST_FOR_TEST
@@ -2759,7 +2759,7 @@ async fn steady_state_sync_directory_performs_zero_redundant_writes() {
     // 2. Cross-Pod persistent watermark verification: a brand-new Hosting
     //    instance with empty in-memory caches and no open runtime skips cold
     //    sync via `host_spaces.directory_synced_seq` with 0 writes and 0 syncs.
-    let fresh_store = neha_host::HostStore::open(fixture._running.hosting.cp.root())
+    let fresh_store = neha_host::HostStore::open_fast_for_test(fixture._running.hosting.cp.root())
         .await
         .expect("fresh host store");
     let mut fresh_hosting =

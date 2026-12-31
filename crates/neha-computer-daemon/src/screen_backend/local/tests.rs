@@ -689,12 +689,11 @@ async fn a_preview_timeout_is_silent_and_keeps_the_helper_session_usable() {
     use super::super::dsh_cua::test_support::FakeHelper;
     use super::super::dsh_cua::{ClientConfig, DshCua, Install, Platform};
     use neha::computer::{AppAction, AppMouseButton};
-    use std::time::Duration;
 
-    let helper = FakeHelper::start_with_screenshot_delay(
-        preview_handler(vec![preview_window("w1", "Doc")], true),
-        Some(Duration::from_millis(900)),
-    )
+    let (helper, screenshot_gate) = FakeHelper::start_with_screenshot_gate(preview_handler(
+        vec![preview_window("w1", "Doc")],
+        true,
+    ))
     .await;
     let mut config = ClientConfig::platform();
     config.platform = Platform::Windows;
@@ -745,6 +744,11 @@ async fn a_preview_timeout_is_silent_and_keeps_the_helper_session_usable() {
             .count(),
         1
     );
+
+    // Release the held screenshot reply after the preview deadline has expired
+    // so the late frame lands deterministically on the socket before the next
+    // request.
+    screenshot_gate.release_and_wait_sent().await;
 
     // A best-effort preview timeout records the timed-out request id and skips
     // its late reply on the next request without dropping the SharedConnection

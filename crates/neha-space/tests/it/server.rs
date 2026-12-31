@@ -97,9 +97,9 @@ pub(crate) use crate::support::ws::{
     Socket, open_silent_socket, open_socket_with, open_socket_with_zone, send_view,
 };
 pub(crate) use crate::support::{
-    PullingSupervisor, WorkerTokens, http_client, pulling_worker_supervisor,
-    rebuild_projections_offline, running, running_with_config, test_home, test_home_in,
-    worker_running, worker_running_with_supervisor, worker_supervisor,
+    PullingSupervisor, WorkerTokens, http_client, no_redirect_http_client,
+    pulling_worker_supervisor, rebuild_projections_offline, running, running_with_config,
+    test_home, test_home_in, worker_running, worker_running_with_supervisor, worker_supervisor,
 };
 
 /// Returns the `config.toml` that points a Space at one S3 test prefix.

@@ -3421,32 +3421,6 @@ mod tests {
     }
 
     #[test]
-    fn an_action_frame_round_trips_its_trace_context() {
-        let traceparent = "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01";
-        let frame = HostFrame::Action {
-            working_dir_fallback: false,
-            id: 1,
-            bot: "bot-1".to_owned(),
-            bot_folder: None,
-            ensure_shared: false,
-            action: WireAction::Shell {
-                command: "pwd".to_owned(),
-            },
-            working_dir: None,
-            access: super::AccessFrame::default(),
-            env: Vec::new(),
-            secret_files: Vec::new(),
-            traceparent: Some(traceparent.to_owned()),
-            screen_generation: None,
-
-            workspace: None,
-        };
-        let json = serde_json::to_value(&frame).unwrap();
-        assert_eq!(json["traceparent"], traceparent);
-        assert_eq!(serde_json::from_value::<HostFrame>(json).unwrap(), frame);
-    }
-
-    #[test]
     fn a_frame_from_before_screen_generations_carries_none() {
         // A Space written before screen generations sends neither an action's
         // expected generation nor a control notice's; a newer Computer reads

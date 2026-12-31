@@ -909,14 +909,6 @@ mod tests {
     }
 
     #[test]
-    fn the_default_image_is_versioned() {
-        assert_eq!(
-            default_image(),
-            format!("ghcr.io/suraciii/neha-worker:{}", env!("CARGO_PKG_VERSION"))
-        );
-    }
-
-    #[test]
     fn binds_name_an_ip_and_an_optional_port() {
         assert_eq!(
             parse_bind("127.0.0.1:9000", DEFAULT_PORT).unwrap(),

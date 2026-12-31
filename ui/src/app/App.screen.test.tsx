@@ -41,6 +41,11 @@ beforeEach(() => {
   screenState.opened.length = 0;
   screenState.closed.length = 0;
   screenState.callbacks.length = 0;
+  const originalWarn = console.warn.bind(console);
+  vi.spyOn(console, "warn").mockImplementation((...args: unknown[]) => {
+    if (args[0] === "[neha:screen]") return;
+    originalWarn(...args);
+  });
 });
 
 describe("the screen panel", () => {

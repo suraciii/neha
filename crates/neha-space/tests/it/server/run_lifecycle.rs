@@ -1464,7 +1464,7 @@ async fn a_restart_reads_a_steer_that_raced_a_recorded_answer() {
         .await
         .unwrap();
     std::fs::create_dir_all(home.bot_workspace_dir(computer, bot)).unwrap();
-    let store = Store::open(&home).await.unwrap();
+    let store = Store::open_fast_for_test(&home).await.unwrap();
     let drafts = vec![
         EventDraft::new(
             EventKind::UserJoined,
@@ -1671,7 +1671,7 @@ async fn a_restart_replays_a_consumed_steer_before_its_answer() {
         .await
         .unwrap();
     std::fs::create_dir_all(home.bot_workspace_dir(computer, bot)).unwrap();
-    let store = Store::open(&home).await.unwrap();
+    let store = Store::open_fast_for_test(&home).await.unwrap();
     let drafts = vec![
         EventDraft::new(
             EventKind::UserJoined,
@@ -1918,7 +1918,7 @@ async fn a_restart_never_ends_a_recorded_answer_while_a_steer_arrives() {
         .await
         .unwrap();
     std::fs::create_dir_all(home.bot_workspace_dir(computer, bot)).unwrap();
-    let store = Store::open(&home).await.unwrap();
+    let store = Store::open_fast_for_test(&home).await.unwrap();
     let drafts = vec![
         EventDraft::new(
             EventKind::UserJoined,
@@ -2118,7 +2118,7 @@ async fn a_restart_reads_a_steer_whose_reply_never_landed() {
         .await
         .unwrap();
     std::fs::create_dir_all(home.bot_workspace_dir(computer, bot)).unwrap();
-    let store = Store::open(&home).await.unwrap();
+    let store = Store::open_fast_for_test(&home).await.unwrap();
     let drafts = vec![
         EventDraft::new(
             EventKind::UserJoined,

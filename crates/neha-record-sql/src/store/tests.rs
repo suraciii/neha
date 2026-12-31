@@ -16,7 +16,7 @@ use crate::schema::SCHEMA_VERSION;
 async fn open() -> (tempfile::TempDir, PathBuf, Store) {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("space.db");
-    let store = Store::open(&db).await.unwrap();
+    let store = Store::open_fast_for_test(&db).await.unwrap();
 
     (dir, db, store)
 }
@@ -1686,9 +1686,13 @@ async fn sqlite_reader_pool_enforces_query_only() {
     use neha_record::store::RecordBackend;
 
     let (_dir, home, store) = open().await;
-    let sqlite = crate::store::sqlite::SqliteStore::open(&home)
-        .await
-        .unwrap();
+    let sqlite = crate::store::sqlite::SqliteStore::open_with_options(
+        &home,
+        None,
+        crate::store::sqlite::SqliteOpenOptions::fast_for_test(),
+    )
+    .await
+    .unwrap();
     let error = sqlite
         .read_op(|mut exec| {
             Box::pin(async move {
@@ -1716,7 +1720,7 @@ async fn a_reopened_store_returns_the_same_record() {
         .unwrap();
     store.close().await.unwrap();
 
-    let store = Store::open(&home).await.unwrap();
+    let store = Store::open_fast_for_test(&home).await.unwrap();
     let page = store.events_from(Seq::ZERO, 10).await.unwrap();
 
     assert_eq!(page.events, recorded.events);
@@ -2109,7 +2113,7 @@ async fn a_newer_min_reader_version_refuses_to_reopen_the_record() {
         .unwrap();
     store.close().await.unwrap();
 
-    let error = Store::open(&home).await.err().unwrap();
+    let error = Store::open_fast_for_test(&home).await.err().unwrap();
 
     assert!(matches!(
         error,
@@ -2132,7 +2136,7 @@ async fn a_compatible_min_reader_version_allows_the_record_to_reopen() {
         .unwrap();
     store.close().await.unwrap();
 
-    let reopened = Store::open(&home).await.unwrap();
+    let reopened = Store::open_fast_for_test(&home).await.unwrap();
 
     assert_eq!(reopened.last_seq().await.unwrap(), Seq::ZERO);
     reopened.close().await.unwrap();

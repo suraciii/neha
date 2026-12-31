@@ -1850,7 +1850,7 @@ async fn slow_icons_are_skipped_without_failing_the_index() {
                 seen.lock().unwrap().push(name.clone());
                 counter.fetch_add(1, Ordering::SeqCst);
                 if name.starts_with("slow") {
-                    tokio::time::sleep(Duration::from_secs(30)).await;
+                    std::future::pending::<()>().await;
                 }
                 Response::builder()
                     .status(StatusCode::OK)

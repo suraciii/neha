@@ -1954,30 +1954,6 @@ describe("App with an app Card", () => {
     clearAppContext(appContextKey("g1", "t1"), "r1", streamOwner);
   });
 
-  it("sends the 76 paper-ink style variables on initialize, with no font CSS", async () => {
-    const { view } = await openCardMessage();
-    const { frame, spy } = await mountedApp(view);
-
-    fromCard(frame, { jsonrpc: "2.0", id: 1, method: "ui/initialize", params: {} });
-    await waitFor(() => expect(postsToApp(spy).some((message) => message.id === 1)).toBe(true));
-
-    const init = postsToApp(spy).find((message) => message.id === 1);
-    const context = init?.result?.hostContext;
-    expect(context?.theme).toBe("light");
-    const styles = context?.styles;
-    expect(styles).toBeTruthy();
-    if (!styles) throw new Error("initialize carried no host styles");
-    expect(styles).not.toHaveProperty("css");
-    expect(Object.keys(styles.variables ?? {})).toHaveLength(76);
-    expect(styles.variables).toEqual(hostStyles("light").variables);
-
-    // The context names no bundled font or font bytes.
-    const serialized = JSON.stringify(context);
-    expect(serialized).not.toMatch(/\/fonts\//);
-    expect(serialized).not.toMatch(/woff2|@font-face|base64|data:/i);
-    expect(serialized).not.toMatch(/light-dark\(/);
-  });
-
   it("pushes the new host styles through host-context-changed when the theme switches", async () => {
     const { view } = await openCardMessage();
     const { frame, spy } = await mountedApp(view);

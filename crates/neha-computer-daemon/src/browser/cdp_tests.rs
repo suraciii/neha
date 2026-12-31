@@ -1248,7 +1248,7 @@ async fn a_write_timeout_poisons_the_pipe_so_the_browser_restarts() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn a_transient_isolated_world_timeout_keeps_polling_until_the_page_loads() {
     let attempts = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let counter = Arc::clone(&attempts);

@@ -108,7 +108,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let home = Home::open(dir.path()).expect("open home");
         let store = Arc::new(
-            neha_record_sql::store::Store::open(&home)
+            neha_record_sql::store::Store::open_fast_for_test(&home)
                 .await
                 .expect("sqlite store"),
         );
@@ -204,7 +204,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let home = Home::open(dir.path()).expect("open home");
         let store = Arc::new(
-            neha_record_sql::store::Store::open(&home)
+            neha_record_sql::store::Store::open_fast_for_test(&home)
                 .await
                 .expect("sqlite store"),
         );
@@ -282,7 +282,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let home = Home::open(dir.path()).expect("open home");
         let store = Arc::new(
-            neha_record_sql::store::Store::open(&home)
+            neha_record_sql::store::Store::open_fast_for_test(&home)
                 .await
                 .expect("sqlite store"),
         );
@@ -443,7 +443,11 @@ mod tests {
      {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::open(dir.path()).unwrap();
-        let store = Arc::new(neha_record_sql::store::Store::open(&home).await.unwrap());
+        let store = Arc::new(
+            neha_record_sql::store::Store::open_fast_for_test(&home)
+                .await
+                .unwrap(),
+        );
         let space_id = Id::new();
         let provider_id = Id::new();
         let model_id = Id::new();
@@ -601,7 +605,11 @@ mod tests {
     async fn compute_admission_reconciles_both_ledgers_and_rereads_credit() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::open(dir.path()).unwrap();
-        let store = Arc::new(neha_record_sql::store::Store::open(&home).await.unwrap());
+        let store = Arc::new(
+            neha_record_sql::store::Store::open_fast_for_test(&home)
+                .await
+                .unwrap(),
+        );
         let space_id = Id::new();
         let owner = Id::new();
         let now = Timestamp::now();
@@ -790,7 +798,11 @@ mod tests {
     async fn concurrent_quota_reservations_admit_one_block_second_and_release_on_drop() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::open(dir.path()).unwrap();
-        let store = Arc::new(neha_record_sql::store::Store::open(&home).await.unwrap());
+        let store = Arc::new(
+            neha_record_sql::store::Store::open_fast_for_test(&home)
+                .await
+                .unwrap(),
+        );
         let reservations = Arc::new(QuotaReservations::default());
         let user_id = Id::new();
         let now = Timestamp::now();
@@ -898,7 +910,11 @@ mod tests {
     async fn a_skippable_call_yields_only_inside_the_last_fifth_of_its_budget() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::open(dir.path()).unwrap();
-        let store = Arc::new(neha_record_sql::store::Store::open(&home).await.unwrap());
+        let store = Arc::new(
+            neha_record_sql::store::Store::open_fast_for_test(&home)
+                .await
+                .unwrap(),
+        );
         let user_id = Id::new();
         let now = Timestamp::now();
         const LIMIT: u64 = 20_000_000;
@@ -1029,7 +1045,11 @@ mod tests {
     {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::open(dir.path()).unwrap();
-        let store = Arc::new(neha_record_sql::store::Store::open(&home).await.unwrap());
+        let store = Arc::new(
+            neha_record_sql::store::Store::open_fast_for_test(&home)
+                .await
+                .unwrap(),
+        );
         let space_id = Id::new();
         let user_id = Id::new();
         let now = Timestamp::now();
@@ -1108,7 +1128,11 @@ mod tests {
     async fn unpriced_space_model_rule_and_runnable_filter() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::open(dir.path()).unwrap();
-        let store = Arc::new(neha_record_sql::store::Store::open(&home).await.unwrap());
+        let store = Arc::new(
+            neha_record_sql::store::Store::open_fast_for_test(&home)
+                .await
+                .unwrap(),
+        );
         let user_id = Id::new();
         let now = Timestamp::now();
 
@@ -1653,7 +1677,7 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let home = Home::open(dir.path()).expect("open home");
         let store = Arc::new(
-            neha_record_sql::store::Store::open(&home)
+            neha_record_sql::store::Store::open_fast_for_test(&home)
                 .await
                 .expect("sqlite store"),
         );
@@ -1795,7 +1819,11 @@ mod tests {
     async fn check_compute_allowed_enforces_precedence_across_all_policy_states() {
         let dir = tempfile::tempdir().unwrap();
         let home = Home::open(dir.path()).unwrap();
-        let store = Arc::new(neha_record_sql::store::Store::open(&home).await.unwrap());
+        let store = Arc::new(
+            neha_record_sql::store::Store::open_fast_for_test(&home)
+                .await
+                .unwrap(),
+        );
         let space_id = Id::new();
         let owner = Id::new();
         let now = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
@@ -2009,7 +2037,7 @@ mod proptests {
         let dir = tempfile::tempdir().expect("tempdir");
         let home = Home::open(dir.path()).expect("open home");
         let store = Arc::new(
-            neha_record_sql::store::Store::open(&home)
+            neha_record_sql::store::Store::open_fast_for_test(&home)
                 .await
                 .expect("sqlite store"),
         );
@@ -2217,7 +2245,7 @@ mod proptests {
         let dir = tempfile::tempdir().expect("tempdir");
         let home = Home::open(dir.path()).expect("open home");
         let store = Arc::new(
-            neha_record_sql::store::Store::open(&home)
+            neha_record_sql::store::Store::open_fast_for_test(&home)
                 .await
                 .expect("sqlite store"),
         );
@@ -2432,7 +2460,11 @@ mod proptests {
 
         let dir = tempfile::tempdir().unwrap();
         let home = Home::open(dir.path()).unwrap();
-        let store = Arc::new(neha_record_sql::store::Store::open(&home).await.unwrap());
+        let store = Arc::new(
+            neha_record_sql::store::Store::open_fast_for_test(&home)
+                .await
+                .unwrap(),
+        );
         let space_id = Id::new();
         let user_id = Id::new();
         let now = Timestamp::now();
@@ -2633,7 +2665,7 @@ mod proptests {
         let dir = tempfile::tempdir().expect("tempdir");
         let home = Home::open(dir.path()).expect("open home");
         let store = Arc::new(
-            neha_record_sql::store::Store::open(&home)
+            neha_record_sql::store::Store::open_fast_for_test(&home)
                 .await
                 .expect("sqlite store"),
         );
@@ -2713,7 +2745,7 @@ mod proptests {
         let dir = tempfile::tempdir().expect("tempdir");
         let home = Home::open(dir.path()).expect("open home");
         let store = Arc::new(
-            neha_record_sql::store::Store::open(&home)
+            neha_record_sql::store::Store::open_fast_for_test(&home)
                 .await
                 .expect("sqlite store"),
         );
@@ -2839,7 +2871,7 @@ mod proptests {
         let dir = tempfile::tempdir().expect("tempdir");
         let home = Home::open(dir.path()).expect("open home");
         let store = Arc::new(
-            neha_record_sql::store::Store::open(&home)
+            neha_record_sql::store::Store::open_fast_for_test(&home)
                 .await
                 .expect("sqlite store"),
         );

@@ -31,6 +31,35 @@ fn id(value: &Value) -> Id {
     serde_json::from_value(value.clone()).unwrap()
 }
 
+/// Waits for `task` to satisfy `ready`, waking immediately on Space events
+/// rather than spinning WS+SQLite with zero backoff.
+async fn wait_task_until(
+    running: &Running,
+    socket: &mut Socket,
+    task: Id,
+    mut ready: impl FnMut(&Value) -> bool,
+    description: &str,
+) -> Value {
+    let mut events = running.events_sender_for_test().subscribe();
+    tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            let shown = command(socket, CommandCall::TaskShow { task }).await;
+            if ready(&shown) {
+                return shown;
+            }
+            match tokio::time::timeout(Duration::from_millis(50), events.recv()).await {
+                Ok(Ok(_)) | Ok(Err(tokio::sync::broadcast::error::RecvError::Lagged(_))) => {}
+                Ok(Err(tokio::sync::broadcast::error::RecvError::Closed)) => {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                Err(_) => {}
+            }
+        }
+    })
+    .await
+    .unwrap_or_else(|_| panic!("timed out waiting for {description}"))
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn attaching_a_standalone_board_does_not_grant_group_readers_access() {
     let (mut fixture, mut outsider) = group_fixture(&["Scout"], Vec::new()).await;
@@ -1481,17 +1510,14 @@ async fn member_leave_cancels_a_claimed_task_in_the_stop_transaction() {
         },
     )
     .await["task"]);
-    let claimed = tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            let shown = command(&mut fixture.member, CommandCall::TaskShow { task }).await;
-            if shown["state"] == json!("claimed") {
-                return shown;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("the Task is claimed");
+    let claimed = wait_task_until(
+        &fixture.running,
+        &mut fixture.member,
+        task,
+        |shown| shown["state"] == json!("claimed"),
+        "the Task is claimed",
+    )
+    .await;
     let active_run = id(&claimed["active_run"]);
 
     let impact =
@@ -1629,17 +1655,14 @@ async fn member_leave_schedules_surviving_claimant_for_released_board_task() {
         },
     )
     .await["task"]);
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            let shown = command(&mut fixture.owner, CommandCall::TaskShow { task }).await;
-            if shown["state"] == json!("claimed") && fixture.provider.requests() >= 1 {
-                return;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("member_bot claims the Task and holds mid-turn");
+    wait_task_until(
+        &fixture.running,
+        &mut fixture.owner,
+        task,
+        |shown| shown["state"] == json!("claimed") && fixture.provider.requests() >= 1,
+        "member_bot claims the Task and holds mid-turn",
+    )
+    .await;
 
     // Add surviving owner_bot as a Board claimant before Member departs.
     command(
@@ -1677,17 +1700,14 @@ async fn member_leave_schedules_surviving_claimant_for_released_board_task() {
         .await
         .unwrap();
 
-    tokio::time::timeout(std::time::Duration::from_secs(5), async {
-        loop {
-            let shown = command(&mut fixture.owner, CommandCall::TaskShow { task }).await;
-            if shown["state"] == json!("in_progress") {
-                return;
-            }
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("surviving claimant claims and completes the released Task");
+    wait_task_until(
+        &fixture.running,
+        &mut fixture.owner,
+        task,
+        |shown| shown["state"] == json!("in_progress"),
+        "surviving claimant claims and completes the released Task",
+    )
+    .await;
 
     fixture.close().await;
 }
@@ -1739,17 +1759,14 @@ async fn member_leave_cancels_in_progress_and_unbound_blocked_tasks() {
 
     // Wait for both Runs to finish so both Tasks sit unbound in `in_progress`.
     for task in [in_progress_task, blocked_task] {
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            loop {
-                let shown = command(&mut fixture.member, CommandCall::TaskShow { task }).await;
-                if shown["state"] == json!("in_progress") && shown["active_run"].is_null() {
-                    return;
-                }
-                tokio::task::yield_now().await;
-            }
-        })
-        .await
-        .expect("the Task reaches unbound in_progress");
+        wait_task_until(
+            &fixture.running,
+            &mut fixture.member,
+            task,
+            |shown| shown["state"] == json!("in_progress") && shown["active_run"].is_null(),
+            "the Task reaches unbound in_progress",
+        )
+        .await;
     }
 
     // Move the second Task into unbound `blocked`.

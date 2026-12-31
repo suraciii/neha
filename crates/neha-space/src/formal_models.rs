@@ -511,6 +511,45 @@ impl ClusterState {
         Ok(())
     }
 
+    /// Canonicalizes fields that are permanently unobservable once a Pod has
+    /// self-fenced via its local watchdog and is not `pg_owner`.
+    ///
+    /// Once `pod_watchdog_fenced[p]` is true, `PodAcquire(p)`,
+    /// `PodRenewHeartbeat(p)`, `PodWatchdogFences(p)`, and `PodBeginWrite(p)`
+    /// are permanently disabled. When `pg_owner != Some(p)`:
+    /// - `pod_hb_fresh[p]` is never read (`PodAcquire` inspects only
+    ///   `pod_hb_fresh[pg_owner]`).
+    /// - `pod_local_stopped[p]` is read only by `PodReleaseLease(p)`, which
+    ///   for a non-owner has no effect beyond setting `pod_local_stopped[p] = true`.
+    /// - Once `pod_inflight_tx_token[p] == 0`, `PodCommitWrite(p)` is also
+    ///   permanently disabled. Clearing `pod_held_token[p]` for non-owner
+    ///   fenced pods whose token is no longer referenced by future invariants
+    ///   (preserving `pod_held_token[0]` whenever `REJOIN_POD` could still
+    ///   acquire a token) merges only observationally equivalent dead-pod
+    ///   histories without weakening any invariant or coverage check.
+    #[inline]
+    fn canonicalize(&mut self) {
+        let active_pods = if self.pod_rejoined {
+            POD_SLOTS
+        } else {
+            usize::from(HISTORICAL_PODS)
+        };
+        let rejoin_can_still_acquire = (!self.pod_rejoined && self.pg_token <= 1)
+            || (self.pod_rejoined
+                && !self.pod_watchdog_fenced[usize::from(REJOIN_POD)]
+                && self.pg_token < MAX_CLUSTER_EPOCH);
+        for p in 0..active_pods {
+            let pod = p as u8;
+            if self.pod_watchdog_fenced[p] && self.pg_owner != Some(pod) {
+                self.pod_hb_fresh[p] = false;
+                self.pod_local_stopped[p] = true;
+                if self.pod_inflight_tx_token[p] == 0 && (p != 0 || !rejoin_can_still_acquire) {
+                    self.pod_held_token[p] = 0;
+                }
+            }
+        }
+    }
+
     /// Lossless 35-bit encoding used for fast BFS visited-set membership.
     #[inline]
     fn pack(&self) -> u64 {
@@ -565,8 +604,10 @@ impl std::hash::Hasher for FastU64Hasher {
     }
 
     #[inline]
-    fn write_u64(&mut self, value: u64) {
-        self.0 = value.wrapping_mul(0x517c_c1b7_2722_0a95);
+    fn write_u64(&mut self, mut value: u64) {
+        value = (value ^ (value >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        value = (value ^ (value >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        self.0 = value ^ (value >> 31);
     }
 }
 
@@ -608,7 +649,8 @@ fn reconstruct_cluster_trace(target: ClusterState) -> String {
         if state.step_all(&mut coverage, &mut nexts).is_err() {
             break;
         }
-        for &(action, next) in &nexts {
+        for &(action, mut next) in &nexts {
+            next.canonicalize();
             if visited.insert(next.pack()) {
                 parents.insert(next, (state, action));
                 if next == target {
@@ -643,15 +685,16 @@ fn cluster_lease_fencing_epoch_and_purge_tombstone_exhaustive_bfs() {
                 reconstruct_cluster_trace(state)
             );
         }
-        for &(action, next) in &nexts {
+        for &(action, mut next) in &nexts {
+            if let Err(reason) = next.check_state_invariants() {
+                panic!(
+                    "Cluster post-transition invariant violated after {action:?}: {reason}\n\
+                     next={next:?}\ntrace:\n{}",
+                    reconstruct_cluster_trace(state)
+                );
+            }
+            next.canonicalize();
             if visited.insert(next.pack()) {
-                if let Err(reason) = next.check_state_invariants() {
-                    panic!(
-                        "Cluster post-transition invariant violated after {action:?}: {reason}\n\
-                         next={next:?}\ntrace:\n{}",
-                        reconstruct_cluster_trace(state)
-                    );
-                }
                 queue.push_back(next);
             }
         }

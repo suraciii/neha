@@ -2189,7 +2189,7 @@ async fn an_app_act_preview_reaches_only_the_window_preview_surfaces() {
     let preview = previews[0].id.expect("the picture has an opaque id");
     let shown = command(&mut socket, Id::new(), CommandCall::RunShow { run }).await;
     assert_eq!(shown["window_previews"][0]["id"], json!(preview));
-    let response = reqwest::Client::new()
+    let response = http_client()
         .get(format!(
             "{}/api/runs/{run}/window-previews/{preview}",
             running.url()

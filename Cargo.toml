@@ -150,8 +150,11 @@ panic = "abort"
 
 # Local workspace test runs showed opt-level 0 reduced build-plus-test time,
 # even though tests ran more slowly. Debug assertions and overflow checks stay on.
+# Line tables keep local backtraces readable without full DWARF bloat; CI
+# overrides `CARGO_PROFILE_TEST_DEBUG=0`.
 [profile.test]
 opt-level = 0
+debug = "line-tables-only"
 
 # Test dependencies are the exception. The Space's integration tests start a
 # real server and hash a joining user's password with Argon2id, which costs
@@ -162,6 +165,12 @@ opt-level = 0
 # keeps later runs warm.
 [profile.test.package."*"]
 opt-level = 1
+debug = 0
+
+# Line tables keep local panic backtraces readable while trimming dev object
+# and link sizes; CI overrides `CARGO_PROFILE_DEV_DEBUG=0`.
+[profile.dev]
+debug = "line-tables-only"
 
 # A dev-profile `neha` binary (`cargo build`, `cargo run`) hashes a joining
 # user's password with Argon2id. Optimizing only Argon2id and its Blake2 core

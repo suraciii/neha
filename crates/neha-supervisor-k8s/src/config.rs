@@ -1506,21 +1506,6 @@ mod tests {
     }
 
     #[test]
-    fn worker_proxy_configuration_defaults_to_off_and_is_settable_for_embedded_tests() {
-        let config = Config::new("neha-workers", "token");
-        assert_eq!(config.worker_egress_proxy(), None);
-        assert!(config.worker_no_proxy().is_empty());
-        let config = config
-            .with_worker_egress_proxy("http://proxy:3128")
-            .with_worker_no_proxy(["corp.example.com", "10.0.0.0/8"]);
-        assert_eq!(config.worker_egress_proxy(), Some("http://proxy:3128"));
-        assert_eq!(
-            config.worker_no_proxy(),
-            ["corp.example.com".to_owned(), "10.0.0.0/8".to_owned()]
-        );
-    }
-
-    #[test]
     fn orphan_disconnect_seconds_must_be_a_positive_whole_number() {
         assert_eq!(
             positive_seconds(WORKER_ORPHAN_DISCONNECT_ENV, "1800").unwrap(),

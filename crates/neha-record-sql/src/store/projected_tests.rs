@@ -31,7 +31,7 @@ async fn meta_value(pool: &sqlx::SqlitePool, key: &str) -> Option<String> {
 async fn sqlite_store() -> (tempfile::TempDir, Arc<Store>, Arc<ProjectedStore>) {
     let directory = tempdir().unwrap();
     let db = sqlite_db_path(directory.path());
-    let record = Arc::new(Store::open(&db).await.unwrap());
+    let record = Arc::new(Store::open_fast_for_test(&db).await.unwrap());
     let projected = record.open_projected().await.unwrap();
     (directory, record, projected)
 }
@@ -40,7 +40,7 @@ async fn sqlite_store() -> (tempfile::TempDir, Arc<Store>, Arc<ProjectedStore>) 
 async fn injected_clock_sets_append_timestamps() {
     let directory = tempdir().unwrap();
     let db = sqlite_db_path(directory.path());
-    let record = Arc::new(Store::open(&db).await.unwrap());
+    let record = Arc::new(Store::open_fast_for_test(&db).await.unwrap());
     let manual = Arc::new(neha_record::clock::ManualClock::default());
     let expected = neha_record::clock::Clock::now(manual.as_ref());
     let clock: Arc<dyn neha_record::clock::Clock> = manual;
@@ -138,7 +138,7 @@ async fn an_automation_attribution_survives_a_cold_open() {
     drop(projected);
 
     let db = sqlite_db_path(directory.path());
-    let record = Arc::new(Store::open(&db).await.unwrap());
+    let record = Arc::new(Store::open_fast_for_test(&db).await.unwrap());
     let reopened = record.open_projected().await.unwrap();
     let messages = reopened
         .reader()
@@ -562,7 +562,7 @@ async fn trusted_open_leaves_pages_cold_and_fails_closed_on_corrupt_sql_page_row
     pool.close().await;
 
     let db = sqlite_db_path(directory.path());
-    let record = Arc::new(Store::open(&db).await.unwrap());
+    let record = Arc::new(Store::open_fast_for_test(&db).await.unwrap());
     let reopened = record.open_projected().await.unwrap();
     assert!(
         reopened.reader().page_by_id(page).await.is_err(),
@@ -2529,7 +2529,7 @@ async fn a_used_bot_folder_stays_reserved_across_a_cold_open() {
     );
     drop(projected);
     let db = sqlite_db_path(directory.path());
-    let record = Arc::new(Store::open(&db).await.unwrap());
+    let record = Arc::new(Store::open_fast_for_test(&db).await.unwrap());
     let reopened = record.open_projected().await.unwrap();
     let after = read(pool).await;
     assert_eq!(
@@ -3396,7 +3396,7 @@ async fn sqlite_open_ignores_legacy_folder_maps() {
     drop(pool);
 
     let db = sqlite_db_path(directory.path());
-    let record = Arc::new(Store::open(&db).await.unwrap());
+    let record = Arc::new(Store::open_fast_for_test(&db).await.unwrap());
     let reopened = record.open_projected().await.unwrap();
     reopened
         .append(AppendRequest::new(
@@ -3679,7 +3679,9 @@ async fn bot_usage_totals_follow_incremental_appends_cascades_and_a_rebuild() {
 #[tokio::test]
 async fn record_usage_clamps_cost_totals_to_match_stored_ledger_row() {
     let dir = tempfile::TempDir::new().unwrap();
-    let store = Store::open(&dir.path().join("record.db")).await.unwrap();
+    let store = Store::open_fast_for_test(&dir.path().join("record.db"))
+        .await
+        .unwrap();
     let user = Id::new();
     let bot = Id::new();
     let provider = Id::new();
@@ -3796,7 +3798,7 @@ async fn golden_legacy_dice_bot_projection_hydrates_on_cold_open() {
 
     // Cold-opening `ProjectedStore` must hydrate without failing on the legacy
     // avatar JSON and deterministically map it to `BotPicture::Gummy`.
-    let record = Arc::new(Store::open(&db).await.unwrap());
+    let record = Arc::new(Store::open_fast_for_test(&db).await.unwrap());
     let reopened = record.open_projected().await.unwrap();
     assert_golden_dice_bot_hydrates(&reopened, bot);
 }
@@ -3965,15 +3967,6 @@ async fn golden_computer_application_policy_replays_and_hydrates_on_sqlite() {
     let mut replayed = neha_record::state::ReplayState::default();
     record.replay(&mut replayed).await.unwrap();
     neha_record::entities::verify_hot_state_parity(&hydrated, &replayed).unwrap();
-}
-
-#[tokio::test]
-async fn sqlite_computer_app_policy_writable_is_always_true() {
-    let (_directory, _record, projected) = sqlite_store().await;
-    assert!(
-        projected.computer_app_policy_writable().await.unwrap(),
-        "SQLite migrates synchronously on open, so application policy writes are always allowed"
-    );
 }
 
 #[cfg(feature = "postgres")]

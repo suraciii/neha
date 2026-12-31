@@ -139,7 +139,10 @@ const [catalogVersion, setCatalogVersion] = createSignal(0);
 // The shell's locale bridge, read structurally so this module never imports
 // the desktop module (which reads this one back).
 type DesktopLocaleBridge = {
-  setLocale?: (locale: string | null, options?: { initial?: boolean }) => Promise<unknown> | void;
+  setLocale?: (
+    locale: string | null,
+    options?: { initial?: boolean },
+  ) => Promise<unknown> | undefined;
   getPreferences?: () => Promise<unknown> | unknown;
 };
 
@@ -238,6 +241,21 @@ export async function loadAllCatalogs(language: Locale): Promise<void> {
     (["core", "app", "console"] as const).map((domain) => loadDomain(language, domain)),
   );
   setCatalogVersion((version) => version + 1);
+}
+
+// Test-only synchronous hydration from pre-loaded catalogs cached per Vitest
+// worker, avoiding repeated dynamic imports of all message chunks in every
+// isolated VM context without writing `catalogVersion` during test setup.
+export function seedTestCatalogs(
+  en: Readonly<Partial<Catalog>>,
+  zh: Readonly<Partial<Catalog>>,
+): void {
+  Object.assign(dictionaries["en-US"], en);
+  Object.assign(dictionaries["zh-CN"], zh);
+  for (const domain of ["core", "app", "console"] as const) {
+    loaded["en-US"].add(domain);
+    loaded["zh-CN"].add(domain);
+  }
 }
 
 function activateLocale(value: Locale) {

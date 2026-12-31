@@ -309,7 +309,7 @@ async fn a_space_that_never_opens_ends_the_run_wait() {
     let space = tokio::spawn(async move {
         // Accept the connection and never answer the opening handshake.
         let (_stream, _) = listener.accept().await.unwrap();
-        tokio::time::sleep(Duration::from_secs(10)).await;
+        std::future::pending::<()>().await;
     });
 
     let started = std::time::Instant::now();

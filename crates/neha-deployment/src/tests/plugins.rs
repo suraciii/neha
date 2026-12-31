@@ -37,7 +37,7 @@ fn test_config(root: &std::path::Path) -> Config {
 
 async fn seeded(seed: DeploymentPluginSeed) -> Seeded {
     let directory = tempfile::tempdir().expect("a temporary directory");
-    let store = HostStore::open(directory.path())
+    let store = HostStore::open_fast_for_test(directory.path())
         .await
         .expect("a host store");
     let operator = store

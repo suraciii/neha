@@ -731,9 +731,10 @@ async fn page_search_reads_past_unreadable_matches_and_bounds_the_library() {
     let t_mid = Timestamp::from_microseconds(1_500_000_000).unwrap();
     let t_new = Timestamp::from_microseconds(3_000_000_000).unwrap();
 
-    // More unreadable matches than the old 2,000-row candidate cap, all newer
+    // More unreadable matches than one full 500-row keyset batch
+    // (`SEARCH_PAGE_BATCH`) and more than `MAX_LIBRARY_ITEMS` (200), all newer
     // than the Pages Ada may read.
-    let hidden: Vec<EventDraft> = (0..2_001)
+    let hidden: Vec<EventDraft> = (0..501)
         .map(|n| {
             page_created(
                 Id::new(),
@@ -819,7 +820,7 @@ async fn page_search_reads_past_unreadable_matches_and_bounds_the_library() {
     );
 
     // With only one visible match inside the range, `more` is false even
-    // though 2,001 unreadable matches precede it.
+    // though 501 unreadable matches precede it.
     let narrowed = Search {
         since: Some(t_mid),
         ..starvation.clone()

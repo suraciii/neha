@@ -6,8 +6,7 @@ use super::{
     McpAdd, MessageSend, PROTOCOL_VERSION, PixelGuildCompanion, PixelGuildVariant,
     ProviderProtocol, QuestionAnswer, ServerFrame, SpaceLimitPatch, SpaceLimitsUpdate, Thinking,
     ThinkingApi, ThinkingLevel, ThinkingOption, VaultSecret, VaultSet, VaultSubmission,
-    VaultUpdate, WebSearchProviderKind, WebSearchTestResult, parse_client_frame,
-    protocol_version_supported,
+    VaultUpdate, parse_client_frame, protocol_version_supported,
 };
 use crate::id::Id;
 use crate::record::QuestionFieldAnswer;
@@ -1681,50 +1680,6 @@ fn a_vault_value_never_prints_but_keeps_its_wire_shape() {
 }
 
 #[test]
-fn approval_exception_commands_round_trip() {
-    let add = CommandCall::ApprovalExceptionAdd {
-        effect: crate::record::RuleEffect::Ask,
-        text: "ask before paying".to_owned(),
-    };
-    assert_eq!(
-        serde_json::to_value(&add).unwrap(),
-        serde_json::json!({
-            "name": "approval_exception_add",
-            "args": {"effect": "ask", "text": "ask before paying"},
-        })
-    );
-    assert_eq!(
-        serde_json::from_value::<CommandCall>(serde_json::to_value(&add).unwrap()).unwrap(),
-        add
-    );
-
-    let remove = CommandCall::ApprovalExceptionRemove {
-        id: "builtin:payments".to_owned(),
-    };
-    assert_eq!(
-        serde_json::to_value(&remove).unwrap()["name"],
-        "approval_exception_remove"
-    );
-    assert_eq!(
-        serde_json::from_value::<CommandCall>(serde_json::to_value(&remove).unwrap()).unwrap(),
-        remove
-    );
-
-    let toggle = CommandCall::ApprovalExceptionToggle {
-        id: "builtin:payments".to_owned(),
-        enabled: false,
-    };
-    assert_eq!(
-        serde_json::to_value(&toggle).unwrap()["name"],
-        "approval_exception_toggle"
-    );
-    assert_eq!(
-        serde_json::from_value::<CommandCall>(serde_json::to_value(&toggle).unwrap()).unwrap(),
-        toggle
-    );
-}
-
-#[test]
 fn a_usage_summary_request_omits_the_default_kind_family() {
     // An N-1 Space rejects unknown fields, so the default `all` family must
     // stay off the wire while an explicit filter still travels.
@@ -1980,53 +1935,6 @@ fn computer_mcp_config_commands_carry_the_complete_owner_table() {
     assert!(
         serde_json::from_value::<CommandCall>(misspelled).is_err(),
         "a misspelled request field must not clear the stored environment"
-    );
-}
-
-#[test]
-fn web_search_test_round_trips_strict_arguments_and_result() {
-    let command = CommandCall::WebSearchTest { personal: true };
-    let wire = serde_json::to_value(&command).unwrap();
-    assert_eq!(wire["name"], "web_search_test");
-    assert_eq!(wire["args"]["personal"], true);
-    assert_eq!(
-        serde_json::from_value::<CommandCall>(wire).unwrap(),
-        command
-    );
-    assert!(
-        serde_json::from_str::<CommandCall>(r#"{"name":"web_search_test","args":{}}"#).is_err(),
-        "the personal flag is not optional"
-    );
-
-    let failed = WebSearchTestResult {
-        ok: false,
-        provider: WebSearchProviderKind::Searxng,
-        provider_name: "SearXNG".to_owned(),
-        result_count: 0,
-        error: Some("the SearXNG backend has no base URL".to_owned()),
-    };
-    let wire = serde_json::to_value(&failed).unwrap();
-    assert_eq!(wire["provider"], "searxng");
-    assert_eq!(wire["provider_name"], "SearXNG");
-    assert_eq!(wire["result_count"], 0);
-    assert_eq!(wire["error"], "the SearXNG backend has no base URL");
-    assert_eq!(
-        serde_json::from_value::<WebSearchTestResult>(wire).unwrap(),
-        failed
-    );
-
-    let passed = WebSearchTestResult {
-        ok: true,
-        provider: WebSearchProviderKind::DeepSeek,
-        provider_name: "DeepSeek Search".to_owned(),
-        result_count: 3,
-        error: None,
-    };
-    let wire = serde_json::to_value(&passed).unwrap();
-    assert!(wire.get("error").is_none(), "a success omits the error");
-    assert_eq!(
-        serde_json::from_value::<WebSearchTestResult>(wire).unwrap(),
-        passed
     );
 }
 

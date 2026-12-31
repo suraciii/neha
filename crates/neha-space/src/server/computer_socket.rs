@@ -2457,7 +2457,11 @@ mod tests {
         .await
         .expect("the maintenance loop removes its link when the Computer closes");
 
+        drop(client);
+        drop(link);
+        drop(server);
         serving.abort();
+        let _ = serving.await;
         running.shutdown().await;
     }
 }

@@ -26,6 +26,13 @@ vi.mock("@/shared/api", async (importOriginal) => ({
   Commands: (await import("@/test/fakeSpace")).FakeCommands,
 }));
 
+// Mobile navigation tests only assert Screen mount/unmount across history
+// steps; stubbing ScreenPanel keeps jsdom free of noVNC TLS & ResizeObserver
+// errors.
+vi.mock("@/pages/chat/ui/ScreenPanel", () => ({
+  default: () => <section class="screen" />,
+}));
+
 // Opens the account menu and chooses Settings on the screen it is on.
 function openSettings(view: ReturnType<typeof renderApp>) {
   flush(() => fireEvent.click(element(view, ".roster__account")));

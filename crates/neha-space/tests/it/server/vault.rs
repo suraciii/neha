@@ -4,6 +4,28 @@ use std::collections::BTreeMap;
 
 use super::*;
 
+/// Waits for `run` to enter `"waiting"` on a new Approval distinct from
+/// `previous_approval`, waking on Space events with a bounded deadline.
+async fn wait_next_approval(socket: &mut Socket, run: Id, previous_approval: Id) -> Value {
+    let mut events = socket.subscribe_events();
+    let deadline = wait_deadline();
+    loop {
+        let shown = show_run(socket, run).await;
+        if shown["status"] == "waiting" && shown["approval"] != json!(previous_approval) {
+            return shown;
+        }
+        wait_for_test_signal(
+            &mut events,
+            deadline,
+            |event: &std::sync::Arc<neha::record::Event>| event.data["run"] == json!(run),
+            &format!(
+                "run {run} never reached a new approval after {previous_approval} (last: {shown})"
+            ),
+        )
+        .await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_bot_asks_for_a_credential_and_the_run_resumes_with_it() {
     let (_dir, running, invite) = running().await;
@@ -3266,13 +3288,7 @@ async fn blind_screen_autofill_of_preexisting_entry_requires_one_time_approval_a
 
     // Step 4 asks a fresh one-time Approval (proving step 3 was not lasting);
     // Deny fails closed without dispatching to the Worker.
-    let waiting_again = loop {
-        let state = wait_status(&mut socket, run, "waiting").await;
-        if state["approval"] != json!(approval_id) {
-            break state;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    };
+    let waiting_again = wait_next_approval(&mut socket, run, approval_id).await;
     let second_approval = id_of(&waiting_again["approval"]);
     command(
         &mut socket,
@@ -3454,13 +3470,7 @@ async fn local_app_type_secret_requires_one_time_review_without_a_lasting_app_gr
 
     // Step 2: the first application access asks; answer once so no lasting
     // grant exists when the blind fill asks next.
-    let app_wait = loop {
-        let status = wait_status(&mut socket, run, "waiting").await;
-        if status["approval"] != json!(first_approval) {
-            break status;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    };
+    let app_wait = wait_next_approval(&mut socket, run, first_approval).await;
     let app_approval = id_of(&app_wait["approval"]);
     let approvals = requested_approvals(&running, run).await;
     assert_eq!(approvals.len(), 2);
@@ -3500,13 +3510,7 @@ async fn local_app_type_secret_requires_one_time_review_without_a_lasting_app_gr
 
     // Step 3: `app_act` `type_secret` must still pause with
     // `ApprovalReason::Review` and `lasting_scope: null`.
-    let second_wait = loop {
-        let status = wait_status(&mut socket, run, "waiting").await;
-        if status["approval"] != json!(app_approval) {
-            break status;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    };
+    let second_wait = wait_next_approval(&mut socket, run, app_approval).await;
     let second_approval = id_of(&second_wait["approval"]);
     let approvals = requested_approvals(&running, run).await;
     assert_eq!(approvals.len(), 3);

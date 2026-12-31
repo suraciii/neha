@@ -366,11 +366,11 @@ export function maybeButton(view: View, text: string): HTMLButtonElement | null 
 // Account lives in the Console; a Local one says "Settings". The dialog opens on
 // the list of sections beside the first one.
 export async function openSettingsSurface(view: View): Promise<void> {
-  await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
+  await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy(), { interval: 5 });
   flush(() => fireEvent.click(element(view, ".roster__account")));
   const settingsItem = maybeButton(view, "Settings") ?? button(view, "Space settings");
   flush(() => fireEvent.click(settingsItem));
-  await waitFor(() => expect(element(view, ".settings")).toBeTruthy());
+  await waitFor(() => expect(element(view, ".settings")).toBeTruthy(), { interval: 5 });
 }
 
 // Callers name the section by its heading. The navigation also names the
@@ -401,14 +401,17 @@ export async function openSettingsSection(view: View, section: string, id?: stri
     target = null;
   }
   if (target === null) {
-    target = await waitFor(() => {
-      const found = settingsSection(view, section, id);
-      expect(found).toBeTruthy();
-      return found;
-    });
+    target = await waitFor(
+      () => {
+        const found = settingsSection(view, section, id);
+        expect(found).toBeTruthy();
+        return found;
+      },
+      { interval: 5 },
+    );
   }
   flush(() => fireEvent.click(target));
-  await waitFor(() => expect(panelText(view, section)).toBeTruthy());
+  await waitFor(() => expect(panelText(view, section)).toBeTruthy(), { interval: 5 });
 }
 
 // The scope switch at the top of the unified Computers and Usage pages: pick
@@ -427,18 +430,18 @@ export async function openComputerPanel(view: View): Promise<HTMLElement> {
   if (!view.container.querySelector(".computer")) {
     flush(() => fireEvent.click(element(view, ".chat__name")));
   }
-  return waitFor(() => element<HTMLElement>(view, ".computer"));
+  return waitFor(() => element<HTMLElement>(view, ".computer"), { interval: 5 });
 }
 
 export async function openBotPanel(view: View): Promise<void> {
   if (!view.baseElement.querySelector(".computer__settings")) {
-    await waitFor(() => expect(element(view, ".chat__name")).toBeTruthy());
+    await waitFor(() => expect(element(view, ".chat__name")).toBeTruthy(), { interval: 5 });
     flush(() => fireEvent.click(element(view, ".chat__name")));
-    await waitFor(() => expect(element(view, ".computer__settings")).toBeTruthy());
+    await waitFor(() => expect(element(view, ".computer__settings")).toBeTruthy(), { interval: 5 });
   }
   const gear = element(view, ".computer__settings");
   flush(() => fireEvent.click(gear));
-  await waitFor(() => expect(element(view, "[data-bot-home]")).toBeTruthy());
+  await waitFor(() => expect(element(view, "[data-bot-home]")).toBeTruthy(), { interval: 5 });
 }
 
 // Open a section from the settings home, disclosing advanced controls only
@@ -448,7 +451,7 @@ export async function openBotTab(view: View, tab: string): Promise<void> {
   if (current() === tab) return;
   if (current() !== "info") {
     flush(() => fireEvent.click(element(view, "[data-bot-back]")));
-    await waitFor(() => expect(current()).toBe("info"));
+    await waitFor(() => expect(current()).toBe("info"), { interval: 5 });
   }
   if (tab === "info") return;
   const selector = `[data-bot-tab="${tab}"]`;
@@ -457,14 +460,16 @@ export async function openBotTab(view: View, tab: string): Promise<void> {
     flush(() => fireEvent.click(element(view, "[data-bot-advanced]")));
   }
   flush(() => fireEvent.click(element(view, selector)));
-  await waitFor(() => expect(current()).toBe(tab));
+  await waitFor(() => expect(current()).toBe(tab), { interval: 5 });
 }
 
 // Opens the unified Plugins page on Discover.
 export async function openPlugins(view: View): Promise<void> {
-  await waitFor(() => expect(element(view, ".roster__apps")).toBeTruthy());
+  await waitFor(() => expect(element(view, ".roster__apps")).toBeTruthy(), { interval: 5 });
   await chooseWorkspace(view, "Plugins");
-  await waitFor(() => expect(element(view, ".library__head h1").textContent).toBe("Plugins"));
+  await waitFor(() => expect(element(view, ".library__head h1").textContent).toBe("Plugins"), {
+    interval: 5,
+  });
 }
 
 // One event the page follows from the record. A test can name who wrote it,

@@ -1720,10 +1720,15 @@ async fn a_stop_that_times_out_keeps_the_record_of_a_live_leader() {
     // More unreadable answers than the stop and the supervisor ask for
     // within the grace.
     let fail_queries = manager.fail_next_identity_queries(1_000);
+    // Advance the stop grace deterministically under paused Tokio time once
+    // the child pid is live so this test does not spend 2s sleeping on wall
+    // clock.
+    tokio::time::pause();
     let stopped = manager
         .stop(owner, &started.session, Cursors::default())
         .await
         .expect("the stop answers");
+    tokio::time::resume();
     assert!(!stopped.exited, "no signal reached the leader");
     assert!(super::process_alive(pid));
     assert_eq!(

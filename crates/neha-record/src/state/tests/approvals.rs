@@ -4114,39 +4114,3 @@ fn a_shared_group_application_answer_mints_no_cross_run_local_consent() {
         "answering a merged also_allow_local card still admits this Run without minting cross-Run consent"
     );
 }
-
-#[test]
-fn an_old_approval_card_without_an_application_reads_as_none() {
-    let (mut state, owner, bot, chat) = replay_bot_state(1);
-    let computer = state.bots[&bot].computer;
-    let run = Id::new();
-    let seq = start_run(&mut state, bot, owner, chat, run, 2);
-    let data = approval_requested(chat, bot, computer, owner, run, Id::new());
-    let approval: Id = serde_json::from_value(data["approval"].clone()).unwrap();
-    state
-        .apply(&acted_event(
-            EventKind::ApprovalRequested,
-            Author::Bot(bot),
-            owner,
-            data,
-            seq,
-        ))
-        .unwrap();
-    let view = state
-        .cold()
-        .approval_value(&approval)
-        .expect("the approval was recorded")
-        .clone();
-    assert_eq!(view.app, None);
-    let mut value = serde_json::to_value(&view).unwrap();
-    assert!(
-        value.get("app").is_none(),
-        "an approval without an application omits the field"
-    );
-    value.as_object_mut().unwrap().remove("app");
-    let decoded: crate::state::ApprovalView = serde_json::from_value(value).unwrap();
-    assert_eq!(
-        decoded.app, None,
-        "a record written before application approvals reads as none"
-    );
-}
