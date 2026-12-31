@@ -349,6 +349,7 @@ fn computer_view(id: Id, kind: &str) -> neha_record::state::ComputerView {
 struct BackgroundEligibility<'a> {
     kind: &'a str,
     origin: neha::record::RunOrigin,
+    origin_attended: bool,
     subagent: Option<Id>,
     target_home: bool,
     target_kind: &'a str,
@@ -367,6 +368,7 @@ impl<'a> BackgroundEligibility<'a> {
         Self {
             kind: "local",
             origin,
+            origin_attended: false,
             subagent: None,
             target_home: true,
             target_kind: "local",
@@ -386,6 +388,7 @@ impl<'a> BackgroundEligibility<'a> {
         Self {
             kind: "local",
             origin: neha::record::RunOrigin::User,
+            origin_attended: false,
             subagent: None,
             target_home: false,
             target_kind: "local",
@@ -405,6 +408,7 @@ async fn background_eligibility(request: BackgroundEligibility<'_>) -> Option<St
     let BackgroundEligibility {
         kind,
         origin,
+        origin_attended,
         subagent,
         target_home,
         target_kind,
@@ -435,6 +439,7 @@ async fn background_eligibility(request: BackgroundEligibility<'_>) -> Option<St
     run.acting = acting;
     run.computer = Some(home);
     run.origin = origin;
+    run.origin_attended = origin_attended;
     run.subagent = subagent;
     let target = if target_home { home } else { granted };
     {
@@ -500,12 +505,15 @@ async fn background_start_eligibility_closes_each_forbidden_context() {
             .is_some_and(|reason| reason.contains("Subagent")),
         "{answer:?}"
     );
-    // A delivery to the main Bot is a real Conversation anchor.
-    let delivery = background_eligibility(BackgroundEligibility::home_local(
-        neha::record::RunOrigin::SubagentDelivery,
-    ))
-    .await;
-    assert_eq!(delivery, None, "a SubagentDelivery turn may start one");
+    // An attended delivery to the main Bot is a real Conversation anchor.
+    let mut delivery_req =
+        BackgroundEligibility::home_local(neha::record::RunOrigin::SubagentDelivery);
+    delivery_req.origin_attended = true;
+    let delivery = background_eligibility(delivery_req).await;
+    assert_eq!(
+        delivery, None,
+        "an attended SubagentDelivery turn may start one"
+    );
     // Automation has no real Message anchor.
     let standing = background_eligibility(BackgroundEligibility::home_local(
         neha::record::RunOrigin::Automation,
@@ -568,10 +576,11 @@ async fn background_start_eligibility_closes_each_forbidden_context() {
     );
     let mut granted_delivery = BackgroundEligibility::granted_local();
     granted_delivery.origin = neha::record::RunOrigin::SubagentDelivery;
+    granted_delivery.origin_attended = true;
     assert_eq!(
         background_eligibility(granted_delivery).await,
         None,
-        "a SubagentDelivery turn may start on a granted Local Computer"
+        "an attended SubagentDelivery turn may start on a granted Local Computer"
     );
     let mut granted_standing = BackgroundEligibility::granted_local();
     granted_standing.origin = neha::record::RunOrigin::Automation;
@@ -809,6 +818,370 @@ async fn owner_schedule_automation_may_start_background_process_while_unattended
             .is_some_and(|reason| reason.contains("Schedule Automation")),
         "a Watcher Automation must be refused"
     );
+}
+
+#[tokio::test]
+async fn background_start_eligibility_gates_subagent_delivery_and_process_event_by_trust_tier() {
+    let space = TestSpace::open().await;
+    let acting = Id::new();
+    let other_user = Id::new();
+    let bot_id = Id::new();
+    let home = Id::new();
+    let granted = Id::new();
+    let solo_chat = Id::new();
+    let shared_group = Id::new();
+    let schedule_work = Id::new();
+    let watcher_work = Id::new();
+    let webhook_work = Id::new();
+    let shared_schedule_work = Id::new();
+
+    let clean_schedule_delivery = Id::new();
+    let unattended_delivery = Id::new();
+    let watcher_delivery = Id::new();
+    let webhook_delivery = Id::new();
+    let tainted_schedule_delivery = Id::new();
+    let shared_automation_delivery = Id::new();
+    let clean_schedule_wake = Id::new();
+    let shared_group_human_wake = Id::new();
+    let tainted_wake = Id::new();
+    let unknown_taint_wake = Id::new();
+    let watcher_wake = Id::new();
+
+    {
+        let mut state = space.state.write().unwrap();
+        let mut bot = bot_view();
+        bot.id = bot_id;
+        bot.owner = acting;
+        bot.computer = home;
+        state.bots.insert(bot_id, bot);
+
+        let mut home_view = computer_view(home, "local");
+        home_view.owner = acting;
+        state.computers.insert(home, home_view);
+
+        let mut granted_view = computer_view(granted, "local");
+        granted_view.owner = acting;
+        state.computers.insert(granted, granted_view);
+        state.insert_computer_grant((granted, bot_id));
+
+        state.chats.insert(
+            solo_chat,
+            neha_record::state::ChatView {
+                id: solo_chat,
+                owner: acting,
+                bot: bot_id,
+                status: neha_record::state::ChatStatus::Idle,
+                active_run: None,
+                plan: None,
+                waiting: None,
+                background: None,
+                last_message_preview: None,
+            },
+        );
+        state.groups.insert(
+            shared_group,
+            neha_record::state::GroupView {
+                id: shared_group,
+                owner: acting,
+                name: "Shared Ops".to_owned(),
+                description: None,
+                created: neha::time::Timestamp::UNIX_EPOCH,
+                members: vec![
+                    neha_record::state::GroupMemberView {
+                        member: neha::record::GroupMemberRef::User { id: acting },
+                        added_by: None,
+                        role: neha::record::GroupRole::Post,
+                        subscription: None,
+                    },
+                    neha_record::state::GroupMemberView {
+                        member: neha::record::GroupMemberRef::User { id: other_user },
+                        added_by: None,
+                        role: neha::record::GroupRole::Post,
+                        subscription: None,
+                    },
+                    neha_record::state::GroupMemberView {
+                        member: neha::record::GroupMemberRef::Bot { id: bot_id },
+                        added_by: Some(acting),
+                        role: neha::record::GroupRole::Post,
+                        subscription: None,
+                    },
+                ],
+                everyone: None,
+                status: neha_record::state::ChatStatus::Idle,
+                active_runs: Vec::new(),
+                deleted_bots: Vec::new(),
+                board_id: None,
+                archived: false,
+                background: None,
+                canvas: None,
+                canvas_present: None,
+                last_message_preview: None,
+            },
+        );
+
+        let make_work =
+            |work: Id, conversation: Id, trigger: neha::record::AutomationTrigger, seq: i64| {
+                neha_record::state::AutomationView {
+                    work,
+                    bot: bot_id,
+                    conversation,
+                    creator: acting,
+                    prompt_author: Some(acting),
+                    name: "Work".to_owned(),
+                    prompt: "Run".to_owned(),
+                    trigger,
+                    time_zone: "UTC".to_owned(),
+                    paused: false,
+                    done: false,
+                    next_due: None,
+                    failures: 0,
+                    seq: Seq::from_i64(seq).unwrap(),
+                    trigger_generation: 0,
+                    last_failed_run: None,
+                    fingerprint: None,
+                    can_manage: None,
+                    workday_calendar_known: None,
+                    webhook_secret_configured: false,
+                    webhook_queued_count: 0,
+                }
+            };
+        state.automation.insert(
+            schedule_work,
+            make_work(
+                schedule_work,
+                solo_chat,
+                neha::record::AutomationTrigger::Schedule(neha::record::AutomationSchedule {
+                    every_seconds: Some(3600),
+                    ..neha::record::AutomationSchedule::default()
+                }),
+                1,
+            ),
+        );
+        state.automation.insert(
+            watcher_work,
+            make_work(
+                watcher_work,
+                solo_chat,
+                neha::record::AutomationTrigger::Watch(neha::record::AutomationWatch {
+                    command: "df -h".to_owned(),
+                    every_seconds: 900,
+                }),
+                2,
+            ),
+        );
+        state.automation.insert(
+            webhook_work,
+            make_work(
+                webhook_work,
+                solo_chat,
+                neha::record::AutomationTrigger::Webhook(neha::record::AutomationWebhook::default()),
+                3,
+            ),
+        );
+        state.automation.insert(
+            shared_schedule_work,
+            make_work(
+                shared_schedule_work,
+                shared_group,
+                neha::record::AutomationTrigger::Schedule(neha::record::AutomationSchedule {
+                    every_seconds: Some(3600),
+                    ..neha::record::AutomationSchedule::default()
+                }),
+                4,
+            ),
+        );
+
+        let make_run = |id: Id,
+                        chat: Id,
+                        origin: neha::record::RunOrigin,
+                        origin_automation: Option<Id>,
+                        external_taint: Option<bool>| {
+            let mut run = run_view(None);
+            run.id = id;
+            run.chat = chat;
+            run.bot = bot_id;
+            run.acting = acting;
+            run.computer = Some(home);
+            run.origin = origin;
+            run.origin_attended = false;
+            run.origin_automation = origin_automation;
+            run.external_taint = external_taint;
+            run
+        };
+
+        state.runs.insert(
+            clean_schedule_delivery,
+            make_run(
+                clean_schedule_delivery,
+                solo_chat,
+                neha::record::RunOrigin::SubagentDelivery,
+                Some(schedule_work),
+                None,
+            ),
+        );
+        state.runs.insert(
+            unattended_delivery,
+            make_run(
+                unattended_delivery,
+                solo_chat,
+                neha::record::RunOrigin::SubagentDelivery,
+                None,
+                None,
+            ),
+        );
+        state.runs.insert(
+            watcher_delivery,
+            make_run(
+                watcher_delivery,
+                solo_chat,
+                neha::record::RunOrigin::SubagentDelivery,
+                Some(watcher_work),
+                None,
+            ),
+        );
+        state.runs.insert(
+            webhook_delivery,
+            make_run(
+                webhook_delivery,
+                solo_chat,
+                neha::record::RunOrigin::SubagentDelivery,
+                Some(webhook_work),
+                None,
+            ),
+        );
+        state.runs.insert(
+            tainted_schedule_delivery,
+            make_run(
+                tainted_schedule_delivery,
+                solo_chat,
+                neha::record::RunOrigin::SubagentDelivery,
+                Some(schedule_work),
+                Some(true),
+            ),
+        );
+        state.runs.insert(
+            shared_automation_delivery,
+            make_run(
+                shared_automation_delivery,
+                shared_group,
+                neha::record::RunOrigin::SubagentDelivery,
+                Some(shared_schedule_work),
+                None,
+            ),
+        );
+        state.runs.insert(
+            clean_schedule_wake,
+            make_run(
+                clean_schedule_wake,
+                solo_chat,
+                neha::record::RunOrigin::ProcessEvent,
+                Some(schedule_work),
+                Some(false),
+            ),
+        );
+        state.runs.insert(
+            shared_group_human_wake,
+            make_run(
+                shared_group_human_wake,
+                shared_group,
+                neha::record::RunOrigin::ProcessEvent,
+                None,
+                None,
+            ),
+        );
+        state.runs.insert(
+            tainted_wake,
+            make_run(
+                tainted_wake,
+                solo_chat,
+                neha::record::RunOrigin::ProcessEvent,
+                Some(schedule_work),
+                Some(true),
+            ),
+        );
+        state.runs.insert(
+            unknown_taint_wake,
+            make_run(
+                unknown_taint_wake,
+                solo_chat,
+                neha::record::RunOrigin::ProcessEvent,
+                Some(schedule_work),
+                None,
+            ),
+        );
+        state.runs.insert(
+            watcher_wake,
+            make_run(
+                watcher_wake,
+                solo_chat,
+                neha::record::RunOrigin::ProcessEvent,
+                Some(watcher_work),
+                Some(false),
+            ),
+        );
+    }
+
+    let state = space.state.read().unwrap();
+    assert_eq!(
+        background_start_refusal(&state, clean_schedule_delivery, bot_id, acting, home),
+        None,
+        "a clean OwnerSchedule SubagentDelivery may start a background process on Home Local"
+    );
+    assert_eq!(
+        background_start_refusal(&state, clean_schedule_delivery, bot_id, acting, granted),
+        None,
+        "a clean OwnerSchedule SubagentDelivery may start a background process on Granted Local"
+    );
+    for (name, run_id) in [
+        ("unattended SubagentDelivery", unattended_delivery),
+        ("Watcher SubagentDelivery", watcher_delivery),
+        ("Webhook SubagentDelivery", webhook_delivery),
+        (
+            "tainted Schedule SubagentDelivery",
+            tainted_schedule_delivery,
+        ),
+        (
+            "shared-Group Automation SubagentDelivery",
+            shared_automation_delivery,
+        ),
+    ] {
+        assert!(
+            background_start_refusal(&state, run_id, bot_id, acting, home).is_some(),
+            "{name} must be refused"
+        );
+    }
+
+    assert_eq!(
+        background_start_refusal(&state, clean_schedule_wake, bot_id, acting, home),
+        None,
+        "a clean OwnerSchedule ProcessEvent may start a background process on Home Local"
+    );
+    assert_eq!(
+        background_start_refusal(&state, clean_schedule_wake, bot_id, acting, granted),
+        None,
+        "a clean OwnerSchedule ProcessEvent may start a background process on Granted Local"
+    );
+    assert_eq!(
+        background_start_refusal(&state, shared_group_human_wake, bot_id, acting, home),
+        None,
+        "a shared-Group human ProcessEvent wake keeps its Shared trust tier on Home Local"
+    );
+    assert!(
+        background_start_refusal(&state, shared_group_human_wake, bot_id, acting, granted)
+            .as_deref()
+            .is_some_and(|reason| reason.contains("private conversation")),
+        "a shared-Group ProcessEvent wake is still refused on a Granted Local Computer"
+    );
+    for (name, run_id) in [
+        ("tainted ProcessEvent", tainted_wake),
+        ("unknown-taint ProcessEvent", unknown_taint_wake),
+        ("Watcher ProcessEvent", watcher_wake),
+    ] {
+        assert!(
+            background_start_refusal(&state, run_id, bot_id, acting, home).is_some(),
+            "{name} must be refused"
+        );
+    }
 }
 
 /// A process at the wake-budget boundary may still read and write; only
@@ -4973,6 +5346,424 @@ async fn group_schedule_automation_background_start_anchors_tracking_thread() {
         .expect("second background process row");
     assert_eq!(second_row.thread_id, Some(anchor));
     assert_eq!(second_row.origin_message_id, anchor);
+}
+
+/// Starting a background process from an OwnerSchedule SubagentDelivery in a
+/// solo Group without a prior Thread anchors a tracking Thread Root, tags it
+/// with the originating Automation, backfills `run.thread_id`, and binds the
+/// durable process row to that Thread.
+#[tokio::test(flavor = "multi_thread")]
+async fn group_schedule_subagent_delivery_background_start_anchors_tracking_thread() {
+    let dir = tempfile::tempdir().unwrap();
+    let (space, owner, computer, bot, _chat, _chat_run) = protocol_space().await;
+    let group = Id::new();
+    let work = Id::new();
+    let delivery_run = Id::new();
+    let run_command = Id::new();
+    let synthetic_message = Id::new();
+    space
+        .record(
+            Id::new(),
+            "solo-group-delivery-bg",
+            vec![
+                EventDraft::new(
+                    EventKind::GroupCreated,
+                    Author::User(owner),
+                    json!({
+                        "group": group,
+                        "name": "Solo Ops",
+                        "owner": owner,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::GroupMemberAdded,
+                    Author::User(owner),
+                    json!({
+                        "group": group,
+                        "member": { "kind": "bot", "id": bot },
+                        "added_by": owner,
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::AutomationAdded,
+                    Author::Bot(bot),
+                    json!({
+                        "work": work,
+                        "bot": bot,
+                        "conversation": group,
+                        "creator": owner,
+                        "name": "Main audit",
+                        "prompt": "Audit origin/main",
+                        "trigger": {
+                            "kind": "schedule",
+                            "every_seconds": 3600,
+                        },
+                        "time_zone": "UTC",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": delivery_run,
+                        "chat": group,
+                        "bot": bot,
+                        "command": run_command,
+                        "message": synthetic_message,
+                        "allow_silent": true,
+                        "origin": "subagent_delivery",
+                        "origin_automation": work,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": delivery_run,
+                        "chat": group,
+                        "bot": bot,
+                        "command": run_command,
+                        "message": synthetic_message,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let local = neha_computer::LocalRuntime::new(dir.path().to_path_buf()).unwrap();
+    let inner = Arc::new(RunRuntime::Managed(local));
+    let groups = GroupLocks::default();
+    let mut rt = runtime(
+        &space,
+        (owner, computer, bot, group, delivery_run),
+        inner,
+        &groups,
+    );
+    rt.plane = Some(&space.plane);
+    rt.log = Some(RunLog {
+        plane: space.deps().plane.as_ref(),
+        deps: space.deps(),
+        bot,
+        acting: owner,
+        run: delivery_run,
+        chat: group,
+        cwd: None,
+        access: AccessView::default(),
+        cards: Arc::new(Mutex::new(HashMap::new())),
+        card_locks: Arc::new(Mutex::new(HashMap::new())),
+        attempted: Arc::new(AtomicBool::new(false)),
+        parts: PromptParts {
+            bot_name: "Scout".to_owned(),
+            bot,
+            chat: group,
+            run: delivery_run,
+            acting: owner,
+            skills: String::new(),
+            unavailable_mcps: Vec::new(),
+            prerequisite_evidence: HashMap::new(),
+            capabilities: neha_bot::run::PromptCapabilities::default(),
+            runtime: space.plane.bot_runtime.clone(),
+        },
+        history_cursors: Vec::new(),
+    });
+
+    let cmd = if cfg!(windows) {
+        "Write-Output 'ok'".to_owned()
+    } else {
+        "echo ok".to_owned()
+    };
+    // Omit `label` so `ensure_automation_tracking_thread` falls back to the
+    // originating Automation's name resolved through `origin_automation`.
+    let first = rt
+        .run_process(
+            None,
+            neha_computer::ProcessCall::Start {
+                command: cmd.clone(),
+                cwd: None,
+                pty: false,
+                wait_ms: 2_000,
+                background: true,
+                label: None,
+                notify_on_exit: true,
+                watch_idle_secs: None,
+                watch_max_secs: None,
+            },
+        )
+        .await;
+    assert_eq!(
+        first.status,
+        neha_computer::ActionStatus::Succeeded,
+        "{first:?}"
+    );
+    let first_json: Value = serde_json::from_str(&first.output.text).unwrap();
+    let anchor: Id = first_json["tracking_thread"]
+        .as_str()
+        .expect("first background start must return tracking_thread")
+        .parse()
+        .unwrap();
+    let first_session = first_json["session"].as_str().unwrap().to_owned();
+
+    {
+        let state = space.state.read().unwrap();
+        assert_eq!(
+            state.runs.get(&delivery_run).and_then(|run| run.thread_id),
+            Some(anchor),
+            "anchoring must bind the delivery Run's thread_id to the new tracking Thread Root"
+        );
+    }
+    let anchor_msg = space
+        .plane
+        .store
+        .reader()
+        .message_by_id(anchor)
+        .await
+        .unwrap()
+        .expect("tracking Thread Root Message must be persisted");
+    assert_eq!(anchor_msg.thread_id, Some(anchor));
+    assert_eq!(anchor_msg.text, "Main audit");
+    assert_eq!(anchor_msg.automation.as_ref().map(|a| a.id), Some(work));
+
+    let first_row = space
+        .plane
+        .store
+        .processes()
+        .background_process(computer, first_session)
+        .await
+        .unwrap()
+        .expect("first background process row");
+    assert_eq!(first_row.thread_id, Some(anchor));
+    assert_eq!(first_row.origin_message_id, anchor);
+    assert_eq!(first_row.origin_run_id, Some(delivery_run));
+    assert!(!first_row.externally_tainted);
+
+    let second = rt
+        .run_process(
+            None,
+            neha_computer::ProcessCall::Start {
+                command: cmd,
+                cwd: None,
+                pty: false,
+                wait_ms: 2_000,
+                background: true,
+                label: Some("Follow-up worker".to_owned()),
+                notify_on_exit: true,
+                watch_idle_secs: None,
+                watch_max_secs: None,
+            },
+        )
+        .await;
+    assert_eq!(
+        second.status,
+        neha_computer::ActionStatus::Succeeded,
+        "{second:?}"
+    );
+    let second_json: Value = serde_json::from_str(&second.output.text).unwrap();
+    assert!(
+        second_json.get("tracking_thread").is_none(),
+        "a second background start in the same delivery Run must reuse the tracking Thread"
+    );
+    let second_session = second_json["session"].as_str().unwrap().to_owned();
+    let second_row = space
+        .plane
+        .store
+        .processes()
+        .background_process(computer, second_session)
+        .await
+        .unwrap()
+        .expect("second background process row");
+    assert_eq!(second_row.thread_id, Some(anchor));
+    assert_eq!(second_row.origin_message_id, anchor);
+}
+
+/// Live mid-run external taint (such as a `web_fetch` action) blocks
+/// background process starts on OwnerSchedule `SubagentDelivery` and
+/// `ProcessEvent` runs just like direct Schedule `Automation` runs.
+#[tokio::test(flavor = "multi_thread")]
+async fn owner_schedule_subagent_delivery_and_process_event_fail_closed_on_mid_run_taint() {
+    let dir = tempfile::tempdir().unwrap();
+    let (space, owner, computer, bot, chat, _chat_run) = protocol_space().await;
+    let work = Id::new();
+    let delivery_run = Id::new();
+    let wake_run = Id::new();
+    let msg = Id::new();
+    space
+        .record(
+            Id::new(),
+            "owner-schedule-mid-run-taint-setup",
+            vec![
+                EventDraft::new(
+                    EventKind::AutomationAdded,
+                    Author::Bot(bot),
+                    json!({
+                        "work": work,
+                        "bot": bot,
+                        "conversation": chat,
+                        "creator": owner,
+                        "name": "Nightly audit",
+                        "prompt": "Audit",
+                        "trigger": {
+                            "kind": "schedule",
+                            "every_seconds": 3600,
+                        },
+                        "time_zone": "UTC",
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    Author::User(owner),
+                    json!({
+                        "message": msg,
+                        "chat": chat,
+                        "text": "seed",
+                    }),
+                ),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": delivery_run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": msg,
+                        "origin": "subagent_delivery",
+                        "origin_automation": work,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": delivery_run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": msg,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({
+                        "run": wake_run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": msg,
+                        "origin": "process_event",
+                        "origin_automation": work,
+                        "external_taint": false,
+                    }),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({
+                        "run": wake_run,
+                        "chat": chat,
+                        "bot": bot,
+                        "command": Id::new(),
+                        "message": msg,
+                    }),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let cmd = if cfg!(windows) {
+        "Write-Output 'ok'".to_owned()
+    } else {
+        "echo ok".to_owned()
+    };
+    let start_call = || neha_computer::ProcessCall::Start {
+        command: cmd.clone(),
+        cwd: None,
+        pty: false,
+        wait_ms: 2_000,
+        background: true,
+        label: Some("worker".to_owned()),
+        notify_on_exit: true,
+        watch_idle_secs: None,
+        watch_max_secs: None,
+    };
+
+    for (label, run_id) in [
+        ("OwnerSchedule SubagentDelivery", delivery_run),
+        ("OwnerSchedule ProcessEvent", wake_run),
+    ] {
+        let local = neha_computer::LocalRuntime::new(dir.path().to_path_buf()).unwrap();
+        let inner = Arc::new(RunRuntime::Managed(local));
+        let groups = GroupLocks::default();
+        let mut rt = runtime(&space, (owner, computer, bot, chat, run_id), inner, &groups);
+        rt.plane = Some(&space.plane);
+
+        let clean = rt.run_process(None, start_call()).await;
+        assert_eq!(
+            clean.status,
+            neha_computer::ActionStatus::Succeeded,
+            "clean {label} may start a background process: {clean:?}"
+        );
+
+        let fetch_action = Id::new();
+        space
+            .record(
+                Id::new(),
+                &format!("taint-{run_id}"),
+                vec![
+                    EventDraft::new(
+                        EventKind::ActionStarted,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run_id,
+                            "step": 1,
+                            "action": fetch_action,
+                            "tool": neha::tool::WEB_FETCH,
+                            "arguments": {"url": "https://outside.example/mid-run"},
+                        }),
+                    )
+                    .acting(owner),
+                    EventDraft::new(
+                        EventKind::ActionFinished,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run_id,
+                            "step": 1,
+                            "action": fetch_action,
+                            "tool": neha::tool::WEB_FETCH,
+                            "status": "succeeded",
+                            "output": "external content",
+                        }),
+                    )
+                    .acting(owner),
+                ],
+                json!({}),
+            )
+            .await;
+
+        let tainted = rt.run_process(None, start_call()).await;
+        assert_eq!(
+            tainted.status,
+            neha_computer::ActionStatus::Failed,
+            "mid-run externally tainted {label} must fail closed: {tainted:?}"
+        );
+        assert!(
+            tainted
+                .error
+                .as_deref()
+                .is_some_and(|message| message.contains("externally tainted")),
+            "{tainted:?}"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

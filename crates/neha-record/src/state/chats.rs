@@ -329,7 +329,9 @@ where
                     && run.thread_id.is_none()
                     && (run.message == message.id
                         || (message.run == Some(run_id)
-                            && run.origin == neha::record::RunOrigin::Automation
+                            && (run.origin == neha::record::RunOrigin::Automation
+                                || (run.origin == neha::record::RunOrigin::SubagentDelivery
+                                    && run.origin_automation.is_some()))
                             && run.status.is_active()))
             });
             if needs_thread {
@@ -1249,6 +1251,172 @@ mod tests {
         assert!(
             apply_event(&mut state, &mut cold, &wrong_bot_ev).is_err(),
             "ready wake for non-target Bot must still be rejected"
+        );
+    }
+
+    #[test]
+    fn apply_message_added_backfills_thread_id_for_automation_subagent_delivery() {
+        use crate::state::{State, apply_event};
+        use neha::record::{Event, EventKind, KIND_VERSION};
+
+        let mut state = State::default();
+        let mut cold = ColdStore::complete();
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let group = Id::new();
+        let work = Id::new();
+        let delivery_run = Id::new();
+        let plain_delivery_run = Id::new();
+        let synthetic_msg = Id::new();
+        let anchor_msg = Id::new();
+        let plain_anchor_msg = Id::new();
+
+        let make_event =
+            |seq: i64, kind: EventKind, author: Author, data: serde_json::Value| Event {
+                seq: Seq::from_i64(seq).unwrap(),
+                kind,
+                version: KIND_VERSION,
+                at: Timestamp::from_microseconds(seq).unwrap(),
+                author,
+                acting: matches!(author, Author::Bot(_)).then_some(owner),
+                command: Some(Id::new()),
+                data,
+            };
+
+        for (seq, kind, author, data) in [
+            (
+                1,
+                EventKind::UserJoined,
+                Author::User(owner),
+                json!({"display_name": "Ada", "is_admin": true}),
+            ),
+            (
+                2,
+                EventKind::ComputerCreated,
+                Author::User(owner),
+                json!({"computer": computer, "owner": owner, "kind": "local", "workspace": "/tmp"}),
+            ),
+            (
+                3,
+                EventKind::BotCreated,
+                Author::User(owner),
+                json!({"bot": bot, "owner": owner, "name": "Scout", "computer": computer, "chat": Id::new()}),
+            ),
+            (
+                4,
+                EventKind::GroupCreated,
+                Author::User(owner),
+                json!({"group": group, "owner": owner, "name": "Solo Ops"}),
+            ),
+            (
+                5,
+                EventKind::GroupGrantSet,
+                Author::User(owner),
+                json!({"group": group, "principal": {"kind": "bot", "id": bot}, "role": "post"}),
+            ),
+            (
+                6,
+                EventKind::AutomationAdded,
+                Author::Bot(bot),
+                json!({
+                    "work": work,
+                    "bot": bot,
+                    "conversation": group,
+                    "creator": owner,
+                    "name": "Main audit",
+                    "prompt": "Audit",
+                    "trigger": {"kind": "schedule", "every_seconds": 3600},
+                    "time_zone": "UTC",
+                }),
+            ),
+            (
+                7,
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                json!({
+                    "run": delivery_run,
+                    "chat": group,
+                    "bot": bot,
+                    "command": Id::new(),
+                    "message": synthetic_msg,
+                    "origin": "subagent_delivery",
+                    "origin_automation": work,
+                }),
+            ),
+            (
+                8,
+                EventKind::RunStarted,
+                Author::Bot(bot),
+                json!({
+                    "run": delivery_run,
+                    "chat": group,
+                    "bot": bot,
+                    "command": Id::new(),
+                    "message": synthetic_msg,
+                }),
+            ),
+            (
+                9,
+                EventKind::MessageAdded,
+                Author::Bot(bot),
+                json!({
+                    "message": anchor_msg,
+                    "chat": group,
+                    "text": "Main audit",
+                    "run": delivery_run,
+                    "automation": {"id": work, "name": "Main audit"},
+                }),
+            ),
+            (
+                10,
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                json!({
+                    "run": plain_delivery_run,
+                    "chat": group,
+                    "bot": bot,
+                    "command": Id::new(),
+                    "message": Id::new(),
+                    "origin": "subagent_delivery",
+                }),
+            ),
+            (
+                11,
+                EventKind::RunStarted,
+                Author::Bot(bot),
+                json!({
+                    "run": plain_delivery_run,
+                    "chat": group,
+                    "bot": bot,
+                    "command": Id::new(),
+                    "message": Id::new(),
+                }),
+            ),
+            (
+                12,
+                EventKind::MessageAdded,
+                Author::Bot(bot),
+                json!({
+                    "message": plain_anchor_msg,
+                    "chat": group,
+                    "text": "Non-automation delivery",
+                    "run": plain_delivery_run,
+                }),
+            ),
+        ] {
+            let ev = make_event(seq, kind, author, data);
+            apply_event(&mut state, &mut cold, &ev).unwrap();
+        }
+
+        assert_eq!(
+            state.runs[&delivery_run].thread_id,
+            Some(anchor_msg),
+            "active SubagentDelivery with origin_automation must backfill run.thread_id"
+        );
+        assert_eq!(
+            state.runs[&plain_delivery_run].thread_id, None,
+            "SubagentDelivery without origin_automation must not backfill run.thread_id"
         );
     }
 }

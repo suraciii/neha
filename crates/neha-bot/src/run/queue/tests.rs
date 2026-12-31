@@ -1478,6 +1478,33 @@ async fn retire_bot_reclaims_main_subagent_lanes_and_first_use_claims() {
         .await;
     claim.keep();
 
+    let retired_subagent_run = Id::new();
+    let surviving_subagent_run = Id::new();
+    queue.note_provider_rate_limit("provider-a", 2);
+    assert!(matches!(
+        queue.try_begin_subagent_dispatch(bot, retired_subagent_run, "provider-a", "model-a", 2),
+        super::DispatchAttempt::Proceed
+    ));
+    let super::DispatchAttempt::Wait { generation, until } = queue.try_begin_subagent_dispatch(
+        other_bot,
+        surviving_subagent_run,
+        "provider-a",
+        "model-a",
+        2,
+    ) else {
+        panic!("other_bot must wait under the shrunk Provider quota");
+    };
+    let dispatch_waiter = tokio::spawn({
+        let queue = std::sync::Arc::clone(&queue);
+        async move {
+            let mut stop = queue.stop_changes();
+            let (_hold, mut cancel) = queue.hold_cancel(surviving_subagent_run);
+            queue
+                .wait_subagent_dispatch(&mut stop, &mut cancel, generation, until)
+                .await
+        }
+    });
+
     let waiter = tokio::spawn({
         let queue = std::sync::Arc::clone(&queue);
         async move {
@@ -1488,6 +1515,7 @@ async fn retire_bot_reclaims_main_subagent_lanes_and_first_use_claims() {
     });
     tokio::task::yield_now().await;
     assert!(!waiter.is_finished());
+    assert!(!dispatch_waiter.is_finished());
 
     assert_eq!(queue.bot_lanes_for_test(), 2);
     assert_eq!(queue.subagents.lock().unwrap().len(), 1);
@@ -1506,4 +1534,19 @@ async fn retire_bot_reclaims_main_subagent_lanes_and_first_use_claims() {
         .await
         .expect("retire_bot releases the deleted bot's first-use claims")
         .unwrap();
+    let woke = tokio::time::timeout(std::time::Duration::from_secs(2), dispatch_waiter)
+        .await
+        .expect("retire_bot releases the deleted bot's subagent dispatch slot")
+        .unwrap();
+    assert!(woke);
+    assert!(matches!(
+        queue.try_begin_subagent_dispatch(
+            other_bot,
+            surviving_subagent_run,
+            "provider-a",
+            "model-a",
+            2
+        ),
+        super::DispatchAttempt::Proceed
+    ));
 }

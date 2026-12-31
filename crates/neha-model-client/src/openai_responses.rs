@@ -23,7 +23,10 @@ pub(super) async fn openai_responses(
     reasoning: &Reasoning,
 ) -> Result<ChatReply, ModelError> {
     let url = format!("{}/responses", request.base_url.trim_end_matches('/'));
-    let mut include_summary = true;
+    let mut include_summary = request.explicit_reasoning_effort.is_none()
+        && !reasoning
+            .effort()
+            .is_some_and(|effort| effort.eq_ignore_ascii_case("none"));
     let mut include_cache_key = request.cache_key.is_some();
     let mut include_disabled_tools = request.disable_tools && !request.tools.is_empty();
     let mut include_native = web::native_fields_enabled(request);
@@ -493,8 +496,8 @@ fn responses_body<'a>(
         stream: true,
         max_output_tokens: request.max_output,
         reasoning: reasoning.effort().map(|effort| ResponsesReasoning {
+            summary: (include_summary && !effort.eq_ignore_ascii_case("none")).then_some("auto"),
             effort,
-            summary: include_summary.then_some("auto"),
         }),
     }
 }

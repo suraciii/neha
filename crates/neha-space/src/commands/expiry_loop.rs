@@ -475,6 +475,9 @@ async fn fail_stale_runs(server: &CommandPlane, deps: &RunDeps, halt: Option<&St
                     current.id,
                     current.subagent,
                 );
+                if current.subagent.is_some() {
+                    server.runs.note_subagent_settled(current.id);
+                }
                 server.runs.enqueue_deps(deps, current.bot);
                 drop(gate);
                 if current.subagent.is_none() {

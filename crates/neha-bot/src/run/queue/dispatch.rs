@@ -121,12 +121,19 @@ impl ProviderQuotaState {
     }
 }
 
+/// One running Subagent's owning Bot and Provider, for Space-wide quota
+/// accounting and Bot retirement cleanup.
+struct ActiveSubagentProvider {
+    bot: Id,
+    provider: String,
+}
+
 #[derive(Default)]
 struct DispatchState {
     batches: HashMap<SubagentBatchKey, BatchState>,
     batches_by_run: HashMap<Id, SubagentBatchKey>,
     leader_runs: HashMap<Id, (SubagentBatchKey, ModelKey)>,
-    active_providers: HashMap<Id, String>,
+    active_providers: HashMap<Id, ActiveSubagentProvider>,
     provider_quotas: HashMap<String, ProviderQuotaState>,
     generation: u64,
 }
@@ -203,6 +210,7 @@ impl RunQueue {
     /// Tries to admit one queued Subagent Run, or says when to retry.
     pub(super) fn try_begin_subagent_dispatch(
         &self,
+        bot: Id,
         run: Id,
         provider: &str,
         model: &str,
@@ -227,6 +235,7 @@ impl RunQueue {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             Self::try_begin_locked(
                 &mut state,
+                bot,
                 run,
                 provider,
                 model,
@@ -245,6 +254,7 @@ impl RunQueue {
     #[allow(clippy::too_many_arguments)]
     fn try_begin_locked(
         state: &mut DispatchState,
+        bot: Id,
         run: Id,
         provider: &str,
         model: &str,
@@ -256,7 +266,7 @@ impl RunQueue {
         if state
             .active_providers
             .get(&run)
-            .is_some_and(|active| active == provider)
+            .is_some_and(|active| active.bot == bot && active.provider == provider)
         {
             return (DispatchAttempt::Proceed, false);
         }
@@ -338,7 +348,7 @@ impl RunQueue {
             let active = state
                 .active_providers
                 .values()
-                .filter(|active| *active == &provider_key)
+                .filter(|active| active.provider == provider_key)
                 .count();
             if active >= quota {
                 let until = state
@@ -379,22 +389,34 @@ impl RunQueue {
         if created_leader && let Some(batch_key) = batch_key {
             state.leader_runs.insert(run, (batch_key, model_key));
         }
-        state.active_providers.insert(run, provider_key);
+        state.active_providers.insert(
+            run,
+            ActiveSubagentProvider {
+                bot,
+                provider: provider_key,
+            },
+        );
         state.generation = state.generation.wrapping_add(1);
         (DispatchAttempt::Proceed, notify)
     }
 
-    /// Waits until the dispatch state changes, the deadline arrives, or the
-    /// Space stops. Returns `false` when the Space is stopping.
+    /// Waits until the dispatch state changes, the Run is cancelled, the
+    /// deadline arrives, or the Space stops or begins draining. Returns `false`
+    /// when the Space is stopping or draining.
     pub(super) async fn wait_subagent_dispatch(
         &self,
         stop: &mut watch::Receiver<bool>,
+        cancel: &mut RunCancel,
         generation: u64,
         until: Option<Instant>,
     ) -> bool {
+        let mut drain = self.drain.subscribe();
         loop {
-            if *stop.borrow() {
+            if *stop.borrow() || *drain.borrow() {
                 return false;
+            }
+            if cancel.is_cancelled() {
+                return true;
             }
             let notified = self.dispatch.notify.notified();
             tokio::pin!(notified);
@@ -412,6 +434,12 @@ impl RunQueue {
                                 return false;
                             }
                         }
+                        changed = drain.changed() => {
+                            if changed.is_err() || *drain.borrow() {
+                                return false;
+                            }
+                        }
+                        () = cancel.cancelled() => return true,
                         _ = notified => return true,
                         _ = sleep => return true,
                     }
@@ -424,6 +452,12 @@ impl RunQueue {
                                 return false;
                             }
                         }
+                        changed = drain.changed() => {
+                            if changed.is_err() || *drain.borrow() {
+                                return false;
+                            }
+                        }
+                        () = cancel.cancelled() => return true,
                         _ = notified => return true,
                     }
                 }
@@ -559,8 +593,38 @@ impl RunQueue {
         }
     }
 
+    /// Removes all dispatch state owned by a retired Bot and wakes surviving
+    /// Bots waiting on any shared Provider quota.
+    pub(super) fn retire_bot_dispatch(&self, bot: Id) {
+        let mut state = self
+            .dispatch
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut changed = false;
+        let batches_before = state.batches.len();
+        state.batches.retain(|key, _| key.bot != bot);
+        changed |= state.batches.len() != batches_before;
+        let by_run_before = state.batches_by_run.len();
+        state.batches_by_run.retain(|_, key| key.bot != bot);
+        changed |= state.batches_by_run.len() != by_run_before;
+        let leaders_before = state.leader_runs.len();
+        state.leader_runs.retain(|_, (key, _)| key.bot != bot);
+        changed |= state.leader_runs.len() != leaders_before;
+        let active_before = state.active_providers.len();
+        state.active_providers.retain(|_, active| active.bot != bot);
+        changed |= state.active_providers.len() != active_before;
+        if changed {
+            state.generation = state.generation.wrapping_add(1);
+        }
+        drop(state);
+        if changed {
+            self.dispatch.notify.notify_waiters();
+        }
+    }
+
     /// Counts a running Subagent against its Provider's dispatch quota.
-    pub(crate) fn track_subagent_provider(&self, run: Id, provider: &str) {
+    pub(crate) fn track_subagent_provider(&self, bot: Id, run: Id, provider: &str) {
         let mut state = self
             .dispatch
             .state
@@ -569,11 +633,17 @@ impl RunQueue {
         if state
             .active_providers
             .get(&run)
-            .is_some_and(|active| active == provider)
+            .is_some_and(|active| active.bot == bot && active.provider == provider)
         {
             return;
         }
-        state.active_providers.insert(run, provider.to_owned());
+        state.active_providers.insert(
+            run,
+            ActiveSubagentProvider {
+                bot,
+                provider: provider.to_owned(),
+            },
+        );
         state.generation = state.generation.wrapping_add(1);
     }
 
@@ -746,6 +816,7 @@ mod tests {
         let run = Id::new();
         queue.note_subagent_batch(run, parent, bot, 1);
         assert!(is_proceed(queue.try_begin_subagent_dispatch(
+            bot,
             run,
             "provider-a",
             "model-a",
@@ -762,40 +833,42 @@ mod tests {
             queue.note_subagent_batch(run, parent, bot, 1);
         }
         assert!(is_proceed(queue.try_begin_subagent_dispatch(
+            bot,
             leader,
             "provider-a",
             "model-a",
             4
         )));
-        let waiting = queue.try_begin_subagent_dispatch(first, "provider-a", "model-a", 4);
+        let waiting = queue.try_begin_subagent_dispatch(bot, first, "provider-a", "model-a", 4);
         assert!(
             wait_until(waiting).is_some(),
             "a follower waits for the gate"
         );
         assert!(matches!(
-            queue.try_begin_subagent_dispatch(second, "provider-a", "model-a", 4),
+            queue.try_begin_subagent_dispatch(bot, second, "provider-a", "model-a", 4),
             DispatchAttempt::Wait { .. }
         ));
 
         queue.note_subagent_first_delta(leader);
         assert!(
-            is_proceed(queue.try_begin_subagent_dispatch(first, "provider-a", "model-a", 4)),
+            is_proceed(queue.try_begin_subagent_dispatch(bot, first, "provider-a", "model-a", 4)),
             "the first follower launches as soon as the gate opens"
         );
         assert!(matches!(
-            queue.try_begin_subagent_dispatch(second, "provider-a", "model-a", 4),
+            queue.try_begin_subagent_dispatch(bot, second, "provider-a", "model-a", 4),
             DispatchAttempt::Wait { .. }
         ));
         clock.advance(DEFAULT_SUBAGENT_LAUNCH_INTERVAL - Duration::from_millis(1));
         assert!(
             matches!(
-                queue.try_begin_subagent_dispatch(second, "provider-a", "model-a", 4),
+                queue.try_begin_subagent_dispatch(bot, second, "provider-a", "model-a", 4),
                 DispatchAttempt::Wait { .. }
             ),
             "the next sibling waits out the 600ms cadence"
         );
         clock.advance(Duration::from_millis(1));
         assert!(is_proceed(queue.try_begin_subagent_dispatch(
+            bot,
             second,
             "provider-a",
             "model-a",
@@ -812,17 +885,30 @@ mod tests {
         queue.note_subagent_batch(other_model, parent, bot, 1);
         queue.note_subagent_batch(other_step, parent, bot, 2);
         assert!(is_proceed(queue.try_begin_subagent_dispatch(
+            bot,
             leader,
             "provider-a",
             "model-a",
             4
         )));
         assert!(
-            is_proceed(queue.try_begin_subagent_dispatch(other_model, "provider-a", "model-b", 4)),
+            is_proceed(queue.try_begin_subagent_dispatch(
+                bot,
+                other_model,
+                "provider-a",
+                "model-b",
+                4
+            )),
             "a different Model starts as its own Leader"
         );
         assert!(
-            is_proceed(queue.try_begin_subagent_dispatch(other_step, "provider-a", "model-a", 4)),
+            is_proceed(queue.try_begin_subagent_dispatch(
+                bot,
+                other_step,
+                "provider-a",
+                "model-a",
+                4
+            )),
             "a different step starts as its own Leader"
         );
     }
@@ -835,12 +921,13 @@ mod tests {
         queue.note_subagent_batch(leader, parent, bot, 1);
         queue.note_subagent_batch(follower, parent, bot, 1);
         assert!(is_proceed(queue.try_begin_subagent_dispatch(
+            bot,
             leader,
             "provider-a",
             "model-a",
             4
         )));
-        let wait = queue.try_begin_subagent_dispatch(follower, "provider-a", "model-a", 4);
+        let wait = queue.try_begin_subagent_dispatch(bot, follower, "provider-a", "model-a", 4);
         let deadline = wait_until(wait).expect("the follower waits for the timeout");
         assert_eq!(
             deadline.saturating_duration_since(clock.monotonic_now()),
@@ -848,11 +935,12 @@ mod tests {
         );
         clock.advance(DEFAULT_SUBAGENT_WARMUP_TIMEOUT - Duration::from_millis(1));
         assert!(matches!(
-            queue.try_begin_subagent_dispatch(follower, "provider-a", "model-a", 4),
+            queue.try_begin_subagent_dispatch(bot, follower, "provider-a", "model-a", 4),
             DispatchAttempt::Wait { .. }
         ));
         clock.advance(Duration::from_millis(1));
         assert!(is_proceed(queue.try_begin_subagent_dispatch(
+            bot,
             follower,
             "provider-a",
             "model-a",
@@ -868,18 +956,25 @@ mod tests {
         queue.note_subagent_batch(leader, parent, bot, 1);
         queue.note_subagent_batch(follower, parent, bot, 1);
         assert!(is_proceed(queue.try_begin_subagent_dispatch(
+            bot,
             leader,
             "provider-a",
             "model-a",
             4
         )));
         assert!(matches!(
-            queue.try_begin_subagent_dispatch(follower, "provider-a", "model-a", 4),
+            queue.try_begin_subagent_dispatch(bot, follower, "provider-a", "model-a", 4),
             DispatchAttempt::Wait { .. }
         ));
         queue.note_subagent_settled(leader);
         assert!(
-            is_proceed(queue.try_begin_subagent_dispatch(follower, "provider-a", "model-a", 4)),
+            is_proceed(queue.try_begin_subagent_dispatch(
+                bot,
+                follower,
+                "provider-a",
+                "model-a",
+                4
+            )),
             "a settled Leader releases the follower without waiting for the 8s timeout"
         );
     }
@@ -892,13 +987,14 @@ mod tests {
         queue.note_subagent_batch(leader, parent, bot, 1);
         queue.note_subagent_batch(follower, parent, bot, 1);
         assert!(is_proceed(queue.try_begin_subagent_dispatch(
+            bot,
             leader,
             "provider-a",
             "model-a",
             4
         )));
         let DispatchAttempt::Wait { generation, until } =
-            queue.try_begin_subagent_dispatch(follower, "provider-a", "model-a", 4)
+            queue.try_begin_subagent_dispatch(bot, follower, "provider-a", "model-a", 4)
         else {
             panic!("the follower must wait");
         };
@@ -906,8 +1002,9 @@ mod tests {
         let waiting_queue = Arc::clone(&queue);
         let mut stop = queue.stop_changes();
         let task = tokio::spawn(async move {
+            let (_hold, mut cancel) = waiting_queue.hold_cancel(follower);
             waiting_queue
-                .wait_subagent_dispatch(&mut stop, generation, until)
+                .wait_subagent_dispatch(&mut stop, &mut cancel, generation, until)
                 .await
         });
         tokio::task::yield_now().await;
@@ -927,13 +1024,14 @@ mod tests {
         queue.note_subagent_batch(leader, parent, bot, 1);
         queue.note_subagent_batch(follower, parent, bot, 1);
         assert!(is_proceed(queue.try_begin_subagent_dispatch(
+            bot,
             leader,
             "provider-a",
             "model-a",
             4
         )));
         let DispatchAttempt::Wait { generation, until } =
-            queue.try_begin_subagent_dispatch(follower, "provider-a", "model-a", 4)
+            queue.try_begin_subagent_dispatch(bot, follower, "provider-a", "model-a", 4)
         else {
             panic!("the follower must wait");
         };
@@ -941,8 +1039,9 @@ mod tests {
         let waiting_queue = Arc::clone(&queue);
         let mut stop = queue.stop_changes();
         let task = tokio::spawn(async move {
+            let (_hold, mut cancel) = waiting_queue.hold_cancel(follower);
             waiting_queue
-                .wait_subagent_dispatch(&mut stop, generation, until)
+                .wait_subagent_dispatch(&mut stop, &mut cancel, generation, until)
                 .await
         });
         queue.stop();
@@ -964,13 +1063,14 @@ mod tests {
         queue.note_subagent_batch(leader, parent, bot, 1);
         queue.note_subagent_batch(follower, parent, bot, 1);
         assert!(is_proceed(queue.try_begin_subagent_dispatch(
+            bot,
             leader,
             "provider-a",
             "model-a",
             4
         )));
         let DispatchAttempt::Wait { generation, until } =
-            queue.try_begin_subagent_dispatch(follower, "provider-a", "model-a", 4)
+            queue.try_begin_subagent_dispatch(bot, follower, "provider-a", "model-a", 4)
         else {
             panic!("the follower must wait");
         };
@@ -978,8 +1078,9 @@ mod tests {
         let waiting_queue = Arc::clone(&queue);
         let mut stop = queue.stop_changes();
         let task = tokio::spawn(async move {
+            let (_hold, mut cancel) = waiting_queue.hold_cancel(follower);
             waiting_queue
-                .wait_subagent_dispatch(&mut stop, generation, until)
+                .wait_subagent_dispatch(&mut stop, &mut cancel, generation, until)
                 .await
         });
         clock.advance(DEFAULT_SUBAGENT_WARMUP_TIMEOUT);
@@ -1053,22 +1154,29 @@ mod tests {
     #[test]
     fn the_shrunk_quota_throttles_dispatch_without_touching_in_flight_runs() {
         let (clock, queue) = queue_with_clock();
+        let bot = Id::new();
         let runs: Vec<Id> = (0..5).map(|_| Id::new()).collect();
         queue.note_provider_rate_limit("provider-a", 4);
         for run in &runs[..2] {
             assert!(
-                is_proceed(queue.try_begin_subagent_dispatch(*run, "provider-a", "model-a", 4)),
+                is_proceed(queue.try_begin_subagent_dispatch(
+                    bot,
+                    *run,
+                    "provider-a",
+                    "model-a",
+                    4
+                )),
                 "in-flight work already admitted before the 429 keeps its slot"
             );
         }
-        let blocked = queue.try_begin_subagent_dispatch(runs[2], "provider-a", "model-a", 4);
+        let blocked = queue.try_begin_subagent_dispatch(bot, runs[2], "provider-a", "model-a", 4);
         assert!(
             matches!(blocked, DispatchAttempt::Wait { .. }),
             "a new dispatch waits for the halved quota of 2"
         );
         queue.note_subagent_settled(runs[0]);
         assert!(
-            is_proceed(queue.try_begin_subagent_dispatch(runs[2], "provider-a", "model-a", 4)),
+            is_proceed(queue.try_begin_subagent_dispatch(bot, runs[2], "provider-a", "model-a", 4)),
             "releasing one slot admits the queued dispatch"
         );
         clock.advance(PROVIDER_RATE_LIMIT_RECOVERY_DELAY);
@@ -1086,11 +1194,17 @@ mod tests {
             // One unique parent per Run keeps every Run its own Leader, so
             // only the Provider quota can gate them.
             queue.note_subagent_batch(run, Id::new(), bot, 1);
-            runs.push(run);
+            runs.push((bot, run));
         }
-        for run in &runs {
+        for (bot, run) in &runs {
             assert!(
-                is_proceed(queue.try_begin_subagent_dispatch(*run, "provider-a", "model-a", 4)),
+                is_proceed(queue.try_begin_subagent_dispatch(
+                    *bot,
+                    *run,
+                    "provider-a",
+                    "model-a",
+                    4
+                )),
                 "without a 429 both Bots run up to their own per-Bot limit"
             );
         }
@@ -1111,16 +1225,22 @@ mod tests {
         let queued = Id::new();
         assert!(
             matches!(
-                queue.try_begin_subagent_dispatch(queued, "provider-a", "model-a", 4),
+                queue.try_begin_subagent_dispatch(bot_b, queued, "provider-a", "model-a", 4),
                 DispatchAttempt::Wait { .. }
             ),
             "after a 429 the (space, provider) quota shrinks to cap / 2"
         );
-        for run in &runs[..7] {
+        for (_, run) in &runs[..7] {
             queue.note_subagent_settled(*run);
         }
         assert!(
-            is_proceed(queue.try_begin_subagent_dispatch(queued, "provider-a", "model-a", 4)),
+            is_proceed(queue.try_begin_subagent_dispatch(
+                bot_b,
+                queued,
+                "provider-a",
+                "model-a",
+                4
+            )),
             "a released slot admits the queued dispatch under the shrunk quota"
         );
 
@@ -1129,6 +1249,7 @@ mod tests {
         );
         let recovered = Id::new();
         assert!(is_proceed(queue.try_begin_subagent_dispatch(
+            bot_b,
             recovered,
             "provider-a",
             "model-a",
@@ -1150,9 +1271,11 @@ mod tests {
     #[test]
     fn a_waiting_subagent_releases_its_provider_slot_under_a_shrunk_quota() {
         let (_clock, queue) = queue_with_clock();
+        let bot = Id::new();
         queue.note_provider_rate_limit("provider-a", 2);
         let (first, second) = (Id::new(), Id::new());
         assert!(is_proceed(queue.try_begin_subagent_dispatch(
+            bot,
             first,
             "provider-a",
             "model-a",
@@ -1160,7 +1283,7 @@ mod tests {
         )));
         assert!(
             matches!(
-                queue.try_begin_subagent_dispatch(second, "provider-a", "model-a", 2),
+                queue.try_begin_subagent_dispatch(bot, second, "provider-a", "model-a", 2),
                 DispatchAttempt::Wait { .. }
             ),
             "the shrunk quota of 1 holds the second Run while the first is active"
@@ -1169,7 +1292,7 @@ mod tests {
         // its Provider slot so another Run can use the slot.
         queue.note_subagent_settled(first);
         assert!(
-            is_proceed(queue.try_begin_subagent_dispatch(second, "provider-a", "model-a", 2)),
+            is_proceed(queue.try_begin_subagent_dispatch(bot, second, "provider-a", "model-a", 2)),
             "a waiting Run no longer occupies the shrunk Provider slot"
         );
     }
@@ -1182,13 +1305,14 @@ mod tests {
         queue.note_subagent_batch(leader, parent, bot, 1);
         queue.note_subagent_batch(follower, parent, bot, 1);
         assert!(is_proceed(queue.try_begin_subagent_dispatch(
+            bot,
             leader,
             "provider-a",
             "model-a",
             4
         )));
         assert!(matches!(
-            queue.try_begin_subagent_dispatch(follower, "provider-a", "model-a", 4),
+            queue.try_begin_subagent_dispatch(bot, follower, "provider-a", "model-a", 4),
             DispatchAttempt::Wait { .. }
         ));
 
@@ -1209,12 +1333,18 @@ mod tests {
             assert_eq!(state.batches_by_run.get(&follower).copied(), Some(batch));
         }
         assert!(
-            is_proceed(queue.try_begin_subagent_dispatch(follower, "provider-a", "model-a", 4)),
+            is_proceed(queue.try_begin_subagent_dispatch(
+                bot,
+                follower,
+                "provider-a",
+                "model-a",
+                4
+            )),
             "the next sibling becomes the new Leader after the unstarted Leader releases"
         );
         assert!(
             matches!(
-                queue.try_begin_subagent_dispatch(leader, "provider-a", "model-a", 4),
+                queue.try_begin_subagent_dispatch(bot, leader, "provider-a", "model-a", 4),
                 DispatchAttempt::Wait { .. }
             ),
             "the released Leader retries as a follower of the new Leader"
@@ -1228,6 +1358,7 @@ mod tests {
         let run = Id::new();
         queue.note_subagent_batch(run, parent, bot, 1);
         assert!(is_proceed(queue.try_begin_subagent_dispatch(
+            bot,
             run,
             "provider-a",
             "model-a",
@@ -1235,10 +1366,292 @@ mod tests {
         )));
         queue.release_unstarted_subagent_dispatch(run);
         assert!(is_proceed(queue.try_begin_subagent_dispatch(
+            bot,
             run,
             "provider-a",
             "model-a",
             4
         )));
+    }
+
+    #[test]
+    fn active_run_guard_drop_settles_subagent_dispatch_and_unstarted_guard_releases_reservation() {
+        let (_clock, queue) = queue_with_clock();
+        let (parent, bot, subagent) = (Id::new(), Id::new(), Id::new());
+        let (leader, follower) = (Id::new(), Id::new());
+        queue.note_subagent_batch(leader, parent, bot, 1);
+        queue.note_subagent_batch(follower, parent, bot, 1);
+        queue.note_provider_rate_limit("provider-a", 2);
+
+        // Dropping an armed UnstartedSubagentDispatch releases the slot and
+        // Leader lane while keeping batch membership intact.
+        assert!(is_proceed(queue.try_begin_subagent_dispatch(
+            bot,
+            leader,
+            "provider-a",
+            "model-a",
+            2
+        )));
+        {
+            let _unstarted = UnstartedSubagentDispatch::new(&queue, leader, true);
+        }
+        assert!(
+            is_proceed(queue.try_begin_subagent_dispatch(bot, leader, "provider-a", "model-a", 2)),
+            "dropping UnstartedSubagentDispatch releases the Provider slot"
+        );
+        {
+            let mut disarmed = UnstartedSubagentDispatch::new(&queue, leader, true);
+            disarmed.disarm();
+        }
+        assert!(
+            matches!(
+                queue.try_begin_subagent_dispatch(bot, follower, "provider-a", "model-a", 2),
+                DispatchAttempt::Wait { .. }
+            ),
+            "a disarmed UnstartedSubagentDispatch preserves the started Leader's slot"
+        );
+
+        // Dropping ActiveRunGuard on a Subagent lane settles its dispatch state
+        // so both its Provider slot and Leader gate release immediately.
+        {
+            let _active = queue.set_active_guarded(bot, Lane::Subagent(subagent), leader);
+        }
+        assert!(
+            is_proceed(queue.try_begin_subagent_dispatch(
+                bot,
+                follower,
+                "provider-a",
+                "model-a",
+                2
+            )),
+            "dropping ActiveRunGuard settles the Subagent's dispatch slot and opens its Leader gate"
+        );
+    }
+
+    #[test]
+    fn unarmed_active_run_guard_leaves_unstarted_dispatch_cleanup_to_unstarted_guard() {
+        let (_clock, queue) = queue_with_clock();
+        let (parent, bot, chat, subagent) = (Id::new(), Id::new(), Id::new(), Id::new());
+        let (leader, follower) = (Id::new(), Id::new());
+        queue.note_subagent_batch(leader, parent, bot, 1);
+        queue.note_subagent_batch(follower, parent, bot, 1);
+        assert!(is_proceed(queue.try_begin_subagent_dispatch(
+            bot,
+            leader,
+            "provider-a",
+            "model-a",
+            4
+        )));
+
+        // Simulate `start_run` failing or aborting before `RunStarted` commits:
+        // the unarmed `ActiveRunGuard` drops first without settling dispatch,
+        // and then `UnstartedSubagentDispatch` drops to release the unstarted
+        // Leader while preserving `batches_by_run` and removing the unopened lane.
+        {
+            let _unstarted = UnstartedSubagentDispatch::new(&queue, leader, true);
+            {
+                let _active = queue.set_active_run_guarded(bot, chat, None, leader, Some(subagent));
+            }
+            let state = queue
+                .dispatch
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert!(
+                state.active_providers.contains_key(&leader),
+                "unarmed ActiveRunGuard drop must not settle dispatch before RunStarted commits"
+            );
+            assert!(state.leader_runs.contains_key(&leader));
+        }
+
+        {
+            let state = queue
+                .dispatch
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert!(!state.active_providers.contains_key(&leader));
+            assert!(
+                state.batches_by_run.contains_key(&leader),
+                "unstarted release keeps the queued Leader in its batch for retry"
+            );
+            assert!(
+                state.batches.is_empty(),
+                "unopened Leader lane is removed instead of opening the warmup gate"
+            );
+        }
+
+        // The sibling now becomes the new Leader (its gate starts closed, so the
+        // retried original Leader waits behind it instead of bursting through).
+        assert!(is_proceed(queue.try_begin_subagent_dispatch(
+            bot,
+            follower,
+            "provider-a",
+            "model-a",
+            4
+        )));
+        assert!(
+            matches!(
+                queue.try_begin_subagent_dispatch(bot, leader, "provider-a", "model-a", 4),
+                DispatchAttempt::Wait { .. }
+            ),
+            "the next sibling takes over as Leader with a closed warmup gate"
+        );
+
+        // Once armed after `RunStarted` commits, dropping `ActiveRunGuard`
+        // settles dispatch via `note_subagent_settled` and opens the gate.
+        {
+            let mut active =
+                queue.set_active_run_guarded(bot, chat, None, follower, Some(subagent));
+            active.arm_subagent_settle();
+        }
+        assert!(
+            is_proceed(queue.try_begin_subagent_dispatch(bot, leader, "provider-a", "model-a", 4)),
+            "dropping an armed ActiveRunGuard settles dispatch and opens the Leader gate"
+        );
+    }
+
+    #[tokio::test]
+    async fn retire_bot_dispatch_clears_retired_bot_and_wakes_surviving_bot_under_rate_limit() {
+        let (_clock, queue) = queue_with_clock();
+        let (retired_bot, surviving_bot) = (Id::new(), Id::new());
+        let (retired_run, surviving_run) = (Id::new(), Id::new());
+        queue.note_subagent_batch(retired_run, Id::new(), retired_bot, 1);
+        queue.note_provider_rate_limit("provider-a", 2);
+        assert!(is_proceed(queue.try_begin_subagent_dispatch(
+            retired_bot,
+            retired_run,
+            "provider-a",
+            "model-a",
+            2
+        )));
+        let DispatchAttempt::Wait { generation, until } = queue.try_begin_subagent_dispatch(
+            surviving_bot,
+            surviving_run,
+            "provider-a",
+            "model-a",
+            2,
+        ) else {
+            panic!("surviving Bot must wait under shrunk quota of 1");
+        };
+
+        let queue = Arc::new(queue);
+        let waiting_queue = Arc::clone(&queue);
+        let mut stop = queue.stop_changes();
+        let waiter = tokio::spawn(async move {
+            let (_hold, mut cancel) = waiting_queue.hold_cancel(surviving_run);
+            waiting_queue
+                .wait_subagent_dispatch(&mut stop, &mut cancel, generation, until)
+                .await
+        });
+        tokio::task::yield_now().await;
+
+        queue.retire_bot_dispatch(retired_bot);
+        let woke = tokio::time::timeout(Duration::from_secs(1), waiter)
+            .await
+            .expect("retiring the holding Bot wakes the surviving Bot")
+            .expect("waiter task succeeds");
+        assert!(woke);
+        assert!(
+            is_proceed(queue.try_begin_subagent_dispatch(
+                surviving_bot,
+                surviving_run,
+                "provider-a",
+                "model-a",
+                2
+            )),
+            "the surviving Bot acquires the freed Provider slot immediately"
+        );
+        let state = queue
+            .dispatch
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert!(!state.active_providers.contains_key(&retired_run));
+        assert!(!state.batches_by_run.contains_key(&retired_run));
+        assert!(!state.leader_runs.contains_key(&retired_run));
+    }
+
+    #[tokio::test]
+    async fn wait_subagent_dispatch_exits_on_begin_drain() {
+        let (_clock, queue) = queue_with_clock();
+        let (parent, bot) = (Id::new(), Id::new());
+        let (leader, follower) = (Id::new(), Id::new());
+        queue.note_subagent_batch(leader, parent, bot, 1);
+        queue.note_subagent_batch(follower, parent, bot, 1);
+        assert!(is_proceed(queue.try_begin_subagent_dispatch(
+            bot,
+            leader,
+            "provider-a",
+            "model-a",
+            4
+        )));
+        let DispatchAttempt::Wait { generation, until } =
+            queue.try_begin_subagent_dispatch(bot, follower, "provider-a", "model-a", 4)
+        else {
+            panic!("the follower must wait");
+        };
+        let queue = Arc::new(queue);
+        let waiting_queue = Arc::clone(&queue);
+        let mut stop = queue.stop_changes();
+        let task = tokio::spawn(async move {
+            let (_hold, mut cancel) = waiting_queue.hold_cancel(follower);
+            waiting_queue
+                .wait_subagent_dispatch(&mut stop, &mut cancel, generation, until)
+                .await
+        });
+        tokio::task::yield_now().await;
+        queue.begin_drain();
+        let should_continue = tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .expect("begin_drain wakes the waiting follower")
+            .expect("waiter does not panic");
+        assert!(
+            !should_continue,
+            "wait_subagent_dispatch must return false when the Pod begins draining"
+        );
+    }
+
+    #[tokio::test]
+    async fn post_restart_waiting_subagent_wakes_immediately_on_cancel_run() {
+        let (_clock, queue) = queue_with_clock();
+        let bot = Id::new();
+        let active_run = Id::new();
+        // `queued_after_restart` is intentionally absent from `batches_by_run`,
+        // matching a Subagent recovered after a process restart or handoff.
+        let queued_after_restart = Id::new();
+        queue.note_provider_rate_limit("provider-a", 2);
+        assert!(is_proceed(queue.try_begin_subagent_dispatch(
+            bot,
+            active_run,
+            "provider-a",
+            "model-a",
+            2
+        )));
+        let DispatchAttempt::Wait { generation, until } = queue.try_begin_subagent_dispatch(
+            bot,
+            queued_after_restart,
+            "provider-a",
+            "model-a",
+            2,
+        ) else {
+            panic!("the post-restart Subagent must wait under the shrunk quota");
+        };
+        let queue = Arc::new(queue);
+        let waiting_queue = Arc::clone(&queue);
+        let mut stop = queue.stop_changes();
+        let (_hold, mut cancel) = queue.hold_cancel(queued_after_restart);
+        let task = tokio::spawn(async move {
+            waiting_queue
+                .wait_subagent_dispatch(&mut stop, &mut cancel, generation, until)
+                .await
+        });
+        tokio::task::yield_now().await;
+        queue.cancel_run(queued_after_restart);
+        let woke = tokio::time::timeout(Duration::from_secs(1), task)
+            .await
+            .expect("cancel_run wakes a post-restart waiting Subagent immediately")
+            .expect("waiter does not panic");
+        assert!(woke);
     }
 }

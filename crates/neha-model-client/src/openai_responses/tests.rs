@@ -1523,19 +1523,67 @@ fn responses_request_mixes_function_and_native_tools_but_disable_tools_suppresse
 
 #[tokio::test]
 async fn an_explicit_reasoning_effort_sends_none_on_openai_responses() {
-    let server =
-        ScriptedModelServer::start(vec![ScriptedReply::sse(responses_text_sse("ok"))]).await;
+    let server = ScriptedModelServer::start(vec![
+        ScriptedReply::sse(responses_text_sse("ok-none")),
+        ScriptedReply::sse(responses_text_sse("ok-low")),
+        ScriptedReply::sse(responses_text_sse("ok-mapped-none")),
+        ScriptedReply::sse(responses_text_sse("ok-high")),
+    ])
+    .await;
     let client = ModelClient::fast_retry().unwrap();
+
+    // 1. Explicit "none" omits reasoning.summary.
     let mut request = responses_request(server.base_url());
     request.thinking = None;
     request.thinking_map = None;
     request.explicit_reasoning_effort = Some("none");
     request.max_output = Some(512);
     let reply = client.chat(request).await.unwrap();
-    assert_eq!(reply.text, "ok");
+    assert_eq!(reply.text, "ok-none");
+
+    // 2. Explicit "low" (such as Auto review) also omits reasoning.summary.
+    let mut explicit_low = responses_request(server.base_url());
+    explicit_low.thinking = None;
+    explicit_low.thinking_map = None;
+    explicit_low.explicit_reasoning_effort = Some("low");
+    let reply = client.chat(explicit_low).await.unwrap();
+    assert_eq!(reply.text, "ok-low");
+
+    // 3. A thinking_map level mapped to "none" omits reasoning.summary.
+    let mapped_none = neha::surface::Thinking {
+        levels: vec![neha::surface::ThinkingOption {
+            level: ThinkingLevel::Minimal,
+            api: Some(neha::surface::ThinkingApi::Text("none".to_owned())),
+        }],
+    };
+    let mut mapped_request = responses_request(server.base_url());
+    mapped_request.thinking = Some(ThinkingLevel::Minimal);
+    mapped_request.thinking_map = Some(&mapped_none);
+    mapped_request.explicit_reasoning_effort = None;
+    let reply = client.chat(mapped_request).await.unwrap();
+    assert_eq!(reply.text, "ok-mapped-none");
+
+    // 4. Normal ThinkingLevel::High still sends summary: "auto".
+    let mut high_request = responses_request(server.base_url());
+    high_request.thinking = Some(ThinkingLevel::High);
+    high_request.thinking_map = None;
+    high_request.explicit_reasoning_effort = None;
+    let reply = client.chat(high_request).await.unwrap();
+    assert_eq!(reply.text, "ok-high");
+
     let bodies = server.bodies();
     assert_eq!(bodies[0]["reasoning"]["effort"], "none");
+    assert!(bodies[0]["reasoning"].get("summary").is_none());
     assert_eq!(bodies[0]["max_output_tokens"], 512);
+
+    assert_eq!(bodies[1]["reasoning"]["effort"], "low");
+    assert!(bodies[1]["reasoning"].get("summary").is_none());
+
+    assert_eq!(bodies[2]["reasoning"]["effort"], "none");
+    assert!(bodies[2]["reasoning"].get("summary").is_none());
+
+    assert_eq!(bodies[3]["reasoning"]["effort"], "high");
+    assert_eq!(bodies[3]["reasoning"]["summary"], "auto");
 }
 
 #[tokio::test]

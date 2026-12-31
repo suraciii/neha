@@ -2554,7 +2554,7 @@ pub async fn execute_run<R: RunActionRuntime>(
     let provider_id = pending.provider.id.to_string();
     let cache_key = cache_key_for_run(state, pending.run);
     if pending.subagent.is_some() {
-        runs.track_subagent_provider(pending.run, &provider_id);
+        runs.track_subagent_provider(pending.bot.id, pending.run, &provider_id);
     }
     let on_rate_limit: Option<Arc<dyn Fn() + Send + Sync>> = pending.subagent.map(|_| {
         let runs = Arc::clone(&deps.plane.runs);
