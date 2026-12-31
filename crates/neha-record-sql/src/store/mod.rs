@@ -80,6 +80,17 @@ impl neha_record::clock::Clock for SystemClock {
             u64::try_from(delay).unwrap_or(0),
         )))
     }
+
+    fn sleep_until_monotonic(
+        &self,
+        at: std::time::Instant,
+    ) -> futures_util::future::BoxFuture<'static, ()> {
+        Box::pin(tokio::time::sleep_until(tokio::time::Instant::from_std(at)))
+    }
+
+    fn sleep(&self, duration: std::time::Duration) -> futures_util::future::BoxFuture<'static, ()> {
+        Box::pin(tokio::time::sleep(duration))
+    }
 }
 
 /// Verifies one specified Space or every Space registered in `host_spaces` on

@@ -1316,6 +1316,7 @@ async fn deployment_provider_preview_lists_models_without_persisting() {
 
 #[tokio::test]
 async fn stopping_and_draining_a_space_flush_its_live_compute_session() {
+    let clock = Arc::new(neha::clock::ManualClock::default());
     let worker_config = neha_supervisor_client::WorkerConfig::for_test(
         "http://127.0.0.1:9",
         "supervisor-token",
@@ -1324,6 +1325,7 @@ async fn stopping_and_draining_a_space_flush_its_live_compute_session() {
     );
     let fixture = Fixture::builder()
         .worker_config(worker_config)
+        .clock(Arc::clone(&clock) as Arc<dyn neha::clock::Clock>)
         .start()
         .await;
     let root_cookie = fixture.set_up().await;
@@ -1355,7 +1357,7 @@ async fn stopping_and_draining_a_space_flush_its_live_compute_session() {
             .await;
         // A whole second must elapse or the forced settlement has no slice to
         // write.
-        tokio::time::sleep(Duration::from_millis(1_100)).await;
+        clock.advance(Duration::from_secs(2));
         if stop {
             hosting.stop_space_runtime(space_id).await;
         } else {

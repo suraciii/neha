@@ -1011,7 +1011,8 @@ impl Conversation {
         if self.waiting.is_empty() {
             self.set_state("speaking", None).await;
         }
-        self.echo_guard.remember(text, Instant::now());
+        self.echo_guard
+            .remember(text, self.server.plane.clock().monotonic_now());
         self.send(text_frame(VoiceServerFrame::Speaking {
             seq,
             text: text.to_owned(),

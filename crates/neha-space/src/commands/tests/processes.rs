@@ -53,7 +53,14 @@ struct Fixture {
 
 impl Fixture {
     async fn open() -> Self {
-        let space = TestSpace::open().await;
+        Self::open_space(TestSpace::open().await).await
+    }
+
+    async fn open_with_clock(clock: std::sync::Arc<dyn neha::clock::Clock>) -> Self {
+        Self::open_space(TestSpace::builder().clock(clock).open().await).await
+    }
+
+    async fn open_space(space: TestSpace) -> Self {
         let owner = Id::new();
         let member = Id::new();
         let admin = Id::new();
@@ -584,7 +591,11 @@ async fn a_stop_keeps_the_scrubbed_conversation_the_exit_cannot_read() {
 /// stop: the snapshot is best-effort, while the stop itself must still land.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_silent_computer_still_hears_the_stop() {
-    let fixture = Fixture::open().await;
+    let clock = std::sync::Arc::new(neha::clock::ManualClock::default());
+    let fixture = Fixture::open_with_clock(
+        std::sync::Arc::clone(&clock) as std::sync::Arc<dyn neha::clock::Clock>
+    )
+    .await;
     let context = fixture.space.context();
     let author = fixture.account(fixture.owner, false);
     seal_launch(&fixture, "s-2", &LaunchSecrets::default()).await;
@@ -601,6 +612,7 @@ async fn a_silent_computer_still_hears_the_stop() {
         None,
     );
     let caller = session();
+    let before = clock.registrations();
     let (result, ()) = tokio::join!(
         execute(
             &context,
@@ -622,7 +634,11 @@ async fn a_silent_computer_still_hears_the_stop() {
                     .expect("the stop does not wait on the unanswered peek")
                     .expect("the link stays open");
                 match frame {
-                    HostFrame::ProcessPeek { .. } => saw_peek = true,
+                    HostFrame::ProcessPeek { .. } => {
+                        saw_peek = true;
+                        clock.wait_for_registrations(before + 1).await;
+                        clock.advance(std::time::Duration::from_secs(3));
+                    }
                     HostFrame::ProcessStopScope { session, .. } => {
                         assert_eq!(session, Some("s-2".to_owned()));
                         saw_stop = true;
@@ -4022,7 +4038,11 @@ async fn process_list_projects_conversation_available_and_old_computer_is_unsupp
 /// reconciliation backfills a missing snapshot for an already-exited coding row.
 #[tokio::test(flavor = "multi_thread")]
 async fn capture_conversation_retries_transient_error_and_reconnect_backfills_exited_row() {
-    let fixture = Fixture::open().await;
+    let clock = std::sync::Arc::new(neha::clock::ManualClock::default());
+    let fixture = Fixture::open_with_clock(
+        std::sync::Arc::clone(&clock) as std::sync::Arc<dyn neha::clock::Clock>
+    )
+    .await;
     seal_launch(&fixture, "c-retry", &LaunchSecrets::default()).await;
     let retry_row = coding_row(
         &fixture,
@@ -4053,16 +4073,24 @@ async fn capture_conversation_retries_transient_error_and_reconnect_backfills_ex
             ..neha::coding_conversation::CodingConversationTurn::default()
         },
     );
+    let before = clock.registrations();
     let responder = tokio::spawn({
         let connected = connected.clone();
+        let clock = std::sync::Arc::clone(&clock);
         async move {
-            // First attempt fails transiently; second attempt succeeds.
+            // First attempt fails transiently; advance the clock across the
+            // retry backoff so the second attempt succeeds deterministically.
             answer_peek_with(
                 connected.clone(),
                 &mut outgoing,
                 Answer::Failed("transient channel blip".to_owned()),
             )
             .await;
+            // Attempt 0 registers one frame_timeout (before + 1), fails
+            // transiently, drops it, and then registers the 2 s retry sleep
+            // (before + 2). Wait for that second registration before advancing.
+            clock.wait_for_registrations(before + 2).await;
+            clock.advance(std::time::Duration::from_secs(2));
             answer_peek(connected, &mut outgoing, turn_reply).await;
         }
     });

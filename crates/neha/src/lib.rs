@@ -14,6 +14,7 @@ pub mod build_info;
 pub mod builtin_plugins;
 pub mod catalog;
 pub mod client_downloads;
+pub mod clock;
 pub mod coding_conversation;
 pub mod coding_transcript;
 pub mod compute_pool;

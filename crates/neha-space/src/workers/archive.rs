@@ -27,7 +27,9 @@ pub(crate) async fn record_workspace_awake(
     if !store.archives().workspace_archive_policy().is_active() {
         return;
     }
-    let now = Timestamp::now().as_microseconds();
+    let now = runtime
+        .map_or_else(Timestamp::now, |runtime| runtime.clock().now())
+        .as_microseconds();
     if let Err(error) = store.archives().record_workspace_awake(computer, now).await {
         tracing::warn!(
             target: "neha::worker",
@@ -83,7 +85,9 @@ pub(crate) async fn record_workspace_stop(
     if !store.archives().workspace_archive_policy().is_active() {
         return;
     }
-    let now = Timestamp::now().as_microseconds();
+    let now = runtime
+        .map_or_else(Timestamp::now, |runtime| runtime.clock().now())
+        .as_microseconds();
     match store
         .archives()
         .record_workspace_activity(computer, now)

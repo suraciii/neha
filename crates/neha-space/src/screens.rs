@@ -34,6 +34,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use neha::clock::Clock;
 use neha::id::Id;
 use neha_computer::channel::ControlEvent;
 use serde::Deserialize;
@@ -444,6 +445,7 @@ struct Inner {
 /// The screens this Space relays, by session.
 pub struct Screens {
     state: neha_record::state::SharedState,
+    clock: Arc<dyn Clock>,
     inner: Mutex<Inner>,
     /// How long control survives its viewer's disconnect, in milliseconds.
     grace: AtomicU64,
@@ -456,8 +458,6 @@ pub struct Screens {
     grace_expiry_backoff_ms: AtomicU64,
     /// Cap on grace-expiry append retry waits (ms).
     grace_expiry_max_backoff_ms: AtomicU64,
-    /// Minimum interval between two screenshot captures of one conversation (ms).
-    inspect_min_interval_ms: AtomicU64,
     /// The in-flight screenshot captures one Bot's voice conversation started.
     ///
     /// The Talker runs one capture per conversation at a time; this gate also
@@ -510,6 +510,7 @@ impl Default for Screens {
                 neha_record::state::HotControlState::default(),
                 Arc::new(neha_record::state::FatalHandlers::default()),
             ),
+            clock: Arc::new(crate::clock::SystemClock),
             inner: Mutex::new(Inner::default()),
             grace: AtomicU64::new(CONTROL_GRACE.as_millis() as u64),
             pointer_interval: AtomicU64::new(POINTER_INTERVAL.as_micros() as u64),
@@ -520,7 +521,6 @@ impl Default for Screens {
             grace_expiry_max_backoff_ms: AtomicU64::new(
                 control::DEFAULT_GRACE_EXPIRY_MAX_BACKOFF.as_millis() as u64,
             ),
-            inspect_min_interval_ms: AtomicU64::new(INSPECT_MIN_INTERVAL.as_millis() as u64),
             inspect: Mutex::new(InspectGate::default()),
         }
     }
@@ -576,11 +576,32 @@ pub struct Closed {
 }
 
 impl Screens {
+    #[cfg(test)]
     pub(crate) fn with_state(state: neha_record::state::SharedState) -> Self {
+        Self::with_state_and_clock(state, Arc::new(crate::clock::SystemClock))
+    }
+
+    pub(crate) fn with_state_and_clock(
+        state: neha_record::state::SharedState,
+        clock: Arc<dyn Clock>,
+    ) -> Self {
         Self {
             state,
+            clock,
             ..Self::default()
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_clock(clock: Arc<dyn Clock>) -> Self {
+        Self {
+            clock,
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn clock(&self) -> &Arc<dyn Clock> {
+        &self.clock
     }
 
     pub(crate) fn scale_resume_free_wait(&self, wait: Duration) -> Duration {
@@ -604,15 +625,6 @@ impl Screens {
         self.grace_expiry_backoff_ms.store(5, Ordering::Relaxed);
         self.grace_expiry_max_backoff_ms
             .store(50, Ordering::Relaxed);
-    }
-
-    /// Overrides the minimum interval between two screenshot captures of one
-    /// conversation on this instance, for targeted cooldown tests.
-    #[cfg(any(test, feature = "test-support"))]
-    pub fn set_inspect_min_interval(&self, interval: Duration) {
-        let millis = u64::try_from(interval.as_millis()).unwrap_or(u64::MAX);
-        self.inspect_min_interval_ms
-            .store(millis, Ordering::Relaxed);
     }
     /// Opens a session for one viewer and returns its name and ends.
     ///
@@ -781,18 +793,17 @@ impl Screens {
         if gate.in_flight.contains(&key) || gate.global >= MAX_INSPECT_IN_FLIGHT {
             return None;
         }
-        let min_interval =
-            Duration::from_millis(self.inspect_min_interval_ms.load(Ordering::Relaxed));
+        let now = self.clock.monotonic_now();
         if gate
             .last
             .get(&key)
-            .is_some_and(|at| at.elapsed() < min_interval)
+            .is_some_and(|at| now.saturating_duration_since(*at) < INSPECT_MIN_INTERVAL)
         {
             return None;
         }
         gate.in_flight.insert(key);
         gate.global += 1;
-        gate.last.insert(key, Instant::now());
+        gate.last.insert(key, now);
         Some(ScreenInspectGuard { screens: self, key })
     }
 
@@ -1322,15 +1333,16 @@ impl PointerThrottle {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     use neha::id::Id;
 
     use super::{
-        FLOW_HARD_WRITE_LATENCY, FLOW_MIN_CHUNK_BYTES, FLOW_QUALITY_FLOOR, FLOW_QUALITY_START,
-        FLOW_QUALITY_STEP, FLOW_SOFT_WRITE_COUNT, FLOW_SOFT_WRITE_LATENCY, FlowAction, FlowPolicy,
-        FlowThresholds, PointerThrottle, SCREEN_QUEUE, ScreenEvent, Screens, ViewerFrame,
-        flow_lower_quality, flow_reconnect,
+        CONTROL_GRACE, FLOW_HARD_WRITE_LATENCY, FLOW_MIN_CHUNK_BYTES, FLOW_QUALITY_FLOOR,
+        FLOW_QUALITY_START, FLOW_QUALITY_STEP, FLOW_SOFT_WRITE_COUNT, FLOW_SOFT_WRITE_LATENCY,
+        FlowAction, FlowPolicy, FlowThresholds, INSPECT_MIN_INTERVAL, PointerThrottle,
+        SCREEN_QUEUE, ScreenEvent, Screens, ViewerFrame, flow_lower_quality, flow_reconnect,
     };
 
     fn screens() -> Screens {
@@ -1787,6 +1799,57 @@ mod tests {
         assert_eq!(
             super::control_state(true),
             r#"{"controlled":true,"type":"control"}"#
+        );
+    }
+
+    #[test]
+    fn screen_inspect_cooldown_and_control_grace_follow_manual_clock() {
+        let clock = Arc::new(neha::clock::ManualClock::default());
+        let screens = Screens::with_clock(Arc::clone(&clock) as Arc<dyn neha::clock::Clock>);
+        let chat = Id::new();
+        let bot = Id::new();
+        let computer = Id::new();
+        let account = Id::new();
+
+        // Screen inspect cooldown follows ManualClock.
+        {
+            let _guard = screens
+                .begin_screen_inspect(chat, bot)
+                .expect("first inspect admitted");
+        }
+        assert!(
+            screens.begin_screen_inspect(chat, bot).is_none(),
+            "cooldown blocks immediate second inspect"
+        );
+        clock.advance(INSPECT_MIN_INTERVAL - Duration::from_millis(1));
+        assert!(
+            screens.begin_screen_inspect(chat, bot).is_none(),
+            "cooldown still active 1ms before interval"
+        );
+        clock.advance(Duration::from_millis(1));
+        assert!(
+            screens.begin_screen_inspect(chat, bot).is_some(),
+            "inspect admitted once ManualClock reaches INSPECT_MIN_INTERVAL"
+        );
+
+        // Control reconnect grace follows ManualClock.
+        let first = screens.open(computer, bot, account);
+        screens.claim(&first.session).expect("claim succeeds");
+        screens.close(&first.session).expect("close enters grace");
+        let second = screens.open(computer, bot, account);
+        clock.advance(CONTROL_GRACE - Duration::from_millis(1));
+        assert!(
+            screens.inherit(&second.session),
+            "reconnect inside ManualClock grace inherits control"
+        );
+        screens
+            .close(&second.session)
+            .expect("close re-enters grace");
+        let third = screens.open(computer, bot, account);
+        clock.advance(CONTROL_GRACE);
+        assert!(
+            !screens.inherit(&third.session),
+            "reconnect at or past ManualClock grace is refused"
         );
     }
 }

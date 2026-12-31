@@ -29,11 +29,12 @@ pub use reset::WorkerResetLease;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::{Arc, Mutex, RwLock, Weak};
 use std::time::{Duration, Instant};
 
 use futures_util::future::BoxFuture;
 
+use neha::clock::Clock;
 use neha::id::Id;
 use neha::time::Timestamp;
 use neha_supervisor_client::{
@@ -276,6 +277,7 @@ struct RunDemand {
 pub struct WorkerRuntime {
     pub(crate) config: WorkerConfig,
     client: SupervisorClient,
+    clock: RwLock<Arc<dyn Clock>>,
     epoch: AtomicU64,
     resets: Mutex<HashMap<Id, reset::TrackedReset>>,
     phases: Mutex<HashMap<Id, WorkerPhase>>,
@@ -649,7 +651,7 @@ impl HandOffReceipt<'_> {
     /// online during the commit dispatches the wake immediately.
     pub(crate) fn commit(mut self) {
         self.committed = true;
-        let now = Instant::now();
+        let now = self.runtime.clock().monotonic_now();
         let promoted = if let Ok(mut states) = self.runtime.background_wakes.lock()
             && let Some(entry) = states.get_mut(&self.computer)
             && let Some(pos) = entry
@@ -876,18 +878,35 @@ pub(crate) fn computer_active(
 impl WorkerRuntime {
     /// Builds the runtime for a worker-backed Space.
     pub fn new(config: WorkerConfig) -> Result<Arc<Self>, String> {
-        Self::with_http(config, Arc::new(build_http_client()?))
+        Self::with_clock(config, Arc::new(crate::clock::SystemClock))
+    }
+
+    /// Builds the runtime for a worker-backed Space with an explicit clock.
+    pub fn with_clock(config: WorkerConfig, clock: Arc<dyn Clock>) -> Result<Arc<Self>, String> {
+        Self::with_http_and_clock(config, Arc::new(build_http_client()?), clock)
     }
 
     /// Builds one Space's worker state around an existing connection pool.
+    #[cfg(test)]
     pub(crate) fn with_http(
         config: WorkerConfig,
         http: Arc<reqwest::Client>,
+    ) -> Result<Arc<Self>, String> {
+        Self::with_http_and_clock(config, http, Arc::new(crate::clock::SystemClock))
+    }
+
+    /// Builds one Space's worker state around an existing connection pool and
+    /// an explicit clock.
+    pub(crate) fn with_http_and_clock(
+        config: WorkerConfig,
+        http: Arc<reqwest::Client>,
+        clock: Arc<dyn Clock>,
     ) -> Result<Arc<Self>, String> {
         let client = SupervisorClient::with_http(&config, http)?;
         let runtime = Arc::new(Self {
             config,
             client,
+            clock: RwLock::new(clock),
             epoch: AtomicU64::new(0),
             resets: Mutex::new(HashMap::new()),
             phases: Mutex::new(HashMap::new()),
@@ -926,6 +945,23 @@ impl WorkerRuntime {
             archive_nonce: AtomicU64::new(0),
         });
         Ok(runtime)
+    }
+
+    /// Returns the clock used by this worker runtime.
+    #[must_use]
+    pub fn clock(&self) -> Arc<dyn Clock> {
+        self.clock
+            .read()
+            .map(|guard| Arc::clone(&*guard))
+            .unwrap_or_else(|poisoned| Arc::clone(&*poisoned.into_inner()))
+    }
+
+    /// Replaces the clock used by this worker runtime so the Space's manager
+    /// and runtime always share one monotonic and wall-clock timeline.
+    pub(crate) fn set_clock(&self, clock: Arc<dyn Clock>) {
+        if let Ok(mut guard) = self.clock.write() {
+            *guard = clock;
+        }
     }
 
     /// Tells the manager that a Hosted Computer has new demand.
@@ -1087,7 +1123,7 @@ impl WorkerRuntime {
         // would let an older mark land last and roll the state back.
         if let Ok(mut interactive) = self.interactive.lock() {
             let generation = self.next_interactive_generation();
-            let activity = Instant::now();
+            let activity = self.clock().monotonic_now();
             let state = interactive.entry(computer).or_insert(InteractiveState {
                 generation,
                 last_activity: None,
@@ -1506,7 +1542,7 @@ impl WorkerRuntime {
             key: key.to_owned(),
             upload_id: upload_id.map(str::to_owned),
             failures: 0,
-            next_retry_at: Timestamp::now().as_microseconds(),
+            next_retry_at: self.clock().now().as_microseconds(),
         });
     }
 
@@ -1555,7 +1591,7 @@ impl WorkerRuntime {
     #[cfg(any(test, feature = "postgres"))]
     pub(crate) fn workspace_transfer_blocks_passivation(&self) -> bool {
         let timing = self.config.workspace_archive;
-        let now = Timestamp::now().as_microseconds();
+        let now = self.clock().now().as_microseconds();
         let micros = |duration: Duration| i64::try_from(duration.as_micros()).unwrap_or(i64::MAX);
         let archive_guard =
             micros(timing.archive_timeout).saturating_add(micros(Duration::from_secs(5 * 60)));
@@ -1806,7 +1842,9 @@ impl WorkerRuntime {
                         reason: reason.to_owned(),
                         code,
                         generation,
-                        deadline: Some(Instant::now() + self.config.compute_drain_grace),
+                        deadline: Some(
+                            self.clock().monotonic_now() + self.config.compute_drain_grace,
+                        ),
                     });
                     true
                 }
@@ -1922,7 +1960,7 @@ impl WorkerRuntime {
                 computer,
                 PullFailure {
                     message: message.to_owned(),
-                    at: Instant::now(),
+                    at: self.clock().monotonic_now(),
                 },
             );
         }
@@ -2171,7 +2209,7 @@ impl WorkerRuntime {
                 QueueRejected {
                     message: scrub_error(message),
                     generation,
-                    at: Instant::now(),
+                    at: self.clock().monotonic_now(),
                 },
             );
         }
@@ -2289,7 +2327,7 @@ impl WorkerRuntime {
         if self.is_draining(computer) {
             return None;
         }
-        let now = Instant::now();
+        let now = self.clock().monotonic_now();
         let yielded_run_id = wake.yielded_run_id;
         let receipt = {
             let mut states = self.background_wakes.lock().ok()?;
@@ -2343,7 +2381,7 @@ impl WorkerRuntime {
     /// Whether this Computer still holds a background queue seat.
     #[must_use]
     pub(crate) fn has_background_wake(&self, computer: Id) -> bool {
-        self.has_background_wake_at(computer, Instant::now())
+        self.has_background_wake_at(computer, self.clock().monotonic_now())
     }
 
     /// Whether this Computer has a wake waiting for it to come online.
@@ -2671,7 +2709,7 @@ impl WorkerRuntime {
             .map(|mut failures| failures.remove(&computer).is_some())
             .unwrap_or(false);
         if let Ok(mut deadlines) = self.create_after.lock() {
-            deadlines.insert(computer, Instant::now() + retry_after);
+            deadlines.insert(computer, self.clock().monotonic_now() + retry_after);
         }
         self.clear_start_failure(computer);
         self.notify_pull_change();
@@ -2713,7 +2751,7 @@ impl WorkerRuntime {
                         computer,
                         PullFailure {
                             message: failure.to_owned(),
-                            at: Instant::now(),
+                            at: self.clock().monotonic_now(),
                         },
                     )
                     .is_none()
@@ -2773,11 +2811,12 @@ impl WorkerRuntime {
     /// Whether a manual Wake still holds this Desktop awake.
     #[must_use]
     pub fn held(&self, computer: Id) -> bool {
+        let now = self.clock().monotonic_now();
         self.held_until
             .lock()
             .ok()
             .and_then(|held| held.get(&computer).copied())
-            .is_some_and(|hold| Instant::now() < hold.until)
+            .is_some_and(|hold| now < hold.until)
     }
 
     /// When the current manual Wake began, while its hold is recorded.
@@ -2841,7 +2880,7 @@ impl WorkerRuntime {
             // The time is taken inside the hold's lock, so two concurrent
             // Wakes cannot reorder: the last writer always carries the newer
             // start and a window no shorter than the one it replaces.
-            let now = Instant::now();
+            let now = self.clock().monotonic_now();
             held.insert(
                 computer,
                 Hold {

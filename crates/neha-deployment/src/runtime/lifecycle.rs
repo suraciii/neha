@@ -538,6 +538,7 @@ impl DeploymentRuntime {
             workers,
             self.cp.proxy.for_delegated_space(),
         );
+        options.clock = Arc::clone(&self.clock);
         options.ui = self.cp.config.ui.clone();
         options.public_url = Some(public_url.clone());
         // Only a Local single-Space Space answers on two origins; a

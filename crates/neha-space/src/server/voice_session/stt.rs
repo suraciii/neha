@@ -9,6 +9,10 @@ use super::*;
 /// renews its hold. The Provider bills the streamed audio by the minute.
 const STT_STREAM_RENEW_INTERVAL: Duration = Duration::from_secs(60);
 
+/// How long a continuous speech stop waits for a Final or ItemFailed before
+/// releasing the utterance.
+const STT_SPEECH_STOP_TAIL: Duration = Duration::from_millis(1_500);
+
 /// Audio queued a stream quota hold covers until its next renewal.
 const STT_STREAM_LOOKAHEAD_MS: u64 = 60_000;
 
@@ -484,7 +488,7 @@ impl Conversation {
             audio_bytes: 0,
             billed_ms: 0,
             reservation,
-            renew_at: Some(Instant::now() + STT_STREAM_RENEW_INTERVAL),
+            renew_at: Some(self.server.plane.clock().monotonic_now() + STT_STREAM_RENEW_INTERVAL),
         };
         Ok(())
     }
@@ -527,7 +531,8 @@ impl Conversation {
             ..CallEstimate::default()
         };
         let Some(meter) = self.transcription_meter() else {
-            self.utterance.stream.renew_at = Some(Instant::now() + STT_STREAM_RENEW_INTERVAL);
+            self.utterance.stream.renew_at =
+                Some(self.server.plane.clock().monotonic_now() + STT_STREAM_RENEW_INTERVAL);
             return;
         };
         let mut reservation = self.utterance.stream.reservation.take();
@@ -541,7 +546,8 @@ impl Conversation {
         self.utterance.stream.reservation = reservation;
         match outcome {
             Ok(()) => {
-                self.utterance.stream.renew_at = Some(Instant::now() + STT_STREAM_RENEW_INTERVAL);
+                self.utterance.stream.renew_at =
+                    Some(self.server.plane.clock().monotonic_now() + STT_STREAM_RENEW_INTERVAL);
             }
             Err(detail) => {
                 tracing::warn!(
@@ -583,7 +589,7 @@ impl Conversation {
                 .utterance
                 .stream
                 .renew_at
-                .is_some_and(|at| Instant::now() >= at)
+                .is_some_and(|at| self.server.plane.clock().monotonic_now() >= at)
         {
             self.renew_continuous_stream().await;
         }
@@ -870,7 +876,10 @@ impl Conversation {
             SttEvent::Partial(text) => {
                 // A partial that already reads like the Bot's own speech is
                 // not shown; the final is checked again before it is sent.
-                if !self.echo_filtering_applies() || !self.echo_guard.is_echo(&text, Instant::now())
+                if !self.echo_filtering_applies()
+                    || !self
+                        .echo_guard
+                        .is_echo(&text, self.server.plane.clock().monotonic_now())
                 {
                     self.send(text_frame(VoiceServerFrame::PartialTranscript { text }))
                         .await;
@@ -892,7 +901,9 @@ impl Conversation {
                     }
                     let preview = self.utterance.push_final_segment(trimmed);
                     if !self.echo_filtering_applies()
-                        || !self.echo_guard.is_echo(&preview, Instant::now())
+                        || !self
+                            .echo_guard
+                            .is_echo(&preview, self.server.plane.clock().monotonic_now())
                     {
                         self.send(text_frame(VoiceServerFrame::PartialTranscript {
                             text: preview,
@@ -967,7 +978,9 @@ impl Conversation {
                 // shows nothing.
                 if self.utterance.recording
                     && (!self.echo_filtering_applies()
-                        || !self.echo_guard.is_echo(&text, Instant::now()))
+                        || !self
+                            .echo_guard
+                            .is_echo(&text, self.server.plane.clock().monotonic_now()))
                 {
                     self.send(text_frame(VoiceServerFrame::PartialTranscript { text }))
                         .await;
@@ -988,7 +1001,7 @@ impl Conversation {
     fn on_continuous_speech_stopped(&mut self) {
         if self.utterance.recording {
             self.utterance.tail_deadline =
-                Some(Instant::now() + self.server.voice_timings.stt_speech_stop_tail());
+                Some(self.server.plane.clock().monotonic_now() + STT_SPEECH_STOP_TAIL);
         }
     }
 
@@ -1051,7 +1064,7 @@ impl Conversation {
         let Some(deadline) = self.utterance.tail_deadline else {
             return false;
         };
-        if !self.utterance.recording || Instant::now() < deadline {
+        if !self.utterance.recording || self.server.plane.clock().monotonic_now() < deadline {
             return false;
         }
         self.utterance.tail_deadline = None;
@@ -1466,7 +1479,11 @@ impl Conversation {
     /// Sends the final transcript and hands the words to the Bot: a voice
     /// answer to a waiting Question, or an ordinary Message.
     async fn complete_utterance(&mut self, text: &str) {
-        if self.echo_filtering_applies() && self.echo_guard.is_echo(text, Instant::now()) {
+        if self.echo_filtering_applies()
+            && self
+                .echo_guard
+                .is_echo(text, self.server.plane.clock().monotonic_now())
+        {
             // The Bot's own speech came back through the microphone: drop it
             // before it can become a Message or start a Run. The heard text
             // itself is never logged.

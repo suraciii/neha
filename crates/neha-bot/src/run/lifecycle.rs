@@ -880,6 +880,13 @@ mod tests {
         ) -> futures_util::future::BoxFuture<'static, ()> {
             Box::pin(async {})
         }
+
+        fn sleep_until_monotonic(
+            &self,
+            _at: std::time::Instant,
+        ) -> futures_util::future::BoxFuture<'static, ()> {
+            Box::pin(async {})
+        }
     }
 
     fn run_view() -> RunView {

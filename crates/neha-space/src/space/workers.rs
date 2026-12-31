@@ -12,9 +12,9 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+use neha::clock::{Clock, ClockExt as _, ClockInterval};
 use neha::diagnostics::scrub_error;
 use neha::id::Id;
-use neha::time::Timestamp;
 use neha_supervisor_client::{CapacityPressure, StartOutcome, StartPriority};
 
 use crate::server::SpaceServer;
@@ -28,9 +28,6 @@ use crate::workers::{
 
 pub(crate) mod archive;
 
-/// How often the manager reads the Supervisor's capacity while this Space has
-/// an idle online Worker that could be released under pressure.
-const PRESSURE_POLL_INTERVAL: Duration = Duration::from_secs(4);
 /// The interactive idle window under `high` capacity pressure.
 const HIGH_IDLE: Duration = Duration::from_secs(60);
 /// The interactive idle window under `full` capacity pressure.
@@ -55,47 +52,44 @@ fn hash_seed(seed: &str) -> u64 {
 
 /// A deterministic 0..=`max_ms` jitter derived from `seed`.
 ///
-/// Test builds keep every jitter at zero so manager timing assertions stay
-/// exact; production spreads Computers apart so a pressure pass cannot stop
-/// several Workers at the same instant.
-fn deterministic_jitter(seed: &str, max_ms: u64) -> Duration {
-    #[cfg(any(test, feature = "test-support"))]
-    {
-        let _ = (seed, max_ms);
-        Duration::ZERO
+/// Controlled by [`WorkerConfig::jitter_enabled`]: test configurations keep
+/// jitter disabled so manager timing assertions stay exact, while production
+/// spreads Computers apart so a pressure pass cannot stop several Workers at
+/// the same instant.
+fn deterministic_jitter(enabled: bool, seed: &str, max_ms: u64) -> Duration {
+    if !enabled {
+        return Duration::ZERO;
     }
-    #[cfg(not(any(test, feature = "test-support")))]
-    {
-        Duration::from_millis(hash_seed(seed) % (max_ms.saturating_add(1)))
-    }
+    Duration::from_millis(hash_seed(seed) % (max_ms.saturating_add(1)))
 }
 
 /// The jitter added after one queued Worker's Supervisor retry window.
-fn queue_poll_jitter(computer: Id) -> Duration {
-    deterministic_jitter(&computer.to_string(), QUEUE_POLL_JITTER_MAX_MS)
+fn queue_poll_jitter(computer: Id, jitter_enabled: bool) -> Duration {
+    deterministic_jitter(
+        jitter_enabled,
+        &computer.to_string(),
+        QUEUE_POLL_JITTER_MAX_MS,
+    )
 }
 
 /// The per-Computer grace added to pressure-driven idle thresholds.
-fn idle_grace(computer: Id) -> Duration {
-    deterministic_jitter(&format!("idle-{computer}"), IDLE_GRACE_JITTER_MAX_MS)
+fn idle_grace(computer: Id, jitter_enabled: bool) -> Duration {
+    deterministic_jitter(
+        jitter_enabled,
+        &format!("idle-{computer}"),
+        IDLE_GRACE_JITTER_MAX_MS,
+    )
 }
 
 /// How often the manager polls capacity for this Space.
-fn pressure_poll_interval(server: &SpaceServer) -> Duration {
-    #[cfg(any(test, feature = "test-support"))]
-    {
-        let _ = (
-            server,
-            PRESSURE_POLL_INTERVAL,
+fn pressure_poll_interval(server: &SpaceServer, config: &WorkerConfig) -> Duration {
+    config
+        .pressure_poll_interval
+        .saturating_add(deterministic_jitter(
+            config.jitter_enabled,
+            &server.space_id,
             PRESSURE_POLL_JITTER_MAX_MS,
-            hash_seed("jitter"),
-        );
-        Duration::ZERO
-    }
-    #[cfg(not(any(test, feature = "test-support")))]
-    {
-        PRESSURE_POLL_INTERVAL + deterministic_jitter(&server.space_id, PRESSURE_POLL_JITTER_MAX_MS)
-    }
+        ))
 }
 
 /// The idle windows one Computer uses under the current capacity pressure.
@@ -108,8 +102,14 @@ fn effective_idle_windows(
     watcher_idle: Duration,
     pressure: CapacityPressure,
     computer: Id,
+    jitter_enabled: bool,
 ) -> (Duration, Duration) {
-    pressured_idle_windows(idle, watcher_idle, pressure, idle_grace(computer))
+    pressured_idle_windows(
+        idle,
+        watcher_idle,
+        pressure,
+        idle_grace(computer, jitter_enabled),
+    )
 }
 
 /// The pressured idle windows with an explicit grace, so the "never widen a
@@ -148,8 +148,8 @@ fn pressure_hold_limit(pressure: CapacityPressure) -> Option<Duration> {
 }
 
 /// Reads the wall clock in Unix milliseconds.
-fn unix_millis_now() -> u64 {
-    u64::try_from(Timestamp::now().as_microseconds()).unwrap_or(0) / 1000
+fn unix_millis_now(clock: &dyn Clock) -> u64 {
+    u64::try_from(clock.now().as_microseconds()).unwrap_or(0) / 1000
 }
 
 /// Returns the owner of one Hosted Computer, when the record still holds it.
@@ -168,6 +168,8 @@ pub(super) fn spawn(
     server: Arc<SpaceServer>,
     runtime: Arc<WorkerRuntime>,
 ) -> tokio::task::JoinHandle<()> {
+    let clock = Arc::clone(server.plane.clock());
+    runtime.set_clock(Arc::clone(&clock));
     tokio::spawn(async move {
         let config = runtime.config.clone();
         let mut state = ManagerState::default();
@@ -189,14 +191,10 @@ pub(super) fn spawn(
                 archive::cleanup_archived_on_startup(&server, &runtime).await;
             });
         }
-        let mut last_archive_sync = Instant::now();
+        let mut last_archive_sync = clock.monotonic_now();
         let mut last_orphan_sweep: Option<Instant> = None;
         let orphan_retry_every = archive::ORPHAN_RETRY_INTERVAL.max(Duration::from_millis(1));
-        let mut orphan_retry = tokio::time::interval_at(
-            tokio::time::Instant::now() + orphan_retry_every,
-            orphan_retry_every,
-        );
-        orphan_retry.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut orphan_retry = ClockInterval::new(Arc::clone(&clock), orphan_retry_every);
         let orphan_retry_flight = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let sweep_flight = Arc::new(std::sync::atomic::AtomicBool::new(false));
         // Subscribe before the loop: a channel connect or disconnect between a
@@ -208,19 +206,13 @@ pub(super) fn spawn(
         // exhausted credit or a paused policy marks the Computer draining here,
         // and the next pass decides when its Worker may stop.
         let settle_every = config.compute_settle.max(Duration::from_millis(1));
-        let mut settle =
-            tokio::time::interval_at(tokio::time::Instant::now() + settle_every, settle_every);
-        settle.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut settle = ClockInterval::new(Arc::clone(&clock), settle_every);
         // The reconcile deadline is its own clock: an event or a completion
         // must not push it back, or a busy Space would never retry an idle
         // stop or re-read the clock without a trigger. Production keeps the
         // one-second floor; tests shorten it so a fixture does not pay it.
         let reconcile_every = config.reconcile_interval.max(Duration::from_millis(1));
-        let mut reconcile = tokio::time::interval_at(
-            tokio::time::Instant::now() + reconcile_every,
-            reconcile_every,
-        );
-        reconcile.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut reconcile = ClockInterval::new(Arc::clone(&clock), reconcile_every);
         // A task stays in flight until the loop applies its outcome, so a pass
         // never reads state older than a decision that already ran.
         let mut tasks: tokio::task::JoinSet<ManagerTask> = tokio::task::JoinSet::new();
@@ -233,7 +225,7 @@ pub(super) fn spawn(
             }
             if let Some(trigger) = pass.take() {
                 if runtime.archive_ledger_unknown() && archive::sync(&server, &runtime).await {
-                    last_archive_sync = Instant::now();
+                    last_archive_sync = clock.monotonic_now();
                 }
                 let manager = ManagerSpawn {
                     server: &server,
@@ -307,32 +299,38 @@ pub(super) fn spawn(
                     let archive_needed = server.store.archives().workspace_archive_policy().is_active()
                         || runtime.has_workspace_archive_transfer_rows()
                         || runtime.archive_ledger_unknown();
+                    let now = clock.monotonic_now();
                     if archive_needed
                         && (runtime.archive_ledger_unknown()
-                            || last_archive_sync.elapsed() >= archive::SYNC_INTERVAL)
+                            || now.saturating_duration_since(last_archive_sync)
+                                >= archive::SYNC_INTERVAL)
                         && archive::sync(&server, &runtime).await
                     {
-                        last_archive_sync = Instant::now();
+                        last_archive_sync = clock.monotonic_now();
                     }
                     // Unreferenced archive objects are swept at startup and
                     // then hourly in one bounded background task.
-                    let sweep_due = last_orphan_sweep
-                        .is_none_or(|last| last.elapsed() >= archive::ORPHAN_SWEEP_INTERVAL);
+                    let sweep_due = last_orphan_sweep.is_none_or(|last| {
+                        clock.monotonic_now().saturating_duration_since(last)
+                            >= archive::ORPHAN_SWEEP_INTERVAL
+                    });
                     if sweep_due
                         && (server.store.archives().workspace_archive_policy().is_active()
                             || runtime.has_workspace_archive_transfer_rows())
                         && !sweep_flight.swap(true, Ordering::SeqCst)
                     {
-                        last_orphan_sweep = Some(Instant::now());
+                        last_orphan_sweep = Some(clock.monotonic_now());
                         let server = Arc::clone(&server);
                         let runtime = Arc::clone(&runtime);
                         let flight = Arc::clone(&sweep_flight);
+                        let clock = Arc::clone(&clock);
                         tokio::spawn(async move {
-                            let _ = tokio::time::timeout(
-                                archive::ORPHAN_TASK_DEADLINE,
-                                archive::sweep_orphans(&server, &runtime),
-                            )
-                            .await;
+                            let _ = clock
+                                .timeout(
+                                    archive::ORPHAN_TASK_DEADLINE,
+                                    archive::sweep_orphans(&server, &runtime),
+                                )
+                                .await;
                             flight.store(false, Ordering::SeqCst);
                         });
                     }
@@ -350,12 +348,14 @@ pub(super) fn spawn(
                         let server = Arc::clone(&server);
                         let runtime = Arc::clone(&runtime);
                         let flight = Arc::clone(&orphan_retry_flight);
+                        let clock = Arc::clone(&clock);
                         tokio::spawn(async move {
-                            let _ = tokio::time::timeout(
-                                archive::ORPHAN_TASK_DEADLINE,
-                                archive::retry_orphan_deletes(&server, &runtime),
-                            )
-                            .await;
+                            let _ = clock
+                                .timeout(
+                                    archive::ORPHAN_TASK_DEADLINE,
+                                    archive::retry_orphan_deletes(&server, &runtime),
+                                )
+                                .await;
                             flight.store(false, Ordering::SeqCst);
                         });
                     }
@@ -681,7 +681,7 @@ impl ManagerState {
         resetting: &[Id],
         pressure: CapacityPressure,
     ) -> Option<Id> {
-        let now = Instant::now();
+        let now = manager.server.plane.clock().monotonic_now();
         let config = manager.config;
         let runtime = manager.runtime;
         let server = manager.server;
@@ -725,8 +725,13 @@ impl ManagerState {
                 .copied()
                 .flatten()
                 .max(last_interactive);
-            let (idle, watcher_idle) =
-                effective_idle_windows(config.idle, config.watcher_idle, pressure, computer);
+            let (idle, watcher_idle) = effective_idle_windows(
+                config.idle,
+                config.watcher_idle,
+                pressure,
+                computer,
+                config.jitter_enabled,
+            );
             if !is_worker_idle(now, last_work, last_interactive, idle, watcher_idle) {
                 continue;
             }
@@ -753,7 +758,7 @@ impl ManagerState {
         event: bool,
         respect_error_backoff: bool,
     ) -> bool {
-        let now = Instant::now();
+        let now = manager.server.plane.clock().monotonic_now();
         // A queued Worker whose live demand rose above the priority its last
         // `start` carried (P1 to P0) upgrades in place at once: the Supervisor
         // reorders and promotes the existing queue entry, so the new demand
@@ -858,7 +863,7 @@ impl ManagerState {
                 active: active_now(&server, &runtime, computer),
                 interactive_active: live_interactive_demand(&server, &runtime, computer),
                 last_start,
-                now: Instant::now(),
+                now: server.plane.clock().monotonic_now(),
                 always_on,
                 idle,
                 watcher_idle,
@@ -1023,7 +1028,7 @@ impl ManagerState {
         if outcome.pressure_evicted {
             // A real pressure-driven stop succeeded: the next eviction waits
             // for a fresh capacity reading after this moment.
-            self.last_pressure_eviction = Some(Instant::now());
+            self.last_pressure_eviction = Some(server.plane.clock().monotonic_now());
         }
         self.last_work_active
             .insert(computer, outcome.last_work_active);
@@ -1031,7 +1036,7 @@ impl ManagerState {
             self.last_start.insert(computer, attempt);
         }
         if let Some(error) = outcome.error {
-            let now = Instant::now();
+            let now = server.plane.clock().monotonic_now();
             warn_rate_limited(&mut self.warned, computer, &error, now);
             let entry = self.error_backoff.entry(computer).or_insert(ErrorBackoff {
                 consecutive: 0,
@@ -1056,15 +1061,17 @@ impl ManagerState {
                 cluster,
                 priority,
             } => {
-                let now = Instant::now();
+                let clock = server.plane.clock();
+                let now = clock.monotonic_now();
                 self.next_queue_poll.insert(
                     computer,
-                    now + retry_after.saturating_add(queue_poll_jitter(computer)),
+                    now + retry_after
+                        .saturating_add(queue_poll_jitter(computer, config.jitter_enabled)),
                 );
                 self.last_queued_priority.insert(computer, priority);
                 self.queued_since
                     .entry(computer)
-                    .or_insert_with(unix_millis_now);
+                    .or_insert_with(|| unix_millis_now(clock.as_ref()));
                 if cluster {
                     self.queued_cluster.insert(computer);
                 }
@@ -1500,7 +1507,8 @@ async fn poll_pressure_if_due(
     if config.always_on {
         return;
     }
-    let now = Instant::now();
+    let clock = server.plane.clock();
+    let now = clock.monotonic_now();
     let computers = snapshot(server);
     let idle_online = computers.iter().any(|(computer, _)| {
         server.links.online(*computer) && !active_now(server, runtime, *computer)
@@ -1522,13 +1530,13 @@ async fn poll_pressure_if_due(
         return;
     }
     if let Some(last) = state.last_pressure_poll
-        && now < last + pressure_poll_interval(server)
+        && now < last + pressure_poll_interval(server, config)
     {
         return;
     }
     state.last_pressure_poll = Some(now);
     match runtime.poll_capacity().await {
-        Ok(_) => state.last_pressure_refresh = Some(Instant::now()),
+        Ok(_) => state.last_pressure_refresh = Some(clock.monotonic_now()),
         Err(error) => {
             tracing::debug!(
                 target: "neha::worker",
@@ -1635,8 +1643,13 @@ async fn run_computer_tick(
     } = tick;
     let pressure = runtime.capacity_pressure();
     let pressure_active = matches!(pressure, CapacityPressure::High | CapacityPressure::Full);
-    let (effective_idle, effective_watcher_idle) =
-        effective_idle_windows(idle, watcher_idle, pressure, computer);
+    let (effective_idle, effective_watcher_idle) = effective_idle_windows(
+        idle,
+        watcher_idle,
+        pressure,
+        computer,
+        runtime.config.jitter_enabled,
+    );
     let mut ensured = ensured_before && !reconcile_pending && !stopped;
     // Interactive work can arrive and finish between two manager passes (a
     // 50ms command, a screen look, a background process registration): its

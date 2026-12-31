@@ -380,7 +380,7 @@ impl Screens {
         let Some(control) = controls.get_mut(&(computer, bot)) else {
             return false;
         };
-        let now = Instant::now();
+        let now = self.clock.monotonic_now();
         if control.account != account
             || control.session.is_some()
             || control.deadline.is_none_or(|deadline| now >= deadline)
@@ -492,7 +492,7 @@ impl Screens {
         };
         let (computer, bot, account) = (entry.computer, entry.bot, entry.account);
         let releases = inner.migration_releases(computer, bot, account, entry.shared)?;
-        let target = match Self::claim_state_locked(&inner, session) {
+        let target = match Self::claim_state_locked(&inner, session, self.clock.monotonic_now()) {
             ClaimState::Free | ClaimState::Expired => {
                 ControlClaim::Claimed(ControlChange::Claimed {
                     session: session.to_owned(),
@@ -534,7 +534,7 @@ impl Screens {
         let (computer, bot, account) = (entry.computer, entry.bot, entry.account);
         let shared = entry.shared;
         let releases = inner.migration_releases(computer, bot, account, shared)?;
-        let target = match Self::claim_state_locked(&inner, session) {
+        let target = match Self::claim_state_locked(&inner, session, self.clock.monotonic_now()) {
             ClaimState::Free | ClaimState::Expired => {
                 inner.controls.insert(
                     (computer, bot),
@@ -604,7 +604,7 @@ impl Screens {
     /// The grace a waiting control runs out while no timer noticed it is not a
     /// hold: a claim then takes the screen anew instead of reviving a control
     /// that already ended.
-    fn claim_state_locked(inner: &Inner, session: &str) -> ClaimState {
+    fn claim_state_locked(inner: &Inner, session: &str, now: Instant) -> ClaimState {
         let Some(entry) = inner.sessions.get(session) else {
             return ClaimState::OtherSession;
         };
@@ -616,10 +616,7 @@ impl Screens {
                     ClaimState::ThisSession
                 } else if control.session.is_some() {
                     ClaimState::OtherSession
-                } else if control
-                    .deadline
-                    .is_some_and(|deadline| Instant::now() < deadline)
-                {
+                } else if control.deadline.is_some_and(|deadline| now < deadline) {
                     ClaimState::Waiting
                 } else {
                     ClaimState::Expired
@@ -1003,7 +1000,7 @@ impl Screens {
             // is what a caller turns into the end of the grace.
             control.session = None;
             control.last_session = session.to_owned();
-            control.deadline = Some(Instant::now() + self.grace());
+            control.deadline = Some(self.clock.monotonic_now() + self.grace());
             grace = Some(ControlGrace {
                 computer: entry.computer,
                 bot: entry.bot,
@@ -1328,7 +1325,11 @@ pub(crate) async fn resume_if_free(resume: ControlResume<'_>, run: Id) -> Option
                     "cannot read a waiting run's state; retrying"
                 );
                 let wait = waits.next().unwrap_or(RESUME_FREE_MAX_BACKOFF);
-                tokio::time::sleep(resume.screens.scale_resume_free_wait(wait)).await;
+                resume
+                    .screens
+                    .clock()
+                    .sleep(resume.screens.scale_resume_free_wait(wait))
+                    .await;
                 continue;
             }
         };
@@ -1368,7 +1369,11 @@ pub(crate) async fn resume_if_free(resume: ControlResume<'_>, run: Id) -> Option
                     "cannot record a run's resume; retrying"
                 );
                 let wait = waits.next().unwrap_or(RESUME_FREE_MAX_BACKOFF);
-                tokio::time::sleep(resume.screens.scale_resume_free_wait(wait)).await;
+                resume
+                    .screens
+                    .clock()
+                    .sleep(resume.screens.scale_resume_free_wait(wait))
+                    .await;
             }
         }
     }
@@ -1474,16 +1479,19 @@ async fn wait_out_grace<S: ScreenHost + 'static>(
             active.screens().grace_expiry_backoff()
         });
     'grace: loop {
-        let deadline = match server.upgrade() {
-            Some(server) => server.screens().grace_deadline(grace.computer, grace.bot),
+        let (deadline, clock) = match server.upgrade() {
+            Some(server) => (
+                server.screens().grace_deadline(grace.computer, grace.bot),
+                Arc::clone(server.screens().clock()),
+            ),
             None => return,
         };
         let Some(deadline) = deadline else {
             return;
         };
-        let now = std::time::Instant::now();
-        if let Some(wait) = deadline.checked_duration_since(now) {
-            tokio::time::sleep(wait).await;
+        let now = clock.monotonic_now();
+        if deadline > now {
+            clock.sleep_until_monotonic(deadline).await;
         }
         loop {
             // Each attempt upgrades the timer's weak reference, so the timer
@@ -1502,7 +1510,7 @@ async fn wait_out_grace<S: ScreenHost + 'static>(
                 // next process to recover.
                 return;
             };
-            let now = std::time::Instant::now();
+            let now = active.screens().clock().monotonic_now();
             let Some(change) =
                 active
                     .screens()
@@ -1535,8 +1543,9 @@ async fn wait_out_grace<S: ScreenHost + 'static>(
                     eprintln!(
                         "neha: cannot plan an ended screen grace; the screen stays held until the record takes it: {error}"
                     );
+                    let clock = Arc::clone(active.screens().clock());
                     drop(active);
-                    tokio::time::sleep(backoff).await;
+                    clock.sleep(backoff).await;
                     backoff = backoff.saturating_mul(2).min(max_backoff);
                     continue;
                 }
@@ -1563,8 +1572,9 @@ async fn wait_out_grace<S: ScreenHost + 'static>(
                     eprintln!(
                         "neha: cannot record an ended screen grace; the screen stays held until the record takes it: {error}"
                     );
+                    let clock = Arc::clone(active.screens().clock());
                     drop(active);
-                    tokio::time::sleep(backoff).await;
+                    clock.sleep(backoff).await;
                     backoff = backoff.saturating_mul(2).min(max_backoff);
                     // The retry re-reads the lease under the guard: a release or
                     // a reconnection in between ends its work here.

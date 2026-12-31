@@ -1145,15 +1145,36 @@ async fn active_run_ignores_a_finished_pump() {
 
 #[tokio::test]
 async fn retry_wait_stops_on_the_stop_signal() {
+    let clock = std::sync::Arc::new(neha_record::clock::ManualClock::default());
     let (stop_tx, mut stop) = tokio::sync::watch::channel(false);
     let wake = tokio::sync::Notify::new();
-    let mut backoff = super::RetryBackoff::new(super::FAST_RETRY_DELAYS_FOR_TEST);
+    let mut backoff = super::RetryBackoff::new(
+        std::sync::Arc::clone(&clock) as std::sync::Arc<dyn neha_record::clock::Clock>,
+        super::DEFAULT_RETRY_DELAYS,
+    );
     let stopper = tokio::spawn(async move {
         tokio::task::yield_now().await;
         stop_tx.send_replace(true);
     });
     assert!(!backoff.wait(&mut stop, &wake).await);
     stopper.await.unwrap();
+}
+
+#[tokio::test]
+async fn retry_wait_wakes_when_the_clock_advances() {
+    let clock = std::sync::Arc::new(neha_record::clock::ManualClock::default());
+    let (_stop_tx, mut stop) = tokio::sync::watch::channel(false);
+    let wake = tokio::sync::Notify::new();
+    let mut backoff = super::RetryBackoff::new(
+        std::sync::Arc::clone(&clock) as std::sync::Arc<dyn neha_record::clock::Clock>,
+        super::DEFAULT_RETRY_DELAYS,
+    );
+    let before = clock.registrations();
+    let (retried, ()) = tokio::join!(backoff.wait(&mut stop, &wake), async {
+        clock.wait_for_registrations(before + 1).await;
+        clock.advance(super::DEFAULT_RETRY_DELAYS[0]);
+    });
+    assert!(retried);
 }
 
 #[tokio::test]
@@ -1164,10 +1185,10 @@ async fn a_failed_start_retry_releases_the_drain_gate_before_waiting() {
     let (stop_tx, stop_rx) = tokio::sync::watch::channel(false);
     let mut stop = stop_rx;
     let wake = tokio::sync::Notify::new();
-    let mut backoff = super::RetryBackoff::new(super::FAST_RETRY_DELAYS_FOR_TEST);
+    let mut backoff = queue.retry_backoff();
     // Use the longest retry delay so the gate release is observable
     // before the backoff ends.
-    for _ in 0..super::FAST_RETRY_DELAYS_FOR_TEST.len() {
+    for _ in 0..super::DEFAULT_RETRY_DELAYS.len() {
         backoff.next_delay();
     }
     let waiting = super::wait_for_start_retry(&mut backoff, &mut stop, &wake, work);

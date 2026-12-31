@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use neha::clock::{Clock, ClockExt as _};
 use neha::computer::{
     APP_AUTH_CAPABILITY, CODING_CONVERSATION_CAPABILITY, COMPUTER_MCP_CAPABILITY,
     REMOTE_UPDATE_CAPABILITY, ResolvedAppTarget,
@@ -68,7 +69,11 @@ impl RegistryState {
 
     /// Computes one Computer's update info and settles any expired update
     /// timeout, returning `(info, settled_now)` under the single registry lock.
-    fn compute_update_info(&mut self, computer: Id) -> (Option<ComputerUpdateInfo>, bool) {
+    fn compute_update_info(
+        &mut self,
+        computer: Id,
+        now: Instant,
+    ) -> (Option<ComputerUpdateInfo>, bool) {
         let channel = if let Some(link) = self.links.get(&computer) {
             Some(full_update_info(
                 &link.metadata,
@@ -85,7 +90,7 @@ impl RegistryState {
         let settled_now = self
             .updates
             .get_mut(&computer)
-            .is_some_and(settle_if_timed_out);
+            .is_some_and(|tracked| settle_if_timed_out(tracked, now));
         let Some(tracked) = self.updates.get(&computer).cloned() else {
             return (channel, settled_now);
         };
@@ -145,6 +150,8 @@ pub struct ComputerLinks {
     revocations: tokio::sync::Mutex<()>,
     /// The Space-wide request counter; every request on every channel uses it.
     next_id: Arc<AtomicU64>,
+    /// The clock used for update progress timeouts, MCP cooldowns, and link timeouts.
+    clock: Arc<dyn Clock>,
     /// Shared per-Space frame-send timeout (ms).
     frame_timeout_ms: Arc<AtomicU64>,
     /// Per-Space Hosted screen-size acknowledgement timeout (ms).
@@ -191,6 +198,12 @@ impl ComputerLinks {
     /// Builds a Space with no connected Computer.
     #[must_use]
     pub fn new() -> Self {
+        Self::with_clock(Arc::new(crate::clock::SystemClock))
+    }
+
+    /// Builds a Space with no connected Computer using `clock`.
+    #[must_use]
+    pub fn with_clock(clock: Arc<dyn Clock>) -> Self {
         Self {
             state: Mutex::new(RegistryState::default()),
             changes: tokio::sync::broadcast::Sender::new(512),
@@ -199,6 +212,7 @@ impl ComputerLinks {
             hosted_workers: false,
             revocations: tokio::sync::Mutex::new(()),
             next_id: Arc::new(AtomicU64::new(1)),
+            clock,
             frame_timeout_ms: Arc::new(AtomicU64::new(
                 u64::try_from(FRAME_TIMEOUT.as_millis()).unwrap_or(u64::MAX),
             )),
@@ -214,6 +228,12 @@ impl ComputerLinks {
             ),
             process_session_sweep_interval: watch::channel(PROCESS_SESSION_SWEEP_INTERVAL).0,
         }
+    }
+
+    /// Returns this Space's clock.
+    #[must_use]
+    pub fn clock(&self) -> &Arc<dyn Clock> {
+        &self.clock
     }
 
     /// Returns this Space's frame-send timeout.
@@ -273,9 +293,15 @@ impl ComputerLinks {
     /// Builds a Space whose Hosted Computers are worker-backed.
     #[must_use]
     pub fn with_hosted_workers() -> Self {
+        Self::with_hosted_workers_and_clock(Arc::new(crate::clock::SystemClock))
+    }
+
+    /// Builds a Space whose Hosted Computers are worker-backed using `clock`.
+    #[must_use]
+    pub fn with_hosted_workers_and_clock(clock: Arc<dyn Clock>) -> Self {
         Self {
             hosted_workers: true,
-            ..Self::new()
+            ..Self::with_clock(clock)
         }
     }
 
@@ -916,11 +942,12 @@ impl ComputerLinks {
     /// details.
     #[must_use]
     pub fn update_info(&self, computer: Id) -> Option<ComputerUpdateInfo> {
+        let now = self.clock.monotonic_now();
         let (info, settled_now) = self
             .state
             .lock()
             .expect("computer links lock")
-            .compute_update_info(computer);
+            .compute_update_info(computer, now);
         if settled_now {
             self.notify_change(computer);
         }
@@ -935,9 +962,10 @@ impl ComputerLinks {
     /// Computer that falls back to the same target is not announced twice;
     /// revoking or deleting the Computer clears its keys.
     pub(crate) fn claim_update_notice(&self, computer: Id) -> Option<(String, Option<String>)> {
+        let now = self.clock.monotonic_now();
         let (claimed, settled_now) = {
             let mut state = self.state.lock().expect("computer links lock");
-            let (info, settled_now) = state.compute_update_info(computer);
+            let (info, settled_now) = state.compute_update_info(computer, now);
             let claimed = info.and_then(|info| {
                 if info.status != ComputerUpdateStatus::UpdateRequired {
                     return None;
@@ -1051,7 +1079,7 @@ impl ComputerLinks {
             {
                 return Err(UpdateDispatchRefusal::InFlight);
             }
-            let now = Instant::now();
+            let now = self.clock.monotonic_now();
             let previous = state.updates.insert(
                 computer,
                 TrackedUpdate {
@@ -1125,7 +1153,7 @@ impl ComputerLinks {
                     }
                     tracked.handed_off = handed_off;
                     tracked.progress = progress;
-                    tracked.last_progress_at = Instant::now();
+                    tracked.last_progress_at = self.clock.monotonic_now();
                 }
                 Some(_other) => return false,
                 None => {
@@ -1136,14 +1164,15 @@ impl ComputerLinks {
                         return false;
                     }
                     let (target_version, target_build_id) = space_target();
+                    let now = self.clock.monotonic_now();
                     state.updates.insert(
                         computer,
                         TrackedUpdate {
                             request_id: request_id.to_owned(),
                             target_version,
                             target_build_id,
-                            started_at: Instant::now(),
-                            last_progress_at: Instant::now(),
+                            started_at: now,
+                            last_progress_at: now,
                             progress,
                             desktop_app: false,
                             handed_off: false,
@@ -1163,12 +1192,13 @@ impl ComputerLinks {
     /// it: the engine may still be working through its bounded warmup, idle,
     /// and download path before it reconnects.
     pub(crate) fn tracked_update(&self, computer: Id) -> Option<TrackedUpdate> {
+        let now = self.clock.monotonic_now();
         let (tracked, settled_now) = {
             let mut state = self.state.lock().expect("computer links lock");
             let settled_now = state
                 .updates
                 .get_mut(&computer)
-                .is_some_and(settle_if_timed_out);
+                .is_some_and(|tracked| settle_if_timed_out(tracked, now));
             (state.updates.get(&computer).cloned(), settled_now)
         };
         if settled_now {
@@ -1183,12 +1213,15 @@ impl ComputerLinks {
     /// Called periodically by the scheduler so `Ask`-policy Computers also
     /// surface expired updates without waiting for a manual page refresh.
     pub(crate) fn sweep_update_timeouts(&self) {
+        let now = self.clock.monotonic_now();
         let settled: Vec<Id> = {
             let mut state = self.state.lock().expect("computer links lock");
             state
                 .updates
                 .iter_mut()
-                .filter_map(|(&computer, tracked)| settle_if_timed_out(tracked).then_some(computer))
+                .filter_map(|(&computer, tracked)| {
+                    settle_if_timed_out(tracked, now).then_some(computer)
+                })
                 .collect()
         };
         for computer in settled {
@@ -1294,6 +1327,7 @@ impl ComputerLinks {
             screen,
             Arc::clone(&self.next_id),
             Arc::clone(&self.frame_timeout_ms),
+            Arc::clone(&self.clock),
             metadata,
         ));
         let info = full_update_info(&link.metadata, link.channel_version(), link.capabilities());
@@ -1452,7 +1486,9 @@ impl ComputerLinks {
         if let Some(maintenance) = maintenance {
             let mut stopped = maintenance.writer_stopped_signal();
             maintenance.close();
-            if tokio::time::timeout(frame_timeout, stopped.wait_for(|stopped| *stopped))
+            if self
+                .clock
+                .timeout(frame_timeout, stopped.wait_for(|stopped| *stopped))
                 .await
                 .is_err()
             {
@@ -1476,7 +1512,9 @@ impl ComputerLinks {
         self.notify_channel_change(computer);
         let mut stopped = link.writer_stopped_signal();
         link.close();
-        if tokio::time::timeout(frame_timeout, stopped.wait_for(|stopped| *stopped))
+        if self
+            .clock
+            .timeout(frame_timeout, stopped.wait_for(|stopped| *stopped))
             .await
             .is_err()
         {
@@ -1484,7 +1522,9 @@ impl ComputerLinks {
             // connection handler owns its join and marks completion only after
             // the writer is gone, so wait for that same completion.
             link.abort_writer();
-            if tokio::time::timeout(frame_timeout, stopped.wait_for(|stopped| *stopped))
+            if self
+                .clock
+                .timeout(frame_timeout, stopped.wait_for(|stopped| *stopped))
                 .await
                 .is_err()
             {

@@ -181,6 +181,9 @@ pub struct DeploymentRuntime {
     pub(crate) host_router: std::sync::RwLock<Option<Router>>,
     /// Per-deployment channel manager and endpoint configuration.
     pub(crate) channel_config: crate::channel::ChannelRuntimeConfig,
+    /// The clock opened Spaces read for expiry, presence, token lifetimes,
+    /// compute metering, and background backoff.
+    pub(crate) clock: Arc<dyn neha::clock::Clock>,
     /// Test-only pauses and holds scoped to this runtime.
     #[cfg(any(test, feature = "test-support"))]
     pub(crate) barriers: Arc<DeploymentTestBarriers>,
@@ -1930,6 +1933,7 @@ impl DeploymentRuntime {
             gateway_url: std::sync::OnceLock::new(),
             host_router: std::sync::RwLock::new(None),
             channel_config: crate::channel::ChannelRuntimeConfig::for_test(),
+            clock: Arc::new(neha_net::clock::SystemClock),
             #[cfg(any(test, feature = "test-support"))]
             barriers: Arc::new(DeploymentTestBarriers::default()),
             #[cfg(any(test, feature = "test-support"))]
@@ -2024,6 +2028,29 @@ impl DeploymentRuntime {
         Self::start_for_test_inner(config, listener, deployment, None, None).await
     }
 
+    /// Starts a real Hosting listener with an explicit clock propagated to
+    /// opened Spaces, for deterministic timing tests.
+    #[cfg(test)]
+    pub(crate) async fn start_for_test_with_clock(
+        config: Config,
+        listener: TcpListener,
+        deployment: neha_space::config::DeploymentMode,
+        clock: Arc<dyn neha::clock::Clock>,
+    ) -> Result<RunningHosting, HostingError> {
+        Self::start_for_test_inner_with_options(
+            config,
+            listener,
+            deployment,
+            None,
+            None,
+            None,
+            crate::channel::ChannelRuntimeConfig::for_test(),
+            false,
+            clock,
+        )
+        .await
+    }
+
     /// Starts a real Hosting listener with an injected Local default Space
     /// name, as `neha serve` does from the computer's own name.
     #[cfg(test)]
@@ -2071,6 +2098,7 @@ impl DeploymentRuntime {
             None,
             crate::channel::ChannelRuntimeConfig::for_test(),
             true,
+            Arc::new(neha_net::clock::SystemClock),
         )
         .await
     }
@@ -2134,6 +2162,7 @@ impl DeploymentRuntime {
             client_downloads,
             channel_config,
             false,
+            Arc::new(neha_net::clock::SystemClock),
         )
         .await
     }
@@ -2149,6 +2178,7 @@ impl DeploymentRuntime {
         client_downloads: Option<neha_host::client_downloads::ClientDownloads>,
         channel_config: crate::channel::ChannelRuntimeConfig,
         allow_private_endpoints: bool,
+        clock: Arc<dyn neha::clock::Clock>,
     ) -> Result<RunningHosting, HostingError> {
         let normalized_domain = config.domain.trim_end_matches('.').to_ascii_lowercase();
         let workers =
@@ -2189,6 +2219,7 @@ impl DeploymentRuntime {
             RuntimeTimers::FOR_TEST,
             client_downloads,
             channel_config,
+            clock,
         )
         .await
     }
@@ -2229,6 +2260,7 @@ impl DeploymentRuntime {
             timers,
             None,
             crate::channel::ChannelRuntimeConfig::production(),
+            Arc::new(neha_net::clock::SystemClock),
         )
         .await
     }
@@ -2247,6 +2279,7 @@ impl DeploymentRuntime {
         timers: RuntimeTimers,
         client_downloads: Option<neha_host::client_downloads::ClientDownloads>,
         channel_config: crate::channel::ChannelRuntimeConfig,
+        clock: Arc<dyn neha::clock::Clock>,
     ) -> Result<RunningHosting, HostingError> {
         let deployment = plan.deployment;
         if !deployment.is_cluster() && role != Role::All {
@@ -2556,6 +2589,7 @@ impl DeploymentRuntime {
             gateway_url,
             host_router: std::sync::RwLock::new(None),
             channel_config,
+            clock,
             #[cfg(any(test, feature = "test-support"))]
             barriers: Arc::new(DeploymentTestBarriers::default()),
             #[cfg(any(test, feature = "test-support"))]
@@ -3130,6 +3164,7 @@ impl DeploymentRuntime {
             gateway_url: std::sync::OnceLock::new(),
             host_router: std::sync::RwLock::new(None),
             channel_config,
+            clock: Arc::new(neha_net::clock::SystemClock),
             #[cfg(any(test, feature = "test-support"))]
             barriers: Arc::new(DeploymentTestBarriers::default()),
             #[cfg(any(test, feature = "test-support"))]

@@ -26,6 +26,7 @@ use std::cmp::Ordering;
 use std::collections::HashSet;
 use std::time::{Duration, Instant};
 
+use neha::clock::Clock;
 use neha::cluster::transfer::ArchiveMetadata;
 use neha::diagnostics::scrub_error;
 use neha::id::Id;
@@ -168,7 +169,8 @@ pub(crate) async fn retry_orphan_deletes(server: &SpaceServer, runtime: &WorkerR
         }
     };
     let referenced = archive_referenced_keys(&rows);
-    let now = Timestamp::now().as_microseconds();
+    let clock = server.plane.clock();
+    let now = now_micros(clock.as_ref());
     let keys: Vec<_> = {
         let memory = runtime.archive_memory();
         memory
@@ -209,7 +211,7 @@ pub(crate) async fn retry_orphan_deletes(server: &SpaceServer, runtime: &WorkerR
                     .retain(|entry| entry.key != key);
             }
             Err(error) => {
-                let now = Timestamp::now().as_microseconds();
+                let now = now_micros(clock.as_ref());
                 let mut memory = runtime.archive_memory();
                 if let Some(entry) = memory
                     .orphan_objects
@@ -283,32 +285,35 @@ fn outcome(
     }
 }
 
-fn now_micros() -> i64 {
-    Timestamp::now().as_microseconds()
+fn now_micros(clock: &dyn Clock) -> i64 {
+    clock.now().as_microseconds()
 }
 
 /// Whether `budget` has elapsed since a wall-clock microsecond start.
-fn elapsed(start_micros: i64, budget: Duration) -> bool {
+fn elapsed(clock: &dyn Clock, start_micros: i64, budget: Duration) -> bool {
     let budget = i64::try_from(budget.as_micros()).unwrap_or(i64::MAX);
-    now_micros() >= start_micros.saturating_add(budget)
+    now_micros(clock) >= start_micros.saturating_add(budget)
 }
 
 /// A wall-clock instant `delay` from now.
-fn retry_at(delay: Duration) -> Timestamp {
+fn retry_at(clock: &dyn Clock, delay: Duration) -> Timestamp {
     let delay = i64::try_from(delay.as_micros()).unwrap_or(i64::MAX);
-    Timestamp::from_microseconds(now_micros().saturating_add(delay)).unwrap_or_else(Timestamp::now)
+    Timestamp::from_microseconds(now_micros(clock).saturating_add(delay))
+        .unwrap_or_else(|| clock.now())
 }
 
-fn retry_blocked(retry_after: Option<Timestamp>) -> bool {
-    retry_after.is_some_and(|retry| Timestamp::now() < retry)
+fn retry_blocked(clock: &dyn Clock, retry_after: Option<Timestamp>) -> bool {
+    retry_after.is_some_and(|retry| clock.now() < retry)
 }
 
 /// Whether the manager may poll one transfer status now.
-fn poll_due(run: &crate::workers::TransferRun, interval: Duration) -> bool {
-    run.last_poll.is_none_or(|last| last.elapsed() >= interval)
+fn poll_due(clock: &dyn Clock, run: &crate::workers::TransferRun, interval: Duration) -> bool {
+    run.last_poll
+        .is_none_or(|last| clock.monotonic_now().saturating_duration_since(last) >= interval)
 }
 
 fn mark_polled(
+    clock: &dyn Clock,
     runtime: &WorkerRuntime,
     computer: Id,
     generation: Option<i64>,
@@ -316,7 +321,7 @@ fn mark_polled(
 ) -> crate::workers::TransferRun {
     let mut memory = runtime.archive_memory();
     let run = memory.runs.entry(computer).or_default();
-    run.last_poll = Some(Instant::now());
+    run.last_poll = Some(clock.monotonic_now());
     if let Some(generation) = generation {
         if restore {
             run.restore_generation = Some(generation);
@@ -460,8 +465,9 @@ async fn active_tick(
     if !policy.is_active() || runtime.always_on() {
         return None;
     }
+    let clock = server.plane.clock().as_ref();
     let due = row.archive_due_at(policy.idle_days)?;
-    if due.as_microseconds() > now_micros() {
+    if due.as_microseconds() > now_micros(clock) {
         return None;
     }
     if (tick.running && !tick.reconcile_pending)
@@ -492,7 +498,7 @@ async fn active_tick(
     // idle clock (active last_awake_at = now) instead of polling in a storm;
     // the next archive attempt waits for the next idle window, a Wake, or a
     // Bot assignment.
-    let deferred = now_micros();
+    let deferred = now_micros(clock);
     match runtime.workspace_archive_status(computer).await {
         TransferStatusOutcome::Missing => {
             let error = defer_active_archive(server, runtime, computer, deferred)
@@ -573,7 +579,7 @@ async fn active_tick(
         ));
     }
 
-    let now = now_micros();
+    let now = now_micros(clock);
     let next_generation = row.archive_generation.saturating_add(1).max(1);
     let nonce = runtime.new_workspace_archive_nonce();
     let key = workspace_archive_key(
@@ -686,7 +692,13 @@ async fn start_archive_job(
         .await;
     match result {
         TransferPostOutcome::Accepted => {
-            mark_polled(runtime, computer, Some(generation), false);
+            mark_polled(
+                server.plane.clock().as_ref(),
+                runtime,
+                computer,
+                Some(generation),
+                false,
+            );
             outcome(
                 computer,
                 if demanded(server, runtime, computer) {
@@ -767,7 +779,8 @@ async fn advance_archive(
             error,
         )
     };
-    if elapsed(run.started_at, timing.archive_timeout) {
+    let clock = server.plane.clock().as_ref();
+    if elapsed(clock, run.started_at, timing.archive_timeout) {
         return fail_archive(
             server,
             runtime,
@@ -801,10 +814,10 @@ async fn advance_archive(
             }
         }
     }
-    if !poll_due(&run, timing.poll) {
+    if !poll_due(clock, &run, timing.poll) {
         return waiting(None);
     }
-    mark_polled(runtime, computer, Some(generation), false);
+    mark_polled(clock, runtime, computer, Some(generation), false);
     match runtime.workspace_archive_status(computer).await {
         TransferStatusOutcome::Missing => {
             if verified {
@@ -934,7 +947,14 @@ async fn cancel_for_wake(
     row: &WorkspaceArchiveRow,
 ) -> Option<String> {
     let computer = row.computer_id;
-    let result = roll_back_archive_attempt(server, runtime, computer, row, now_micros()).await;
+    let result = roll_back_archive_attempt(
+        server,
+        runtime,
+        computer,
+        row,
+        now_micros(server.plane.clock().as_ref()),
+    )
+    .await;
     if matches!(result, Ok(true)) {
         tracing::info!(
             target: "neha::worker",
@@ -1011,7 +1031,8 @@ async fn complete_verified_archive(
     stopped: bool,
 ) -> ComputerTickOutcome {
     let computer = tick.computer;
-    let now = now_micros();
+    let clock = server.plane.clock().as_ref();
+    let now = now_micros(clock);
     let generation = row.archive_generation;
     let (Some(key), Some(sha256), Some(bytes)) =
         (row.object_key.clone(), row.sha256.clone(), row.bytes)
@@ -1093,7 +1114,7 @@ async fn complete_verified_archive(
         let run = memory.runs.entry(computer).or_default();
         run.pending_cleanup = true;
         if run.cleanup_pending_since.is_none() {
-            run.cleanup_pending_since = Some(now_micros());
+            run.cleanup_pending_since = Some(now_micros(clock));
         }
         tracing::warn!(
             target: "neha::worker",
@@ -1133,8 +1154,14 @@ async fn fail_archive(
     reason: String,
 ) -> ComputerTickOutcome {
     let computer = tick.computer;
-    if let Err(message) =
-        roll_back_archive_attempt(server, runtime, computer, row, now_micros()).await
+    if let Err(message) = roll_back_archive_attempt(
+        server,
+        runtime,
+        computer,
+        row,
+        now_micros(server.plane.clock().as_ref()),
+    )
+    .await
     {
         return outcome(
             computer,
@@ -1235,7 +1262,8 @@ async fn archived_tick(
         .get(&computer)
         .cloned()
         .unwrap_or_default();
-    if retry_blocked(run.retry_after) {
+    let clock = server.plane.clock().as_ref();
+    if retry_blocked(clock, run.retry_after) {
         return outcome(
             computer,
             WorkerPhase::Asleep,
@@ -1246,7 +1274,7 @@ async fn archived_tick(
             None,
         );
     }
-    let now = now_micros();
+    let now = now_micros(clock);
     match server
         .store
         .archives()
@@ -1305,6 +1333,7 @@ async fn advance_restore(
     row: WorkspaceArchiveRow,
 ) -> ComputerTickOutcome {
     let computer = tick.computer;
+    let clock = server.plane.clock().as_ref();
     let timing = runtime.config.workspace_archive;
     let generation = row.archive_generation;
     let run = {
@@ -1314,18 +1343,18 @@ async fn advance_restore(
             run.started_at = if run.started_at == 0 {
                 row.updated_at
             } else {
-                now_micros()
+                now_micros(clock)
             };
             run.restore_generation = Some(generation);
             run.last_poll = None;
             run.restore_timeout_reported = false;
         }
         if run.started_at == 0 {
-            run.started_at = now_micros();
+            run.started_at = now_micros(clock);
         }
         run.clone()
     };
-    let timed_out = elapsed(run.started_at, timing.restore_timeout);
+    let timed_out = elapsed(clock, run.started_at, timing.restore_timeout);
     let timeout_reported_before = run.restore_timeout_reported;
     let first_timeout = timed_out && !timeout_reported_before;
     let restoring_outcome = |error: Option<String>| {
@@ -1355,10 +1384,10 @@ async fn advance_restore(
     // when the poll interval has not elapsed; later timeout ticks retry the
     // cleanup on the ordinary poll cadence until the Supervisor releases the
     // delete or the Job reaches a terminal state.
-    if !poll_due(&run, timing.poll) && !first_timeout {
+    if !poll_due(clock, &run, timing.poll) && !first_timeout {
         return restoring_outcome(None);
     }
-    mark_polled(runtime, computer, Some(generation), true);
+    mark_polled(clock, runtime, computer, Some(generation), true);
     match runtime.workspace_restore_status(computer).await {
         TransferStatusOutcome::Status(status) if status.generation == generation as u64 => {
             match status.state {
@@ -1516,7 +1545,13 @@ async fn start_restore(
         .await;
     match result {
         TransferPostOutcome::Accepted => {
-            mark_polled(runtime, computer, Some(generation), true);
+            mark_polled(
+                server.plane.clock().as_ref(),
+                runtime,
+                computer,
+                Some(generation),
+                true,
+            );
             restoring_outcome(None)
         }
         TransferPostOutcome::Missing => {
@@ -1569,7 +1604,7 @@ async fn complete_restore(
     row: &WorkspaceArchiveRow,
 ) -> ComputerTickOutcome {
     let computer = tick.computer;
-    let now = now_micros();
+    let now = now_micros(server.plane.clock().as_ref());
     let restored_archive_key = row.object_key.clone();
     match server
         .store
@@ -1657,7 +1692,8 @@ async fn abort_restore(
     force_backoff: Option<Duration>,
 ) -> ComputerTickOutcome {
     let computer = tick.computer;
-    let now = now_micros();
+    let clock = server.plane.clock().as_ref();
+    let now = now_micros(clock);
     let timing = runtime.config.workspace_archive;
     let archived = match server
         .store
@@ -1712,10 +1748,10 @@ async fn abort_restore(
     let exhausted = run.failures >= timing.restore_max_attempts.max(1);
     if let Some(delay) = force_backoff {
         run.failures = 0;
-        run.retry_after = Some(retry_at(delay));
+        run.retry_after = Some(retry_at(clock, delay));
     } else if exhausted {
         run.failures = 0;
-        run.retry_after = Some(retry_at(timing.restore_retry));
+        run.retry_after = Some(retry_at(clock, timing.restore_retry));
     } else {
         run.retry_after = None;
     }
@@ -1887,7 +1923,7 @@ pub(crate) async fn cleanup_archived_on_startup(server: &SpaceServer, runtime: &
                 let run = memory.runs.entry(computer).or_default();
                 run.pending_cleanup = true;
                 if run.cleanup_pending_since.is_none() {
-                    run.cleanup_pending_since = Some(now_micros());
+                    run.cleanup_pending_since = Some(now_micros(server.plane.clock().as_ref()));
                 }
             }
         }
@@ -1916,7 +1952,7 @@ pub(crate) async fn sweep_orphans(server: &SpaceServer, runtime: &WorkerRuntime)
     // in-flight or archived object. The waterline is the instant this ledger
     // snapshot starts: every object created after it (a new owner's archive)
     // is skipped for at least the clock margin.
-    let snapshot_started_at = now_micros();
+    let snapshot_started_at = now_micros(server.plane.clock().as_ref());
     let rows = match server.store.archives().computer_workspace_archives().await {
         Ok(rows) => rows,
         Err(error) => {

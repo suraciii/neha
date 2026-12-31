@@ -201,6 +201,11 @@ impl Expiry {
         Arc::clone(&self.clock)
     }
 
+    /// Borrows the underlying clock handle without cloning the `Arc`.
+    pub fn clock_ref(&self) -> &Arc<dyn Clock> {
+        &self.clock
+    }
+
     /// Returns the deadline a request made now carries.
     ///
     /// Delegates to [`WaitExpiryPolicy::for_run`] so one authoritative policy
@@ -458,6 +463,13 @@ mod tests {
         }
 
         fn sleep_until(&self, _at: Timestamp) -> futures_util::future::BoxFuture<'static, ()> {
+            Box::pin(async {})
+        }
+
+        fn sleep_until_monotonic(
+            &self,
+            _at: std::time::Instant,
+        ) -> futures_util::future::BoxFuture<'static, ()> {
             Box::pin(async {})
         }
     }

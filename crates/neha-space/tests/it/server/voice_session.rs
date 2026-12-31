@@ -27,6 +27,7 @@ use neha::surface::{
 };
 use neha::usage::{ModelPricing, RealtimePricing, UsageCallKind};
 use neha_record::billing::UsageRecordRow;
+use neha_space::test_support::expiry::{Clock as _, ManualClock};
 use tokio::net::TcpListener;
 use tokio::sync::Notify;
 use tokio_tungstenite::tungstenite::client::IntoClientRequest;
@@ -226,6 +227,7 @@ struct DialogScript {
     /// final `response.done`.
     pauses: Arc<Mutex<VecDeque<DialogPause>>>,
     sessions: Arc<AtomicUsize>,
+    opened_sessions: Arc<AtomicUsize>,
     updates: Arc<Mutex<Vec<Value>>>,
     appends: Arc<AtomicUsize>,
     truncates: Arc<Mutex<Vec<Value>>>,
@@ -657,6 +659,15 @@ impl FakeUpstream {
             .lock()
             .unwrap()
             .sessions
+            .load(Ordering::SeqCst)
+    }
+
+    fn dialog_opened_sessions(&self) -> usize {
+        self.state
+            .dialog
+            .lock()
+            .unwrap()
+            .opened_sessions
             .load(Ordering::SeqCst)
     }
 
@@ -1869,6 +1880,7 @@ async fn send_dialog_response_body(
 async fn dialog_session(mut socket: WebSocket, state: Arc<Upstream>, dialect: DialogDialect) {
     let (turns, mut responses, delay_created, delay_updated, defer_late) = {
         let dialog = state.dialog.lock().unwrap();
+        dialog.opened_sessions.fetch_add(1, Ordering::SeqCst);
         (
             dialog.turns.clone(),
             dialog.responses.clone(),
@@ -2621,6 +2633,22 @@ async fn native_fixture() -> Fixture {
     fixture
 }
 
+/// Starts a hosted Space with a deterministic [`ManualClock`] and
+/// `gpt-realtime` available to the native Talker.
+async fn native_fixture_with_clock() -> (Fixture, Arc<ManualClock>) {
+    let (mut fixture, clock) = fixture_with_clock(&["whisper-1"], &["tts-1"]).await;
+    set_voice_live_talker(&mut fixture.socket, Some(true)).await;
+    add_speech_models_priced(
+        &mut fixture.socket,
+        &fixture.upstream.base_url,
+        &["gpt-realtime"],
+        realtime_pricing(),
+        false,
+    )
+    .await;
+    (fixture, clock)
+}
+
 /// Starts a hosted Space whose only realtime dialog Model is a Qwen-Omni one.
 async fn native_qwen_fixture() -> Fixture {
     let mut fixture = fixture(&["whisper-1"], &["tts-1"]).await;
@@ -3229,10 +3257,72 @@ async fn set_voice_realtime(socket: &mut Socket, enabled: Option<bool>) {
     .await;
 }
 
+/// Starts a Space in a temporary directory using a deterministic [`ManualClock`].
+async fn running_with_clock() -> (tempfile::TempDir, Running, String, Arc<ManualClock>) {
+    let dir = tempfile::tempdir().unwrap();
+    let clock = Arc::new(ManualClock::default());
+    let running = neha_space::test_support::server::start_with_clock(
+        test_home(dir.path()),
+        0,
+        Arc::clone(&clock) as Arc<dyn neha_space::test_support::expiry::Clock>,
+    )
+    .await
+    .unwrap();
+    (dir, running, String::new(), clock)
+}
+
+/// Waits until `clock` has a pending monotonic deadline at or before
+/// `now + bound`, and returns the duration to advance to fire it.
+async fn wait_for_deadline_within(clock: &ManualClock, bound: Duration) -> Duration {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    loop {
+        let before = clock.registrations();
+        let now = clock.monotonic_now();
+        if let Some(next) = clock.next_monotonic_deadline()
+            && next <= now + bound
+        {
+            return next.saturating_duration_since(now);
+        }
+        tokio::time::timeout_at(deadline, clock.wait_for_registrations(before + 1))
+            .await
+            .unwrap_or_else(|_| {
+                let now = clock.monotonic_now();
+                let next = clock
+                    .next_monotonic_deadline()
+                    .map(|at| at.saturating_duration_since(now));
+                panic!(
+                    "the expected timer <= {bound:?} did not register on manual clock (sleepers={}, regs={}, next_monotonic={next:?})",
+                    clock.sleepers(),
+                    clock.registrations(),
+                )
+            });
+    }
+}
+
 /// Starts a Space whose speech Models are the ones named, with a Bot and a
 /// 1:1 Chat, every Provider at one fake upstream.
 async fn fixture(stt_models: &[&str], tts_models: &[&str]) -> Fixture {
     let (directory, running, invite) = running().await;
+    setup_fixture(directory, running, invite, stt_models, tts_models).await
+}
+
+/// Starts a Space like [`fixture`] backed by a deterministic [`ManualClock`].
+async fn fixture_with_clock(
+    stt_models: &[&str],
+    tts_models: &[&str],
+) -> (Fixture, Arc<ManualClock>) {
+    let (directory, running, invite, clock) = running_with_clock().await;
+    let fixture = setup_fixture(directory, running, invite, stt_models, tts_models).await;
+    (fixture, clock)
+}
+
+async fn setup_fixture(
+    directory: tempfile::TempDir,
+    running: Running,
+    invite: String,
+    stt_models: &[&str],
+    tts_models: &[&str],
+) -> Fixture {
     let (mut socket, token) = admin(&running, &invite).await;
     set_voice_realtime(&mut socket, Some(true)).await;
     let owner = neha_space::test_support::server::authenticated(&running, &token)
@@ -4498,7 +4588,7 @@ async fn a_continuous_handshake_failure_announces_local_vad_and_serves_manual_fa
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_stopped_speech_without_a_final_releases_its_utterance_for_barge_in() {
-    let fixture = fixture(&["gpt-4o-transcribe"], &["tts-1"]).await;
+    let (fixture, clock) = fixture_with_clock(&["gpt-4o-transcribe"], &["tts-1"]).await;
     fixture.upstream.set_reply(&[
         "This is the first sentence, and it is long enough. A second sentence follows.",
         " ",
@@ -4531,10 +4621,6 @@ async fn a_stopped_speech_without_a_final_releases_its_utterance_for_barge_in() 
             })],
         ),
     ]);
-    neha_space::test_support::server::set_voice_stt_speech_stop_tail(
-        &fixture.running,
-        Duration::from_millis(150),
-    );
     let (mut voice, ready) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
     assert_eq!(ready["server_vad"], json!(true));
     voice
@@ -4550,20 +4636,30 @@ async fn a_stopped_speech_without_a_final_releases_its_utterance_for_barge_in() 
     assert!(matches!(frame, Frame::Audio(1, _)), "{frame:?}");
 
     // A voice-activity start that stops without a Final must not hold the
-    // utterance open forever.
-    voice.send_pcm(pcm(20)).await;
-    voice.send_pcm(pcm(80)).await;
-    tokio::time::sleep(Duration::from_millis(220)).await;
-
-    // The next speech starts a real utterance while the Bot still speaks, so
-    // it barges in instead of being queued behind the phantom utterance.
-    voice.send_pcm(pcm(240)).await;
+    // utterance open forever. Send 40 ms then 80 ms so 16->24 kHz linear
+    // resampling cleanly crosses the 620 ms speech_started and 700 ms
+    // speech_stopped thresholds (while staying under 820 ms).
+    voice.send_pcm(pcm(40)).await;
     let (state, seen) = voice.until("state").await;
     assert_eq!(
         state["state"],
         json!("listening"),
         "the speech barges in: {seen:?}"
     );
+    voice.send_pcm(pcm(80)).await;
+    let wait = wait_for_deadline_within(&clock, Duration::from_secs(2)).await;
+    let before_rearm = clock.registrations();
+    clock.advance(wait);
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        clock.wait_for_registrations(before_rearm + 1),
+    )
+    .await
+    .expect("stt_timer re-armed after expiring speech-stop tail");
+
+    // After the phantom utterance's tail window expires, the next speech opens
+    // a fresh utterance cleanly instead of being queued behind the phantom one.
+    voice.send_pcm(pcm(240)).await;
     let (transcript, _) = voice.until("final_transcript").await;
     assert_eq!(transcript["text"], json!("please also check the logs"));
 
@@ -4583,7 +4679,7 @@ async fn a_stopped_speech_without_a_final_releases_its_utterance_for_barge_in() 
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_continuation_final_after_the_tail_window_dispatches_without_a_new_speech_start() {
-    let mut fixture = fixture(&["gpt-4o-transcribe"], &["tts-1"]).await;
+    let (mut fixture, clock) = fixture_with_clock(&["gpt-4o-transcribe"], &["tts-1"]).await;
     fixture
         .upstream
         .set_reply(&["A reply after the continuation."]);
@@ -4601,10 +4697,6 @@ async fn a_continuation_final_after_the_tail_window_dispatches_without_a_new_spe
             })],
         ),
     ]);
-    neha_space::test_support::server::set_voice_stt_speech_stop_tail(
-        &fixture.running,
-        Duration::from_millis(150),
-    );
     let (mut voice, ready) = open_voice(&fixture.running, &fixture.token, fixture.chat).await;
     assert_eq!(ready["server_vad"], json!(true));
 
@@ -4612,7 +4704,15 @@ async fn a_continuation_final_after_the_tail_window_dispatches_without_a_new_spe
     let (partial, _) = voice.until("partial_transcript").await;
     assert_eq!(partial["text"], json!("first partial"));
     // Let the speech-stop tail window expire before the Provider finalizes.
-    tokio::time::sleep(Duration::from_millis(220)).await;
+    let wait = wait_for_deadline_within(&clock, Duration::from_secs(2)).await;
+    let before_rearm = clock.registrations();
+    clock.advance(wait);
+    tokio::time::timeout(
+        Duration::from_secs(5),
+        clock.wait_for_registrations(before_rearm + 1),
+    )
+    .await
+    .expect("stt_timer re-armed after expiring speech-stop tail");
 
     // The voice resumes and the Provider finalizes the turn without sending
     // another speech_started.
@@ -5653,7 +5753,7 @@ async fn a_multi_select_question_is_answered_by_voice_text_alone() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_tool_that_runs_long_is_announced_as_working() {
-    let (directory, running, _invite) = running().await;
+    let (directory, running, _invite, clock) = running_with_clock().await;
     let (mut local, upstream) = local_fixture(
         &running,
         vec![
@@ -5662,10 +5762,6 @@ async fn a_tool_that_runs_long_is_announced_as_working() {
         ],
     )
     .await;
-    let _working_delay = neha_space::test_support::server::set_voice_working_delay_for_test(
-        &running,
-        Duration::from_millis(50),
-    );
     let (mut voice, _) = open_voice(&running, &local.token, local.chat).await;
 
     voice.say(600).await;
@@ -5680,6 +5776,8 @@ async fn a_tool_that_runs_long_is_announced_as_working() {
     // than the announce delay.
     let pause = neha_space::test_support::server::pause_writer_for_test(local.computer);
     allow_first_use(&mut local.socket, local.chat).await;
+    let wait = wait_for_deadline_within(&clock, Duration::from_secs(2)).await;
+    clock.advance(wait);
     let state = loop {
         let (state, seen) = voice.until("state").await;
         if state["state"] == json!("working") {
@@ -5720,7 +5818,6 @@ async fn a_tool_that_runs_long_is_announced_as_working() {
     let (speaking, _) = voice.until("speaking").await;
     assert_eq!(speaking["text"], json!("Finished the shell work."));
     voice.until("done").await;
-    drop(_working_delay);
 
     voice.close().await;
     shutdown_local(running, local).await;
@@ -5729,7 +5826,7 @@ async fn a_tool_that_runs_long_is_announced_as_working() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_long_tool_transition_and_brief_speak_the_chinese_locale() {
-    let (directory, running, _invite) = running().await;
+    let (directory, running, _invite, clock) = running_with_clock().await;
     let (mut local, upstream) = local_fixture(
         &running,
         vec![
@@ -5738,10 +5835,6 @@ async fn a_long_tool_transition_and_brief_speak_the_chinese_locale() {
         ],
     )
     .await;
-    let _working_delay = neha_space::test_support::server::set_voice_working_delay_for_test(
-        &running,
-        Duration::from_millis(50),
-    );
     let query = format!("chat={}&locale=zh-CN", local.chat);
     let (mut voice, _) = open_voice_query(&running, &local.token, &query).await;
 
@@ -5762,6 +5855,8 @@ async fn a_long_tool_transition_and_brief_speak_the_chinese_locale() {
 
     let pause = neha_space::test_support::server::pause_writer_for_test(local.computer);
     allow_first_use(&mut local.socket, local.chat).await;
+    let wait = wait_for_deadline_within(&clock, Duration::from_secs(2)).await;
+    clock.advance(wait);
     let state = loop {
         let (state, seen) = voice.until("state").await;
         if state["state"] == json!("working") {
@@ -5801,7 +5896,6 @@ async fn a_long_tool_transition_and_brief_speak_the_chinese_locale() {
     let (speaking, _) = voice.until("speaking").await;
     assert_eq!(speaking["text"], json!("Finished the shell work."));
     voice.until("done").await;
-    drop(_working_delay);
 
     voice.close().await;
     shutdown_local(running, local).await;
@@ -5810,7 +5904,7 @@ async fn a_long_tool_transition_and_brief_speak_the_chinese_locale() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_barge_in_during_a_long_tool_leaves_the_run_alive() {
-    let (directory, running, _invite) = running().await;
+    let (directory, running, _invite, clock) = running_with_clock().await;
     let (mut local, _upstream) = local_fixture(
         &running,
         vec![
@@ -5819,10 +5913,6 @@ async fn a_barge_in_during_a_long_tool_leaves_the_run_alive() {
         ],
     )
     .await;
-    let _working_delay = neha_space::test_support::server::set_voice_working_delay_for_test(
-        &running,
-        Duration::from_millis(50),
-    );
     let (mut voice, _) = open_voice(&running, &local.token, local.chat).await;
 
     voice.say(600).await;
@@ -5836,6 +5926,8 @@ async fn a_barge_in_during_a_long_tool_leaves_the_run_alive() {
 
     let pause = neha_space::test_support::server::pause_writer_for_test(local.computer);
     allow_first_use(&mut local.socket, local.chat).await;
+    let wait = wait_for_deadline_within(&clock, Duration::from_secs(2)).await;
+    clock.advance(wait);
     let state = loop {
         let (state, seen) = voice.until("state").await;
         if state["state"] == json!("working") {
@@ -5861,6 +5953,8 @@ async fn a_barge_in_during_a_long_tool_leaves_the_run_alive() {
 
     // The working state returns while the tool is still running, and this
     // turn's transition is not spoken a second time.
+    let wait = wait_for_deadline_within(&clock, Duration::from_secs(2)).await;
+    clock.advance(wait);
     let (working, _) = voice.until("state").await;
     assert_eq!(working["state"], json!("working"));
     assert_eq!(working["detail"], json!("shell"));
@@ -5892,7 +5986,6 @@ async fn a_barge_in_during_a_long_tool_leaves_the_run_alive() {
         wait_run(&mut local.socket, run).await["status"],
         json!("succeeded")
     );
-    drop(_working_delay);
 
     voice.close().await;
     shutdown_local(running, local).await;
@@ -5904,7 +5997,7 @@ async fn a_long_tool_started_after_spoken_text_still_speaks_the_transition() {
     use neha::record::EventKind;
     use neha_model_client::test_support::ScriptedReply as WireReply;
 
-    let (directory, running, _invite) = running().await;
+    let (directory, running, _invite, clock) = running_with_clock().await;
     let pre_tool_line = "Let me read that file for you.";
     // The trailing blank lets the sentence splitter complete the pre-tool
     // sentence while the reply is still streaming toward its tool call.
@@ -5925,10 +6018,6 @@ async fn a_long_tool_started_after_spoken_text_still_speaks_the_transition() {
         ],
     )
     .await;
-    let _working_delay = neha_space::test_support::server::set_voice_working_delay_for_test(
-        &running,
-        Duration::from_millis(50),
-    );
 
     let warm = run_of(&submit(&mut local.socket, local.chat, "warm up", None).await);
     allow_first_use(&mut local.socket, local.chat).await;
@@ -5982,9 +6071,10 @@ async fn a_long_tool_started_after_spoken_text_still_speaks_the_transition() {
         );
     }
     // The working timer fires while the pre-tool text is still speaking: its
-    // transition must wait for the speech to drain. A bounded wait lets the
-    // 50 ms test timer fire.
-    tokio::time::sleep(Duration::from_millis(120)).await;
+    // transition must wait for the speech to drain.
+    let wait = wait_for_deadline_within(&clock, Duration::from_secs(2)).await;
+    clock.advance(wait);
+    wait_until(|| clock.unpolled_fired() == 0).await;
     assert!(
         !upstream
             .speech_inputs()
@@ -5997,6 +6087,8 @@ async fn a_long_tool_started_after_spoken_text_still_speaks_the_transition() {
     // Releasing the speech re-arms the timer: the transition is spoken once
     // and the listener returns to working with the tool's detail.
     release_speech.notify_one();
+    let wait = wait_for_deadline_within(&clock, Duration::from_secs(2)).await;
+    clock.advance(wait);
     let (speaking, _) = voice.until("speaking").await;
     assert_eq!(speaking["text"], json!(transition));
     let seq = speaking["seq"].as_u64().expect("a sequence number") as u32;
@@ -6039,7 +6131,6 @@ async fn a_long_tool_started_after_spoken_text_still_speaks_the_transition() {
         ],
         "the reply follows the one transition"
     );
-    drop(_working_delay);
 
     voice.close().await;
     shutdown_local(running, local).await;
@@ -9366,12 +9457,8 @@ async fn native_close_records_the_final_user_turn_without_unplayed_text() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn native_slow_dialog_handshake_falls_back_to_cascade() {
-    let fixture = native_fixture().await;
+    let (fixture, clock) = native_fixture_with_clock().await;
     let running = &fixture.running;
-    neha_space::test_support::server::set_voice_native_start_budget(
-        running,
-        Duration::from_millis(250),
-    );
     let chat = fixture.chat;
     fixture
         .upstream
@@ -9379,7 +9466,13 @@ async fn native_slow_dialog_handshake_falls_back_to_cascade() {
     fixture.upstream.delay_dialog_created();
     // The Space gives the native attempt its own budget under the browser's
     // handshake timeout, then upgrades the socket on Cascade instead.
-    let (mut voice, ready) = open_voice_query(running, &fixture.token, &native_query(chat)).await;
+    let query = native_query(chat);
+    let ((mut voice, ready), ()) =
+        tokio::join!(open_voice_query(running, &fixture.token, &query), async {
+            wait_until(|| fixture.upstream.dialog_opened_sessions() >= 1).await;
+            let wait = wait_for_deadline_within(&clock, Duration::from_secs(10)).await;
+            clock.advance(wait);
+        });
     assert_eq!(ready["engine"], json!("cascade"), "{ready}");
     assert_eq!(ready["stt"], json!("whisper-1"), "{ready}");
     assert_eq!(
@@ -9397,16 +9490,18 @@ async fn native_slow_dialog_handshake_falls_back_to_cascade() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn native_slow_dialog_ready_falls_back_to_cascade() {
-    let fixture = native_fixture().await;
+    let (fixture, clock) = native_fixture_with_clock().await;
     let running = &fixture.running;
-    neha_space::test_support::server::set_voice_native_start_budget(
-        running,
-        Duration::from_millis(250),
-    );
     let chat = fixture.chat;
     fixture.upstream.set_reply(&["Cascade after slow ready."]);
     fixture.upstream.delay_dialog_updated();
-    let (mut voice, ready) = open_voice_query(running, &fixture.token, &native_query(chat)).await;
+    let query = native_query(chat);
+    let ((mut voice, ready), ()) =
+        tokio::join!(open_voice_query(running, &fixture.token, &query), async {
+            wait_until(|| fixture.upstream.dialog_sessions() >= 1).await;
+            let wait = wait_for_deadline_within(&clock, Duration::from_secs(10)).await;
+            clock.advance(wait);
+        });
     assert_eq!(ready["engine"], json!("cascade"), "{ready}");
     assert_eq!(ready["stt"], json!("whisper-1"), "{ready}");
     wait_until(|| fixture.upstream.dialog_closed_sessions() >= 1).await;
@@ -9496,10 +9591,6 @@ async fn native_exit_on_audio_end_bills_fallback_on_close_and_settled_usage_on_m
     // still bills a conservative audio-token fallback row.
     let fixture = native_fixture().await;
     let running = &fixture.running;
-    neha_space::test_support::server::set_voice_exit_usage_settle_timeout(
-        running,
-        Duration::from_millis(80),
-    );
     let chat = fixture.chat;
     let (_arrived, _release) = fixture.upstream.pause_dialog_before_response_done();
     fixture.upstream.script_dialog(
@@ -11805,6 +11896,48 @@ struct ImageWorkerVoiceFixture {
 
 async fn image_worker_voice_fixture() -> ImageWorkerVoiceFixture {
     let (directory, running, invite, tokens, supervisor_task) = worker_running().await;
+    setup_image_worker_voice_fixture(directory, running, invite, tokens, supervisor_task).await
+}
+
+async fn image_worker_voice_fixture_with_clock() -> (ImageWorkerVoiceFixture, Arc<ManualClock>) {
+    let (supervisor, tokens, supervisor_task) = worker_supervisor().await;
+    let directory = tempfile::tempdir().unwrap();
+    let clock = Arc::new(ManualClock::default());
+    let running =
+        neha_space::test_support::server::start_fast_with_worker_config_and_clock_for_test(
+            test_home(directory.path()),
+            0,
+            Some(
+                neha_space::workers::WorkerConfig::for_test(
+                    supervisor,
+                    "supervisor-secret",
+                    false,
+                    Duration::from_secs(3600),
+                )
+                .with_reconcile_interval(Duration::from_secs(60)),
+            ),
+            Arc::clone(&clock) as Arc<dyn neha_space::test_support::expiry::Clock>,
+        )
+        .await
+        .unwrap();
+    let fixture = setup_image_worker_voice_fixture(
+        directory,
+        running,
+        String::new(),
+        tokens,
+        supervisor_task,
+    )
+    .await;
+    (fixture, clock)
+}
+
+async fn setup_image_worker_voice_fixture(
+    directory: tempfile::TempDir,
+    running: Running,
+    invite: String,
+    tokens: WorkerTokens,
+    supervisor_task: tokio::task::JoinHandle<()>,
+) -> ImageWorkerVoiceFixture {
     let (mut socket, token) = admin(&running, &invite).await;
     set_voice_realtime(&mut socket, Some(true)).await;
     set_voice_live_talker(&mut socket, Some(true)).await;
@@ -12837,15 +12970,7 @@ async fn push_to_talk_live_only_stt_drop_after_early_final_fails_immediately() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn native_second_inspect_abort_while_first_armed_bills_one_screenshot() {
-    let mut fixture = image_worker_voice_fixture().await;
-    neha_space::test_support::server::set_voice_inspect_min_interval(
-        &fixture.running,
-        Duration::from_millis(80),
-    );
-    neha_space::test_support::server::set_voice_exit_usage_settle_timeout(
-        &fixture.running,
-        Duration::from_millis(80),
-    );
+    let (mut fixture, clock) = image_worker_voice_fixture_with_clock().await;
     let chat = fixture.chat;
     fixture.upstream.script_dialog(
         vec![
@@ -12903,10 +13028,10 @@ async fn native_second_inspect_abort_while_first_armed_bills_one_screenshot() {
     wait_until(|| fixture.upstream.dialog_cancels() >= 1).await;
     voice.until("state").await;
 
-    // Wait out the configured inspect cooldown, then start Turn 2's inspect_screen
+    // Advance past the inspect cooldown, then start Turn 2's inspect_screen
     // while pausing resp_2 before ResponseDone so resp_1's armed allowance stays
     // unsettled while call_2 is in flight.
-    tokio::time::sleep(Duration::from_millis(160)).await;
+    clock.advance(Duration::from_secs(2));
     let (resp2_paused, _resp2_release) = fixture
         .upstream
         .pause_dialog_after(0, DialogPausePoint::ResponseDone);
@@ -12949,15 +13074,7 @@ async fn native_second_inspect_abort_while_first_armed_bills_one_screenshot() {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn native_first_inspect_usage_preserves_second_in_flight_precheck() {
-    let mut fixture = image_worker_voice_fixture().await;
-    neha_space::test_support::server::set_voice_inspect_min_interval(
-        &fixture.running,
-        Duration::from_millis(80),
-    );
-    neha_space::test_support::server::set_voice_exit_usage_settle_timeout(
-        &fixture.running,
-        Duration::from_millis(80),
-    );
+    let (mut fixture, clock) = image_worker_voice_fixture_with_clock().await;
     let chat = fixture.chat;
     fixture.upstream.script_dialog(
         vec![
@@ -13015,11 +13132,11 @@ async fn native_first_inspect_usage_preserves_second_in_flight_precheck() {
     wait_until(|| fixture.upstream.dialog_cancels() >= 1).await;
     voice.until("state").await;
 
-    // Wait out the configured inspect cooldown, then start Turn 2's inspect_screen.
+    // Advance past the inspect cooldown, then start Turn 2's inspect_screen.
     // resp_2 delivers Usage immediately while call_2 is still waiting on the
     // worker: that Usage settles screenshot #1's armed allowance and must NOT
     // wipe call_2's unarmed precheck.
-    tokio::time::sleep(Duration::from_millis(160)).await;
+    clock.advance(Duration::from_secs(2));
     let (resp3_paused, _resp3_release) = fixture
         .upstream
         .pause_dialog_after(1, DialogPausePoint::ResponseDone);

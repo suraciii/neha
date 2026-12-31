@@ -25,8 +25,9 @@ use crate::workers::{
 use neha_record::state::RunStatus;
 
 use super::{
-    ManagerSpawn, ManagerState, ManagerTask, PassTrigger, demanded, effective_start_priority,
-    is_worker_idle, live_interactive_demand, poll_pressure_if_due, pressured_idle_windows,
+    ManagerSpawn, ManagerState, ManagerTask, PassTrigger, demanded, deterministic_jitter,
+    effective_start_priority, is_worker_idle, live_interactive_demand, poll_pressure_if_due,
+    pressure_poll_interval, pressured_idle_windows,
 };
 
 /// A projected Run with the fields the manager's demand check reads.
@@ -6649,6 +6650,50 @@ fn pressured_idle_windows_never_widen_a_short_configuration() {
         ),
         (Duration::from_secs(30), Duration::from_secs(10))
     );
+}
+
+/// Jitter and pressure-poll cadence are explicit `WorkerConfig` policies rather
+/// than compile-time `cfg(test)` splits: production configs enable both, while
+/// `WorkerConfig::for_test` disables them and lets tests opt back in.
+#[tokio::test]
+async fn worker_config_controls_jitter_and_pressure_poll_interval() {
+    let production = crate::workers::WorkerConfig::from_supervisor_url_lookup(
+        "http://127.0.0.1:9999".to_owned(),
+        |_| None,
+    )
+    .expect("production config");
+    assert_eq!(production.pressure_poll_interval, Duration::from_secs(4));
+    assert!(production.jitter_enabled);
+
+    let (supervisor, _calls, supervisor_task) = recording_supervisor().await;
+    let (_directory, server, _runtime, test_config, _computer) = manager_space(supervisor).await;
+    assert_eq!(test_config.pressure_poll_interval, Duration::ZERO);
+    assert!(!test_config.jitter_enabled);
+    assert_eq!(deterministic_jitter(false, "space-a", 1000), Duration::ZERO);
+    assert_eq!(
+        pressure_poll_interval(&server, &test_config),
+        Duration::ZERO
+    );
+
+    let jitter_a = deterministic_jitter(true, "space-a", 1000);
+    assert_eq!(jitter_a, deterministic_jitter(true, "space-a", 1000));
+    assert!(jitter_a <= Duration::from_millis(1000));
+    assert!(
+        ["space-a", "space-b", "space-c"]
+            .into_iter()
+            .any(|seed| deterministic_jitter(true, seed, 1000) > Duration::ZERO),
+        "enabled jitter spreads seeds instead of collapsing to zero"
+    );
+
+    let custom = test_config
+        .with_pressure_poll_interval(Duration::from_secs(4))
+        .with_jitter_enabled(true);
+    let interval = pressure_poll_interval(&server, &custom);
+    assert!(interval >= Duration::from_secs(4));
+    assert!(interval <= Duration::from_secs(5));
+
+    close_space(&server).await;
+    supervisor_task.abort();
 }
 
 /// Only live interactive demand (an interactive Run, a background process, a
