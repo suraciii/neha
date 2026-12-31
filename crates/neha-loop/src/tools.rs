@@ -1660,9 +1660,10 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
         TASK_FAIL => {
             let arguments: TaskArguments =
                 serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+            let reason = normalize_task_reason(arguments.reason)?;
             Ok(Call::Space(SpaceCall::Task(TaskCall::Fail {
                 task: arguments.task,
-                reason: arguments.reason,
+                reason,
             })))
         }
         AUTOMATION_CREATE => {

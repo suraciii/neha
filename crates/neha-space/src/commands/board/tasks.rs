@@ -1830,6 +1830,7 @@ pub(in crate::commands) async fn task_complete(
         transitioned.insert(task_id);
         let completed = HashSet::from([task_id]);
         let mut drafts = Vec::new();
+        let mut gate = None;
         if let (Some(run_id), Some(bot)) = (
             view.active_run,
             view.claimed_by.or_else(|| {
@@ -1843,7 +1844,7 @@ pub(in crate::commands) async fn task_complete(
                 })
             }),
         ) {
-            let _gate = context.core.runs.gate(bot).await;
+            gate = Some(context.core.runs.gate(bot).await);
             let binding_task =
                 load_managed_task(context.core.store, context.core.state, task_id, account).await?;
             let (still_bound, active) = {
@@ -1954,6 +1955,7 @@ pub(in crate::commands) async fn task_complete(
         if let Some(worker) = context.computers.worker.map(AsRef::as_ref) {
             worker.clear_deferred_wakes_for_thread(view.group, view.thread);
         }
+        drop(gate);
         drop(_group_lock);
         let queued = schedule_ready(context, group).await?;
         return Ok(Outcome {
@@ -2135,10 +2137,12 @@ pub(in crate::commands) async fn task_set_state(
             };
             return Err(ApiError::invalid_argument(message));
         }
-        if target == TaskState::Blocked && view.state == TaskState::Completed {
-            return Err(ApiError::invalid_argument(
-                "a completed Task cannot move directly to blocked",
-            ));
+        if !view.state.can_transition_to(target) {
+            return Err(ApiError::invalid_argument(format!(
+                "cannot move a {} Task to {}",
+                view.state.as_str(),
+                target.as_str()
+            )));
         }
         let result = serde_json::to_value(TaskStateResult {
             task: task_id,

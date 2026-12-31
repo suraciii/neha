@@ -2859,11 +2859,94 @@ fn task_state_changed_source_is_optional_and_serialized_when_present() {
             bot: None,
             by,
             reason: Some("line1\nline2".to_owned()),
-            source: None,
+            source: Some(super::TaskTransitionSource::Bot),
         }
         .validate()
-        .is_err()
+        .is_err(),
+        "schema 81 transitions with source set still reject multiline reasons"
     );
+
+    // Pre-81 historical events (`source: None`) may carry multiline, blank, or
+    // unbounded failure reasons and must keep decoding cleanly on replay.
+    for legacy_reason in ["line1\nline2".to_owned(), "   ".to_owned(), "x".repeat(200)] {
+        let decoded = EventKind::TaskStateChanged
+            .decode(&serde_json::json!({
+                "task": task,
+                "state": "failed",
+                "by": by,
+                "reason": legacy_reason,
+            }))
+            .expect("pre-81 TaskStateChanged without source decodes cleanly");
+        let EventData::TaskStateChanged(changed) = decoded else {
+            panic!("expected TaskStateChanged");
+        };
+        assert_eq!(changed.source, None);
+        assert_eq!(changed.reason.as_deref(), Some(legacy_reason.as_str()));
+    }
+}
+
+#[test]
+fn task_state_can_transition_to_covers_allowed_and_disallowed_edges() {
+    let all = [
+        TaskState::Draft,
+        TaskState::Waiting,
+        TaskState::Ready,
+        TaskState::Claimed,
+        TaskState::InProgress,
+        TaskState::Blocked,
+        TaskState::Completed,
+        TaskState::Failed,
+        TaskState::Canceled,
+    ];
+    for target in all {
+        assert!(
+            !TaskState::Canceled.can_transition_to(target),
+            "Canceled is terminal and rejects {target:?}"
+        );
+    }
+    for state in all {
+        if state != TaskState::Canceled {
+            assert!(
+                state.can_transition_to(state),
+                "non-canceled state {state:?} accepts same-state updates"
+            );
+        }
+    }
+    for (from, to) in [
+        (TaskState::Draft, TaskState::InProgress),
+        (TaskState::Draft, TaskState::Blocked),
+        (TaskState::Draft, TaskState::Claimed),
+        (TaskState::Draft, TaskState::Failed),
+        (TaskState::Waiting, TaskState::InProgress),
+        (TaskState::Waiting, TaskState::Blocked),
+        (TaskState::Waiting, TaskState::Claimed),
+        (TaskState::Waiting, TaskState::Failed),
+        (TaskState::Ready, TaskState::Failed),
+        (TaskState::Claimed, TaskState::Waiting),
+        (TaskState::Completed, TaskState::Blocked),
+        (TaskState::Completed, TaskState::Claimed),
+        (TaskState::Completed, TaskState::Failed),
+        (TaskState::Completed, TaskState::Canceled),
+        (TaskState::Failed, TaskState::Blocked),
+        (TaskState::Failed, TaskState::Claimed),
+    ] {
+        assert!(
+            !from.can_transition_to(to),
+            "disallowed transition {from:?} -> {to:?} must be rejected"
+        );
+    }
+    for (from, to) in [
+        (TaskState::InProgress, TaskState::Waiting),
+        (TaskState::Blocked, TaskState::Waiting),
+        (TaskState::Ready, TaskState::Waiting),
+        (TaskState::Completed, TaskState::InProgress),
+        (TaskState::Failed, TaskState::InProgress),
+    ] {
+        assert!(
+            from.can_transition_to(to),
+            "allowed transition {from:?} -> {to:?} must be accepted"
+        );
+    }
 }
 
 #[test]

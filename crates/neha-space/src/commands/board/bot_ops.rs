@@ -970,6 +970,13 @@ pub(crate) async fn set_state_from_bot(
             TaskState::Waiting
         }
     };
+    if !view.state.can_transition_to(effective) {
+        return Err(ApiError::invalid_argument(format!(
+            "cannot move a {} Task to {}",
+            view.state.as_str(),
+            effective.as_str()
+        )));
+    }
     let mut drafts = Vec::new();
     if title.is_some() || next_assignee.is_some() {
         drafts.push(tasks::task_updated_event_draft(
@@ -1161,6 +1168,7 @@ pub(crate) async fn settle_from_bot(
         plane,
     } = write;
     let BoardRun { bot, run, acting } = run;
+    let reason = tasks::normalize_optional_reason(reason)?;
     let gate = runs.gate(bot).await;
     {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;

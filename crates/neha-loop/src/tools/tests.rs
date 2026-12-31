@@ -4474,3 +4474,58 @@ fn the_webhook_trigger_branch_appears_only_when_the_webhook_flag_is_on() {
         })
     ));
 }
+
+#[test]
+fn task_fail_normalizes_and_bounds_reason() {
+    let fail_spec = specs()
+        .into_iter()
+        .find(|spec| spec.name == TASK_FAIL)
+        .expect("task_fail tool spec");
+    assert_eq!(
+        fail_spec.parameters["properties"]["reason"]["minLength"],
+        serde_json::json!(1)
+    );
+    assert_eq!(
+        fail_spec.parameters["properties"]["reason"]["maxLength"],
+        serde_json::json!(neha::record::MAX_TASK_REASON_CHARS)
+    );
+
+    let task = Id::new();
+    let trimmed = parse(
+        TASK_FAIL,
+        &serde_json::json!({"task": task, "reason": "  build timed out  "}).to_string(),
+    )
+    .expect("valid task_fail reason trims cleanly");
+    assert_eq!(
+        trimmed,
+        Call::Space(SpaceCall::Task(super::TaskCall::Fail {
+            task,
+            reason: Some("build timed out".to_owned()),
+        }))
+    );
+
+    let absent = parse(TASK_FAIL, &serde_json::json!({"task": task}).to_string())
+        .expect("task_fail allows omitted reason");
+    assert_eq!(
+        absent,
+        Call::Space(SpaceCall::Task(super::TaskCall::Fail {
+            task,
+            reason: None,
+        }))
+    );
+
+    for invalid in [
+        "   ".to_owned(),
+        "line1\nline2".to_owned(),
+        "x".repeat(neha::record::MAX_TASK_REASON_CHARS + 1),
+    ] {
+        assert!(
+            parse(
+                TASK_FAIL,
+                &serde_json::json!({"task": task, "reason": invalid}).to_string(),
+            )
+            .is_err(),
+            "task_fail must reject invalid reason {invalid:?}"
+        );
+    }
+}

@@ -417,65 +417,7 @@ where
         task.changed_seq = event.seq;
         return Ok(());
     }
-    let allowed = matches!(
-        (task.state, data.state),
-        (
-            TaskState::Draft,
-            TaskState::Ready | TaskState::Waiting | TaskState::Completed | TaskState::Canceled
-        ) | (
-            TaskState::Waiting,
-            TaskState::Draft | TaskState::Ready | TaskState::Completed | TaskState::Canceled
-        ) | (
-            TaskState::Ready,
-            TaskState::Draft
-                | TaskState::Waiting
-                | TaskState::Claimed
-                | TaskState::InProgress
-                | TaskState::Blocked
-                | TaskState::Completed
-                | TaskState::Canceled
-        ) | (
-            TaskState::Claimed,
-            TaskState::Draft
-                | TaskState::Blocked
-                | TaskState::InProgress
-                | TaskState::Completed
-                | TaskState::Failed
-                | TaskState::Ready
-                | TaskState::Canceled
-        ) | (
-            TaskState::InProgress,
-            TaskState::Draft
-                | TaskState::Claimed
-                | TaskState::Blocked
-                | TaskState::Completed
-                | TaskState::Failed
-                | TaskState::Ready
-                | TaskState::Canceled
-        ) | (
-            TaskState::Blocked,
-            TaskState::Draft
-                | TaskState::Claimed
-                | TaskState::InProgress
-                | TaskState::Completed
-                | TaskState::Ready
-                | TaskState::Failed
-                | TaskState::Canceled
-        ) | (
-            TaskState::Completed,
-            TaskState::Draft | TaskState::Ready | TaskState::Waiting | TaskState::InProgress
-        ) | (
-            TaskState::Failed,
-            TaskState::Draft
-                | TaskState::Ready
-                | TaskState::Waiting
-                | TaskState::InProgress
-                | TaskState::Completed
-                | TaskState::Canceled
-        )
-    );
-    let allowed = allowed || task.state == TaskState::Ready && data.state == TaskState::Waiting;
-    if !allowed {
+    if !task.state.can_transition_to(data.state) {
         return Err("a Task changes between allowed states".to_owned());
     }
     task.state = effective;

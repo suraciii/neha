@@ -461,9 +461,10 @@ pub(crate) fn departure_orphan_task_containers(state: &State, account: Id) -> Ha
     containers
 }
 
-/// Whether a Task state is still open when its owner leaves: `Waiting` and
-/// `Ready` stay queued for the membership commit, while a bound `Claimed` or
-/// `Blocked` claim is canceled by the stop transaction that ends it.
+/// Whether a Task state is still open when its owner leaves: unbound open
+/// Tasks (`Draft`, `Waiting`, `Ready`, `InProgress`, and unbound `Blocked`)
+/// are canceled in the membership commit, while bound `Claimed` or `Blocked`
+/// claims are canceled by the stop transaction that ends them.
 pub(crate) fn departure_task_is_open(state: neha::record::TaskState) -> bool {
     matches!(
         state,
@@ -471,6 +472,7 @@ pub(crate) fn departure_task_is_open(state: neha::record::TaskState) -> bool {
             | neha::record::TaskState::Waiting
             | neha::record::TaskState::Ready
             | neha::record::TaskState::Claimed
+            | neha::record::TaskState::InProgress
             | neha::record::TaskState::Blocked
     )
 }
@@ -485,21 +487,15 @@ pub(crate) fn departure_task_is_orphan(
     task.owner == account && departure_task_is_open(task.state) && containers.contains(&task.group)
 }
 
-/// Whether one Task is still `Waiting` or `Ready` for the membership-commit
+/// Whether one Task is an unbound open orphan for the membership-commit
 /// cancellation. Bound claims are canceled by the stop transaction instead.
 pub(crate) fn departure_task_is_pending_orphan(
     task: &neha_record::state::TaskView,
     containers: &HashSet<Id>,
     account: Id,
 ) -> bool {
-    task.owner == account
-        && matches!(
-            task.state,
-            neha::record::TaskState::Draft
-                | neha::record::TaskState::Waiting
-                | neha::record::TaskState::Ready
-        )
-        && containers.contains(&task.group)
+    departure_task_is_orphan(task, containers, account)
+        && !neha_record::state::task_chain::is_bound_task(task)
 }
 
 /// Counts the departing Member's open Tasks in the containers they will lose
@@ -810,6 +806,11 @@ mod tests {
             DepartureTaskRow {
                 group: affected,
                 owner: member,
+                state: neha::record::TaskState::InProgress,
+            },
+            DepartureTaskRow {
+                group: affected,
+                owner: member,
                 state: neha::record::TaskState::Blocked,
             },
             DepartureTaskRow {
@@ -849,8 +850,8 @@ mod tests {
         );
         assert_eq!(
             impact.open_tasks_to_cancel,
-            Some(4),
-            "Waiting, Ready, Claimed, and Blocked Tasks count; settled Tasks, other owners, and containers keeping Post do not"
+            Some(5),
+            "Waiting, Ready, Claimed, InProgress, and Blocked Tasks count; settled Tasks, other owners, and containers keeping Post do not"
         );
     }
 

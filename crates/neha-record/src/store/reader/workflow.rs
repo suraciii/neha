@@ -432,8 +432,9 @@ impl StoreReader {
             .tasks()
     }
 
-    /// Reads bound (`claimed` or `blocked`) Tasks filtered optionally by Board
-    /// (`group`) and/or claiming Bot (`claimed_by`).
+    /// Reads bound (`active_run_id IS NOT NULL`) `claimed` or `blocked` Tasks
+    /// filtered optionally by Board (`group`) and/or claiming Bot
+    /// (`claimed_by`).
     pub async fn bound_tasks(
         &self,
         group: Option<Id>,
