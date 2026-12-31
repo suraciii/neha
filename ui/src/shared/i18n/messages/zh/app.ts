@@ -2410,6 +2410,7 @@ const app: Record<AppKey, string> = {
   "widget.propose.failed": "消息未能发送。",
   "widget.openLink.title": "打开这个链接？",
   "widget.openLink.open": "打开链接",
+  "widget.openLink.unavailable": "此链接当前无法打开",
   "widget.download.title": "下载这个文件？",
   "widget.download.confirm": "下载",
   "page.export.print": "打印或另存为 PDF",

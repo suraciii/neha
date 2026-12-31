@@ -96,6 +96,7 @@ export interface EntityRefStoreDeps {
 
 export interface EntityRefStore extends EntityRefResolver {
   lookup(id: string, kind?: EntityRefKind): EntityRefResolution;
+  resolve(id: string, kind: EntityRefKind): Promise<ResolvedEntity | null>;
   open(entity: ResolvedEntity): void;
   renderAvatar?(entity: ResolvedEntity): JSX.Element | null;
   /** Drops the L1 cache, pending lookups, and in-flight answers. */
@@ -137,6 +138,7 @@ export function createEntityRefStore(deps: EntityRefStoreDeps): EntityRefStore {
   let cache = new Map<string, CacheEntry>();
   let pending = new Map<string, QueuedQuery>();
   let inFlight = new Map<string, QueuedQuery>();
+  let waiters = new Map<string, Array<(entity: ResolvedEntity | null) => void>>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   let generation = 0;
   let disposed = false;
@@ -151,6 +153,27 @@ export function createEntityRefStore(deps: EntityRefStoreDeps): EntityRefStore {
 
   function writeMissing(key: string, ttl = ttlMs): void {
     writeCache(key, { status: "missing" }, ttl);
+  }
+
+  function addWaiter(key: string, waiter: (entity: ResolvedEntity | null) => void): void {
+    const list = waiters.get(key);
+    if (list === undefined) waiters.set(key, [waiter]);
+    else list.push(waiter);
+  }
+
+  function settleWaiters(key: string, entity: ResolvedEntity | null): void {
+    const list = waiters.get(key);
+    if (list === undefined) return;
+    waiters.delete(key);
+    for (const waiter of list) waiter(entity);
+  }
+
+  function settleAllWaiters(): void {
+    const all = [...waiters.values()];
+    waiters = new Map();
+    for (const list of all) {
+      for (const waiter of list) waiter(null);
+    }
   }
 
   function readCache(key: string): EntityRefResolution | null {
@@ -332,6 +355,7 @@ export function createEntityRefStore(deps: EntityRefStoreDeps): EntityRefStore {
       } else {
         writeMissing(query.key);
       }
+      settleWaiters(query.key, entity ?? null);
     }
     bumpVersion();
   }
@@ -350,6 +374,7 @@ export function createEntityRefStore(deps: EntityRefStoreDeps): EntityRefStore {
         // A transport failure is transient: retry soon instead of hiding the
         // reference as missing for the full cache lifetime.
         writeMissing(query.key, errorTtlMs);
+        settleWaiters(query.key, null);
       }
       bumpVersion();
     }
@@ -383,12 +408,30 @@ export function createEntityRefStore(deps: EntityRefStoreDeps): EntityRefStore {
     return { status: "loading" };
   }
 
+  function resolveEntity(id: string, kind: EntityRefKind): Promise<ResolvedEntity | null> {
+    if (disposed) return Promise.resolve(null);
+    const local = l0Lookup(id, kind);
+    if (local !== null) return Promise.resolve(local);
+    const key = queryKey(id, kind);
+    const cached = readCache(key);
+    if (cached !== null) {
+      return Promise.resolve(cached.status === "resolved" ? cached.entity : null);
+    }
+    return new Promise<ResolvedEntity | null>((done) => {
+      addWaiter(key, done);
+      if (pending.has(key) || inFlight.has(key)) return;
+      pending.set(key, { key, id, kind });
+      scheduleFlush();
+    });
+  }
+
   function open(entity: ResolvedEntity): void {
     deps.open(entity);
   }
 
   function invalidate(): void {
     generation += 1;
+    settleAllWaiters();
     cache = new Map();
     pending = new Map();
     inFlight = new Map();
@@ -402,6 +445,7 @@ export function createEntityRefStore(deps: EntityRefStoreDeps): EntityRefStore {
   function dispose(): void {
     disposed = true;
     generation += 1;
+    settleAllWaiters();
     cache = new Map();
     pending = new Map();
     inFlight = new Map();
@@ -413,6 +457,7 @@ export function createEntityRefStore(deps: EntityRefStoreDeps): EntityRefStore {
 
   const store: EntityRefStore = {
     lookup,
+    resolve: resolveEntity,
     open,
     invalidate,
     invalidateAll: invalidate,

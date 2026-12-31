@@ -142,3 +142,17 @@ export {
   type WaitingKind,
   waitingPriority,
 } from "./waiting";
+export {
+  classifyWidgetLink,
+  ENTITY_KIND_LABEL_KEYS,
+  safeWidgetExternalUrl,
+  type WidgetLinkTarget,
+} from "./widgetLink";
+export {
+  createWidgetLinkController,
+  defaultHasUserActivation,
+  type WidgetLinkController,
+  type WidgetLinkControllerOptions,
+  type WidgetLinkPending,
+  type WidgetLinkResolver,
+} from "./widgetLinks";

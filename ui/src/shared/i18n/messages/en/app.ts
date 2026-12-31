@@ -2540,6 +2540,7 @@ const app = {
   "widget.propose.failed": "Message could not be sent.",
   "widget.openLink.title": "Open this link?",
   "widget.openLink.open": "Open link",
+  "widget.openLink.unavailable": "This link isn't available",
   "widget.download.title": "Download this file?",
   "widget.download.confirm": "Download",
   "page.export.print": "Print or save as PDF",

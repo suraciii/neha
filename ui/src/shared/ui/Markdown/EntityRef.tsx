@@ -22,6 +22,12 @@ export type EntityRefResolution =
 export interface EntityRefResolver {
   /** Synchronous store lookup; an absent result queues a batch resolution. */
   lookup(id: string, kind?: EntityRefKind): EntityRefResolution;
+  /**
+   * Resolves one entity through the same L0/L1/L2 path and waits for the
+   * current `entity_resolve` batch when it is not cached yet. Optional for
+   * lightweight test providers; the real store always implements it.
+   */
+  resolve?(id: string, kind: EntityRefKind): Promise<ResolvedEntity | null>;
   /** Opens a resolved entity through the existing shell controllers. */
   open(entity: ResolvedEntity): void;
   /** Optional avatar slot so shared Markdown never imports the entities layer. */

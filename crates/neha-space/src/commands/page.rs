@@ -66,6 +66,251 @@ fn public_pages_origin(context: &PageEnv<'_>) -> Option<String> {
     context.core.config.public_pages.origin.clone()
 }
 
+/// Prepares the HTML bytes of a public Page snapshot.
+///
+/// Public Pages are cookie-less and shared outside the Space, so every internal
+/// `neha:` link target is removed from `<a href>` and SVG `<a href>` /
+/// `<a xlink:href>` attributes while the human-readable link text and the rest
+/// of the document stay untouched. Removing only the link target turns a
+/// shared internal reference into plain readable text: no Space UUID leaks and
+/// no dead `neha:` link reaches an external visitor. Non-link text is never
+/// rewritten.
+pub(crate) fn public_page_snapshot_bytes(html: &[u8]) -> Vec<u8> {
+    match std::str::from_utf8(html) {
+        Ok(text) => sanitize_public_page_html(text).into_bytes(),
+        Err(_) => html.to_vec(),
+    }
+}
+
+/// Deterministically removes internal `neha:` link targets from one HTML
+/// document's anchor start tags.
+fn sanitize_public_page_html(html: &str) -> String {
+    let bytes = html.as_bytes();
+    let mut out = String::with_capacity(html.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] != b'<' {
+            let next = html[index..]
+                .find('<')
+                .map_or(bytes.len(), |offset| index + offset);
+            out.push_str(&html[index..next]);
+            index = next;
+            continue;
+        }
+        if html[index..].starts_with("<!--") {
+            if let Some(end) = html[index + 4..].find("-->") {
+                let end = index + 4 + end + 3;
+                out.push_str(&html[index..end]);
+                index = end;
+            } else {
+                out.push_str(&html[index..]);
+                break;
+            }
+            continue;
+        }
+        if index + 1 < bytes.len() && (bytes[index + 1] == b'!' || bytes[index + 1] == b'?') {
+            let end = html[index..]
+                .find('>')
+                .map_or(bytes.len(), |offset| index + offset + 1);
+            out.push_str(&html[index..end]);
+            index = end;
+            continue;
+        }
+        if index + 1 < bytes.len() && bytes[index + 1] == b'/' {
+            let end = html[index..]
+                .find('>')
+                .map_or(bytes.len(), |offset| index + offset + 1);
+            out.push_str(&html[index..end]);
+            index = end;
+            continue;
+        }
+        let mut name_end = index + 1;
+        while name_end < bytes.len()
+            && (bytes[name_end].is_ascii_alphanumeric()
+                || matches!(bytes[name_end], b'-' | b':' | b'_'))
+        {
+            name_end += 1;
+        }
+        if name_end == index + 1 {
+            out.push('<');
+            index += 1;
+            continue;
+        }
+        let mut tag_end = name_end;
+        let mut quote = None;
+        while tag_end < bytes.len() {
+            let byte = bytes[tag_end];
+            if let Some(active) = quote {
+                if byte == active {
+                    quote = None;
+                }
+            } else if byte == b'"' || byte == b'\'' {
+                quote = Some(byte);
+            } else if byte == b'>' {
+                tag_end += 1;
+                break;
+            }
+            tag_end += 1;
+        }
+        if tag_end == bytes.len() && bytes.last() != Some(&b'>') {
+            out.push_str(&html[index..]);
+            break;
+        }
+        let name = &html[index + 1..name_end];
+        if name.eq_ignore_ascii_case("a") {
+            out.push_str(&rewrite_anchor_tag(&html[index..tag_end]));
+        } else {
+            out.push_str(&html[index..tag_end]);
+        }
+        index = tag_end;
+        let lower = name.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "script"
+                | "style"
+                | "textarea"
+                | "title"
+                | "xmp"
+                | "iframe"
+                | "noembed"
+                | "noframes"
+                | "plaintext"
+        ) {
+            if let Some(close) = find_closing_tag(html, index, &lower) {
+                out.push_str(&html[index..close]);
+                index = close;
+            } else {
+                out.push_str(&html[index..]);
+                break;
+            }
+        }
+    }
+    out
+}
+
+fn find_closing_tag(html: &str, start: usize, name: &str) -> Option<usize> {
+    let bytes = html.as_bytes();
+    let mut cursor = start;
+    while let Some(offset) = html[cursor..].find('<') {
+        let index = cursor + offset;
+        if bytes.get(index + 1) == Some(&b'/') {
+            let name_start = index + 2;
+            let name_end = name_start + name.len();
+            if bytes
+                .get(name_start..name_end)
+                .is_some_and(|slice| slice.eq_ignore_ascii_case(name.as_bytes()))
+            {
+                let after = bytes.get(name_end);
+                if after
+                    .is_none_or(|byte| byte.is_ascii_whitespace() || *byte == b'>' || *byte == b'/')
+                {
+                    return Some(index);
+                }
+            }
+        }
+        cursor = index + 1;
+    }
+    None
+}
+
+fn rewrite_anchor_tag(tag: &str) -> String {
+    let bytes = tag.as_bytes();
+    let len = bytes.len();
+    let mut out = String::with_capacity(len);
+    let mut name_end = 1;
+    while name_end < len
+        && (bytes[name_end].is_ascii_alphanumeric()
+            || matches!(bytes[name_end], b'-' | b':' | b'_'))
+    {
+        name_end += 1;
+    }
+    out.push_str(&tag[..name_end]);
+    let end = if bytes.last() == Some(&b'>') {
+        len - 1
+    } else {
+        len
+    };
+    let mut index = name_end;
+    while index < end {
+        let sep_start = index;
+        while index < end && bytes[index].is_ascii_whitespace() {
+            index += 1;
+        }
+        let separator = &tag[sep_start..index];
+        if index >= end {
+            out.push_str(separator);
+            break;
+        }
+        if bytes[index] == b'/' {
+            out.push_str(separator);
+            out.push_str(&tag[index..]);
+            return out;
+        }
+        let attr_start = index;
+        while index < end
+            && !bytes[index].is_ascii_whitespace()
+            && !matches!(bytes[index], b'=' | b'>' | b'/')
+        {
+            index += 1;
+        }
+        let attr_name_end = index;
+        if attr_name_end == attr_start {
+            out.push_str(separator);
+            out.push_str(&tag[attr_start..]);
+            return out;
+        }
+        let mut scan = index;
+        while scan < end && bytes[scan].is_ascii_whitespace() {
+            scan += 1;
+        }
+        let mut value_range = None;
+        if scan < end && bytes[scan] == b'=' {
+            scan += 1;
+            while scan < end && bytes[scan].is_ascii_whitespace() {
+                scan += 1;
+            }
+            if scan < end && (bytes[scan] == b'"' || bytes[scan] == b'\'') {
+                let quote = bytes[scan];
+                scan += 1;
+                let value_start = scan;
+                while scan < end && bytes[scan] != quote {
+                    scan += 1;
+                }
+                let value_end = scan;
+                if scan < end {
+                    scan += 1;
+                }
+                value_range = Some((value_start, value_end));
+            } else {
+                let value_start = scan;
+                while scan < end && !bytes[scan].is_ascii_whitespace() && bytes[scan] != b'>' {
+                    scan += 1;
+                }
+                value_range = Some((value_start, scan));
+            }
+        }
+        index = scan;
+        let attr_name = &tag[attr_start..attr_name_end];
+        let link_attr =
+            attr_name.eq_ignore_ascii_case("href") || attr_name.eq_ignore_ascii_case("xlink:href");
+        let strip = link_attr
+            && value_range.is_some_and(|(start, end)| is_neha_link_value(&tag[start..end]));
+        if !strip {
+            out.push_str(separator);
+            out.push_str(&tag[attr_start..index]);
+        }
+    }
+    out.push_str(&tag[end..]);
+    out
+}
+
+fn is_neha_link_value(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    trimmed
+        .get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("neha:"))
+}
+
 /// Builds the owner-visible link view when one exists and the deployment can
 /// serve it. The raw token is read only from the sealed auxiliary secret.
 async fn owner_public_link(
@@ -435,10 +680,11 @@ pub(super) async fn page_public_link_enable(
             // Re-enabling an already readable link keeps its token but
             // refreshes (or heals) the snapshot for the current version.
             let bytes = context.files.blobs.get(&view.sha256).await?;
+            let snapshot = public_page_snapshot_bytes(&bytes);
             if let Err(error) = context
                 .files
                 .blobs
-                .put_public_page(&link.token_hash, bytes.into())
+                .put_public_page(&link.token_hash, snapshot.into())
                 .await
             {
                 let _ = context
@@ -482,10 +728,11 @@ pub(super) async fn page_public_link_enable(
     let token_hash = public_link_token_hash(&raw);
     let token = URL_SAFE_NO_PAD.encode(raw);
     let bytes = context.files.blobs.get(&view.sha256).await?;
+    let snapshot = public_page_snapshot_bytes(&bytes);
     context
         .files
         .blobs
-        .put_public_page(&token_hash, bytes.into())
+        .put_public_page(&token_hash, snapshot.into())
         .await?;
     let secret_name = public_link_secret_name(page);
     let ciphertext = match context
@@ -1247,4 +1494,56 @@ pub(super) async fn library_pin_set(
         queued: Vec::new(),
         events: Vec::new(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const ID_A: &str = "0190a5b0-1234-7abc-8def-1234567890ab";
+    const ID_B: &str = "01a2badf-226b-7770-9c89-89afef9eaf16";
+
+    #[test]
+    fn public_snapshot_strips_neha_links_from_html_and_svg_anchors_and_keeps_text() {
+        let html = format!(
+            r#"<p>Open <a href="neha:thread/{ID_A}">Design review</a>, <a href='neha:task/{ID_B}'>Ship it</a>, <a href=neha:page/{ID_A}>Plan</a>, <a HREF = "NEHA:bot/{ID_B}">Bot</a> and <a href="https://example.com/docs">Docs</a>.</p>
+<svg viewBox="0 0 10 10"><a href="neha:file/{ID_A}"><text>File</text></a><a xlink:href='neha:board/{ID_B}'><rect/></a><a title="a > b" href="neha:group/{ID_A}"/></svg>"#
+        );
+        let sanitized =
+            String::from_utf8(public_page_snapshot_bytes(html.as_bytes())).expect("UTF-8 stays");
+        assert!(!sanitized.contains(ID_A), "{sanitized}");
+        assert!(!sanitized.contains(ID_B), "{sanitized}");
+        assert!(
+            !sanitized.to_ascii_lowercase().contains("neha:"),
+            "{sanitized}"
+        );
+        assert!(sanitized.contains("<a>Design review</a>"), "{sanitized}");
+        assert!(sanitized.contains("<a>Ship it</a>"), "{sanitized}");
+        assert!(sanitized.contains("<a>Plan</a>"), "{sanitized}");
+        assert!(sanitized.contains("<a>Bot</a>"), "{sanitized}");
+        assert!(
+            sanitized.contains("<a><text>File</text></a>"),
+            "{sanitized}"
+        );
+        assert!(
+            sanitized.contains(r#"<a href="https://example.com/docs">Docs</a>"#),
+            "{sanitized}"
+        );
+        assert!(sanitized.contains("<a><rect/></a>"), "{sanitized}");
+        assert!(sanitized.contains(r#"<a title="a > b"/>"#), "{sanitized}");
+    }
+
+    #[test]
+    fn public_snapshot_never_rewrites_text_comments_scripts_or_unrelated_anchors() {
+        let html = format!(
+            r##"<p>Literal neha:thread/{ID_A} stays.</p><!-- <a href="neha:thread/{ID_A}">x</a> --><script>const x = '<a href="neha:thread/{ID_A}">y</a>';</script><style>a[href="neha:thread/{ID_A}"]{{}}</style><textarea><a href="neha:thread/{ID_A}">z</a></textarea><a name="anchor">Anchor</a><a href="mailto:user@example.com">Mail</a><a href="#top">Top</a>"##
+        );
+        assert_eq!(sanitize_public_page_html(&html), html);
+    }
+
+    #[test]
+    fn public_snapshot_leaves_non_utf8_bytes_unchanged() {
+        let bytes = [0xff, b'<', b'a'];
+        assert_eq!(public_page_snapshot_bytes(&bytes), bytes);
+    }
 }

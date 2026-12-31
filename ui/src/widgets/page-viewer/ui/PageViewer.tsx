@@ -5,14 +5,16 @@
 // behind or beside the viewer, so closing the viewer returns to the same
 // scroll, draft, and panels.
 
-import { createEffect, createSignal, For, onSettled, Show } from "solid-js";
+import { createEffect, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
 import type { Account, BoardView, Commands, Group, PageAccess, PageView, User } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { createWidgetLinkController, ENTITY_KIND_LABEL_KEYS } from "@/shared/lib/domain";
 import {
   coverSiblingsOf,
   createNarrowViewport,
   holdFocusIn,
   openShortcutLayer,
+  resolvedTheme,
 } from "@/shared/lib/interaction";
 import { downloadPageHtml, pageContentUrl } from "@/shared/lib/navigation";
 import ActionMenu from "@/shared/ui/ActionMenu";
@@ -23,8 +25,10 @@ import ConfirmDialog from "@/shared/ui/ConfirmDialog";
 import DialogShell from "@/shared/ui/DialogShell";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
+import { useEntityRefResolver } from "@/shared/ui/Markdown";
 import PageHeader from "@/shared/ui/PageHeader";
 import Radio from "@/shared/ui/Radio";
+import WidgetLinkBar from "@/shared/ui/WidgetLinkBar";
 import PageExportMenu from "./PageExportMenu";
 import PagePrintLayer from "./PagePrintLayer";
 import { publicLinkCommand, publicLinkOf } from "./publicLink";
@@ -70,6 +74,7 @@ function retainingPublicLink(current: PageView, next: PageView): PageView {
 }
 
 export default function PageViewer(props: PageViewerProps) {
+  const entityResolver = useEntityRefResolver();
   const [view, setView] = createSignal<PageView | null>(null);
   const [unavailable, setUnavailable] = createSignal(false);
   // The newest read this viewer asked for; an older answer never lands over a
@@ -86,6 +91,7 @@ export default function PageViewer(props: PageViewerProps) {
   let titleInput: HTMLInputElement | undefined;
   let presentToggle: HTMLButtonElement | undefined;
   let presentExit: HTMLButtonElement | undefined;
+  let frameRef: HTMLIFrameElement | undefined;
 
   const [renaming, setRenaming] = createSignal(false);
   const [titleDraft, setTitleDraft] = createSignal("");
@@ -126,6 +132,36 @@ export default function PageViewer(props: PageViewerProps) {
   // surface of its own above the viewer, so Escape leaves it before Escape
   // closes the viewer; the registration lives exactly as long as the mode.
   const [presenting, setPresenting] = createSignal(false);
+  const linkController = createWidgetLinkController({
+    resolver: () => entityResolver,
+    beforeResolve: () => {
+      if (presenting()) exitPresenting();
+    },
+    beforeOpen: () => props.onClose(),
+  });
+  const linkEntityLabel = () => {
+    const current = linkController.pending();
+    return current?.kind === "entity" ? t(ENTITY_KIND_LABEL_KEYS[current.target.kind]) : null;
+  };
+  onCleanup(() => linkController.dispose());
+
+  function postTheme() {
+    const target = frameRef?.contentWindow;
+    if (!target) return;
+    try {
+      target.postMessage({ type: "neha-theme", theme: resolvedTheme() }, "*");
+    } catch {
+      // A frame that is still navigating has no document to receive the theme.
+    }
+  }
+
+  createEffect(
+    () => resolvedTheme(),
+    () => {
+      queueMicrotask(postTheme);
+    },
+  );
+
   createEffect(
     () => presenting(),
     (shownNow) => {
@@ -164,8 +200,24 @@ export default function PageViewer(props: PageViewerProps) {
       setLinkBusy(false);
       setLinkError(null);
       setPresenting(false);
+      linkController.reset();
     },
   );
+
+  onSettled(() => {
+    if (typeof window === "undefined") return;
+    const onMessage = (event: MessageEvent) => {
+      const frame = frameRef;
+      if (!frame?.contentWindow || event.source !== frame.contentWindow) return;
+      const data = event.data as Record<string, unknown> | null;
+      if (!data || typeof data !== "object") return;
+      if (data.neha === "page-open-link") {
+        linkController.handleLink(data.url);
+      }
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  });
 
   createEffect(
     () => ({ page: props.page, events: props.pageEvents, commands: props.commands }),
@@ -699,11 +751,15 @@ export default function PageViewer(props: PageViewerProps) {
         >
           {(shownView) => (
             <iframe
+              ref={(element) => {
+                frameRef = element;
+              }}
               class="page-viewer__frame"
               src={pageContentUrl(shownView().id, shownView().current_version)}
               sandbox="allow-scripts"
               referrerpolicy="no-referrer"
               title={shownView().title}
+              onLoad={postTheme}
             />
           )}
         </Show>
@@ -888,6 +944,25 @@ export default function PageViewer(props: PageViewerProps) {
           </ConfirmDialog>
         </Show>
       </div>
+      <WidgetLinkBar
+        pending={linkController.pending()}
+        notice={linkController.unavailable() ? t("widget.openLink.unavailable") : null}
+        entityLabel={linkEntityLabel()}
+        labels={{
+          get title() {
+            return t("widget.openLink.title");
+          },
+          get open() {
+            return t("widget.openLink.open");
+          },
+          get dismiss() {
+            return t("widget.propose.dismiss");
+          },
+        }}
+        onConfirmEntity={linkController.confirmEntity}
+        onOpenExternal={linkController.dismiss}
+        onDismiss={linkController.dismiss}
+      />
     </div>
   );
 }

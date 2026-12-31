@@ -131,6 +131,102 @@ html,body{margin:0;padding:0;height:100%;overflow:hidden;background:transparent}
     var widgetPort = channel.port1;
     var hostPort = channel.port2;
 
+    var XLINK_NS = "http://www.w3.org/1999/xlink";
+
+    function rawHref(anchor) {
+      var value = anchor.getAttribute("href");
+      if (value !== null) return value;
+      try {
+        value = anchor.getAttributeNS(XLINK_NS, "href");
+      } catch (_) {
+        value = null;
+      }
+      if (value !== null && value !== undefined) return value;
+      return anchor.getAttribute("xlink:href");
+    }
+
+    function anchorFromEvent(event) {
+      var target = event && event.target;
+      if (!target || typeof target.closest !== "function") return null;
+      var anchor = null;
+      try {
+        anchor = target.closest("a[href], a[xlink\\:href]");
+      } catch (_) {
+        anchor = null;
+      }
+      if (!anchor) {
+        anchor = target.closest("a");
+        if (anchor && rawHref(anchor) === null) anchor = null;
+      }
+      return anchor;
+    }
+
+    function allowedLink(raw) {
+      if (typeof raw !== "string" || raw === "") return false;
+      if (raw.indexOf("neha:") === 0) return raw.indexOf("neha://") !== 0;
+      try {
+        var parsed = new URL(raw);
+        if (parsed.username || parsed.password) return false;
+        if (parsed.protocol === "https:") return parsed.hostname !== "";
+        if (
+          parsed.protocol === "http:" &&
+          (parsed.hostname === "localhost" ||
+            parsed.hostname === "127.0.0.1" ||
+            parsed.hostname === "[::1]")
+        ) {
+          return true;
+        }
+      } catch (_) {}
+      return false;
+    }
+
+    // A srcdoc document treats a native "#id" click as a navigation to
+    // about:blank#id, reloading the frame and tripping the host's navigation
+    // fuse. Scroll the in-page target ourselves instead.
+    function scrollToHash(href) {
+      var id = href.slice(1);
+      if (id === "") return;
+      try {
+        id = decodeURIComponent(id);
+      } catch (_) {}
+      var target = document.getElementById(id);
+      if (!target) {
+        var named = document.getElementsByName(id);
+        if (named && named.length > 0) target = named[0];
+      }
+      if (target && typeof target.scrollIntoView === "function") {
+        try {
+          target.scrollIntoView({ block: "start" });
+        } catch (_) {
+          try {
+            target.scrollIntoView();
+          } catch (_) {}
+        }
+      }
+    }
+
+    function interceptAnchor(event) {
+      if (!event || event.defaultPrevented) return;
+      var anchor = anchorFromEvent(event);
+      if (!anchor) return;
+      var href = rawHref(anchor);
+      if (href === null) return;
+      if (href.charAt(0) === "#") {
+        event.preventDefault();
+        scrollToHash(href);
+        return;
+      }
+      event.preventDefault();
+      if (event.isTrusted !== true) return;
+      if (!allowedLink(href)) return;
+      try {
+        widgetPort.postMessage({ type: "open-link", url: href });
+      } catch (_) {}
+    }
+
+    document.addEventListener("click", interceptAnchor, false);
+    document.addEventListener("auxclick", interceptAnchor, false);
+
     class Bridge extends EventTarget {
       postMessage(message, _targetOrigin, transfer) {
         widgetPort.postMessage(message, Array.isArray(transfer) ? transfer : []);
@@ -230,6 +326,8 @@ html,body{margin:0;padding:0;height:100%;overflow:hidden;background:transparent}
       },
       openLink: function (url) {
         if (typeof url !== "string") return;
+        var activation = typeof navigator !== "undefined" ? navigator.userActivation : null;
+        if (activation && activation.isActive === false) return;
         widgetPort.postMessage({ type: "open-link", url: url });
       },
     });
@@ -402,6 +500,75 @@ html,body{margin:0;padding:0;height:100%;overflow:hidden;background:transparent}
 /// shared by server-side promotion and client-side Export HTML.
 pub(crate) const STANDALONE_NEHA_SHIM: &str = r##"(function () {
   "use strict";
+  var XLINK_NS = "http://www.w3.org/1999/xlink";
+  var embedded = window.parent !== window;
+  function rawHref(anchor) {
+    var value = anchor.getAttribute("href");
+    if (value !== null) return value;
+    try {
+      value = anchor.getAttributeNS(XLINK_NS, "href");
+    } catch (_) {
+      value = null;
+    }
+    if (value !== null && value !== undefined) return value;
+    return anchor.getAttribute("xlink:href");
+  }
+  function anchorFromEvent(event) {
+    var target = event && event.target;
+    if (!target || typeof target.closest !== "function") return null;
+    var anchor = null;
+    try {
+      anchor = target.closest("a[href], a[xlink\\:href]");
+    } catch (_) {
+      anchor = null;
+    }
+    if (!anchor) {
+      anchor = target.closest("a");
+      if (anchor && rawHref(anchor) === null) anchor = null;
+    }
+    return anchor;
+  }
+  function allowedLink(raw) {
+    if (typeof raw !== "string" || raw === "") return false;
+    if (raw.indexOf("neha:") === 0) return raw.indexOf("neha://") !== 0;
+    try {
+      var parsed = new URL(raw);
+      if (parsed.username || parsed.password) return false;
+      if (parsed.protocol === "https:") return parsed.hostname !== "";
+      if (
+        parsed.protocol === "http:" &&
+        (parsed.hostname === "localhost" ||
+          parsed.hostname === "127.0.0.1" ||
+          parsed.hostname === "[::1]")
+      ) {
+        return true;
+      }
+    } catch (_) {}
+    return false;
+  }
+  function interceptAnchor(event) {
+    if (!event || event.defaultPrevented) return;
+    var anchor = anchorFromEvent(event);
+    if (!anchor) return;
+    var href = rawHref(anchor);
+    if (href === null) return;
+    if (href.charAt(0) === "#") {
+      if (href === "#") event.preventDefault();
+      return;
+    }
+    if (!embedded) {
+      if (href.slice(0, 5).toLowerCase() === "neha:") event.preventDefault();
+      return;
+    }
+    event.preventDefault();
+    if (event.isTrusted !== true) return;
+    if (!allowedLink(href)) return;
+    try {
+      window.parent.postMessage({ neha: "page-open-link", url: href }, "*");
+    } catch (_) {}
+  }
+  document.addEventListener("click", interceptAnchor, false);
+  document.addEventListener("auxclick", interceptAnchor, false);
   var ALLOWED_EXT = {
     ".csv": "text/csv;charset=utf-8",
     ".json": "application/json;charset=utf-8",
@@ -492,6 +659,13 @@ pub(crate) const STANDALONE_NEHA_SHIM: &str = r##"(function () {
       } catch (_) {}
     },
     openLink: function (url) {
+      if (typeof url !== "string") return;
+      var activation = typeof navigator !== "undefined" ? navigator.userActivation : null;
+      if (activation && activation.isActive === false) return;
+      if (embedded) {
+        try { window.parent.postMessage({ neha: "page-open-link", url: url }, "*"); } catch (_) {}
+        return;
+      }
       var safe = safeExternalUrl(url);
       if (safe) {
         try { window.open(safe, "_blank", "noopener,noreferrer"); } catch (_) {}
@@ -1014,11 +1188,33 @@ mod tests {
         assert!(WIDGET_SANDBOX_PAGE.contains("connect-src 'none'"));
         assert!(WIDGET_SANDBOX_PAGE.contains("proposeMessage"));
         assert!(WIDGET_SANDBOX_PAGE.contains("onThemeChange"));
+        assert!(
+            WIDGET_SANDBOX_PAGE
+                .contains(r#"document.addEventListener("click", interceptAnchor, false)"#)
+        );
+        assert!(
+            WIDGET_SANDBOX_PAGE
+                .contains(r#"document.addEventListener("auxclick", interceptAnchor, false)"#)
+        );
+        assert!(WIDGET_SANDBOX_PAGE.contains("event.defaultPrevented"));
+        assert!(WIDGET_SANDBOX_PAGE.contains("event.isTrusted !== true"));
+        assert!(WIDGET_SANDBOX_PAGE.contains(r#"getAttribute("href")"#));
+        assert!(WIDGET_SANDBOX_PAGE.contains("getAttributeNS(XLINK_NS"));
+        assert!(WIDGET_SANDBOX_PAGE.contains("navigator.userActivation"));
+        assert!(WIDGET_SANDBOX_PAGE.contains("scrollToHash"));
+        assert!(WIDGET_SANDBOX_PAGE.contains("scrollIntoView"));
+        assert!(WIDGET_SANDBOX_PAGE.contains("open-link"));
         assert!(!WIDGET_SANDBOX_PAGE.contains("documentElement.scrollHeight"));
         assert!(!WIDGET_SANDBOX_PAGE.contains("ro.observe(document.documentElement)"));
         assert!(!WIDGET_SANDBOX_PAGE.contains(r#"parentWindow.postMessage(message, "*")"#));
         assert!(WIDGET_SANDBOX_PAGE.contains(r#"parentOrigin === "null""#));
         assert!(WIDGET_SANDBOX_PAGE.contains("event.origin !== parentOrigin"));
+        assert!(STANDALONE_NEHA_SHIM.contains("page-open-link"));
+        assert!(STANDALONE_NEHA_SHIM.contains("window.parent !== window"));
+        assert!(STANDALONE_NEHA_SHIM.contains("event.defaultPrevented"));
+        assert!(STANDALONE_NEHA_SHIM.contains("event.isTrusted !== true"));
+        assert!(STANDALONE_NEHA_SHIM.contains("neha://"));
+        assert!(STANDALONE_NEHA_SHIM.contains("navigator.userActivation"));
         assert!(!STANDALONE_NEHA_SHIM.contains("\".html\""));
         assert!(!STANDALONE_NEHA_SHIM.contains("\".svg\""));
     }
@@ -1174,6 +1370,10 @@ mod tests {
                 "base CSS missing primitive {selector}"
             );
         }
+        assert!(NEHA_WIDGET_BASE_CSS.contains("a[href]"));
+        assert!(NEHA_WIDGET_BASE_CSS.contains("text-decoration-thickness: 1px;"));
+        assert!(NEHA_WIDGET_BASE_CSS.contains("text-underline-offset: 2px;"));
+        assert!(NEHA_WIDGET_BASE_CSS.contains("a[href]:focus-visible"));
 
         for selector in [".panel", ".seg", ".callout", ".badge", ".bench-track"] {
             assert!(

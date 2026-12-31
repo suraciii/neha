@@ -1,5 +1,7 @@
 import type { Card, WidgetCardInput, WidgetLib, WidgetTheme } from "@/shared/api";
 
+export { safeWidgetExternalUrl } from "@/shared/lib/domain";
+
 export const WIDGET_CARD_KIND = "widget";
 export const MIN_WIDGET_HEIGHT = 120;
 export const MAX_WIDGET_HEIGHT = 560;
@@ -7,10 +9,6 @@ export const DEFAULT_WIDGET_HEIGHT = 320;
 export const MAX_WIDGET_DOWNLOAD_BYTES = 2 * 1024 * 1024;
 export const MAX_WIDGET_COPY_CHARS = 100_000;
 export const MAX_PROPOSED_MESSAGE_CHARS = 1000;
-
-const MAX_WIDGET_LINK_CHARS = 4096;
-// biome-ignore lint/suspicious/noControlCharactersInRegex: reject ASCII control chars in widget URLs.
-const WIDGET_URL_CONTROLS = /[\u0000-\u001f\u007f]/;
 
 const ALLOWED_LIBS = new Set<WidgetLib>(["chart.js", "katex", "d3"]);
 const ALLOWED_THEMES = new Set<WidgetTheme>(["app", "isolated"]);
@@ -110,39 +108,6 @@ export function safeWidgetDownloadMeta(raw: unknown): SafeDownloadMeta | null {
 
 export function safeWidgetDownloadFilename(raw: unknown): string | null {
   return safeWidgetDownloadMeta(raw)?.filename ?? null;
-}
-
-/**
- * Validates a widget-requested external link strictly to `https:` or loopback
- * `http:` (matching the standalone widget shim), rejecting `mailto:`,
- * embedded credentials, control characters, and URLs longer than 4096 chars.
- */
-export function safeWidgetExternalUrl(raw: unknown): string | null {
-  if (typeof raw !== "string") return null;
-  const trimmed = raw.trim();
-  if (
-    trimmed === "" ||
-    trimmed.length > MAX_WIDGET_LINK_CHARS ||
-    WIDGET_URL_CONTROLS.test(trimmed)
-  ) {
-    return null;
-  }
-  try {
-    const parsed = new URL(trimmed);
-    if (parsed.username !== "" || parsed.password !== "") return null;
-    if (parsed.protocol === "https:") return parsed.hostname !== "" ? parsed.href : null;
-    if (
-      parsed.protocol === "http:" &&
-      (parsed.hostname === "localhost" ||
-        parsed.hostname === "127.0.0.1" ||
-        parsed.hostname === "[::1]")
-    ) {
-      return parsed.href;
-    }
-    return null;
-  } catch {
-    return null;
-  }
 }
 
 /** Builds a clean `.html` export filename from the widget title. */
