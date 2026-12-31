@@ -585,8 +585,8 @@ async function withBrowser(options, mock, home, username, password) {
     }
     const turn = page.locator(".chat__turn", { hasText: /I wrote smoke\.txt in the workspace/i });
     const bubble = turn.locator(".chat__bubble");
-    const reader = page.getByRole("dialog", { name: "Run details" });
-    if (await reader.isVisible()) fail("Run details opened without a request");
+    const reader = page.getByRole("dialog", { name: "Work details" });
+    if (await reader.isVisible()) fail("Work details opened without a request");
     // On desktop, pointing reveals actions without moving the reply.
     const copy = turn.getByRole("button", { name: "Copy message" });
     const actions = turn.locator(".chat__bot-actions");
