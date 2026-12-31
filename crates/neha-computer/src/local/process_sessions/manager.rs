@@ -69,36 +69,24 @@ struct Registry {
 }
 
 impl Registry {
-    fn sessions_for_bot(&self, bot: &str) -> usize {
+    fn run_bound_sessions_for_bot(&self, bot: &str) -> usize {
         self.sessions
             .values()
-            .filter(|session| session.bot == bot)
-            .count()
-            + self
-                .starting
-                .values()
-                .filter(|starting| starting.bot == bot && !starting.committed)
-                .count()
-    }
-
-    fn background_processes_for_bot(&self, bot: &str) -> usize {
-        self.sessions
-            .values()
-            .filter(|session| session.bot == bot && session.is_background())
+            .filter(|session| !session.is_background() && session.bot == bot)
             .count()
             + self
                 .starting
                 .values()
                 .filter(|starting| {
-                    starting.bot == bot && starting.is_background() && !starting.committed
+                    starting.bot == bot && !starting.is_background() && !starting.committed
                 })
                 .count()
     }
 
-    fn background_processes_total(&self) -> usize {
+    fn running_background_total(&self) -> usize {
         self.sessions
             .values()
-            .filter(|session| session.is_background())
+            .filter(|session| session.is_background() && !session.exited())
             .count()
             + self
                 .starting
@@ -120,16 +108,22 @@ impl Registry {
                 .count()
     }
 
-    fn background_processes_for_owner(&self, bot: &str, owner_key: &str) -> usize {
+    fn running_background_for_owner(&self, bot: &str, owner_key: &str) -> usize {
         self.sessions
             .values()
-            .filter(|session| session.bot == bot && session.owner_key.as_deref() == Some(owner_key))
+            .filter(|session| {
+                session.is_background()
+                    && !session.exited()
+                    && session.bot == bot
+                    && session.owner_key.as_deref() == Some(owner_key)
+            })
             .count()
             + self
                 .starting
                 .values()
                 .filter(|starting| {
                     starting.bot == bot
+                        && starting.is_background()
                         && starting.owner_key.as_deref() == Some(owner_key)
                         && !starting.committed
                 })
@@ -149,12 +143,19 @@ impl Registry {
             .collect()
     }
 
-    /// Drops the exited background sessions whose retention has run out.
+    /// Drops exited background sessions past their retention, then trims the
+    /// remaining exited background pool to its newest entries.
     fn reclaim_expired(&mut self, now: tokio::time::Instant) -> usize {
         let unanswered = self.unanswered();
         let before = self.sessions.len();
+        let protected = |id: &String, session: &Arc<Session>| {
+            unanswered.contains(id)
+                || !session.is_background()
+                || !session.exited()
+                || session.exit_pending.load(Ordering::SeqCst)
+        };
         self.sessions.retain(|id, session| {
-            if unanswered.contains(id) || !session.is_background() || !session.exited() {
+            if protected(id, session) {
                 return true;
             }
             let ended = *session
@@ -165,59 +166,66 @@ impl Registry {
                 now.saturating_duration_since(ended) < EXITED_BACKGROUND_RETENTION
             })
         });
-        before - self.sessions.len()
-    }
-
-    /// Drops exited background sessions that capacity pressure may take.
-    ///
-    /// The requester's own exited sessions yield their slots first: they belong
-    /// to the conversation asking for room, and its newest work matters more
-    /// than a wake it has not read yet. Nothing else is dropped before its
-    /// retention runs out: one owner's crowded quota must never flush another
-    /// owner's freshly exited process from the window its wake can still read.
-    fn reclaim_exited_background(
-        &mut self,
-        bot: &str,
-        owner_key: Option<&str>,
-        now: tokio::time::Instant,
-    ) -> usize {
-        let unanswered = self.unanswered();
-        let before = self.sessions.len();
-        self.sessions.retain(|id, session| {
-            if unanswered.contains(id) || !session.is_background() || !session.exited() {
-                return true;
-            }
-            let own = owner_key.is_some_and(|owner_key| {
-                session.bot == bot && session.owner_key.as_deref() == Some(owner_key)
-            });
-            if own {
-                return false;
-            }
-            let ended = *session
-                .ended_at
-                .lock()
-                .unwrap_or_else(|error| error.into_inner());
-            ended.is_none_or(|ended| {
-                now.saturating_duration_since(ended) < EXITED_BACKGROUND_RETENTION
+        let mut retained: Vec<(String, Option<tokio::time::Instant>)> = self
+            .sessions
+            .iter()
+            .filter(|(id, session)| !protected(id, session))
+            .map(|(id, session)| {
+                let ended = *session
+                    .ended_at
+                    .lock()
+                    .unwrap_or_else(|error| error.into_inner());
+                (id.clone(), ended)
             })
-        });
+            .collect();
+        if retained.len() > MAX_RETAINED_EXITED_BACKGROUND {
+            retained.sort_by_key(|(_, ended)| (ended.is_none(), *ended));
+            let overflow = retained.len() - MAX_RETAINED_EXITED_BACKGROUND;
+            for (id, _) in retained.into_iter().take(overflow) {
+                self.sessions.remove(&id);
+            }
+        }
         before - self.sessions.len()
     }
 }
 
-/// Explains whether this caller can free a quota slot locally with
-/// `process_stop` or whether the slots belong to other conversations/Bots.
-fn quota_action_hint(stoppable_here: usize, scope_label: &str) -> String {
-    if stoppable_here > 0 {
+/// Explains whether this caller can free a temporary Run session slot locally
+/// with `process_stop`, or whether the sessions belong to other Runs.
+fn quota_action_hint(in_run: usize) -> String {
+    if in_run > 0 {
         format!(
-            "{stoppable_here} in this {scope_label}; wait for one to finish or stop one here with process_stop"
+            "{in_run} in this Run; stop one here with process_stop or finish reading an exited session first"
+        )
+    } else {
+        "none in this Run; do not sleep or poll—retry after another Run finishes".to_owned()
+    }
+}
+
+/// The refusal for a Bot whose temporary Run-bound sessions reached
+/// [`MAX_RUN_SESSIONS_PER_BOT`].
+fn run_session_refusal(in_run: usize) -> String {
+    if in_run > 0 {
+        format!(
+            "this Bot already runs {MAX_RUN_SESSIONS_PER_BOT} temporary Run sessions on this Computer ({})",
+            quota_action_hint(in_run)
         )
     } else {
         format!(
-            "none in this {scope_label}, so process_stop here cannot free a slot; do not work \
-             around this with shell '&'/'nohup'/'setsid'—wait for an active session to finish \
-             or call schedule_wake to retry later, or ask the User to stop one in Activity -> \
-             Computer"
+            "this Bot already runs {MAX_RUN_SESSIONS_PER_BOT} temporary Run sessions across other active Runs on this Computer ({})",
+            quota_action_hint(in_run)
+        )
+    }
+}
+
+/// The refusal for a background start beyond the Computer's running limit.
+fn computer_background_refusal(limit: usize, stoppable_here: usize) -> String {
+    if stoppable_here > 0 {
+        format!(
+            "This Computer already has {limit}/{limit} running background processes ({stoppable_here} in this conversation). Starts are not queued. Do not sleep or poll in a shell script; stop an unneeded process here with process_stop, or end your turn and call schedule_wake to retry later."
+        )
+    } else {
+        format!(
+            "This Computer already has {limit}/{limit} running background processes (none in this conversation, so process_stop here cannot free one). Starts are not queued. Do not sleep, poll, or bypass with '&'/'nohup'/'setsid'; call schedule_wake to retry later, use another available Computer, or tell the User they can stop a process in Activity -> Background processes."
         )
     }
 }
@@ -262,7 +270,8 @@ pub struct ProcessManager {
     /// Active transcript-producing sessions for concurrent fresh-session
     /// safety, shared with each session's tracker.
     transcript_activities: Arc<TranscriptActivityRegistry>,
-    /// How many background sessions this Computer may keep across all Bots.
+    /// How many running background processes this Computer may have across all
+    /// Bots.
     max_background_per_computer: usize,
 }
 
@@ -301,8 +310,8 @@ impl ProcessManager {
         }
     }
 
-    /// Sets how many background sessions this Computer may keep across all
-    /// Bots. A limit below one is clamped to one.
+    /// Sets how many running background processes this Computer may have across
+    /// all Bots. A limit below one is clamped to one.
     #[must_use]
     pub fn with_max_background_per_computer(mut self, limit: usize) -> Self {
         self.max_background_per_computer = limit.max(1);
@@ -379,8 +388,8 @@ impl ProcessManager {
     /// Reserves a slot for one background start.
     ///
     /// The session outlives the Run and the channel; it is reachable only by
-    /// `(bot, owner_key)` afterwards. The per-owner, per-Bot, and total bounds
-    /// are judged here, so a shared Bot keeps slots for its Run-bound sessions.
+    /// `(bot, owner_key)` afterwards. The Computer's machine-wide running
+    /// background limit is judged here, independent of Run-bound sessions.
     pub fn reserve_background_start(
         &self,
         bot: &str,
@@ -422,67 +431,17 @@ impl ProcessManager {
                     && session.fully_read())
         });
         let refused = match scope {
-            SessionScope::Run(run) => {
-                if registry.sessions_for_bot(bot) < MAX_SESSIONS_PER_BOT {
-                    None
-                } else {
-                    registry.reclaim_exited_background(bot, None, now);
-                    (registry.sessions_for_bot(bot) >= MAX_SESSIONS_PER_BOT).then(|| {
-                        let in_run = registry.sessions_for_run(bot, run);
-                        let hint = if in_run == 0 && registry.background_processes_for_bot(bot) > 0
-                        {
-                            "none in this Run; check process_list to see if this conversation has \
-                             a background session you can stop with process_stop, or wait / ask \
-                             the User to stop one in Activity -> Computer"
-                                .to_owned()
-                        } else {
-                            quota_action_hint(in_run, "Run")
-                        };
-                        format!(
-                            "this Bot already runs {MAX_SESSIONS_PER_BOT} sessions on this Computer ({hint})"
-                        )
-                    })
-                }
-            }
-            SessionScope::Background(owner_key) => {
-                let over = registry.sessions_for_bot(bot) >= MAX_SESSIONS_PER_BOT
-                    || registry.background_processes_for_bot(bot) >= MAX_BACKGROUND_PER_BOT
-                    || registry.background_processes_for_owner(bot, owner_key)
-                        >= MAX_BACKGROUND_PER_OWNER_PER_BOT
-                    || registry.background_processes_total() >= self.max_background_per_computer;
-                if !over {
-                    None
-                } else {
-                    registry.reclaim_exited_background(bot, Some(owner_key), now);
-                    let in_conversation = registry.background_processes_for_owner(bot, owner_key);
-                    if registry.sessions_for_bot(bot) >= MAX_SESSIONS_PER_BOT {
-                        let stoppable_here = in_conversation + registry.sessions_for_run(bot, run);
-                        let hint = quota_action_hint(stoppable_here, "conversation");
-                        Some(format!(
-                            "this Bot already runs {MAX_SESSIONS_PER_BOT} sessions on this Computer ({hint})"
-                        ))
-                    } else if registry.background_processes_for_bot(bot) >= MAX_BACKGROUND_PER_BOT {
-                        let hint = quota_action_hint(in_conversation, "conversation");
-                        Some(format!(
-                            "this Bot already runs {MAX_BACKGROUND_PER_BOT} background sessions ({hint})"
-                        ))
-                    } else if in_conversation >= MAX_BACKGROUND_PER_OWNER_PER_BOT {
-                        Some(format!(
-                            "this conversation already runs {MAX_BACKGROUND_PER_OWNER_PER_BOT} background sessions on this Bot; stop one with process_stop first"
-                        ))
-                    } else if registry.background_processes_total()
-                        >= self.max_background_per_computer
-                    {
-                        let hint = quota_action_hint(in_conversation, "conversation");
-                        Some(format!(
-                            "this Computer already runs {} background sessions across all Bots ({hint})",
-                            self.max_background_per_computer
-                        ))
-                    } else {
-                        None
-                    }
-                }
-            }
+            SessionScope::Run(run) => (registry.run_bound_sessions_for_bot(bot)
+                >= MAX_RUN_SESSIONS_PER_BOT)
+                .then(|| run_session_refusal(registry.sessions_for_run(bot, run))),
+            SessionScope::Background(owner_key) => (registry.running_background_total()
+                >= self.max_background_per_computer)
+                .then(|| {
+                    computer_background_refusal(
+                        self.max_background_per_computer,
+                        registry.running_background_for_owner(bot, owner_key),
+                    )
+                }),
         };
         if let Some(message) = refused {
             return Err(message);
@@ -1501,7 +1460,8 @@ impl ProcessManager {
         }
     }
 
-    /// Drops the background sessions whose retention ran out.
+    /// Drops exited background sessions past retention or beyond the
+    /// retention pool's LRU cap.
     ///
     /// A long-lived daemon must not keep an exited session's ring and terminal
     /// grid until some unrelated start happens to reclaim it. The supervisor of

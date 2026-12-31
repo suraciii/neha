@@ -7517,11 +7517,21 @@ async fn process_list_capacity_counts_without_leaking_other_conversations_or_bot
     assert_eq!(parsed["sessions"], json!([]));
     assert_eq!(
         parsed["capacity"]["conversation_background"],
-        json!({"running": 0, "limit": 8})
+        json!({"running": 0})
     );
-    assert_eq!(
-        parsed["capacity"]["bot_background"],
-        json!({"running": 1, "limit": 12})
+    assert!(
+        parsed["capacity"].get("bot_background").is_none(),
+        "the retired Bot background limit is omitted: {parsed}"
+    );
+    assert!(
+        parsed["capacity"]["conversation_background"]
+            .get("limit")
+            .is_none(),
+        "the Computer owner has no per-conversation limit: {parsed}"
+    );
+    assert!(
+        parsed["capacity"].get("user_shared_background").is_none(),
+        "the Computer owner has no shared-member cap: {parsed}"
     );
     assert_eq!(
         parsed["capacity"]["computer_background"],
@@ -7569,6 +7579,10 @@ async fn process_list_capacity_counts_without_leaking_other_conversations_or_bot
         parsed["capacity"]["computer_background"],
         json!({"running": 3})
     );
+    assert_eq!(
+        parsed["capacity"]["conversation_background"],
+        json!({"running": 0})
+    );
     assert!(
         parsed["capacity"]["computer_background"]
             .get("limit")
@@ -7604,16 +7618,14 @@ async fn process_list_capacity_counts_without_leaking_other_conversations_or_bot
     assert_eq!(parsed["sessions"].as_array().unwrap().len(), 1);
     assert_eq!(
         parsed["capacity"]["conversation_background"],
-        json!({"running": 1, "limit": 8})
-    );
-    assert_eq!(
-        parsed["capacity"]["bot_background"],
-        json!({"running": 2, "limit": 12})
+        json!({"running": 1})
     );
     assert_eq!(
         parsed["capacity"]["computer_background"],
         json!({"running": 4, "limit": 20})
     );
+    assert!(parsed["capacity"].get("bot_background").is_none());
+    assert!(parsed["capacity"].get("user_shared_background").is_none());
     responder.await.unwrap();
 }
 
@@ -7665,5 +7677,412 @@ async fn process_list_omits_capacity_when_the_store_read_fails() {
         parsed.get("capacity").is_none(),
         "a failed capacity read must omit capacity instead of inventing zeroes: {}",
         listed.output.text
+    );
+}
+
+/// A member who does not own a shared Computer is capped at eight running
+/// background processes across all Conversations, while the Computer's owner
+/// is not subject to that shared-member cap.
+#[tokio::test(flavor = "multi_thread")]
+async fn shared_computer_caps_a_non_owner_member_across_conversations() {
+    use neha_record_sql::store::background::BackgroundProcessStatus;
+
+    let (space, owner, computer, bot, chat, run) = protocol_space().await;
+    let member = Id::new();
+    let other_chat = Id::new();
+    let third_chat = Id::new();
+    let other_computer = Id::new();
+    {
+        let mut state = space.state.write().unwrap();
+        state.runs.get_mut(&run).unwrap().acting = member;
+        for chat_id in [other_chat, third_chat] {
+            state.chats.insert(
+                chat_id,
+                neha_record::state::ChatView {
+                    id: chat_id,
+                    owner,
+                    bot,
+                    status: neha_record::state::ChatStatus::Idle,
+                    active_run: None,
+                    plan: None,
+                    waiting: None,
+                    background: None,
+                    last_message_preview: None,
+                },
+            );
+        }
+    }
+
+    for (index, (computer_id, chat_id, acting, status)) in [
+        (
+            computer,
+            other_chat,
+            member,
+            BackgroundProcessStatus::Running,
+        ),
+        (
+            computer,
+            other_chat,
+            member,
+            BackgroundProcessStatus::Running,
+        ),
+        (
+            computer,
+            other_chat,
+            member,
+            BackgroundProcessStatus::Running,
+        ),
+        (
+            computer,
+            other_chat,
+            member,
+            BackgroundProcessStatus::Running,
+        ),
+        (
+            computer,
+            third_chat,
+            member,
+            BackgroundProcessStatus::Running,
+        ),
+        (
+            computer,
+            third_chat,
+            member,
+            BackgroundProcessStatus::Running,
+        ),
+        (
+            computer,
+            third_chat,
+            member,
+            BackgroundProcessStatus::Running,
+        ),
+        (
+            computer,
+            third_chat,
+            member,
+            BackgroundProcessStatus::Running,
+        ),
+        // Another User's running process and an exited process of the member
+        // do not count toward the member's running shared cap.
+        (
+            computer,
+            other_chat,
+            owner,
+            BackgroundProcessStatus::Running,
+        ),
+        (
+            computer,
+            other_chat,
+            member,
+            BackgroundProcessStatus::Exited,
+        ),
+        // A running process on another Computer does not count either.
+        (
+            other_computer,
+            other_chat,
+            member,
+            BackgroundProcessStatus::Running,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        space
+            .plane
+            .store
+            .processes()
+            .insert_background_process(capacity_row(
+                computer_id,
+                bot,
+                chat_id,
+                acting,
+                &format!("shared-secret-session-{index}"),
+                &format!("shared-secret-label-{index}"),
+                &format!("shared-secret-command-{index}"),
+                &format!("/secret/shared-{index}"),
+                status,
+            ))
+            .await
+            .unwrap();
+    }
+
+    let groups = GroupLocks::default();
+    let (inner, mut outgoing, link) =
+        remote_runtime(computer, bot, neha_computer::channel::CHANNEL_VERSION);
+    let mut rt = runtime(&space, (member, computer, bot, chat, run), inner, &groups);
+    rt.plane = Some(&space.plane);
+    rt.deps = Some(space.deps());
+
+    let start = || neha_computer::ProcessCall::Start {
+        command: "sleep 30".to_owned(),
+        cwd: None,
+        pty: false,
+        wait_ms: 0,
+        background: true,
+        label: Some("shared-limit".to_owned()),
+        notify_on_exit: true,
+        watch_idle_secs: None,
+        watch_max_secs: None,
+    };
+    let refused = rt.run_process(None, start()).await;
+    assert_eq!(
+        refused.status,
+        neha_computer::ActionStatus::Failed,
+        "{refused:?}"
+    );
+    assert_eq!(
+        refused.error.as_deref(),
+        Some(
+            "You already have 8/8 running background processes on this shared Computer (none in this conversation, so process_stop here cannot free one). Starts are not queued. Do not sleep, poll, or bypass with '&'/'nohup'/'setsid'; call schedule_wake to retry later, or stop one of your processes in Activity -> Background processes."
+        )
+    );
+    assert!(
+        outgoing.try_recv().is_err(),
+        "a refused shared start never reaches the Computer"
+    );
+
+    let responder = tokio::spawn(async move {
+        let frame = tokio::time::timeout(Duration::from_secs(5), outgoing.recv())
+            .await
+            .expect("the process list frame arrives")
+            .expect("the link stays open");
+        let neha_computer::HostFrame::ProcessList { id, .. } = frame else {
+            panic!("expected ProcessList, got {frame:?}");
+        };
+        let reply = neha_computer::ProcessListReply {
+            sessions: Vec::new(),
+            computer_background_limit: Some(20),
+        };
+        link.deliver(
+            id,
+            Answer::ActionResult {
+                result: neha_computer::ActionResult::succeeded(neha_computer::ToolOutput::full(
+                    serde_json::to_string(&reply).unwrap(),
+                )),
+                picture: None,
+                ui_preview: None,
+            },
+        );
+    });
+    let listed = rt.run_process(None, neha_computer::ProcessCall::List).await;
+    responder.await.unwrap();
+    assert_eq!(
+        listed.status,
+        neha_computer::ActionStatus::Succeeded,
+        "{listed:?}"
+    );
+    let parsed: serde_json::Value = serde_json::from_str(&listed.output.text).unwrap();
+    assert_eq!(parsed["sessions"], json!([]));
+    assert_eq!(
+        parsed["capacity"]["user_shared_background"],
+        json!({"running": 8, "limit": 8})
+    );
+    assert_eq!(
+        parsed["capacity"]["computer_background"],
+        json!({"running": 9, "limit": 20})
+    );
+    assert_eq!(
+        parsed["capacity"]["conversation_background"],
+        json!({"running": 0})
+    );
+    assert!(parsed["capacity"].get("bot_background").is_none());
+    assert!(
+        parsed["capacity"]["conversation_background"]
+            .get("limit")
+            .is_none()
+    );
+    for leaked in [
+        other_chat.to_string(),
+        third_chat.to_string(),
+        "shared-secret-session-0".to_owned(),
+        "shared-secret-label-0".to_owned(),
+        "shared-secret-command-0".to_owned(),
+        "/secret/shared-0".to_owned(),
+    ] {
+        assert!(
+            !listed.output.text.contains(&leaked),
+            "the shared capacity listing leaks {leaked:?}: {}",
+            listed.output.text
+        );
+    }
+
+    // Two running processes in the member's current conversation: the refusal
+    // names them as stoppable here.
+    for index in 0..2 {
+        space
+            .plane
+            .store
+            .processes()
+            .insert_background_process(capacity_row(
+                computer,
+                bot,
+                chat,
+                member,
+                &format!("current-session-{index}"),
+                "current-label",
+                "sleep 30",
+                "/tmp/workspace",
+                BackgroundProcessStatus::Running,
+            ))
+            .await
+            .unwrap();
+    }
+    let refused_here = rt.run_process(None, start()).await;
+    assert_eq!(
+        refused_here.status,
+        neha_computer::ActionStatus::Failed,
+        "{refused_here:?}"
+    );
+    assert_eq!(
+        refused_here.error.as_deref(),
+        Some(
+            "You already have 8/8 running background processes on this shared Computer (2 in this conversation). Starts are not queued. Do not sleep or poll; stop one here with process_stop, or call schedule_wake to retry later."
+        )
+    );
+}
+
+/// The Computer's owner may run more than eight background processes on their
+/// own Computer, in one Conversation and across topics.
+#[tokio::test(flavor = "multi_thread")]
+async fn computer_owner_may_run_more_than_the_shared_member_cap() {
+    use neha_record_sql::store::background::BackgroundProcessStatus;
+
+    let (space, owner, computer, bot, chat, run) = protocol_space().await;
+    let thread = Id::new();
+    let groups = GroupLocks::default();
+    let (inner, mut outgoing, link) =
+        remote_runtime(computer, bot, neha_computer::channel::CHANNEL_VERSION);
+    let mut rt = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+    rt.plane = Some(&space.plane);
+    rt.deps = Some(space.deps());
+
+    let responder = tokio::spawn(async move {
+        for index in 0..10 {
+            let frame = tokio::time::timeout(Duration::from_secs(5), outgoing.recv())
+                .await
+                .expect("the process start frame arrives")
+                .expect("the link stays open");
+            let neha_computer::HostFrame::ProcessStart { id, .. } = frame else {
+                panic!("expected ProcessStart, got {frame:?}");
+            };
+            let reply = neha_computer::ProcessReply {
+                watch_id: None,
+                session: format!("owner-bg-{index}"),
+                stdout: neha_computer::local::ProcessChunk::default(),
+                stderr: neha_computer::local::ProcessChunk::default(),
+                exited: false,
+                exit_code: None,
+                signal: None,
+                pty: false,
+                screen: None,
+                written: 0,
+                note: None,
+                conversation: None,
+            };
+            link.deliver(
+                id,
+                Answer::ActionResult {
+                    result: neha_computer::ActionResult::succeeded(
+                        neha_computer::ToolOutput::full(serde_json::to_string(&reply).unwrap()),
+                    ),
+                    picture: None,
+                    ui_preview: None,
+                },
+            );
+        }
+        let frame = tokio::time::timeout(Duration::from_secs(5), outgoing.recv())
+            .await
+            .expect("the process list frame arrives")
+            .expect("the link stays open");
+        let neha_computer::HostFrame::ProcessList { id, .. } = frame else {
+            panic!("expected ProcessList, got {frame:?}");
+        };
+        let reply = neha_computer::ProcessListReply {
+            sessions: Vec::new(),
+            computer_background_limit: Some(20),
+        };
+        link.deliver(
+            id,
+            Answer::ActionResult {
+                result: neha_computer::ActionResult::succeeded(neha_computer::ToolOutput::full(
+                    serde_json::to_string(&reply).unwrap(),
+                )),
+                picture: None,
+                ui_preview: None,
+            },
+        );
+    });
+
+    for index in 0..10 {
+        if index == 5 {
+            space
+                .state
+                .write()
+                .unwrap()
+                .runs
+                .get_mut(&run)
+                .unwrap()
+                .thread_id = Some(thread);
+        }
+        let started = rt
+            .run_process(
+                None,
+                neha_computer::ProcessCall::Start {
+                    command: "sleep 30".to_owned(),
+                    cwd: None,
+                    pty: false,
+                    wait_ms: 0,
+                    background: true,
+                    label: Some(format!("owner-process-{index}")),
+                    notify_on_exit: true,
+                    watch_idle_secs: None,
+                    watch_max_secs: None,
+                },
+            )
+            .await;
+        assert_eq!(
+            started.status,
+            neha_computer::ActionStatus::Succeeded,
+            "owner start {index} is allowed: {started:?}"
+        );
+    }
+    let rows = space
+        .plane
+        .store
+        .processes()
+        .background_processes_for_computer(computer)
+        .await
+        .unwrap();
+    assert_eq!(
+        rows.iter()
+            .filter(
+                |row| row.status == BackgroundProcessStatus::Running && row.acting_user_id == owner
+            )
+            .count(),
+        10,
+        "all ten owner background processes are recorded as running"
+    );
+
+    let listed = rt.run_process(None, neha_computer::ProcessCall::List).await;
+    responder.await.unwrap();
+    assert_eq!(
+        listed.status,
+        neha_computer::ActionStatus::Succeeded,
+        "{listed:?}"
+    );
+    let parsed: serde_json::Value = serde_json::from_str(&listed.output.text).unwrap();
+    assert_eq!(parsed["sessions"], json!([]));
+    assert_eq!(
+        parsed["capacity"]["computer_background"],
+        json!({"running": 10, "limit": 20})
+    );
+    assert_eq!(
+        parsed["capacity"]["conversation_background"],
+        json!({"running": 0})
+    );
+    assert!(parsed["capacity"].get("bot_background").is_none());
+    assert!(
+        parsed["capacity"].get("user_shared_background").is_none(),
+        "the Computer owner has no shared-member cap: {parsed}"
     );
 }

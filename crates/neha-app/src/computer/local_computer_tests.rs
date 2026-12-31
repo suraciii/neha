@@ -2593,10 +2593,11 @@ async fn a_process_read_does_not_block_a_concurrent_shell() {
     daemon.await.unwrap();
 }
 
-/// One Bot keeps at most `MAX_SESSIONS_PER_BOT` sessions on a Computer.
+/// One Bot keeps at most `MAX_RUN_SESSIONS_PER_BOT` temporary Run sessions on
+/// a Computer.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_session_past_the_per_bot_limit_is_refused() {
-    let limit = u64::try_from(neha_computer::local::MAX_SESSIONS_PER_BOT).unwrap();
+    let limit = u64::try_from(neha_computer::local::MAX_RUN_SESSIONS_PER_BOT).unwrap();
     let workspace = tempfile::tempdir().unwrap();
     let bot = Id::new();
     let (_folder, runtimes) = managed_bot(workspace.path(), bot);
@@ -2671,7 +2672,7 @@ async fn a_session_past_the_per_bot_limit_is_refused() {
             match next_space_answer(&mut socket).await {
                 DeviceFrame::Failed { message, .. } => {
                     assert!(
-                        message.contains(&format!("{limit} sessions")),
+                        message.contains(&format!("{limit} temporary Run sessions")),
                         "the refusal names the bound: {message}"
                     );
                 }

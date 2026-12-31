@@ -58,14 +58,14 @@ pub use office_runtime::office_python;
 pub use process_sessions::{
     Chunk as ProcessChunk, Cursors as ProcessCursors, DEFAULT_MAX_BACKGROUND_PER_COMPUTER,
     DEFAULT_WATCH_MAX_SECS, EXITED_BACKGROUND_RETENTION, HOSTED_BACKGROUND_MAX_TTL,
-    HOSTED_BACKGROUND_UNWATCHED_IDLE_TTL, MAX_BACKGROUND_PER_BOT as MAX_PROCESS_BACKGROUND_PER_BOT,
-    MAX_BACKGROUND_PER_OWNER_PER_BOT as MAX_PROCESS_BACKGROUND_PER_OWNER_PER_BOT,
-    MAX_INPUT_BYTES as MAX_PROCESS_INPUT_BYTES, MAX_READ_BYTES as MAX_PROCESS_READ_BYTES,
-    MAX_SESSIONS_PER_BOT, MAX_START_WAIT as MAX_PROCESS_START_WAIT, MAX_WAIT as MAX_PROCESS_WAIT,
-    MAX_WATCH_IDLE_SECS, MAX_WATCH_MAX_SECS, MIN_WATCH_IDLE_SECS, MIN_WATCH_MAX_SECS,
-    Owner as ProcessOwner, ProcessCall, ProcessInfo, ProcessListReply, ProcessManager,
-    ProcessReply, ProcessScreen, SessionEnded, SessionEvent, SessionOwner, SessionScope,
-    StartRequest as ProcessStartRequest, StartTicket, WatchFired, WatchRequest, WatchUpdate,
+    HOSTED_BACKGROUND_UNWATCHED_IDLE_TTL, MAX_INPUT_BYTES as MAX_PROCESS_INPUT_BYTES,
+    MAX_READ_BYTES as MAX_PROCESS_READ_BYTES, MAX_RETAINED_EXITED_BACKGROUND,
+    MAX_RUN_SESSIONS_PER_BOT, MAX_START_WAIT as MAX_PROCESS_START_WAIT,
+    MAX_WAIT as MAX_PROCESS_WAIT, MAX_WATCH_IDLE_SECS, MAX_WATCH_MAX_SECS, MIN_WATCH_IDLE_SECS,
+    MIN_WATCH_MAX_SECS, Owner as ProcessOwner, ProcessCall, ProcessInfo, ProcessListReply,
+    ProcessManager, ProcessReply, ProcessScreen, SessionEnded, SessionEvent, SessionOwner,
+    SessionScope, StartRequest as ProcessStartRequest, StartTicket, WatchFired, WatchRequest,
+    WatchUpdate,
 };
 #[cfg(any(test, feature = "test-support"))]
 pub use process_sessions::{process_alive, wait_for_exit, wait_for_pid};

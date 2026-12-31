@@ -72,7 +72,7 @@ Apply one test before adding a sentence to `README.md`, `README.en.md`, or `docs
 | `Computer` | `电脑`; `归属`, `本地`, `托管`, `SSH`, `默认` | `主电脑`, `Space 电脑` | Computer entity and its kinds. |
 | `Hosted` | `托管` (`托管电脑`, `托管算力`, `托管访问`, `托管用量`) | `云端` | Hosted surfaces; remove `云端` from hosted wording. |
 | `Working directory` | `工作目录` | — | Per-Bot working folder. |
-| `Background process` | `后台进程` | — | Process a Bot runs on a Computer. |
+| `Background process` | `后台进程` | `后台会话`, `后台槽位`, `进程会话` | Process a Bot runs on a Computer. |
 | `Screen` | `屏幕` | — | Computer screen. |
 | `Watch` | `观看` | `远程查看` | Watching a Computer's screen. |
 | `Take control` | `控制屏幕` | `接管` | Taking control of input; never `接管`. |
