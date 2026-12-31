@@ -15,7 +15,7 @@ use neha::tool::TASK_LIST;
 pub const TASK_CREATE: &str = "task_create";
 /// The Board tool that attaches a Task in place to the current Group Thread.
 pub const TASK_ATTACH: &str = "task_attach";
-/// The Board tool that moves a Task between states.
+/// The Board tool that updates a Task's state, title, or assignee.
 pub const TASK_SET_STATE: &str = "task_set_state";
 /// The Board tool that explicitly marks a Task completed.
 pub const TASK_COMPLETE: &str = "task_complete";
@@ -43,7 +43,7 @@ pub(super) fn task_title_schema() -> serde_json::Value {
         "type": "string",
         "minLength": 1,
         "maxLength": MAX_TASK_TITLE_CHARS,
-        "description": "Short readable Task title (1-120 chars, no bare @mention handle)."
+        "description": "Short outcome-based Task title (1-120 chars, 2-8 words; summarize the goal instead of copying a raw chat line or bare @mention)."
     })
 }
 
@@ -169,10 +169,10 @@ pub fn task_attach_spec() -> ToolSpec {
 pub fn task_set_state_spec() -> ToolSpec {
     ToolSpec {
         name: TASK_SET_STATE.to_owned(),
-        description: "Move a Task between \"draft\" (parked), \"in_progress\" (underway / \
-                      reopen), \"ready\" (queue for claim), and \"blocked\" (waiting on a \
-                      person; needs reason), optionally refining title or assignee. In a 1:1 \
-                      Chat pass `group`."
+        description: "Update a Task's state (\"draft\", \"in_progress\", \"ready\", or \
+                      \"blocked\" with reason) and/or refine its title or assignee. Omit state \
+                      to update metadata without changing state or interrupting a claimed Run. \
+                      In a 1:1 Chat pass `group`."
             .to_owned(),
         parameters: json!({
             "type": "object",
@@ -188,7 +188,7 @@ pub fn task_set_state_spec() -> ToolSpec {
                 "assignee": task_assignee_schema(),
                 "reason": task_reason_schema()
             },
-            "required": ["task", "state"],
+            "required": ["task"],
             "additionalProperties": false
         }),
     }
@@ -362,14 +362,14 @@ pub enum TaskCall {
         /// The Bot that works it, defaulting to the calling Bot.
         assignee: Option<Id>,
     },
-    /// Moves a Task among the settable states (optionally refining its title or assignee).
+    /// Moves a Task among the settable states and/or refines its title or assignee.
     SetState {
         /// A Group or Board holding the Task from a 1:1 Chat, when the call names one.
         group: Option<Id>,
         /// The Task to update.
         task: Id,
-        /// Target state (`draft`, `ready`, `in_progress`, or `blocked`).
-        state: TaskState,
+        /// Optional target state (`draft`, `ready`, `in_progress`, or `blocked`).
+        state: Option<TaskState>,
         /// Optional updated title.
         title: Option<String>,
         /// Optional Bot assignee to set before changing state.
@@ -459,7 +459,8 @@ pub(super) struct TaskSetStateArguments {
     #[serde(default)]
     pub(super) group: Option<Id>,
     pub(super) task: Id,
-    pub(super) state: TaskState,
+    #[serde(default)]
+    pub(super) state: Option<TaskState>,
     #[serde(default)]
     pub(super) title: Option<String>,
     #[serde(default)]

@@ -1606,15 +1606,18 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
         TASK_SET_STATE => {
             let arguments: TaskSetStateArguments =
                 serde_json::from_str(arguments).map_err(|error| error.to_string())?;
-            let state = check_settable_state(arguments.state)?;
-            if state == neha::record::TaskState::Blocked && arguments.reason.is_none() {
+            let state = arguments.state.map(check_settable_state).transpose()?;
+            if state == Some(neha::record::TaskState::Blocked) && arguments.reason.is_none() {
                 return Err("task_set_state with state=\"blocked\" needs a reason".to_owned());
             }
-            if arguments.reason.is_some() && state != neha::record::TaskState::Blocked {
+            if arguments.reason.is_some() && state != Some(neha::record::TaskState::Blocked) {
                 return Err("task_set_state reason is only valid with state=\"blocked\"".to_owned());
             }
             let title = normalize_task_title(arguments.title)?;
             let reason = normalize_task_reason(arguments.reason)?;
+            if state.is_none() && title.is_none() && arguments.assignee.is_none() {
+                return Err("task_set_state needs state, title, or assignee".to_owned());
+            }
             Ok(Call::Space(SpaceCall::Task(TaskCall::SetState {
                 group: arguments.group,
                 task: arguments.task,

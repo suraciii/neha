@@ -2213,11 +2213,50 @@ fn task_plan_parses_whole_or_not_at_all_and_binds_its_call() {
         ),
         Ok(Call::Space(SpaceCall::Task(
             super::TaskCall::SetState {
+                state: Some(neha::record::TaskState::Ready),
                 assignee: Some(parsed),
                 ..
             }
         ))) if parsed == assignee
     ));
+    assert!(matches!(
+        parse(
+            TASK_SET_STATE,
+            &serde_json::json!({
+                "task": neha::id::Id::new(),
+                "title": "Refine mobile thread header",
+            })
+            .to_string()
+        ),
+        Ok(Call::Space(SpaceCall::Task(
+            super::TaskCall::SetState {
+                state: None,
+                title: Some(ref title),
+                ..
+            }
+        ))) if title == "Refine mobile thread header"
+    ));
+    assert!(
+        parse(
+            TASK_SET_STATE,
+            &serde_json::json!({"task": neha::id::Id::new()}).to_string()
+        )
+        .is_err(),
+        "task_set_state without state, title, or assignee must fail"
+    );
+    assert!(
+        parse(
+            TASK_SET_STATE,
+            &serde_json::json!({
+                "task": neha::id::Id::new(),
+                "title": "Only title",
+                "reason": "not blocked",
+            })
+            .to_string()
+        )
+        .is_err(),
+        "task_set_state reason without state=blocked must fail"
+    );
     assert!(
         parse(
             TASK_SET_STATE,
@@ -2292,7 +2331,7 @@ fn cross_container_task_and_canvas_arguments_parse_and_stay_within_schema_budget
         Call::Space(SpaceCall::Task(super::TaskCall::SetState {
             group: Some(group),
             task,
-            state: neha::record::TaskState::Blocked,
+            state: Some(neha::record::TaskState::Blocked),
             title: None,
             assignee: None,
             reason: Some("waiting on API".to_owned()),
