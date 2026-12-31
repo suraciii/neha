@@ -17,11 +17,9 @@
 // leaves an existing good engine alone.
 const { execFile } = require("node:child_process");
 const { createHash, randomUUID } = require("node:crypto");
-const { createReadStream, createWriteStream } = require("node:fs");
+const { createReadStream } = require("node:fs");
 const fs = require("node:fs/promises");
 const path = require("node:path");
-const { pipeline } = require("node:stream/promises");
-const { setTimeout: delay } = require("node:timers/promises");
 const { promisify } = require("node:util");
 const { tarPath } = require("./agent-desktop");
 const {
@@ -29,8 +27,28 @@ const {
   machineHome,
   prefersMirror,
   resolveRuntimeRoot,
-  validateDownloadUrl,
 } = require("./office-runtime");
+const {
+  IntegrityError,
+  PLATFORMS,
+  SHA256,
+  SUPPORTED,
+  assertSafeOfficeLayout,
+  cleanError,
+  downloadArchive: sharedDownloadArchive,
+  expandMirrorTemplate: sharedExpandMirrorTemplate,
+  expandMirrorValue: sharedExpandMirrorValue,
+  fastPathReady: sharedFastPathReady,
+  isObject,
+  parseHttpsUrl,
+  parseManifest: sharedParseManifest,
+  pathKind,
+  renameSoon,
+  requireRealDirectory,
+  validateDownloadUrl,
+  validateManifest: sharedValidateManifest,
+  validateManifestPlatforms,
+} = require("./office-shared");
 
 const MANIFEST = "manifest-v1.json";
 /** A mirror of the engine packages: a template with `{name}`/`{archive}`, the exact archive URL, or a registry base. */
@@ -44,31 +62,13 @@ const PACKAGE_JSON_FILE = "package.json";
 const TOP_LEVEL = "package";
 const MAX_ARCHIVE = 256 * 1024 * 1024;
 const MAX_PREBUILDS = 2 * 1024 * 1024;
-const MAX_RECEIPT = 64 * 1024;
 const MAX_TAR_LISTING = 16 * 1024 * 1024;
 // A 100 MiB download gets a generous overall budget; the stall watchdog is
 // what turns a dead mirror into a retry instead of a half-hour wait.
 const DOWNLOAD_TIMEOUT_MS = 30 * 60_000;
 const STALL_TIMEOUT_MS = 60_000;
 const TAR_TIMEOUT_MS = 10 * 60_000;
-const REDIRECT_STATUSES = new Set([301, 302, 303, 307, 308]);
-const MAX_REDIRECTS = 20;
-const SHA256 = /^[a-f0-9]{64}$/;
 const INTEGRITY = /^sha512-[A-Za-z0-9+/]{86}==$/;
-const PLATFORMS = [
-  "win32-x64",
-  "win32-arm64",
-  "darwin-arm64",
-  "darwin-x64",
-  "linux-x64",
-  "linux-arm64",
-];
-/** @type {Record<string, string[]>} */
-const SUPPORTED = {
-  win32: ["x64", "arm64"],
-  darwin: ["arm64", "x64"],
-  linux: ["x64", "arm64"],
-};
 
 /** @typedef {{ package: string, platform: string, archive: string, url: string, size: number, sha256: string, integrity: string, executable: string }} OfficeEngineArtifact */
 /** @typedef {{ schemaVersion: 1, kit: { name: string, version: string, license: string, repository: string }, engine: { version: string, license: string, mirrorTemplate: string, artifacts: Record<string, OfficeEngineArtifact> } }} OfficeEngineManifest */
@@ -79,24 +79,13 @@ const SUPPORTED = {
  * @typedef {{ changed: boolean, skipped?: boolean, ready?: boolean }} OfficeEngineResult */
 /**
  * @typedef {{ manifestPath?: string, env?: NodeJS.ProcessEnv, platform?: string, arch?: string, home?: string, runtimeRoot?: string, locale?: string, timeZone?: string, signal?: AbortSignal, log?: (...args: unknown[]) => void, now?: (() => number) | number, fetch?: typeof fetch, url?: string, mirror?: string, allowInsecureHttp?: boolean, rename?: typeof fs.rename, tar?: string, downloadTimeoutMs?: number, stallTimeoutMs?: number, tarTimeoutMs?: number }} OfficeEngineOptions
- * @typedef {{ name?: string, message?: string, code?: string | number, stderr?: unknown, preserveStaging?: boolean }} EngineErrorLike
+ * @typedef {import("./office-shared").OfficeErrorLike} EngineErrorLike
  * @typedef {{ schemaVersion: number, version?: unknown, platform?: unknown, status?: unknown, engine?: unknown, files?: unknown }} PrebuildsLike
  */
-
-class DownloadError extends Error {}
-class IntegrityError extends Error {}
 
 /** @param {string} [platform] @param {string} [arch] */
 function supportsOfficeEngine(platform = process.platform, arch = process.arch) {
   return Array.isArray(SUPPORTED[platform]) && SUPPORTED[platform].includes(arch);
-}
-
-/**
- * @param {unknown} value
- * @returns {value is Record<string, any>}
- */
-function isObject(value) {
-  return value !== null && typeof value === "object" && !Array.isArray(value);
 }
 
 /**
@@ -127,35 +116,6 @@ function isSafeRelative(value) {
 function checkedRelative(value, label) {
   if (!isSafeRelative(value)) throw new Error(`Invalid ${label}`);
   return value;
-}
-
-/**
- * @param {unknown} value
- * @param {string} label
- * @returns {URL}
- */
-function parseHttpsUrl(value, label) {
-  let url;
-  try {
-    url = new URL(/** @type {any} */ (value));
-  } catch {
-    throw new Error(`Invalid ${label}`);
-  }
-  if (typeof value !== "string" || url.protocol !== "https:" || url.username || url.password) {
-    throw new Error(`Invalid ${label}`);
-  }
-  return url;
-}
-
-/**
- * @param {unknown} error
- */
-function cleanError(error) {
-  const failure = /** @type {EngineErrorLike} */ (error);
-  const message =
-    failure && typeof failure.message === "string" ? failure.message.trim() : String(error);
-  const oneLine = message.split(/\r?\n/)[0] || "unknown error";
-  return oneLine.length > 300 ? `${oneLine.slice(0, 297)}...` : oneLine;
 }
 
 /**
@@ -196,15 +156,7 @@ function packageParts(artifact, engineVersion) {
  * @param {{ scope: string, name: string, version: string, archive: string }} parts
  */
 function expandMirrorTemplate(template, parts) {
-  return template
-    .split("{scope}")
-    .join(parts.scope)
-    .split("{name}")
-    .join(parts.name)
-    .split("{version}")
-    .join(parts.version)
-    .split("{archive}")
-    .join(parts.archive);
+  return sharedExpandMirrorTemplate(template, parts, { label: "office engine mirror template" });
 }
 
 /**
@@ -215,20 +167,14 @@ function expandMirrorTemplate(template, parts) {
  * @param {string} engineVersion
  */
 function expandMirrorValue(value, artifact, engineVersion) {
-  const trimmed = value.trim();
-  if (/[{}]/.test(trimmed)) {
-    const expanded = expandMirrorTemplate(trimmed, packageParts(artifact, engineVersion));
-    if (/[{}]/.test(expanded)) throw new Error("Invalid office engine mirror template");
-    return expanded;
-  }
-  let url;
-  try {
-    url = new URL(trimmed);
-  } catch {
-    throw new Error("Invalid office engine mirror URL");
-  }
-  if (url.pathname.endsWith(`/${artifact.archive}`)) return url.href;
-  return `${trimmed.replace(/\/+$/, "")}/${artifact.package}/-/${artifact.archive}`;
+  return sharedExpandMirrorValue(value, {
+    archive: artifact.archive,
+    baseSuffix: `${artifact.package}/-/${artifact.archive}`,
+    parts: packageParts(artifact, engineVersion),
+    label: "office engine mirror",
+    templateLabel: "office engine mirror template",
+    rejectUnexpanded: true,
+  });
 }
 
 /**
@@ -236,121 +182,120 @@ function expandMirrorValue(value, artifact, engineVersion) {
  * @returns {OfficeEngineManifest}
  */
 function validateManifest(manifest) {
-  if (!isObject(manifest) || manifest.schemaVersion !== 1) {
-    throw new Error("Invalid office engine manifest");
-  }
-  const kit = manifest.kit;
-  if (!isObject(kit) || kit.name !== KIT_NAME) {
-    throw new Error("Invalid office engine manifest kit");
-  }
-  if (!isVersion(kit.version) || typeof kit.license !== "string" || kit.license === "") {
-    throw new Error("Invalid office engine manifest kit");
-  }
-  parseHttpsUrl(kit.repository, "office engine manifest repository");
-  const engine = manifest.engine;
-  if (!isObject(engine) || !isVersion(engine.version)) {
-    throw new Error("Invalid office engine manifest engine version");
-  }
-  if (typeof engine.license !== "string" || engine.license === "") {
-    throw new Error("Invalid office engine manifest engine license");
-  }
-  if (
-    typeof engine.mirrorTemplate !== "string" ||
-    !engine.mirrorTemplate.includes("{name}") ||
-    !engine.mirrorTemplate.includes("{archive}")
-  ) {
-    throw new Error("Invalid office engine manifest mirror template");
-  }
-  parseHttpsUrl(
-    expandMirrorTemplate(engine.mirrorTemplate, {
-      scope: "@probe",
-      name: "probe",
-      version: engine.version,
-      archive: "probe.tgz",
-    }),
-    "office engine manifest mirror template",
-  );
-  if (!isObject(engine.artifacts)) throw new Error("Invalid office engine manifest artifacts");
-  const keys = Object.keys(engine.artifacts).sort();
-  if (
-    keys.length !== PLATFORMS.length ||
-    keys.some((key, index) => key !== [...PLATFORMS].sort()[index])
-  ) {
-    throw new Error("Invalid office engine manifest platforms");
-  }
-  const scope = KIT_NAME.slice(0, KIT_NAME.indexOf("/"));
-  /** @type {Record<string, OfficeEngineArtifact>} */
-  const artifacts = {};
-  for (const platformKey of PLATFORMS) {
-    const artifact = engine.artifacts[platformKey];
-    if (!isObject(artifact)) {
-      throw new Error(`Invalid office engine manifest artifact: ${platformKey}`);
-    }
-    const [packageScope, packageName, ...rest] =
-      typeof artifact.package === "string" ? artifact.package.split("/") : [];
-    if (
-      packageScope !== scope ||
-      typeof packageName !== "string" ||
-      !/^libreoffice-kit-[a-z0-9-]+$/.test(packageName) ||
-      rest.length > 0
-    ) {
-      throw new Error(`Invalid office engine manifest package: ${platformKey}`);
-    }
-    if (artifact.archive !== `${packageName}-${engine.version}.tgz`) {
-      throw new Error(`Invalid office engine manifest archive: ${platformKey}`);
-    }
-    const url = parseHttpsUrl(artifact.url, `office engine manifest URL: ${platformKey}`);
-    if (url.pathname !== `/${artifact.package}/-/${artifact.archive}`) {
-      throw new Error(`Invalid office engine manifest URL: ${platformKey}`);
-    }
-    // The prebuilds platform may extend the manifest key with an ABI suffix
-    // (`linux-x64` -> `linux-x64-glibc`) and is compared exactly at install.
-    if (
-      typeof artifact.platform !== "string" ||
-      artifact.platform.length > 64 ||
-      !/^[a-z0-9-]+$/.test(artifact.platform) ||
-      (artifact.platform !== platformKey && !artifact.platform.startsWith(`${platformKey}-`))
-    ) {
-      throw new Error(`Invalid office engine manifest platform: ${platformKey}`);
-    }
-    if (artifact.executable !== executableFor(platformKey)) {
-      throw new Error(`Invalid office engine manifest executable: ${platformKey}`);
-    }
-    if (typeof artifact.sha256 !== "string" || !SHA256.test(artifact.sha256)) {
-      throw new Error(`Invalid office engine manifest sha256: ${platformKey}`);
-    }
-    if (typeof artifact.integrity !== "string" || !INTEGRITY.test(artifact.integrity)) {
-      throw new Error(`Invalid office engine manifest integrity: ${platformKey}`);
-    }
-    if (!Number.isSafeInteger(artifact.size) || artifact.size <= 0 || artifact.size > MAX_ARCHIVE) {
-      throw new Error(`Invalid office engine manifest size: ${platformKey}`);
-    }
-    artifacts[platformKey] = {
-      package: artifact.package,
-      platform: artifact.platform,
-      archive: artifact.archive,
-      url: url.href,
-      size: artifact.size,
-      sha256: artifact.sha256,
-      integrity: artifact.integrity,
-      executable: artifact.executable,
-    };
-  }
-  return {
-    schemaVersion: 1,
-    kit: {
-      name: kit.name,
-      version: kit.version,
-      license: kit.license,
-      repository: kit.repository,
+  return sharedValidateManifest(manifest, {
+    label: "office engine",
+    validate: (validated) => {
+      const kit = validated.kit;
+      if (!isObject(kit) || kit.name !== KIT_NAME) {
+        throw new Error("Invalid office engine manifest kit");
+      }
+      if (!isVersion(kit.version) || typeof kit.license !== "string" || kit.license === "") {
+        throw new Error("Invalid office engine manifest kit");
+      }
+      parseHttpsUrl(kit.repository, "office engine manifest repository");
+      const engine = validated.engine;
+      if (!isObject(engine) || !isVersion(engine.version)) {
+        throw new Error("Invalid office engine manifest engine version");
+      }
+      if (typeof engine.license !== "string" || engine.license === "") {
+        throw new Error("Invalid office engine manifest engine license");
+      }
+      if (
+        typeof engine.mirrorTemplate !== "string" ||
+        !engine.mirrorTemplate.includes("{name}") ||
+        !engine.mirrorTemplate.includes("{archive}")
+      ) {
+        throw new Error("Invalid office engine manifest mirror template");
+      }
+      parseHttpsUrl(
+        expandMirrorTemplate(engine.mirrorTemplate, {
+          scope: "@probe",
+          name: "probe",
+          version: engine.version,
+          archive: "probe.tgz",
+        }),
+        "office engine manifest mirror template",
+      );
+      validateManifestPlatforms(engine.artifacts, "office engine");
+      const scope = KIT_NAME.slice(0, KIT_NAME.indexOf("/"));
+      /** @type {Record<string, OfficeEngineArtifact>} */
+      const artifacts = {};
+      for (const platformKey of PLATFORMS) {
+        const artifact = engine.artifacts[platformKey];
+        if (!isObject(artifact)) {
+          throw new Error(`Invalid office engine manifest artifact: ${platformKey}`);
+        }
+        const [packageScope, packageName, ...rest] =
+          typeof artifact.package === "string" ? artifact.package.split("/") : [];
+        if (
+          packageScope !== scope ||
+          typeof packageName !== "string" ||
+          !/^libreoffice-kit-[a-z0-9-]+$/.test(packageName) ||
+          rest.length > 0
+        ) {
+          throw new Error(`Invalid office engine manifest package: ${platformKey}`);
+        }
+        if (artifact.archive !== `${packageName}-${engine.version}.tgz`) {
+          throw new Error(`Invalid office engine manifest archive: ${platformKey}`);
+        }
+        const url = parseHttpsUrl(artifact.url, `office engine manifest URL: ${platformKey}`);
+        if (url.pathname !== `/${artifact.package}/-/${artifact.archive}`) {
+          throw new Error(`Invalid office engine manifest URL: ${platformKey}`);
+        }
+        // The prebuilds platform may extend the manifest key with an ABI suffix
+        // (`linux-x64` -> `linux-x64-glibc`) and is compared exactly at install.
+        if (
+          typeof artifact.platform !== "string" ||
+          artifact.platform.length > 64 ||
+          !/^[a-z0-9-]+$/.test(artifact.platform) ||
+          (artifact.platform !== platformKey && !artifact.platform.startsWith(`${platformKey}-`))
+        ) {
+          throw new Error(`Invalid office engine manifest platform: ${platformKey}`);
+        }
+        if (artifact.executable !== executableFor(platformKey)) {
+          throw new Error(`Invalid office engine manifest executable: ${platformKey}`);
+        }
+        if (typeof artifact.sha256 !== "string" || !SHA256.test(artifact.sha256)) {
+          throw new Error(`Invalid office engine manifest sha256: ${platformKey}`);
+        }
+        if (typeof artifact.integrity !== "string" || !INTEGRITY.test(artifact.integrity)) {
+          throw new Error(`Invalid office engine manifest integrity: ${platformKey}`);
+        }
+        if (
+          !Number.isSafeInteger(artifact.size) ||
+          artifact.size <= 0 ||
+          artifact.size > MAX_ARCHIVE
+        ) {
+          throw new Error(`Invalid office engine manifest size: ${platformKey}`);
+        }
+        artifacts[platformKey] = {
+          package: artifact.package,
+          platform: artifact.platform,
+          archive: artifact.archive,
+          url: url.href,
+          size: artifact.size,
+          sha256: artifact.sha256,
+          integrity: artifact.integrity,
+          executable: artifact.executable,
+        };
+      }
+      return {
+        schemaVersion: 1,
+        kit: {
+          name: kit.name,
+          version: kit.version,
+          license: kit.license,
+          repository: kit.repository,
+        },
+        engine: {
+          version: engine.version,
+          license: engine.license,
+          mirrorTemplate: engine.mirrorTemplate,
+          artifacts,
+        },
+      };
     },
-    engine: {
-      version: engine.version,
-      license: engine.license,
-      mirrorTemplate: engine.mirrorTemplate,
-      artifacts,
-    },
-  };
+  });
 }
 
 /**
@@ -358,19 +303,7 @@ function validateManifest(manifest) {
  * @returns {OfficeEngineManifest}
  */
 function parseManifest(input) {
-  /** @type {any} */
-  let value = input;
-  if (Buffer.isBuffer(input) || input instanceof Uint8Array) {
-    value = Buffer.from(input).toString("utf8");
-  }
-  if (typeof value === "string") {
-    try {
-      value = JSON.parse(value);
-    } catch {
-      throw new Error("Invalid office engine manifest JSON");
-    }
-  }
-  return validateManifest(value);
+  return sharedParseManifest(input, validateManifest, "office engine");
 }
 
 /**
@@ -403,117 +336,6 @@ function resolveEngineDownloadUrls(manifest, artifact, options = {}) {
 }
 
 /**
- * @param {string} target
- */
-async function pathKind(target) {
-  try {
-    return await fs.lstat(target);
-  } catch (error) {
-    if (/** @type {EngineErrorLike} */ (error)?.code === "ENOENT") return null;
-    throw error;
-  }
-}
-
-/**
- * @param {string} parent
- * @param {string} child
- */
-function pathWithin(parent, child) {
-  const relative = path.relative(path.resolve(parent), path.resolve(child));
-  return (
-    relative === "" ||
-    (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
-  );
-}
-
-/**
- * The directories the engine must never overlap: Neha's hidden stores.
- * @param {NodeJS.ProcessEnv} env
- * @param {string} platform
- * @param {string} home
- */
-function protectedRuntimeRoots(env, platform, home) {
-  /** @type {string[]} */
-  const roots = [];
-  for (const key of ["NEHA_HOME", "NEHA_COMPUTER_HOME", "NEHA_DESKTOP_HOME"]) {
-    if (typeof env[key] === "string" && env[key].trim() !== "") {
-      roots.push(path.resolve(/** @type {string} */ (env[key])));
-    }
-  }
-  if (platform === "win32") {
-    for (const appName of ["Neha", "Neha Dev"]) {
-      if (typeof env.LOCALAPPDATA === "string" && env.LOCALAPPDATA.trim() !== "") {
-        roots.push(path.join(path.resolve(env.LOCALAPPDATA), appName));
-      }
-      if (typeof env.APPDATA === "string" && env.APPDATA.trim() !== "") {
-        roots.push(path.join(path.resolve(env.APPDATA), appName));
-      }
-      roots.push(path.join(home, "AppData", "Local", appName));
-      roots.push(path.join(home, "AppData", "Roaming", appName));
-    }
-  } else if (platform === "darwin") {
-    roots.push(path.join(home, "Library", "Application Support", "Neha"));
-    roots.push(path.join(home, "Library", "Application Support", "Neha Dev"));
-  }
-  if (platform !== "win32") {
-    // Mirror `standard_config_directory`: an absolute XDG_CONFIG_HOME or
-    // `~/.config`, with the lowercase `neha` directory name.
-    const config =
-      typeof env.XDG_CONFIG_HOME === "string" && path.isAbsolute(env.XDG_CONFIG_HOME)
-        ? path.resolve(env.XDG_CONFIG_HOME)
-        : path.join(home, ".config");
-    roots.push(path.join(config, "neha"));
-    roots.push(path.join(config, "Neha"));
-    roots.push(path.join(config, "Neha Dev"));
-  }
-  return roots;
-}
-
-/**
- * @param {string} directory
- * @param {string} label
- */
-async function requireRealDirectory(directory, label) {
-  let stat;
-  try {
-    stat = await fs.lstat(directory);
-  } catch (error) {
-    if (/** @type {EngineErrorLike} */ (error)?.code === "ENOENT") return false;
-    throw error;
-  }
-  if (stat.isSymbolicLink() || !stat.isDirectory()) {
-    throw new Error(`Office engine ${label} must be a real directory, not a link`);
-  }
-  return true;
-}
-
-/**
- * @param {string} target
- */
-async function nearestExistingPath(target) {
-  let current = path.resolve(target);
-  for (;;) {
-    try {
-      return { path: current, stat: await fs.lstat(current) };
-    } catch (error) {
-      if (/** @type {EngineErrorLike} */ (error)?.code !== "ENOENT") throw error;
-      const parent = path.dirname(current);
-      if (parent === current) throw error;
-      current = parent;
-    }
-  }
-}
-
-/**
- * @param {string} target
- */
-async function canonicalPotentialPath(target) {
-  const existing = await nearestExistingPath(target);
-  const canonical = await fs.realpath(existing.path);
-  return path.join(canonical, path.relative(existing.path, path.resolve(target)));
-}
-
-/**
  * Refuses an engine root that is a link, lies inside (or around) one of
  * Neha's hidden or user-data directories, or is reached through a link.
  * @param {string} engineRoot
@@ -523,29 +345,12 @@ async function assertSafeEngineLayout(engineRoot, options) {
   const env = options.env ?? process.env;
   const platform = options.platform ?? process.platform;
   const home = path.resolve(machineHome({ env, platform, home: options.home }));
-  const canonicalEngine = await canonicalPotentialPath(engineRoot);
-  for (const root of protectedRuntimeRoots(env, platform, home)) {
-    if (pathWithin(root, engineRoot) || pathWithin(engineRoot, root)) {
-      throw new Error("Office engine must stay outside Neha's hidden and user-data directories");
-    }
-    const canonicalRoot = await canonicalPotentialPath(root);
-    if (pathWithin(canonicalRoot, canonicalEngine) || pathWithin(canonicalEngine, canonicalRoot)) {
-      throw new Error("Office engine must stay outside Neha's hidden and user-data directories");
-    }
-  }
-  if (pathWithin(home, engineRoot)) {
-    let current = home;
-    for (const part of path.relative(home, engineRoot).split(path.sep).filter(Boolean)) {
-      current = path.join(current, part);
-      await requireRealDirectory(current, "path component");
-    }
-  } else {
-    const existing = await nearestExistingPath(engineRoot);
-    if (existing.stat.isSymbolicLink() || !existing.stat.isDirectory()) {
-      throw new Error("Office engine path must use real directories, not links");
-    }
-    await requireRealDirectory(engineRoot, "root");
-  }
+  await assertSafeOfficeLayout(engineRoot, {
+    env,
+    platform,
+    home,
+    subject: "Office engine",
+  });
 }
 
 /**
@@ -713,67 +518,6 @@ function validateMembers(members) {
 }
 
 /**
- * @param {string} url
- * @param {{ signal: AbortSignal, fetch: typeof fetch, allowInsecureHttp: boolean }} options
- * @returns {Promise<{ response: Response, url: string }>}
- */
-async function fetchThroughRedirects(url, { signal, fetch: fetchImpl, allowInsecureHttp }) {
-  let current = url;
-  for (let hop = 0; ; hop += 1) {
-    const response = await fetchImpl(current, { signal, redirect: "manual" });
-    if (!REDIRECT_STATUSES.has(response.status)) return { response, url: current };
-    const location = response.headers?.get?.("location");
-    try {
-      await response.body?.cancel();
-    } catch {}
-    if (hop >= MAX_REDIRECTS) throw new DownloadError("too many redirects");
-    if (typeof location !== "string" || location === "") {
-      throw new DownloadError(`HTTP ${response.status} without a Location header`);
-    }
-    let next;
-    try {
-      next = new URL(location, current).href;
-    } catch {
-      throw new DownloadError("redirected to an invalid URL");
-    }
-    current = validateDownloadUrl(next, {
-      allowInsecureHttp,
-      label: "office engine download redirect",
-    });
-  }
-}
-
-/**
- * Maps a failed stream to what the caller acts on: a cancellation propagates
- * unchanged, a deadline or stall becomes a transport failure (so the other
- * source is tried), and an integrity verdict is final.
- * @param {unknown} error
- * @param {{ caller?: AbortSignal | null, deadline: AbortSignal, stall: AbortSignal }} signals
- */
-function downloadFailure(error, { caller, deadline, stall }) {
-  if (error instanceof IntegrityError || error instanceof DownloadError) return error;
-  if (caller?.aborted) {
-    // When the caller aborts after headers arrive, both `fetch` and `pipeline`
-    // react to the composite signal and Node may surface an AggregateError;
-    // unwrap to AbortError so callers see a clean cancellation.
-    if (error instanceof AggregateError) {
-      return (
-        error.errors.find((entry) => entry instanceof Error && entry.name === "AbortError") ??
-        caller.reason ??
-        error
-      );
-    }
-    return error;
-  }
-  const failure = /** @type {EngineErrorLike} */ (error);
-  if (deadline.aborted || stall.aborted) return new DownloadError("timed out");
-  if (failure?.name === "AbortError" || failure?.name === "TimeoutError") {
-    return new DownloadError("timed out");
-  }
-  return new DownloadError(cleanError(error));
-}
-
-/**
  * Streams one archive URL to `target` while hashing it, then verifies the
  * exact size, SHA-256, and npm integrity against the pinned artifact. The
  * caller's signal, the overall deadline, and the stall watchdog all abort the
@@ -784,91 +528,12 @@ function downloadFailure(error, { caller, deadline, stall }) {
  * @param {{ signal?: AbortSignal | null, downloadTimeoutMs: number, stallTimeoutMs: number, fetch: typeof fetch, allowInsecureHttp?: boolean }} options
  */
 async function downloadArchive(url, artifact, target, options) {
-  const deadline = AbortSignal.timeout(options.downloadTimeoutMs);
-  const stall = new AbortController();
-  /** @type {ReturnType<typeof setTimeout> | undefined} */
-  let stallTimer;
-  const touch = () => {
-    clearTimeout(stallTimer);
-    stallTimer = setTimeout(() => stall.abort(), options.stallTimeoutMs);
-  };
-  touch();
-  const signals = [deadline, stall.signal];
-  if (options.signal) signals.push(options.signal);
-  const signal = AbortSignal.any(signals);
-  try {
-    /** @type {Response} */
-    let response;
-    try {
-      ({ response } = await fetchThroughRedirects(url, {
-        signal,
-        fetch: options.fetch,
-        allowInsecureHttp: options.allowInsecureHttp === true,
-      }));
-    } catch (error) {
-      throw downloadFailure(error, { caller: options.signal, deadline, stall: stall.signal });
-    }
-    if (!response.ok || !response.body) {
-      await response.body?.cancel?.().catch(() => {});
-      throw new DownloadError(`HTTP ${response.status}`);
-    }
-    // A fetch implementation that followed redirects on its own still lands on
-    // an address that must be HTTPS; the manual walk above checks every hop.
-    if (typeof response.url === "string" && response.url !== "") {
-      let finalUrl;
-      try {
-        finalUrl = new URL(response.url);
-      } catch {
-        await response.body?.cancel?.().catch(() => {});
-        throw new DownloadError("redirected to an invalid URL");
-      }
-      const allowedHttp =
-        options.allowInsecureHttp === true &&
-        finalUrl.protocol === "http:" &&
-        ["localhost", "127.0.0.1", "[::1]", "::1"].includes(finalUrl.hostname);
-      if (finalUrl.protocol !== "https:" && !allowedHttp) {
-        await response.body?.cancel?.().catch(() => {});
-        throw new DownloadError("office engine download redirected to a non-https URL");
-      }
-    }
-    const hash256 = createHash("sha256");
-    const hash512 = createHash("sha512");
-    let size = 0;
-    try {
-      await pipeline(
-        response.body,
-        async function* (chunks) {
-          for await (const chunk of chunks) {
-            touch();
-            size += chunk.length;
-            if (size > artifact.size) {
-              throw new IntegrityError(
-                `office engine archive is too large (limit ${artifact.size} bytes)`,
-              );
-            }
-            hash256.update(chunk);
-            hash512.update(chunk);
-            yield chunk;
-          }
-        },
-        createWriteStream(target, { flags: "wx", mode: 0o600 }),
-        { signal },
-      );
-    } catch (error) {
-      throw downloadFailure(error, { caller: options.signal, deadline, stall: stall.signal });
-    }
-    if (size !== artifact.size) {
-      throw new IntegrityError(`office engine archive size mismatch for ${artifact.archive}`);
-    }
-    if (hash256.digest("hex") !== artifact.sha256) {
-      throw new IntegrityError(`Checksum mismatch for ${artifact.archive}`);
-    }
-    if (`sha512-${hash512.digest("base64")}` !== artifact.integrity) {
-      throw new IntegrityError(`Integrity mismatch for ${artifact.archive}`);
-    }
-  } finally {
-    clearTimeout(stallTimer);
-  }
+  await sharedDownloadArchive(url, artifact, {
+    ...options,
+    target,
+    label: "office engine",
+    redirectLabel: "office engine download redirect",
+  });
 }
 
 /**
@@ -924,28 +589,6 @@ async function listMembers(tar, tarball, options) {
     throw new Error("office engine archive listing is inconsistent");
   }
   return names.map((name, index) => ({ name, type: lines[index][0] }));
-}
-
-/**
- * Windows scanners can briefly lock a freshly written directory.
- * @param {(from: string, to: string) => Promise<void>} rename
- * @param {string} from
- * @param {string} to
- */
-async function renameSoon(rename, from, to) {
-  for (let attempt = 0; ; attempt += 1) {
-    try {
-      await rename(from, to);
-      return;
-    } catch (error) {
-      if (
-        !["EPERM", "EBUSY"].includes(String(/** @type {EngineErrorLike} */ (error)?.code)) ||
-        attempt >= 5
-      )
-        throw error;
-      await delay(40 * 2 ** attempt);
-    }
-  }
 }
 
 /**
@@ -1041,53 +684,44 @@ async function publishEngine(engineRoot, stage, previous, rename, log) {
  */
 async function fastPathReady(engineRoot, digest, platform, artifact) {
   const receiptFile = path.join(engineRoot, RECEIPT_FILE);
-  const receiptStat = await pathKind(receiptFile);
-  if (!receiptStat?.isFile() || receiptStat.size > MAX_RECEIPT) return false;
-  let receipt;
-  try {
-    receipt = JSON.parse(await fs.readFile(receiptFile, "utf8"));
-  } catch {
-    return false;
-  }
-  if (
-    !isObject(receipt) ||
-    receipt.schemaVersion !== 1 ||
-    receipt.manifestDigest !== digest ||
-    receipt.executableRelPath !== artifact.executable ||
-    !isSafeRelative(receipt.programDirectoryRelPath)
-  ) {
-    return false;
-  }
-  const prebuilds = await pathKind(path.join(engineRoot, PREBUILDS_FILE));
-  if (!prebuilds?.isFile() || prebuilds.size > MAX_PREBUILDS) return false;
-  const executable = await pathKind(path.join(engineRoot, ...artifact.executable.split("/")));
-  if (!executable?.isFile()) return false;
-  if (platform !== "win32" && (executable.mode & 0o111) === 0) return false;
-  const programDirectory = await pathKind(
-    path.join(engineRoot, ...receipt.programDirectoryRelPath.split("/")),
-  );
-  if (programDirectory?.isDirectory() !== true) return false;
-  // The fast path does not re-hash the tree, but every path it trusts must
-  // still resolve inside the verified engine root; a swapped symlink must not
-  // let a stale receipt vouch for a file outside it.
-  let engineReal;
-  let executableReal;
-  let programReal;
-  try {
-    [engineReal, executableReal, programReal] = await Promise.all([
-      fs.realpath(engineRoot),
-      fs.realpath(path.join(engineRoot, ...artifact.executable.split("/"))),
-      fs.realpath(path.join(engineRoot, ...receipt.programDirectoryRelPath.split("/"))),
-    ]);
-  } catch {
-    return false;
-  }
-  /**
-   * @param {string} parent
-   * @param {string} child
-   */
-  const within = (parent, child) => child === parent || child.startsWith(`${parent}${path.sep}`);
-  return within(engineReal, executableReal) && within(engineReal, programReal);
+  return await sharedFastPathReady(receiptFile, digest, async (receipt) => {
+    if (
+      receipt.executableRelPath !== artifact.executable ||
+      !isSafeRelative(receipt.programDirectoryRelPath)
+    ) {
+      return false;
+    }
+    const prebuilds = await pathKind(path.join(engineRoot, PREBUILDS_FILE));
+    if (!prebuilds?.isFile() || prebuilds.size > MAX_PREBUILDS) return false;
+    const executable = await pathKind(path.join(engineRoot, ...artifact.executable.split("/")));
+    if (!executable?.isFile()) return false;
+    if (platform !== "win32" && (executable.mode & 0o111) === 0) return false;
+    const programDirectory = await pathKind(
+      path.join(engineRoot, ...receipt.programDirectoryRelPath.split("/")),
+    );
+    if (programDirectory?.isDirectory() !== true) return false;
+    // The fast path does not re-hash the tree, but every path it trusts must
+    // still resolve inside the verified engine root; a swapped symlink must not
+    // let a stale receipt vouch for a file outside it.
+    let engineReal;
+    let executableReal;
+    let programReal;
+    try {
+      [engineReal, executableReal, programReal] = await Promise.all([
+        fs.realpath(engineRoot),
+        fs.realpath(path.join(engineRoot, ...artifact.executable.split("/"))),
+        fs.realpath(path.join(engineRoot, ...receipt.programDirectoryRelPath.split("/"))),
+      ]);
+    } catch {
+      return false;
+    }
+    /**
+     * @param {string} parent
+     * @param {string} child
+     */
+    const within = (parent, child) => child === parent || child.startsWith(`${parent}${path.sep}`);
+    return within(engineReal, executableReal) && within(engineReal, programReal);
+  });
 }
 
 /**
@@ -1142,7 +776,7 @@ async function ensureOfficeEngine(options = {}) {
   let preserveStaging = false;
   try {
     await fs.mkdir(runtimeRoot, { recursive: true, mode: 0o700 });
-    if (!(await requireRealDirectory(runtimeRoot, "runtime"))) {
+    if (!(await requireRealDirectory(runtimeRoot, "runtime", "Office engine"))) {
       throw new Error("Office engine runtime root was not created");
     }
     await fs.mkdir(stagingRoot, { mode: 0o700 });

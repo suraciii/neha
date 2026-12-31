@@ -1345,7 +1345,7 @@ function savedRootFor(model, key) {
   const normalizedKey = originKey(key);
   if (normalizedKey === null) return null;
   const entry = model.remotes.find((candidate) => originKey(candidate.url) === normalizedKey);
-  if (!entry || entry.addressMode !== "subdomain" || typeof entry.rootOrigin !== "string") {
+  if (entry?.addressMode !== "subdomain" || typeof entry.rootOrigin !== "string") {
     return null;
   }
   const root = normalizedRoot(entry.rootOrigin);
@@ -1396,7 +1396,7 @@ function singleOriginRootFor(model, key) {
   const normalizedKey = originKey(key);
   if (normalizedKey === null) return null;
   const entry = model.remotes.find((candidate) => originKey(candidate.url) === normalizedKey);
-  if (!entry || entry.addressMode !== "single_origin") return null;
+  if (entry?.addressMode !== "single_origin") return null;
   return originKey(entry.url);
 }
 

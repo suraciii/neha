@@ -300,6 +300,7 @@ export interface ShellContext {
   pushAttention: () => void;
   refreshPicker: () => void;
   refreshSpaceLists: () => void;
+  rekeySpace: (fromKey: string, toKey: string, url?: string) => SpaceEntry | null;
   reloadActiveView?: (options?: { clearCache?: boolean }) => Promise<boolean>;
   removeView: (view: WebContentsView | null | undefined) => void;
   returnToRootSpace: () => Promise<void>;
@@ -407,6 +408,7 @@ export interface ShellContext {
   pairingFor: (controller: ComputerController) => PairingRecord | null;
   pairingKeyFor: (controller: ComputerController) => string | null;
   pairingState: (controller: ComputerController) => { paired: boolean; error: unknown };
+  rekeyController: (fromKey: string, toKey: string) => ComputerController | null;
   requestIsLive: (request: PairingRequest) => boolean;
   requestTicket: (
     origin: string,
@@ -796,7 +798,7 @@ export interface ShellLib {
   /** Test hooks for bounded retries and the read-only Host database probe. */
   sleep?: (milliseconds: number) => Promise<unknown>;
   recoveryRenameAttempts?: number;
-  sqlite?: any;
+  sqlite?: { DatabaseSync?: unknown } | null;
 }
 
 /** What every domain module receives from the composition root. */

@@ -715,7 +715,7 @@ test("install.sh installs a pinned macOS archive with a verified receipt", {
   const root = `package/native/bin/darwin-arm64/${bundle}/DSH Computer Use.app`;
   const archiveFiles = {
     "package/cua-helper.json": JSON.stringify({ schemaVersion: 2, version: VERSION }),
-    [`package/native/bin/darwin-arm64/current.json`]: JSON.stringify({ bundle }),
+    "package/native/bin/darwin-arm64/current.json": JSON.stringify({ bundle }),
     [`${root}/Contents/Info.plist`]: "<plist/>",
     [`${root}/Contents/MacOS/dsh-cua-native`]: "native-binary",
     [`${root}/Contents/Helpers/dsh-app-cast-helper`]: "cast-helper",

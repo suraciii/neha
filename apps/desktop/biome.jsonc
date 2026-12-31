@@ -31,9 +31,9 @@
       "preset": "recommended"
     }
   },
-  // Production sources make unused variables and imports hard errors, so a
-  // dead binding fails the gate. The shell's test files keep the preset's
-  // warning level: they carry deliberate scaffolding.
+  // Production sources mark unused variables and imports as errors while
+  // test files keep the preset's warning severity; `package.json` runs Biome
+  // with `--error-on-warnings` so both fail the gate.
   "overrides": [
     {
       "includes": ["**", "!test/**", "!**/*.test.*"],

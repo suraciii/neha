@@ -6,471 +6,27 @@
 // tests verify them directly without spawning GUI windows.
 
 const { CHANNELS } = require("./ipc-channels");
-const { messages: desktopMessages, normalizeLocale } = require("./i18n");
+const { messages: desktopMessages } = require("./i18n");
 const { createSleepBlocker } = require("./power");
-const { createPointAndChatController, sanitizeContextChips } = require("./point-and-chat");
+const { createPointAndChatController } = require("./point-and-chat");
+const {
+  BAR_MAX_HEIGHT,
+  BAR_MIN_HEIGHT,
+  BAR_OPEN_BLUR_GUARD_MS,
+  BAR_WIDTH,
+  ORB_WINDOW_SIZE,
+  buildOrbContextMenuTemplate,
+  clampOrbPosition,
+  companionSupported,
+  computeBarBounds,
+  defaultOrbPosition,
+  resolveSelectedBotId,
+  sanitizeCompanionSnapshot,
+} = require("./companion/policies");
+const { createCompanionActionHandler } = require("./companion/actions");
 
-const ORB_WINDOW_SIZE = 80;
-const ORB_EDGE_MARGIN = 24;
-const ORB_BOTTOM_MARGIN = 96;
-const ORB_SNAP_THRESHOLD = 18;
-
-const BAR_WIDTH = 580;
-const BAR_MIN_HEIGHT = 84;
-const BAR_MAX_HEIGHT = 640;
-const BAR_EDGE_MARGIN = 16;
-const BAR_SUBMITTING_TIMEOUT_MS = 10_000;
-const ORB_BLUR_GUARD_MS = 350;
-const BAR_OPEN_BLUR_GUARD_MS = 250;
-
-const MAX_SNAPSHOT_BOTS = 64;
-const MAX_HISTORY_TURNS = 3;
-const MAX_HISTORY_PROMPT_CHARS = 240;
-const MAX_HISTORY_REPLY_CHARS = 4_000;
-const MAX_MESSAGE_CHARS = 32_000;
-const MAX_REPLY_CHARS = 32_000;
-const MAX_ATTACHMENT_BYTES = 16 * 1024 * 1024;
-const MAX_DICTATION_AUDIO_BYTES = 8 * 1024 * 1024;
-const MAX_EXTERNAL_LINK_LENGTH = 4096;
-// biome-ignore lint/suspicious/noControlCharactersInRegex: ASCII control characters are rejected in external links.
-const EXTERNAL_LINK_CONTROL_CHARACTERS = /[\u0000-\u001f\u007f]/;
-const INLINE_MENU_BOT_LIMIT = 8;
-
-const ALLOWED_ATTACHMENT_MEDIA_TYPES = new Set(["image/png", "image/jpeg", "image/webp"]);
-const ALLOWED_AUDIO_MEDIA_TYPES = new Set([
-  "audio/webm",
-  "audio/mp4",
-  "audio/ogg",
-  "audio/mpeg",
-  "audio/wav",
-  "audio/aac",
-]);
-const VALID_DICTATION_STATUSES = new Set(["transcribing", "done", "error"]);
-
-/** @param {string} hostname */
-function isLoopbackHostname(hostname) {
-  if (hostname === "localhost" || hostname === "127.0.0.1" || hostname === "[::1]") {
-    return true;
-  }
-  return (
-    hostname.endsWith(".localhost") &&
-    hostname.length > ".localhost".length &&
-    !hostname.startsWith(".") &&
-    !hostname.includes("..")
-  );
-}
-const VALID_BOT_STATES = new Set([
-  "idle",
-  "working",
-  "waiting",
-  "blocked",
-  "thinking",
-  "done",
-  "unread",
-]);
-const VALID_REPLY_STATUSES = new Set([
-  "idle",
-  "sending",
-  "working",
-  "streaming",
-  "waiting",
-  "done",
-  "error",
-]);
-const VALID_PENDING_KINDS = new Set(["approval", "question", "credential", "control_request"]);
-
-/**
- * @typedef {{ active: boolean, botId: string | null, phase: string, muted: boolean, canVoice: boolean, canDictate: boolean }} CompanionVoiceFields
- * @typedef {CompanionVoiceFields & { botName: string | null, spaceKey: string | null, spaceLabel: string }} CompanionVoiceCard
- */
-
-/**
- * Whether this platform and launch mode run the desktop companion surface.
- *
- * Matches the tray/keepalive boundary in specs/client/desktop.md: macOS and
- * Windows support the floating orb and global shortcut; Linux and the
- * headless screenshot harness skip them cleanly.
- *
- * @param {string} platform
- * @param {boolean | string | undefined} capture
- * @returns {boolean}
- */
-function companionSupported(platform, capture) {
-  return (platform === "darwin" || platform === "win32") && !capture;
-}
-
-/**
- * Default landing position for the floating orb inside a display workArea.
- * @param {{ x: number, y: number, width: number, height: number }} workArea
- * @param {number} [size]
- */
-function defaultOrbPosition(workArea, size = ORB_WINDOW_SIZE) {
-  return {
-    x: Math.round(workArea.x + Math.max(ORB_EDGE_MARGIN, workArea.width - size - ORB_EDGE_MARGIN)),
-    y: Math.round(
-      workArea.y + Math.max(ORB_EDGE_MARGIN, workArea.height - size - ORB_BOTTOM_MARGIN),
-    ),
-  };
-}
-
-/**
- * Clamps a floating orb position to the display workArea and optionally snaps
- * to the left or right screen edge when dropped nearby.
- *
- * @param {{ x: number, y: number } | null | undefined} position
- * @param {{ x: number, y: number, width: number, height: number }} workArea
- * @param {{ size?: number, snap?: boolean }} [options]
- */
-function clampOrbPosition(position, workArea, options = {}) {
-  const size = options.size ?? ORB_WINDOW_SIZE;
-  if (!position || !Number.isFinite(position.x) || !Number.isFinite(position.y)) {
-    return defaultOrbPosition(workArea, size);
-  }
-  const minX = workArea.x;
-  const maxX = Math.max(minX, workArea.x + workArea.width - size);
-  const minY = workArea.y;
-  const maxY = Math.max(minY, workArea.y + workArea.height - size);
-  let x = Math.round(Math.min(maxX, Math.max(minX, position.x)));
-  const y = Math.round(Math.min(maxY, Math.max(minY, position.y)));
-  if (options.snap === true) {
-    if (x - minX <= ORB_SNAP_THRESHOLD) x = minX + 8;
-    else if (maxX - x <= ORB_SNAP_THRESHOLD) x = Math.max(minX, maxX - 8);
-  }
-  return { x, y };
-}
-
-/**
- * Clamps a Quick Ask bar rectangle to a display workArea while honoring an
- * optional user-dragged preferred anchor so height growth expands upward from
- * bottom-anchored positions and returns cleanly when shrinking.
- *
- * @param {{
- *   workArea: { x: number, y: number, width: number, height: number },
- *   barWidth?: number,
- *   barHeight?: number,
- *   preferred?: { x: number, y: number } | null,
- * }} options
- */
-function computeBarBounds({
-  workArea,
-  barWidth = BAR_WIDTH,
-  barHeight = BAR_MIN_HEIGHT,
-  preferred = null,
-}) {
-  const width = Math.min(barWidth, Math.max(320, workArea.width - BAR_EDGE_MARGIN * 2));
-  const maxHeight = Math.min(
-    BAR_MAX_HEIGHT,
-    Math.max(BAR_MIN_HEIGHT, workArea.height - BAR_EDGE_MARGIN * 2),
-  );
-  const height = Math.max(BAR_MIN_HEIGHT, Math.min(maxHeight, Math.round(barHeight)));
-  const minX = workArea.x + BAR_EDGE_MARGIN;
-  const maxX = Math.max(minX, workArea.x + workArea.width - width - BAR_EDGE_MARGIN);
-  const minY = workArea.y + BAR_EDGE_MARGIN;
-  const maxY = Math.max(minY, workArea.y + workArea.height - height - BAR_EDGE_MARGIN);
-  const rawX =
-    preferred && Number.isFinite(preferred.x)
-      ? Math.round(preferred.x)
-      : Math.round(workArea.x + (workArea.width - width) / 2);
-  const rawY =
-    preferred && Number.isFinite(preferred.y)
-      ? Math.round(preferred.y)
-      : Math.round(workArea.y + Math.min(220, workArea.height * 0.24));
-  const x = Math.max(minX, Math.min(maxX, rawX));
-  const y = Math.max(minY, Math.min(maxY, rawY));
-  return { x, y, width, height };
-}
-
-/**
- * Validates and bounds one Bot avatar picture object pushed from a Space view.
- * @param {unknown} raw
- */
-function sanitizePicture(raw) {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return null;
-  const pic = /** @type {Record<string, unknown>} */ (raw);
-  if (typeof pic.engine !== "string" || pic.engine.length > 32) return null;
-  /** @type {Record<string, unknown>} */
-  const clean = { engine: pic.engine };
-  for (const field of ["material", "colour", "shape", "gaze", "cat", "companion", "variant"]) {
-    if (typeof pic[field] === "string" && pic[field].length <= 32) {
-      clean[field] = pic[field];
-    }
-  }
-  return clean;
-}
-
-/**
- * Validates and bounds one Space's companion snapshot so an untrusted or buggy
- * page cannot inject huge payloads or malformed structures into companion UI.
- *
- * @param {unknown} raw
- */
-function sanitizeCompanionSnapshot(raw) {
-  if (!raw || typeof raw !== "object") {
-    return { signedIn: false, bots: [], reply: null, history: [], dictation: null, voice: null };
-  }
-  const src = /** @type {Record<string, unknown>} */ (raw);
-  const signedIn = src.signedIn === true;
-  /** @type {Array<{ id: string, name: string, picture: Record<string, unknown> | null, state: string, waiting: number, primary: boolean, chatId: string | null }>} */
-  const bots = [];
-  if (Array.isArray(src.bots)) {
-    for (const item of src.bots.slice(0, MAX_SNAPSHOT_BOTS)) {
-      if (!item || typeof item !== "object") continue;
-      const b = /** @type {Record<string, unknown>} */ (item);
-      if (typeof b.id !== "string" || b.id.trim() === "" || b.id.length > 128) continue;
-      const name =
-        typeof b.name === "string" && b.name.trim() !== "" ? b.name.trim().slice(0, 120) : "Bot";
-      const state = typeof b.state === "string" && VALID_BOT_STATES.has(b.state) ? b.state : "idle";
-      const waiting =
-        typeof b.waiting === "number" && Number.isFinite(b.waiting) && b.waiting > 0
-          ? Math.min(999, Math.trunc(b.waiting))
-          : 0;
-      const chatId =
-        typeof b.chatId === "string" && b.chatId.trim() !== "" && b.chatId.length <= 128
-          ? b.chatId.trim()
-          : null;
-      bots.push({
-        id: b.id.trim(),
-        name,
-        picture: sanitizePicture(b.picture),
-        state,
-        waiting,
-        primary: b.primary === true,
-        chatId,
-      });
-    }
-  }
-  // Keep Primary Bot first, preserving Space order for the rest.
-  bots.sort((a, b) => (a.primary === b.primary ? 0 : a.primary ? -1 : 1));
-
-  let reply = null;
-  if (src.reply && typeof src.reply === "object") {
-    const r = /** @type {Record<string, unknown>} */ (src.reply);
-    const status =
-      typeof r.status === "string" && VALID_REPLY_STATUSES.has(r.status) ? r.status : "idle";
-    if (status !== "idle") {
-      reply = {
-        requestId:
-          typeof r.requestId === "string" && r.requestId.length <= 128 ? r.requestId : null,
-        botId: typeof r.botId === "string" && r.botId.length <= 128 ? r.botId : null,
-        chatId: typeof r.chatId === "string" && r.chatId.length <= 128 ? r.chatId : null,
-        messageId:
-          typeof r.messageId === "string" && r.messageId.length <= 128 ? r.messageId : null,
-        status,
-        text: typeof r.text === "string" ? r.text.slice(0, MAX_REPLY_CHARS) : "",
-        activity: typeof r.activity === "string" ? r.activity.slice(0, 240) : null,
-        pendingKind: (() => {
-          const normalized = r.pendingKind === "takeover" ? "control_request" : r.pendingKind;
-          return typeof normalized === "string" && VALID_PENDING_KINDS.has(normalized)
-            ? normalized
-            : null;
-        })(),
-        error: typeof r.error === "string" ? r.error.slice(0, 400) : null,
-      };
-    }
-  }
-
-  /** @type {Array<{ requestId: string, botId: string, prompt: string, replyText: string }>} */
-  const history = [];
-  if (signedIn && Array.isArray(src.history)) {
-    for (const item of src.history.slice(-MAX_HISTORY_TURNS)) {
-      if (!item || typeof item !== "object") continue;
-      const h = /** @type {Record<string, unknown>} */ (item);
-      if (
-        typeof h.requestId !== "string" ||
-        h.requestId.trim() === "" ||
-        h.requestId.length > 128 ||
-        typeof h.botId !== "string" ||
-        h.botId.trim() === "" ||
-        h.botId.length > 128 ||
-        typeof h.replyText !== "string" ||
-        h.replyText.trim() === ""
-      ) {
-        continue;
-      }
-      history.push({
-        requestId: h.requestId.trim(),
-        botId: h.botId.trim(),
-        prompt:
-          typeof h.prompt === "string" ? h.prompt.trim().slice(0, MAX_HISTORY_PROMPT_CHARS) : "",
-        replyText: h.replyText.slice(0, MAX_HISTORY_REPLY_CHARS),
-      });
-    }
-  }
-
-  let dictation = null;
-  if (signedIn && src.dictation && typeof src.dictation === "object") {
-    const d = /** @type {Record<string, unknown>} */ (src.dictation);
-    const status =
-      typeof d.status === "string" && VALID_DICTATION_STATUSES.has(d.status) ? d.status : null;
-    const requestId =
-      typeof d.requestId === "string" && d.requestId.trim() !== "" && d.requestId.length <= 128
-        ? d.requestId.trim()
-        : null;
-    if (status && requestId) {
-      dictation = {
-        requestId,
-        status,
-        text: typeof d.text === "string" ? d.text.slice(0, MAX_MESSAGE_CHARS) : "",
-        error: typeof d.error === "string" ? d.error.slice(0, 400) : null,
-        errorKind: typeof d.errorKind === "string" ? d.errorKind.slice(0, 64) : null,
-        retryable: d.retryable === true,
-      };
-    }
-  }
-
-  let voice = null;
-  if (signedIn && src.voice && typeof src.voice === "object") {
-    const v = /** @type {Record<string, unknown>} */ (src.voice);
-    voice = {
-      active: v.active === true,
-      botId: typeof v.botId === "string" && v.botId.length <= 128 ? v.botId : null,
-      phase: typeof v.phase === "string" && v.phase.length <= 32 ? v.phase : "idle",
-      muted: v.muted === true,
-      canVoice: v.canVoice === true,
-      canDictate: v.canDictate === true,
-    };
-  }
-
-  return { signedIn, bots, reply, history, dictation, voice };
-}
-
-/**
- * Picks which Bot the companion focuses for a Space: saved choice if still
- * present, otherwise the Primary Bot, otherwise the first readable Bot.
- *
- * @param {Array<{ id: string, primary?: boolean }>} bots
- * @param {string | null | undefined} savedBotId
- * @returns {string | null}
- */
-function resolveSelectedBotId(bots, savedBotId) {
-  if (!Array.isArray(bots) || bots.length === 0) return null;
-  if (typeof savedBotId === "string" && bots.some((b) => b.id === savedBotId)) {
-    return savedBotId;
-  }
-  const primary = bots.find((b) => b.primary === true);
-  return (primary ?? bots[0]).id;
-}
-
-/**
- * Pure Electron Menu template for right-clicking the floating desktop orb.
- *
- * @param {{
- *   locale?: unknown,
- *   appName?: string,
- *   shortcutLabel?: string,
- *   bots?: Array<{ id: string, name: string }>,
- *   activeBotId?: string | null,
- *   canVoice?: boolean,
- *   onQuickAsk?: () => void,
- *   onPointAndChat?: () => void,
- *   onStartVoice?: () => void,
- *   onSelectBot?: (botId: string) => void,
- *   onOpenSettings?: () => void,
- *   onOpenNeha?: () => void,
- *   onHideOrb?: () => void,
- * }} options
- * @returns {import("electron").MenuItemConstructorOptions[]}
- */
-function buildOrbContextMenuTemplate({
-  locale = "en-US",
-  appName = "Neha",
-  shortcutLabel = "",
-  bots = [],
-  activeBotId = null,
-  canVoice = true,
-  onQuickAsk,
-  onPointAndChat,
-  onStartVoice,
-  onSelectBot,
-  onOpenSettings,
-  onOpenNeha,
-  onHideOrb,
-}) {
-  const copy = desktopMessages(normalizeLocale(locale), appName);
-  /** @type {import("electron").MenuItemConstructorOptions[]} */
-  const items = [
-    {
-      label: copy.companionQuickAsk,
-      ...(shortcutLabel ? { accelerator: shortcutLabel } : {}),
-      click: onQuickAsk,
-    },
-    ...(typeof onPointAndChat === "function"
-      ? [{ label: copy.companionPointAndChat, click: onPointAndChat }]
-      : []),
-    {
-      label: copy.companionStartVoice,
-      enabled: canVoice && bots.length > 0,
-      click: onStartVoice,
-    },
-  ];
-
-  if (bots.length > 0) {
-    items.push({ type: "separator" });
-    const inlineBots = bots.slice(0, INLINE_MENU_BOT_LIMIT);
-    const overflowBots = bots.slice(INLINE_MENU_BOT_LIMIT);
-    for (const bot of inlineBots) {
-      items.push({
-        label: bot.name,
-        type: "checkbox",
-        checked: bot.id === activeBotId,
-        click: () => onSelectBot?.(bot.id),
-      });
-    }
-    if (overflowBots.length > 0) {
-      items.push({
-        label: copy.companionMoreBots,
-        submenu: overflowBots.map((bot) => ({
-          label: bot.name,
-          type: "checkbox",
-          checked: bot.id === activeBotId,
-          click: () => onSelectBot?.(bot.id),
-        })),
-      });
-    }
-  }
-
-  items.push(
-    { type: "separator" },
-    { label: copy.companionSettings, click: onOpenSettings },
-    { label: copy.openNeha, click: onOpenNeha },
-    { label: copy.companionHideFromDesktop, click: onHideOrb },
-  );
-
-  return items;
-}
-
-/**
- * Validates one optional pasted image attachment from the Quick Ask bar.
- * @param {unknown} raw
- */
-function sanitizeAttachment(raw) {
-  if (!raw || typeof raw !== "object") return null;
-  const att = /** @type {Record<string, unknown>} */ (raw);
-  if (typeof att.name !== "string" || att.name.trim() === "" || att.name.length > 120) return null;
-  if (typeof att.mediaType !== "string" || !ALLOWED_ATTACHMENT_MEDIA_TYPES.has(att.mediaType)) {
-    return null;
-  }
-  if (typeof att.base64 !== "string" || att.base64.length === 0) return null;
-  const approxBytes = Math.floor((att.base64.length * 3) / 4);
-  if (approxBytes > MAX_ATTACHMENT_BYTES) return null;
-  return {
-    name: att.name.trim(),
-    mediaType: att.mediaType.slice(0, 64),
-    base64: att.base64,
-  };
-}
-
-/**
- * Normalizes a MediaRecorder MIME string (stripping `;codecs=...`) against the
- * audio container types accepted by Space voice transcription.
- * @param {unknown} raw
- * @returns {string | null}
- */
-function normalizeDictationMimeType(raw) {
-  if (typeof raw !== "string") return null;
-  const base = raw.split(";")[0]?.trim().toLowerCase() ?? "";
-  return ALLOWED_AUDIO_MEDIA_TYPES.has(base) ? base : null;
-}
+/** @typedef {import("./companion/policies").CompanionVoiceFields} CompanionVoiceFields */
+/** @typedef {import("./companion/policies").CompanionVoiceCard} CompanionVoiceCard */
 
 /**
  * The shell's desktop companion domain module.
@@ -478,7 +34,7 @@ function normalizeDictationMimeType(raw) {
  * @param {import("./shell-context").ShellDeps} deps
  */
 function createCompanionShell({ ctx, electron, lib }) {
-  const { BrowserWindow, Menu, globalShortcut, screen, shell } = electron;
+  const { BrowserWindow, Menu, globalShortcut, screen } = electron;
   const { path, process, selection, URL } = lib;
 
   /** @type {import("electron").BrowserWindow | null} */
@@ -1761,557 +1317,105 @@ function createCompanionShell({ ctx, electron, lib }) {
     Menu.buildFromTemplate(template).popup({ window: orbWindow });
   }
 
-  /** @param {unknown} rawAction */
-  function handleCompanionAction(rawAction) {
-    if (!rawAction || typeof rawAction !== "object") return { ok: false };
-    const action = /** @type {Record<string, unknown>} */ (rawAction);
-    const type = action.type;
-
-    if (type === "closeBar") {
-      closeCompanionBar();
-      return { ok: true };
-    }
-    if (type === "setBarDrafting") {
-      const visible = Boolean(barWindow && !barWindow.isDestroyed?.() && barWindow.isVisible?.());
-      const next = action.active === true && visible;
-      if (barDrafting !== next) {
-        barDrafting = next;
-        broadcastCompanionState();
-      }
-      return { ok: true };
-    }
-    if (type === "setBarDictating") {
-      const visible = Boolean(barWindow && !barWindow.isDestroyed?.() && barWindow.isVisible?.());
-      const next = action.active === true && visible;
-      if (barDictating !== next) {
-        barDictating = next;
-        broadcastCompanionState();
-      }
-      return { ok: true };
-    }
-    if (type === "pickerStop") {
-      setBarDodging(false);
-      picker.stop({ keepContexts: action.keepContexts === true });
-      return { ok: true };
-    }
-    if (type === "pickerCancel") {
-      setBarDodging(false);
-      picker.stop({ keepContexts: true });
-      if (action.closeIfEmpty === true && !barPinned && !hasActiveContextOrWork()) {
-        closeCompanionBar();
-      } else {
-        focusBarWindow();
-      }
-      return { ok: true };
-    }
-    if (type === "setPickerDragging") {
-      setBarDodging(action.active === true && picker.isActive());
-      return { ok: true };
-    }
-    // Hanging up a live call is always allowed: a call can start from the
-    // main Chat even while the experimental companion surface is off.
-    if (type === "stopVoice") {
-      const call = activeVoiceCallState();
-      const sent =
-        call.active && call.spaceKey
-          ? dispatchToSpace(call.spaceKey, { type: "stopVoice" })
-          : false;
-      if (!sent) dispatchToActiveSpace({ type: "stopVoice" });
-      syncTrayVoiceCall();
-      return { ok: true };
-    }
-    if (type === "setVoiceMuted") {
-      if (typeof action.muted !== "boolean") return { ok: false };
-      const call = activeVoiceCallState();
-      if (!call.active || !call.spaceKey) return { ok: false };
-      const sent = dispatchToSpace(call.spaceKey, {
-        type: "setVoiceMuted",
-        muted: action.muted,
-      });
-      return sent ? { ok: true, muted: action.muted } : { ok: false };
-    }
-    if (!isEnabled()) {
-      return { ok: false };
-    }
-
-    if (type === "openBar") {
-      openCompanionBar({ startPicker: action.startPicker === true });
-      return { ok: true };
-    }
-    if (type === "toggleBarFromOrb") {
-      orbDragGrab = null;
-      if (barWindow && !barWindow.isDestroyed() && barWindow.isVisible()) {
-        const focused = typeof barWindow.isFocused === "function" ? barWindow.isFocused() : true;
-        if (!focused) {
-          focusBarWindow();
-          return { ok: true };
-        }
-        if (!barPinned && !picker.isActive() && !hasActiveContextOrWork()) {
-          closeCompanionBar();
-        } else {
-          focusBarWindow();
-        }
-        return { ok: true };
-      }
-      if (Date.now() - lastBlurDismissAt < ORB_BLUR_GUARD_MS) {
-        return { ok: true };
-      }
-      openCompanionBar({ startPicker: false });
-      return { ok: true };
-    }
-    if (type === "setBarPinned") {
-      const next = action.pinned === true;
-      if (barPinned !== next) {
-        barPinned = next;
-        broadcastCompanionState();
-      }
-      return { ok: true, pinned: barPinned };
-    }
-    if (type === "startBarDrag") {
-      if (!barWindow || barWindow.isDestroyed()) return { ok: false };
-      barDragMoved = false;
-      const current = barWindow.getBounds();
-      if (screen && typeof screen.getCursorScreenPoint === "function") {
-        const cursor = screen.getCursorScreenPoint();
-        barDragGrab = { offsetX: cursor.x - current.x, offsetY: cursor.y - current.y };
-      } else {
-        barDragGrab = null;
-      }
-      return { ok: true };
-    }
-    if (type === "moveBar") {
-      if (!barWindow || barWindow.isDestroyed()) return { ok: false };
-      const current = barWindow.getBounds();
-      let candidate;
-      let displayAnchor;
-      if (barDragGrab && screen && typeof screen.getCursorScreenPoint === "function") {
-        const cursor = screen.getCursorScreenPoint();
-        displayAnchor = cursor;
-        candidate = {
-          x: cursor.x - barDragGrab.offsetX,
-          y: cursor.y - barDragGrab.offsetY,
-        };
-      } else {
-        const dx = typeof action.dx === "number" && Number.isFinite(action.dx) ? action.dx : 0;
-        const dy = typeof action.dy === "number" && Number.isFinite(action.dy) ? action.dy : 0;
-        candidate = { x: current.x + dx, y: current.y + dy };
-        displayAnchor = candidate;
-      }
-      const workArea = displayWorkAreaFor(displayAnchor);
-      const nextBounds = computeBarBounds({
-        workArea,
-        barWidth: current.width,
-        barHeight: current.height,
-        preferred: candidate,
-      });
-      if (nextBounds.x !== current.x || nextBounds.y !== current.y) {
-        barDragMoved = true;
-      }
-      preferredBarPosition = { x: nextBounds.x, y: nextBounds.y };
-      barWindow.setBounds(nextBounds);
-      return { ok: true, position: preferredBarPosition };
-    }
-    if (type === "endBarDrag") {
-      const moved = barDragMoved;
-      barDragGrab = null;
-      barDragMoved = false;
-      if (moved && preferredBarPosition !== null) {
-        ctx.writeModel(selection.setCompanion(ctx.model, { barPosition: preferredBarPosition }));
-      }
-      return { ok: true };
-    }
-    if (type === "resetBarPosition") {
-      barDragGrab = null;
-      barDragMoved = false;
-      preferredBarPosition = null;
-      ctx.writeModel(selection.setCompanion(ctx.model, { barPosition: null }));
-      if (barWindow && !barWindow.isDestroyed()) {
-        const current = barWindow.getBounds();
-        const workArea = displayWorkAreaFor(current);
-        const nextBounds = computeBarBounds({
-          workArea,
-          barWidth: current.width,
-          barHeight,
-          preferred: null,
-        });
-        barWindow.setBounds(nextBounds);
-      }
-      return { ok: true };
-    }
-    if (type === "openExternal") {
-      if (typeof action.url !== "string") return { ok: false };
-      if (
-        action.url.length > MAX_EXTERNAL_LINK_LENGTH ||
-        EXTERNAL_LINK_CONTROL_CHARACTERS.test(action.url)
-      ) {
-        return { ok: false };
-      }
-      const rawUrl = action.url.trim();
-      if (rawUrl === "") return { ok: false };
-      let parsed;
-      try {
-        parsed = new URL(rawUrl);
-      } catch {
-        return { ok: false };
-      }
-      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return { ok: false };
-      const allowed =
-        typeof ctx.isAllowedExternalLink === "function"
-          ? ctx.isAllowedExternalLink(rawUrl) === true
-          : parsed.username === "" &&
-            parsed.password === "" &&
-            (parsed.protocol === "https:"
-              ? parsed.hostname !== ""
-              : isLoopbackHostname(parsed.hostname));
-      if (!allowed) return { ok: false };
-      if (typeof shell?.openExternal !== "function") return { ok: false };
-      void shell.openExternal(parsed.toString()).catch(() => {});
-      return { ok: true };
-    }
-    if (type === "openOrbMenu") {
-      openOrbContextMenu();
-      return { ok: true };
-    }
-    if (type === "startOrbDrag") {
-      if (!orbWindow || orbWindow.isDestroyed()) return { ok: false };
-      const current = orbWindow.getBounds();
-      if (screen && typeof screen.getCursorScreenPoint === "function") {
-        const cursor = screen.getCursorScreenPoint();
-        orbDragGrab = { offsetX: cursor.x - current.x, offsetY: cursor.y - current.y };
-      } else {
-        orbDragGrab = null;
-      }
-      return { ok: true };
-    }
-    if (type === "moveOrb" || type === "saveOrbPosition") {
-      if (!orbWindow || orbWindow.isDestroyed()) return { ok: false };
-      const current = orbWindow.getBounds();
-      let candidate;
-      let displayAnchor;
-      if (orbDragGrab && screen && typeof screen.getCursorScreenPoint === "function") {
-        const cursor = screen.getCursorScreenPoint();
-        displayAnchor = cursor;
-        candidate = {
-          x: cursor.x - orbDragGrab.offsetX,
-          y: cursor.y - orbDragGrab.offsetY,
-        };
-      } else {
-        const dx = typeof action.dx === "number" && Number.isFinite(action.dx) ? action.dx : 0;
-        const dy = typeof action.dy === "number" && Number.isFinite(action.dy) ? action.dy : 0;
-        candidate = { x: current.x + dx, y: current.y + dy };
-        displayAnchor = candidate;
-      }
-      const workArea = displayWorkAreaFor(displayAnchor);
-      const clamped = clampOrbPosition(candidate, workArea, {
-        size: ORB_WINDOW_SIZE,
-        snap: type === "saveOrbPosition",
-      });
-      orbWindow.setBounds({
-        x: clamped.x,
-        y: clamped.y,
-        width: ORB_WINDOW_SIZE,
-        height: ORB_WINDOW_SIZE,
-      });
-      if (type === "saveOrbPosition") {
-        orbDragGrab = null;
-        ctx.writeModel(selection.setCompanion(ctx.model, { orbPosition: clamped }));
-      }
-      return { ok: true, position: clamped };
-    }
-    /** @param {unknown} rawId */
-    const boundedId = (rawId) => {
-      if (typeof rawId !== "string") return "";
-      const trimmed = rawId.trim();
-      return trimmed.length > 0 && trimmed.length <= 128 ? trimmed : "";
-    };
-
-    if (type === "selectBot") {
-      const botId = boundedId(action.botId);
-      const key = activeSpaceKey();
-      if (!botId || !key) return { ok: false };
-      ctx.writeModel(selection.setCompanionLastBot(ctx.model, key, botId));
-      broadcastCompanionState();
-      return { ok: true };
-    }
-    if (type === "sendMessage") {
-      const text = typeof action.text === "string" ? action.text.slice(0, MAX_MESSAGE_CHARS) : "";
-      const attachment = sanitizeAttachment(action.attachment);
-      const contexts = Array.isArray(action.contexts)
-        ? sanitizeContextChips(action.contexts)
-        : picker.stateView().contexts;
-      if (text.trim() === "" && !attachment && contexts.length === 0) return { ok: false };
-      const state = companionStateView();
-      const botId = boundedId(action.botId) || state.activeBotId;
-      if (!botId) return { ok: false };
-      if (state.activeSpaceKey) {
-        ctx.writeModel(selection.setCompanionLastBot(ctx.model, state.activeSpaceKey, botId));
-      }
-      const requestId =
-        typeof action.requestId === "string" && action.requestId.length <= 128
-          ? action.requestId
-          : `cmp-${Date.now()}`;
-      const ok = dispatchToActiveSpace({
-        type: "send",
-        botId,
-        text,
-        attachment,
-        contexts,
-        requestId,
-      });
-      if (ok) {
-        setBarDodging(false);
-        barDrafting = false;
-        dismissedReplyRequestId = null;
-        clearBarSubmitting();
-        const submittingSpaceKey = state.activeSpaceKey;
-        if (submittingSpaceKey) {
-          const priorReplyRequestId = snapshots.get(submittingSpaceKey)?.reply?.requestId ?? null;
-          const timer = setTimeout(() => {
-            if (barSubmitting?.requestId === requestId) {
-              clearBarSubmitting();
-              broadcastCompanionState();
-            }
-          }, BAR_SUBMITTING_TIMEOUT_MS);
-          timer?.unref?.();
-          barSubmitting = {
-            spaceKey: submittingSpaceKey,
-            requestId,
-            priorReplyRequestId,
-            timer,
-          };
-        }
-        picker.stop({ keepContexts: false });
-      }
-      broadcastCompanionState();
-      return { ok, requestId };
-    }
-    if (type === "stopReply") {
-      const requestId = boundedId(action.requestId) || null;
-      const cleared = clearBarSubmitting();
-      const ok = dispatchToActiveSpace({
-        type: "stopRun",
-        ...(requestId ? { requestId } : {}),
-      });
-      if (cleared) broadcastCompanionState();
-      return { ok };
-    }
-    if (type === "transcribeDictation") {
-      const requestId = boundedId(action.requestId);
-      const mimeType = normalizeDictationMimeType(action.mimeType);
-      const audioBase64 = typeof action.audioBase64 === "string" ? action.audioBase64 : "";
-      const durationMs =
-        typeof action.durationMs === "number" &&
-        Number.isFinite(action.durationMs) &&
-        action.durationMs >= 0
-          ? Math.min(3_600_000, Math.round(action.durationMs))
-          : 0;
-      const approxBytes = Math.floor((audioBase64.length * 3) / 4);
-      if (
-        !requestId ||
-        !mimeType ||
-        audioBase64.length === 0 ||
-        approxBytes > MAX_DICTATION_AUDIO_BYTES
-      ) {
-        return { ok: false };
-      }
-      const state = companionStateView();
-      const botId = boundedId(action.botId) || state.activeBotId || "";
-      const ok = dispatchToActiveSpace({
-        type: "transcribeDictation",
-        requestId,
-        botId,
-        audioBase64,
-        mimeType,
-        durationMs,
-      });
-      return { ok, requestId };
-    }
-    if (type === "cancelDictation") {
-      const requestId = boundedId(action.requestId) || undefined;
-      barDictating = false;
-      clearActiveSnapshotEphemera({ clearHistory: false });
-      dispatchToActiveSpace({
-        type: "cancelDictation",
-        ...(requestId ? { requestId } : {}),
-      });
-      broadcastCompanionState();
-      return { ok: true };
-    }
-    if (type === "pickerStart") {
-      picker.start();
-      return { ok: true };
-    }
-    if (type === "pickerToggle") {
-      setBarDodging(false);
-      if (picker.isActive()) {
-        picker.stop({ keepContexts: true });
-      } else {
-        picker.start();
-      }
-      return { ok: true };
-    }
-    if (type === "pickerHover") {
-      if (typeof action.x === "number" && typeof action.y === "number") {
-        picker.hover({ x: action.x, y: action.y });
-        return { ok: true };
-      }
-      return { ok: false };
-    }
-    if (type === "pickerStep") {
-      const delta =
-        typeof action.delta === "number" && Number.isFinite(action.delta) ? action.delta : 0;
-      const point =
-        typeof action.x === "number" && typeof action.y === "number"
-          ? { x: action.x, y: action.y }
-          : null;
-      return picker.stepLevel(delta, point);
-    }
-    if (type === "pickerSelect") {
-      setBarDodging(false);
-      const keepOpen = action.keepOpen === true;
-      const point =
-        typeof action.x === "number" && typeof action.y === "number"
-          ? { x: action.x, y: action.y }
-          : null;
-      return picker.selectAt(point ?? { x: NaN, y: NaN }).then((res) => {
-        if (res?.ok && !keepOpen) {
-          picker.stop({ keepContexts: true });
-        }
-        focusBarWindow();
-        return res;
-      });
-    }
-    if (type === "pickerSelectRect") {
-      setBarDodging(false);
-      const keepOpen = action.keepOpen === true;
-      return picker.selectRect(/** @type {any} */ (action.bounds)).then((res) => {
-        if (res?.ok && !keepOpen) {
-          picker.stop({ keepContexts: true });
-        }
-        focusBarWindow();
-        return res;
-      });
-    }
-    if (type === "pickerRemoveContext") {
-      const id = boundedId(action.id);
-      if (!id) return { ok: false };
-      return picker.removeContext(id);
-    }
-    if (type === "pickerOpenSettings") {
-      const kind =
-        action.kind === "accessibility" || action.kind === "screenRecording" ? action.kind : null;
-      if (!kind) return { ok: false };
-      return picker.openPermissionSettings(kind);
-    }
-    if (type === "openChat") {
-      const botId = boundedId(action.botId);
-      const chatId = boundedId(action.chatId) || null;
-      const messageId = boundedId(action.messageId) || null;
-      closeCompanionBar();
-      ctx.showMainWindow();
-      dispatchToActiveSpace({ type: "openChat", botId, chatId, messageId });
-      return { ok: true };
-    }
-    if (type === "startVoice") {
-      const state = companionStateView();
-      const botId = boundedId(action.botId) || state.activeBotId;
-      if (!botId) return { ok: false };
-      const sent = startVoiceInActiveSpace(botId);
-      if (!sent) {
-        // Keep the Bar open; without a live Space view Neha is the only place
-        // the User can see why the call did not start.
-        ctx.showMainWindow();
-        return { ok: false };
-      }
-      return { ok: true };
-    }
-    if (type === "startDictation") {
-      const state = companionStateView();
-      const botId = boundedId(action.botId) || state.activeBotId;
-      if (!botId) return { ok: false };
-      closeCompanionBar();
-      ctx.showMainWindow();
-      dispatchToActiveSpace({ type: "startDictation", botId });
-      return { ok: true };
-    }
-    if (type === "openMain") {
-      closeCompanionBar();
-      ctx.showMainWindow();
-      return { ok: true };
-    }
-    if (type === "openSettings") {
-      closeCompanionBar();
-      ctx.showMainWindow();
-      dispatchToActiveSpace({ type: "openSettings" });
-      return { ok: true };
-    }
-    if (type === "hideOrb") {
-      return setCompanionSettings({ orbVisible: false });
-    }
-    if (type === "resizeBar") {
-      const nextHeight =
-        typeof action.height === "number" && Number.isFinite(action.height)
-          ? Math.max(BAR_MIN_HEIGHT, Math.min(BAR_MAX_HEIGHT, Math.round(action.height)))
-          : BAR_MIN_HEIGHT;
-      barHeight = nextHeight;
-      if (barWindow && !barWindow.isDestroyed()) {
-        const current = barWindow.getBounds();
-        const workArea = displayWorkAreaFor(preferredBarPosition ?? current);
-        const nextBounds = computeBarBounds({
-          workArea,
-          barWidth: current.width,
-          barHeight,
-          preferred: preferredBarPosition,
-        });
-        if (
-          nextBounds.x !== current.x ||
-          nextBounds.y !== current.y ||
-          nextBounds.width !== current.width ||
-          nextBounds.height !== current.height
-        ) {
-          barWindow.setBounds(nextBounds);
-        }
-      }
-      return { ok: true };
-    }
-    if (type === "switchSpace") {
-      const key = typeof action.key === "string" ? action.key : "";
-      if (!key) return { ok: false };
-      // Only switch to an already-saved Space: a Hosted-only shell must never
-      // auto-start a Local Space through companion Space switching.
-      const saved =
-        key === selection.LOCAL_KEY
-          ? ctx.model?.local != null
-          : selection.addressOf(ctx.model, key) !== null;
-      if (!saved) return { ok: false };
-      setBarDodging(false);
-      clearBarSubmitting();
-      barDictating = false;
-      dismissedReplyRequestId = null;
-      clearActiveSnapshotEphemera({ clearHistory: true });
-      dispatchToActiveSpace({ type: "clearHistory" });
-      dispatchToActiveSpace({ type: "cancelDictation" });
-      picker.clearContexts();
-      void ctx
-        .showSpace(key)
-        .then(() => broadcastCompanionState())
-        .catch(async (error) => {
-          if (
-            key === selection.LOCAL_KEY &&
-            (error?.spaceRefused === true || ctx.localSpaceRecovery?.spaceRefused === true)
-          ) {
-            ctx.showMainWindow();
-            await ctx.showLocalRecovery();
-          } else {
-            ctx.log("could not switch the companion Space:", error?.message || String(error));
-          }
-          broadcastCompanionState();
-        });
-      return { ok: true };
-    }
-
-    return { ok: false };
-  }
+  const handleCompanionAction = createCompanionActionHandler({
+    ctx,
+    electron,
+    lib,
+    picker,
+    snapshots,
+    ui: {
+      get barWindow() {
+        return barWindow;
+      },
+      get orbWindow() {
+        return orbWindow;
+      },
+      get barDrafting() {
+        return barDrafting;
+      },
+      set barDrafting(value) {
+        barDrafting = value;
+      },
+      get barDictating() {
+        return barDictating;
+      },
+      set barDictating(value) {
+        barDictating = value;
+      },
+      get barPinned() {
+        return barPinned;
+      },
+      set barPinned(value) {
+        barPinned = value;
+      },
+      get barHeight() {
+        return barHeight;
+      },
+      set barHeight(value) {
+        barHeight = value;
+      },
+      get preferredBarPosition() {
+        return preferredBarPosition;
+      },
+      set preferredBarPosition(value) {
+        preferredBarPosition = value;
+      },
+      get barDragGrab() {
+        return barDragGrab;
+      },
+      set barDragGrab(value) {
+        barDragGrab = value;
+      },
+      get barDragMoved() {
+        return barDragMoved;
+      },
+      set barDragMoved(value) {
+        barDragMoved = value;
+      },
+      get orbDragGrab() {
+        return orbDragGrab;
+      },
+      set orbDragGrab(value) {
+        orbDragGrab = value;
+      },
+      get dismissedReplyRequestId() {
+        return dismissedReplyRequestId;
+      },
+      set dismissedReplyRequestId(value) {
+        dismissedReplyRequestId = value;
+      },
+      get lastBlurDismissAt() {
+        return lastBlurDismissAt;
+      },
+      get barSubmitting() {
+        return barSubmitting;
+      },
+      set barSubmitting(value) {
+        barSubmitting = value;
+      },
+    },
+    actions: {
+      activeSpaceKey,
+      activeVoiceCallState,
+      broadcastCompanionState,
+      clearActiveSnapshotEphemera,
+      clearBarSubmitting,
+      closeCompanionBar,
+      companionStateView,
+      dispatchToActiveSpace,
+      dispatchToSpace,
+      displayWorkAreaFor,
+      focusBarWindow,
+      hasActiveContextOrWork,
+      isEnabled,
+      openCompanionBar,
+      openOrbContextMenu,
+      setBarDodging,
+      setCompanionSettings,
+      startVoiceInActiveSpace,
+      syncTrayVoiceCall,
+    },
+  });
 
   /** @param {{ force?: boolean }} [options] */
   function destroyCompanion({ force = false } = {}) {

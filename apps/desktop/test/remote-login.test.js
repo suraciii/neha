@@ -79,7 +79,7 @@ test("a signed-in deployment keeps the in-app path", async () => {
 
 test("an anonymous Space signs in through the browser and then opens", async () => {
   let polls = 0;
-  const { remote, opened, saved, bootstraps, requests } = shell((url, init) => {
+  const { remote, opened, saved, requests } = shell((url, init) => {
     if (signedIn(url)) {
       return answer({ initialized: true, account: null, address_mode: "single_origin" });
     }

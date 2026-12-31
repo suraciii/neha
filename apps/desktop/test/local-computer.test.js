@@ -742,7 +742,7 @@ test("the native menu follows the daemon without a Stop for this computer", {
     const next = once(updates, "menu");
     const line = JSON.stringify({ event, ...fields });
     daemon.stdin.write(line.slice(0, 12));
-    daemon.stdin.write(line.slice(12) + "\n");
+    daemon.stdin.write(`${line.slice(12)}\n`);
     await next;
     assert.equal(menu[0].label, label);
   };

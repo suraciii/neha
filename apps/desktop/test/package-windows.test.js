@@ -146,6 +146,7 @@ test("supports side-by-side dev flavor packaging for Windows", async () => {
   assert.deepEqual(devConfig.protocols, [{ name: "Neha Dev", schemes: ["neha-dev"] }]);
   assert.equal(devConfig.publish, null);
   assert.equal(devConfig.win.icon, "build/dev/icon.ico");
+  // biome-ignore lint/suspicious/noTemplateCurlyInString: electron-builder expands ${version} and ${ext} at package time.
   assert.equal(devConfig.nsis.artifactName, "Neha-Dev-Setup-${version}.${ext}");
   assert.ok(
     devConfig.extraResources.some(

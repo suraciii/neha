@@ -50,7 +50,7 @@ async function receipt(directory, files) {
     await fs.access(file, constants.X_OK);
     lines.push(`${await sha256(file)}  ${name}`);
   }
-  return lines.join("\n") + "\n";
+  return `${lines.join("\n")}\n`;
 }
 
 /**
