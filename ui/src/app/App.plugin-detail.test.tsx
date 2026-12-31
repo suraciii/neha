@@ -10,6 +10,7 @@ import {
   button,
   element,
   maybeButton,
+  mobile,
   openPlugins,
   record,
   renderApp,
@@ -66,6 +67,23 @@ function showTools(view: View) {
 }
 
 describe("installed package details shell", () => {
+  it("puts a pending connection ahead of package features on a phone", async () => {
+    mobile();
+    const view = renderApp();
+    await openDetails(view);
+
+    const connections = await waitFor(() => element(view, '[data-group="connections"]'));
+    const features = element(view, '[data-group="features"]');
+    expect(
+      connections.compareDocumentPosition(features) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    await waitFor(() =>
+      expect(view.baseElement.querySelector('input[name="connection_token_s2"]')).toBeTruthy(),
+    );
+    expect(connections.querySelector('input[name="connection_token_s2"]')).toBeTruthy();
+    expect(button(view, "Use access token")).toBeTruthy();
+  });
+
   it("lets a Member read the package and connect a personal credential", async () => {
     space.account.is_admin = false;
     space.account.role = "member";

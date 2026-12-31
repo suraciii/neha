@@ -3,6 +3,7 @@ import { createSignal, flush } from "solid-js";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { McpServer } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
+import { stubMatchMedia } from "@/test/browserEnv";
 import { button, element, type View } from "@/test/view";
 import type { ServerOAuthInfo } from "../model/library";
 import PluginConnection, { type PluginConnectionProps } from "./PluginConnection";
@@ -366,6 +367,36 @@ describe("PluginConnection credential scope", () => {
       expect(external.view.queryByLabelText(t("integrations.token"))).toBeTruthy(),
     );
     expect(external.view.queryByRole("link", { name: "Create token on GitHub" })).toBeNull();
+  });
+
+  it("keeps the token entry and GitHub guide usable on a phone for a token-preferred server", async () => {
+    stubMatchMedia({ width: 390 });
+    const authNeeded: McpServer = {
+      ...disconnected,
+      name: "GitHub",
+      url: "https://api.githubcopilot.com/mcp/",
+      reason: "auth_required",
+    };
+    const onOAuthInfo = vi.fn(async () => oauthInfo());
+    const { view, onConnect } = renderConnection({
+      servers: [authNeeded],
+      packageName: "github",
+      packageSource: "builtin://official",
+      scope: "user",
+      members: 2,
+      onOAuthInfo,
+    });
+    await waitFor(() => expect(view.queryByLabelText(t("integrations.token"))).toBeTruthy());
+    expect(
+      view.getByRole("link", { name: t("plugins.connection.tokenGuide.githubLink") }),
+    ).toBeTruthy();
+    expect(view.container.querySelector("[data-token-preferred]")).toBeTruthy();
+    expect(view.container.querySelectorAll('input[name="connection_token_s1"]')).toHaveLength(1);
+
+    const input = element<HTMLInputElement>(view, 'input[name="connection_token_s1"]');
+    flush(() => fireEvent.input(input, { target: { value: "ghp_phone_pat" } }));
+    flush(() => fireEvent.submit(input.closest("form") as HTMLFormElement));
+    await waitFor(() => expect(onConnect).toHaveBeenCalledWith("s1", "ghp_phone_pat", "user"));
   });
 
   it("shows a historical stdio server's refusal and offers no token or sign-in", () => {

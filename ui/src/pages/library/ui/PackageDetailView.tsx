@@ -3,6 +3,7 @@ import { BotAvatar } from "@/entities/bot";
 import type { Bot, McpServer, PluginView, UrlToolView, VaultEntry } from "@/shared/api";
 import { locale, t } from "@/shared/i18n";
 import { botDisplayName } from "@/shared/lib/computers";
+import { createNarrowViewport } from "@/shared/lib/interaction";
 import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
@@ -167,6 +168,7 @@ function ToolDescription(props: { text: string }) {
 // stay folded under Technical details.
 export default function PackageDetailView(props: PackageDetailViewProps) {
   const view = (): PluginView => props.package;
+  const narrow = createNarrowViewport();
   const enabled = (): boolean | null => view().enabled;
   const preview = () => props.onInstall !== undefined || enabled() === null;
   const homepageAddress = () => webAddress(view().homepage);
@@ -250,6 +252,41 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
   function toggleTools(server: string) {
     setOpenTools((current) => ({ ...current, [server]: current[server] !== true }));
   }
+
+  // On a phone the connection controls lead the installed page. The token form
+  // and its guide would otherwise start below the fold after Features; desktop
+  // keeps Features first, then Connections.
+  const connectionSection = () => (
+    <Show when={!preview() && props.servers.length > 0}>
+      <section
+        class="library__group"
+        data-group="connections"
+        aria-label={t("plugins.connection.title")}
+      >
+        <div class="library-section__head">
+          <h2>{t("plugins.connection.title")}</h2>
+        </div>
+        <PluginConnection
+          servers={props.servers}
+          accountId={props.accountId}
+          isAdmin={props.isAdmin}
+          members={props.members}
+          soloLocal={props.soloLocal}
+          packageName={view().name}
+          packageSource={view().source}
+          busy={props.busy}
+          scope={props.scope}
+          onScopeChange={props.onScopeChange}
+          onSignIn={props.onSignIn}
+          onConnect={props.onConnect}
+          onRetry={props.onRetry}
+          onOAuthInfo={props.onOAuthInfo}
+          onOAuthClientSet={props.onOAuthClientSet}
+          onOAuthClientClear={props.onOAuthClientClear}
+        />
+      </section>
+    </Show>
+  );
 
   // Summaries arrive with the package. Tools and Skill bodies are slower reads,
   // so only this open page asks for them, and asks again after a record change.
@@ -371,6 +408,8 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
       <Show when={preview() && props.installNote}>
         {(note) => <p class="library__description package-detail__note">{note()}</p>}
       </Show>
+
+      <Show when={narrow()}>{connectionSection()}</Show>
 
       <Show when={features().length > 0}>
         <section
@@ -524,35 +563,7 @@ export default function PackageDetailView(props: PackageDetailViewProps) {
         </section>
       </Show>
 
-      <Show when={!preview() && props.servers.length > 0}>
-        <section
-          class="library__group"
-          data-group="connections"
-          aria-label={t("plugins.connection.title")}
-        >
-          <div class="library-section__head">
-            <h2>{t("plugins.connection.title")}</h2>
-          </div>
-          <PluginConnection
-            servers={props.servers}
-            accountId={props.accountId}
-            isAdmin={props.isAdmin}
-            members={props.members}
-            soloLocal={props.soloLocal}
-            packageName={view().name}
-            packageSource={view().source}
-            busy={props.busy}
-            scope={props.scope}
-            onScopeChange={props.onScopeChange}
-            onSignIn={props.onSignIn}
-            onConnect={props.onConnect}
-            onRetry={props.onRetry}
-            onOAuthInfo={props.onOAuthInfo}
-            onOAuthClientSet={props.onOAuthClientSet}
-            onOAuthClientClear={props.onOAuthClientClear}
-          />
-        </section>
-      </Show>
+      <Show when={!narrow()}>{connectionSection()}</Show>
 
       {/* A pure Skill package that declares setup reuses the connection slot
           for its credential: the state of the Vault entry and the two ways to
