@@ -301,3 +301,344 @@ fn non_exhaustive_window_update_preserves_sibling_observations() {
     assert!(state.windows.contains_key("w2"));
     assert!(state.observations.contains_key("obs-w2"));
 }
+
+#[test]
+fn extract_app_identity_reads_real_windows_and_macos_authorization_shapes() {
+    let windows_row = json!({
+        "id": "MSEdge",
+        "identity": null,
+        "name": "Microsoft Edge",
+        "isRunning": true,
+    });
+    let windows_get = json!({
+        "appHandle": "win-h-1",
+        "name": "Microsoft Edge",
+        "running": true,
+        "authorization": {
+            "id": "windows-auth-hash",
+            "name": "Microsoft Edge",
+            "iconPath": "shell:AppsFolder\\MSEdge",
+            "attributes": {
+                "windows.aumid": ["MSEdge"],
+                "windows.executablePath": [
+                    r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+                ],
+            },
+        },
+    });
+    let identity = extract_app_identity(
+        Platform::Windows,
+        windows_row.as_object(),
+        windows_get.as_object().unwrap(),
+        "MSEdge",
+        "Microsoft Edge",
+    );
+    assert_eq!(identity.canonical_app_id, "aumid:msedge");
+    assert_eq!(
+        identity.authorization_id.as_deref(),
+        Some("windows-auth-hash")
+    );
+    assert_eq!(identity.bundle_id, None);
+    assert_eq!(
+        identity.executables,
+        vec![r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"]
+    );
+    assert_eq!(identity.aumids, vec!["MSEdge"]);
+    assert_eq!(identity.selector.as_deref(), Some("MSEdge"));
+
+    // A UWP/Store app shares ApplicationFrameHost.exe with other packaged
+    // apps; its AUMID selector must stay the identity.
+    let calculator_row = json!({
+        "id": "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
+        "identity": null,
+        "name": "Calculator",
+        "isRunning": true,
+    });
+    let calculator_get = json!({
+        "appHandle": "win-h-2",
+        "name": "Calculator",
+        "running": true,
+        "authorization": {
+            "id": "calculator-auth",
+            "name": "Calculator",
+            "attributes": {
+                "windows.aumid": ["Microsoft.WindowsCalculator_8wekyb3d8bbwe!App"],
+                "windows.executablePath": [r"C:\WINDOWS\SYSTEM32\APPLICATIONFRAMEHOST.EXE"],
+            },
+        },
+    });
+    let calculator = extract_app_identity(
+        Platform::Windows,
+        calculator_row.as_object(),
+        calculator_get.as_object().unwrap(),
+        "Microsoft.WindowsCalculator_8wekyb3d8bbwe!App",
+        "Calculator",
+    );
+    assert_eq!(
+        calculator.canonical_app_id,
+        "aumid:microsoft.windowscalculator_8wekyb3d8bbwe!app"
+    );
+
+    // An unpackaged Win32 app has an absolute executable path as its selector.
+    let wechat_row = json!({
+        "id": r"C:\Program Files\WeChat\WeChat.exe",
+        "identity": null,
+        "name": "WeChat",
+        "isRunning": true,
+    });
+    let wechat_get = json!({"appHandle": "win-h-3", "name": "WeChat", "running": true});
+    let wechat = extract_app_identity(
+        Platform::Windows,
+        wechat_row.as_object(),
+        wechat_get.as_object().unwrap(),
+        r"C:\Program Files\WeChat\WeChat.exe",
+        "WeChat",
+    );
+    assert_eq!(wechat.canonical_app_id, "wechat.exe");
+    assert_eq!(
+        wechat.executables,
+        vec![r"C:\Program Files\WeChat\WeChat.exe"]
+    );
+    assert!(wechat.aumids.is_empty());
+
+    // macOS carries the executable path under authorization.
+    let notes_row = json!({
+        "pid": 42,
+        "name": "Notes",
+        "bundleId": "com.apple.Notes",
+        "identity": "/Applications/Notes.app",
+        "isRunning": true,
+    });
+    let notes_get = json!({
+        "appHandle": "mac-h-1",
+        "pid": 42,
+        "name": "Notes",
+        "bundleId": "com.apple.Notes",
+        "running": true,
+        "authorization": {
+            "id": "mac-auth-hash",
+            "name": "Notes",
+            "executablePath": "/Applications/Notes.app/Contents/MacOS/Notes",
+        },
+    });
+    let notes = extract_app_identity(
+        Platform::MacOs,
+        notes_row.as_object(),
+        notes_get.as_object().unwrap(),
+        "42",
+        "Notes",
+    );
+    assert_eq!(notes.canonical_app_id, "com.apple.notes");
+    assert_eq!(notes.authorization_id.as_deref(), Some("mac-auth-hash"));
+    assert_eq!(notes.bundle_id.as_deref(), Some("com.apple.Notes"));
+    assert_eq!(
+        notes.executables,
+        vec!["/Applications/Notes.app/Contents/MacOS/Notes"]
+    );
+    assert!(notes.aumids.is_empty());
+
+    // A standalone macOS binary without a bundle id upgrades from name:... to
+    // its executable basename.
+    let tool_row = json!({
+        "pid": 43,
+        "name": "Tool",
+        "identity": null,
+        "isRunning": true,
+    });
+    let tool_get = json!({
+        "appHandle": "mac-h-2",
+        "pid": 43,
+        "name": "Tool",
+        "running": true,
+        "authorization": {
+            "id": "tool-auth",
+            "name": "Tool",
+            "executablePath": "/opt/tools/Tool",
+        },
+    });
+    let tool = extract_app_identity(
+        Platform::MacOs,
+        tool_row.as_object(),
+        tool_get.as_object().unwrap(),
+        "43",
+        "Tool",
+    );
+    assert_eq!(tool.canonical_app_id, "tool");
+    assert_eq!(tool.bundle_id, None);
+    assert_eq!(tool.executables, vec!["/opt/tools/Tool"]);
+}
+
+#[test]
+fn extract_app_identity_keeps_legacy_helper_fallbacks() {
+    // macOS helper without authorization: bundleId wins, then name:.
+    let notes_row = json!({"pid": 42, "name": "Notes", "isRunning": true});
+    let notes_get = json!({
+        "appHandle": "h1",
+        "name": "Notes",
+        "bundleId": "com.apple.Notes",
+        "running": true,
+    });
+    let notes = extract_app_identity(
+        Platform::MacOs,
+        notes_row.as_object(),
+        notes_get.as_object().unwrap(),
+        "42",
+        "Notes",
+    );
+    assert_eq!(notes.canonical_app_id, "com.apple.notes");
+    assert_eq!(notes.authorization_id, None);
+    assert!(notes.executables.is_empty());
+
+    let unnamed_row = json!({"pid": 43, "name": "My Tool", "isRunning": true});
+    let unnamed_get = json!({"appHandle": "h2", "name": "My Tool", "running": true});
+    let unnamed = extract_app_identity(
+        Platform::MacOs,
+        unnamed_row.as_object(),
+        unnamed_get.as_object().unwrap(),
+        "43",
+        "My Tool",
+    );
+    assert_eq!(unnamed.canonical_app_id, "name:my-tool");
+    assert_eq!(unnamed.authorization_id, None);
+
+    // A Windows helper without an id uses its pid as the selector, so the
+    // selector is not mistaken for an AUMID; the display name is the fallback.
+    let old_row = json!({"pid": 77, "name": "My Tool", "isRunning": true});
+    let old_get = json!({"appHandle": "h3", "name": "My Tool", "running": true});
+    let old = extract_app_identity(
+        Platform::Windows,
+        old_row.as_object(),
+        old_get.as_object().unwrap(),
+        "77",
+        "My Tool",
+    );
+    assert_eq!(old.canonical_app_id, "name:my-tool");
+    assert!(old.aumids.is_empty());
+    assert!(old.executables.is_empty());
+    assert_eq!(old.selector.as_deref(), Some("77"));
+
+    // A Windows legacy executable path still protects and names the app when
+    // the helper has no id.
+    let legacy_row = json!({
+        "pid": 78,
+        "name": "Notes",
+        "identity": r"C:\Program Files\Notes\Notes.exe",
+        "isRunning": true,
+    });
+    let legacy_get = json!({"appHandle": "h4", "name": "Notes", "running": true});
+    let legacy = extract_app_identity(
+        Platform::Windows,
+        legacy_row.as_object(),
+        legacy_get.as_object().unwrap(),
+        "78",
+        "Notes",
+    );
+    assert_eq!(legacy.canonical_app_id, "notes.exe");
+    assert_eq!(
+        legacy.executables,
+        vec![r"C:\Program Files\Notes\Notes.exe"]
+    );
+    assert!(legacy.aumids.is_empty());
+}
+
+#[test]
+fn authorize_app_requires_tracked_handle_identity_and_protection() {
+    let mut state = BotAppState::default();
+    state.app_refs.insert("app-1".to_owned(), "h1".to_owned());
+    state
+        .app_names
+        .insert("app-1".to_owned(), "Notes".to_owned());
+
+    // An old Space sends no authorization; the local handle check still runs.
+    assert!(authorize_app(&state, "app-1", Some("h1"), None).is_ok());
+    assert_eq!(
+        authorize_app(&state, "app-1", Some("h2"), None)
+            .unwrap_err()
+            .code,
+        "STALE_APP"
+    );
+    assert_eq!(
+        authorize_app(&state, "app-2", None, None).unwrap_err().code,
+        "STALE_APP"
+    );
+
+    // A current Space requires a recorded non-empty canonical identity.
+    assert_eq!(
+        authorize_app(&state, "app-1", Some("h1"), Some("name:notes"))
+            .unwrap_err()
+            .code,
+        APP_NOT_AUTHORIZED_CODE
+    );
+    state.app_identities.insert(
+        "app-1".to_owned(),
+        AppIdentity {
+            canonical_app_id: String::new(),
+            ..AppIdentity::default()
+        },
+    );
+    assert_eq!(
+        authorize_app(&state, "app-1", Some("h1"), Some("name:notes"))
+            .unwrap_err()
+            .code,
+        APP_NOT_AUTHORIZED_CODE
+    );
+    state.app_identities.insert(
+        "app-1".to_owned(),
+        AppIdentity {
+            canonical_app_id: "name:notes".to_owned(),
+            ..AppIdentity::default()
+        },
+    );
+    assert!(authorize_app(&state, "app-1", Some("h1"), Some("name:notes")).is_ok());
+    assert_eq!(
+        authorize_app(&state, "app-1", Some("h1"), Some("name:other"))
+            .unwrap_err()
+            .code,
+        APP_NOT_AUTHORIZED_CODE
+    );
+
+    // Every executable and AUMID is checked fail-closed for protection, even
+    // when the Space sends no authorization.
+    state.app_identities.insert(
+        "app-1".to_owned(),
+        AppIdentity {
+            canonical_app_id: "aumid:contoso.vault".to_owned(),
+            executables: vec![
+                r"C:\Apps\Normal.exe".to_owned(),
+                r"C:\Users\u\AppData\Local\1Password\app\8\1Password.exe".to_owned(),
+            ],
+            ..AppIdentity::default()
+        },
+    );
+    state
+        .app_names
+        .insert("app-1".to_owned(), "My Vault".to_owned());
+    let error = authorize_app(&state, "app-1", Some("h1"), None).unwrap_err();
+    assert_eq!(error.code, "PROTECTED_APP");
+    assert_eq!(error.message, PROTECTED_APP_REFUSAL);
+    assert_eq!(
+        protected_identity_reason(
+            "My Vault",
+            &AppIdentity {
+                canonical_app_id: "aumid:one".to_owned(),
+                aumids: vec!["1Password".to_owned()],
+                ..AppIdentity::default()
+            }
+        ),
+        Some(PROTECTED_APP_REFUSAL)
+    );
+    assert_eq!(
+        protected_identity_reason(
+            "Microsoft Edge",
+            &AppIdentity {
+                canonical_app_id: "aumid:msedge".to_owned(),
+                executables: vec![
+                    r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe".to_owned()
+                ],
+                aumids: vec!["MSEdge".to_owned()],
+                ..AppIdentity::default()
+            }
+        ),
+        None
+    );
+}
