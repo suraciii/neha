@@ -122,15 +122,18 @@ export function pickRecorderMimeType(MediaRecorderImpl: typeof MediaRecorder): s
   return "";
 }
 
-function recorderFailureKind(error: unknown): DictationRecorderFailure {
-  if (error instanceof DictationRecorderError) return error.kind;
+export function isDictationPermissionError(error: unknown): boolean {
+  if (error instanceof DictationRecorderError) return error.kind === "permission";
   const name =
     typeof error === "object" && error !== null && "name" in error
       ? String((error as { name?: unknown }).name ?? "")
       : "";
-  if (name === "NotAllowedError" || name === "SecurityError" || name === "PermissionDeniedError") {
-    return "permission";
-  }
+  return name === "NotAllowedError" || name === "SecurityError" || name === "PermissionDeniedError";
+}
+
+function recorderFailureKind(error: unknown): DictationRecorderFailure {
+  if (error instanceof DictationRecorderError) return error.kind;
+  if (isDictationPermissionError(error)) return "permission";
   return "recording";
 }
 

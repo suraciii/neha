@@ -25,6 +25,7 @@ import IconButton from "@/shared/ui/IconButton";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import type { MemorySave } from "../../model/botPage";
 import { isComputerTool } from "../../model/computer";
+import "./RulesTab.css";
 
 interface RulesTabProps {
   // BotPanel's Show callback: the Bot whose owner and memory authors are named.

@@ -1,0 +1,1359 @@
+@layer pages {
+  @media (max-width: 900px) {
+    .composer__input {
+      font-size: var(--text-lg);
+    }
+  }
+
+  .composer__attach:not(:disabled):active,
+  .composer__mention:not(:disabled):active {
+    transform: translateY(1px);
+  }
+
+  .composer {
+    position: relative;
+    flex: none;
+    width: min(calc(100% - 2 * var(--chat-gutter)), var(--chat-read));
+    margin-inline: auto;
+    margin-bottom: var(--sp-5);
+  }
+
+  .thread-view .composer {
+    margin-bottom: var(--sp-3);
+  }
+
+  .composer__queue,
+  .composer__pending {
+    margin: 0;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+  }
+
+  /* The wait or queue notice and the followed count share one quiet row. */
+
+  .composer__status {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: var(--gap-cluster);
+    margin: 0 var(--gap-detail) var(--gap-cluster);
+  }
+
+  /* Clear monochrome notice when images are attached to a text-only Model. */
+  .composer__image-warning {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--gap-cluster);
+    margin: 0 var(--gap-detail) var(--gap-cluster);
+    padding: var(--sp-2) var(--sp-3);
+    border: 1px solid var(--line-strong);
+    border-radius: var(--r-md);
+    background: var(--sidebar);
+    color: var(--ink);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+
+  .composer__image-warning-text {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: flex-start;
+    gap: var(--gap-detail);
+    min-width: 0;
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .composer__image-warning-text .icon {
+    flex: none;
+    margin-top: 2px;
+    color: var(--ink-2);
+  }
+
+  /* A known upload failure stays beside the draft and its Files, with the
+     retry it names. The alert is the sentence alone; the retry is its sibling. */
+  .composer__failure {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--gap-cluster);
+    margin: 0 var(--gap-detail) var(--gap-cluster);
+    color: var(--danger);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+
+  .composer__failure-text {
+    display: flex;
+    flex: 1 1 auto;
+    align-items: flex-start;
+    gap: var(--gap-detail);
+    min-width: 0;
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .composer__failure-text .icon {
+    flex: none;
+    margin-top: 2px;
+  }
+
+  .composer__retry {
+    flex: none;
+  }
+
+  .composer__failure-dismiss {
+    flex: none;
+  }
+
+  /* Calm, delayed upload progress for large Files: one truncated row with
+     tabular digits, a cancel button, and a 2px monochrome hairline track. */
+  .composer__upload {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+    margin: 0 var(--gap-detail) var(--gap-cluster);
+  }
+
+  .composer__upload-head {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    min-width: 0;
+  }
+
+  .composer__upload-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    margin: 0;
+    overflow: hidden;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+    line-height: 1.4;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .composer__upload-cancel {
+    flex: none;
+  }
+
+  .composer__upload-track {
+    position: relative;
+    height: 2px;
+    overflow: hidden;
+    border-radius: var(--r-pill);
+    background: var(--line);
+  }
+
+  .composer__upload-bar {
+    height: 100%;
+    border-radius: var(--r-pill);
+    background: var(--ink);
+    transition: width var(--dur-fast) var(--ease-soft);
+  }
+
+  @media (forced-colors: active) {
+    .composer__upload-track {
+      border: 1px solid CanvasText;
+    }
+
+    .composer__upload-bar {
+      background: Highlight;
+    }
+  }
+
+  /* A lost send receipt: the one quiet row that says the Message may have
+     arrived and asks the record again through a real read. */
+  .composer__delivery {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--gap-cluster);
+    margin: 0 var(--gap-detail) var(--gap-cluster);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+  }
+
+  .composer__delivery-text {
+    flex: 1 1 12ch;
+    min-width: 0;
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .composer__check {
+    flex: none;
+  }
+
+  /* Attach, the draft, and Send share a single floating surface at every width.
+     Keep the radius fixed as the draft grows to several lines. */
+
+  .composer__field {
+    display: contents;
+  }
+
+  .composer__pill {
+    display: flex;
+    align-items: flex-end;
+    gap: var(--gap-detail);
+    min-height: var(--h-composer);
+    padding: var(--sp-1);
+    border-radius: var(--r-composer);
+    background: var(--raised);
+    box-shadow: var(--elev-composer);
+    transition:
+      background-color var(--dur-fast) var(--ease-soft),
+      box-shadow var(--dur-fast) var(--ease-soft);
+  }
+
+  /* Measured in Chromium: the pill was 44/48 with 36/40 inner controls. The
+     single-line target is 48/52 for a single Chat only; a Group and a Thread
+     keep the base scale, and the global --h-composer token stays untouched. */
+  .chat--single .composer__pill {
+    --composer-row: calc(var(--h-composer) + var(--sp-1));
+    --r-composer: calc(var(--composer-row) / 2);
+    min-height: var(--composer-row);
+  }
+
+  .composer__pill:has(> .voice-dock) {
+    border-radius: var(--r-sheet);
+  }
+
+  /* Model selection shares the send line; the draft keeps most of the room. */
+  .chat-model {
+    display: inline-flex;
+    flex-direction: column;
+    justify-content: center;
+    min-height: var(--h-ctl-md);
+    max-width: 34%;
+    min-width: 0;
+  }
+
+  .chat--single .chat-model {
+    min-height: var(--h-ctl-lg);
+  }
+
+  /* The chooser's capsule follows the taller composer row in a single Chat:
+     the M1 picker owns its anchor, so this only sizes the trigger. */
+  .chat--single .composer .bot-model__trigger--capsule {
+    min-height: var(--h-ctl-lg);
+  }
+
+  .chat--single .composer .bot-model__trigger--capsule.bot-model__trigger--compact {
+    width: var(--h-ctl-lg);
+  }
+
+  .chat-model__value {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 0;
+    min-height: var(--h-ctl-md);
+    max-width: 100%;
+    padding-inline: var(--sp-2);
+    border-radius: var(--r-pill);
+    overflow: hidden;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    white-space: nowrap;
+    transition:
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft);
+  }
+
+  .chat-model__value:hover {
+    background: var(--ink-hover-soft);
+    color: var(--ink);
+  }
+
+  .chat-model__value-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .chat-model__value .chat-model__mark {
+    flex: none;
+    white-space: nowrap;
+  }
+
+  .chat--single .chat-model__value {
+    min-height: var(--h-ctl-lg);
+  }
+
+  /* A shared Bot on an available Space default shows the same quiet Model
+     glyph as the owner's capsule; the inherited value remains in its title and
+     its visually hidden text. */
+
+  .chat-model__value--compact {
+    display: grid;
+    width: var(--h-ctl-md);
+    height: var(--h-ctl-md);
+    padding-inline: 0;
+    place-items: center;
+    border-radius: var(--r-pill);
+    color: var(--ink-4);
+  }
+
+  .chat--single .chat-model__value--compact {
+    width: var(--h-ctl-lg);
+    height: var(--h-ctl-lg);
+  }
+
+  /* A read-only shared Bot keeps its chosen Model visible on wide screens.
+     The icon is only the phone fold of the same value; the full pair stays
+     in the button's accessible name and title. */
+  .chat-model__value-readonly-icon {
+    display: none;
+  }
+
+  @media (max-width: 560px) {
+    /* With the voice microphone in the same row, a shared Bot's explicit
+       read-only Model would leave the phone field no more room than an
+       owner's capsule: fold it to the same 40/44px glyph. */
+    .composer .chat-model__value--readonly:not(.chat-model__value--compact) {
+      justify-content: center;
+      width: var(--h-ctl-md);
+      padding-inline: 0;
+    }
+    .chat--single .composer .chat-model__value--readonly:not(.chat-model__value--compact) {
+      width: var(--h-ctl-lg);
+    }
+    .composer .chat-model__value--readonly:not(.chat-model__value--compact) .chat-model__value-text,
+    .composer .chat-model__value--readonly:not(.chat-model__value--compact) .chat-model__mark {
+      display: none;
+    }
+    .composer
+      .chat-model__value--readonly:not(.chat-model__value--compact)
+      .chat-model__value-readonly-icon {
+      display: block;
+      width: 18px;
+      height: 18px;
+    }
+    /* An idle phone composer is one line: when the row is crowded by the
+       Model, +, Send, and voice microphone, the short ask placeholder clips
+       instead of wrapping and stretching the pill. Blocked and waiting
+       sentences keep their wrapping, and typing clears :placeholder-shown so
+       a multi-line draft still grows as before. */
+    .composer--idle .composer__input:placeholder-shown {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+  }
+
+  .chat-model__value--compact .icon {
+    width: 18px;
+    height: 18px;
+  }
+
+  .chat-model__readonly {
+    display: flex;
+    flex-direction: column;
+    gap: var(--gap-detail);
+    max-width: 300px;
+    padding: var(--sp-3);
+    outline: none;
+  }
+
+  .chat-model__readonly-value {
+    color: var(--ink);
+    font-size: var(--text-md);
+    font-weight: 500;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+  }
+
+  .chat-model__readonly-hint {
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.45;
+    overflow-wrap: anywhere;
+  }
+
+  .chat-model__error {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    margin: 0 var(--gap-detail) var(--gap-cluster);
+    overflow-wrap: anywhere;
+    color: var(--danger);
+    font-size: var(--text-sm);
+  }
+
+  /* The field gains depth rather than a black outline. Buttons inside it
+     keep their own keyboard feedback, without also focusing the whole pill. */
+  .composer__pill:has(.composer__input:focus) {
+    box-shadow: var(--elev-composer-focus);
+  }
+
+  .composer--dragging .composer__pill {
+    outline: 1px dashed var(--ink-3);
+    background: var(--accent-wash);
+  }
+
+  @media (forced-colors: active) {
+    .composer__pill {
+      outline: 1px solid CanvasText;
+    }
+
+    .composer__pill:has(.composer__input:focus) {
+      outline: 2px solid Highlight;
+    }
+  }
+
+  @media (forced-colors: active) and (max-width: 900px) {
+    .chat__identity {
+      outline: 1px solid CanvasText;
+    }
+  }
+
+  .composer__input {
+    display: block;
+    flex: 1;
+    min-width: 0;
+    min-height: 24px;
+    max-height: 132px;
+    padding: 6px var(--sp-1);
+    resize: none;
+    border: 0;
+    background: transparent;
+    font-size: var(--text-lg);
+    line-height: 1.5;
+    /* The field grows with the lines the User writes, up to the pill's compact
+     ceiling; a browser without field sizing keeps the one-line pill. */
+    field-sizing: content;
+  }
+
+  .chat--single .composer__input {
+    padding: var(--sp-2) var(--sp-1);
+  }
+
+  .composer__input::placeholder {
+    color: var(--ink-4);
+  }
+
+  /* The pill owns the keyboard ring: pointer clicks keep --elev-composer-focus,
+     while keyboard navigation draws the shared blue --focus-ring on the pill. */
+  .composer:focus-within .composer__input {
+    outline: none;
+    box-shadow: none;
+  }
+
+  @media (forced-colors: none) {
+    .composer__pill:has(.composer__input:focus-visible) {
+      box-shadow: var(--focus-ring);
+    }
+
+    :is(.chat__head, .composer, .chat__bot-actions) button:focus-visible,
+    .activity__head:focus-visible {
+      outline: none;
+      box-shadow: var(--focus-ring);
+    }
+  }
+
+  @media (forced-colors: active) {
+    .composer__pill:has(.composer__input:focus-visible) {
+      outline: 2px solid Highlight;
+      outline-offset: 2px;
+    }
+  }
+
+  .composer__attach {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: var(--h-ctl-md);
+    height: var(--h-ctl-md);
+    padding: 3px;
+    background: var(--accent-wash) content-box;
+    border-radius: 50%;
+    color: var(--ink);
+    transition:
+      background var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft),
+      transform var(--dur-fast) var(--ease-soft);
+  }
+
+  /* Dictation: one monochrome microphone beside Send, an in-place recording
+     strip that replaces the pill's contents, and a quiet hint row above it. */
+  .composer__mic {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: var(--h-ctl-md);
+    height: var(--h-ctl-md);
+    padding: 0;
+    border-radius: 50%;
+    color: var(--ink);
+    touch-action: none;
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+    transition:
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft);
+  }
+
+  .composer__mic:hover:not(:disabled) {
+    background-color: var(--sunken);
+  }
+
+  .composer__mic:disabled {
+    color: var(--ink-4);
+    opacity: 0.7;
+    cursor: not-allowed;
+  }
+
+  .composer__mic .icon {
+    width: 16px;
+    height: 16px;
+  }
+
+  .chat--single .composer__mic {
+    width: var(--h-ctl-lg);
+    height: var(--h-ctl-lg);
+  }
+
+  .composer__dictation {
+    display: flex;
+    flex: 1;
+    align-self: stretch;
+    align-items: center;
+    gap: var(--gap-cluster);
+    min-width: 0;
+    min-height: var(--h-ctl-md);
+  }
+
+  .composer__dictation-cancel,
+  .composer__dictation-done {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: var(--h-ctl-md);
+    height: var(--h-ctl-md);
+    padding: 0;
+    border-radius: 50%;
+    color: var(--ink-2);
+    transition:
+      background-color var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft);
+  }
+
+  .composer__dictation-cancel:hover:not(:disabled) {
+    background-color: var(--sunken);
+    color: var(--ink);
+  }
+
+  .composer__dictation-done {
+    background: var(--ink);
+    color: var(--bg);
+  }
+
+  .composer__dictation-done:hover:not(:disabled) {
+    background: var(--ink-2);
+    color: var(--bg);
+  }
+
+  .composer__dictation-cancel .icon,
+  .composer__dictation-done .icon {
+    width: 16px;
+    height: 16px;
+  }
+
+  .chat--single .composer__dictation-cancel,
+  .chat--single .composer__dictation-done {
+    width: var(--h-ctl-lg);
+    height: var(--h-ctl-lg);
+  }
+
+  .composer__dictation-body {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: var(--gap-cluster);
+    min-width: 0;
+  }
+
+  .composer__dictation-level {
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: var(--sp-1);
+    width: 28px;
+    height: 20px;
+  }
+
+  .composer__dictation-bar {
+    display: block;
+    flex: 1;
+    min-height: var(--sp-1);
+    border-radius: var(--r-pill);
+    background: var(--ink);
+    opacity: 0.6;
+    transition: height var(--dur-fast) var(--ease-soft);
+  }
+
+  .composer__dictation-time {
+    flex: none;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
+  }
+
+  .composer__dictation-text {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    overflow: hidden;
+    color: var(--ink-3);
+    font-size: var(--text-md);
+    line-height: 1.4;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .composer__dictation-label {
+    flex: none;
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+    white-space: nowrap;
+  }
+
+  /* Live dictation text stays visibly provisional: weaker ink than the draft,
+     no box of its own, so the growing draft remains the primary surface. */
+  .composer__dictation-partial {
+    flex: 1;
+    min-width: 0;
+    margin: 0;
+    overflow: hidden;
+    color: var(--ink-4);
+    font-size: var(--text-md);
+    line-height: 1.4;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  @media (max-width: 360px) {
+    .composer__dictation-body {
+      gap: var(--gap-detail);
+    }
+
+    /* A locked 320px English strip keeps the label, timer, and lock legible;
+       the decorative level meter yields its room instead of squeezing them. */
+    .composer__dictation:has(.composer__dictation-lock) .composer__dictation-level {
+      display: none;
+    }
+  }
+
+  .composer__dictation-lock {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    gap: var(--sp-1);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  .composer__dictation-lock .icon {
+    width: 14px;
+    height: 14px;
+  }
+
+  .composer__dictation-hint {
+    margin: 0 var(--gap-detail) var(--gap-cluster);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+  }
+
+  .composer__mention {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: var(--h-ctl-sm);
+    height: var(--h-ctl-sm);
+    margin-bottom: 2px;
+    border-radius: 50%;
+    color: var(--ink);
+    transition:
+      background var(--dur-fast) var(--ease-soft),
+      color var(--dur-fast) var(--ease-soft),
+      transform var(--dur-fast) var(--ease-soft);
+  }
+
+  .composer__attach:hover:not(:disabled),
+  .composer__mention:hover:not(:disabled) {
+    background-color: var(--sunken);
+  }
+
+  .composer__attach .icon,
+  .composer__mention .icon {
+    width: 16px;
+    height: 16px;
+  }
+
+  /* The send control is a circle of ink at the pill's end; when it cannot send,
+   it turns into the quiet surface instead of a faded black. */
+
+  .btn.composer__send {
+    flex: none;
+    width: var(--h-ctl-md);
+    height: var(--h-ctl-md);
+    min-height: var(--h-ctl-md);
+    border: 0;
+    border-radius: 50%;
+    padding: 0;
+  }
+
+  .chat--single .composer__attach,
+  .chat--single .composer__mention {
+    width: var(--h-ctl-lg);
+    height: var(--h-ctl-lg);
+  }
+
+  .chat--single .composer__mention {
+    margin-bottom: 0;
+  }
+
+  .chat--single .btn.composer__send {
+    width: var(--h-ctl-lg);
+    height: var(--h-ctl-lg);
+    min-height: var(--h-ctl-lg);
+  }
+
+  /* The send control grows into a worded pill while the current work names
+     where the draft goes, and returns to the idle arrow. */
+  .chat--single .btn.composer__send.composer__send--word {
+    width: auto;
+    min-width: 0;
+    padding: 0 var(--sp-3);
+    border-radius: var(--r-pill);
+    background-clip: border-box;
+    gap: var(--sp-1);
+    font-size: var(--text-md);
+  }
+
+  .btn.composer__send:disabled {
+    opacity: 1;
+    background: var(--sunken);
+    color: var(--ink-4);
+  }
+
+  /* The single Chat's one round primary action keeps the same 36px ink circle
+     on its 40/44px target whether it offers Stop or Send. The two icons overlap
+     so swapping them never moves the rest of the composer. */
+  .btn.composer__send.composer__primary {
+    display: grid;
+    place-items: center;
+    padding: calc((var(--h-ctl-lg) - 36px) / 2);
+    background-clip: content-box;
+  }
+
+  .btn.composer__primary:active:not(:disabled) {
+    transform: none;
+  }
+
+  .composer__primary .composer__stop-icon,
+  .composer__primary .composer__send-icon {
+    grid-area: 1 / 1;
+    transition:
+      opacity var(--dur-fast) var(--ease-soft),
+      transform var(--dur-fast) var(--ease-soft);
+  }
+
+  .composer__primary .composer__stop-icon {
+    width: 24px;
+    height: 24px;
+    fill: currentColor;
+  }
+
+  .composer__primary .composer__send-icon {
+    width: 20px;
+    height: 20px;
+  }
+
+  .composer__primary:not(.composer__stop) .composer__stop-icon {
+    opacity: 0;
+    transform: scale(0.74);
+  }
+
+  .composer__primary.composer__stop .composer__send-icon {
+    opacity: 0;
+    transform: scale(0.82) translateY(2px);
+  }
+
+  @media (forced-colors: active) {
+    .btn.composer__primary:not(:focus-visible) {
+      outline: 1px solid ButtonText;
+    }
+  }
+
+  .composer__reply {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    width: fit-content;
+    max-width: calc(100% - 2 * var(--sp-1));
+    min-height: 36px;
+    margin: 0 var(--gap-detail) var(--gap-cluster);
+    padding: 2px 4px 2px 12px;
+    border: 1px solid var(--line);
+    border-radius: var(--r-pill);
+    background: var(--raised);
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+  }
+
+  .composer__reply > span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  /* The mention picker is the composer's popover: one raised surface with the
+   soft shadow, never a second card around each member. */
+
+  .mention {
+    position: absolute;
+    z-index: var(--z-portal);
+    bottom: calc(100% + 8px);
+    inset-inline: 0;
+    max-height: min(320px, 50vh);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    padding: 6px;
+    border-radius: var(--r-lg);
+    background: var(--raised);
+    box-shadow: var(--elev-popover);
+  }
+
+  .mention__row {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    width: 100%;
+    min-height: var(--h-ctl-md);
+    padding: 6px 10px;
+    border-radius: var(--r-sm);
+    color: var(--ink);
+    font-size: var(--text-md);
+    text-align: start;
+    transition: background-color var(--dur-fast) var(--ease-soft);
+  }
+
+  .mention__row:hover,
+  .mention__row[aria-selected="true"] {
+    background: var(--ink-hover-soft);
+  }
+
+  .mention__row--all {
+    margin-top: 2px;
+    border-top: 1px solid var(--line-soft);
+    border-radius: 0 0 var(--r-sm) var(--r-sm);
+    color: var(--ink-2);
+  }
+
+  .mention__empty {
+    padding: var(--sp-3);
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+  }
+
+  /* The Files the composer picked, shown above the pill as a two-line card
+     grid. A card favors the words that tell siblings apart; when space
+     remains, the shared context fills in before them. The version stays with
+     the name and the extension with the size, so neither disappears in a
+     narrow card. A height cap lets a full batch scroll instead of pushing the
+     field off a phone screen. */
+
+  .attachment-strip {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(min(300px, 100%), 1fr));
+    gap: var(--gap-cluster);
+    max-width: calc(100% - 2 * var(--sp-1));
+    max-height: min(30vh, 152px);
+    margin: 0 var(--gap-detail) var(--gap-cluster);
+    padding: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    list-style: none;
+    scrollbar-width: thin;
+  }
+
+  /* One File takes the whole row instead of leaving an empty half. */
+  .attachment-strip > .attachment:only-child {
+    grid-column: 1 / -1;
+  }
+
+  .attachment {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--gap-cluster);
+    min-width: 0;
+    margin: 0;
+    padding: var(--sp-1);
+    border: 1px solid var(--line);
+    border-radius: var(--r-md);
+    background: var(--raised);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    line-height: var(--lh-tight);
+  }
+
+  /* Touching a card reveals the complete name below its shortened two lines. */
+  .attachment__open {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    gap: var(--gap-cluster);
+    min-width: 0;
+    min-height: var(--h-ctl-md);
+    padding: 0;
+    color: inherit;
+    text-align: start;
+  }
+
+  .attachment__image {
+    display: block;
+    flex: none;
+    width: 48px;
+    height: 48px;
+    border-radius: var(--r-sm);
+    object-fit: cover;
+  }
+
+  .attachment__icon {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 40px;
+    height: 40px;
+    border-radius: var(--r-sm);
+    background: var(--accent-wash);
+    color: var(--ink-2);
+  }
+
+  .attachment__text {
+    display: flex;
+    flex: 1;
+    flex-wrap: wrap;
+    align-items: baseline;
+    min-width: 0;
+  }
+
+  .attachment__heading,
+  .attachment__meta {
+    display: flex;
+    align-items: baseline;
+    min-width: 0;
+    white-space: nowrap;
+  }
+
+  .attachment__heading {
+    flex: 0 1 100%;
+  }
+
+  .attachment__context {
+    /* Shared context yields before the words that tell the Files apart. */
+    flex: 0 1000 auto;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--ink-4);
+    text-overflow: ellipsis;
+  }
+
+  .attachment__name {
+    flex: 0 0 auto;
+    min-width: 0;
+    max-width: 100%;
+    overflow: hidden;
+    color: var(--ink);
+    font-weight: 500;
+    text-overflow: ellipsis;
+  }
+
+  .attachment__meta {
+    flex: 0 1 auto;
+    gap: var(--gap-detail);
+    color: var(--ink-4);
+  }
+
+  .attachment__extension {
+    flex: 0 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .attachment__dot,
+  .attachment__size,
+  .attachment__version {
+    flex: none;
+  }
+
+  .attachment__size,
+  .attachment__version {
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* On the wider cards the version and extension read as one suffix. */
+  .attachment__version + .attachment__meta .attachment__extension::before {
+    content: ".";
+  }
+
+  .attachment__version + .attachment__meta:not(:has(.attachment__extension)) {
+    margin-inline-start: var(--gap-detail);
+  }
+
+  @media (max-width: 360px) {
+    /* On the narrowest phones keep the version beside the name so the
+       extension and byte count still fit on the second line. */
+    .attachment__heading:has(+ .attachment__version) {
+      flex: 1 1 0;
+    }
+
+    .attachment__version {
+      margin-inline-start: var(--gap-detail);
+    }
+
+    .attachment__meta {
+      flex: 1 0 100%;
+    }
+
+    .attachment__version + .attachment__meta .attachment__extension::before {
+      content: none;
+    }
+
+    .attachment__version + .attachment__meta:not(:has(.attachment__extension)) {
+      margin-inline-start: 0;
+    }
+  }
+
+  .attachment__full {
+    flex: 1 0 100%;
+    min-width: 0;
+    color: var(--ink-3);
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .attachment__remove {
+    flex: none;
+    width: 24px;
+    height: 24px;
+  }
+
+  .attachment__remove:hover:not(:disabled) {
+    background: var(--sunken);
+    color: var(--ink);
+  }
+
+  @media (max-width: 900px) {
+    /* Touch targets stay inside the same pill on tablets and phones. */
+    .composer {
+      margin-bottom: var(--sp-3);
+    }
+
+    .composer__pill {
+      gap: var(--gap-detail);
+    }
+
+    .composer__field {
+      display: flex;
+      align-items: flex-end;
+      gap: var(--gap-detail);
+      flex: 1;
+      min-width: 0;
+    }
+
+    .composer__input {
+      padding: 8px 2px;
+      /* The component stylesheet loads after the global floor, so the composer
+       restates the phone's 16px itself or its 14px base would win. */
+      font-size: var(--text-lg);
+    }
+
+    .chat--single .composer__input {
+      padding: 10px 2px;
+    }
+
+    .composer__attach,
+    .composer__mention,
+    .composer__mic,
+    .composer__voice,
+    .composer__dictation-cancel,
+    .composer__dictation-done {
+      width: var(--h-ctl-md);
+      height: var(--h-ctl-md);
+      margin: 0;
+    }
+
+    .btn.composer__send:not(.composer__primary) {
+      width: var(--h-ctl-md);
+      height: var(--h-ctl-md);
+      min-height: var(--h-ctl-md);
+      padding: 1px;
+      background-clip: content-box;
+    }
+
+    .attachment-strip {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .attachment {
+      min-height: 44px;
+    }
+
+    .attachment__remove {
+      width: var(--h-ctl-md);
+      height: var(--h-ctl-md);
+    }
+
+    .composer__reply {
+      min-height: var(--h-ctl-lg);
+    }
+
+    .composer__reply .attachment__remove {
+      width: var(--h-ctl-md);
+      height: var(--h-ctl-md);
+    }
+  }
+
+  @media (max-width: 560px) {
+    /* Two cards share a phone's width, so the generic document tile gives its
+       room to the name; an image keeps its preview. A name that already fills
+       its card drops the shared prefix completely instead of splitting the
+       row between them. */
+    .attachment__icon {
+      display: none;
+    }
+
+    .attachment--fills-row .attachment__context {
+      display: none;
+    }
+
+    .attachment-strip > .attachment:only-child .attachment__context {
+      display: inline;
+    }
+
+    /* Inset the painted circles without reducing the touch targets. */
+    .chat--single .composer__attach,
+    .chat--single .composer__mic {
+      padding: var(--sp-1);
+      background: var(--accent-wash) content-box;
+    }
+
+    .chat--single .composer__attach .icon,
+    .chat--single .composer__mic .icon {
+      width: 18px;
+      height: 18px;
+    }
+
+    .chat--single .composer__voice .icon,
+    .chat--single .composer__send:not(.composer__send--word, .composer__primary) .icon {
+      width: 18px;
+      height: 18px;
+    }
+
+    .chat--single .btn.composer__send:not(.composer__send--word, .composer__primary) {
+      padding: var(--sp-1);
+    }
+
+    .chat--single .btn.composer__send:not(.composer__send--word, .composer__primary):disabled {
+      background: transparent;
+      opacity: 0.55;
+    }
+
+    /* Keep the empty composer on one line. Give the draft its own line only
+       when it truly needs a second one, without remounting the textarea. */
+    .chat--single .composer__pill {
+      grid-template-columns: auto minmax(0, 1fr) auto auto;
+    }
+
+    .chat--single .composer--multiline .composer__pill,
+    .chat--single .composer__pill:has(.composer__quote, .bot-model__trigger--choose) {
+      --draft-inset: var(--sp-3);
+      display: grid;
+      border-radius: var(--r-sheet);
+    }
+
+    .chat--single .composer__field {
+      display: contents;
+    }
+
+    .chat--single .composer__input {
+      grid-column: 1 / -1;
+      grid-row: 1;
+      padding-inline: var(--draft-inset, 2px);
+      /* Keep the measured and painted insets in sync. Even the short global
+         reduced-motion transition would defer one side of the layout read. */
+      transition-property: none;
+    }
+
+    /* A long Bot name shouldn't grow an empty draft into multiple lines. */
+    .chat--single .composer__input:placeholder-shown {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    /* Keep Queue, Answer and Resend on one row with an empty draft. */
+    .chat--single .composer .btn.composer__send.composer__send--word {
+      padding-inline: var(--sp-2);
+    }
+
+    .chat--single .chat-model {
+      grid-column: 2;
+      justify-self: start;
+      min-width: var(--h-ctl-lg);
+      max-width: 100%;
+    }
+
+    .chat--single .composer .bot-model__trigger--capsule:not(.bot-model__trigger--compact) {
+      font-size: var(--text-md);
+      padding-inline: var(--sp-1);
+    }
+
+    .chat--single .composer__mic {
+      grid-column: 3;
+    }
+
+    .chat--single .composer__voice {
+      grid-column: 4;
+      justify-self: end;
+    }
+
+    .chat--single .composer__send {
+      grid-column: 4;
+    }
+
+    /* Read the compact row, never the wider layout that it can trigger. */
+    .chat--single .composer--measuring .composer__pill {
+      display: flex;
+      flex-wrap: nowrap;
+      --draft-inset: 2px;
+    }
+
+    /* Fixed to the one-row box so the overflow, not the current autosized
+       height, answers whether the draft still fits in the compact row. */
+    .chat--single .composer--measuring .composer__input {
+      field-sizing: fixed;
+    }
+
+    .chat--single .composer--measuring .composer__quote {
+      /* Out of the measured row; keeping it displayed means its reveal does
+         not restart when the measurement ends. */
+      position: absolute;
+      visibility: hidden;
+    }
+  }
+
+  .composer--blocked .composer__pill {
+    background: var(--sunken);
+  }
+
+  .composer--blocked .composer__input::placeholder {
+    color: var(--ink-3);
+  }
+
+  @media (forced-colors: active) {
+    .mention {
+      outline: 1px solid CanvasText;
+    }
+  }
+
+  @media (max-width: 900px) {
+    /* ---- Composer: 44px controls, input net ~254px, group placeholder ---- */
+    .chat--group .composer__pill {
+      align-items: center;
+      min-height: calc(var(--h-ctl-lg) + 2 * var(--sp-1));
+      gap: var(--gap-detail);
+      padding: var(--sp-1);
+      border-radius: var(--r-pill);
+    }
+
+    .chat--group .composer--multiline .composer__pill,
+    .chat--group .composer--quoting .composer__pill,
+    .chat--group .composer__pill:has(> .voice-dock) {
+      align-items: flex-end;
+      border-radius: var(--r-sheet);
+    }
+
+    .chat--group .composer__attach,
+    .chat--group .composer__mic,
+    .chat--group .composer__pill .btn.composer__send {
+      width: var(--h-ctl-lg);
+      height: var(--h-ctl-lg);
+      min-height: var(--h-ctl-lg);
+    }
+
+    .chat--group .composer__attach,
+    .chat--group .composer__mic {
+      padding: var(--sp-1);
+      background: var(--accent-wash) content-box;
+    }
+
+    .chat--group .composer__attach .icon,
+    .chat--group .composer__mic .icon {
+      width: 18px;
+      height: 18px;
+    }
+
+    .chat--group .composer__pill .btn.composer__send:not(.composer__primary) {
+      padding: var(--sp-1);
+      background-clip: content-box;
+    }
+
+    .chat--group .composer__send:not(.composer__primary) .icon {
+      width: 18px;
+      height: 18px;
+    }
+
+    .chat--group .composer__input {
+      padding: var(--sp-2) var(--sp-1);
+      font-size: var(--text-lg);
+    }
+
+    /* Measure the Group and Thread draft in the compact pill, exactly like a
+       one-to-one Chat, so a short draft never opens a second row. */
+    .chat--group .composer--measuring .composer__pill {
+      flex-wrap: nowrap;
+      align-items: center;
+    }
+
+    .chat--group .composer--measuring .composer__field {
+      display: contents;
+    }
+
+    .chat--group .composer--measuring .composer__input {
+      flex: 1 1 auto;
+      order: 0;
+      field-sizing: fixed;
+    }
+
+    .chat--group .chat__group-composer .composer {
+      margin-bottom: 0;
+    }
+
+    /* An empty phone Group composer ends at the microphone; the idle disabled
+       arrow is not rendered at all. */
+    .chat--group
+      .composer__pill:has(.composer__attach):not(:has(.composer__send))
+      .composer__input {
+      padding-inline-end: 0;
+    }
+  }
+}

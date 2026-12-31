@@ -45,6 +45,8 @@ const GLOBAL_SCOPES = new Set([":root", ':root[data-theme="dark"]']);
 // stream's descendants;
 // the avatar's cut-out ring is shared between Roster and ChatView contexts.
 const SHARED_CUSTOM_PROPS = new Set([
+  "--bot-row-mark",
+  "--chat-gap",
   "--chat-gutter",
   "--chat-read",
   "--dot-cutout",
@@ -605,7 +607,7 @@ const GRAPHIC_SHADOWS: readonly { path: string; selector: string; value: RegExp 
     value: /^0 0 0 2px var\(--mp-ground\)$/,
   },
   {
-    path: "pages/chat/ui/ChatView.css",
+    path: "pages/chat/ui/chat/MessageTimeline.css",
     selector:
       ".chat__stream--group .msg-links--root .group-thread-root.is-unread .group-thread-root__reply:has(.group-thread-root__avatar) .group-thread-root__dot--unread",
     value: /^0 0 0 1\.5px var\(--bg\)$/,
@@ -1473,7 +1475,7 @@ const HEIGHT_EXCEPTIONS: readonly HeightException[] = [
     reason: "multi-line Bot instructions textarea growth cap",
   },
   {
-    path: "pages/chat/ui/ChatView.css",
+    path: "pages/chat/ui/chat/Composer.css",
     selector: ".composer__input",
     prop: "min-height",
     value: "24px",
@@ -1481,7 +1483,7 @@ const HEIGHT_EXCEPTIONS: readonly HeightException[] = [
     reason: "composer textarea grows with its content inside the 44/48px pill",
   },
   {
-    path: "pages/chat/ui/ChatView.css",
+    path: "pages/chat/ui/chat/Composer.css",
     selector: ".composer__input",
     prop: "max-height",
     value: "132px",
@@ -1587,7 +1589,7 @@ const HEIGHT_EXCEPTIONS: readonly HeightException[] = [
     reason: "settings row hit area",
   },
   {
-    path: "pages/chat/ui/ChatView.css",
+    path: "pages/chat/ui/chat/MessageTimeline.css",
     selector: ".chat__suggestion",
     prop: "min-height",
     value: "56px",
@@ -1732,7 +1734,7 @@ const HEIGHT_EXCEPTIONS: readonly HeightException[] = [
   },
   // Compact inline actions and visual swatches with their own larger hit area.
   {
-    path: "pages/chat/ui/ChatView.css",
+    path: "pages/chat/ui/chat/Composer.css",
     selector: ".attachment__remove",
     prop: "height",
     value: "24px",
@@ -1740,7 +1742,7 @@ const HEIGHT_EXCEPTIONS: readonly HeightException[] = [
     reason: "compact attachment remove; phone rule raises it to --h-ctl-md",
   },
   {
-    path: "pages/chat/ui/ChatView.css",
+    path: "pages/chat/ui/chat/MessageTimeline.css",
     selector: ".chat__reply",
     prop: "height",
     value: "26px",
@@ -1748,7 +1750,7 @@ const HEIGHT_EXCEPTIONS: readonly HeightException[] = [
     reason: "compact inline reply; phone rule raises it to --h-ctl-md",
   },
   {
-    path: "pages/chat/ui/ChatView.css",
+    path: "pages/chat/ui/chat/MessageTimeline.css",
     selector: ".chat__reply",
     prop: "min-height",
     value: "26px",
@@ -2522,7 +2524,7 @@ const TOUCH_FLOOR_EXCEPTIONS: readonly FloorException[] = [
     reason: "28px colour dot; ::before expands the hit area to 40px",
   },
   {
-    path: "pages/chat/ui/ChatView.css",
+    path: "pages/chat/ui/chat/Composer.css",
     selector: ".composer__input",
     prop: "min-height",
     value: "24px",

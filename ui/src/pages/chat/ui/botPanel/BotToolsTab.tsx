@@ -23,6 +23,7 @@ import type {
   BotPanelWorkspacePort,
 } from "./ports";
 import VaultTab from "./VaultTab";
+import "./BotToolsTab.css";
 
 interface BotToolsTabProps {
   // The panel's ports: the Bot's lists, the Space catalogs, and the writes.

@@ -300,9 +300,6 @@ declare global {
   }
 }
 
-export const COMPANION_START_VOICE_EVENT = "neha:companion-start-voice";
-export const COMPANION_START_DICTATION_EVENT = "neha:companion-start-dictation";
-
 export function companionBridge(): CompanionBridge | null {
   if (typeof window === "undefined") return null;
   return window.nehaCompanion ?? null;

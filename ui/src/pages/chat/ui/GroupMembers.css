@@ -1,4 +1,124 @@
 @layer pages {
+  .group-members__section {
+    display: grid;
+    gap: 2px;
+  }
+
+  .group-members__row,
+  .group-members__add {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--sp-3);
+    min-height: 44px;
+    padding: 6px 8px;
+    border-radius: var(--r-sm);
+    transition: background-color var(--dur-fast) var(--ease-soft);
+  }
+
+  .group-members__row + .group-members__row {
+    border-top: 1px solid var(--line);
+    border-top-left-radius: 0;
+    border-top-right-radius: 0;
+  }
+
+  .group-members__row:hover {
+    background: var(--ink-hover-soft);
+  }
+
+  /* Threads stays a quiet page-level action above the roster of members. */
+
+  .group-members__links {
+    display: flex;
+    justify-content: flex-end;
+    padding: 0 0 var(--sp-1);
+  }
+
+  .group-members__invite {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: 0 0 var(--sp-1);
+  }
+
+  .group-members__invite-note {
+    margin: 0;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    overflow-wrap: anywhere;
+  }
+
+  .group-members__name {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-width: 0;
+    font-size: var(--text-md);
+  }
+
+  .group-members__note {
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+  }
+
+  .group-members__description {
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+  }
+
+  .group-members__add {
+    padding-top: var(--sp-2);
+  }
+
+  .group-members__add .input {
+    flex: 1;
+    min-width: 0;
+  }
+
+  .group-members__role-select {
+    width: auto;
+    min-width: 108px;
+    height: var(--h-ctl-md);
+    font-size: var(--text-sm);
+  }
+
+  .group-members__everyone {
+    display: grid;
+    flex: none;
+    width: 28px;
+    height: 28px;
+    place-items: center;
+    color: var(--ink-3);
+  }
+
+  @media (max-width: 900px) {
+    /* A member row keeps its name readable and sends the role controls to the
+     next line when five controls cannot share one. */
+    .group-members__row {
+      flex-wrap: wrap;
+    }
+
+    .group-members__name {
+      flex: 1 1 140px;
+    }
+
+    .group-members__row > .badge,
+    .group-members__row > .btn {
+      flex: none;
+    }
+
+    .group-members__row > select {
+      flex: 1 1 160px;
+    }
+
+    .group-members__role-select {
+      font-size: var(--text-lg);
+    }
+  }
+
   /* The Group members sheet: one identity summary, Everyone, individual
      Grants, then Bot replies. Rows reuse the Group sheet's existing classes so
      the rest of the roster sheet keeps its layout. */

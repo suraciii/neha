@@ -89,7 +89,8 @@ describe("the static style audit", () => {
         const scan = mediaWidthFeatures(atRule.params);
         const thresholds = path.endsWith("/BotAvatar/NewBotPictureDialog.css")
           ? pictureGrid
-          : path.endsWith("pages/chat/ui/ChatView.css")
+          : path.endsWith("pages/chat/ui/chat/ChatHeader.css") ||
+              path.endsWith("pages/chat/ui/chat/MessageTimeline.css")
             ? groupThreadRow
             : found;
         for (const value of scan.values) thresholds.add(value);

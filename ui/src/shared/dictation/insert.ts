@@ -40,3 +40,23 @@ export function insertDictationText(
   const value = `${draft.slice(0, start)}${text}${draft.slice(rawEnd)}`;
   return { value, start, caret: start + text.length };
 }
+
+export interface DictationRestoreSlice {
+  start: number;
+  end: number;
+  inserted: string;
+  rawText: string;
+}
+
+/**
+ * Replaces a previously inserted polished dictation span back with its raw
+ * transcript if the surrounding draft still contains the exact inserted slice.
+ */
+export function applyDictationRestore(
+  draft: string,
+  info: DictationRestoreSlice,
+): { value: string; caret: number } | null {
+  if (draft.slice(info.start, info.end) !== info.inserted) return null;
+  const value = `${draft.slice(0, info.start)}${info.rawText}${draft.slice(info.end)}`;
+  return { value, caret: info.start + info.rawText.length };
+}

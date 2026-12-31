@@ -16,6 +16,7 @@ import { Input } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
 import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
+import "./HostedSpaceChip.css";
 
 export interface HostedSpaceChipProps {
   // The name the deployment directory gives the Space, or null until the read

@@ -37,6 +37,7 @@ import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
 import type { ThreadWaiting } from "../model/threadWaiting";
+import "./GroupThreads.css";
 
 export type DirectoryFilter = "all" | "waiting" | "mine" | "draft" | "unread";
 export type GroupReadingKey =

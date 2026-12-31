@@ -12,6 +12,7 @@ import Button from "@/shared/ui/Button";
 import DialogShell from "@/shared/ui/DialogShell";
 import { Select } from "@/shared/ui/Field";
 import FilterChip from "@/shared/ui/FilterChip";
+import "./GroupBoardFilter.css";
 
 interface GroupBoardFilterProps {
   filter: TaskFilter;

@@ -51,7 +51,7 @@ function addValue(map: Map<string, Set<string>>, selector: string, value: string
 describe("Group Threads and Board follow-up styles", () => {
   it("keeps every round() line-height fallback on the same line-height token", () => {
     for (const pathSuffix of [
-      "pages/chat/ui/ChatView.css",
+      "pages/chat/ui/GroupThreads.css",
       "widgets/task-lanes/ui/BoardLanes.css",
     ]) {
       const current = sheet(pathSuffix);
