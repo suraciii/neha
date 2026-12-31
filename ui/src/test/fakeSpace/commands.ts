@@ -38,17 +38,9 @@ import { botsCommand } from "./bots";
 import { botTemplatesCommand } from "./botTemplates";
 import { computersCommand } from "./computers";
 import type { FakeContext } from "./context";
-import {
-  account,
-  botUsageOf,
-  computers,
-  hostedComputer,
-  indexEntry,
-  indexPreview,
-} from "./fixtures";
+import { botUsageOf, indexEntry, indexPreview } from "./fixtures";
 import { groupAdminCommand, groupCommand } from "./groups";
 import type { StopEndEvent } from "./harness";
-import { botCounts, botRegistry, currentCommands, gates } from "./harness";
 import {
   addTaskMessage,
   boardFor,
@@ -60,8 +52,10 @@ import {
   computerFor,
   copyPage,
   derivedWorkspaceDir,
+  type Emit,
   ensureInitialBot,
   fakeApprovalList,
+  fakeAttentionItems,
   fakeQuestionAudience,
   fakeWaitingCount,
   groupRole,
@@ -88,6 +82,7 @@ import {
   taskState,
   viewerBot,
 } from "./helpers";
+import { serveFiles } from "./http";
 import { mcpCommand } from "./mcp";
 import { messagesCommand } from "./messages";
 import { pagesCommand } from "./pages";
@@ -97,14 +92,26 @@ import { checkCommandShape, refuseCommand } from "./protocol";
 import { providerCommand } from "./providers";
 import { rulesCommand } from "./rules";
 import { runsCommand } from "./runs";
-import { emit, space, vault } from "./state";
+import {
+  createFakeSpaceRuntime,
+  defaultRuntime,
+  type FakeSpace,
+  type FakeSpaceRuntime,
+  runtimeForSpace,
+} from "./state";
 import { workspaceCommand } from "./workspace";
 
-function contextFor(commands: FakeCommands): FakeContext {
+function contextFor(commands: FakeCommands, runtime: FakeSpaceRuntime): FakeContext {
+  const { space, harness, emit, vault } = runtime;
+  const { gates, botRegistry, botCounts } = harness;
   return {
     space,
-    account,
+    account: space.account,
     emit,
+    vault,
+    gates,
+    botRegistry,
+    botCounts,
     refuseCommand,
     command: (name, args) =>
       (commands.command as unknown as (name: CommandName, args?: unknown) => Promise<unknown>)(
@@ -114,16 +121,16 @@ function contextFor(commands: FakeCommands): FakeContext {
     onComputerChanged: (computer) => {
       queueMicrotask(() => commands.onComputerChanged?.(computer));
     },
-    botFor: (id) => botFor(space, id),
+    botFor: (id) => botFor(space, botRegistry, id),
     computerFor: (id) => computerFor(space, id),
-    canUseBot,
-    ownedBots: () => ownedBots(space),
-    primaryBotId: () => primaryBotId(space),
+    canUseBot: (known) => canUseBot(space, known),
+    ownedBots: () => ownedBots(space, botRegistry),
+    primaryBotId: () => primaryBotId(space, botRegistry),
     botView,
     derivedWorkspaceDir,
-    viewerBot: (known) => viewerBot(space, known),
-    ensureInitialBot: () => ensureInitialBot(space, emit),
-    project: (known) => project(space, known),
+    viewerBot: (known) => viewerBot(space, botRegistry, known),
+    ensureInitialBot: () => ensureInitialBot(space, harness, emit),
+    project: (known) => project(space, botRegistry, known),
     providerEntry,
     modelEntry,
     recordGroupThread: (group, message) => recordGroupThread(space, group, message),
@@ -131,7 +138,8 @@ function contextFor(commands: FakeCommands): FakeContext {
     boardRole: (board) => boardRole(space, board),
     boardFor: (id) => boardFor(space, id),
     groupRole: (group) => groupRole(space, group),
-    fakeWaitingCount: () => fakeWaitingCount(space),
+    fakeAttentionItems: (viewerId) => fakeAttentionItems(space, botRegistry, viewerId),
+    fakeWaitingCount: () => fakeWaitingCount(space, botRegistry),
     requireGroupPost: (group) => requireGroupPost(space, group),
     requireTask: (task) => requireTask(space, task),
     requireTaskManager: (task) => requireTaskManager(space, task),
@@ -168,19 +176,28 @@ export class FakeCommands {
       }) => void)
     | null = null;
   static get current(): FakeCommands | null {
-    return currentCommands.current as FakeCommands | null;
+    return defaultRuntime.harness.currentCommands.current as FakeCommands | null;
   }
 
   static set current(value: FakeCommands | null) {
-    currentCommands.current = value;
+    defaultRuntime.harness.currentCommands.current = value;
   }
+  private readonly runtime: FakeSpaceRuntime;
   // The fake holds the same connection state contract as the real transport:
   // false until the session greets, true afterwards, and callbacks fire only on
   // a change.
   private connected = false;
 
-  constructor() {
-    FakeCommands.current = this;
+  constructor(target?: FakeSpace | FakeSpaceRuntime, options?: { trackCurrent?: boolean }) {
+    this.runtime =
+      target === undefined
+        ? defaultRuntime
+        : "harness" in target
+          ? target
+          : runtimeForSpace(target);
+    if (options?.trackCurrent !== false) {
+      this.runtime.harness.currentCommands.current = this;
+    }
   }
 
   isConnected(): boolean {
@@ -195,31 +212,31 @@ export class FakeCommands {
   }
 
   supportsAutomations(): boolean {
-    return space.automationSupported;
+    return this.runtime.space.automationSupported;
   }
 
   supportsChatSuggestions(): boolean {
-    return space.outdatedRelease === null;
+    return this.runtime.space.outdatedRelease === null;
   }
 
   supportsMessageFiles(): boolean {
-    return space.messageFilesSupported;
+    return this.runtime.space.messageFilesSupported;
   }
 
   supportsFeatureFlags(): boolean {
-    return space.featureFlagsSupported;
+    return this.runtime.space.featureFlagsSupported;
   }
 
   supportsLabs(): boolean {
-    return space.labsSupported;
+    return this.runtime.space.labsSupported;
   }
 
   supportsOutgoingDraftEdits(): boolean {
-    return space.outgoingDraftEditsSupported;
+    return this.runtime.space.outgoingDraftEditsSupported;
   }
 
   supportsReadState(): boolean {
-    return space.readStateSupported;
+    return this.runtime.space.readStateSupported;
   }
 
   supportsWindowPreviews(): boolean {
@@ -235,6 +252,7 @@ export class FakeCommands {
   }
 
   async subscribe(handlers: SubscriptionHandlers): Promise<void> {
+    const { space } = this.runtime;
     space.handlers = handlers;
     if (space.outdatedRelease !== null) this.onOutdated?.(space.outdatedRelease);
     this.setConnected(true);
@@ -245,7 +263,7 @@ export class FakeCommands {
   }
 
   async close(): Promise<void> {
-    space.handlers = null;
+    this.runtime.space.handlers = null;
     this.setConnected(false);
   }
 
@@ -259,6 +277,9 @@ export class FakeCommands {
       options?: CommandOptions,
     ]
   ): Promise<unknown> {
+    const { space, harness, emit, vault } = this.runtime;
+    const { gates, botRegistry, botCounts } = harness;
+    const account = space.account;
     const [name, args, timeoutMs] = call;
     // A refused protocol fails every read the way the real connection does.
     if (space.outdatedRelease !== null) {
@@ -276,7 +297,7 @@ export class FakeCommands {
     const refused = space.refuse[name];
     if (refused) throw refused;
     space.timeouts[name] = timeoutMs;
-    const ctx = contextFor(this);
+    const ctx = contextFor(this, this.runtime);
     const {
       botFor,
       computerFor,
@@ -764,6 +785,7 @@ export class FakeCommands {
         if (gates.approvalGate) await gates.approvalGate;
         return fakeApprovalList(
           space,
+          botRegistry,
           account.id,
           asked.chat,
         ) satisfies CommandResultMap["approval_list"];
@@ -1103,8 +1125,9 @@ export class FakeCommands {
         // every User receives; a named one is a Computer the User owns.
         const target =
           asked.computer === undefined
-            ? hostedComputer
-            : (computers.find((known) => known.id === asked.computer) ?? hostedComputer);
+            ? space.hostedComputer
+            : (space.computers.find((known) => known.id === asked.computer) ??
+              space.hostedComputer);
         const created: Bot = {
           id,
           owner: "u1",
@@ -1547,9 +1570,35 @@ export class FakeCommands {
   }
 }
 
+export interface FakeCommandsConstructor {
+  new (): FakeCommands;
+  current: FakeCommands | null;
+}
+
+export function createFakeCommandsClass(runtime: FakeSpaceRuntime): FakeCommandsConstructor {
+  return class BoundFakeCommands extends FakeCommands {
+    static override get current(): FakeCommands | null {
+      return runtime.harness.currentCommands.current as FakeCommands | null;
+    }
+
+    static override set current(value: FakeCommands | null) {
+      runtime.harness.currentCommands.current = value;
+    }
+
+    constructor() {
+      super(runtime);
+    }
+  };
+}
+
+function emitComputerChangedFor(runtime: FakeSpaceRuntime, computer: string): void {
+  const current = runtime.harness.currentCommands.current as FakeCommands | null;
+  current?.onComputerChanged?.(computer);
+}
+
 // The ephemeral notice the real Space sends outside the record stream.
 export function emitComputerChanged(computer: string): void {
-  FakeCommands.current?.onComputerChanged?.(computer);
+  emitComputerChangedFor(defaultRuntime, computer);
 }
 
 function windowPreviewWire(preview: WindowPreviewView) {
@@ -1562,8 +1611,56 @@ function windowPreviewWire(preview: WindowPreviewView) {
   };
 }
 
+function emitWindowPreviewsChangedFor(
+  runtime: FakeSpaceRuntime,
+  run: string,
+  previews: WindowPreviewView[],
+): void {
+  runtime.space.windowPreviews[run] = previews.map((preview) => ({ ...preview }));
+  const current = runtime.harness.currentCommands.current as FakeCommands | null;
+  current?.onWindowPreviewsChanged?.(run, previews);
+}
+
 // The ephemeral notice the real Space sends outside the record stream.
 export function emitWindowPreviewsChanged(run: string, previews: WindowPreviewView[]): void {
-  space.windowPreviews[run] = previews.map((preview) => ({ ...preview }));
-  FakeCommands.current?.onWindowPreviewsChanged?.(run, previews);
+  emitWindowPreviewsChangedFor(defaultRuntime, run, previews);
+}
+
+export interface FakeSpaceInstance {
+  /** Mutable state, fixtures, and hold/release helpers for this isolated Space. */
+  space: FakeSpace;
+  /** Bound `FakeCommands` constructor scoped strictly to this Space instance. */
+  FakeCommands: FakeCommandsConstructor;
+  /** Creates a new `FakeCommands` transport bound to this Space instance. */
+  createCommands: () => FakeCommands;
+  /** Emits a live record event to this Space's subscribed handler. */
+  emit: Emit;
+  /** Emits an ephemeral computer-changed notice to this Space's active transport. */
+  emitComputerChanged: (computer: string) => void;
+  /** Emits an ephemeral window-previews-changed notice on this Space. */
+  emitWindowPreviewsChanged: (run: string, previews: WindowPreviewView[]) => void;
+  /** Spies on `globalThis.fetch` to serve Files, Pages, and sign-out from this Space. */
+  serveFiles: () => ReturnType<typeof serveFiles>;
+  /** Resets this Space's state, gates, bot registry, vault holds, and current transport. */
+  reset: () => void;
+}
+
+/**
+ * Creates a completely isolated fake Space with its own mutable state, gates,
+ * bot registry, Vault holds, and bound `FakeCommands` constructor.
+ */
+export function createFakeSpace(): FakeSpaceInstance {
+  const runtime = createFakeSpaceRuntime();
+  const BoundFakeCommands = createFakeCommandsClass(runtime);
+  return {
+    space: runtime.space,
+    FakeCommands: BoundFakeCommands,
+    createCommands: () => new BoundFakeCommands(),
+    emit: runtime.emit,
+    emitComputerChanged: (computer) => emitComputerChangedFor(runtime, computer),
+    emitWindowPreviewsChanged: (run, previews) =>
+      emitWindowPreviewsChangedFor(runtime, run, previews),
+    serveFiles: () => serveFiles(runtime.space),
+    reset: () => runtime.space.reset(),
+  };
 }

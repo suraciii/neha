@@ -1,9 +1,10 @@
-// The command-handler context: the shared `space` singleton plus the derived
-// helpers bound to it, so a domain module reads the same names the original
-// switch did without importing mutable module state directly.
+// The command-handler context: one fake Space instance plus the derived
+// helpers and harness controls bound to it, so domain modules never import
+// mutable module-level singletons directly.
 
 import type {
   Account,
+  AttentionItem,
   BoardView,
   Bot,
   BotListEntry,
@@ -24,13 +25,19 @@ import type {
   ProviderView,
   TaskView,
 } from "@/shared/api";
+import type { FakeBotCounts, FakeGates } from "./harness";
 import type { Emit } from "./helpers";
 import type { FakeSpace } from "./state";
+import type { VaultDomain } from "./vault";
 
 export interface FakeContext {
   space: FakeSpace;
   account: Account;
   emit: Emit;
+  vault: VaultDomain;
+  gates: FakeGates;
+  botRegistry: Record<string, Bot>;
+  botCounts: FakeBotCounts;
   refuseCommand: (code: string, message: string) => Error;
   command: (name: string, args?: unknown) => Promise<unknown>;
   /** Pushes the ephemeral Computer change notice the real Space sends after a save. */
@@ -52,6 +59,7 @@ export interface FakeContext {
   boardRole: (board: BoardView) => GroupRole | null;
   boardFor: (id: string) => BoardView | undefined;
   groupRole: (group: Group) => GroupRole | null;
+  fakeAttentionItems: (viewerId: string) => AttentionItem[];
   fakeWaitingCount: () => number;
   requireGroupPost: (group: Group) => void;
   requireTask: (task: TaskView) => TaskView;

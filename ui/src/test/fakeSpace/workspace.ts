@@ -16,7 +16,7 @@ import type {
   WebSearchSettingsView,
 } from "@/shared/api";
 import type { FakeContext } from "./context";
-import { defaultSessions, defaultUsers } from "./fixtures";
+import { accountOf, defaultSessions, defaultUsers } from "./fixtures";
 import type { FakeSpace } from "./state";
 
 type SpaceLimitsPatch = CommandArgs<"space_limits_update">;
@@ -129,10 +129,7 @@ export function resetWorkspace(space: FakeSpace): void {
   space.hosted = false;
   space.deploymentMode = "standalone";
   space.yourSpacesUrl = null;
-  space.account.is_admin = true;
-  space.account.role = "owner";
-  space.hosted = false;
-  space.yourSpacesUrl = null;
+  space.account = accountOf();
   space.spaceName = null;
   space.spaceLimits = defaultSpaceLimits();
   space.limitsUsage = null;

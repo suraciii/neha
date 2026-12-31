@@ -80,8 +80,10 @@ export interface ProviderState {
 
 export function providerState(): ProviderState {
   return {
-    providers: [],
-    models: [],
+    providers: [
+      { id: "v1", protocol: "chat_completions", base_url: "http://provider", vendor: null },
+    ],
+    models: [modelOf({ is_default: true })],
     vendors: [],
     catalog: null,
     connects: [],

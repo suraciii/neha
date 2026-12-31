@@ -182,8 +182,8 @@ export function defaultUsers(): User[] {
       role: account.role,
       authenticator: false,
     },
-    adminUser,
-    memberUser,
+    { ...adminUser },
+    { ...memberUser },
   ];
 }
 
@@ -327,112 +327,154 @@ export function botOf(overrides: Partial<Bot> = {}): Bot {
   };
 }
 
+export function defaultBot(): Bot {
+  return botOf({ mcps: ["s1"], skills: ["k1"] });
+}
+
+export function defaultOtherBot(): Bot {
+  return botOf({
+    id: "b2",
+    name: "Quill",
+    chat: "h2",
+    created: "2026-01-01T00:00:01.000Z",
+  });
+}
+
+export function defaultThirdBot(): Bot {
+  return botOf({
+    id: "b3",
+    name: "Sage",
+    chat: "h3",
+    created: "2026-01-01T00:00:02.000Z",
+  });
+}
+
+export function defaultSharedBot(): Bot {
+  return botOf({
+    id: "b4",
+    owner: "u2",
+    name: "Aria",
+    chat: "h4",
+    created: "2026-01-01T00:00:03.000Z",
+    access: { kind: "named", users: ["u1"] },
+  });
+}
+
 // The MCP servers and skills the default Bot uses, when the Space lists them.
-export const bot: Bot = botOf({ mcps: ["s1"], skills: ["k1"] });
-export const otherBot: Bot = botOf({
-  id: "b2",
-  name: "Quill",
-  chat: "h2",
-  created: "2026-01-01T00:00:01.000Z",
-});
-export const thirdBot: Bot = botOf({
-  id: "b3",
-  name: "Sage",
-  chat: "h3",
-  created: "2026-01-01T00:00:02.000Z",
-});
+export const bot: Bot = defaultBot();
+export const otherBot: Bot = defaultOtherBot();
+export const thirdBot: Bot = defaultThirdBot();
 // A Bot another User owns, shared with the caller by name. A test lists it in
 // `space.extraBots` to read the roster and the panel as a User who may use a
 // Bot it does not own. Opening it makes the caller's own Chat with it.
-export const sharedBot: Bot = botOf({
-  id: "b4",
-  owner: "u2",
-  name: "Aria",
-  chat: "h4",
-  created: "2026-01-01T00:00:03.000Z",
-  access: { kind: "named", users: ["u1"] },
-});
-export const computer: Computer & { sandboxed: boolean | null } = {
-  id: "p1",
-  owner: "u1",
-  kind: "local",
-  online: true,
-  working_dir: "/w",
-  // Its name for its owner, which is what the client shows beside its kind.
-  name: "Workstation",
-  sharing: "shared" as Computer["sharing"],
-  space: false,
-  // A Local Computer declares no screen; the fake Space's Hosted Computer
-  // below does, because the panel's screen and takeover tests open it.
-  screen: false,
-  supports_local_viewing: false,
-  supports_local_control: false,
-  app_control: false,
-  permissions: [] as Computer["permissions"],
-  asleep: false,
-  starting: false,
-  supports_grants: true,
-  supports_full_access: true,
-  supports_cwd: true,
-  path_style: "posix" as const,
-  // The daemon fences this machine's commands, and it has said so. A test may
-  // take the word away, or leave the Computer yet to give it.
-  sandboxed: true as boolean | null,
-};
+export const sharedBot: Bot = defaultSharedBot();
+
+export function defaultComputer(): Computer & { sandboxed: boolean | null } {
+  return {
+    id: "p1",
+    owner: "u1",
+    kind: "local",
+    online: true,
+    working_dir: "/w",
+    // Its name for its owner, which is what the client shows beside its kind.
+    name: "Workstation",
+    sharing: "shared" as Computer["sharing"],
+    space: false,
+    // A Local Computer declares no screen; the fake Space's Hosted Computer
+    // below does, because the panel's screen and takeover tests open it.
+    screen: false,
+    supports_local_viewing: false,
+    supports_local_control: false,
+    app_control: false,
+    permissions: [] as Computer["permissions"],
+    asleep: false,
+    starting: false,
+    supports_grants: true,
+    supports_full_access: true,
+    supports_cwd: true,
+    path_style: "posix" as const,
+    // The daemon fences this machine's commands, and it has said so. A test may
+    // take the word away, or leave the Computer yet to give it.
+    sandboxed: true as boolean | null,
+  };
+}
+
+export function defaultOtherComputer(): Computer & { sandboxed: boolean | null } {
+  return {
+    id: "p9",
+    owner: "u1",
+    kind: "local",
+    online: false,
+    working_dir: "/other",
+    name: "Laptop",
+    sharing: "shared" as Computer["sharing"],
+    space: false,
+    screen: false,
+    supports_local_viewing: false,
+    supports_local_control: false,
+    app_control: false,
+    permissions: [] as Computer["permissions"],
+    asleep: false,
+    starting: false,
+    supports_grants: true,
+    supports_full_access: true,
+    supports_cwd: true,
+    path_style: "posix" as const,
+    sandboxed: true as boolean | null,
+  };
+}
+
+export function defaultHostedComputer(): Computer & { sandboxed: boolean | null } {
+  return {
+    id: "p5",
+    owner: "u1",
+    kind: "hosted",
+    online: true,
+    working_dir: "/hosted",
+    name: "Space Computer",
+    sharing: "shared" as Computer["sharing"],
+    space: true,
+    // The screen panel's tests need a Computer the Chat offers a screen for.
+    screen: true,
+    supports_local_viewing: false,
+    supports_local_control: false,
+    app_control: false,
+    permissions: [] as Computer["permissions"],
+    asleep: false,
+    starting: false,
+    supports_grants: false,
+    supports_full_access: false,
+    supports_cwd: false,
+    path_style: "posix" as const,
+    sandboxed: true as boolean | null,
+  };
+}
+
+export const computer: Computer & { sandboxed: boolean | null } = defaultComputer();
 // Another paired Local Computer, which is where a Bot may move.
-export const otherComputer: Computer & { sandboxed: boolean | null } = {
-  id: "p9",
-  owner: "u1",
-  kind: "local",
-  online: false,
-  working_dir: "/other",
-  name: "Laptop",
-  sharing: "shared" as Computer["sharing"],
-  space: false,
-  screen: false,
-  supports_local_viewing: false,
-  supports_local_control: false,
-  app_control: false,
-  permissions: [] as Computer["permissions"],
-  asleep: false,
-  starting: false,
-  supports_grants: true,
-  supports_full_access: true,
-  supports_cwd: true,
-  path_style: "posix" as const,
-  sandboxed: true as boolean | null,
-};
+export const otherComputer: Computer & { sandboxed: boolean | null } = defaultOtherComputer();
 // The Computer the Space runs itself, which every User gets when they first
 // create a Bot. A Hosted Computer's sharing may change.
-export const hostedComputer: Computer & { sandboxed: boolean | null } = {
-  id: "p5",
-  owner: "u1",
-  kind: "hosted",
-  online: true,
-  working_dir: "/hosted",
-  name: "Space Computer",
-  sharing: "shared" as Computer["sharing"],
-  space: true,
-  // The screen panel's tests need a Computer the Chat offers a screen for.
-  screen: true,
-  supports_local_viewing: false,
-  supports_local_control: false,
-  app_control: false,
-  permissions: [] as Computer["permissions"],
-  asleep: false,
-  starting: false,
-  supports_grants: false,
-  supports_full_access: false,
-  supports_cwd: false,
-  path_style: "posix" as const,
-  sandboxed: true,
-};
+export const hostedComputer: Computer & { sandboxed: boolean | null } = defaultHostedComputer();
+
+export function defaultChat(): Chat {
+  return { id: "h1", owner: "u1", bot: "b1" } as unknown as Chat;
+}
+
+export function defaultOtherChat(): Chat {
+  return { id: "h2", owner: "u1", bot: "b2" } as unknown as Chat;
+}
+
+export function defaultThirdChat(): Chat {
+  return { id: "h3", owner: "u1", bot: "b3" } as unknown as Chat;
+}
+
 // A fresh Chat carries only what its creation events name: a test that wants
 // the Space to project a state sets `space.statuses` and `space.activeRuns`,
 // and one that wants the page to read the record leaves them away.
-export const chat = { id: "h1", owner: "u1", bot: "b1" } as unknown as Chat;
-export const otherChat = { id: "h2", owner: "u1", bot: "b2" } as unknown as Chat;
-export const thirdChat = { id: "h3", owner: "u1", bot: "b3" } as unknown as Chat;
+export const chat = defaultChat();
+export const otherChat = defaultOtherChat();
+export const thirdChat = defaultThirdChat();
 export const computers: Computer[] = [computer, otherComputer, hostedComputer];
 
 // The MCP servers the fake Space lists: one the Admin connected for the Space,
@@ -509,6 +551,28 @@ export const installedPackage: InstalledPlugin = {
   ],
   skills: [{ skill: "k1", name: "Weekly report" }],
 };
+
+export function defaultServers(): McpServer[] {
+  return [
+    { ...searchServer },
+    { ...reportServer },
+    {
+      ...stdioServer,
+      args: stdioServer.args ? [...stdioServer.args] : undefined,
+      env: stdioServer.env ? { ...stdioServer.env } : undefined,
+    },
+  ];
+}
+
+export function defaultPackages(): InstalledPlugin[] {
+  return [
+    {
+      ...installedPackage,
+      servers: installedPackage.servers.map((server) => ({ ...server })),
+      skills: installedPackage.skills.map((skill) => ({ ...skill })),
+    },
+  ];
+}
 
 export const readyIndex = "https://index.example.com";
 export const unavailableIndex = "https://mirror.example.com";
@@ -755,6 +819,17 @@ export const spaceSkill: Skill = {
   bot: null,
   plugin: installedPackage.plugin,
 };
+
+export function defaultSkills(): Skill[] {
+  return [
+    {
+      ...spaceSkill,
+      scripts: spaceSkill.scripts.map((entry) => ({ ...entry })),
+      references: spaceSkill.references?.map((entry) => ({ ...entry })),
+      assets: spaceSkill.assets?.map((entry) => ({ ...entry })),
+    },
+  ];
+}
 
 // The URL a browser sign-in is opened at: the Space's own origin, never the
 // provider's. The bind route sets the Space's cookie and redirects to the
