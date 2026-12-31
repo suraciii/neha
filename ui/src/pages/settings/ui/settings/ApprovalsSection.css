@@ -574,7 +574,6 @@
   }
 
   .approvals-tools .approvals-rule-row--armed .inline-confirm__hint {
-    float: inline-start;
     flex: 1 1 280px;
     width: auto;
     color: var(--ink-2);

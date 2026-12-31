@@ -752,14 +752,7 @@ export default function ToolsPermissions(props: ToolsPermissionsProps) {
                 <Show when={hasOwnerBot() && !noComputer()}>
                   <div class="approvals-row approvals-form-row">
                     <span class="approvals-row__label">{computerLabel()}</span>
-                    <Show
-                      when={targets().length > 0 || computerUnavailable()}
-                      fallback={
-                        <span class="approvals-readonly">
-                          {t("settings.approvals.tools.noBot")}
-                        </span>
-                      }
-                    >
+                    <Show when={targets().length > 0 || computerUnavailable()}>
                       <PermissionChoice
                         label={computerLabel()}
                         name="rule_computer"
