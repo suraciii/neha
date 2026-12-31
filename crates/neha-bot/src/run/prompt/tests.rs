@@ -4434,6 +4434,22 @@ fn a_granted_read_only_ssh_computer_is_marked_in_the_computer_list() {
         text.contains("(ssh, POSIX sh)"),
         "each Computer names its shell family: {text}"
     );
+    assert!(
+        text.contains(
+            "If a requested Computer is offline or unavailable, report that honestly instead of substituting another Computer's results."
+        ),
+        "the multi-computer list forbids substituting another Computer's results: {text}"
+    );
+}
+
+#[test]
+fn a_single_computer_run_gets_no_multi_computer_prompt() {
+    let fixture = fixture(false, false);
+    let state = neha_record::state::SharedState::from_state(fixture.state.hot().clone());
+    assert!(
+        multi_computer_prompt(&state, fixture.run, fixture.bot, None).is_none(),
+        "a single-Computer Run adds no multi-Computer prompt or tokens"
+    );
 }
 
 #[test]

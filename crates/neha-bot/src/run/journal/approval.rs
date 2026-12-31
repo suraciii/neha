@@ -867,7 +867,13 @@ fn plan_approval_bound_with_taint(
                         false,
                     ));
                 }
-                if never_ask && policy == LocalExecutionPolicy::Allow {
+                // Auto review keeps its reviewer card for a scheduled process
+                // write. Outside Auto, a clean owner Schedule on a Local
+                // Computer set to Run directly runs silently under Standard
+                // and Minimal prompts alike, matching the main branch.
+                if approval_mode != neha::record::ApprovalMode::Auto
+                    && policy == LocalExecutionPolicy::Allow
+                {
                     return Ok(ApprovalPlan::Allow(Dispatched {
                         script: None,
                         mcp: None,
@@ -1470,14 +1476,15 @@ fn plan_approval_bound_with_taint(
         // (b2) The owner's own scheduled Run follows three explicit modes:
         // Auto review hands every mutation to the reviewer against the
         // schedule prompt, and a declared-read-only script whose machine asks
-        // every time keeps its card too; Minimal prompts runs routines
-        // silently after the hard red lines above; Standard reuses the owner's
-        // Allow rules and otherwise asks with a narrowed rule card that
-        // "Always allow" can keep. It never raises a FirstUseLocal or Review
-        // card, and never offers whole-machine lasting trust. A script the
-        // acting User never ran keeps its first-run confirmation here too: the
-        // manifest's read-only declaration vouches for the bytes, never for
-        // the User's consent to run this plugin.
+        // every time keeps its card too; outside Auto, a Local Computer set to
+        // Run directly runs the owner's clean schedule silently under Standard
+        // and Minimal prompts alike. Otherwise Standard and Minimal prompts
+        // reuse the owner's Allow rules and otherwise ask with a narrowed rule
+        // card that "Always allow" can keep. It never raises a FirstUseLocal
+        // or Review card, and never offers whole-machine lasting trust. A
+        // script the acting User never ran keeps its first-run confirmation
+        // here too: the manifest's read-only declaration vouches for the
+        // bytes, never for the User's consent to run this plugin.
         if scheduled {
             if script_first_ask && !never_ask {
                 return Ok(local_card(
@@ -1501,7 +1508,7 @@ fn plan_approval_bound_with_taint(
                     false,
                 ));
             }
-            if never_ask && policy == LocalExecutionPolicy::Allow {
+            if policy == LocalExecutionPolicy::Allow {
                 return Ok(ApprovalPlan::Allow(local_dispatched()));
             }
             if rule_decision == Some(Decision::Allow) {
