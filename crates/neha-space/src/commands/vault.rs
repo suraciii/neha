@@ -236,6 +236,27 @@ fn with_defaults(
     values
 }
 
+/// Applies one submitted public-value patch on top of base values and request
+/// defaults.
+///
+/// Defaults fill absent keys before the patch applies, so a `null` patch
+/// clears a field instead of a default putting it back.
+fn apply_submitted_public_values(
+    base: BTreeMap<String, Value>,
+    defaults: Option<&BTreeMap<String, Value>>,
+    patch: BTreeMap<String, Value>,
+) -> BTreeMap<String, Value> {
+    let mut public = with_defaults(base, defaults);
+    for (key, value) in patch {
+        if value.is_null() {
+            public.remove(&key);
+        } else {
+            public.insert(key, value);
+        }
+    }
+    public
+}
+
 /// Returns the shape one request names.
 fn request_shape(request: &neha_record::state::VaultRequestView) -> EntryShape {
     EntryShape::of_record(request.template, request.schema.clone())
@@ -1281,10 +1302,12 @@ async fn submitted_new_value(
             "a schema-shaped credential names its secret fields, not one value",
         ));
     }
-    let mut values = with_defaults(values.unwrap_or_default(), request.defaults.as_ref());
+    let patch = values.unwrap_or_default();
     if shape.template == Some(VaultTemplate::Card) {
-        neha::vault::check_card_public_patch(&values).map_err(vault_refusal)?;
+        neha::vault::check_card_public_patch(&patch).map_err(vault_refusal)?;
     }
+    let mut values =
+        apply_submitted_public_values(BTreeMap::new(), request.defaults.as_ref(), patch);
     let mut secrets = secret_values(secrets);
     prepare_structured(&request.name, shape, &mut values, &mut secrets)?;
     let plaintext = encode_secret_values(shape.schema(), &secrets).map_err(vault_refusal)?;
@@ -1383,19 +1406,11 @@ fn submitted_replacement(
     if shape.template == Some(VaultTemplate::Card) {
         neha::vault::check_card_public_patch(&patch).map_err(vault_refusal)?;
     }
-    // Defaults fill absent keys before the patch applies, so a `null` patch
-    // clears a field instead of a default putting it back.
-    let mut public = with_defaults(
+    let mut public = apply_submitted_public_values(
         existing.values.clone().unwrap_or_default(),
         request.defaults.as_ref(),
+        patch,
     );
-    for (key, value) in patch {
-        if value.is_null() {
-            public.remove(&key);
-        } else {
-            public.insert(key, value);
-        }
-    }
     let mut secrets = secret_values(secrets);
     prepare_structured(&existing.name, shape, &mut public, &mut secrets)?;
     let plaintext = encode_secret_values(Some(schema), &secrets).map_err(vault_refusal)?;

@@ -99,6 +99,25 @@ function isRequestWaiting(request: VaultRequest): boolean {
   );
 }
 
+// Merges non-blank readable values from request defaults and a replaced entry
+// so clearing an optional field populated from either emits `null` without a
+// blank request default masking a stored value on the replaced entry.
+function clearFromBaseline(
+  defaults: Record<string, unknown> | null | undefined,
+  existing: Record<string, unknown> | null | undefined,
+): Record<string, unknown> | undefined {
+  const merged: Record<string, unknown> = {};
+  for (const source of [defaults, existing]) {
+    if (!source) continue;
+    for (const [key, value] of Object.entries(source)) {
+      if (value === undefined || value === null) continue;
+      if (typeof value === "string" && value.trim() === "") continue;
+      merged[key] = value;
+    }
+  }
+  return Object.keys(merged).length > 0 ? merged : undefined;
+}
+
 // Focused secure-form dialog for answering one Credential request. Mounted
 // either inside a standalone CredentialCard or once at the timeline level so
 // stream updates never unmount an open form mid-typing.
@@ -296,10 +315,14 @@ export function CredentialDialog(props: CredentialDialogProps) {
       // value: the Space refuses a public value of "" and would reject the
       // whole answer over an optional choice the User cleared.
       const submitted = vaultSecretValues(current, secrets());
+      const clearFrom = clearFromBaseline(
+        props.request.defaults,
+        replacing() ? replacedEntry()?.values : null,
+      );
       const publicValues = vaultPublicValues(
         current,
         values(),
-        replacing() ? { clearFrom: replacedEntry()?.values ?? undefined } : undefined,
+        clearFrom ? { clearFrom } : undefined,
       );
       await runCredentialAction(() =>
         props.onSave(props.request, {

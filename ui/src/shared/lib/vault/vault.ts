@@ -331,8 +331,10 @@ export function vaultPublicValues(
   const out: Record<string, unknown> = {};
   const clearFrom = options?.clearFrom;
   const required = new Set(schema.required);
+  const card = isCardSchema(schema);
   for (const field of schema.fields) {
     if (isSecretField(field)) continue;
+    if (card && isCardDerivedField(field)) continue;
     const value = values[field.key];
     if (isPublicBlank(value)) {
       if (
@@ -408,8 +410,10 @@ export function vaultDefaults(
   const named = defaults ?? {};
   const fallback = fallbackValues ?? {};
   const values: Record<string, unknown> = {};
+  const card = isCardSchema(schema);
   for (const spec of schema.fields) {
     if (isSecretField(spec)) continue;
+    if (card && isCardDerivedField(spec)) continue;
     const key = spec.key;
     const value = named[key] ?? fallback[key] ?? spec.default;
     if (value === undefined || value === null) continue;
