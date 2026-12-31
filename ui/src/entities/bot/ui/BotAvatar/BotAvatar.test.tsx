@@ -142,7 +142,7 @@ describe("BotAvatar", () => {
     const view = render(() => <BotAvatar name="Ada" picture={unknown} />);
     const root = view.container.querySelector(".bav");
     expect(root?.getAttribute("data-avatar-engine")).toBe("gummy");
-    expect(root?.querySelector(".bav__art--gummy")?.getAttribute("data-gummy-material")).toBe(
+    expect(root?.querySelector("[data-gummy-material]")?.getAttribute("data-gummy-material")).toBe(
       expectedMaterial,
     );
     expect(describePicture(unknown, "Ada").length).toBeGreaterThan(0);
@@ -860,24 +860,23 @@ class AvatarTestClock {
   private nextId = 1;
 
   install(): void {
-    const clock = this;
-    vi.spyOn(performance, "now").mockImplementation(() => clock.now);
+    vi.spyOn(performance, "now").mockImplementation(() => this.now);
     vi.stubGlobal("requestAnimationFrame", (callback: FrameRequestCallback) => {
-      const id = clock.nextId++;
-      clock.rafs.set(id, callback);
+      const id = this.nextId++;
+      this.rafs.set(id, callback);
       return id;
     });
     vi.stubGlobal("cancelAnimationFrame", (id: number) => {
-      clock.rafs.delete(id);
+      this.rafs.delete(id);
     });
     vi.stubGlobal("setTimeout", ((callback: TimerHandler, delay?: number) => {
-      const id = clock.nextId++;
+      const id = this.nextId++;
       const run = typeof callback === "function" ? () => callback() : () => undefined;
-      clock.timers.set(id, { due: clock.now + Math.max(0, Number(delay) || 0), run });
+      this.timers.set(id, { due: this.now + Math.max(0, Number(delay) || 0), run });
       return id;
     }) as unknown as typeof setTimeout);
     vi.stubGlobal("clearTimeout", ((id?: unknown) => {
-      if (typeof id === "number") clock.timers.delete(id);
+      if (typeof id === "number") this.timers.delete(id);
     }) as unknown as typeof clearTimeout);
   }
 
@@ -916,6 +915,7 @@ async function mountRosterAvatar(options: {
   reduced?: boolean;
   io?: boolean;
   visible?: boolean;
+  pose?: "still" | "front";
 }) {
   const clock = new AvatarTestClock();
   clock.install();
@@ -935,6 +935,7 @@ async function mountRosterAvatar(options: {
       state={state()}
       size={options.size ?? "lg"}
       motion="roster-work"
+      pose={options.pose}
     />
   ));
   const root = view.container.querySelector<HTMLElement>("[data-avatar-engine]");
@@ -981,6 +982,7 @@ describe("BotAvatar roster-work motion", () => {
     const paw = () =>
       harness.root.querySelector('[data-cat-foot="right"]')?.getAttribute("transform") ?? "";
     expect(harness.root.getAttribute("data-avatar-motion")).toBe("roster-work");
+    expect(harness.root.getAttribute("data-avatar-motion-active")).toBeNull();
     expect(svg()?.getAttribute("data-cat-animating")).toBeNull();
     expect(paw()).toContain("180");
     expect(harness.clock.rafs.size).toBe(0);
@@ -988,6 +990,7 @@ describe("BotAvatar roster-work motion", () => {
 
     harness.resize.trigger(harness.root, [resizeEntry(harness.root, 72)]);
     await waitFor(() => expect(paw()).toContain("203"));
+    expect(harness.root.getAttribute("data-avatar-motion-active")).toBe("true");
     expect(svg()?.getAttribute("data-cat-animating")).toBe("true");
     expect(harness.clock.rafs.size).toBe(0);
     expect(harness.clock.timers.size).toBe(1);
@@ -995,6 +998,7 @@ describe("BotAvatar roster-work motion", () => {
     // ordinary still avatar.
     harness.resize.trigger(harness.root, [resizeEntry(harness.root, 71)]);
     await waitFor(() => expect(paw()).toContain("180"));
+    expect(harness.root.getAttribute("data-avatar-motion-active")).toBeNull();
     expect(svg()?.getAttribute("data-cat-animating")).toBeNull();
     expect(harness.clock.rafs.size).toBe(0);
     expect(harness.clock.timers.size).toBe(0);
@@ -1004,6 +1008,7 @@ describe("BotAvatar roster-work motion", () => {
 
   it("admits a 96 px large stage sample", async () => {
     const harness = await mountRosterAvatar({ width: 96, size: "xl" });
+    expect(harness.root.getAttribute("data-avatar-motion-active")).toBe("true");
     expect(harness.root.querySelector("svg")?.getAttribute("data-cat-animating")).toBe("true");
     expect(
       harness.root.querySelector('[data-cat-foot="right"]')?.getAttribute("transform"),
@@ -1097,7 +1102,7 @@ describe("BotAvatar roster-work motion", () => {
 
     flush(() => harness.setState("unread"));
     expect(harness.root.classList.contains("bav--unread")).toBe(true);
-    expect(harness.root.querySelector("span")).toBeTruthy();
+    expect(harness.root.querySelector(".bav__dot")).toBeTruthy();
     expect(harness.root.getAttribute("data-avatar-motion")).toBe("roster-work");
     expect(harness.root.querySelector("svg")?.getAttribute("data-cat-state")).toBe("working");
     expect(catTransforms(harness.root)).toEqual(duringBlink);
@@ -1112,6 +1117,7 @@ describe("BotAvatar roster-work motion", () => {
     harness.clock.frame(460);
     flush(() => harness.setState("waiting"));
     expect(harness.root.getAttribute("data-avatar-motion")).toBeNull();
+    expect(harness.root.getAttribute("data-avatar-motion-active")).toBeNull();
     expect(harness.root.classList.contains("bav--waiting")).toBe(true);
     expect(harness.root.querySelector("svg")?.getAttribute("data-cat-state")).toBe("waiting");
     expect(harness.root.querySelector("svg")?.getAttribute("data-cat-animating")).toBeNull();
@@ -1242,6 +1248,7 @@ describe("BotAvatar roster-work motion", () => {
       width: 76,
       picture: { engine: "pixel_guild", companion: "die", variant: "a" },
     });
+    expect(misaligned.root.getAttribute("data-avatar-motion-active")).toBeNull();
     expect(misaligned.root.querySelector("svg")?.style.transform).toBe("");
     expect(misaligned.clock.timers.size).toBe(0);
     expect(misaligned.clock.rafs.size).toBe(0);
@@ -1255,6 +1262,7 @@ describe("BotAvatar roster-work motion", () => {
       picture: { engine: "pixel_guild", companion: "die", variant: "a" },
     });
     const svg = () => aligned.root.querySelector("svg");
+    expect(aligned.root.getAttribute("data-avatar-motion-active")).toBe("true");
     expect(svg()?.style.transform).toBe("translateY(-1px)");
     expect(aligned.clock.timers.size).toBe(1);
     expect(aligned.clock.rafs.size).toBe(0);
@@ -1271,6 +1279,7 @@ describe("BotAvatar roster-work motion", () => {
       width: 76,
       picture: { engine: "gummy", material: "raspberry" },
     });
+    expect(gummy.root.getAttribute("data-avatar-motion-active")).toBeNull();
     expect(gummy.root.querySelector("img")).toBeTruthy();
     expect(gummy.clock.timers.size).toBe(0);
     expect(gummy.clock.rafs.size).toBe(0);
@@ -1282,9 +1291,146 @@ describe("BotAvatar roster-work motion", () => {
       width: 76,
       picture: { engine: "vermilion" },
     });
+    expect(vermilion.root.getAttribute("data-avatar-motion-active")).toBeNull();
     expect(vermilion.root.querySelector("canvas")).toBeNull();
     expect(vermilion.clock.timers.size).toBe(0);
     expect(vermilion.clock.rafs.size).toBe(0);
     vermilion.view.unmount();
+  });
+
+  it("does not map an unadmitted unread row to the working engine state", async () => {
+    const harness = await mountRosterAvatar({ width: 71, state: "unread" });
+    const svg = () => harness.root.querySelector("svg");
+    expect(harness.root.getAttribute("data-avatar-motion")).toBe("roster-work");
+    expect(harness.root.getAttribute("data-avatar-motion-active")).toBeNull();
+    expect(svg()?.getAttribute("data-cat-state")).toBe("idle");
+
+    harness.resize.trigger(harness.root, [resizeEntry(harness.root, 72)]);
+    await waitFor(() => expect(svg()?.getAttribute("data-cat-state")).toBe("working"));
+    expect(harness.root.getAttribute("data-avatar-motion-active")).toBe("true");
+    expect(harness.clock.timers.size).toBe(1);
+    harness.view.unmount();
+  });
+
+  it("marks Cat Ears roster-work active from 72 px", async () => {
+    const harness = await mountRosterAvatar({
+      width: 72,
+      picture: { engine: "cat_ears", cat: "listen", colour: "blue" },
+    });
+    expect(harness.root.getAttribute("data-avatar-motion-active")).toBe("true");
+    harness.resize.trigger(harness.root, [resizeEntry(harness.root, 96)]);
+    await waitFor(() =>
+      expect(harness.root.getAttribute("data-avatar-motion-active")).toBe("true"),
+    );
+    harness.view.unmount();
+  });
+
+  it("marks Grok Bot roster-work active from 72 px", async () => {
+    const harness = await mountRosterAvatar({
+      width: 72,
+      picture: { engine: "grokbot", shape: "blob", gaze: "up", colour: "blue" },
+    });
+    expect(harness.root.getAttribute("data-avatar-motion-active")).toBe("true");
+    harness.resize.trigger(harness.root, [resizeEntry(harness.root, 96)]);
+    await waitFor(() =>
+      expect(harness.root.getAttribute("data-avatar-motion-active")).toBe("true"),
+    );
+    harness.view.unmount();
+  });
+
+  it("moves the Cat Ears right paw and its cutout together", async () => {
+    const harness = await mountRosterAvatar({
+      width: 76,
+      picture: { engine: "cat_ears", cat: "listen", colour: "blue" },
+    });
+    const paw = () =>
+      harness.root.querySelector('[data-cat-foot="right"]')?.getAttribute("transform");
+    const cutout = () =>
+      harness.root.querySelector('[data-cat-foot-cutout="right"]')?.getAttribute("transform");
+    expect(paw()).toBeTruthy();
+    expect(cutout()).toBe(paw());
+
+    harness.clock.advanceTimers(300);
+    harness.clock.frame(1460);
+    expect(paw()).toContain("translate(0 -10) rotate(3 182 203)");
+    expect(cutout()).toBe(paw());
+    harness.clock.frame(290);
+    expect(paw()).toContain("translate(0 1.6) rotate(-0.5 182 203)");
+    expect(cutout()).toBe(paw());
+    harness.view.unmount();
+  });
+
+  it("keeps the full front preview ahead of the roster-work tier", async () => {
+    const harness = await mountRosterAvatar({ width: 76, pose: "front" });
+    expect(harness.root.getAttribute("data-avatar-motion")).toBe("roster-work");
+    expect(harness.root.getAttribute("data-avatar-motion-active")).toBeNull();
+    const svg = () => harness.root.querySelector("svg");
+    expect(svg()?.getAttribute("data-cat-animating")).toBe("true");
+    expect(harness.clock.rafs.size).toBeGreaterThan(0);
+    expect(harness.clock.timers.size).toBe(0);
+    harness.view.unmount();
+  });
+
+  it("keeps the visible rest phase when paused and resumed mid-rest", async () => {
+    const harness = await mountRosterAvatar({ width: 76, io: true, visible: false });
+    const svg = () => harness.root.querySelector("svg");
+    expect(harness.clock.timers.size).toBe(0);
+    flush(() => harness.io?.trigger(true));
+    expect(svg()?.getAttribute("data-cat-animating")).toBe("true");
+    expect(harness.clock.timers.size).toBe(1);
+    harness.clock.advanceTimers(300);
+    harness.clock.frame(2500);
+    expect(harness.clock.rafs.size).toBe(0);
+    expect(harness.clock.timers.size).toBe(1);
+    const restPose = catTransforms(harness.root);
+
+    harness.clock.advanceTimers(2000);
+    flush(() => harness.io?.trigger(false));
+    expect(svg()?.getAttribute("data-cat-animating")).toBeNull();
+    expect(harness.clock.rafs.size).toBe(0);
+    expect(harness.clock.timers.size).toBe(0);
+    expect(catTransforms(harness.root)).toEqual(restPose);
+
+    harness.clock.now += 10_000;
+    flush(() => harness.io?.trigger(true));
+    expect(svg()?.getAttribute("data-cat-animating")).toBe("true");
+    expect(harness.clock.rafs.size).toBe(0);
+    expect(harness.clock.timers.size).toBe(1);
+    expect(catTransforms(harness.root)).toEqual(restPose);
+    const timer = [...harness.clock.timers.values()][0];
+    expect((timer?.due ?? 0) - harness.clock.now).toBe(3900);
+
+    harness.clock.advanceTimers(3899);
+    expect(harness.clock.rafs.size).toBe(0);
+    harness.clock.advanceTimers(1);
+    expect(harness.clock.rafs.size).toBe(1);
+    expect(harness.clock.timers.size).toBe(0);
+    expect(catTransforms(harness.root)).toEqual(restPose);
+    harness.clock.frame(460);
+    expect(
+      catTransforms(harness.root).eyes.every((value) => value?.includes("scale(1.26 0.22)")),
+    ).toBe(true);
+    harness.view.unmount();
+  });
+
+  it("does not repeat the Pixel Guild nudge when the aligned box width changes", async () => {
+    const aligned = await mountRosterAvatar({
+      width: 96,
+      size: "xl",
+      picture: { engine: "pixel_guild", companion: "die", variant: "a" },
+    });
+    const svg = () => aligned.root.querySelector("svg");
+    expect(svg()?.style.transform).toBe("translateY(-1px)");
+    aligned.clock.advanceTimers(140);
+    expect(svg()?.style.transform).toBe("");
+    expect(aligned.clock.timers.size).toBe(0);
+
+    aligned.resize.trigger(aligned.root, [resizeEntry(aligned.root, 128)]);
+    await waitFor(() =>
+      expect(aligned.root.getAttribute("data-avatar-motion-active")).toBe("true"),
+    );
+    expect(svg()?.style.transform).toBe("");
+    expect(aligned.clock.timers.size).toBe(0);
+    aligned.view.unmount();
   });
 });

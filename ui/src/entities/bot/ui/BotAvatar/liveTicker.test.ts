@@ -112,4 +112,99 @@ describe("the shared live ticker", () => {
     expect(timers.size).toBe(0);
     expect(frames.size).toBe(0);
   });
+
+  it("skips a wake released by an earlier due callback in the same batch", () => {
+    vi.spyOn(performance, "now").mockReturnValue(1000);
+    const timers = new Map<number, () => void>();
+    let nextId = 1;
+    const schedule = vi.fn((callback: () => void) => {
+      const id = nextId++;
+      timers.set(id, callback);
+      return id as unknown as ReturnType<typeof setTimeout>;
+    });
+    const clear = vi.fn((id?: unknown) => {
+      if (typeof id === "number") timers.delete(id);
+    });
+    vi.stubGlobal("setTimeout", schedule);
+    vi.stubGlobal("clearTimeout", clear);
+
+    const calls: string[] = [];
+    let releaseSecond: (() => void) | null = null;
+    wakeAfter(300, () => {
+      calls.push("first");
+      releaseSecond?.();
+    });
+    releaseSecond = wakeAfter(300, () => {
+      calls.push("second");
+    });
+    expect(timers.size).toBe(1);
+
+    const wake = [...timers.values()][0];
+    timers.clear();
+    wake?.();
+    expect(calls).toEqual(["first"]);
+  });
+
+  it("lets a later-registered earlier wake preempt an existing later timer", () => {
+    vi.spyOn(performance, "now").mockReturnValue(1000);
+    const timers = new Map<number, { delay: number; run: () => void }>();
+    let nextId = 1;
+    const schedule = vi.fn((callback: () => void, delay?: number) => {
+      const id = nextId++;
+      timers.set(id, { delay: Number(delay), run: callback });
+      return id as unknown as ReturnType<typeof setTimeout>;
+    });
+    const clear = vi.fn((id?: unknown) => {
+      if (typeof id === "number") timers.delete(id);
+    });
+    vi.stubGlobal("setTimeout", schedule);
+    vi.stubGlobal("clearTimeout", clear);
+
+    const calls: string[] = [];
+    const releaseLate = wakeAfter(500, () => calls.push("late"));
+    expect(schedule).toHaveBeenCalledTimes(1);
+    expect(timers.size).toBe(1);
+
+    wakeAfter(100, () => calls.push("early"));
+    expect(schedule).toHaveBeenCalledTimes(2);
+    expect(clear).toHaveBeenCalledTimes(1);
+    expect(timers.size).toBe(1);
+    const timer = [...timers.values()][0];
+    expect(timer?.delay).toBe(100);
+    timers.clear();
+    timer?.run();
+    expect(calls).toEqual(["early"]);
+    releaseLate();
+    expect(timers.size).toBe(0);
+  });
+
+  it("runs wakes that became due while the shared timer fired late", () => {
+    let now = 1000;
+    vi.spyOn(performance, "now").mockImplementation(() => now);
+    const timers = new Map<number, () => void>();
+    let nextId = 1;
+    const schedule = vi.fn((callback: () => void) => {
+      const id = nextId++;
+      timers.set(id, callback);
+      return id as unknown as ReturnType<typeof setTimeout>;
+    });
+    const clear = vi.fn((id?: unknown) => {
+      if (typeof id === "number") timers.delete(id);
+    });
+    vi.stubGlobal("setTimeout", schedule);
+    vi.stubGlobal("clearTimeout", clear);
+
+    const calls: string[] = [];
+    wakeAfter(300, () => calls.push("first"));
+    now = 1350;
+    wakeAfter(0, () => calls.push("second"));
+    expect(schedule).toHaveBeenCalledTimes(1);
+
+    const wake = [...timers.values()][0];
+    timers.clear();
+    now = 1400;
+    wake?.();
+    expect(calls).toEqual(["first", "second"]);
+    expect(timers.size).toBe(0);
+  });
 });

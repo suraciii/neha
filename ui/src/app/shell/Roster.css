@@ -956,7 +956,7 @@
     }
     /* The Primary Bot's portrait carries the working motion, so the status
        dot stays solid instead of pulsing beside it. */
-    .roster__item--primary:has([data-avatar-motion="roster-work"]) .roster__state--working::before {
+    .roster__item--primary:has([data-avatar-motion-active="true"]) .roster__state--working::before {
       animation: none;
     }
     /* .app already owns --safe-bottom; keep only the footer's own padding. */

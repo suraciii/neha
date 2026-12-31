@@ -1,3 +1,4 @@
+import type { BotPictureEngine } from "./engine";
 import { subscribe, wakeAfter } from "./liveTicker";
 
 /** The Primary Bot portrait must render at least this many CSS pixels square. */
@@ -5,6 +6,27 @@ export const ROSTER_WORK_MIN_SIZE_PX = 72;
 
 /** One gentle roster-work cycle. Six --dur-pulse beats of 1400 ms. */
 export const ROSTER_WORK_PERIOD_MS = 8400;
+
+/** Pixel Guild nudges only when its 32-cell art lands on whole pixels. */
+export function isPixelAlignedWidth(width: number): boolean {
+  if (!(width > 0) || !Number.isInteger(width / 32)) return false;
+  const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
+  return Number.isInteger(dpr);
+}
+
+/** Whether an engine actually plays a visible roster-work motion at this size. */
+export function playsRosterWorkMotion(engineId: BotPictureEngine, width: number): boolean {
+  switch (engineId) {
+    case "cat_coats":
+    case "cat_ears":
+    case "grokbot":
+      return true;
+    case "pixel_guild":
+      return isPixelAlignedWidth(width);
+    default:
+      return false;
+  }
+}
 
 type WidthListener = (width: number) => void;
 type VisibilityListener = (visible: boolean) => void;
@@ -103,7 +125,7 @@ function ensureVisibilityObserver(): void {
       for (const entry of entries) {
         const listeners = visibilityListeners.get(entry.target);
         if (!listeners) continue;
-        const visible = entry.isIntersecting === true;
+        const visible = entry.isIntersecting === true && entry.intersectionRatio > 0;
         for (const listener of [...listeners]) listener(visible);
       }
     },
@@ -189,6 +211,7 @@ export function createRosterWorkClock(options: RosterWorkClockOptions): RosterWo
   let releaseFrame: (() => void) | null = null;
   let releaseWake: (() => void) | null = null;
   let lastFrameNow = 0;
+  let restAnchorNow: number | null = null;
 
   function cancelScheduling(): void {
     releaseFrame?.();
@@ -199,6 +222,7 @@ export function createRosterWorkClock(options: RosterWorkClockOptions): RosterWo
 
   function startFrames(): void {
     if (!enabled || released || releaseFrame !== null) return;
+    restAnchorNow = null;
     lastFrameNow = performance.now();
     releaseFrame = subscribe(onFrame);
   }
@@ -211,6 +235,7 @@ export function createRosterWorkClock(options: RosterWorkClockOptions): RosterWo
       startFrames();
       return;
     }
+    restAnchorNow = performance.now();
     const delay = phase < activeStartMs ? activeStartMs - phase : periodMs - phase + activeStartMs;
     releaseWake = wakeAfter(delay, () => {
       releaseWake = null;
@@ -239,13 +264,22 @@ export function createRosterWorkClock(options: RosterWorkClockOptions): RosterWo
     if (setOptions?.reset === true) {
       enabled = false;
       cancelScheduling();
+      restAnchorNow = null;
       phase = 0;
       paint(0);
     }
     if (!next) {
       if (enabled) {
+        if (!(phase >= activeStartMs && phase < activeEndMs) && restAnchorNow !== null) {
+          const now = performance.now();
+          const nextActiveStart = phase < activeStartMs ? activeStartMs : periodMs + activeStartMs;
+          const advanced = phase + Math.max(0, now - restAnchorNow);
+          const capped = Math.min(nextActiveStart, advanced);
+          phase = capped >= periodMs ? capped - periodMs : capped;
+        }
         enabled = false;
         cancelScheduling();
+        restAnchorNow = null;
       }
       return;
     }

@@ -8,6 +8,7 @@ import {
   hasIntersectionObserver,
   observeAvatarSize,
   observeAvatarVisibility,
+  playsRosterWorkMotion,
   ROSTER_WORK_MIN_SIZE_PX,
 } from "./rosterWork";
 import type { BotAvatarProps } from "./types";
@@ -35,9 +36,13 @@ export default function BotAvatar(props: BotAvatarProps) {
     () => props.motion === "roster-work" && (state() === "working" || state() === "unread"),
   );
   const admitted = createMemo(() => rosterWorkTier() && measuredWidth() >= ROSTER_WORK_MIN_SIZE_PX);
-  const engineState = createMemo(() => (rosterWorkTier() ? "working" : state()));
   const engineMotion = createMemo(() =>
     admitted() && props.pose !== "front" ? "roster-work" : undefined,
+  );
+  const engineState = createMemo(() => (engineMotion() ? "working" : state()));
+  const motionActive = createMemo(
+    () =>
+      engineMotion() !== undefined && playsRosterWorkMotion(resolved().engine.id, measuredWidth()),
   );
 
   createEffect(
@@ -83,6 +88,7 @@ export default function BotAvatar(props: BotAvatarProps) {
       class={classes()}
       data-avatar-engine={resolved().engine.id}
       data-avatar-motion={rosterWorkTier() ? "roster-work" : undefined}
+      data-avatar-motion-active={motionActive() ? "true" : undefined}
       data-avatar-surface={surface() === "desktop-orb" ? "desktop-orb" : undefined}
       aria-hidden="true"
     >

@@ -3,6 +3,7 @@ import { createEffect, createMemo, createSignal } from "solid-js";
 import type { BotPicture } from "@/shared/api";
 import type { AvatarRenderProps } from "../../engine";
 import { subscribe, wakeAfter } from "../../liveTicker";
+import { isPixelAlignedWidth } from "../../rosterWork";
 import { pixelGuildArt } from "./pixelGuildArt";
 
 export type PixelGuildPicture = Extract<BotPicture, { engine: "pixel_guild" }>;
@@ -10,15 +11,13 @@ export type PixelGuildPicture = Extract<BotPicture, { engine: "pixel_guild" }>;
 const SETTLE_DURATION_MS = 260;
 const ROSTER_NUDGE_HOLD_MS = 140;
 
-function isPixelAligned(width: number): boolean {
-  if (!(width > 0) || !Number.isInteger(width / 32)) return false;
-  const dpr = typeof window !== "undefined" ? window.devicePixelRatio || 1 : 1;
-  return Number.isInteger(dpr);
-}
-
 interface PixelGuildRosterRig {
   setEnabled(enabled: boolean, options?: { reset?: boolean }): void;
   release(): void;
+}
+
+interface PixelGuildNudgeState {
+  lookKey: string | undefined;
 }
 
 function createPixelGuildRosterRig(
@@ -26,6 +25,8 @@ function createPixelGuildRosterRig(
   companion: PixelGuildPicture["companion"],
   variant: PixelGuildPicture["variant"],
   boxWidth: number,
+  lookKey: string,
+  nudge: PixelGuildNudgeState,
 ): PixelGuildRosterRig {
   host.innerHTML = pixelGuildArt(companion, variant).markup;
   const svg = host.querySelector("svg");
@@ -33,8 +34,7 @@ function createPixelGuildRosterRig(
     boxWidth > 0
       ? boxWidth
       : host.getBoundingClientRect().width || (host as HTMLElement).clientWidth || 0;
-  const aligned = isPixelAligned(width);
-  let nudged = false;
+  const aligned = isPixelAlignedWidth(width);
   let releaseNudge: (() => void) | null = null;
 
   const restore = (): void => {
@@ -51,14 +51,14 @@ function createPixelGuildRosterRig(
     setEnabled(enabled, options) {
       if (options?.reset) {
         cancelNudge();
-        nudged = false;
+        if (nudge.lookKey === lookKey) nudge.lookKey = undefined;
       }
       if (!enabled) {
         cancelNudge();
         return;
       }
-      if (nudged || !aligned || !svg) return;
-      nudged = true;
+      if (nudge.lookKey === lookKey || !aligned || !svg) return;
+      nudge.lookKey = lookKey;
       svg.style.transform = "translateY(-1px)";
       releaseNudge = wakeAfter(ROSTER_NUDGE_HOLD_MS, () => {
         releaseNudge = null;
@@ -75,6 +75,7 @@ export default function PixelGuildAvatar(props: AvatarRenderProps<PixelGuildPict
   let host!: HTMLDivElement;
   let lastKey: string | undefined;
   let rosterRig: PixelGuildRosterRig | null = null;
+  const nudge: PixelGuildNudgeState = { lookKey: undefined };
   const companion = createMemo(() => props.picture.companion);
   const variant = createMemo(() => props.picture.variant);
   const lookKey = createMemo(() => `${companion()}:${variant()}`);
@@ -105,9 +106,28 @@ export default function PixelGuildAvatar(props: AvatarRenderProps<PixelGuildPict
       companion: companion(),
       variant: variant(),
     }),
-    ({ active, boxWidth, companion: nextCompanion, variant: nextVariant }) => {
-      if (!active || host == null) return;
-      const rig = createPixelGuildRosterRig(host, nextCompanion, nextVariant, boxWidth);
+    ({
+      active,
+      lookKey: nextLookKey,
+      boxWidth,
+      companion: nextCompanion,
+      variant: nextVariant,
+    }) => {
+      if (!active || host == null) {
+        nudge.lookKey = undefined;
+        return;
+      }
+      if (nudge.lookKey !== undefined && nudge.lookKey !== nextLookKey) {
+        nudge.lookKey = undefined;
+      }
+      const rig = createPixelGuildRosterRig(
+        host,
+        nextCompanion,
+        nextVariant,
+        boxWidth,
+        nextLookKey,
+        nudge,
+      );
       rosterRig = rig;
       return () => {
         if (rosterRig === rig) rosterRig = null;

@@ -61,13 +61,13 @@ function armWake(): void {
 }
 
 function fireWake(): void {
-  const due = wakeTimerAt;
+  const due = Math.max(wakeTimerAt, clockNow());
   wakeTimer = null;
   wakeTimerAt = Infinity;
   const ready = [...wakes].filter((entry) => entry.at <= due + 0.5);
   try {
     for (const entry of ready) {
-      wakes.delete(entry);
+      if (!wakes.delete(entry)) continue;
       entry.run();
     }
   } finally {
