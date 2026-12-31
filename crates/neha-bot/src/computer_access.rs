@@ -684,8 +684,8 @@ pub fn resolve_named_computer(
             0 => {
                 // A Computer the acting User owns may exist but be outside
                 // this Run's grant rules. Name the real refusal and a
-                // concrete path instead of claiming it does not exist, which
-                // makes a Model silently fall back to the Home Computer.
+                // concrete path instead of claiming it does not exist, while
+                // forbidding the Model from substituting the Home Computer.
                 // Another User's Computer is never revealed by name.
                 let mut own: Vec<Id> = state
                     .computers
@@ -727,21 +727,24 @@ pub fn resolve_named_computer(
 }
 
 /// Returns the Model-facing refusal for a name no Computer available to this
-/// Run answers to. It names the Home Computer the Run may still use without
+/// Run answers to. It forbids substituting the Home Computer without
 /// confirming whether another User's Computer exists.
 fn unknown_computer_message(state: &State, run: &RunView, bot: &BotView, named: &str) -> String {
     let home = home_computer(run, bot);
     match state.computers.get(&home).map(|view| view.name.as_str()) {
         Some(home_name) => format!(
-            "there is no Computer named {named:?} available to this Run; use the Bot's Home Computer {home_name:?} instead"
+            "there is no Computer named {named:?} available to this Run; do not substitute the Bot's Home Computer {home_name:?} for it without asking the User"
         ),
-        None => format!("there is no Computer named {named:?}"),
+        None => format!(
+            "there is no Computer named {named:?} available to this Run; do not substitute another Computer for it without asking the User"
+        ),
     }
 }
 
-/// Returns the Model-facing refusal for an unavailable Computer, with the
-/// Home Computer and a move-or-grant path so the caller can recover without
-/// substituting another machine.
+/// Returns the Model-facing refusal for an unavailable Computer. It forbids
+/// substituting the Home Computer and gives the real reason plus a
+/// grant-or-move path so the caller can recover without pretending to act on
+/// the target.
 fn computer_use_error_message(
     state: &State,
     run: &RunView,
@@ -749,34 +752,69 @@ fn computer_use_error_message(
     target: Id,
     error: ComputerUseError,
 ) -> String {
-    let message = error.message();
-    if error == ComputerUseError::NotFound {
-        return message.to_owned();
-    }
     let home = home_computer(run, bot);
-    let Some(home_name) = state.computers.get(&home).map(|view| view.name.as_str()) else {
-        return message.to_owned();
-    };
+    let home_name = state.computers.get(&home).map(|view| view.name.as_str());
     let target_name = state
         .computers
         .get(&target)
         .filter(|view| view.owner == run.acting)
         .map(|view| view.name.as_str());
-    let home_hint = format!("Use the Bot's Home Computer {home_name:?} instead.");
-    match (error, target_name) {
-        (ComputerUseError::NotBotOwner, Some(name)) => format!(
-            "{message}. {home_hint} Ask the Bot's owner to move the Bot to {name:?} or run this from their own Chat."
-        ),
-        (ComputerUseError::NotBotOwner, None) => {
-            format!("{message}. {home_hint} Ask the Bot's owner to run this from their own Chat.")
+    let target_label = |fallback: &str| match target_name {
+        Some(name) => format!("{name:?}"),
+        None => fallback.to_owned(),
+    };
+    let forbid_substitution = |subject: &str| match home_name {
+        Some(home_name) => {
+            format!("Do not substitute the Bot's Home Computer {home_name:?} for {subject}")
         }
-        (ComputerUseError::NotGranted, Some(name)) => format!(
-            "{message}. {home_hint} To use {name:?} without moving the Bot, grant it to this Bot first."
+        None => format!("Do not substitute another Computer for {subject}"),
+    };
+    match error {
+        ComputerUseError::NotFound => format!(
+            "{}. {} without asking the User",
+            error.message(),
+            forbid_substitution("it")
         ),
-        (_, Some(name)) => format!(
-            "{message}. {home_hint} To act on {name:?}, the Bot's owner can move the Bot there so it becomes its Home Computer."
+        ComputerUseError::NotBotOwner => {
+            let subject = target_label("the requested Computer");
+            format!(
+                "{}. {}; ask the Bot's owner to run this from their own Chat or move the Bot there",
+                error.message(),
+                forbid_substitution(&subject)
+            )
+        }
+        ComputerUseError::NotComputerOwner => format!(
+            "{}. {}; ask the User to pick a Computer they own",
+            error.message(),
+            forbid_substitution("it")
         ),
-        (_, None) => format!("{message}. {home_hint}"),
+        ComputerUseError::NotGranted => {
+            let subject = target_label("that Computer");
+            let reason = match target_name {
+                Some(name) => format!("this Bot has no grant for {name:?}"),
+                None => error.message().to_owned(),
+            };
+            format!(
+                "{reason}. {}; tell the User to grant {subject} to this Bot or move this Bot there",
+                forbid_substitution(&subject)
+            )
+        }
+        ComputerUseError::RequiresPrivateAttendedChat => {
+            let subject = target_label("the requested Computer");
+            format!(
+                "{}. {}; report this to the User and suggest using a clean Schedule in their own Chat or moving a dedicated Bot onto {subject}",
+                error.message(),
+                forbid_substitution(&subject)
+            )
+        }
+        ComputerUseError::NotGrantable => {
+            let subject = target_label("the requested Computer");
+            format!(
+                "{}. {}; tell the User that the Bot must move to it to act there",
+                error.message(),
+                forbid_substitution(&subject)
+            )
+        }
     }
 }
 

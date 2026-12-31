@@ -1353,17 +1353,21 @@ fn unattended_automations_keep_grants_off_and_get_an_actionable_refusal() {
             by_name.contains("pluto")
                 && by_name.contains("Home Computer")
                 && by_name.contains("Home")
-                && by_name.contains("move the Bot"),
-            "{label} refusal must name the target and the actionable Home Computer path: {by_name}"
+                && by_name.contains("Do not substitute the Bot's Home Computer")
+                && by_name.contains("clean Schedule")
+                && by_name.contains("moving a dedicated Bot onto \"pluto\""),
+            "{label} refusal must forbid substitution and name the target and next step: {by_name}"
         );
         assert!(
-            !by_name.contains("there is no Computer named"),
-            "{label} must not claim the existing Computer does not exist: {by_name}"
+            !by_name.contains("there is no Computer named") && !by_name.contains("instead"),
+            "{label} must not claim the existing Computer does not exist or offer it as a substitute: {by_name}"
         );
         let by_id = resolve_named_computer(&state, &run, &bot, Some(&pluto.to_string()))
             .expect_err("the unavailable ID is refused");
         assert!(
-            by_id.contains("Home Computer") && by_id.contains("move the Bot"),
+            by_id.contains("Do not substitute the Bot's Home Computer")
+                && by_id.contains("clean Schedule")
+                && by_id.contains("moving a dedicated Bot onto \"pluto\""),
             "{label} ID refusal must give the same actionable path: {by_id}"
         );
     }
@@ -1391,7 +1395,101 @@ fn unattended_automations_keep_grants_off_and_get_an_actionable_refusal() {
     let refusal = resolve_named_computer(&state, &run, &bot, Some("pluto"))
         .expect_err("a non-owner cannot use the Bot's grant");
     assert!(
-        refusal.contains("there is no Computer named") && refusal.contains("Home Computer"),
+        refusal.contains("there is no Computer named \"pluto\" available to this Run")
+            && refusal.contains(
+                "do not substitute the Bot's Home Computer \"Space Computer\" for it without asking the User"
+            )
+            && !refusal.contains("instead"),
+        "{refusal}"
+    );
+}
+
+#[test]
+fn computer_refusals_forbid_substitution_and_give_the_real_reason_and_next_step() {
+    // NotGranted: the owner's own Computer exists but the Bot has no grant.
+    let mut state = State::default();
+    let owner = Id::new();
+    let home = computer(&mut state, owner, "Home");
+    computer(&mut state, owner, "pluto");
+    let home_bot = bot(&mut state, owner, home);
+    let home_run = run(&mut state, &home_bot, RunOrigin::User);
+    let refusal = resolve_named_computer(&state, &home_run, &home_bot, Some("pluto"))
+        .expect_err("an ungranted Computer is refused");
+    assert!(
+        refusal.contains("this Bot has no grant for \"pluto\"")
+            && refusal.contains("Do not substitute the Bot's Home Computer \"Home\" for \"pluto\"")
+            && refusal
+                .contains("tell the User to grant \"pluto\" to this Bot or move this Bot there")
+            && !refusal.contains("instead"),
+        "{refusal}"
+    );
+
+    // NotBotOwner: the acting User owns a Computer, but not the Bot.
+    let other = Id::new();
+    let foreign_home = computer(&mut state, other, "Other Home");
+    let other_bot = bot(&mut state, owner, foreign_home);
+    let acting = Id::new();
+    computer(&mut state, acting, "acting-pluto");
+    let mut acting_run = run(&mut state, &other_bot, RunOrigin::User);
+    acting_run.acting = acting;
+    let refusal = resolve_named_computer(&state, &acting_run, &other_bot, Some("acting-pluto"))
+        .expect_err("a non-owner cannot use the Bot's grants");
+    assert!(
+        refusal.contains("only the Bot's owner may use its granted Computers")
+            && refusal.contains(
+                "Do not substitute the Bot's Home Computer \"Other Home\" for \"acting-pluto\""
+            )
+            && refusal.contains(
+                "ask the Bot's owner to run this from their own Chat or move the Bot there"
+            )
+            && !refusal.contains("instead"),
+        "{refusal}"
+    );
+
+    // NotComputerOwner: another User's Computer named by ID is not revealed
+    // as theirs, but the refusal still forbids substitution.
+    let stranger_pluto = computer(&mut state, Id::new(), "stranger-pluto");
+    let refusal = resolve_named_computer(
+        &state,
+        &home_run,
+        &home_bot,
+        Some(&stranger_pluto.to_string()),
+    )
+    .expect_err("another User's Computer is refused");
+    assert!(
+        refusal.contains("the Computer belongs to someone else")
+            && refusal.contains("Do not substitute the Bot's Home Computer \"Home\" for it")
+            && refusal.contains("ask the User to pick a Computer they own")
+            && !refusal.contains("instead"),
+        "{refusal}"
+    );
+
+    // NotGrantable: a Hosted Computer cannot be granted.
+    let hosted = computer(&mut state, owner, "Other Hosted");
+    state.computers.get_mut(&hosted).unwrap().kind = "hosted".to_owned();
+    let refusal = resolve_named_computer(&state, &home_run, &home_bot, Some("Other Hosted"))
+        .expect_err("a Hosted Computer cannot be granted");
+    assert!(
+        refusal.contains("only a Local Computer or an SSH Computer can be granted")
+            && refusal.contains(
+                "Do not substitute the Bot's Home Computer \"Home\" for \"Other Hosted\""
+            )
+            && refusal.contains("tell the User that the Bot must move to it to act there")
+            && !refusal.contains("instead"),
+        "{refusal}"
+    );
+
+    // An unknown ID is treated the same as an unknown name: no substitution
+    // without asking the User.
+    let refusal =
+        resolve_named_computer(&state, &home_run, &home_bot, Some(&Id::new().to_string()))
+            .expect_err("an unknown ID is refused");
+    assert!(
+        refusal.contains("that Computer does not exist")
+            && refusal.contains(
+                "Do not substitute the Bot's Home Computer \"Home\" for it without asking the User"
+            )
+            && !refusal.contains("instead"),
         "{refusal}"
     );
 }
@@ -1407,11 +1505,11 @@ fn an_unknown_or_foreign_computer_name_still_claims_no_such_computer() {
 
     assert_eq!(
         resolve_named_computer(&state, &run, &bot, Some("ghost")).unwrap_err(),
-        "there is no Computer named \"ghost\" available to this Run; use the Bot's Home Computer \"Home\" instead"
+        "there is no Computer named \"ghost\" available to this Run; do not substitute the Bot's Home Computer \"Home\" for it without asking the User"
     );
     assert_eq!(
         resolve_named_computer(&state, &run, &bot, Some("secret-box")).unwrap_err(),
-        "there is no Computer named \"secret-box\" available to this Run; use the Bot's Home Computer \"Home\" instead",
+        "there is no Computer named \"secret-box\" available to this Run; do not substitute the Bot's Home Computer \"Home\" for it without asking the User",
         "another User's Computer name is never confirmed"
     );
 }
