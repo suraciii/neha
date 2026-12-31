@@ -421,6 +421,69 @@ async fn thread_bound_task_id_is_exposed_only_to_readers() {
 }
 
 #[tokio::test]
+async fn standalone_board_thread_exposes_bound_task_id_only_to_readers() {
+    let space = TestSpace::open().await;
+    let f = fixture(&space).await;
+    let board_thread = Id::new();
+    let board_task = Id::new();
+    let root_owner = Author::User(f.owner);
+    space
+        .record(
+            Id::new(),
+            "entity-resolve-board-thread",
+            vec![
+                EventDraft::new(
+                    EventKind::MessageAdded,
+                    root_owner,
+                    json!({"message": board_thread, "chat": f.board, "text": "Board thread preview"}),
+                ),
+                EventDraft::new(
+                    EventKind::TaskCreated,
+                    root_owner,
+                    json!({
+                        "task": board_task,
+                        "group": f.board,
+                        "root_message": board_thread,
+                        "title": "Board task title",
+                        "owner": f.owner,
+                        "assignee": null,
+                        "tags": [],
+                        "needs": [],
+                        "state": "ready",
+                    }),
+                )
+                .at_version(2),
+            ],
+            json!({}),
+        )
+        .await;
+
+    let items = vec![EntityResolveQuery {
+        id: board_thread,
+        kind: Some(EntityRefKind::Thread),
+    }];
+    let member = query(&space, f.member, Role::Member, items.clone())
+        .await
+        .unwrap();
+    let thread = find(&member, board_thread, EntityRefKind::Thread);
+    assert_eq!(thread.title, "Board task title");
+    assert_eq!(thread.bound_task_id, Some(board_task));
+    assert_eq!(thread.container_id, Some(f.board));
+    assert_eq!(
+        thread.container_kind,
+        Some(neha::surface::ContainerKind::Board)
+    );
+    assert_eq!(thread.subtitle.as_deref(), Some("Roadmap Board"));
+
+    // Without a read grant on the Board, neither the Thread nor its bound Task
+    // id appears in the answer.
+    let outsider = query(&space, f.outsider, Role::Member, items)
+        .await
+        .unwrap();
+    assert!(outsider.resolved.is_empty(), "{:?}", outsider.resolved);
+}
+
+#[tokio::test]
 async fn bare_ids_probe_every_kind_and_preserve_input_order() {
     let space = TestSpace::open().await;
     let f = fixture(&space).await;

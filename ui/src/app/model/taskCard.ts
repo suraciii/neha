@@ -54,7 +54,7 @@ export interface TaskCardControllerDeps {
   noteNavigation: () => void;
 }
 
-function screenKey(screen: Screen): string {
+export function screenKey(screen: Screen): string {
   return [
     screen.chat ?? "",
     screen.view,

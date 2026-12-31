@@ -40,7 +40,7 @@ import { createRoute } from "@/app/model/route";
 import { createRunDetailsOverlay } from "@/app/model/runDetailsOverlay";
 import { createSession } from "@/app/model/session";
 import { emptyShellState, type ShellState } from "@/app/model/store";
-import { createTaskCardController } from "@/app/model/taskCard";
+import { createTaskCardController, screenKey } from "@/app/model/taskCard";
 import Boot from "@/app/shell/Boot";
 import ConnectHintBanner from "@/app/shell/ConnectHintBanner";
 import DesktopAppBanner from "@/app/shell/DesktopAppBanner";
@@ -482,7 +482,16 @@ export default function App() {
     isMobile,
     key: "FileOverlay",
     onClose: () => setFileOverlayState(null),
+    onStaleStep: () => untrack(fileOverlay) === null,
   });
+
+  // A File preview belongs to the surface that opened it: ending the session,
+  // signing out, or moving to another surface drops it with its history step
+  // instead of leaving the old File over the next screen.
+  function resetFileOverlay(): void {
+    fileOverlayDialog.leave();
+    setFileOverlayState(null);
+  }
 
   function showFileOverlay(overlay: EntityFileOverlay): void {
     fileOverlayDialog.show();
@@ -842,6 +851,15 @@ export default function App() {
     screen: route.screen,
     noteNavigation: route.noteNavigation,
   });
+  // A File preview closes with the surface beneath it, like the Task card:
+  // a programmatic move to another screen drops it with its history step
+  // instead of leaving it open over a released root.
+  createEffect(
+    () => screenKey(route.screen()),
+    () => {
+      if (untrack(fileOverlay) !== null) resetFileOverlay();
+    },
+  );
   // The Task card names the open Board it was opened from while the Board
   // list has not answered successfully, so a Task card over an unreadable
   // Board list still shows its Board's own permissions and name. Once the
@@ -1068,6 +1086,7 @@ export default function App() {
       clearComputerDetailRequest();
       clearModelConfigRequest();
       clearPreferencesAnchorRequest();
+      resetFileOverlay();
       taskCard.reset();
       route.reset();
     },
@@ -1473,6 +1492,7 @@ export default function App() {
         // The reader belongs to the Account that opened it; signing out or an
         // expired session drops it before another Account can see it.
         runDetails.reset();
+        resetFileOverlay();
         return;
       }
       void readHostIdentity();

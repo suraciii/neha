@@ -1290,6 +1290,28 @@ describe("inline entity File references inside a Task card", () => {
     return { view, ...(await openTaskWithFileRefs(view)) };
   }
 
+  async function openMobileBoardTaskWithFileRefs(): Promise<{
+    view: View;
+    dialog: HTMLElement;
+    imageLink: HTMLButtonElement;
+    pdfLink: HTMLButtonElement;
+  }> {
+    mobile();
+    seedBoardWithFileRefs();
+    const view = renderApp();
+    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
+    flush(() => fireEvent.click(rosterRow(view, "Scout")));
+    await waitFor(() => expect(view.container.querySelector("textarea")).toBeTruthy());
+    await drain();
+    flush(() => fireEvent.click(rosterRow(view, "Launch Board")));
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-board-scope-trigger]")?.textContent).toContain(
+        "Launch Board",
+      ),
+    );
+    return { view, ...(await openTaskWithFileRefs(view)) };
+  }
+
   it("stacks image and PDF previews over the Task card, closes them on Escape first, and restores focus", async () => {
     const { imageLink, pdfLink } = await openBoardTaskWithFileRefs();
 
@@ -1332,20 +1354,7 @@ describe("inline entity File references inside a Task card", () => {
   });
 
   it("closes the preview before the Task card on phone Back and returns to the Task card", async () => {
-    mobile();
-    seedBoardWithFileRefs();
-    const view = renderApp();
-    await waitFor(() => expect(rosterRow(view, "Scout")).toBeTruthy());
-    flush(() => fireEvent.click(rosterRow(view, "Scout")));
-    await waitFor(() => expect(view.container.querySelector("textarea")).toBeTruthy());
-    await drain();
-    flush(() => fireEvent.click(rosterRow(view, "Launch Board")));
-    await waitFor(() =>
-      expect(view.container.querySelector("[data-board-scope-trigger]")?.textContent).toContain(
-        "Launch Board",
-      ),
-    );
-    const { imageLink } = await openTaskWithFileRefs(view);
+    const { imageLink } = await openMobileBoardTaskWithFileRefs();
 
     flush(() => fireEvent.click(imageLink));
     const lightbox = await waitFor(() =>
@@ -1364,5 +1373,111 @@ describe("inline entity File references inside a Task card", () => {
     history.back();
     await waitFor(() => expect(document.querySelector('[role="dialog"][data-task]')).toBeNull());
     expect(history.state?.nehaTaskCard ?? null).toBeNull();
+  });
+
+  it("drops the File preview history step on phone Forward after Back closes it", async () => {
+    const { imageLink } = await openMobileBoardTaskWithFileRefs();
+
+    flush(() => fireEvent.click(imageLink));
+    const lightbox = await waitFor(() =>
+      within(document.body).getByRole<HTMLElement>("dialog", { name: "diagram.png" }),
+    );
+    expect(history.state?.nehaFileOverlay).toBe(true);
+    expect(history.state?.nehaTaskCard).toBe(true);
+
+    history.back();
+    await waitFor(() => expect(lightbox.isConnected).toBe(false));
+    expect(taskDialog()).toBeTruthy();
+
+    const forward = new Promise<void>((resolve) => {
+      window.addEventListener("popstate", () => resolve(), { once: true });
+    });
+    history.forward();
+    await forward;
+    await waitFor(() => expect(history.state?.nehaFileOverlay ?? null).toBeNull());
+    expect(history.state?.nehaFileOverlaySession ?? null).toBeNull();
+    expect(history.state?.nehaTaskCard).toBe(true);
+    expect(lightbox.isConnected).toBe(false);
+    expect(taskDialog()).toBeTruthy();
+
+    // A later preview opens a fresh step instead of skipping the push.
+    flush(() => fireEvent.click(imageLink));
+    await waitFor(() =>
+      expect(
+        within(document.body).getByRole<HTMLElement>("dialog", { name: "diagram.png" }),
+      ).toBeTruthy(),
+    );
+    expect(history.state?.nehaFileOverlay).toBe(true);
+  });
+
+  it("closes the File preview when the session signs out", async () => {
+    const { view, imageLink } = await openBoardTaskWithFileRefs();
+
+    flush(() => fireEvent.click(imageLink));
+    await waitFor(() =>
+      expect(
+        within(document.body).getByRole<HTMLElement>("dialog", { name: "diagram.png" }),
+      ).toBeTruthy(),
+    );
+
+    const accountBtn = view.getByRole("button", { name: /Ada/ });
+    flush(() => fireEvent.click(accountBtn));
+    const signOut = await waitFor(() =>
+      within(document.body).getByRole("menuitem", { name: "Sign out" }),
+    );
+    flush(() => fireEvent.click(signOut));
+    await waitFor(() =>
+      expect(within(document.body).getByRole("button", { name: /Sign in/i })).toBeTruthy(),
+    );
+    expect(document.querySelector('[role="dialog"][data-task]')).toBeNull();
+    expect(within(document.body).queryByRole("dialog", { name: "diagram.png" })).toBeNull();
+    expect(view.container.inert).toBe(false);
+  });
+
+  it("closes the File preview and its Task card when the screen changes programmatically", async () => {
+    seedBoardWithFileRefs();
+    space.chats = [space.chat, space.otherChat];
+    let openHandler: ((target: { chat: string; message?: string | null }) => void) | undefined;
+    const previousDesktop = window.nehaDesktop;
+    window.nehaDesktop = {
+      openSpaces: vi.fn(),
+      getSpaceLabel: async () => "Space",
+      hostedRoot: async () => null,
+      openYourSpaces: async () => ({ ok: true }),
+      onSpaceAttention: () => () => {},
+      onNotificationOpen: (callback) => {
+        openHandler = callback;
+        return () => {};
+      },
+    };
+    try {
+      const view = await openChat();
+      await waitFor(() => expect(openHandler).toBeDefined());
+      flush(() => fireEvent.click(rosterRow(view, "Launch Board")));
+      await waitFor(() =>
+        expect(view.container.querySelector("[data-board-scope-trigger]")?.textContent).toContain(
+          "Launch Board",
+        ),
+      );
+      const { imageLink } = await openTaskWithFileRefs(view);
+      flush(() => fireEvent.click(imageLink));
+      const lightbox = await waitFor(() =>
+        within(document.body).getByRole<HTMLElement>("dialog", { name: "diagram.png" }),
+      );
+      expect(taskDialog()).toBeTruthy();
+      expect(view.container.inert).toBe(true);
+
+      flush(() => openHandler?.({ chat: space.otherChat.id }));
+      await waitFor(() => expect(lightbox.isConnected).toBe(false));
+      await waitFor(() => expect(document.querySelector('[role="dialog"][data-task]')).toBeNull());
+      expect(view.container.inert).toBe(false);
+      await waitFor(() =>
+        expect(view.container.querySelector("header h1")?.textContent).toContain(
+          space.otherBot.name,
+        ),
+      );
+    } finally {
+      window.nehaDesktop = previousDesktop;
+    }
   });
 });
