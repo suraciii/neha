@@ -155,6 +155,9 @@ pub(super) struct AppIdentity {
     pub(super) canonical_app_id: String,
     pub(super) authorization_id: Option<String>,
     pub(super) bundle_id: Option<String>,
+    /// The macOS `listApps.identity` canonical bundle path recorded when the
+    /// handle was acquired, compared against later inventories for drift.
+    pub(super) list_identity: Option<String>,
     pub(super) executables: Vec<String>,
     pub(super) aumids: Vec<String>,
     pub(super) selector: Option<String>,

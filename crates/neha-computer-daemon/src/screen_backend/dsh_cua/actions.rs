@@ -369,13 +369,13 @@ where
                     return Err(invalid("click takes either target or x and y, not both"));
                 }
                 let target = resolve_target_scope(state, target, app_context, window_context)?;
-                *expired_app_ref = Some(target.app_ref.clone());
                 authorize_app(
                     state,
                     &target.app_ref,
                     Some(&target.app_handle),
                     authorized_app_id,
                 )?;
+                *expired_app_ref = Some(target.app_ref.clone());
                 ensure_no_activity(state, &target.app_handle, target.window_id.as_deref())?;
                 click_element(connection, config, &target, *button, *count, modifiers).await?;
                 (target.app_ref, target.app_handle, target.window_id)
@@ -434,8 +434,8 @@ where
         } => {
             let (app_ref, app_handle, window) =
                 resolve_point_scope(connection, state, config, app_context, window_context).await?;
-            *expired_app_ref = Some(app_ref.clone());
             authorize_app(state, &app_ref, Some(&app_handle), authorized_app_id)?;
+            *expired_app_ref = Some(app_ref.clone());
             ensure_no_activity(state, &app_handle, Some(&window))?;
             let (fx, fy) =
                 state
@@ -485,13 +485,13 @@ where
                         return Err(invalid("scroll takes either target or x and y, not both"));
                     }
                     let target = resolve_target_scope(state, target, app_context, window_context)?;
-                    *expired_app_ref = Some(target.app_ref.clone());
                     authorize_app(
                         state,
                         &target.app_ref,
                         Some(&target.app_handle),
                         authorized_app_id,
                     )?;
+                    *expired_app_ref = Some(target.app_ref.clone());
                     ensure_no_activity(state, &target.app_handle, target.window_id.as_deref())?;
                     // The DSH helper's scroll is a window-point pointer action;
                     // it has no element-scoped scroll operation.
@@ -508,8 +508,8 @@ where
                     let (app_ref, app_handle, window) =
                         resolve_point_scope(connection, state, config, app_context, window_context)
                             .await?;
-                    *expired_app_ref = Some(app_ref.clone());
                     authorize_app(state, &app_ref, Some(&app_handle), authorized_app_id)?;
+                    *expired_app_ref = Some(app_ref.clone());
                     ensure_no_activity(state, &app_handle, Some(&window))?;
                     (app_ref, app_handle, window, x, y)
                 }
@@ -539,13 +539,13 @@ where
             let (app_ref, app_handle, window) = match target {
                 Some(target) => {
                     let target = resolve_target_scope(state, target, app_context, window_context)?;
-                    *expired_app_ref = Some(target.app_ref.clone());
                     authorize_app(
                         state,
                         &target.app_ref,
                         Some(&target.app_handle),
                         authorized_app_id,
                     )?;
+                    *expired_app_ref = Some(target.app_ref.clone());
                     ensure_no_activity(state, &target.app_handle, target.window_id.as_deref())?;
                     // Typing into a specific element must focus it first;
                     // otherwise the text lands on whatever else has focus.
@@ -557,8 +557,8 @@ where
                     let (app_ref, handle, window) =
                         resolve_app_scope(connection, state, config, app_context, window_context)
                             .await?;
-                    *expired_app_ref = Some(app_ref.clone());
                     authorize_app(state, &app_ref, Some(&handle), authorized_app_id)?;
+                    *expired_app_ref = Some(app_ref.clone());
                     ensure_no_activity(state, &handle, window.as_deref())?;
                     (app_ref, handle, window)
                 }
@@ -569,13 +569,13 @@ where
         AppAction::SetValue { target, value } => {
             validate_chars(value, MAX_TYPE_CHARS, "set_value value")?;
             let target = resolve_target_scope(state, target, app_context, window_context)?;
-            *expired_app_ref = Some(target.app_ref.clone());
             authorize_app(
                 state,
                 &target.app_ref,
                 Some(&target.app_handle),
                 authorized_app_id,
             )?;
+            *expired_app_ref = Some(target.app_ref.clone());
             ensure_no_activity(state, &target.app_handle, target.window_id.as_deref())?;
             if target.value_writable == Some(false) {
                 return Err(invalid(
@@ -606,13 +606,13 @@ where
                 validate_chars(suffix, MAX_TYPE_CHARS, "select_text suffix")?;
             }
             let target = resolve_target_scope(state, target, app_context, window_context)?;
-            *expired_app_ref = Some(target.app_ref.clone());
             authorize_app(
                 state,
                 &target.app_ref,
                 Some(&target.app_handle),
                 authorized_app_id,
             )?;
+            *expired_app_ref = Some(target.app_ref.clone());
             ensure_no_activity(state, &target.app_handle, target.window_id.as_deref())?;
             let mut params = element_params(&target);
             params.insert("text".to_owned(), json!(text));
@@ -638,8 +638,8 @@ where
             }
             let (app_ref, app_handle, window) =
                 resolve_app_scope(connection, state, config, app_context, window_context).await?;
-            *expired_app_ref = Some(app_ref.clone());
             authorize_app(state, &app_ref, Some(&app_handle), authorized_app_id)?;
+            *expired_app_ref = Some(app_ref.clone());
             ensure_no_activity(state, &app_handle, window.as_deref())?;
             let mut params = json!({"appHandle": app_handle, "key": key});
             if !modifiers.is_empty()
@@ -662,13 +662,13 @@ where
             let (app_ref, app_handle, window) = match target {
                 Some(target) => {
                     let target = resolve_target_scope(state, target, app_context, window_context)?;
-                    *expired_app_ref = Some(target.app_ref.clone());
                     authorize_app(
                         state,
                         &target.app_ref,
                         Some(&target.app_handle),
                         authorized_app_id,
                     )?;
+                    *expired_app_ref = Some(target.app_ref.clone());
                     ensure_no_activity(state, &target.app_handle, target.window_id.as_deref())?;
                     // Pasting into a specific element focuses it first.
                     click_element(connection, config, &target, AppMouseButton::Left, 1, &[])
@@ -679,8 +679,8 @@ where
                     let (app_ref, handle, window) =
                         resolve_app_scope(connection, state, config, app_context, window_context)
                             .await?;
-                    *expired_app_ref = Some(app_ref.clone());
                     authorize_app(state, &app_ref, Some(&handle), authorized_app_id)?;
+                    *expired_app_ref = Some(app_ref.clone());
                     ensure_no_activity(state, &handle, window.as_deref())?;
                     (app_ref, handle, window)
                 }
@@ -715,13 +715,13 @@ where
         }
         AppAction::Invoke { target } => {
             let target = resolve_target_scope(state, target, app_context, window_context)?;
-            *expired_app_ref = Some(target.app_ref.clone());
             authorize_app(
                 state,
                 &target.app_ref,
                 Some(&target.app_handle),
                 authorized_app_id,
             )?;
+            *expired_app_ref = Some(target.app_ref.clone());
             ensure_no_activity(state, &target.app_handle, target.window_id.as_deref())?;
             let result = call(
                 connection,
@@ -756,13 +756,13 @@ where
                 None => None,
             };
             let target = resolve_target_scope(state, target, app_context, window_context)?;
-            *expired_app_ref = Some(target.app_ref.clone());
             authorize_app(
                 state,
                 &target.app_ref,
                 Some(&target.app_handle),
                 authorized_app_id,
             )?;
+            *expired_app_ref = Some(target.app_ref.clone());
             ensure_no_activity(state, &target.app_handle, target.window_id.as_deref())?;
             let mut params = element_params(&target);
             params.insert("action".to_owned(), json!(action));
@@ -821,8 +821,8 @@ where
         AppAction::Show => {
             let (app_ref, app_handle, window) =
                 resolve_app_scope(connection, state, config, app_context, window_context).await?;
-            *expired_app_ref = Some(app_ref.clone());
             authorize_app(state, &app_ref, Some(&app_handle), authorized_app_id)?;
+            *expired_app_ref = Some(app_ref.clone());
             ensure_no_activity(state, &app_handle, window.as_deref())?;
             let mut params = json!({"appHandle": app_handle});
             if let Some(window) = &window
@@ -840,8 +840,8 @@ where
             // Windows' activate chooses its own foreground target, so it needs
             // only the application identity and no window scope.
             let (app_ref, app_handle) = resolve_app_identity(state, app_context, window_context)?;
-            *expired_app_ref = Some(app_ref.clone());
             authorize_app(state, &app_ref, Some(&app_handle), authorized_app_id)?;
+            *expired_app_ref = Some(app_ref.clone());
             if authorized_app_id.is_some() && !allow_foreground {
                 return Err(NativeError::refused(
                     FOREGROUND_NOT_ALLOWED_CODE,
