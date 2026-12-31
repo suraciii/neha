@@ -72,8 +72,10 @@ fn resolve_release_base_url(raw: Option<&'static str>) -> &'static str {
     {
         return DEFAULT_RELEASE_BASE_URL;
     }
-    let host = rest.split('/').next().unwrap_or("");
-    if host.is_empty() {
+    let Some((host, path)) = rest.split_once('/') else {
+        return DEFAULT_RELEASE_BASE_URL;
+    };
+    if host.is_empty() || path.is_empty() {
         return DEFAULT_RELEASE_BASE_URL;
     }
     trimmed
@@ -187,6 +189,8 @@ mod tests {
         for invalid in [
             "http://dl.example.com/releases",
             "https://",
+            "https://dl.example.com",
+            "https://dl.example.com/",
             "https:///releases",
             "https://user:pass@dl.example.com/releases",
             "https://dl.example.com/releases?foo=1",

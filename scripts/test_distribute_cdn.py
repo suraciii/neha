@@ -65,6 +65,7 @@ def _write_complete_bundle(root: Path, version: str = "2026.12.4", build_id: str
     for key, filename in cdn.manifest_artifact_filenames(version).items():
         data = payloads[filename]
         artifacts[key] = {
+            "filename": filename,
             "sha256": hashlib.sha256(data).hexdigest(),
             "size": len(data),
         }
@@ -88,12 +89,10 @@ class DistributeCdnTests(unittest.TestCase):
             cdn.parse_base_url(" https://dl.example.com/releases/// "),
             ("https://dl.example.com/releases", "releases/"),
         )
-        self.assertEqual(
-            cdn.parse_base_url("https://dl.example.com"),
-            ("https://dl.example.com", ""),
-        )
         for bad in (
             "",
+            "https://dl.example.com",
+            "https://dl.example.com/",
             "http://dl.example.com/releases",
             "https://user:pass@dl.example.com/releases",
             "https://dl.example.com/releases?a=1",

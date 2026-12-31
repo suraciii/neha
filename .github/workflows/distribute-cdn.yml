@@ -46,16 +46,17 @@ on:
 permissions:
   contents: read
 
-concurrency:
-  # Serialize CDN uploads so channel pointers never race across overlapping runs.
-  group: distribute-cdn
-  cancel-in-progress: false
-
 jobs:
   distribute:
     name: Verify and sync release assets to CDN
     runs-on: ubuntu-24.04
     timeout-minutes: 20
+    concurrency:
+      # Serialize at job level so both workflow_call (from release.yml /
+      # release-promote.yml) and manual workflow_dispatch runs never race on
+      # channel pointers.
+      group: distribute-cdn
+      cancel-in-progress: false
     permissions:
       contents: read
       actions: read
@@ -311,13 +312,19 @@ jobs:
           VERSION: ${{ steps.version.outputs.version }}
           NEHA_RELEASE_BASE_URL: ${{ vars.NEHA_RELEASE_BASE_URL }}
           PROMOTE_STABLE: ${{ steps.channels.outputs.promote_stable }}
+          PROMOTE_BETA: ${{ steps.channels.outputs.promote_beta }}
         run: |
           set -euo pipefail
-          base="${NEHA_RELEASE_BASE_URL%/}"
+          base="$NEHA_RELEASE_BASE_URL"
+          while [ "${base%/}" != "$base" ]; do base="${base%/}"; done
           curl -fsSL --retry 3 --max-time 20 "${base}/download/${TAG}/manifest.json" \
             | python3 -c "import json, sys; m=json.load(sys.stdin); assert m.get('version') == sys.argv[1], m" "$VERSION"
           if [ "$PROMOTE_STABLE" = "true" ]; then
             curl -fsSL --retry 3 --max-time 20 "${base}/latest/stable.json" \
+              | python3 -c "import json, sys; p=json.load(sys.stdin); assert p.get('version') == sys.argv[1], p" "$VERSION"
+          fi
+          if [ "$PROMOTE_BETA" = "true" ]; then
+            curl -fsSL --retry 3 --max-time 20 "${base}/latest/beta.json" \
               | python3 -c "import json, sys; p=json.load(sys.stdin); assert p.get('version') == sys.argv[1], p" "$VERSION"
           fi
           echo "verified live CDN readback under ${base}"

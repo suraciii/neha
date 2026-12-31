@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -86,7 +87,11 @@ def verify_sidecar_checksums(root: Path) -> list[str]:
         if len(lines) != 1:
             raise ValueError(f"{sidecar}: expected 1 checksum line, got {len(lines)}")
         parts = lines[0].split()
+        if len(parts) < 2:
+            raise ValueError(f"{sidecar}: malformed checksum line {lines[0]!r}")
         expected = parts[0].lower()
+        if not re.fullmatch(r"[0-9a-f]{64}", expected):
+            raise ValueError(f"{sidecar}: invalid sha256 digest {expected!r}")
         target_name = Path(parts[-1].lstrip("*")).name
         target = sidecar.parent / target_name
         if not target.is_file():

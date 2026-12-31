@@ -555,14 +555,24 @@ function createUpdater(options) {
     path,
   );
   const genericReleaseFeed = !nightlyTrack && officialFeed?.provider === "generic";
-  /** @param {boolean} receiveBeta */
-  const applyChannelConfig = (receiveBeta) => {
+  /**
+   * Configures channel and downgrade guards on `autoUpdater`.
+   *
+   * `electron-updater`'s `channel` setter implicitly sets `allowDowngrade = true`,
+   * so `channel` must always be assigned BEFORE `allowDowngrade = false`.
+   * Space proxy feeds only serve `latest.yml` / `latest-mac.yml`, so Space checks
+   * force `channel = "latest"` even when the user opted into Beta.
+   *
+   * @param {boolean} receiveBeta
+   * @param {{ forSpaceFeed?: boolean }} [opts]
+   */
+  const applyChannelConfig = (receiveBeta, { forSpaceFeed = false } = {}) => {
     if (!autoUpdater) return;
+    if (genericReleaseFeed) {
+      autoUpdater.channel = forSpaceFeed ? "latest" : receiveBeta ? "beta" : "latest";
+    }
     autoUpdater.allowPrerelease = nightlyTrack ? false : receiveBeta;
     autoUpdater.allowDowngrade = false;
-    if (genericReleaseFeed) {
-      autoUpdater.channel = receiveBeta ? "beta" : "latest";
-    }
   };
 
   /** @type {{ status: string, currentVersion: string, availableVersion: string | null, progress: number, dismissedVersion: string | null, receiveBeta: boolean, manual: boolean, error: unknown, releaseUrl: string, supported: boolean, reason: string | null, track: "nightly" | "release", nightlyRun: number | null }} */
@@ -998,7 +1008,7 @@ function createUpdater(options) {
       // strict SemVer and forward-only ordering, then restore autoDownload and
       // start the normal background download ourselves.
       autoUpdater.autoDownload = false;
-      applyChannelConfig(state.receiveBeta);
+      applyChannelConfig(state.receiveBeta, { forSpaceFeed: spaceFeed !== null });
       const result = await autoUpdater.checkForUpdates();
       // A check that finishes after the User starts an install must not take
       // the Installing state, the quit flags, or the installer transaction away.
@@ -1679,6 +1689,7 @@ function createUpdater(options) {
         if (activeSpaceFeed !== null) {
           spaceFeed = null;
           restoreOfficialFeed(autoUpdater, officialFeed);
+          applyChannelConfig(state.receiveBeta);
         }
         if (activeTask === task) activeTask = null;
       }
@@ -1753,13 +1764,15 @@ function createUpdater(options) {
     } finally {
       spaceFeed = null;
       restoreOfficialFeed(autoUpdater, officialFeed);
+      applyChannelConfig(state.receiveBeta);
     }
   }
 
   /**
-   * Persists the Beta choice. Turning it off never downgrades and never
-   * touches `channel`, so electron-updater keeps `allowDowngrade` false; the
-   * next Stable release is how a Beta install returns to the Stable track.
+   * Persists the Beta choice. Turning it off never downgrades: on generic CDN
+   * release feeds `applyChannelConfig` sets `channel` before explicitly
+   * re-asserting `allowDowngrade = false`, so the next Stable release is how a
+   * Beta install returns to the Stable track.
    *
    * @param {unknown} enabled
    */

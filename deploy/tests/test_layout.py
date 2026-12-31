@@ -396,10 +396,11 @@ class ReleaseAndNightlyWorkflowTests(unittest.TestCase):
         )
 
     def test_distribute_cdn_is_least_privilege_and_serialized(self) -> None:
-        self.assertEqual(self.distribute_cdn["concurrency"]["group"], "distribute-cdn")
-        self.assertIs(self.distribute_cdn["concurrency"]["cancel-in-progress"], False)
         jobs = self.distribute_cdn["jobs"]
         self.assertEqual(set(jobs), {"distribute"})
+        concurrency = jobs["distribute"].get("concurrency") or {}
+        self.assertEqual(concurrency.get("group"), "distribute-cdn")
+        self.assertIs(concurrency.get("cancel-in-progress"), False)
         perms = jobs["distribute"].get("permissions") or {}
         self.assertEqual(perms.get("contents"), "read")
         self.assertNotIn("packages", perms)

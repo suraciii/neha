@@ -157,6 +157,12 @@ export function releaseUpdateConfig(env = process.env) {
   if (channel !== "stable" && channel !== "beta") return null;
   const normalizedBase = parseHttpsFeedUrl(env.NEHA_RELEASE_BASE_URL, "NEHA_RELEASE_BASE_URL");
   if (normalizedBase === null) return null;
+  const parsed = new URL(normalizedBase);
+  if (parsed.pathname === "/" || parsed.pathname === "") {
+    throw new Error(
+      `NEHA_RELEASE_BASE_URL must name a path below the host (for example https://dl.example.com/releases): ${normalizedBase}`,
+    );
+  }
   return {
     publish: [{ provider: "generic", url: `${normalizedBase}/desktop` }],
     detectUpdateChannel: false,

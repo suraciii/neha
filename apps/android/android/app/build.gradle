@@ -36,9 +36,14 @@ def releaseBaseUrl = { ->
         return fallback
     }
     def normalized = configured.trim().replaceAll('/+$', '')
-    def uri = new URI(normalized)
-    if (uri.scheme != "https" || uri.host == null || uri.host.isEmpty() || uri.userInfo != null || uri.query != null || uri.fragment != null) {
-        throw new GradleException("NEHA_RELEASE_BASE_URL must be an https URL without credentials, query, or fragment.")
+    def uri
+    try {
+        uri = new URI(normalized)
+    } catch (URISyntaxException e) {
+        throw new GradleException("NEHA_RELEASE_BASE_URL is not a valid URI: ${normalized}", e)
+    }
+    if (uri.scheme != "https" || uri.host == null || uri.host.isEmpty() || uri.path == null || uri.path.replaceAll('/+$', '').isEmpty() || uri.userInfo != null || uri.query != null || uri.fragment != null) {
+        throw new GradleException("NEHA_RELEASE_BASE_URL must be an https URL with a path and without credentials, query, or fragment.")
     }
     if (normalized.contains('"') || normalized.contains('\\')) {
         throw new GradleException("NEHA_RELEASE_BASE_URL contains invalid characters.")

@@ -46,7 +46,11 @@ def parse_base_url(raw: str) -> tuple[str, str]:
         raise ValueError(f"release base URL must not include credentials, query, or fragment: {raw!r}")
     normalized = value.rstrip("/")
     path = parsed.path.strip("/")
-    prefix = f"{path}/" if path else ""
+    if not path:
+        raise ValueError(
+            f"release base URL must name a path below the host (for example https://dl.example.com/releases): {raw!r}"
+        )
+    prefix = f"{path}/"
     return normalized, prefix
 
 
@@ -186,6 +190,10 @@ def verify_bundle(
         entry = artifacts.get(key)
         if not isinstance(entry, dict):
             raise ValueError(f"manifest.json is missing artifact {key!r}")
+        if entry.get("filename") != filename:
+            raise ValueError(
+                f"manifest.json artifact {key!r} names filename {entry.get('filename')!r}, expected {filename!r}"
+            )
         expected_sha = str(entry.get("sha256", "")).lower()
         actual = file_stats[filename]
         if expected_sha != actual["sha256"]:
@@ -193,9 +201,9 @@ def verify_bundle(
                 f"{filename}: sha256 mismatch against manifest.json ({actual['sha256']} != {expected_sha})"
             )
         declared_size = entry.get("size")
-        if declared_size is not None and int(declared_size) != actual["size"]:
+        if type(declared_size) is not int or declared_size != actual["size"]:
             raise ValueError(
-                f"{filename}: size mismatch against manifest.json ({actual['size']} != {declared_size})"
+                f"{filename}: size mismatch against manifest.json ({actual['size']} != {declared_size!r})"
             )
 
     for name in expected:
