@@ -2777,7 +2777,7 @@ describe("ChatView Deployment credit classification and single top slot", () => 
     cleanup();
 
     const unresolved = view({
-      bot: { ...bot, model: null },
+      bot: { ...bot, model: "missing-id" },
       providers: [depProvider],
       models: [{ ...paidDep, is_default: false }],
       commands: quotaCommands(unfundedCredit),
@@ -2785,6 +2785,39 @@ describe("ChatView Deployment credit classification and single top slot", () => 
     await Promise.resolve();
     flush();
     expect(dismiss(unresolved)).toBeNull();
+  });
+
+  it("stays silent for a default-following Bot on a free Deployment Model with zero credit", async () => {
+    const freeDep: Model = {
+      ...chatModel("dm-free", "GPT-4o mini", false),
+      provider: "dep",
+      scope: "deployment",
+      pricing: { input: 0, output: 0 },
+    };
+    const screen = view({
+      bot: { ...bot, model: null },
+      providers: [depProvider],
+      models: [freeDep],
+      commands: quotaCommands(unfundedCredit),
+      messages: [message("hello", "user", "2026-01-01T00:00:00Z", "msg1")],
+    });
+    await Promise.resolve();
+    flush();
+    expect(dismiss(screen)).toBeNull();
+  });
+
+  it("shows paused for a default-following Bot when global_paused drops is_default", async () => {
+    const screen = view({
+      bot: { ...bot, model: null },
+      providers: [depProvider],
+      models: [{ ...paidDep, is_default: false }],
+      commands: quotaCommands({ ...unfundedCredit, global_paused: true }),
+      messages: [message("hello", "user", "2026-01-01T00:00:00Z", "msg1")],
+    });
+    await waitFor(() =>
+      expect(screen.container.textContent).toContain(t("chat.quotaBanner.creditPausedAdmin")),
+    );
+    expect(screen.container.textContent).not.toContain(t("chat.quotaBanner.creditUnfundedAdmin"));
   });
 
   it("classifies the zero paused fallback as paused before unfunded", async () => {

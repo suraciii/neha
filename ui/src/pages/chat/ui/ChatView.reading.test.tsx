@@ -1427,7 +1427,6 @@ describe("ChatView reading, welcome, and quotas", () => {
     } as unknown as Commands;
     const screen = view({
       commands,
-      bot: { ...bot, model: "m1" },
       models: [{ ...chatModel("m1", "GPT-5", true), scope: "personal" }],
       computer: { ...computer, kind: "hosted", space: true },
     });
@@ -1726,11 +1725,12 @@ describe("ChatView reading, welcome, and quotas", () => {
       models: [chatModel("m1", "GPT-5", true)],
       computer: { ...computer, kind: "hosted" },
     });
-    await waitFor(() =>
-      expect(screen.container.querySelector(".chat__quota-banner")?.textContent).toContain(
-        "Your Account Credits are used up",
-      ),
-    );
+    const quotaBanner = await waitFor(() => {
+      const found = screen.container.querySelector(".chat__quota-banner");
+      expect(found?.textContent).toContain("Your Account Credits are used up");
+      return found;
+    });
+    expect(quotaBanner?.classList.contains("banner--warning")).toBe(true);
     const banner = screen.container.querySelector(".chat__quota-banner")?.textContent ?? "";
     expect(banner).toContain(
       "The Hosted Computer stopped; files in its working directory are kept",
@@ -1981,7 +1981,6 @@ describe("ChatView reading, welcome, and quotas", () => {
     } as unknown as Commands;
     const screen = view({
       commands,
-      bot: { ...bot, model: "m-paid" },
       models: [paidModel],
       providers: [{ ...modelProviders[0]!, scope: "deployment" }],
       messages: [message("hello", "user", "2026-01-01T00:00:00Z", "msg1")],
@@ -2517,7 +2516,6 @@ describe("ChatView reading, welcome, and quotas", () => {
 
     const screen = view({
       commands,
-      bot: { ...bot, model: "m1" },
       models: [{ ...chatModel("m1", "GPT-5", true), scope: "personal" }],
       computer: { ...computer, kind: "hosted", owner: "u1" },
     });

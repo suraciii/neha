@@ -493,6 +493,7 @@ export function useChatModelQuota(
       if (billed && owned) parts.push(t("chat.quotaBanner.computeFilesKept"));
       return {
         key: "credit-exhausted",
+        tone: "warning",
         text: parts.join(" "),
         actionKind: creditActionKind(),
         billingUrl,

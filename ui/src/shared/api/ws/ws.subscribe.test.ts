@@ -7,6 +7,7 @@ import {
   FOREGROUND_FRAME_GRACE_MS,
   HEARTBEAT_STALE_MS,
   PROBE_TIMEOUT_MS,
+  SERVER_HEARTBEAT_MS,
   type SubscriptionHandlers,
   VISIBILITY_AWAY_MS,
 } from "./ws";
@@ -2428,7 +2429,7 @@ describe("weak-network connection recovery", () => {
     }
   });
 
-  it("rebuilds a socket that receives no frame within fifteen seconds of returning to the foreground", async () => {
+  it("rebuilds a socket silent past a heartbeat period that receives no frame within fifteen seconds of returning to the foreground", async () => {
     vi.useFakeTimers();
     let restore = () => {};
     try {
@@ -2438,6 +2439,9 @@ describe("weak-network connection recovery", () => {
       await commands.subscribe({ onSnapshot: vi.fn() });
       const first = FakeSocket.instances[0]!;
 
+      // The socket has already been silent past a full server heartbeat period:
+      // the foreground check gives it the short fifteen-second grace.
+      await vi.advanceTimersByTimeAsync(SERVER_HEARTBEAT_MS + 5_000);
       restore = setVisibility("hidden");
       document.dispatchEvent(new Event("visibilitychange"));
       vi.setSystemTime(Date.now() + VISIBILITY_AWAY_MS + 1);
@@ -2451,12 +2455,12 @@ describe("weak-network connection recovery", () => {
       await vi.advanceTimersByTimeAsync(FOREGROUND_FRAME_GRACE_MS);
       expect(FakeSocket.instances).toHaveLength(1);
 
-      // The next foreground return gets no frame: the half-open socket closes
-      // and is replaced at once.
+      // The next foreground return after a long absence gets no frame: the
+      // half-open socket closes and is replaced at once.
       restore();
       restore = setVisibility("hidden");
       document.dispatchEvent(new Event("visibilitychange"));
-      vi.setSystemTime(Date.now() + VISIBILITY_AWAY_MS + 1);
+      vi.setSystemTime(Date.now() + SERVER_HEARTBEAT_MS + VISIBILITY_AWAY_MS + 1);
       restore();
       restore = setVisibility("visible");
       document.dispatchEvent(new Event("visibilitychange"));
@@ -2469,6 +2473,96 @@ describe("weak-network connection recovery", () => {
       await commands.close();
     } finally {
       restore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a healthy idle socket when the next heartbeat arrives on the normal schedule after a six-second absence", async () => {
+    vi.useFakeTimers();
+    let restore = () => {};
+    try {
+      vi.spyOn(Math, "random").mockReturnValue(0);
+      vi.stubGlobal("WebSocket", FakeSocket);
+      const commands = new Commands();
+      await commands.subscribe({ onSnapshot: vi.fn() });
+      const first = FakeSocket.instances[0]!;
+      // A heartbeat at t=0, away for six seconds, back at t=6.
+      first.message({ type: "heartbeat" });
+      restore = setVisibility("hidden");
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(VISIBILITY_AWAY_MS + 1_000);
+      restore();
+      restore = setVisibility("visible");
+      document.dispatchEvent(new Event("visibilitychange"));
+      // The next server heartbeat arrives on its normal 30-second schedule.
+      await vi.advanceTimersByTimeAsync(SERVER_HEARTBEAT_MS - VISIBILITY_AWAY_MS - 1_000);
+      first.message({ type: "heartbeat" });
+      // Past the old fifteen-second grace (which would have fired at t=22) and
+      // past the adjusted deadline (t=45): the socket stays healthy.
+      await vi.advanceTimersByTimeAsync(FOREGROUND_FRAME_GRACE_MS + 1);
+      expect(first.readyState).toBe(FakeSocket.OPEN);
+      expect(FakeSocket.instances).toHaveLength(1);
+      expect(commands.isConnected()).toBe(true);
+      await commands.close();
+    } finally {
+      restore();
+      vi.useRealTimers();
+    }
+  });
+
+  it("rebuilds an OPEN half-open socket on Retry before the stale threshold, even while the old close is pending", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(Math, "random").mockReturnValue(0);
+      vi.stubGlobal("WebSocket", FakeSocket);
+      FakeSocket.deferClose = true;
+      const commands = new Commands();
+      await commands.subscribe({ onSnapshot: vi.fn() });
+      const first = FakeSocket.instances[0]!;
+      await vi.advanceTimersByTimeAsync(25_000);
+      expect(commands.isConnected()).toBe(true);
+
+      commands.reconnectNow();
+      expect(first.readyState).toBe(FakeSocket.CLOSING);
+      expect(commands.isConnected()).toBe(false);
+      await vi.advanceTimersByTimeAsync(0);
+      await settle();
+      expect(FakeSocket.instances).toHaveLength(2);
+      expect(commands.isConnected()).toBe(true);
+
+      // The old socket's late close must not disturb the replacement.
+      first.finishClose();
+      await settle();
+      expect(FakeSocket.instances).toHaveLength(2);
+      expect(commands.isConnected()).toBe(true);
+      FakeSocket.deferClose = false;
+      await commands.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("rebuilds an OPEN half-open socket on the offline-to-online edge before the stale threshold", async () => {
+    vi.useFakeTimers();
+    try {
+      vi.spyOn(Math, "random").mockReturnValue(0);
+      vi.stubGlobal("WebSocket", FakeSocket);
+      const commands = new Commands();
+      await commands.subscribe({ onSnapshot: vi.fn() });
+      const first = FakeSocket.instances[0]!;
+      await vi.advanceTimersByTimeAsync(25_000);
+      expect(commands.isConnected()).toBe(true);
+
+      window.dispatchEvent(new Event("offline"));
+      window.dispatchEvent(new Event("online"));
+      expect(first.readyState).toBe(FakeSocket.CLOSED);
+      expect(commands.isConnected()).toBe(false);
+      await vi.advanceTimersByTimeAsync(0);
+      await settle();
+      expect(FakeSocket.instances).toHaveLength(2);
+      expect(commands.isConnected()).toBe(true);
+      await commands.close();
+    } finally {
       vi.useRealTimers();
     }
   });

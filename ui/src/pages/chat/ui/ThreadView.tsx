@@ -1410,7 +1410,7 @@ export default function ThreadView(props: ThreadViewProps) {
       ...view.session,
       conversationId: () => appContextKey(props.group.id, props.thread),
       conversationLoadState: () => (loaded() ? "ready" : error() !== null ? "failed" : "loading"),
-      conversationLoaded: () => !loading() && error() === null,
+      conversationLoaded: () => loaded() || (!loading() && error() === null),
       onRetryConversation: () => {
         view.workspace.commands.reconnectNow?.();
         void load(props.thread, props.group.id);

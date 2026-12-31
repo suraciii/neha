@@ -92,6 +92,28 @@ describe("the Deployment credit classifier", () => {
     expect(deploymentCreditScopeForBot(bot("b", "m"), model("m", "space"), undefined).kind).toBe(
       "unknown",
     );
+    // A fixed Bot pointing at a missing Model stays unresolved.
+    expect(
+      deploymentCreditScopeForBot(bot("b", "missing"), undefined, [model("m", "deployment")]).kind,
+    ).toBe("unknown");
+  });
+
+  it("classifies a default-following Bot by the Deployment Models that remain", () => {
+    expect(
+      deploymentCreditScopeForBot(bot("b", null), undefined, [model("p", "personal")]),
+    ).toEqual(exempt);
+    expect(
+      deploymentCreditScopeForBot(bot("b", null), undefined, [model("f", "deployment", true)]),
+    ).toEqual({ kind: "free_deployment" });
+    expect(
+      deploymentCreditScopeForBot(bot("b", null), undefined, [
+        model("f", "deployment", true),
+        model("d", "deployment"),
+      ]),
+    ).toEqual({ kind: "paid_deployment" });
+    expect(deploymentCreditScopeForBot(bot("b", null), undefined, [model("m", "space")])).toEqual(
+      exempt,
+    );
   });
 
   it("classifies suspended before paused, free exemption, and spent credit", () => {

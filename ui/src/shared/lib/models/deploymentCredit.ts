@@ -57,8 +57,19 @@ export function deploymentCreditScopeForBot(
   activeModel: Model | undefined,
   models: readonly Model[] | undefined,
 ): DeploymentCreditScope {
-  if (!activeBot || models === undefined || activeModel === undefined) return { kind: "unknown" };
-  return deploymentCreditScopeForModel(activeModel);
+  if (!activeBot || models === undefined) return { kind: "unknown" };
+  if (activeModel !== undefined) return deploymentCreditScopeForModel(activeModel);
+  // A Bot that follows the Space default can lose the resolved Model when the
+  // Space removes `is_default` (a global pause, suspension, or exhausted
+  // Deployment credit). The Conversation is still ready and the Bot still
+  // follows Deployment Models, so classify the Deployment Models that remain
+  // instead of treating it as an unresolved selection.
+  if (activeBot.model !== null) return { kind: "unknown" };
+  const deploymentModels = models.filter((known) => (known.scope ?? "space") === "deployment");
+  if (deploymentModels.length === 0) return { kind: "exempt" };
+  return deploymentModels.every(isFreeDeploymentModel)
+    ? { kind: "free_deployment" }
+    : { kind: "paid_deployment" };
 }
 
 export function deploymentCreditScopeForGroup(

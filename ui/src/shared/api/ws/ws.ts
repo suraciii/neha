@@ -423,6 +423,7 @@ interface Following {
 // open forever. The server sends a heartbeat every 30 seconds, so a socket
 // silent past the stale threshold is a half-open zombie that must be rebuilt.
 export const PROBE_TIMEOUT_MS = 6_000;
+export const SERVER_HEARTBEAT_MS = 30_000;
 export const HEARTBEAT_STALE_MS = 75_000;
 export const FOREGROUND_FRAME_GRACE_MS = 15_000;
 export const VISIBILITY_AWAY_MS = 5_000;
@@ -1401,7 +1402,11 @@ export class Commands {
         if (!this.connected) return;
         if (source === "foreground") {
           this.startForegroundFrameCheck();
-        } else if (Date.now() - this.lastFrameAt >= HEARTBEAT_STALE_MS) {
+        } else if (
+          source === "online" ||
+          source === "manual" ||
+          Date.now() - this.lastFrameAt >= HEARTBEAT_STALE_MS
+        ) {
           this.dropZombieSocket();
         }
         return;
@@ -1496,10 +1501,20 @@ export class Commands {
     this.clearForegroundTimer();
     const socket = this.socket;
     if (!socket || socket.readyState !== WebSocket.OPEN || !this.connected) return;
-    if (Date.now() - this.lastFrameAt >= HEARTBEAT_STALE_MS) {
+    const elapsed = Date.now() - this.lastFrameAt;
+    if (elapsed >= HEARTBEAT_STALE_MS) {
       this.dropZombieSocket();
       return;
     }
+    // Wait for the next normal server heartbeat before granting the silent
+    // grace, so returning to a healthy idle Chat never kills the socket before
+    // the 30-second heartbeat can arrive. A socket already silent past a full
+    // heartbeat period still gets only the short grace.
+    const remainingToHeartbeat = Math.max(0, SERVER_HEARTBEAT_MS - elapsed);
+    const waitMs = Math.min(
+      remainingToHeartbeat + FOREGROUND_FRAME_GRACE_MS,
+      HEARTBEAT_STALE_MS - elapsed,
+    );
     const seenAt = this.lastFrameAt;
     this.foregroundTimer = window.setTimeout(() => {
       this.foregroundTimer = null;
@@ -1507,20 +1522,30 @@ export class Commands {
       const current = this.socket;
       if (!current || current.readyState !== WebSocket.OPEN) return;
       if (this.lastFrameAt === seenAt) this.dropZombieSocket();
-    }, FOREGROUND_FRAME_GRACE_MS);
+    }, waitMs);
   }
 
-  // A socket that stayed open without a server frame is half-open: close it
-  // and rebuild at once instead of waiting for a command to time out.
+  // A socket that stayed open without a server frame is half-open: unbind it
+  // immediately (a real half-open TCP close can sit in CLOSING for a long
+  // time), fail commands that cannot be repeated, and rebuild at once.
   private dropZombieSocket(): void {
     const socket = this.socket;
     if (!socket) return;
+    this.socket = null;
+    this.connecting = null;
+    this.hello = null;
+    if (this.following) this.following.frameSent = false;
+    this.setConnected(false);
+    this.rejectHello(new ProtocolError("closed", "The Space connection closed."));
+    this.rejectUncertain(new ProtocolError("closed", "The Space connection closed."));
     this.clearStaleTimer();
     this.clearForegroundTimer();
+    this.lastFrameAt = 0;
     this.immediateReconnect = true;
     if (socket.readyState === WebSocket.OPEN || socket.readyState === WebSocket.CONNECTING) {
       socket.close();
     }
+    this.scheduleReconnect(false);
   }
 
   // The Space refused this build's protocol: tell the page once. The page stays
