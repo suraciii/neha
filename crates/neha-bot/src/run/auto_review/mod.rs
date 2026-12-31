@@ -37,7 +37,7 @@ use neha::record::{
     RuleEffect, RunOrigin,
 };
 use neha::seq::Seq;
-use neha::surface::ProviderProtocol;
+use neha::surface::{ProviderProtocol, ReviewThinking};
 use neha_loop::LoopError;
 use serde_json::Value;
 
@@ -212,6 +212,9 @@ pub struct ReviewTarget {
     pub provider: ProviderView,
     pub api_key: String,
     pub protocol: ProviderProtocol,
+    /// The cheapest reasoning control resolved from the catalog support and
+    /// the Model's mapping when the review target was built.
+    pub review_thinking: ReviewThinking,
     /// Where the choice came from.
     pub source: ReviewModelSource,
 }
@@ -391,13 +394,16 @@ pub async fn review_call(
 ) -> Result<ReviewDecision, LoopError> {
     let clock = log.expiry().clock();
     let started = clock.monotonic_now();
-    let thinking = neha::surface::review_thinking(target.protocol, target.model.thinking.as_ref());
+    let thinking = &target.review_thinking;
+    let attempts = std::sync::atomic::AtomicU8::new(0);
     let fail = |kind: ReviewFailureKind| {
         log_review_failure(
             target,
-            &thinking,
+            thinking,
             clock.monotonic_now().saturating_duration_since(started),
             kind,
+            attempts.load(std::sync::atomic::Ordering::Relaxed).max(1),
+            false,
         );
         ReviewDecision::Error
     };
@@ -554,9 +560,8 @@ pub async fn review_call(
     let system_prompt = review_system_prompt(run_locale.as_deref());
     use neha::clock::ClockExt as _;
     let deadline = clock.monotonic_now() + timeout;
-    let mut attempts = 0_u8;
     loop {
-        attempts += 1;
+        let attempt = attempts.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
         let remaining = deadline.saturating_duration_since(clock.monotonic_now());
         if remaining.is_zero() {
             return Ok(fail(ReviewFailureKind::Timeout));
@@ -579,16 +584,18 @@ pub async fn review_call(
                     // Only a malformed verdict retries once, and only when
                     // at least 4s of the review budget remains. Timeouts,
                     // auth failures, and rate limits never retry.
-                    if attempts == 1
+                    if attempt == 1
                         && deadline.saturating_duration_since(clock.monotonic_now())
                             >= Duration::from_secs(4)
                         && !log.pod_draining()
                     {
                         log_review_failure(
                             target,
-                            &thinking,
+                            thinking,
                             clock.monotonic_now().saturating_duration_since(started),
                             ReviewFailureKind::InvalidVerdict,
+                            attempt,
+                            true,
                         );
                         continue;
                     }
@@ -623,6 +630,8 @@ fn log_review_failure(
     thinking: &neha::surface::ReviewThinking,
     elapsed: Duration,
     kind: ReviewFailureKind,
+    attempt: u8,
+    retrying: bool,
 ) {
     let latency_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
     tracing::warn!(
@@ -634,6 +643,8 @@ fn log_review_failure(
         thinking_level = thinking.label,
         latency_ms,
         failure_kind = kind.as_str(),
+        attempt = attempt,
+        retrying = retrying,
         "Auto review did not produce a verdict"
     );
 }
@@ -4219,23 +4230,82 @@ mod proptests {
             prefix in "[a-zA-Z0-9][a-zA-Z0-9 :,.]{0,15}",
             reason in "[a-zA-Z0-9][a-zA-Z0-9 .,-]{0,31}",
             spaces in "[ \t]{1,6}",
+            indent in "[ \t]{0,4}",
+            blank in "\n{1,3}",
+            fence_tag in "[a-z]{1,6}"
+                .prop_filter("not json", |tag| !tag.eq_ignore_ascii_case("json")),
+            extra_field in "[a-z_]{1,8}"
+                .prop_filter("not decision or reason", |field| {
+                    *field != "decision" && *field != "reason"
+                }),
             other_decision in "[a-z]{1,12}".prop_filter("not allow", |s| s != "allow"),
         ) {
-            // Valid single-line JSON allow with non-empty reason is accepted.
+            // Valid single-line and multiline JSON, with or without one outer
+            // ```json fence, is accepted when the allow carries a reason.
             let valid_allow = format!("{{\"decision\":\"allow\",\"reason\":\"{reason}\"}}");
             prop_assert!(
                 matches!(parse_verdict(&valid_allow), ReviewDecision::Allow),
                 "expected Allow for valid reply"
             );
+            let multiline = format!(
+                "{{{indent}\n{indent}\"decision\": \"allow\",{blank}{indent}\"reason\": \"{reason}\"{indent}\n}}"
+            );
+            prop_assert!(
+                matches!(parse_verdict(&multiline), ReviewDecision::Allow),
+                "expected Allow for multiline reply: {:?}",
+                multiline
+            );
+            for fenced in [
+                format!("{blank}```json{blank}{multiline}{blank}```{blank}"),
+                format!("{blank}```{blank}{multiline}{blank}```{blank}"),
+            ] {
+                prop_assert!(
+                    matches!(parse_verdict(&fenced), ReviewDecision::Allow),
+                    "expected Allow for one fenced multiline reply: {:?}",
+                    fenced
+                );
+            }
 
-            // Prose prefix, multi-line reply, duplicate object, whitespace-only
-            // reason, or missing reason is malformed and never widens to Allow.
+            // Prose, multiple top-level objects, duplicate keys, unknown
+            // fields, nested or non-json fences, and an allow without a
+            // non-blank reason are malformed and never widen to Allow.
+            let duplicate_decision = [
+                format!(
+                    "{{\"decision\":\"ask\",\"decision\":\"allow\",\"reason\":\"{reason}\"}}"
+                ),
+                format!(
+                    "{{\"decision\":\"allow\",\"decision\":\"ask\",\"reason\":\"{reason}\"}}"
+                ),
+            ];
+            let duplicate_reason = format!(
+                "{{\"decision\":\"allow\",\"reason\":\"{reason}\",\"reason\":\"{reason}\"}}"
+            );
+            let unknown_field = format!(
+                "{{\"decision\":\"allow\",\"reason\":\"{reason}\",\"{extra_field}\":\"x\"}}"
+            );
+            let double_fence = format!(
+                "{blank}```json{blank}```json{blank}{valid_allow}{blank}```{blank}```{blank}"
+            );
+            let wrong_tag =
+                format!("{blank}```{fence_tag}{blank}{valid_allow}{blank}```{blank}");
+            let prose_before_fence =
+                format!("{prefix} {blank}```json{blank}{valid_allow}{blank}```{blank}");
+            let prose_after_fence =
+                format!("{blank}```json{blank}{valid_allow}{blank}```{blank}{prefix}");
             for bad in [
                 format!("{prefix} {valid_allow}"),
                 format!("{valid_allow}\n{prefix}"),
                 format!("{valid_allow}{valid_allow}"),
                 format!("{{\"decision\":\"allow\",\"reason\":\"{spaces}\"}}"),
                 "{\"decision\":\"allow\"}".to_owned(),
+                duplicate_decision[0].clone(),
+                duplicate_decision[1].clone(),
+                duplicate_reason,
+                unknown_field,
+                double_fence,
+                wrong_tag,
+                prose_before_fence,
+                prose_after_fence,
             ] {
                 prop_assert!(
                     matches!(parse_verdict(&bad), ReviewDecision::Error),

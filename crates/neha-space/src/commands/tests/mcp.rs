@@ -12158,9 +12158,10 @@ async fn review_chat_sends_lowest_thinking_and_widened_output() {
         responses_text_sse,
     };
 
-    // OpenAI Chat Completions: an accepted `off` sends explicit `"none"` and
-    // the reply budget widens from 256 to 512.
+    // OpenAI Chat Completions: a catalog Model that explicitly declares
+    // `"none"` sends it and keeps the 512-token reply budget.
     let fixture = computer_mcp_approval_fixture().await;
+    fixture.space.plane.catalog.use_full_seed_for_test();
     let server = ScriptedModelServer::start(vec![ScriptedReply::sse(chat_completions_text_sse(
         REVIEW_ALLOW,
     ))])
@@ -12168,6 +12169,7 @@ async fn review_chat_sends_lowest_thinking_and_widened_output() {
     let verdict = review_call_with_model(&fixture, server.base_url(), None, |state| {
         let model_id = state.review_model.expect("review model");
         let model = state.models.get_mut(&model_id).expect("the Model");
+        model.name = "gpt-5.4".to_owned();
         model.thinking = Some(Thinking::defaults(ProviderProtocol::ChatCompletions));
         model.thinks = true;
     })
@@ -12177,9 +12179,10 @@ async fn review_chat_sends_lowest_thinking_and_widened_output() {
     assert_eq!(bodies[0]["reasoning_effort"], "none");
     assert_eq!(bodies[0]["max_tokens"], 512);
 
-    // OpenAI Responses: explicit effort under `reasoning.effort`, a widened
-    // output limit, and a stable review-scoped prompt cache key.
+    // OpenAI Responses: explicit `"none"` under `reasoning.effort`, the
+    // 512-token budget, and a stable review-scoped prompt cache key.
     let fixture = computer_mcp_approval_fixture().await;
+    fixture.space.plane.catalog.use_full_seed_for_test();
     let server =
         ScriptedModelServer::start(vec![ScriptedReply::sse(responses_text_sse(REVIEW_ALLOW))])
             .await;
@@ -12192,6 +12195,7 @@ async fn review_chat_sends_lowest_thinking_and_widened_output() {
             .expect("the Provider")
             .protocol = "openai_responses".to_owned();
         let model = state.models.get_mut(&model_id).expect("the Model");
+        model.name = "gpt-5.4".to_owned();
         model.thinking = Some(Thinking::defaults(ProviderProtocol::OpenAiResponses));
         model.thinks = true;
     })
@@ -12207,6 +12211,28 @@ async fn review_chat_sends_lowest_thinking_and_widened_output() {
             fixture.space.plane.space_id, fixture.run
         ))
     );
+
+    // A catalog reasoning Model that does not declare `"none"` sends its
+    // cheapest declared effort (`gpt-5-mini` -> `"minimal"`) and widens the
+    // reply budget to cover reasoning plus the visible JSON.
+    let fixture = computer_mcp_approval_fixture().await;
+    fixture.space.plane.catalog.use_full_seed_for_test();
+    let server = ScriptedModelServer::start(vec![ScriptedReply::sse(chat_completions_text_sse(
+        REVIEW_ALLOW,
+    ))])
+    .await;
+    let verdict = review_call_with_model(&fixture, server.base_url(), None, |state| {
+        let model_id = state.review_model.expect("review model");
+        let model = state.models.get_mut(&model_id).expect("the Model");
+        model.name = "gpt-5-mini".to_owned();
+        model.thinking = Some(Thinking::defaults(ProviderProtocol::ChatCompletions));
+        model.thinks = true;
+    })
+    .await;
+    assert!(verdict.allows());
+    let bodies = server.bodies();
+    assert_eq!(bodies[0]["reasoning_effort"], "minimal");
+    assert_eq!(bodies[0]["max_tokens"], 2048);
 
     // Forced thinking (mapping refuses `off`): the cheapest offered level and
     // a 2048-token budget that covers reasoning plus the visible JSON.
@@ -12236,6 +12262,34 @@ async fn review_chat_sends_lowest_thinking_and_widened_output() {
     assert!(verdict.allows());
     let bodies = server.bodies();
     assert_eq!(bodies[0]["reasoning_effort"], "low");
+    assert_eq!(bodies[0]["max_tokens"], 2048);
+
+    // A reasoning catalog Model with no declared effort values
+    // (`deepseek-r1-0528`) omits the reasoning field rather than guessing an
+    // unsupported value, while keeping the wider budget.
+    let fixture = computer_mcp_approval_fixture().await;
+    fixture.space.plane.catalog.use_full_seed_for_test();
+    let server = ScriptedModelServer::start(vec![ScriptedReply::sse(chat_completions_text_sse(
+        REVIEW_ALLOW,
+    ))])
+    .await;
+    let verdict = review_call_with_model(&fixture, server.base_url(), None, |state| {
+        let model_id = state.review_model.expect("review model");
+        let provider_id = state.models[&model_id].provider;
+        state
+            .providers
+            .get_mut(&provider_id)
+            .expect("the Provider")
+            .metadata_vendor = Some("openrouter".to_owned());
+        let model = state.models.get_mut(&model_id).expect("the Model");
+        model.name = "deepseek/deepseek-r1-0528".to_owned();
+        model.thinking = Some(Thinking::defaults(ProviderProtocol::ChatCompletions));
+        model.thinks = true;
+    })
+    .await;
+    assert!(verdict.allows());
+    let bodies = server.bodies();
+    assert!(bodies[0].get("reasoning_effort").is_none());
     assert_eq!(bodies[0]["max_tokens"], 2048);
 
     // Anthropic Messages sends no thinking parameter (default off) and the

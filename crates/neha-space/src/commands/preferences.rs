@@ -43,6 +43,7 @@ pub(super) async fn preference_list(
         store: context.core.store,
         identity: context.core.identity,
         deployment: context.billing.delegated_models(context.core.space_id),
+        catalog: None,
     }
     .resolve(account.id)
     .await;

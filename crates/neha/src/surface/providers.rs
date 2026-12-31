@@ -783,7 +783,8 @@ impl Thinking {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReviewThinking {
     /// The textual effort to send on an OpenAI protocol, including `"none"`
-    /// when the Model accepts `Off`; `None` sends no reasoning control.
+    /// only when the Model explicitly declares that effort; `None` sends no
+    /// reasoning control.
     pub effort: Option<String>,
     /// The stable level label for diagnostics.
     pub label: &'static str,
@@ -792,16 +793,46 @@ pub struct ReviewThinking {
     pub thinking_required: bool,
 }
 
+/// What the catalog knows about a Model's effort values for review.
+///
+/// This is internal review metadata, not part of the wire `Thinking` mapping:
+/// a catalog entry with `reasoning: true` may declare `"none"` explicitly,
+/// declare only other effort levels, or declare no effort values at all (and
+/// fall back to protocol defaults that cannot be assumed accepted).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ReviewEffortSupport {
+    /// The catalog explicitly lists `"none"` as an accepted effort.
+    ExplicitNone,
+    /// The catalog or a custom mapping names concrete effort levels without
+    /// explicitly declaring `"none"`.
+    #[default]
+    Declared,
+    /// The Model is reasoning but declares no effort values, so no textual
+    /// effort can be assumed accepted.
+    Unspecified,
+}
+
 /// Resolves the cheapest reasoning control an Auto review call sends.
 ///
 /// Anthropic Messages turns thinking off by sending no parameter. On the
-/// OpenAI protocols, a Model whose mapping accepts `Off` receives an explicit
-/// `"none"` effort, because omitting the field lets a reasoning Model fall
-/// back to its default effort. A Model whose mapping refuses `Off` is forced
-/// to think: it receives the cheapest level its mapping offers and needs a
-/// reply budget that also covers reasoning tokens.
+/// OpenAI protocols:
+///
+/// - a non-reasoning Model (`thinking: None`) sends no reasoning control and
+///   keeps the ordinary reply budget;
+/// - a Model whose catalog entry explicitly declares `"none"` receives that
+///   explicit effort when its mapping also offers `Off`;
+/// - a reasoning Model with declared effort levels but no `"none"` receives
+///   the cheapest non-`Off` level its mapping offers, with a reply budget
+///   that also covers reasoning tokens;
+/// - a reasoning Model that declares no effort values receives no reasoning
+///   control (omitting the field avoids an unsupported-value error) and a
+///   reply budget that covers reasoning tokens.
 #[must_use]
-pub fn review_thinking(protocol: ProviderProtocol, thinking: Option<&Thinking>) -> ReviewThinking {
+pub fn review_thinking(
+    protocol: ProviderProtocol,
+    thinking: Option<&Thinking>,
+    support: ReviewEffortSupport,
+) -> ReviewThinking {
     if protocol == ProviderProtocol::AnthropicMessages {
         return ReviewThinking {
             effort: None,
@@ -816,15 +847,19 @@ pub fn review_thinking(protocol: ProviderProtocol, thinking: Option<&Thinking>) 
             thinking_required: false,
         };
     };
-    if let Some(option) = thinking.option(ThinkingLevel::Off) {
-        let effort = match &option.api {
-            Some(ThinkingApi::Text(value)) if !value.trim().is_empty() => value.trim().to_owned(),
-            _ => "none".to_owned(),
-        };
+    if support == ReviewEffortSupport::ExplicitNone && thinking.option(ThinkingLevel::Off).is_some()
+    {
         return ReviewThinking {
-            effort: Some(effort),
+            effort: Some("none".to_owned()),
             label: "none",
             thinking_required: false,
+        };
+    }
+    if support == ReviewEffortSupport::Unspecified {
+        return ReviewThinking {
+            effort: None,
+            label: "none",
+            thinking_required: true,
         };
     }
     let lowest = [

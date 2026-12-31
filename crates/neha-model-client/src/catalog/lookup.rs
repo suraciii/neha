@@ -14,7 +14,9 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::OnceLock;
 
 use neha::model::{SpeechRole, realtime_dialog_kind_for_name};
-use neha::surface::{ProviderProtocol, Thinking, ThinkingLevel, ThinkingOption};
+use neha::surface::{
+    ProviderProtocol, ReviewEffortSupport, Thinking, ThinkingLevel, ThinkingOption,
+};
 use neha::usage::ModelPricing;
 
 use super::{Catalog, CatalogModel};
@@ -124,6 +126,9 @@ pub struct CatalogLookup {
     pub speech: Option<SpeechRole>,
     /// Resolved thinking levels for the target protocol, if supported.
     pub thinking: Option<Thinking>,
+    /// Whether the catalog explicitly declares OpenAI's `"none"` effort, or
+    /// declares only other effort levels, or declares none at all.
+    pub review_effort_support: ReviewEffortSupport,
     /// Lifecycle status (only for exact/same-vendor matches).
     pub status: Option<String>,
     /// Release date (only for exact/same-vendor matches).
@@ -169,6 +174,7 @@ impl CatalogLookup {
             tools: model.tool_call,
             speech: protocol.serves_speech().then_some(model.speech).flatten(),
             thinking: model.thinking_for(protocol),
+            review_effort_support: model.review_effort_support(protocol),
             status: model.status.clone(),
             release_date: model.release_date.clone(),
             pricing: model.pricing.clone(),
@@ -204,6 +210,7 @@ impl CatalogLookup {
                 .map(|model| model.max_output),
         );
         let thinking = consensus_thinking(candidates, protocol);
+        let review_effort_support = consensus_review_effort_support(candidates, protocol);
         let speech = protocol
             .serves_speech()
             .then(|| strict_majority(candidates.iter().map(|model| model.speech)))
@@ -228,6 +235,7 @@ impl CatalogLookup {
             tools,
             speech,
             thinking,
+            review_effort_support,
             status,
             release_date,
             pricing,
@@ -510,6 +518,34 @@ fn consensus_thinking(
         },
     );
     Some(Thinking { levels })
+}
+
+/// Resolves what the reasoning candidates agree on for review effort support.
+///
+/// A strict majority must agree on `ExplicitNone`, `Declared`, or
+/// `Unspecified`; a split falls back to `Unspecified` so review omits the
+/// reasoning field rather than sending a value the Model may reject.
+fn consensus_review_effort_support(
+    candidates: &[&CatalogModel],
+    protocol: ProviderProtocol,
+) -> ReviewEffortSupport {
+    if protocol == ProviderProtocol::AnthropicMessages {
+        return ReviewEffortSupport::Unspecified;
+    }
+    let reasoning: Vec<&CatalogModel> = candidates
+        .iter()
+        .copied()
+        .filter(|model| model.reasoning)
+        .collect();
+    if reasoning.is_empty() {
+        return ReviewEffortSupport::Unspecified;
+    }
+    strict_majority(
+        reasoning
+            .into_iter()
+            .map(|model| model.review_effort_support(protocol)),
+    )
+    .unwrap_or(ReviewEffortSupport::Unspecified)
 }
 
 /// Returns the one value every input carries, or `None` when any differs.

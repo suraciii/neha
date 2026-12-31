@@ -20,7 +20,7 @@ use neha::model::{
     CARTESIA_DEFAULT_MODEL, CARTESIA_VENDOR, SpeechRole, realtime_dialog_kind_for_name,
     speech_role_for_listing_type, speech_role_for_name,
 };
-use neha::surface::{ProviderProtocol, Thinking, ThinkingApi, ThinkingLevel};
+use neha::surface::{ProviderProtocol, ReviewEffortSupport, Thinking, ThinkingApi, ThinkingLevel};
 use neha::usage::{ModelPricing, RealtimePricing, TierPricing, usd_f64_to_micro_usd};
 use neha_net::net::SecurityPolicy;
 use reqwest::StatusCode;
@@ -1493,6 +1493,50 @@ impl CatalogModel {
     #[must_use]
     pub fn thinking_for(&self, protocol: ProviderProtocol) -> Option<Thinking> {
         thinking_mapping(self.reasoning, &self.reasoning_options, protocol)
+    }
+
+    /// Returns what this catalog entry declares for Auto review's cheapest
+    /// effort control.
+    ///
+    /// `Thinking::defaults` and an `Off` entry with no API value mean "send no
+    /// reasoning control", never "the Model accepts OpenAI's `none` effort".
+    /// Only an explicit `effort` value list naming `none` authorizes sending
+    /// `"none"`; a reasoning Model with no effort values at all is left
+    /// unspecified so review omits the field instead of guessing.
+    #[must_use]
+    pub fn review_effort_support(&self, protocol: ProviderProtocol) -> ReviewEffortSupport {
+        if protocol == ProviderProtocol::AnthropicMessages {
+            return ReviewEffortSupport::Unspecified;
+        }
+        if !self.reasoning {
+            // A custom mapping on a non-reasoning catalog Model still names
+            // concrete levels; `review_thinking` handles `thinking: None`
+            // before consulting this support value.
+            return ReviewEffortSupport::Declared;
+        }
+        let mut explicit_none = false;
+        let mut declared_effort = false;
+        for option in &self.reasoning_options {
+            if option.kind != "effort" {
+                continue;
+            }
+            for value in &option.values {
+                match value.as_str() {
+                    "none" => explicit_none = true,
+                    "minimal" | "low" | "medium" | "high" | "max" | "xhigh" => {
+                        declared_effort = true;
+                    }
+                    _ => {}
+                }
+            }
+        }
+        if explicit_none {
+            ReviewEffortSupport::ExplicitNone
+        } else if declared_effort {
+            ReviewEffortSupport::Declared
+        } else {
+            ReviewEffortSupport::Unspecified
+        }
     }
 
     /// Builds a speech-only catalog entry with the shipped defaults.

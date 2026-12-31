@@ -2292,6 +2292,7 @@ impl BotModelPort for PlaneModel {
                 store: plane.store.as_ref(),
                 identity: &plane.identity,
                 deployment: plane.delegated_models(),
+                catalog: Some(plane.catalog.as_ref()),
             }
             .resolve(acting)
             .await
@@ -2311,8 +2312,7 @@ impl BotModelPort for PlaneModel {
     ) -> BoxFuture<'a, Result<String, ReviewFailureKind>> {
         Box::pin(async move {
             let provider = target.provider.id.to_string();
-            let thinking =
-                neha::surface::review_thinking(target.protocol, target.model.thinking.as_ref());
+            let thinking = &target.review_thinking;
             let max_output = max_output.max(if thinking.thinking_required {
                 MAX_REVIEW_OUTPUT_THINKING
             } else {
@@ -2357,6 +2357,12 @@ impl BotModelPort for PlaneModel {
                 Ok(reply) => Ok(reply.text),
                 Err(error) => {
                     let failure = classify_review_model_error(&error);
+                    // A Pod handoff aborts the in-flight call cleanly; the
+                    // approval path treats it as a drain, not a reviewer
+                    // failure, so do not emit a failed-review warning.
+                    if draining().is_err() {
+                        return Err(failure);
+                    }
                     let latency_ms =
                         u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
                     tracing::warn!(
@@ -2452,6 +2458,7 @@ pub(crate) struct ReviewSource<'a> {
     pub(crate) store: &'a ProjectedStore,
     pub(crate) identity: &'a crate::identity::Identity,
     pub(crate) deployment: Option<(Id, &'a Arc<dyn crate::seam::DelegatedModels>)>,
+    pub(crate) catalog: Option<&'a crate::catalog::CatalogStore>,
 }
 
 /// One candidate resolved from Space state or the Deployment catalog.
@@ -2552,11 +2559,15 @@ impl<'a> ReviewSource<'a> {
                 return None;
             }
             let protocol = parse_protocol(&runtime.provider)?;
+            let review_thinking = self
+                .review_thinking_for(&runtime.model, &runtime.provider, protocol)
+                .await;
             return Some(ReviewTarget {
                 model: runtime.model,
                 provider: runtime.provider,
                 api_key: runtime.api_key,
                 protocol,
+                review_thinking,
                 source: selection.source,
             });
         }
@@ -2565,13 +2576,46 @@ impl<'a> ReviewSource<'a> {
             .provider_key(selection.provider.id)
             .await
             .ok()?;
+        let review_thinking = self
+            .review_thinking_for(&selection.model, &selection.provider, selection.protocol)
+            .await;
         Some(ReviewTarget {
             model: selection.model.clone(),
             provider: selection.provider.clone(),
             api_key,
             protocol: selection.protocol,
+            review_thinking,
             source: selection.source,
         })
+    }
+
+    /// Resolves Auto review's cheapest reasoning control from the Model's
+    /// mapping and what the catalog explicitly declares.
+    async fn review_thinking_for(
+        &self,
+        model: &ModelView,
+        provider: &ProviderView,
+        protocol: ProviderProtocol,
+    ) -> neha::surface::ReviewThinking {
+        let support = match self.catalog {
+            Some(catalog_store) => match catalog_store.catalog().await {
+                Ok(catalog) => catalog
+                    .lookup_model(
+                        provider
+                            .vendor
+                            .as_deref()
+                            .or(provider.metadata_vendor.as_deref()),
+                        &model.name,
+                        protocol,
+                    )
+                    .map_or(neha::surface::ReviewEffortSupport::Declared, |lookup| {
+                        lookup.review_effort_support
+                    }),
+                Err(_) => neha::surface::ReviewEffortSupport::Declared,
+            },
+            None => neha::surface::ReviewEffortSupport::Declared,
+        };
+        neha::surface::review_thinking(protocol, model.thinking.as_ref(), support)
     }
 
     /// Finishes one selection with its resolved source and callable target.

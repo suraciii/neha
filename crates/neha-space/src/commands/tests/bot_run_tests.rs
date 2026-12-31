@@ -5861,6 +5861,7 @@ mod resolution {
             store: space.plane.store.as_ref(),
             identity: &space.plane.identity,
             deployment,
+            catalog: Some(space.plane.catalog.as_ref()),
         }
         .resolve(acting)
         .await
