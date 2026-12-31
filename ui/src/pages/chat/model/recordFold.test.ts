@@ -1238,6 +1238,28 @@ describe("Outgoing draft approvals", () => {
     expect(world.noteApprovalWait).toHaveBeenCalledWith("r1", "act1");
   });
 
+  it("attributes a live 1:1 rule card to its automation run without waiting for a reload", () => {
+    const registry = createRunRegistry();
+    registry.noteRun("r1", "h1", "b1");
+    registry.noteRunContext?.("r1", "automation", false);
+    const world = draftHost();
+    world.host.registry = registry;
+
+    handleRecordEvent(world.host, requestedEvent());
+    expect(world.state.approvals[0]?.review_context).toBe("automation");
+  });
+
+  it("does not attribute a live rule card to external content alone", () => {
+    const registry = createRunRegistry();
+    registry.noteRun("r1", "h1", "b1");
+    registry.noteRunContext?.("r1", "user", true);
+    const world = draftHost();
+    world.host.registry = registry;
+
+    handleRecordEvent(world.host, requestedEvent());
+    expect(world.state.approvals[0]?.review_context).toBeUndefined();
+  });
+
   it("folds a version 2 requested draft and freezes the final decided values", () => {
     const world = draftHost();
     handleRecordEvent(world.host, requestedEvent());

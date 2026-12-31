@@ -479,12 +479,40 @@ fn process_write_branch_matches_the_owner_schedule_rules() {
                 .execution_policy = Some(LocalExecutionPolicy::Allow);
         }
         panel.set_mode(ApprovalMode::Auto);
-        let card = match panel.plan(neha_loop::tools::PROCESS_WRITE, write.clone()) {
-            ApprovalPlan::Wait(card) => card,
-            _ => panic!("Auto schedule process_write must be reviewable"),
-        };
-        assert_eq!(card.reason, ApprovalReason::Rule);
-        assert!(card.auto_review);
+        assert!(
+            matches!(
+                panel.plan(neha_loop::tools::PROCESS_WRITE, write.clone()),
+                ApprovalPlan::Allow(_)
+            ),
+            "Auto review runs a clean Run directly schedule process_write silently too"
+        );
+        for policy in [
+            LocalExecutionPolicy::AskFirst,
+            LocalExecutionPolicy::AskEvery,
+        ] {
+            {
+                let mut state = panel.space.state.write().expect("the Space state");
+                state
+                    .computers
+                    .get_mut(&panel.computer)
+                    .expect("the Computer")
+                    .execution_policy = Some(policy);
+            }
+            let card = match panel.plan(neha_loop::tools::PROCESS_WRITE, write.clone()) {
+                ApprovalPlan::Wait(card) => card,
+                _ => panic!("Auto schedule process_write must be reviewable under {policy:?}"),
+            };
+            assert_eq!(card.reason, ApprovalReason::Rule);
+            assert!(card.auto_review);
+        }
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state
+                .computers
+                .get_mut(&panel.computer)
+                .expect("the Computer")
+                .execution_policy = Some(LocalExecutionPolicy::Allow);
+        }
         panel.set_mode(ApprovalMode::NeverAsk);
         assert!(matches!(
             panel.plan(neha_loop::tools::PROCESS_WRITE, write.clone()),
@@ -851,6 +879,172 @@ fn add_read_only_script(panel: &Panel) -> Id {
         .skills
         .push(skill_id);
     skill_id
+}
+
+#[test]
+fn owner_schedule_matrix_matches_modes_and_machine_policies() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let panel = local_panel(LocalExecutionPolicy::Allow).await;
+        panel.make_owner_schedule(LocalExecutionPolicy::Allow);
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            state
+                .first_use_allowed
+                .insert((panel.bot.id, panel.bot.owner, panel.computer));
+        }
+        let write = json!({"session": "s1", "input": "y\n"});
+        for mode in [
+            ApprovalMode::Standard,
+            ApprovalMode::Auto,
+            ApprovalMode::NeverAsk,
+        ] {
+            panel.set_mode(mode);
+            for policy in [
+                LocalExecutionPolicy::Allow,
+                LocalExecutionPolicy::AskFirst,
+                LocalExecutionPolicy::AskEvery,
+            ] {
+                {
+                    let mut state = panel.space.state.write().expect("the Space state");
+                    state
+                        .computers
+                        .get_mut(&panel.computer)
+                        .expect("the Computer")
+                        .execution_policy = Some(policy);
+                }
+                let mutation = panel.plan(neha_loop::tools::SHELL, shell("mkdir build"));
+                let read = panel.plan(neha_loop::tools::SHELL, shell("ls"));
+                let process = panel.plan(neha_loop::tools::PROCESS_WRITE, write.clone());
+                match (mode, policy) {
+                    (_, LocalExecutionPolicy::Allow) => {
+                        assert!(
+                            matches!(mutation, ApprovalPlan::Allow(_)),
+                            "{mode:?}/{policy:?}: a clean Run directly schedule mutation runs silently"
+                        );
+                        assert!(
+                            matches!(read, ApprovalPlan::Allow(_)),
+                            "{mode:?}/{policy:?}: a read runs silently"
+                        );
+                        assert!(
+                            matches!(process, ApprovalPlan::Allow(_)),
+                            "{mode:?}/{policy:?}: a clean Run directly process write runs silently"
+                        );
+                    }
+                    (
+                        ApprovalMode::Auto,
+                        LocalExecutionPolicy::AskFirst | LocalExecutionPolicy::AskEvery,
+                    ) => {
+                        let card = match mutation {
+                            ApprovalPlan::Wait(card) => card,
+                            _ => panic!("Auto review asks the reviewer under {policy:?}"),
+                        };
+                        assert_eq!(card.reason, ApprovalReason::Rule);
+                        assert!(card.auto_review);
+                        assert!(!card.review_only);
+                        assert!(
+                            matches!(read, ApprovalPlan::Allow(_)),
+                            "Auto review leaves a read-only shell command card-free"
+                        );
+                        let card = match process {
+                            ApprovalPlan::Wait(card) => card,
+                            _ => panic!("Auto review asks the reviewer for process_write"),
+                        };
+                        assert_eq!(card.reason, ApprovalReason::Rule);
+                        assert!(card.auto_review);
+                    }
+                    (
+                        ApprovalMode::Standard | ApprovalMode::NeverAsk,
+                        LocalExecutionPolicy::AskFirst | LocalExecutionPolicy::AskEvery,
+                    ) => {
+                        let card = match mutation {
+                            ApprovalPlan::Wait(card) => card,
+                            _ => panic!("{mode:?}/{policy:?}: a mutation must ask"),
+                        };
+                        assert_eq!(card.reason, ApprovalReason::Rule);
+                        assert!(!card.auto_review);
+                        assert!(!matches!(
+                            card.lasting_scope,
+                            Some(ApprovalScope::LocalComputer { .. })
+                        ));
+                        let card = match read {
+                            ApprovalPlan::Wait(card) => card,
+                            _ => panic!("{mode:?}/{policy:?}: a read must ask without a shortcut"),
+                        };
+                        assert_eq!(card.reason, ApprovalReason::Rule);
+                        assert!(!card.auto_review);
+                        let card = match process {
+                            ApprovalPlan::Wait(card) => card,
+                            _ => panic!("{mode:?}/{policy:?}: a process write must ask"),
+                        };
+                        assert_eq!(card.reason, ApprovalReason::Rule);
+                        assert!(!card.auto_review);
+                    }
+                    (_, LocalExecutionPolicy::Disabled) => unreachable!("not iterated"),
+                }
+            }
+        }
+
+        // Bob's hourly inspection on pluto (Run directly, clean) runs with no
+        // card and no review call in every mode.
+        for mode in [
+            ApprovalMode::Standard,
+            ApprovalMode::Auto,
+            ApprovalMode::NeverAsk,
+        ] {
+            panel.set_mode(mode);
+            {
+                let mut state = panel.space.state.write().expect("the Space state");
+                state
+                    .computers
+                    .get_mut(&panel.computer)
+                    .expect("the Computer")
+                    .execution_policy = Some(LocalExecutionPolicy::Allow);
+            }
+            for (tool, arguments) in [
+                (neha_loop::tools::SHELL, shell("nohup bash /tmp/inspect.sh")),
+                (neha_loop::tools::PROCESS_WRITE, write.clone()),
+                (neha_loop::tools::READ_FILE, json!({"path": "a.txt"})),
+            ] {
+                assert!(
+                    matches!(panel.plan(tool, arguments), ApprovalPlan::Allow(_)),
+                    "{mode:?} must run Bob's clean inspection silently"
+                );
+            }
+        }
+
+        // Reading external content turns the Auto review inspection into a
+        // fail-closed reviewer card; a proven read-only command stays direct.
+        panel.set_mode(ApprovalMode::Auto);
+        {
+            let mut state = panel.space.state.write().expect("the Space state");
+            let run = state.runs.get_mut(&panel.run.id).expect("the Run");
+            run.external_taint = Some(true);
+            run.tainted = Some(true);
+        }
+        match panel.plan(neha_loop::tools::SHELL, shell("mkdir build")) {
+            ApprovalPlan::Wait(card) => {
+                assert_eq!(card.reason, ApprovalReason::Review);
+                assert!(card.auto_review);
+                assert!(
+                    !card.review_only,
+                    "a tainted Schedule falls back to a human card, never a silent allow"
+                );
+                assert!(card.lasting_scope.is_none());
+            }
+            _ => panic!("an externally tainted Auto review schedule must ask the reviewer"),
+        }
+        assert!(
+            matches!(
+                panel.plan(neha_loop::tools::SHELL, shell("ls")),
+                ApprovalPlan::Allow(_)
+            ),
+            "a proven read-only command stays direct after external content"
+        );
+    });
 }
 
 #[test]

@@ -889,24 +889,24 @@ fn run_max_actions_rejects_out_of_range_values_and_names_the_key() {
 }
 
 #[test]
-fn approval_review_defaults_to_no_model_and_ten_seconds() {
+fn approval_review_defaults_to_no_model_and_twenty_seconds() {
     let dir = tempfile::tempdir().unwrap();
     let home = Home::open(dir.path()).unwrap();
 
     let config = load_without_env(&home).unwrap();
 
     assert_eq!(config.approvals.review_model, None);
-    assert_eq!(config.approvals.review_timeout, Duration::from_secs(10));
+    assert_eq!(config.approvals.review_timeout, Duration::from_secs(20));
     assert_eq!(
         config
             .runtime(DeploymentPolicy::default())
             .approvals
             .review_timeout,
-        Duration::from_secs(10)
+        Duration::from_secs(20)
     );
     assert_eq!(
         ApprovalsConfig::default().review_timeout,
-        Duration::from_secs(10)
+        Duration::from_secs(20)
     );
 }
 
@@ -929,7 +929,7 @@ fn approval_review_accepts_a_model_and_a_bounded_timeout() {
         Some("review-model")
     );
     assert_eq!(runtime.approvals.review_timeout, Duration::from_secs(2));
-    for (text, seconds) in [("1s", 1), ("30s", 30), ("10 sec", 10)] {
+    for (text, seconds) in [("1s", 1), ("30s", 30), ("60s", 60), ("20 sec", 20)] {
         let (_dir, home) = home_with(&format!("[approvals]\nreview_timeout = \"{text}\"\n"));
         assert_eq!(
             load_without_env(&home).unwrap().approvals.review_timeout,
@@ -941,12 +941,12 @@ fn approval_review_accepts_a_model_and_a_bounded_timeout() {
 
 #[test]
 fn approval_review_rejects_invalid_values_and_wrong_types() {
-    for text in ["0s", "31s", "1m", "1.5s", "-1s", "soon"] {
+    for text in ["0s", "61s", "1m", "1.5s", "-1s", "soon"] {
         let (_dir, home) = home_with(&format!("[approvals]\nreview_timeout = \"{text}\"\n"));
         let error = load_without_env(&home).unwrap_err();
         assert!(
             error.to_string().contains(
-                "approvals.review_timeout must be a duration from 1 second to 30 seconds"
+                "approvals.review_timeout must be a duration from 1 second to 60 seconds"
             ),
             "{text:?}: {error}"
         );

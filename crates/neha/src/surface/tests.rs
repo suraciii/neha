@@ -4,9 +4,9 @@ use super::{
     BotTemplatePublish, BotTemplateRevoke, BotTemplateStatus, BotUpdate, CatCoatsId, CatEarsId,
     ClientFrame, CommandCall, GrokbotGaze, GrokbotShape, GummyMaterial, MIN_PROTOCOL_VERSION,
     McpAdd, MessageSend, PROTOCOL_VERSION, PixelGuildCompanion, PixelGuildVariant,
-    ProviderProtocol, QuestionAnswer, ServerFrame, SpaceLimitPatch, SpaceLimitsUpdate, Thinking,
-    ThinkingApi, ThinkingLevel, ThinkingOption, VaultSecret, VaultSet, VaultSubmission,
-    VaultUpdate, parse_client_frame, protocol_version_supported,
+    ProviderProtocol, QuestionAnswer, ReviewEffortSupport, ServerFrame, SpaceLimitPatch,
+    SpaceLimitsUpdate, Thinking, ThinkingApi, ThinkingLevel, ThinkingOption, VaultSecret, VaultSet,
+    VaultSubmission, VaultUpdate, parse_client_frame, protocol_version_supported, review_thinking,
 };
 use crate::id::Id;
 use crate::record::QuestionFieldAnswer;
@@ -1040,6 +1040,107 @@ fn the_default_mapping_names_the_value_each_level_sends() {
         None,
         "a level outside the restriction is not offered"
     );
+}
+
+#[test]
+fn review_thinking_picks_the_cheapest_control_from_the_mapping() {
+    let openai = Thinking::defaults(ProviderProtocol::OpenAiResponses);
+    let resolved = review_thinking(
+        ProviderProtocol::OpenAiResponses,
+        Some(&openai),
+        ReviewEffortSupport::ExplicitNone,
+    );
+    assert_eq!(resolved.effort.as_deref(), Some("none"));
+    assert_eq!(resolved.label, "none");
+    assert!(!resolved.thinking_required);
+
+    let anthropic = Thinking::defaults(ProviderProtocol::AnthropicMessages);
+    let resolved = review_thinking(
+        ProviderProtocol::AnthropicMessages,
+        Some(&anthropic),
+        ReviewEffortSupport::ExplicitNone,
+    );
+    assert_eq!(resolved.effort, None);
+    assert_eq!(resolved.label, "off");
+    assert!(!resolved.thinking_required);
+
+    let resolved = review_thinking(
+        ProviderProtocol::ChatCompletions,
+        None,
+        ReviewEffortSupport::Declared,
+    );
+    assert_eq!(resolved.effort, None);
+    assert_eq!(resolved.label, "none");
+    assert!(!resolved.thinking_required);
+
+    // A catalog Model without an explicit `"none"` effort sends its lowest
+    // declared non-Off level and reserves room for reasoning tokens.
+    let resolved = review_thinking(
+        ProviderProtocol::OpenAiResponses,
+        Some(&openai),
+        ReviewEffortSupport::Declared,
+    );
+    assert_eq!(resolved.effort.as_deref(), Some("minimal"));
+    assert_eq!(resolved.label, "minimal");
+    assert!(resolved.thinking_required);
+
+    // A reasoning Model whose catalog entry declares no effort values omits
+    // the field rather than sending an unverified `"none"` or `"minimal"`.
+    let resolved = review_thinking(
+        ProviderProtocol::ChatCompletions,
+        Some(&openai),
+        ReviewEffortSupport::Unspecified,
+    );
+    assert_eq!(resolved.effort, None);
+    assert_eq!(resolved.label, "none");
+    assert!(resolved.thinking_required);
+
+    let forced = Thinking {
+        levels: vec![
+            ThinkingOption {
+                level: ThinkingLevel::High,
+                api: Some(ThinkingApi::Text("high".to_owned())),
+            },
+            ThinkingOption {
+                level: ThinkingLevel::Low,
+                api: Some(ThinkingApi::Text("low".to_owned())),
+            },
+        ],
+    };
+    let resolved = review_thinking(
+        ProviderProtocol::ChatCompletions,
+        Some(&forced),
+        ReviewEffortSupport::Declared,
+    );
+    assert_eq!(resolved.effort.as_deref(), Some("low"));
+    assert_eq!(resolved.label, "low");
+    assert!(resolved.thinking_required);
+
+    // Explicit none support still respects a custom mapping that does not
+    // offer `Off`: the cheapest offered level is used instead.
+    let resolved = review_thinking(
+        ProviderProtocol::ChatCompletions,
+        Some(&forced),
+        ReviewEffortSupport::ExplicitNone,
+    );
+    assert_eq!(resolved.effort.as_deref(), Some("low"));
+    assert!(resolved.thinking_required);
+
+    // A mapping with no non-Off level omits reasoning control but keeps the
+    // wider budget, because the Model is still a reasoning Model.
+    let off_only = Thinking {
+        levels: vec![ThinkingOption {
+            level: ThinkingLevel::Off,
+            api: None,
+        }],
+    };
+    let resolved = review_thinking(
+        ProviderProtocol::ChatCompletions,
+        Some(&off_only),
+        ReviewEffortSupport::Declared,
+    );
+    assert_eq!(resolved.effort, None);
+    assert!(resolved.thinking_required);
 }
 
 #[test]

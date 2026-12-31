@@ -103,6 +103,29 @@ pub fn review_context_for_run_with_taint(
     }
 }
 
+/// Whether an Approval card carries a `review_context` projection.
+///
+/// Every `Review` card does. A `Rule` card with no rule is a deterministic
+/// gate that names no user rule (an owner Schedule, a Watcher, a Skill, or a
+/// machine policy); an unattended origin still carries its review context so
+/// the card can say what triggered it instead of claiming a user rule asked.
+pub(super) fn approval_projects_review_context(
+    reason: ApprovalReason,
+    rule: Option<Id>,
+    origin: RunOrigin,
+) -> bool {
+    reason == ApprovalReason::Review
+        || (reason == ApprovalReason::Rule
+            && rule.is_none()
+            && matches!(
+                origin,
+                RunOrigin::Automation
+                    | RunOrigin::ProcessEvent
+                    | RunOrigin::Subagent
+                    | RunOrigin::SubagentDelivery
+            ))
+}
+
 /// Checks whether a Run already shows external taint during replay, including
 /// mid-run external reads recorded in `run.actions`.
 fn run_has_mid_run_external_taint<S: StateAccess>(state: &S, run: &RunView) -> bool {
@@ -180,7 +203,7 @@ where
     if cold.approvals().any(|view| view.approval == data.approval) {
         return Err("an approval is recorded once".to_owned());
     }
-    let review_context = (data.reason == ApprovalReason::Review)
+    let review_context = approval_projects_review_context(data.reason, data.rule, run.origin)
         .then(|| {
             let external = run_has_mid_run_external_taint(state, &run);
             review_context_for_run_with_taint(run.origin, external)
@@ -1110,8 +1133,8 @@ impl State {
     /// this projection, so no command path leaks a hidden path.
     pub fn approval_for_viewer(&self, view: &ApprovalView, account: Id) -> ApprovalView {
         let mut visible = view.clone();
-        if visible.reason == ApprovalReason::Review
-            && let Some(run) = self.runs.get(&view.run)
+        if let Some(run) = self.runs.get(&view.run)
+            && approval_projects_review_context(visible.reason, visible.rule, run.origin)
         {
             let external = run.external_taint == Some(true)
                 || crate::state::taint::run_external_tainted_hot(self, view.run);

@@ -20,7 +20,9 @@ use super::{
     thinking_mapping,
 };
 use neha::model::SpeechRole;
-use neha::surface::{ProviderProtocol, Thinking, ThinkingApi, ThinkingLevel};
+use neha::surface::{
+    ProviderProtocol, ReviewEffortSupport, Thinking, ThinkingApi, ThinkingLevel, review_thinking,
+};
 use neha::usage::ModelPricing;
 
 fn home() -> (tempfile::TempDir, PathBuf) {
@@ -256,6 +258,7 @@ async fn shipped_seed_invariants() {
 
     assert_shipped_seed_protocol_gate(&catalog);
     assert_shipped_seed_thinking_levels(&catalog);
+    assert_shipped_seed_review_thinking(&catalog);
     assert_shipped_seed_speech_defaults(&catalog);
     assert_shipped_seed_search_excludes_speech(&catalog);
     assert_shipped_seed_defaults_avoid_verticals(&catalog);
@@ -365,6 +368,77 @@ fn assert_shipped_seed_thinking_levels(catalog: &Catalog) {
     assert!(!pdf.reads_images);
     assert!(pdf.tool_call);
     assert!(openai.models["gpt-4.1"].reads_images);
+}
+
+fn assert_shipped_seed_review_thinking(catalog: &Catalog) {
+    let control = |vendor: &str, model: &str, protocol: ProviderProtocol| {
+        let lookup = catalog
+            .lookup_model(Some(vendor), model, protocol)
+            .unwrap_or_else(|| panic!("the shipped catalog names {vendor}/{model}"));
+        let resolved = review_thinking(
+            protocol,
+            lookup.thinking.as_ref(),
+            lookup.review_effort_support,
+        );
+        (lookup.review_effort_support, resolved)
+    };
+
+    let (support, resolved) = control("openai", "gpt-4o", ProviderProtocol::ChatCompletions);
+    assert_eq!(support, ReviewEffortSupport::Declared);
+    assert_eq!(resolved.effort, None);
+    assert!(!resolved.thinking_required);
+
+    let (support, resolved) = control("openai", "gpt-5-mini", ProviderProtocol::ChatCompletions);
+    assert_eq!(support, ReviewEffortSupport::Declared);
+    assert_eq!(resolved.effort.as_deref(), Some("minimal"));
+    assert!(resolved.thinking_required);
+
+    for protocol in [
+        ProviderProtocol::ChatCompletions,
+        ProviderProtocol::OpenAiResponses,
+    ] {
+        let (support, resolved) = control("openai", "gpt-5.4", protocol);
+        assert_eq!(support, ReviewEffortSupport::ExplicitNone);
+        assert_eq!(resolved.effort.as_deref(), Some("none"));
+        assert!(!resolved.thinking_required);
+    }
+
+    let (support, resolved) = control("openai", "o3", ProviderProtocol::ChatCompletions);
+    assert_eq!(support, ReviewEffortSupport::Declared);
+    assert_eq!(resolved.effort.as_deref(), Some("low"));
+    assert!(resolved.thinking_required);
+
+    let (support, resolved) = control("openai", "gpt-5-pro", ProviderProtocol::ChatCompletions);
+    assert_eq!(support, ReviewEffortSupport::Declared);
+    assert_eq!(resolved.effort.as_deref(), Some("high"));
+    assert!(resolved.thinking_required);
+
+    let (support, resolved) = control(
+        "deepseek",
+        "deepseek-v4-pro",
+        ProviderProtocol::ChatCompletions,
+    );
+    assert_eq!(support, ReviewEffortSupport::Declared);
+    assert_eq!(resolved.effort.as_deref(), Some("low"));
+    assert!(resolved.thinking_required);
+
+    let (_, resolved) = control(
+        "anthropic",
+        "claude-sonnet-4-6",
+        ProviderProtocol::AnthropicMessages,
+    );
+    assert_eq!(resolved.effort, None);
+    assert_eq!(resolved.label, "off");
+    assert!(!resolved.thinking_required);
+
+    let (support, resolved) = control(
+        "openrouter",
+        "deepseek/deepseek-r1-0528",
+        ProviderProtocol::ChatCompletions,
+    );
+    assert_eq!(support, ReviewEffortSupport::Unspecified);
+    assert_eq!(resolved.effort, None);
+    assert!(resolved.thinking_required);
 }
 
 #[test]

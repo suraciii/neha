@@ -28,6 +28,7 @@
 mod targets;
 
 use std::collections::{BTreeMap, HashSet};
+use std::time::Duration;
 
 use neha::id::Id;
 use neha::model::WebActivityRecord;
@@ -36,7 +37,7 @@ use neha::record::{
     RuleEffect, RunOrigin,
 };
 use neha::seq::Seq;
-use neha::surface::ProviderProtocol;
+use neha::surface::{ProviderProtocol, ReviewThinking};
 use neha_loop::LoopError;
 use serde_json::Value;
 
@@ -65,8 +66,11 @@ const MAX_ACTION_URLS: usize = 8;
 const MAX_URL_CHARS: usize = 200;
 /// The longest reason a review may show.
 const MAX_REASON_CHARS: usize = 160;
-/// The largest reply a review reads; the contract is one JSON line.
-const MAX_REVIEW_OUTPUT: u32 = 256;
+/// The largest reply a review reads when thinking is off or disabled.
+pub const MAX_REVIEW_OUTPUT: u32 = 512;
+/// The largest reply a review reads when the Model cannot turn thinking off,
+/// so its reasoning tokens and visible JSON share the budget.
+pub const MAX_REVIEW_OUTPUT_THINKING: u32 = 2048;
 /// The marker that replaces a sensitive value a review must not read.
 const REDACTED: &str = "[redacted]";
 /// Whether a non-empty outside-only target list turns a reviewer Allow into
@@ -208,6 +212,9 @@ pub struct ReviewTarget {
     pub provider: ProviderView,
     pub api_key: String,
     pub protocol: ProviderProtocol,
+    /// The cheapest reasoning control resolved from the catalog support and
+    /// the Model's mapping when the review target was built.
+    pub review_thinking: ReviewThinking,
     /// Where the choice came from.
     pub source: ReviewModelSource,
 }
@@ -257,6 +264,35 @@ pub enum ReviewDecision {
     /// The review could not reach a valid answer: timeout, Provider failure,
     /// missing context, or a reply that breaks the one-line JSON contract.
     Error,
+}
+
+/// Why one Auto review call could not produce a verdict.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ReviewFailureKind {
+    /// The call did not finish within the review timeout.
+    Timeout,
+    /// The Provider cut the reply at its output limit.
+    Truncated,
+    /// The Provider refused or failed the call.
+    ProviderError,
+    /// The reply was not one valid verdict object.
+    InvalidVerdict,
+    /// The review could not assemble its scrubbed context.
+    ContextError,
+}
+
+impl ReviewFailureKind {
+    /// Returns the stable wire name for diagnostics.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Timeout => "timeout",
+            Self::Truncated => "truncated",
+            Self::ProviderError => "provider_error",
+            Self::InvalidVerdict => "invalid_verdict",
+            Self::ContextError => "context_error",
+        }
+    }
 }
 
 impl ReviewDecision {
@@ -356,16 +392,31 @@ pub async fn review_call(
     server: Option<&str>,
     arguments: &Value,
 ) -> Result<ReviewDecision, LoopError> {
+    let clock = log.expiry().clock();
+    let started = clock.monotonic_now();
+    let thinking = &target.review_thinking;
+    let attempts = std::sync::atomic::AtomicU8::new(0);
+    let fail = |kind: ReviewFailureKind| {
+        log_review_failure(
+            target,
+            thinking,
+            clock.monotonic_now().saturating_duration_since(started),
+            kind,
+            attempts.load(std::sync::atomic::Ordering::Relaxed).max(1),
+            false,
+        );
+        ReviewDecision::Error
+    };
     // A Pod handing this Space to a new owner starts no review request: the
     // approval path stops cleanly and the new owner reviews the same call.
     if log.pod_draining() {
         return Err(LoopError::Draining);
     }
     let Some(scrubber) = scrubber else {
-        return Ok(ReviewDecision::Error);
+        return Ok(fail(ReviewFailureKind::ContextError));
     };
     let Some(context) = review_context(log).await else {
-        return Ok(ReviewDecision::Error);
+        return Ok(fail(ReviewFailureKind::ContextError));
     };
     // The owner's words are the full request (or Automation prompt) plus
     // every verified Steer and Question answer the User added, before the
@@ -389,7 +440,7 @@ pub async fn review_call(
             review_exceptions_body(&review_exceptions(&state, log.acting)),
             state.runs.get(&log.run).and_then(|run| run.locale.clone()),
         ),
-        Err(_) => return Ok(ReviewDecision::Error),
+        Err(_) => return Ok(fail(ReviewFailureKind::ContextError)),
     };
     // One Vault read scrubs every text the reviewer may see. The arguments
     // are scrubbed before outside-only targets are extracted: extraction
@@ -406,7 +457,7 @@ pub async fn review_call(
         ])
         .await
     else {
-        return Ok(ReviewDecision::Error);
+        return Ok(fail(ReviewFailureKind::ContextError));
     };
     let [
         message,
@@ -417,7 +468,7 @@ pub async fn review_call(
         exceptions_body,
     ] = texts.as_slice()
     else {
-        return Ok(ReviewDecision::Error);
+        return Ok(fail(ReviewFailureKind::ContextError));
     };
     // A deterministic auxiliary signal: targets this action names that appear
     // in content the Run read outside its Computer and nowhere in the owner's
@@ -439,10 +490,10 @@ pub async fn review_call(
         // A Vault value inside a target rewrites the serialized list; keep
         // only the targets scrubbing left unchanged.
         let Some(scrubbed) = scrubber.review_texts(vec![targets_json.clone()]).await else {
-            return Ok(ReviewDecision::Error);
+            return Ok(fail(ReviewFailureKind::ContextError));
         };
         let Some(scrubbed_targets) = scrubbed.first() else {
-            return Ok(ReviewDecision::Error);
+            return Ok(fail(ReviewFailureKind::ContextError));
         };
         if scrubbed_targets == &targets_json {
             targets
@@ -480,6 +531,11 @@ pub async fn review_call(
         exceptions_body,
     );
     let timeout = deps.plane.review_timeout;
+    let max_output = if thinking.thinking_required {
+        MAX_REVIEW_OUTPUT_THINKING
+    } else {
+        MAX_REVIEW_OUTPUT
+    };
     let review_meter = meter.map(|meter| {
         meter.for_review(
             target.provider.scope,
@@ -490,9 +546,9 @@ pub async fn review_call(
             target.model.pricing.clone(),
         )
     });
-    // The review is one Model attempt: a drain that began while the request
-    // was being built refuses it before the Provider call, and the approval
-    // path turns that refusal into a clean stop.
+    // A drain that began while the request was being built refuses the call
+    // before the Provider is reached, and the approval path turns that
+    // refusal into a clean stop. One malformed verdict may retry once.
     let runs = log.runs();
     let draining = || {
         if runs.draining() {
@@ -502,37 +558,95 @@ pub async fn review_call(
         }
     };
     let system_prompt = review_system_prompt(run_locale.as_deref());
-    let call = deps.model.review_chat(
-        target,
-        &system_prompt,
-        &request,
-        MAX_REVIEW_OUTPUT,
-        &draining,
-        review_meter
-            .as_deref()
-            .map(|meter| meter as &dyn neha_record::billing::UsageMeter),
-    );
-
     use neha::clock::ClockExt as _;
-    match deps.plane.clock().timeout(timeout, call).await {
-        Ok(Ok(text)) => {
-            let verdict = parse_verdict(&text);
-            if HARD_ASK_OUTSIDE_TARGETS && !targets.is_empty() && verdict.allows() {
-                Ok(ReviewDecision::Ask {
-                    reason: Some(
-                        "the action names a target that appears only in content the bot read"
-                            .to_owned(),
-                    ),
-                })
-            } else {
-                Ok(verdict)
-            }
+    let deadline = clock.monotonic_now() + timeout;
+    loop {
+        let attempt = attempts.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        let remaining = deadline.saturating_duration_since(clock.monotonic_now());
+        if remaining.is_zero() {
+            return Ok(fail(ReviewFailureKind::Timeout));
         }
-        // A drain that landed during the attempt is a handoff, not a reviewer
-        // failure: stop cleanly instead of asking through a card.
-        _ if log.pod_draining() => Err(LoopError::Draining),
-        _ => Ok(ReviewDecision::Error),
+        let call = deps.model.review_chat(
+            target,
+            log.run,
+            &system_prompt,
+            &request,
+            max_output,
+            &draining,
+            review_meter
+                .as_deref()
+                .map(|meter| meter as &dyn neha_record::billing::UsageMeter),
+        );
+        match deps.plane.clock().timeout(remaining, call).await {
+            Ok(Ok(text)) => {
+                let verdict = parse_verdict(&text);
+                if verdict == ReviewDecision::Error {
+                    // Only a malformed verdict retries once, and only when
+                    // at least 4s of the review budget remains. Timeouts,
+                    // auth failures, and rate limits never retry.
+                    if attempt == 1
+                        && deadline.saturating_duration_since(clock.monotonic_now())
+                            >= Duration::from_secs(4)
+                        && !log.pod_draining()
+                    {
+                        log_review_failure(
+                            target,
+                            thinking,
+                            clock.monotonic_now().saturating_duration_since(started),
+                            ReviewFailureKind::InvalidVerdict,
+                            attempt,
+                            true,
+                        );
+                        continue;
+                    }
+                    return Ok(fail(ReviewFailureKind::InvalidVerdict));
+                }
+                if HARD_ASK_OUTSIDE_TARGETS && !targets.is_empty() && verdict.allows() {
+                    return Ok(ReviewDecision::Ask {
+                        reason: Some(
+                            "the action names a target that appears only in content the bot read"
+                                .to_owned(),
+                        ),
+                    });
+                }
+                return Ok(verdict);
+            }
+            // A drain that landed during the attempt is a handoff, not a
+            // reviewer failure: stop cleanly instead of asking through a card.
+            Ok(Err(_)) if log.pod_draining() => return Err(LoopError::Draining),
+            // The model port already logged the provider-side failure with
+            // its own latency and failure kind.
+            Ok(Err(_)) => return Ok(ReviewDecision::Error),
+            Err(_) if log.pod_draining() => return Err(LoopError::Draining),
+            Err(_) => return Ok(fail(ReviewFailureKind::Timeout)),
+        }
     }
+}
+
+/// Logs one scrubbed Auto review failure without user text, action arguments,
+/// or the Model's reply.
+fn log_review_failure(
+    target: &ReviewTarget,
+    thinking: &neha::surface::ReviewThinking,
+    elapsed: Duration,
+    kind: ReviewFailureKind,
+    attempt: u8,
+    retrying: bool,
+) {
+    let latency_ms = u64::try_from(elapsed.as_millis()).unwrap_or(u64::MAX);
+    tracing::warn!(
+        target: "neha::auto_review",
+        event = "auto_review.failed",
+        model = %target.model.name,
+        provider = %target.provider.id,
+        source = target.source.as_str(),
+        thinking_level = thinking.label,
+        latency_ms,
+        failure_kind = kind.as_str(),
+        attempt = attempt,
+        retrying = retrying,
+        "Auto review did not produce a verdict"
+    );
 }
 
 /// Extracts outside-only targets from arguments the Vault has already
@@ -1614,39 +1728,28 @@ fn fence_for(message: &str) -> usize {
 
 /// Reads one review reply.
 ///
-/// A reply that is not one contracted JSON object is an error. A well-formed
-/// object whose decision is any string other than `allow` asks the User,
-/// keeping the reviewer's sentence, so an unfamiliar refusal word never widens
-/// an approval. An `allow` without a reason is malformed and never allows.
+/// A reply may carry leading and trailing whitespace, one layer of a
+/// ```` ```json ```` code fence, and multiline JSON. It must still be exactly
+/// one top-level JSON object with no prose around it, no duplicate keys, and
+/// only the `decision` and `reason` fields. A well-formed object whose
+/// decision is any string other than `allow` asks the User, keeping the
+/// reviewer's sentence, so an unfamiliar refusal word never widens an
+/// approval. An `allow` without a reason is malformed and never allows.
 pub fn parse_verdict(text: &str) -> ReviewDecision {
     let trimmed = text.trim();
-    // The contract is one complete JSON object and nothing else. A reply with
-    // prose, two objects, or an object embedded in a sentence is an error.
-    if trimmed.lines().count() != 1
-        || trimmed.matches("\"decision\"").count() != 1
-        || trimmed.matches("\"reason\"").count() != 1
-    {
-        return ReviewDecision::Error;
-    }
-    let Some(parsed) = serde_json::from_str::<Value>(trimmed).ok() else {
+    let Some(body) = strip_verdict_fence(trimmed) else {
         return ReviewDecision::Error;
     };
-    let Some(object) = parsed.as_object() else {
+    let Ok(fields) = serde_json::from_str::<VerdictFields>(body) else {
         return ReviewDecision::Error;
     };
-    if object.len() > 2
-        || object
-            .keys()
-            .any(|key| key != "decision" && key != "reason")
-    {
-        return ReviewDecision::Error;
-    }
-    let reason = object
-        .get("reason")
+    let reason = fields
+        .reason
+        .as_ref()
         .and_then(Value::as_str)
         .map(clean_reason)
         .filter(|reason| !reason.is_empty());
-    match object.get("decision").and_then(Value::as_str) {
+    match fields.decision.as_ref().and_then(Value::as_str) {
         // Both answers carry the reviewer's sentence: a bare allow is not the
         // contracted answer and may not widen an approval.
         Some("allow") => {
@@ -1661,6 +1764,79 @@ pub fn parse_verdict(text: &str) -> ReviewDecision {
         Some(_) => ReviewDecision::Ask { reason },
         None => ReviewDecision::Error,
     }
+}
+
+/// The two fields one verdict object may hold, rejecting duplicate top-level
+/// keys and unknown fields while parsing.
+struct VerdictFields {
+    decision: Option<Value>,
+    reason: Option<Value>,
+}
+
+impl<'de> serde::Deserialize<'de> for VerdictFields {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct VerdictVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for VerdictVisitor {
+            type Value = VerdictFields;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("one JSON object with decision and reason")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut decision = None;
+                let mut reason = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "decision" => {
+                            if decision.is_some() {
+                                return Err(serde::de::Error::custom("duplicate decision key"));
+                            }
+                            decision = Some(map.next_value::<Value>()?);
+                        }
+                        "reason" => {
+                            if reason.is_some() {
+                                return Err(serde::de::Error::custom("duplicate reason key"));
+                            }
+                            reason = Some(map.next_value::<Value>()?);
+                        }
+                        _ => return Err(serde::de::Error::custom("unknown verdict field")),
+                    }
+                }
+                Ok(VerdictFields { decision, reason })
+            }
+        }
+
+        deserializer.deserialize_map(VerdictVisitor)
+    }
+}
+
+/// Removes at most one outer ```` ```json ```` fence. A reply without a
+/// leading fence is returned unchanged so the JSON parser rejects prose,
+/// multiple objects, and embedded fences.
+fn strip_verdict_fence(text: &str) -> Option<&str> {
+    let Some(rest) = text.strip_prefix("```") else {
+        return Some(text);
+    };
+    let newline = rest.find('\n')?;
+    let tag = rest[..newline].trim();
+    if !tag.is_empty() && !tag.eq_ignore_ascii_case("json") {
+        return None;
+    }
+    let after = &rest[newline + 1..];
+    let inner = after.trim_end().strip_suffix("```")?;
+    let inner = inner.trim();
+    if inner.starts_with("```") || inner.contains("```") {
+        return None;
+    }
+    Some(inner)
 }
 
 /// Returns one review sentence, single-line and bounded.
@@ -3368,19 +3544,84 @@ mod tests {
     }
 
     #[test]
-    fn a_review_reply_is_one_json_line_or_an_error() {
+    fn a_review_reply_is_one_json_object_with_optional_fence_and_multiline() {
         assert_eq!(
             parse_verdict("{\"decision\":\"allow\",\"reason\":\"fits the request\"}"),
             ReviewDecision::Allow
         );
-        // Prose around the object is not the contracted one-line answer.
+        assert_eq!(
+            parse_verdict(
+                "  \n{\n  \"decision\": \"allow\",\n  \"reason\": \"fits the request\"\n}\n  "
+            ),
+            ReviewDecision::Allow,
+            "whitespace and multiline formatting are tolerated"
+        );
+        assert_eq!(
+            parse_verdict(
+                "```json\n{\n  \"decision\": \"allow\",\n  \"reason\": \"fits the request\"\n}\n```"
+            ),
+            ReviewDecision::Allow,
+            "one outer json fence is tolerated"
+        );
+        assert_eq!(
+            parse_verdict(
+                "```json\n{\"decision\":\"ask\",\"reason\":\"  a\\nnew   project  \"}\n```"
+            ),
+            ReviewDecision::Ask {
+                reason: Some("a new project".to_owned())
+            }
+        );
+        // Prose around the object, multiple objects, duplicate keys, extra
+        // fields, nested fences, and non-json fences are all errors.
         assert_eq!(
             parse_verdict(
                 "here you go\n{\"decision\":\"ask\",\"reason\":\"  a\\nnew   project  \"}"
             ),
             ReviewDecision::Error
         );
-        for text in ["allow", "{\"decision\":\"allow\"}", "", "{\"decision\":"] {
+        assert_eq!(
+            parse_verdict("{\"decision\":\"ask\",\"reason\":\"ok\"} trailing"),
+            ReviewDecision::Error
+        );
+        assert_eq!(
+            parse_verdict(
+                "{\"decision\":\"ask\",\"reason\":\"one\"}{\"decision\":\"ask\",\"reason\":\"two\"}"
+            ),
+            ReviewDecision::Error
+        );
+        assert_eq!(
+            parse_verdict("{\"decision\":\"allow\",\"reason\":\"ok\",\"decision\":\"ask\"}"),
+            ReviewDecision::Error,
+            "a duplicate top-level key is malformed"
+        );
+        assert_eq!(
+            parse_verdict("{\"decision\":\"allow\",\"reason\":\"ok\",\"reason\":\"again\"}"),
+            ReviewDecision::Error,
+            "a duplicate reason key is malformed"
+        );
+        assert_eq!(
+            parse_verdict("{\"decision\":\"allow\",\"reason\":\"ok\",\"extra\":true}"),
+            ReviewDecision::Error
+        );
+        assert_eq!(
+            parse_verdict("```json\n{\"decision\":\"allow\",\"reason\":\"ok\"}\n```\nextra"),
+            ReviewDecision::Error
+        );
+        assert_eq!(
+            parse_verdict("```json\n```json\n{\"decision\":\"allow\",\"reason\":\"ok\"}\n```\n```"),
+            ReviewDecision::Error
+        );
+        assert_eq!(
+            parse_verdict("```python\n{\"decision\":\"allow\",\"reason\":\"ok\"}\n```"),
+            ReviewDecision::Error
+        );
+        for text in [
+            "allow",
+            "{\"decision\":\"allow\"}",
+            "{\"decision\":\"allow\",\"reason\":\"   \"}",
+            "",
+            "{\"decision\":",
+        ] {
             assert_eq!(parse_verdict(text), ReviewDecision::Error, "{text:?}");
         }
         assert_eq!(
@@ -3989,23 +4230,82 @@ mod proptests {
             prefix in "[a-zA-Z0-9][a-zA-Z0-9 :,.]{0,15}",
             reason in "[a-zA-Z0-9][a-zA-Z0-9 .,-]{0,31}",
             spaces in "[ \t]{1,6}",
+            indent in "[ \t]{0,4}",
+            blank in "\n{1,3}",
+            fence_tag in "[a-z]{1,6}"
+                .prop_filter("not json", |tag| !tag.eq_ignore_ascii_case("json")),
+            extra_field in "[a-z_]{1,8}"
+                .prop_filter("not decision or reason", |field| {
+                    *field != "decision" && *field != "reason"
+                }),
             other_decision in "[a-z]{1,12}".prop_filter("not allow", |s| s != "allow"),
         ) {
-            // Valid single-line JSON allow with non-empty reason is accepted.
+            // Valid single-line and multiline JSON, with or without one outer
+            // ```json fence, is accepted when the allow carries a reason.
             let valid_allow = format!("{{\"decision\":\"allow\",\"reason\":\"{reason}\"}}");
             prop_assert!(
                 matches!(parse_verdict(&valid_allow), ReviewDecision::Allow),
                 "expected Allow for valid reply"
             );
+            let multiline = format!(
+                "{{{indent}\n{indent}\"decision\": \"allow\",{blank}{indent}\"reason\": \"{reason}\"{indent}\n}}"
+            );
+            prop_assert!(
+                matches!(parse_verdict(&multiline), ReviewDecision::Allow),
+                "expected Allow for multiline reply: {:?}",
+                multiline
+            );
+            for fenced in [
+                format!("{blank}```json{blank}{multiline}{blank}```{blank}"),
+                format!("{blank}```{blank}{multiline}{blank}```{blank}"),
+            ] {
+                prop_assert!(
+                    matches!(parse_verdict(&fenced), ReviewDecision::Allow),
+                    "expected Allow for one fenced multiline reply: {:?}",
+                    fenced
+                );
+            }
 
-            // Prose prefix, multi-line reply, duplicate object, whitespace-only
-            // reason, or missing reason is malformed and never widens to Allow.
+            // Prose, multiple top-level objects, duplicate keys, unknown
+            // fields, nested or non-json fences, and an allow without a
+            // non-blank reason are malformed and never widen to Allow.
+            let duplicate_decision = [
+                format!(
+                    "{{\"decision\":\"ask\",\"decision\":\"allow\",\"reason\":\"{reason}\"}}"
+                ),
+                format!(
+                    "{{\"decision\":\"allow\",\"decision\":\"ask\",\"reason\":\"{reason}\"}}"
+                ),
+            ];
+            let duplicate_reason = format!(
+                "{{\"decision\":\"allow\",\"reason\":\"{reason}\",\"reason\":\"{reason}\"}}"
+            );
+            let unknown_field = format!(
+                "{{\"decision\":\"allow\",\"reason\":\"{reason}\",\"{extra_field}\":\"x\"}}"
+            );
+            let double_fence = format!(
+                "{blank}```json{blank}```json{blank}{valid_allow}{blank}```{blank}```{blank}"
+            );
+            let wrong_tag =
+                format!("{blank}```{fence_tag}{blank}{valid_allow}{blank}```{blank}");
+            let prose_before_fence =
+                format!("{prefix} {blank}```json{blank}{valid_allow}{blank}```{blank}");
+            let prose_after_fence =
+                format!("{blank}```json{blank}{valid_allow}{blank}```{blank}{prefix}");
             for bad in [
                 format!("{prefix} {valid_allow}"),
                 format!("{valid_allow}\n{prefix}"),
                 format!("{valid_allow}{valid_allow}"),
                 format!("{{\"decision\":\"allow\",\"reason\":\"{spaces}\"}}"),
                 "{\"decision\":\"allow\"}".to_owned(),
+                duplicate_decision[0].clone(),
+                duplicate_decision[1].clone(),
+                duplicate_reason,
+                unknown_field,
+                double_fence,
+                wrong_tag,
+                prose_before_fence,
+                prose_after_fence,
             ] {
                 prop_assert!(
                     matches!(parse_verdict(&bad), ReviewDecision::Error),

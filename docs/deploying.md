@@ -333,13 +333,13 @@ Auto review needs no `[approvals]` entry. A Space Admin or Owner chooses the Spa
 ```toml
 [approvals]
 review_model = "gpt-5-mini"
-review_timeout = "10s"
+review_timeout = "20s"
 ```
 
 | Key | Default | Allowed value | What it controls |
 | --- | --- | --- | --- |
 | `review_model` | none | 1 through 256 printable bytes | Model identifier, or a Provider's Model name, that Auto review uses as its config fallback |
-| `review_timeout` | `"10s"` | Duration from 1 through 30 seconds | How long one review call may take before the card asks |
+| `review_timeout` | `"20s"` | Duration from 1 through 60 seconds | How long one review call may take before the card asks |
 
 The Model must belong to a Space Provider. A Personal Model is never this fallback. Auto review resolves its Model in this order: the Space's review Model, `review_model`, the Space or deployment default Model, and the acting User's own Personal Model for that User's own Runs. A paused or disabled Provider or Model, a Model that cannot call tools, and another User's Personal Model are skipped at every step. An absent or unusable `review_model` does not refuse the start; the later choices still apply, and Auto review behaves as Standard only when no review Model resolves. [Approvals](approvals.md#auto-review) owns the behavior.
 

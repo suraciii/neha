@@ -60,10 +60,10 @@ pub use messaging::{
 pub use providers::{
     CatalogSearch, ModelDeclaration, ModelFieldSources, ModelOverrideField, ModelOverrides,
     ModelSet, ModelSetEnabled, ModelSource, ProviderAdd, ProviderConnect, ProviderDiscoveryMode,
-    ProviderEdit, ProviderPreview, ProviderProtocol, ProviderTest, SpeechFieldSource,
-    StoredWebSearchConfig, Thinking, ThinkingApi, ThinkingLevel, ThinkingLevelInput,
-    ThinkingOption, ThinkingOverride, WebSearchConfigView, WebSearchMode, WebSearchProviderKind,
-    WebSearchSettingsView, WebSearchTestResult,
+    ProviderEdit, ProviderPreview, ProviderProtocol, ProviderTest, ReviewEffortSupport,
+    ReviewThinking, SpeechFieldSource, StoredWebSearchConfig, Thinking, ThinkingApi, ThinkingLevel,
+    ThinkingLevelInput, ThinkingOption, ThinkingOverride, WebSearchConfigView, WebSearchMode,
+    WebSearchProviderKind, WebSearchSettingsView, WebSearchTestResult, review_thinking,
 };
 pub use runs::{
     ActionDetail, RunCreatedBot, RunItemDetail, RunItemDetailResult, RunItemTarget, RunList,

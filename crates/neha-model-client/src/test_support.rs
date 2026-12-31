@@ -1057,6 +1057,7 @@ mod tests {
             protocol,
             thinking: None,
             thinking_map: None,
+            explicit_reasoning_effort: None,
             continuation: None,
             allow_empty: false,
             cache_key: None,

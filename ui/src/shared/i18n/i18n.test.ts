@@ -621,6 +621,38 @@ describe("i18n", () => {
     }
   });
 
+  it("uses honest Auto review failure and rule-source copy in both locales", () => {
+    const english = catalogs["en-US"] as Record<string, string>;
+    const chinese = catalogs["zh-CN"] as Record<string, string>;
+    const copy: Record<string, [string, string]> = {
+      "chat.approval.reviewFailed": [
+        "自动审核未能完成，需要你确认这一步。",
+        "Auto review couldn't finish, so this step needs your confirmation.",
+      ],
+      "chat.approval.reason.scriptAsk": [
+        "这个技能要求每次运行前先确认。",
+        "This skill asks for confirmation before running.",
+      ],
+      "chat.approval.reason.localAskEveryNamed": [
+        "{computer} 设为每次操作前先确认。",
+        "{computer} is set to ask before every action.",
+      ],
+      "chat.approval.reason.localAskEvery": [
+        "这台本地电脑设为每次操作前先确认。",
+        "This Local Computer is set to ask before every action.",
+      ],
+      "chat.approval.reason.generic": [
+        "这个操作需要你确认后才会继续。",
+        "This action needs your confirmation before continuing.",
+      ],
+      "settings.approvals.tools.add": ["添加文件或命令规则", "Add file or command rule"],
+    };
+    for (const [key, [zh, en]] of Object.entries(copy)) {
+      expect(chinese[key], key).toBe(zh);
+      expect(english[key], key).toBe(en);
+    }
+  });
+
   it("names the plugin screens' object a plugin in both locales", () => {
     // CONTEXT.md retires "package": the reader browses and installs plugins,
     // and an index or an archive is a plugin's. Chinese keeps 包 for other

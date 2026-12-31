@@ -835,6 +835,8 @@ export interface Approval {
   // The record names it by identifier; a card treats a tool as the server's
   // when this is set, whatever its name says.
   server?: string | null;
+  // The skill script the action runs, when its tool is `run_skill_script`.
+  script?: string | null;
   cwd?: string | null;
   // The target path style bound to the card's normalized scope. An older card
   // has none and can only allow its action once.

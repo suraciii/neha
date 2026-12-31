@@ -954,6 +954,7 @@ mod tests {
             tools: true,
             speech: role,
             thinking: None,
+            review_effort_support: Default::default(),
             status: None,
             release_date: None,
             pricing: None,

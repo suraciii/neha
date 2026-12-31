@@ -14,6 +14,7 @@ import type {
   User,
 } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
+import { LEGACY_SCREEN_TOOLS } from "@/shared/lib/tools";
 import { botUsageOf } from "@/test/builders";
 import ApprovalsSection from "./ApprovalsSection";
 
@@ -704,6 +705,81 @@ describe("ApprovalsSection tool permissions", () => {
     expect(onOpenTools).toHaveBeenCalledOnce();
   });
 
+  it("counts the folded visible rules instead of the raw rule rows", () => {
+    const screenFamily = (botId: string): Rule[] =>
+      ["screenshot", ...LEGACY_SCREEN_TOOLS].map((tool, index) =>
+        rule({
+          rule: `${botId}-screen-${index}`,
+          bot: botId,
+          tool,
+          screen: true,
+          effect: "allow",
+          command_prefix: null,
+          path_prefix: null,
+          computer: "p1",
+        }),
+      );
+    const raw = [
+      rule({
+        rule: "ordinary",
+        bot: "b1",
+        tool: "read_file",
+        effect: "allow",
+        command_prefix: null,
+        path_prefix: null,
+        computer: "p1",
+      }),
+      ...screenFamily("b1"),
+      ...screenFamily("b2"),
+    ];
+    expect(raw).toHaveLength(29);
+    const bots = [bot({ id: "b1", name: "Scout" }), bot({ id: "b2", name: "Quill" })];
+    const computers = [computer()];
+
+    const entry = renderSection({ rules: raw, bots, computers });
+    expect(entry.getByText("3 rules set.")).toBeTruthy();
+    expect(entry.queryByText("29 rules set.")).toBeNull();
+    entry.unmount();
+
+    const tools = toolsRender({ rules: raw, bots, computers });
+    expect(
+      tools.getAllByRole("button", { name: "Remove the rules for Screen control" }),
+    ).toHaveLength(2);
+    expect(tools.getByRole("button", { name: "Remove the rule for Read file" })).toBeTruthy();
+    tools.unmount();
+
+    const empty = renderSection({ rules: [], bots, computers });
+    expect(empty.getByText("Set approval rules for files and commands.")).toBeTruthy();
+  });
+
+  it("defaults to the first Bot with a Local or SSH Computer and collapses a Hosted-only form", async () => {
+    const view = toolsRender({
+      bots: [
+        bot({ id: "b1", name: "Neha", computer: "h1" }),
+        bot({ id: "b2", name: "Bob", computer: "p1" }),
+      ],
+      computers: [
+        computer({ id: "h1", kind: "hosted", name: "Hosted" }),
+        computer({ id: "p1", kind: "local", name: "pluto" }),
+      ],
+    });
+    expect(view.getByRole("heading", { name: "Add file or command rule" })).toBeTruthy();
+    expect(view.getByRole("button", { name: "Bot: Bob" })).toBeTruthy();
+    expect(view.getByRole("button", { name: "Computer: pluto" })).toBeTruthy();
+    expect((view.getByRole("button", { name: "Add rule" }) as HTMLButtonElement).disabled).toBe(
+      false,
+    );
+
+    await pick(view, /^Bot: /, "Neha");
+    expect(view.getByRole("button", { name: "Bot: Neha" })).toBeTruthy();
+    expect(view.getByText("This Bot has no paired Local or SSH Computer.")).toBeTruthy();
+    expect(view.queryByRole("button", { name: "Add rule" })).toBeNull();
+    expect(view.queryByRole("textbox", { name: "Path prefix" })).toBeNull();
+    expect(view.queryByRole("button", { name: /^Computer:/ })).toBeNull();
+    expect(view.queryByRole("button", { name: /^Action:/ })).toBeNull();
+    expect(view.queryByRole("button", { name: /^Handling:/ })).toBeNull();
+  });
+
   it("lists saved rules with their effect, action, prefix, Bot, Computer and author", () => {
     const view = toolsRender({
       bots: [bot({ id: "b1", name: "Scout", computer: "p1" })],
@@ -745,7 +821,7 @@ describe("ApprovalsSection tool permissions", () => {
       ],
       onAddRule,
     });
-    expect(view.getByRole("heading", { name: "Add rule" })).toBeTruthy();
+    expect(view.getByRole("heading", { name: "Add file or command rule" })).toBeTruthy();
     await pick(view, /^Computer: /, "Build Box");
     await pick(view, /^Action: /, "Run commands");
     const prefix = view.getByRole("textbox", { name: "Command prefix" });

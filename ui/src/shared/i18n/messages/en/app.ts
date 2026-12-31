@@ -1380,11 +1380,15 @@ const app = {
   "chat.approval.reason.automationExternal": "Automation run using external content.",
   "chat.approval.reason.subagent": "Please confirm this action before work continues.",
   "chat.approval.reviewFailed":
-    "Auto review didn't finish in time, so this step needs your confirmation.",
+    "Auto review couldn't finish, so this step needs your confirmation.",
   "chat.approval.reviewPaused": "Auto review paused this action",
   "chat.approval.reviewUnavailable":
     "No review model is available, so this step needs your confirmation.",
   "chat.approval.reason.rule": "A rule you set asks before this action.",
+  "chat.approval.reason.scriptAsk": "This skill asks for confirmation before running.",
+  "chat.approval.reason.localAskEveryNamed": "{computer} is set to ask before every action.",
+  "chat.approval.reason.localAskEvery": "This Local Computer is set to ask before every action.",
+  "chat.approval.reason.generic": "This action needs your confirmation before continuing.",
   "chat.approval.reason.sharedConversation": "Shared conversation",
   "chat.approval.reason.spaceManagement": "This manages your Bots and Groups.",
   "chat.approval.reason.sshAction":
@@ -3229,7 +3233,7 @@ const app = {
   "settings.approvals.tools.count": "{count} rules set.",
   "settings.approvals.tools.manage": "Manage rules",
   "settings.approvals.tools.saved": "Saved rules",
-  "settings.approvals.tools.add": "Add rule",
+  "settings.approvals.tools.add": "Add file or command rule",
   "settings.approvals.tools.bot": "Bot",
   "settings.approvals.tools.computer": "Computer",
   "settings.approvals.tools.action": "Action",
@@ -3263,8 +3267,6 @@ const app = {
   "settings.approvals.tools.broadConfirm": "Add rule",
   "settings.approvals.tools.noComputer": "This Bot has no paired Local or SSH Computer.",
   "settings.approvals.tools.noBot": "You have no Bot that can hold rules yet.",
-  "settings.approvals.tools.noComputerHint":
-    "Pair a Local or SSH Computer for this Bot before adding a file or command rule.",
   "settings.approvals.tools.botGone": "This Bot is no longer available. Choose another.",
   "settings.approvals.tools.computerGone":
     "This Computer is no longer available for this Bot. Choose another.",

@@ -558,6 +558,36 @@ async fn a_models_mapping_decides_what_chat_completions_receives() {
     task.abort();
 }
 
+#[tokio::test]
+async fn an_explicit_reasoning_effort_sends_none_on_chat_completions() {
+    use axum::body::Bytes;
+
+    let recorded = recorder();
+    let seen = Arc::clone(&recorded);
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move |body: Bytes| {
+            let seen = Arc::clone(&seen);
+            async move {
+                record(&seen, &body);
+                event_stream(concat!(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n",
+                    "data: [DONE]\n\n",
+                ))
+            }
+        }),
+    );
+    let (base, task) = provider(app).await;
+    let client = ModelClient::fast_retry().unwrap();
+    let mut explicit = request(&base, "sk-test");
+    explicit.explicit_reasoning_effort = Some("none");
+    client.chat(explicit).await.unwrap();
+
+    let bodies = bodies(&recorded);
+    assert_eq!(bodies[0]["reasoning_effort"], "none");
+    task.abort();
+}
+
 /// The assistant turn that requested the two calls the Chat Completions
 /// golden's results answer.
 ///

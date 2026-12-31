@@ -12116,6 +12116,254 @@ async fn auto_review_process_event_carries_start_metadata_without_terminal_outpu
     provider_task.abort();
 }
 
+async fn review_call_with_model(
+    fixture: &ComputerMcpApproval,
+    base_url: &str,
+    review_timeout: Option<std::time::Duration>,
+    configure: impl FnOnce(&mut neha_record::state::State),
+) -> neha_bot::run::auto_review::ReviewDecision {
+    let deps = prepare_computer_mcp_review(
+        fixture,
+        base_url,
+        neha::record::ApprovalMode::Auto,
+        review_timeout,
+    )
+    .await;
+    configure(&mut fixture.space.plane.state.write().unwrap());
+    let model = computer_mcp_model();
+    let redactor = computer_mcp_review_redactor(fixture);
+    let recorder = computer_mcp_review_recorder(fixture, &deps, &redactor, &model, true);
+    let target = neha_bot::run::auto_review::review_target(Some(&deps), fixture.owner)
+        .await
+        .expect("review target");
+    neha_bot::run::auto_review::review_call(
+        &deps,
+        &recorder.log,
+        Some(&redactor),
+        &target,
+        None,
+        "process_write",
+        None,
+        &json!({"session_id": "s1", "input": "y\n"}),
+    )
+    .await
+    .expect("review settles")
+}
+
+#[tokio::test]
+async fn review_chat_sends_lowest_thinking_and_widened_output() {
+    use neha::surface::{ProviderProtocol, Thinking, ThinkingApi, ThinkingLevel, ThinkingOption};
+    use neha_model_client::test_support::{
+        ScriptedModelServer, ScriptedReply, anthropic_text_sse, chat_completions_text_sse,
+        responses_text_sse,
+    };
+
+    // OpenAI Chat Completions: a catalog Model that explicitly declares
+    // `"none"` sends it and keeps the 512-token reply budget.
+    let fixture = computer_mcp_approval_fixture().await;
+    fixture.space.plane.catalog.use_full_seed_for_test();
+    let server = ScriptedModelServer::start(vec![ScriptedReply::sse(chat_completions_text_sse(
+        REVIEW_ALLOW,
+    ))])
+    .await;
+    let verdict = review_call_with_model(&fixture, server.base_url(), None, |state| {
+        let model_id = state.review_model.expect("review model");
+        let model = state.models.get_mut(&model_id).expect("the Model");
+        model.name = "gpt-5.4".to_owned();
+        model.thinking = Some(Thinking::defaults(ProviderProtocol::ChatCompletions));
+        model.thinks = true;
+    })
+    .await;
+    assert!(verdict.allows());
+    let bodies = server.bodies();
+    assert_eq!(bodies[0]["reasoning_effort"], "none");
+    assert_eq!(bodies[0]["max_tokens"], 512);
+
+    // OpenAI Responses: explicit `"none"` under `reasoning.effort`, the
+    // 512-token budget, and a stable review-scoped prompt cache key.
+    let fixture = computer_mcp_approval_fixture().await;
+    fixture.space.plane.catalog.use_full_seed_for_test();
+    let server =
+        ScriptedModelServer::start(vec![ScriptedReply::sse(responses_text_sse(REVIEW_ALLOW))])
+            .await;
+    let verdict = review_call_with_model(&fixture, server.base_url(), None, |state| {
+        let model_id = state.review_model.expect("review model");
+        let provider_id = state.models[&model_id].provider;
+        state
+            .providers
+            .get_mut(&provider_id)
+            .expect("the Provider")
+            .protocol = "openai_responses".to_owned();
+        let model = state.models.get_mut(&model_id).expect("the Model");
+        model.name = "gpt-5.4".to_owned();
+        model.thinking = Some(Thinking::defaults(ProviderProtocol::OpenAiResponses));
+        model.thinks = true;
+    })
+    .await;
+    assert!(verdict.allows());
+    let bodies = server.bodies();
+    assert_eq!(bodies[0]["reasoning"]["effort"], "none");
+    assert_eq!(bodies[0]["max_output_tokens"], 512);
+    assert_eq!(
+        bodies[0]["prompt_cache_key"],
+        json!(format!(
+            "review:{}:{}",
+            fixture.space.plane.space_id, fixture.run
+        ))
+    );
+
+    // A catalog reasoning Model that does not declare `"none"` sends its
+    // cheapest declared effort (`gpt-5-mini` -> `"minimal"`) and widens the
+    // reply budget to cover reasoning plus the visible JSON.
+    let fixture = computer_mcp_approval_fixture().await;
+    fixture.space.plane.catalog.use_full_seed_for_test();
+    let server = ScriptedModelServer::start(vec![ScriptedReply::sse(chat_completions_text_sse(
+        REVIEW_ALLOW,
+    ))])
+    .await;
+    let verdict = review_call_with_model(&fixture, server.base_url(), None, |state| {
+        let model_id = state.review_model.expect("review model");
+        let model = state.models.get_mut(&model_id).expect("the Model");
+        model.name = "gpt-5-mini".to_owned();
+        model.thinking = Some(Thinking::defaults(ProviderProtocol::ChatCompletions));
+        model.thinks = true;
+    })
+    .await;
+    assert!(verdict.allows());
+    let bodies = server.bodies();
+    assert_eq!(bodies[0]["reasoning_effort"], "minimal");
+    assert_eq!(bodies[0]["max_tokens"], 2048);
+
+    // Forced thinking (mapping refuses `off`): the cheapest offered level and
+    // a 2048-token budget that covers reasoning plus the visible JSON.
+    let fixture = computer_mcp_approval_fixture().await;
+    let server = ScriptedModelServer::start(vec![ScriptedReply::sse(chat_completions_text_sse(
+        REVIEW_ALLOW,
+    ))])
+    .await;
+    let verdict = review_call_with_model(&fixture, server.base_url(), None, |state| {
+        let model_id = state.review_model.expect("review model");
+        let model = state.models.get_mut(&model_id).expect("the Model");
+        model.thinking = Some(Thinking {
+            levels: vec![
+                ThinkingOption {
+                    level: ThinkingLevel::Low,
+                    api: Some(ThinkingApi::Text("low".to_owned())),
+                },
+                ThinkingOption {
+                    level: ThinkingLevel::High,
+                    api: Some(ThinkingApi::Text("high".to_owned())),
+                },
+            ],
+        });
+        model.thinks = true;
+    })
+    .await;
+    assert!(verdict.allows());
+    let bodies = server.bodies();
+    assert_eq!(bodies[0]["reasoning_effort"], "low");
+    assert_eq!(bodies[0]["max_tokens"], 2048);
+
+    // A reasoning catalog Model with no declared effort values
+    // (`deepseek-r1-0528`) omits the reasoning field rather than guessing an
+    // unsupported value, while keeping the wider budget.
+    let fixture = computer_mcp_approval_fixture().await;
+    fixture.space.plane.catalog.use_full_seed_for_test();
+    let server = ScriptedModelServer::start(vec![ScriptedReply::sse(chat_completions_text_sse(
+        REVIEW_ALLOW,
+    ))])
+    .await;
+    let verdict = review_call_with_model(&fixture, server.base_url(), None, |state| {
+        let model_id = state.review_model.expect("review model");
+        let provider_id = state.models[&model_id].provider;
+        state
+            .providers
+            .get_mut(&provider_id)
+            .expect("the Provider")
+            .metadata_vendor = Some("openrouter".to_owned());
+        let model = state.models.get_mut(&model_id).expect("the Model");
+        model.name = "deepseek/deepseek-r1-0528".to_owned();
+        model.thinking = Some(Thinking::defaults(ProviderProtocol::ChatCompletions));
+        model.thinks = true;
+    })
+    .await;
+    assert!(verdict.allows());
+    let bodies = server.bodies();
+    assert!(bodies[0].get("reasoning_effort").is_none());
+    assert_eq!(bodies[0]["max_tokens"], 2048);
+
+    // Anthropic Messages sends no thinking parameter (default off) and the
+    // widened 512-token budget.
+    let fixture = computer_mcp_approval_fixture().await;
+    let server =
+        ScriptedModelServer::start(vec![ScriptedReply::sse(anthropic_text_sse(REVIEW_ALLOW))])
+            .await;
+    let verdict = review_call_with_model(&fixture, server.base_url(), None, |state| {
+        let model_id = state.review_model.expect("review model");
+        let provider_id = state.models[&model_id].provider;
+        state
+            .providers
+            .get_mut(&provider_id)
+            .expect("the Provider")
+            .protocol = "anthropic_messages".to_owned();
+        let model = state.models.get_mut(&model_id).expect("the Model");
+        model.thinking = Some(Thinking::defaults(ProviderProtocol::AnthropicMessages));
+        model.thinks = true;
+    })
+    .await;
+    assert!(verdict.allows());
+    let bodies = server.bodies();
+    assert!(bodies[0].get("thinking").is_none());
+    assert_eq!(bodies[0]["max_tokens"], 512);
+}
+
+#[tokio::test]
+async fn review_call_retries_an_invalid_verdict_once_within_budget() {
+    use neha_model_client::test_support::{ScriptedModelServer, ScriptedReply};
+
+    let fixture = computer_mcp_approval_fixture().await;
+    let server = ScriptedModelServer::start(vec![
+        ScriptedReply::text("not a verdict"),
+        ScriptedReply::text(REVIEW_ALLOW),
+    ])
+    .await;
+    let verdict = review_call_with_model(&fixture, server.base_url(), None, |_| {}).await;
+    assert!(verdict.allows());
+    assert_eq!(
+        server.request_count(),
+        2,
+        "one malformed reply retries exactly once"
+    );
+
+    // A second malformed reply stops after the one retry.
+    let fixture = computer_mcp_approval_fixture().await;
+    let server = ScriptedModelServer::start(vec![ScriptedReply::text("not a verdict")]).await;
+    let verdict = review_call_with_model(&fixture, server.base_url(), None, |_| {}).await;
+    assert_eq!(verdict, neha_bot::run::auto_review::ReviewDecision::Error);
+    assert_eq!(server.request_count(), 2);
+
+    // Less than 4s of budget left: no retry.
+    let fixture = computer_mcp_approval_fixture().await;
+    let server = ScriptedModelServer::start(vec![
+        ScriptedReply::text("not a verdict"),
+        ScriptedReply::text(REVIEW_ALLOW),
+    ])
+    .await;
+    let verdict = review_call_with_model(
+        &fixture,
+        server.base_url(),
+        Some(std::time::Duration::from_secs(1)),
+        |_| {},
+    )
+    .await;
+    assert_eq!(verdict, neha_bot::run::auto_review::ReviewDecision::Error);
+    assert_eq!(
+        server.request_count(),
+        1,
+        "an InvalidVerdict with less than 4s left does not retry"
+    );
+}
+
 #[tokio::test]
 async fn a_plain_chat_offers_automations_only_after_load_tools() {
     use neha_loop::tools::{AUTOMATION_NAMES, LOAD_TOOLS, LoadToolsCall, is_automation};

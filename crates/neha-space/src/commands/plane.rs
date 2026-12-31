@@ -598,6 +598,7 @@ impl CommandPlane {
             store: self.store.as_ref(),
             identity: &self.identity,
             deployment: self.delegated_models(),
+            catalog: Some(self.catalog.as_ref()),
         }
     }
 

@@ -687,6 +687,7 @@ impl<'a> CommandContext<'a> {
             store: self.core.store,
             identity: self.core.identity,
             deployment: self.delegated_models(),
+            catalog: Some(self.plugins.catalog),
         }
     }
 

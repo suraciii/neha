@@ -743,15 +743,17 @@ pub trait BotModelPort: Send + Sync {
     /// Resolves Auto review's effective Model and callable target.
     fn resolve_review<'a>(&'a self, acting: Id) -> BoxFuture<'a, ReviewResolution>;
     /// Sends one Auto review request and returns its reply text.
+    #[allow(clippy::too_many_arguments)]
     fn review_chat<'a>(
         &'a self,
         target: &'a ReviewTarget,
+        run: Id,
         system: &'a str,
         user: &'a str,
         max_output: u32,
         draining: &'a (dyn Fn() -> Result<(), String> + Send + Sync),
         meter: Option<&'a dyn UsageMeter>,
-    ) -> BoxFuture<'a, Result<String, ()>>;
+    ) -> BoxFuture<'a, Result<String, crate::run::auto_review::ReviewFailureKind>>;
     /// Resolves the Model, Provider, key, and thinking a Run starts with.
     fn resolve_run_model<'a>(
         &'a self,

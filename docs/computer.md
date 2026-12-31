@@ -576,7 +576,7 @@ Each Local Computer has one execution policy, which only its owner sets on the C
 
 | Policy | What happens |
 | --- | --- |
-| Run directly | Routine mutations run directly in the owner's watched solo work — their 1:1 Chat, attended Subagents and deliveries, solo Board Tasks, and background process wakes in their solo containers on their Hosted or Local Computers — and in their own clean Automations under Standard and Minimal prompts; watched work runs whatever the Run itself read before, while an externally tainted Automation loses its scheduled trust. Under Auto review, a review Model checks a change after external content, while reads and proven read-only shell pipelines stay direct. |
+| Run directly | Routine mutations run directly in the owner's watched solo work — their 1:1 Chat, attended Subagents and deliveries, solo Board Tasks, and background process wakes in their solo containers on their Hosted or Local Computers — and in their own clean Automations under Standard, Auto review, and Minimal prompts. Watched work runs whatever the Run itself read before, while an externally tainted Automation loses its scheduled trust; under Auto review, a review Model checks a change after external content, while reads and proven read-only shell pipelines stay direct. |
 | Ask once | Each Bot asks once on this machine, then runs; the owner's lasting answer can allow every Bot they have there. Minimal prompts skips that once in your own watched solo work. |
 | Ask every time | Reads run; each execution or write asks, unless an Approval rule or the global mode allows it. |
 

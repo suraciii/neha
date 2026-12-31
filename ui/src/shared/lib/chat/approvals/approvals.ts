@@ -248,6 +248,7 @@ export function approvalRequested(event: RecordEvent): Approval | null {
   // The Space names the server by identifier; a card treats a tool as the
   // server's when the record says so, whatever the tool is called.
   card.server = text("server");
+  card.script = text("script");
   // A null here is the Space saying that no lasting rule can come from the
   // action. It must not read as silence, or the page would offer what the
   // Space refuses. The named range is data, so the card words it.

@@ -1486,9 +1486,10 @@ fn conversation_kind(state: &State, conversation: Id) -> Option<AttentionConvers
 
 /// One Approval as `approval_list` answers the caller's own card.
 ///
-/// The card drops the Run-execution fields (`skill`, `script`, and the
+/// The card drops the Run-execution fields (`skill`, `script_sha256`, and the
 /// handoff marker) that no reader shows, and keeps every field an answer,
-/// a display, or a lasting-rule offer reads.
+/// a display, or a lasting-rule offer reads, including the script file name
+/// that names a skill's own confirmation.
 fn full_card(view: &ApprovalView) -> ApprovalCardFull {
     ApprovalCardFull {
         approval: view.approval,
@@ -1500,6 +1501,7 @@ fn full_card(view: &ApprovalView) -> ApprovalCardFull {
         action: view.action,
         step: view.step,
         tool: view.tool.clone(),
+        script: view.script.clone(),
         arguments: Some(view.arguments.clone()),
         summary: view.summary.clone(),
         reason: view.reason,

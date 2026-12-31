@@ -125,7 +125,7 @@ async fn fixture() -> Fixture {
     let approval_group = Id::new();
     let approval_board = Id::new();
 
-    let seeded_approvals = {
+    let mut seeded_approvals = {
         let mut state = space.plane.state.write().unwrap();
         state
             .users
@@ -245,6 +245,11 @@ async fn fixture() -> Fixture {
         state.computers.remove(&local);
         approvals
     };
+    for view in &mut seeded_approvals {
+        if view.approval == approval_chat_owner {
+            view.script = Some("mail.sh".to_owned());
+        }
+    }
     let url = format!("sqlite://{}", space.home.db_path().display());
     let pool = sqlx::sqlite::SqlitePoolOptions::new()
         .max_connections(1)
@@ -384,6 +389,19 @@ async fn approval_list_full_cards_hide_a_deleted_local_directory() {
     assert_hidden(
         Fixture::card(&cards, fixture.approval_board),
         "member Board card",
+    );
+}
+
+#[tokio::test]
+async fn approval_list_full_cards_keep_the_skill_script_name() {
+    let fixture = fixture().await;
+
+    let cards = fixture.list(&fixture.owner, Some(fixture.chat_owner)).await;
+    let card = Fixture::card(&cards, fixture.approval_chat_owner);
+    assert_eq!(
+        card["script"],
+        json!("mail.sh"),
+        "a reloaded skill card keeps its script name"
     );
 }
 

@@ -36,10 +36,11 @@ use neha_bot::ports::{
 };
 use neha_bot::run::RunDeps;
 use neha_bot::run::auto_review::{
-    ResolvedReviewModel, ReviewModelSource, ReviewResolution, ReviewTarget,
+    MAX_REVIEW_OUTPUT, MAX_REVIEW_OUTPUT_THINKING, ResolvedReviewModel, ReviewFailureKind,
+    ReviewModelSource, ReviewResolution, ReviewTarget,
 };
 use neha_bot::run::ssh_plan::{SshCreatePlan, SshCreateTarget};
-use neha_model_client::{ChatMessage, ChatRequest, ChatRole, ModelClient, SpaceModel};
+use neha_model_client::{ChatMessage, ChatRequest, ChatRole, ModelClient, ModelError, SpaceModel};
 use neha_record::state::{
     AutomationView, BotView, ModelView, ProviderView, SharedState, State, StateAccess as _,
     StateRef,
@@ -66,6 +67,19 @@ pub(crate) fn bot_error(error: ApiError) -> BotError {
             BotError::UnsupportedVersion(error.message().to_owned())
         }
         _ => BotError::Internal,
+    }
+}
+
+/// Maps one Model client failure to the scrubbed Auto review diagnostic kind.
+fn classify_review_model_error(error: &ModelError) -> ReviewFailureKind {
+    if matches!(error, ModelError::Truncated { .. }) {
+        ReviewFailureKind::Truncated
+    } else if matches!(error, ModelError::ContextTooLarge) {
+        ReviewFailureKind::ContextError
+    } else if error.transport_kind() == Some("timeout") {
+        ReviewFailureKind::Timeout
+    } else {
+        ReviewFailureKind::ProviderError
     }
 }
 
@@ -1595,12 +1609,13 @@ impl BotModelPort for BareModelClient {
     fn review_chat<'a>(
         &'a self,
         _target: &'a ReviewTarget,
+        _run: Id,
         _system: &'a str,
         _user: &'a str,
         _max_output: u32,
         _draining: &'a (dyn Fn() -> Result<(), String> + Send + Sync),
         _meter: Option<&'a dyn UsageMeter>,
-    ) -> BoxFuture<'a, Result<String, ()>> {
+    ) -> BoxFuture<'a, Result<String, ReviewFailureKind>> {
         unimplemented!("a bare Model client has no review chat")
     }
 
@@ -2277,6 +2292,7 @@ impl BotModelPort for PlaneModel {
                 store: plane.store.as_ref(),
                 identity: &plane.identity,
                 deployment: plane.delegated_models(),
+                catalog: Some(plane.catalog.as_ref()),
             }
             .resolve(acting)
             .await
@@ -2287,14 +2303,22 @@ impl BotModelPort for PlaneModel {
     fn review_chat<'a>(
         &'a self,
         target: &'a ReviewTarget,
+        run: Id,
         system: &'a str,
         user: &'a str,
         max_output: u32,
         draining: &'a (dyn Fn() -> Result<(), String> + Send + Sync),
         meter: Option<&'a dyn UsageMeter>,
-    ) -> BoxFuture<'a, Result<String, ()>> {
+    ) -> BoxFuture<'a, Result<String, ReviewFailureKind>> {
         Box::pin(async move {
             let provider = target.provider.id.to_string();
+            let thinking = &target.review_thinking;
+            let max_output = max_output.max(if thinking.thinking_required {
+                MAX_REVIEW_OUTPUT_THINKING
+            } else {
+                MAX_REVIEW_OUTPUT
+            });
+            let cache_key = format!("review:{}:{}", self.plane.space_id, run);
             let request = ChatRequest {
                 base_url: &target.provider.base_url,
                 api_key: &target.api_key,
@@ -2310,9 +2334,10 @@ impl BotModelPort for PlaneModel {
                 protocol: target.protocol,
                 thinking: None,
                 thinking_map: None,
+                explicit_reasoning_effort: thinking.effort.as_deref(),
                 continuation: None,
                 allow_empty: false,
-                cache_key: None,
+                cache_key: Some(cache_key),
                 disable_tools: false,
                 vendor: target
                     .provider
@@ -2323,13 +2348,36 @@ impl BotModelPort for PlaneModel {
                 on_text_delta: None,
                 on_text_restart: None,
             };
+            let started = std::time::Instant::now();
             match self
                 .client
                 .chat_with_controls(request, Some(draining), meter)
                 .await
             {
                 Ok(reply) => Ok(reply.text),
-                Err(_) => Err(()),
+                Err(error) => {
+                    let failure = classify_review_model_error(&error);
+                    // A Pod handoff aborts the in-flight call cleanly; the
+                    // approval path treats it as a drain, not a reviewer
+                    // failure, so do not emit a failed-review warning.
+                    if draining().is_err() {
+                        return Err(failure);
+                    }
+                    let latency_ms =
+                        u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX);
+                    tracing::warn!(
+                        target: "neha::auto_review",
+                        event = "auto_review.failed",
+                        model = %target.model.name,
+                        provider = %provider,
+                        source = target.source.as_str(),
+                        thinking_level = thinking.label,
+                        latency_ms,
+                        failure_kind = failure.as_str(),
+                        "the Auto review Model call failed"
+                    );
+                    Err(failure)
+                }
             }
         })
     }
@@ -2410,6 +2458,7 @@ pub(crate) struct ReviewSource<'a> {
     pub(crate) store: &'a ProjectedStore,
     pub(crate) identity: &'a crate::identity::Identity,
     pub(crate) deployment: Option<(Id, &'a Arc<dyn crate::seam::DelegatedModels>)>,
+    pub(crate) catalog: Option<&'a crate::catalog::CatalogStore>,
 }
 
 /// One candidate resolved from Space state or the Deployment catalog.
@@ -2510,11 +2559,15 @@ impl<'a> ReviewSource<'a> {
                 return None;
             }
             let protocol = parse_protocol(&runtime.provider)?;
+            let review_thinking = self
+                .review_thinking_for(&runtime.model, &runtime.provider, protocol)
+                .await;
             return Some(ReviewTarget {
                 model: runtime.model,
                 provider: runtime.provider,
                 api_key: runtime.api_key,
                 protocol,
+                review_thinking,
                 source: selection.source,
             });
         }
@@ -2523,13 +2576,46 @@ impl<'a> ReviewSource<'a> {
             .provider_key(selection.provider.id)
             .await
             .ok()?;
+        let review_thinking = self
+            .review_thinking_for(&selection.model, &selection.provider, selection.protocol)
+            .await;
         Some(ReviewTarget {
             model: selection.model.clone(),
             provider: selection.provider.clone(),
             api_key,
             protocol: selection.protocol,
+            review_thinking,
             source: selection.source,
         })
+    }
+
+    /// Resolves Auto review's cheapest reasoning control from the Model's
+    /// mapping and what the catalog explicitly declares.
+    async fn review_thinking_for(
+        &self,
+        model: &ModelView,
+        provider: &ProviderView,
+        protocol: ProviderProtocol,
+    ) -> neha::surface::ReviewThinking {
+        let support = match self.catalog {
+            Some(catalog_store) => match catalog_store.catalog().await {
+                Ok(catalog) => catalog
+                    .lookup_model(
+                        provider
+                            .vendor
+                            .as_deref()
+                            .or(provider.metadata_vendor.as_deref()),
+                        &model.name,
+                        protocol,
+                    )
+                    .map_or(neha::surface::ReviewEffortSupport::Declared, |lookup| {
+                        lookup.review_effort_support
+                    }),
+                Err(_) => neha::surface::ReviewEffortSupport::Declared,
+            },
+            None => neha::surface::ReviewEffortSupport::Declared,
+        };
+        neha::surface::review_thinking(protocol, model.thinking.as_ref(), support)
     }
 
     /// Finishes one selection with its resolved source and callable target.
