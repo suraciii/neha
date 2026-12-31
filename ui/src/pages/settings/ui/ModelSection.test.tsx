@@ -226,14 +226,14 @@ afterEach(() => {
 });
 
 describe("the default Model card", () => {
-  it("states the Space default, its reasoning level, and opens its chooser", async () => {
+  it("states the Space default, its thinking level, and opens its chooser", async () => {
     const view = renderSection({ defaultThinking: "low" });
     const card = view.container.querySelector(".model-default-card");
     expect(card?.textContent).toContain("Space default");
     expect(card?.textContent).toContain("GPT-4o");
     // The card names the vendor a reader recognizes, not only the Model id.
     expect(card?.textContent).toContain("OpenAI");
-    expect(card?.textContent).toContain("Default reasoning: Low.");
+    expect(card?.textContent).toContain("Default thinking level: Low.");
     const trigger = openPicker(view);
     await waitFor(() => expect(document.activeElement).toBe(pickerSearch()));
     expect(trigger.getAttribute("aria-expanded")).toBe("true");
@@ -1134,7 +1134,7 @@ describe("connected Providers", () => {
     const view = renderSection({ onSet, onReset });
     const dialog = configure(view, "GPT-4o");
     expect(dialog.textContent).toContain("Specs");
-    expect(dialog.textContent).toContain("Reasoning");
+    expect(dialog.textContent).toContain("Thinking level");
     // A value the Admin did not touch keeps inheriting.
     const context = dialog.querySelector<HTMLInputElement>('input[name="model_context_limit"]');
     if (!context) throw new Error("no context input");

@@ -906,6 +906,11 @@
     .chat--group .chat__group-composer {
       padding-top: var(--sp-3);
       padding-bottom: var(--sp-3);
+      background: transparent;
+    }
+
+    .chat--group .chat__group-composer::before {
+      content: none;
     }
   }
 }

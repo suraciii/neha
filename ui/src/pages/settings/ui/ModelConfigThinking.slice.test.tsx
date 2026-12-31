@@ -351,7 +351,7 @@ describe("ModelConfigDialog specs and thinking mapping slice", () => {
     });
     openProvider(settingsDialog, "manual");
     openModelConfig(settingsDialog, "Atlas");
-    flush(() => fireEvent.click(configButton("Reasoning")));
+    flush(() => fireEvent.click(configButton("Thinking level")));
     flush(() => fireEvent.click(configButton("Send nothing")));
     configSave();
 
@@ -367,7 +367,7 @@ describe("ModelConfigDialog specs and thinking mapping slice", () => {
     const card = openProvider(settingsDialog, "manual");
     await waitFor(() => expect(within(card).getByText("Atlas")).toBeTruthy());
     openModelConfig(settingsDialog, "Atlas");
-    flush(() => fireEvent.click(configButton("Reasoning")));
+    flush(() => fireEvent.click(configButton("Thinking level")));
     await waitFor(() => expect(configButton("Reset")).toBeTruthy());
     flush(() => fireEvent.click(configButton("Reset")));
     configSave();
@@ -389,7 +389,7 @@ describe("ModelConfigDialog specs and thinking mapping slice", () => {
     });
     openProvider(settingsDialog, "manual");
     openModelConfig(settingsDialog, "Atlas");
-    flush(() => fireEvent.click(configButton("Reasoning")));
+    flush(() => fireEvent.click(configButton("Thinking level")));
     flush(() => fireEvent.click(configButton("Custom")));
     await waitFor(() =>
       expect(configField<HTMLInputElement>("thinking_offered_low").checked).toBe(true),
@@ -440,7 +440,7 @@ describe("ModelConfigDialog specs and thinking mapping slice", () => {
     });
     openProvider(settingsDialog, "manual");
     openModelConfig(settingsDialog, "Atlas");
-    flush(() => fireEvent.click(configButton("Reasoning")));
+    flush(() => fireEvent.click(configButton("Thinking level")));
     flush(() => fireEvent.click(configButton("Custom")));
     await waitFor(() =>
       expect(configField<HTMLInputElement>("thinking_offered_low").checked).toBe(true),
@@ -481,7 +481,7 @@ describe("ModelConfigDialog specs and thinking mapping slice", () => {
     });
     openProvider(settingsDialog, "manual");
     openModelConfig(settingsDialog, "Atlas plain");
-    flush(() => fireEvent.click(configButton("Reasoning")));
+    flush(() => fireEvent.click(configButton("Thinking level")));
     flush(() => fireEvent.click(configButton("Custom")));
     await waitFor(() =>
       expect(configField<HTMLInputElement>("thinking_offered_high")).toBeTruthy(),
@@ -539,7 +539,7 @@ describe("ModelConfigDialog specs and thinking mapping slice", () => {
     });
     openProvider(settingsDialog, "manual");
     openModelConfig(settingsDialog, "Atlas");
-    expect(configDialog().textContent).not.toContain("Reasoning");
+    expect(configDialog().textContent).not.toContain("Thinking level");
     expect(configDialog().querySelector('[name^="thinking_"]')).toBeNull();
     flush(() => fireEvent.click(configButton("Cancel")));
     expect(space.frames.some((frame) => frame.name === "model_set")).toBe(false);
@@ -586,7 +586,7 @@ describe("ModelConfigDialog specs and thinking mapping slice", () => {
 
     // Checking a new thinking level on an Anthropic Provider prefills its default token budget.
     openModelConfig(settingsDialog, "Custom Thinker");
-    flush(() => fireEvent.click(configButton("Reasoning")));
+    flush(() => fireEvent.click(configButton("Thinking level")));
     flush(() => fireEvent.click(configButton("Custom")));
     await waitFor(() =>
       expect(configField<HTMLInputElement>("thinking_offered_high")).toBeTruthy(),

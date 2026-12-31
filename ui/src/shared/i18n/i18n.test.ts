@@ -555,7 +555,7 @@ describe("i18n", () => {
       expect(value, key).not.toContain("该代理");
       // Guard retired Chinese translations so splits cannot creep back in.
       expect(value, key).not.toMatch(
-        /主电脑|本机 MCP|本机命令型|远程 Space|Space 电脑|Space 上限|云端托管算力|云端容器|例外规则|每次都问我|可自动通过|工具权限|讨论串|成果库|接力|单聊|单人对话|关闭通知|动态码/,
+        /主电脑|本机 MCP|本机命令型|远程 Space|Space 电脑|Space 上限|云端托管算力|云端容器|例外规则|每次都问我|可自动通过|工具权限|讨论串|成果库|接力|单聊|单人对话|关闭通知|动态码|极轻|极深|推理等级|思考强度|思考参数|自动任务|拥有者|机主|账户|并行会话|工具与权限/,
       );
     }
     const telegramPrivateChatKeys = new Set([
@@ -573,6 +573,10 @@ describe("i18n", () => {
       }
       expect(value, key).not.toMatch(
         /\b(?:take ?overs?|Space Computers?|Personal Computers?|local MCP|local command MCP|remote Spaces?|Max Spaces|Exception rules|Always ask me|Can be auto-approved|Tool permissions|Hosted container|Back to topic|Copy invite link)\b/i,
+      );
+      // Case-sensitive so "automatic Task claiming" on the Board stays valid.
+      expect(withoutData(value), key).not.toMatch(
+        /\b(?:Automatic task|Space Providers|Supports reasoning|Default reasoning)\b/,
       );
     }
     // An English "solo Groups or Boards" keeps its Board in Chinese, and the
@@ -615,6 +619,57 @@ describe("i18n", () => {
         }
         expect(value, key).not.toMatch(/[!！]/);
       }
+    }
+  });
+
+  it("uses one thinking-level vocabulary and never exposes xhigh", () => {
+    const english = catalogs["en-US"] as Record<string, string>;
+    const chinese = catalogs["zh-CN"] as Record<string, string>;
+    const retiredKeys = [
+      "bot.model.thinking.short.off",
+      "bot.model.thinking.short.minimal",
+      "bot.model.thinking.short.low",
+      "bot.model.thinking.short.medium",
+      "bot.model.thinking.short.high",
+      "bot.model.thinking.short.max",
+      "bot.model.thinking.off",
+      "model.field.thinking",
+      "settings.models.thinking.off",
+    ];
+    for (const catalog of [english, chinese]) {
+      for (const key of retiredKeys) {
+        expect(key in catalog, key).toBe(false);
+      }
+      for (const [key, value] of Object.entries(catalog)) {
+        expect(value, key).not.toMatch(/\bxhigh\b/i);
+      }
+    }
+    const copy: Record<string, [string, string]> = {
+      "bot.model.thinking.supported": ["支持思考等级", "Supports thinking levels"],
+      "settings.models.preview.thinking": ["思考等级：{levels}", "Thinking levels: {levels}"],
+      "settings.models.preview.noThinking": ["不支持思考", "No thinking"],
+      "settings.providers.thinking": ["默认思考等级", "Default thinking level"],
+      "settings.providers.thinking.default": ["跟随默认（中）", "Follow default (Medium)"],
+      "settings.providers.thinking.hint": [
+        "不选择等级时，Space 默认以「中」运行。",
+        "When no level is chosen, the Space runs at Medium.",
+      ],
+      "runDetails.thinkingLevel": ["思考等级：{level}", "Thinking level: {level}"],
+      "runDetails.reasoning": ["推理过程", "Reasoning"],
+    };
+    for (const [key, [zh, en]] of Object.entries(copy)) {
+      expect(chinese[key], key).toBe(zh);
+      expect(english[key], key).toBe(en);
+    }
+  });
+
+  it("names the Always allow action consistently in approval copy", () => {
+    for (const catalog of Object.values(catalogs)) {
+      const alwaysAllow = catalog["chat.approval.alwaysAllow"];
+      expect(alwaysAllow).toBeTruthy();
+      expect(catalog["approval.scope"]).toContain(alwaysAllow);
+      expect(catalog["settings.approvals.tools.hint"]).toContain(alwaysAllow);
+      expect(catalog["settings.approvals.tools.empty"]).toContain(alwaysAllow);
     }
   });
 

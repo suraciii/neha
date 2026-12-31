@@ -19,8 +19,7 @@ function tokenCount(tokens: number): string {
 }
 
 function thinkingText(model: PreviewModel): string {
-  if (!model.thinking) return t("level.off");
-  return model.thinking.levels.map((option) => t(`level.${option.level}`)).join(" · ");
+  return (model.thinking?.levels ?? []).map((option) => t(`level.${option.level}`)).join(" · ");
 }
 
 function previewMeta(model: PreviewModel): string {
@@ -31,7 +30,9 @@ function previewMeta(model: PreviewModel): string {
     }),
     model.reads_images ? t("bot.model.meta.images") : t("bot.model.meta.noImages"),
     model.tools ? t("bot.model.meta.tools") : t("bot.model.meta.noTools"),
-    t("settings.models.preview.thinking", { levels: thinkingText(model) }),
+    model.thinking
+      ? t("settings.models.preview.thinking", { levels: thinkingText(model) })
+      : t("settings.models.preview.noThinking"),
   ].join(" · ");
 }
 

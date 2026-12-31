@@ -13,7 +13,7 @@ import { createMediaQuery, createNarrowViewport } from "@/shared/lib/interaction
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import LocaleSwitch from "@/shared/ui/LocaleSwitch";
-import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
+import { MenuItem, MenuPanel, useMenu } from "@/shared/ui/Menu";
 import SegmentedControl from "@/shared/ui/SegmentedControl";
 import StatePill from "@/shared/ui/StatePill";
 import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
@@ -74,6 +74,30 @@ function HeaderScreenButton(props: {
         onClose={tip.hide}
       />
     </>
+  );
+}
+
+// The Group More sheet needs the full localized running count ("4 running")
+// beside the Coding chat entry. The shared MenuItem renders a numeric count
+// only, so keep the same menu row grammar here without changing that primitive.
+function CodingMenuItem(props: { label: string; count: number | null; onSelect: () => void }) {
+  const menu = useMenu();
+  return (
+    <button
+      type="button"
+      role="menuitem"
+      class="action-menu__item chat__coding-item"
+      data-phone-action="coding"
+      onClick={() => menu.choose(props.onSelect)}
+    >
+      <Icon name="coding" size="sm" />
+      <span class="chat__coding-label">{props.label}</span>
+      <Show when={props.count !== null}>
+        <span class="action-menu__count">
+          {t("chat.coding.count", { count: props.count ?? 0 })}
+        </span>
+      </Show>
+    </button>
   );
 }
 
@@ -466,10 +490,16 @@ export default function ChatHeader(props: ChatHeaderProps) {
           />
         </Show>
         <Show when={props.codingAvailable === true && props.onOpenCoding}>
-          <MenuItem
-            icon="coding"
+          <CodingMenuItem
             label={t("chat.coding.entry")}
-            data-phone-action="coding"
+            count={
+              view.team.group() &&
+              groupPhone() &&
+              props.codingRunning !== undefined &&
+              props.codingRunning > 0
+                ? props.codingRunning
+                : null
+            }
             onSelect={() => {
               setMoreMenu(false);
               props.onOpenCoding?.();
@@ -719,25 +749,6 @@ export default function ChatHeader(props: ChatHeaderProps) {
               onJump={() => props.onJumpToWait?.()}
             />
           )}
-        </Show>
-        <Show
-          when={
-            view.team.group() &&
-            groupPhone() &&
-            (props.codingRunning ?? 0) > 0 &&
-            props.onOpenCoding
-          }
-        >
-          <button
-            type="button"
-            class="chat__head-coding"
-            aria-label={t("chat.coding.count", { count: props.codingRunning ?? 0 })}
-            onClick={() => props.onOpenCoding?.()}
-          >
-            <span class="thread-pulse" aria-hidden="true" />
-            <Icon name="coding" size="sm" />
-            <span class="chat__head-coding-count">{props.codingRunning ?? 0}</span>
-          </button>
         </Show>
         <div class="chat__tools">
           <Show

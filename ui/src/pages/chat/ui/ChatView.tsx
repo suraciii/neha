@@ -136,6 +136,28 @@ function quotaBannerText(text: string): string | JSX.Element[] {
   return segments;
 }
 
+function GroupFilterMount(props: {
+  setMount: (element: HTMLElement | undefined) => void;
+  clearMount: (element: HTMLElement) => void;
+}) {
+  let element: HTMLDivElement | undefined;
+  onCleanup(() => {
+    const mounted = element;
+    const clear = props.clearMount;
+    if (mounted) queueMicrotask(() => clear(mounted));
+  });
+  return (
+    <div
+      class="chat__group-views-actions"
+      data-group-views-actions="true"
+      ref={(node) => {
+        element = node;
+        props.setMount(node);
+      }}
+    />
+  );
+}
+
 // The Chat page's assembly root. Record state and drafts belong to ChatPage;
 // the controllers below own the stream, composer, Group view, and shared status
 // projection for one mounted view. This component only wires those capabilities
@@ -344,6 +366,10 @@ export default function ChatView(props: ChatViewProps) {
     return task?.task ?? thread;
   };
   let boardFilterTrigger: HTMLButtonElement | undefined;
+  const [groupFilterMount, setGroupFilterMount] = createSignal<HTMLElement>();
+  const clearGroupFilterMount = (element: HTMLElement) => {
+    setGroupFilterMount((current) => (current === element ? undefined : current));
+  };
   const {
     archivedTasks,
     archivedTasksError,
@@ -2170,13 +2196,17 @@ export default function ChatView(props: ChatViewProps) {
             exportBusy={exportBusy()}
           />
           <Show when={ports.team.group() && groupPhone() && groupSwitchShown()}>
-            <div class="chat__group-views">
+            <div class="chat__group-views" data-group-views="true">
               <SegmentedControl<GroupMainView>
                 class="chat__group-views-switch segmented--group"
                 label={t("group.view.switch")}
                 value={groupView()}
                 items={mobileGroupViewItems()}
                 onChange={(next) => chooseGroupView(next)}
+              />
+              <GroupFilterMount
+                setMount={(element) => setGroupFilterMount(element)}
+                clearMount={clearGroupFilterMount}
               />
             </div>
           </Show>
@@ -2614,6 +2644,7 @@ export default function ChatView(props: ChatViewProps) {
                         ? () => ports.session.onMarkAllThreadsRead()?.(group().id)
                         : undefined
                     }
+                    filterMount={groupPhone() ? groupFilterMount() : undefined}
                   />
                 </Loading>
               </section>

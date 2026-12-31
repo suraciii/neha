@@ -197,7 +197,7 @@ describe("App Run details", () => {
     expect(rows.map((row) => row.querySelector(".bot-recent-runs__title")?.textContent)).toEqual([
       "Chat",
       "Group",
-      "Automatic task",
+      "Automation",
     ]);
     expect(
       rows.map((row) => row.querySelector('[role="img"]')?.getAttribute("aria-label")),

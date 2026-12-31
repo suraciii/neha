@@ -688,45 +688,40 @@
   }
 
   @media (max-width: 900px) {
-    /* ---- Header: one 52px row, no mosaic, no chevron, no coding bar ---- */
-    .chat--group .chat__head {
-      flex-wrap: nowrap;
-      min-height: var(--h-head-page);
-      padding: 0 var(--gutter-page);
-      gap: var(--gap-cluster);
-      border-bottom: 1px solid var(--line-soft);
-      background: var(--bg);
-    }
-
-    .chat--group .chat__head::after {
-      display: none;
-    }
-
-    .chat--group .chat__head .chat__back,
-    .chat--group .chat__head .chat__group-more {
-      display: inline-grid;
-      width: var(--h-ctl-lg);
-      height: var(--h-ctl-lg);
-      border-color: transparent;
+    /* R5: the Group header is a transparent 60px rail whose controls float as
+       individual raised circles. The centre identity and the right action
+       track reserve their width so Stop never moves the name when it appears. */
+    .chat--group .chat__head.chat__head--group {
+      display: grid;
+      align-items: center;
+      z-index: var(--z-sticky);
+      grid-template-columns:
+        minmax(var(--h-ctl-lg), 1fr)
+        minmax(0, max-content)
+        minmax(calc(2 * var(--h-ctl-lg) + var(--gap-cluster)), 1fr);
+      min-height: calc(var(--h-ctl-lg) + 2 * var(--sp-2));
+      gap: var(--gap-item);
+      padding: var(--sp-2) var(--gutter-page);
+      border: 0;
       background: transparent;
-      color: var(--ink);
     }
 
-    .chat--group .chat__head .chat__back {
-      margin-inline: -6px;
+    .chat--group .chat__head.chat__head--group::after {
+      content: none;
     }
 
-    .chat--group .chat__head :is(.chat__back, .chat__group-more):hover:not(:disabled),
-    .chat--group .chat__head :is(.chat__back, .chat__group-more):active:not(:disabled) {
-      border-color: transparent;
-      background: var(--ink-hover-soft);
-      color: var(--ink);
-    }
-
-    .chat--group .chat__identity {
-      flex: 1 1 auto;
+    .chat--group .chat__head .chat__head-start {
       display: flex;
       align-items: center;
+      justify-self: start;
+    }
+
+    .chat--group .chat__head .chat__identity {
+      display: flex;
+      align-items: center;
+      justify-self: center;
+      min-width: 0;
+      max-width: 100%;
       height: auto;
       padding: 0;
       border: 0;
@@ -735,65 +730,119 @@
       box-shadow: none;
     }
 
-    .chat--group .chat__titles {
+    .chat--group .chat__head .chat__titles {
       display: flex;
       align-items: center;
       width: 100%;
+      min-width: 0;
     }
 
-    .chat--group .chat__titles h1 {
+    .chat--group .chat__head .chat__titles h1 {
+      display: flex;
       flex: 1 1 auto;
+      align-items: center;
       min-width: 0;
+      max-width: 100%;
       font-size: var(--text-title);
       font-weight: 600;
     }
 
-    .chat--group .chat__name--group {
+    .chat--group .chat__head .chat__name--group {
       display: inline-flex;
       align-items: center;
-      min-width: 0;
-      max-width: 100%;
+      justify-content: center;
+      min-width: var(--h-ctl-lg);
       min-height: var(--h-ctl-lg);
-      padding: 0 2px;
-      border-radius: var(--r-sm);
-      background: transparent;
+      max-width: 100%;
+      padding: 0 var(--sp-3);
+      border: 0;
+      border-radius: var(--r-pill);
+      background: var(--raised);
+      color: var(--ink);
+      text-align: center;
+      transition:
+        background-color var(--dur-fast) var(--ease-soft),
+        color var(--dur-fast) var(--ease-soft),
+        box-shadow var(--dur-fast) var(--ease-soft),
+        transform var(--dur-fast) var(--ease-soft);
     }
 
-    .chat--group .chat__name--group:hover {
-      background: transparent;
+    .chat--group .chat__head .chat__name--group:hover {
+      background: var(--raised);
     }
 
-    .chat--group .chat__name--group .member-pictures,
-    .chat--group .chat__name--group .chat__name-chev {
+    .chat--group .chat__head .chat__name--group:active:not(:disabled) {
+      background: var(--sunken);
+    }
+
+    .chat--group .chat__head .chat__name--group .chat__name-text {
+      font-size: var(--text-title);
+      font-weight: 600;
+    }
+
+    .chat--group .chat__head .chat__name--group .member-pictures,
+    .chat--group .chat__head .chat__name--group .chat__name-chev {
       display: none;
     }
 
-    .chat--group .chat__head-end {
-      flex: none;
+    .chat--group .chat__head .chat__head-end {
       display: flex;
+      flex: none;
       align-items: center;
-      gap: var(--gap-detail);
+      justify-self: end;
+      gap: var(--gap-cluster);
       margin-left: 0;
     }
 
-    /* The phone's top-level Group view switch lives directly under the 52px
-       header, outside the scrolling stream and CodingSummaryBar. The shell
-       owns safe-area insets, so this bar adds none of its own. */
-    .chat__group-views {
+    .chat--group .chat__head :is(.chat__back, .chat__stop, .chat__group-more),
+    .chat__group-views .group-reading__filter {
       flex: none;
-      padding: 0 var(--gutter-page) var(--sp-2);
-      background: var(--bg);
+      width: var(--h-ctl-lg);
+      height: var(--h-ctl-lg);
+      min-width: var(--h-ctl-lg);
+      min-height: var(--h-ctl-lg);
+      padding: 0;
+      margin: 0;
     }
 
-    .chat__group-views .segmented {
-      display: flex;
-      width: 100%;
+    .chat--group .chat__head :is(.chat__back, .chat__stop, .chat__group-more, .chat__name--group),
+    .chat__group-views .group-reading__filter {
+      border: 0;
+      border-radius: var(--r-pill);
+      background: var(--raised);
+      color: var(--ink);
+      box-shadow: var(--elev-composer);
+      transition:
+        background-color var(--dur-fast) var(--ease-soft),
+        color var(--dur-fast) var(--ease-soft),
+        box-shadow var(--dur-fast) var(--ease-soft),
+        transform var(--dur-fast) var(--ease-soft);
     }
 
-    .chat__group-views .segmented__item {
-      flex: 1 1 0;
-      min-width: 0;
-      padding-inline: var(--sp-2);
+    .chat--group .chat__head :is(.chat__back, .chat__stop, .chat__group-more) .icon,
+    .chat__group-views .group-reading__filter .icon {
+      width: 24px;
+      height: 24px;
+    }
+
+    .chat--group .chat__head :is(.chat__back, .chat__stop, .chat__group-more):active:not(:disabled),
+    .chat__group-views .group-reading__filter:active:not(:disabled) {
+      background: var(--sunken);
+      transform: translateY(1px);
+    }
+
+    .chat--group .chat__head .chat__stop:disabled {
+      color: var(--ink-3);
+    }
+
+    .chat--group .chat__head .chat__stop .spinner {
+      width: var(--sp-4);
+      height: var(--sp-4);
+    }
+
+    .chat--group .chat__head .chat__back,
+    .chat--group .chat__group-more {
+      display: inline-grid;
     }
 
     .chat--group .chat__head .chat__group-switch,
@@ -803,35 +852,126 @@
       display: none;
     }
 
-    .chat--group .chat__group-more,
-    .chat--group .chat__head .chat__stop {
-      width: var(--h-ctl-lg);
-      min-width: var(--h-ctl-lg);
-      height: var(--h-ctl-lg);
-      min-height: var(--h-ctl-lg);
-    }
-
-    .chat__head-coding {
-      display: inline-flex;
+    /* The phone's view band holds the shared segmented track and a separate
+       action column for the Threads filter. The action column keeps its width
+       on every view so the segment labels never shift when the filter leaves. */
+    .chat__group-views {
+      display: grid;
       flex: none;
+      grid-template-columns: minmax(0, 1fr) var(--h-ctl-lg);
       align-items: center;
-      gap: 5px;
-      min-height: var(--h-ctl-lg);
-      padding: 0 10px;
-      border: 0;
-      border-radius: var(--r-pill);
-      background: transparent;
-      color: var(--ink-2);
-      font-family: var(--font-mono);
-      font-size: var(--text-sm);
-      font-weight: 600;
-      font-variant-numeric: tabular-nums;
-      cursor: pointer;
+      gap: var(--gap-item);
+      padding: 0 var(--gutter-page) var(--sp-2);
+      background: var(--bg);
     }
 
-    .chat__head-coding .icon {
-      width: 16px;
-      height: 16px;
+    .chat__group-views .segmented {
+      display: flex;
+      width: 100%;
+      min-width: 0;
+      height: var(--h-ctl-lg);
+    }
+
+    .chat__group-views .segmented__item {
+      flex: 1 1 0;
+      min-width: 0;
+      padding-inline: 0;
+      font-size: var(--text-md);
+    }
+
+    .chat__group-views-actions {
+      display: grid;
+      place-items: center;
+      width: var(--h-ctl-lg);
+      height: var(--h-ctl-lg);
+    }
+
+    .chat__group-views .group-reading__filter {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 0;
+      min-width: var(--h-ctl-lg);
+      min-height: var(--h-ctl-lg);
+      border-radius: var(--r-pill);
+      color: var(--ink);
+    }
+
+    .chat__group-views .group-reading__filter .group-reading__filter-label {
+      display: none;
+    }
+
+    .chat--group
+      .chat__head
+      :is(.chat__back, .chat__stop, .chat__group-more, .chat__name--group):focus-visible,
+    .chat__group-views .group-reading__filter:focus-visible {
+      box-shadow: var(--focus-ring);
+    }
+
+    .chat__coding-item {
+      min-height: var(--h-ctl-lg);
+      gap: var(--gap-cluster);
+    }
+
+    .chat__coding-item .chat__coding-label {
+      flex: 1;
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+  }
+
+  @media (max-width: 900px) and (prefers-contrast: more) and (forced-colors: none) {
+    .chat--group .chat__head :is(.chat__back, .chat__stop, .chat__group-more, .chat__name--group),
+    .chat__group-views .group-reading__filter {
+      box-shadow: none;
+      outline: 1px solid var(--control-line);
+    }
+
+    .chat--group
+      .chat__head
+      :is(.chat__back, .chat__stop, .chat__group-more, .chat__name--group):focus-visible,
+    .chat__group-views .group-reading__filter:focus-visible {
+      outline: none;
+      box-shadow: var(--focus-ring);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .chat--group .chat__head :is(.chat__back, .chat__stop, .chat__group-more, .chat__name--group),
+    .chat__group-views .group-reading__filter {
+      transition: none;
+    }
+
+    .chat--group .chat__head :is(.chat__back, .chat__stop, .chat__group-more):active:not(:disabled),
+    .chat__group-views .group-reading__filter:active:not(:disabled) {
+      transform: none;
+    }
+  }
+
+  @media (max-width: 900px) and (forced-colors: active) {
+    .chat--group
+      .chat__head
+      :is(.chat__back, .chat__stop, .chat__group-more, .chat__name--group):not(:focus-visible),
+    .chat__group-views .group-reading__filter:not(:focus-visible) {
+      outline: 1px solid ButtonText;
+      box-shadow: none;
+    }
+
+    .chat--group
+      .chat__head
+      :is(.chat__back, .chat__stop, .chat__group-more, .chat__name--group):focus-visible,
+    .chat__group-views .group-reading__filter:focus-visible {
+      outline: 2px solid Highlight;
+      outline-offset: 2px;
+      box-shadow: none;
+    }
+
+    .chat--group .chat__identity {
+      outline: none;
+    }
+
+    .chat--group .chat__head .chat__stop:disabled .spinner__arc {
+      stroke: GrayText;
     }
   }
 }
