@@ -36,6 +36,7 @@ const RELEASE_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The version is part of the path so a Space never pairs a version it was not
 /// built from with a different release: an older or newer `latest` download
 /// would otherwise install a binary that may not speak this Space's protocol.
+#[cfg(test)]
 const DEFAULT_RELEASE_BASE_PREFIX: &str = "https://github.com/suraciii/neha/releases/download";
 /// How long the host check may take.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(30);
@@ -1121,7 +1122,10 @@ fn space_url(server: &SpaceServer) -> Option<String> {
 
 /// The default release base, pinned to this Space's version.
 fn default_release_base() -> String {
-    format!("{DEFAULT_RELEASE_BASE_PREFIX}/v{RELEASE_VERSION}")
+    format!(
+        "{}/download/v{RELEASE_VERSION}",
+        neha::build_info::release_base_url()
+    )
 }
 
 /// Validates one custom release base and trims its trailing slashes.

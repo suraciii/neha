@@ -29,6 +29,28 @@ def updateChannelFor = { String fallback ->
     return channel
 }
 
+def releaseBaseUrl = { ->
+    def fallback = "https://github.com/suraciii/neha/releases"
+    def configured = System.getenv("NEHA_RELEASE_BASE_URL")
+    if (configured == null || configured.trim().isEmpty()) {
+        return fallback
+    }
+    def normalized = configured.trim().replaceAll('/+$', '')
+    def uri
+    try {
+        uri = new URI(normalized)
+    } catch (URISyntaxException e) {
+        throw new GradleException("NEHA_RELEASE_BASE_URL is not a valid URI: ${normalized}", e)
+    }
+    if (uri.scheme != "https" || uri.host == null || uri.host.isEmpty() || uri.path == null || uri.path.replaceAll('/+$', '').isEmpty() || uri.userInfo != null || uri.query != null || uri.fragment != null) {
+        throw new GradleException("NEHA_RELEASE_BASE_URL must be an https URL with a path and without credentials, query, or fragment.")
+    }
+    if (normalized.contains('"') || normalized.contains('\\')) {
+        throw new GradleException("NEHA_RELEASE_BASE_URL contains invalid characters.")
+    }
+    return normalized
+}
+
 if (releaseKeystore != null && (releaseStorePassword == null || releaseKeyAlias == null || releaseKeyPassword == null)) {
     throw new GradleException("NEHA_ANDROID_KEYSTORE also needs NEHA_ANDROID_KEYSTORE_PASSWORD, NEHA_ANDROID_KEY_ALIAS, and NEHA_ANDROID_KEY_PASSWORD.")
 }
@@ -54,6 +76,7 @@ android {
         // CalVer version name and its formula-derived code; this file only
         // forwards those values and never computes the code itself.
         versionName = releaseVersionName == null ? "0.0.0-dev" : releaseVersionName
+        buildConfigField "String", "RELEASE_BASE_URL", "\"${releaseBaseUrl()}\""
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
     signingConfigs {

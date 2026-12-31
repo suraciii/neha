@@ -8,11 +8,18 @@
 /// The application version from the workspace manifest.
 pub const APP_VERSION: &str = env!("CARGO_PKG_VERSION");
 
+/// The default official release base URL used when a build does not inject
+/// `NEHA_RELEASE_BASE_URL` (for example a Cloudflare R2 CDN mirror).
+pub const DEFAULT_RELEASE_BASE_URL: &str = "https://github.com/suraciii/neha/releases";
+
 /// The raw build identifier compiled into this binary, when the build set one.
 const BUILD_ID_ENV: Option<&str> = option_env!("NEHA_BUILD_ID");
 
 /// The raw release channel compiled into this binary, when the build set one.
 const RELEASE_CHANNEL_ENV: Option<&str> = option_env!("NEHA_RELEASE_CHANNEL");
+
+/// The raw release base URL compiled into this binary, when the build set one.
+const RELEASE_BASE_URL_ENV: Option<&str> = option_env!("NEHA_RELEASE_BASE_URL");
 
 /// The build identifier CI or a container build injected, when it did.
 ///
@@ -39,6 +46,41 @@ pub fn is_release_build() -> bool {
     matches!(release_channel(), "stable" | "beta")
 }
 
+/// The release base URL compiled into this binary (without a trailing slash).
+///
+/// Official release builds may inject `NEHA_RELEASE_BASE_URL` pointing at a
+/// CDN mirror (for example `https://dl.example.com/releases`) whose path layout
+/// matches GitHub Releases (`/download/v<version>/<asset>` and
+/// `/latest/download/<asset>`). Unset or malformed values fail safe to
+/// [`DEFAULT_RELEASE_BASE_URL`].
+#[must_use]
+pub fn release_base_url() -> &'static str {
+    resolve_release_base_url(RELEASE_BASE_URL_ENV)
+}
+
+fn resolve_release_base_url(raw: Option<&'static str>) -> &'static str {
+    let Some(candidate) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
+        return DEFAULT_RELEASE_BASE_URL;
+    };
+    let trimmed = candidate.trim_end_matches('/');
+    let Some(rest) = trimmed.strip_prefix("https://") else {
+        return DEFAULT_RELEASE_BASE_URL;
+    };
+    if rest.is_empty()
+        || rest.chars().any(|ch| ch.is_control() || ch.is_whitespace())
+        || rest.contains(['@', '?', '#'])
+    {
+        return DEFAULT_RELEASE_BASE_URL;
+    }
+    let Some((host, path)) = rest.split_once('/') else {
+        return DEFAULT_RELEASE_BASE_URL;
+    };
+    if host.is_empty() || path.is_empty() {
+        return DEFAULT_RELEASE_BASE_URL;
+    }
+    trimmed
+}
+
 fn normalize_build_id(raw: Option<&str>) -> Option<&str> {
     raw.map(str::trim).filter(|id| !id.is_empty())
 }
@@ -62,8 +104,8 @@ fn resolve_release_channel(
 #[cfg(test)]
 mod tests {
     use super::{
-        APP_VERSION, build_id, is_release_build, normalize_build_id, release_channel,
-        resolve_release_channel,
+        APP_VERSION, DEFAULT_RELEASE_BASE_URL, build_id, is_release_build, normalize_build_id,
+        release_base_url, release_channel, resolve_release_base_url, resolve_release_channel,
     };
 
     #[test]
@@ -131,5 +173,36 @@ mod tests {
             resolve_release_channel("2026.12.1-beta.1", Some(" "), Some("abc123")),
             "beta"
         );
+    }
+
+    #[test]
+    fn release_base_url_accepts_clean_https_urls_and_falls_back_otherwise() {
+        assert_eq!(resolve_release_base_url(None), DEFAULT_RELEASE_BASE_URL);
+        assert_eq!(
+            resolve_release_base_url(Some("   ")),
+            DEFAULT_RELEASE_BASE_URL
+        );
+        assert_eq!(
+            resolve_release_base_url(Some(" https://dl.example.com/releases/// ")),
+            "https://dl.example.com/releases"
+        );
+        for invalid in [
+            "http://dl.example.com/releases",
+            "https://",
+            "https://dl.example.com",
+            "https://dl.example.com/",
+            "https:///releases",
+            "https://user:pass@dl.example.com/releases",
+            "https://dl.example.com/releases?foo=1",
+            "https://dl.example.com/releases#frag",
+            "https://dl.example.com/releases with space",
+        ] {
+            assert_eq!(
+                resolve_release_base_url(Some(invalid)),
+                DEFAULT_RELEASE_BASE_URL,
+                "invalid value {invalid:?} must fail safe to the default"
+            );
+        }
+        assert!(release_base_url().starts_with("https://"));
     }
 }

@@ -2329,3 +2329,82 @@ test("setReceiveBeta during an in-flight check keeps autoDownload disabled until
   assert.deepEqual(fake.calls, ["check"]);
   assert.equal(fake.api.autoDownload, true, "finally restores autoDownload after check settles");
 });
+
+test("generic CDN release feed sets channel before allowDowngrade=false and restores generic feed after Space checks", async (t) => {
+  const h = harness(t, {
+    currentVersion: "2026.12.4",
+    appVersion: "2026.12.4",
+  });
+  const resources = path.join(h.root, "resources");
+  fs.mkdirSync(resources);
+  fs.writeFileSync(
+    path.join(resources, "app-update.yml"),
+    "provider: generic\nurl: https://dl.example.com/releases/desktop\n",
+  );
+
+  // Simulate electron-updater's real `set channel` side effect, which sets
+  // `this.allowDowngrade = true` unless `allowDowngrade = false` is assigned after.
+  const fake = fakeUpdater("2026.12.5-beta.1");
+  let channelValue = null;
+  const observedChannelsAtCheck = [];
+  const observedFeeds = [];
+  Object.defineProperty(fake.api, "channel", {
+    get() {
+      return channelValue;
+    },
+    set(next) {
+      channelValue = next;
+      fake.api.allowDowngrade = true;
+    },
+    enumerable: true,
+    configurable: true,
+  });
+  fake.api.setFeedURL = (options) => observedFeeds.push(options);
+  fake.api.requestHeaders = null;
+  const originalCheck = fake.api.checkForUpdates;
+  fake.api.checkForUpdates = async () => {
+    observedChannelsAtCheck.push({
+      channel: fake.api.channel,
+      allowDowngrade: fake.api.allowDowngrade,
+      allowPrerelease: fake.api.allowPrerelease,
+    });
+    return originalCheck();
+  };
+
+  const { updater } = h.make("2026.12.5-beta.1", {
+    fake,
+    deps: { resourcesPath: resources },
+  });
+  assert.equal(fake.api.channel, "latest");
+  assert.equal(fake.api.allowDowngrade, false, "channel setter must not leave allowDowngrade true");
+
+  // Enabling Beta switches generic CDN channel to "beta" while keeping allowDowngrade false.
+  assert.equal(updater.setReceiveBeta(true).ok, true);
+  assert.equal(fake.api.channel, "beta");
+  assert.equal(fake.api.allowDowngrade, false);
+
+  // A Space-proxied check forces channel="latest" (Space serves latest*.yml only),
+  // then restores the packaged generic CDN feed and channel="beta" afterward.
+  const spaceCheck = await updater.applySpaceUpdate({
+    space_url: "https://space.example.com",
+    desktop_feed_ticket: "ticket-abc",
+    expected_sha256: "a".repeat(64),
+  });
+  assert.equal(spaceCheck.ok, true);
+  assert.deepEqual(observedChannelsAtCheck, [
+    { channel: "latest", allowDowngrade: false, allowPrerelease: true },
+  ]);
+  assert.deepEqual(observedFeeds, [
+    {
+      provider: "generic",
+      url: "https://space.example.com/api/computer/update/desktop/",
+      requestHeaders: { authorization: "Bearer ticket-abc" },
+    },
+    {
+      provider: "generic",
+      url: "https://dl.example.com/releases/desktop",
+    },
+  ]);
+  assert.equal(fake.api.channel, "beta", "official beta channel restored after Space check");
+  assert.equal(fake.api.allowDowngrade, false, "allowDowngrade remains false after restore");
+});

@@ -353,10 +353,21 @@ function unsupportedMessage(reason, version = null) {
 }
 
 /**
- * The GitHub publish configuration this app packages with, or null.
+ * The official publish configuration this app packages with, preferring a
+ * packaged generic HTTPS `app-update.yml` (CDN or Nightly feed) and falling
+ * back to `package.json`'s GitHub provider.
+ * @param {unknown} [resourcesPath]
+ * @param {any} [filesystem]
+ * @param {any} [pathModule]
  * @returns {Record<string, any> | null}
  */
-function officialPublish() {
+function officialPublish(resourcesPath, filesystem, pathModule) {
+  if (filesystem && pathModule) {
+    const packaged = readNightlyFeedConfig(resourcesPath, filesystem, pathModule);
+    if (packaged && isNightlyFeedConfig(packaged)) {
+      return { provider: "generic", url: packaged.url };
+    }
+  }
   try {
     const publish = require("../package.json").build?.publish?.[0];
     return isPlainRecord(publish) ? publish : null;
@@ -538,7 +549,27 @@ function createUpdater(options) {
   // The packaged app's own publish configuration, read back after a check
   // that temporarily pointed electron-updater at a Space's proxy feed.
   /** @type {Record<string, any> | null} */
-  const officialFeed = officialPublish();
+  const officialFeed = officialPublish(options.resourcesPath ?? process.resourcesPath, fs, path);
+  const genericReleaseFeed = !nightlyTrack && officialFeed?.provider === "generic";
+  /**
+   * Configures channel and downgrade guards on `autoUpdater`.
+   *
+   * `electron-updater`'s `channel` setter implicitly sets `allowDowngrade = true`,
+   * so `channel` must always be assigned BEFORE `allowDowngrade = false`.
+   * Space proxy feeds only serve `latest.yml` / `latest-mac.yml`, so Space checks
+   * force `channel = "latest"` even when the user opted into Beta.
+   *
+   * @param {boolean} receiveBeta
+   * @param {{ forSpaceFeed?: boolean }} [opts]
+   */
+  const applyChannelConfig = (receiveBeta, { forSpaceFeed = false } = {}) => {
+    if (!autoUpdater) return;
+    if (genericReleaseFeed) {
+      autoUpdater.channel = forSpaceFeed ? "latest" : receiveBeta ? "beta" : "latest";
+    }
+    autoUpdater.allowPrerelease = nightlyTrack ? false : receiveBeta;
+    autoUpdater.allowDowngrade = false;
+  };
 
   /** @type {{ status: string, currentVersion: string, availableVersion: string | null, progress: number, dismissedVersion: string | null, receiveBeta: boolean, manual: boolean, error: unknown, releaseUrl: string, supported: boolean, reason: string | null, track: "nightly" | "release", nightlyRun: number | null }} */
   const state = {
@@ -973,8 +1004,7 @@ function createUpdater(options) {
       // strict SemVer and forward-only ordering, then restore autoDownload and
       // start the normal background download ourselves.
       autoUpdater.autoDownload = false;
-      autoUpdater.allowPrerelease = nightlyTrack ? false : state.receiveBeta;
-      autoUpdater.allowDowngrade = false;
+      applyChannelConfig(state.receiveBeta, { forSpaceFeed: spaceFeed !== null });
       const result = await autoUpdater.checkForUpdates();
       // A check that finishes after the User starts an install must not take
       // the Installing state, the quit flags, or the installer transaction away.
@@ -1655,6 +1685,7 @@ function createUpdater(options) {
         if (activeSpaceFeed !== null) {
           spaceFeed = null;
           restoreOfficialFeed(autoUpdater, officialFeed);
+          applyChannelConfig(state.receiveBeta);
         }
         if (activeTask === task) activeTask = null;
       }
@@ -1729,13 +1760,15 @@ function createUpdater(options) {
     } finally {
       spaceFeed = null;
       restoreOfficialFeed(autoUpdater, officialFeed);
+      applyChannelConfig(state.receiveBeta);
     }
   }
 
   /**
-   * Persists the Beta choice. Turning it off never downgrades and never
-   * touches `channel`, so electron-updater keeps `allowDowngrade` false; the
-   * next Stable release is how a Beta install returns to the Stable track.
+   * Persists the Beta choice. Turning it off never downgrades: on generic CDN
+   * release feeds `applyChannelConfig` sets `channel` before explicitly
+   * re-asserting `allowDowngrade = false`, so the next Stable release is how a
+   * Beta install returns to the Stable track.
    *
    * @param {unknown} enabled
    */
@@ -1755,8 +1788,7 @@ function createUpdater(options) {
     }
     state.receiveBeta = next;
     if (autoUpdater) {
-      autoUpdater.allowPrerelease = nightlyTrack ? false : next;
-      autoUpdater.allowDowngrade = false;
+      applyChannelConfig(next);
       if (activeTask === null) autoUpdater.autoDownload = nightlyTrack ? true : !next;
     }
     if (!next && state.availableVersion && isPrereleaseVersion(state.availableVersion)) {
@@ -1837,8 +1869,7 @@ function createUpdater(options) {
   if (autoUpdater) {
     autoUpdater.autoDownload = nightlyTrack ? true : !state.receiveBeta;
     autoUpdater.autoInstallOnAppQuit = false;
-    autoUpdater.allowPrerelease = nightlyTrack ? false : state.receiveBeta;
-    autoUpdater.allowDowngrade = false;
+    applyChannelConfig(state.receiveBeta);
   }
 
   return {
