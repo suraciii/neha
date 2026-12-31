@@ -27,7 +27,7 @@ RUN apt-get update \
     && useradd --uid 10001 --gid neha --no-create-home --shell /usr/sbin/nologin neha
 COPY --from=build /out/neha-p2p-relay /usr/local/bin/neha-p2p-relay
 # The relay binds TCP 80/443 and UDP 443 by default. The image runs as UID
-# 10001; docker-compose.yml overrides that to root with NET_BIND_SERVICE added,
+# 10001; p2p-relay.compose.yml overrides that to root with NET_BIND_SERVICE added,
 # or change the listener ports to unprivileged ones in p2p-relay.toml.
 USER 10001:10001
 EXPOSE 80 443 443/udp

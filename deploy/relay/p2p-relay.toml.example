@@ -1,6 +1,6 @@
 # Self-hosted Neha P2P relay (iroh-relay protocol v3).
 #
-# Copy this file to `config/p2p-relay.toml` next to `docker-compose.yml` and
+# Copy this file to `config/p2p-relay.toml` next to `p2p-relay.compose.yml` and
 # replace every placeholder. Relative `cert_path`, `key_path` and `token_file`
 # paths resolve against this file's directory (`/etc/neha-relay` inside the
 # container).
@@ -22,13 +22,13 @@ min_protocol_version = "iroh-relay-v3"
 # QUIC address discovery (QAD) lets clients learn their public UDP address.
 # Requires [tls]. The production port is 443/UDP; binding it needs root or
 # CAP_NET_BIND_SERVICE. On an unprivileged host either add that capability
-# (see docker-compose.yml) or pick another port, for example 7842, and make
+# (see p2p-relay.compose.yml) or pick another port, for example 7842, and make
 # sure clients carry the same `qad_port` in their connect code.
 enable_quic_addr_discovery = true
 quic_bind_addr = "0.0.0.0:443"
 
 # Optional Prometheus metrics listener. Keep it on loopback and scrape it from
-# inside the container network, or map the port in docker-compose.yml.
+# inside the container network, or map the port in p2p-relay.compose.yml.
 enable_metrics = false
 metrics_bind_addr = "127.0.0.1:9090"
 
