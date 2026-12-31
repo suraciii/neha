@@ -790,6 +790,22 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   const [focus, setFocus] = createSignal<string | null>(null);
   // The Message a notification named, in the Chat it opened.
   const [focusMessage, setFocusMessage] = createSignal<string | null>(null);
+  // A one-time request to focus the Composer after a Chat opens, bound to the
+  // Chat that asked for it so a late answer cannot steal focus elsewhere.
+  const [composerFocus, setComposerFocus] = createSignal<{ chat: string; request: number } | null>(
+    null,
+  );
+  let composerFocusSerial = 0;
+  function requestComposerFocus(chat: string) {
+    composerFocusSerial += 1;
+    setComposerFocus({ chat, request: composerFocusSerial });
+  }
+  function clearComposerFocus() {
+    setComposerFocus((current) => (current === null ? current : null));
+  }
+  function consumeComposerFocus(request: number) {
+    setComposerFocus((current) => (current?.request === request ? null : current));
+  }
   // The first signed-in paint waits only until the workspace names its initial
   // Conversation. Message, Card, and Run reads may still be in flight behind a
   // loading Chat; they must not hold the whole client on the Boot surface.
@@ -803,10 +819,14 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     callback?.();
   }
   createEffect(
-    () => `${view()}|${settingsOpen()}|${searchOpen()}`,
+    () => ({
+      key: `${view()}|${settingsOpen()}|${searchOpen()}`,
+      clearComposerFocus: view() !== "chats" || settingsOpen() || searchOpen(),
+    }),
     (next, previous) => {
-      if (previous === undefined || next === previous) return;
+      if (previous === undefined || next.key === previous.key) return;
       epochs.bumpNavigation();
+      if (next.clearComposerFocus) clearComposerFocus();
     },
   );
   let computerChangeGeneration = 0;
@@ -1320,6 +1340,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       followRun(run, step, undefined, startedAt ?? undefined),
     focus: () => focus(),
     focusMessage: () => focusMessage(),
+    requestComposerFocus: (chat) => {
+      if (view() !== "chats" || settingsOpen() || searchOpen()) return;
+      requestComposerFocus(chat);
+    },
+    clearComposerFocus,
   });
   const {
     openBotChat,
@@ -2444,6 +2469,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     });
     conversationCache.reset();
     threadCache.reset();
+    clearComposerFocus();
     setMutesLoaded(false);
     invalidateBotReads();
     epochs.bumpSession();
@@ -2687,6 +2713,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     finishInitialOpen,
     focus,
     focusMessage,
+    composerFocus,
+    clearComposerFocus,
+    consumeComposerFocus,
     grantFolder,
     grantCredential,
     grantReadFolder,

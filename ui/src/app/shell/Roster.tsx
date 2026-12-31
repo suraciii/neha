@@ -46,7 +46,11 @@ import {
 } from "@/shared/lib/domain";
 import { budgetFailureCopy, failureCodeOf, failureKey } from "@/shared/lib/errors";
 import { plainPreview, timeOfDay } from "@/shared/lib/format";
-import { botModelReadiness, deploymentCreditGateOf } from "@/shared/lib/models";
+import {
+  type BotModelReadiness,
+  botModelReadiness,
+  deploymentCreditGateOf,
+} from "@/shared/lib/models";
 import Button from "@/shared/ui/Button";
 import EmptyState from "@/shared/ui/EmptyState";
 import FaultBoundary from "@/shared/ui/FaultBoundary";
@@ -160,11 +164,16 @@ export default function Roster(props: RosterPorts) {
   const botsById = createMemo(() => {
     const map = new Map<string, Bot>();
     let primaryId: string | null = null;
+    let ownedPrimary: Bot | undefined;
+    const accountId = props.chrome.account().id;
     for (const bot of props.data.bots()) {
       if (!map.has(bot.id)) map.set(bot.id, bot);
       if (primaryId === null && bot.primary) primaryId = bot.id;
+      if (ownedPrimary === undefined && bot.primary === true && bot.owner === accountId) {
+        ownedPrimary = bot;
+      }
     }
-    return { map, primaryId };
+    return { map, primaryId, ownedPrimary };
   });
   const chatsByBot = createMemo(() => {
     const map = new Map<string, Chat>();
@@ -238,6 +247,39 @@ export default function Roster(props: RosterPorts) {
       .filter((chat) => chat.bot_usable === false)
       .sort((left, right) => compareBotIds(left.id, right.id)),
   );
+  // The solo home needs confirmed container lists before it can claim there
+  // are none; a list that has not answered yet is unknown, not empty.
+  const containerLists = () => ({
+    groups: props.data.groups(),
+    boards: props.data.boards(),
+    archivedBoards: props.data.archivedBoards(),
+  });
+  const containersKnown = () => {
+    const lists = containerLists();
+    return (
+      lists.groups !== undefined && lists.boards !== undefined && lists.archivedBoards !== undefined
+    );
+  };
+  const containers = () => {
+    const lists = containerLists();
+    return Boolean(
+      (lists.groups?.length ?? 0) ||
+        (lists.boards?.length ?? 0) ||
+        (lists.archivedBoards?.length ?? 0),
+    );
+  };
+  const solo = () =>
+    !props.data.workspaceFailed() &&
+    !props.data.readFailed() &&
+    containersKnown() &&
+    botsById().ownedPrimary !== undefined &&
+    props.data.bots().length === 1 &&
+    unavailableChats().length === 0;
+  const modifier = () => {
+    if (!solo() || props.chrome.collapsed()) return "";
+    if (!containers()) return "roster--solo-primary";
+    return props.chrome.mobile() ? "roster--solo-with-containers" : "";
+  };
   // The shared action projection, so the roster entry and the sheet agree on
   // what waits.
   const attentionCounts = () => {
@@ -460,6 +502,21 @@ export default function Roster(props: RosterPorts) {
     return usersById().get(bot.owner)?.display_name ?? t("roster.shared");
   }
 
+  // The Model readiness of a Chat's Bot, or null while the catalog is unknown
+  // or the Chat's Bot is no longer usable.
+  function modelReadinessOf(bot: Bot, chat: Chat | null): BotModelReadiness | null {
+    if (chat?.bot_usable === false) return null;
+    const models = props.data.models();
+    if (models === undefined) return null;
+    return botModelReadiness(
+      bot,
+      models,
+      props.data.providers() ?? [],
+      props.data.allowPersonalProviders(),
+      deploymentCreditGateOf(props.data.deploymentCredit()),
+    );
+  }
+
   // The one state a row says, from the client's shared precedence: an unanswered
   // Approval or Question first, then a working Run, then the unread answer, then
   // a Bot that lacks a usable Model, and otherwise no state (the row shows the
@@ -486,17 +543,8 @@ export default function Roster(props: RosterPorts) {
         progress: props.data.progress()[chat.id] ?? null,
       });
     })();
-    const models = props.data.models();
-    if (base.text !== null || models === undefined || chat?.bot_usable === false) {
-      return base;
-    }
-    const readiness = botModelReadiness(
-      bot,
-      models,
-      props.data.providers() ?? [],
-      props.data.allowPersonalProviders(),
-      deploymentCreditGateOf(props.data.deploymentCredit()),
-    );
+    if (base.text !== null) return base;
+    const readiness = modelReadinessOf(bot, chat);
     if (readiness === "needs_setup") {
       return { tone: "attention" as const, mark: "waiting" as const, text: t("roster.needsModel") };
     }
@@ -554,6 +602,37 @@ export default function Roster(props: RosterPorts) {
     if (!recorded || !("text" in recorded) || recorded.at === undefined) return null;
     return timeOfDay(recorded.at);
   }
+
+  const primaryBot = () => botsById().ownedPrimary;
+  const primaryChat = () => {
+    const bot = primaryBot();
+    return bot === undefined ? null : chatOf(bot);
+  };
+  const primaryDraft = () => {
+    const chat = primaryChat();
+    return chat === null ? "" : draftOf(chat.id);
+  };
+  const primaryModelNotReady = () => {
+    const bot = primaryBot();
+    if (bot === undefined) return false;
+    const readiness = modelReadinessOf(bot, chatOf(bot));
+    return readiness === "needs_setup" || readiness === "model_unavailable";
+  };
+  const primaryModelSetup = (): (() => void) | undefined => {
+    const bot = primaryBot();
+    if (bot === undefined || !primaryModelNotReady()) return undefined;
+    if (props.chrome.account().is_admin && props.nav.onOpenModelsSettings) {
+      return props.nav.onOpenModelsSettings;
+    }
+    if (
+      props.data.allowPersonalProviders() !== false &&
+      bot.access.kind === "owner_only" &&
+      props.nav.onOpenPersonalModelsSettings
+    ) {
+      return props.nav.onOpenPersonalModelsSettings;
+    }
+    return undefined;
+  };
 
   // A workspace view replaces the conversation and owns the selected mark.
   const chatSurfaceActive = () =>
@@ -896,6 +975,7 @@ export default function Roster(props: RosterPorts) {
     chatOf,
     ownerOf,
     stateOf,
+    modelReadinessOf,
     previewOf,
     draftOf,
     timeOf,
@@ -933,10 +1013,51 @@ export default function Roster(props: RosterPorts) {
     draftOf,
   };
 
+  function soloDock() {
+    return (
+      <Show when={props.chrome.mobile()}>
+        <div class="roster__solo-dock">
+          <Show when={!primaryModelNotReady()}>
+            <button
+              class="roster__solo-entry"
+              type="button"
+              data-solo-entry
+              onClick={() => {
+                const bot = primaryBot();
+                if (bot !== undefined) props.actions.onWrite?.(bot);
+              }}
+            >
+              <span class="roster__solo-entry-text">
+                <Show
+                  when={primaryDraft() !== ""}
+                  fallback={t("chat.placeholder", { name: primaryBot()?.name ?? "" })}
+                >
+                  <span class="roster__draft-prefix">{t("roster.draftPrefix")}</span>
+                  {primaryDraft()}
+                </Show>
+              </span>
+              <Icon name="arrow-up" />
+            </button>
+          </Show>
+          <Show when={primaryModelNotReady() && primaryModelSetup() !== undefined}>
+            <button
+              class="roster__solo-setup"
+              type="button"
+              data-solo-setup
+              onClick={() => primaryModelSetup()?.()}
+            >
+              {t("chat.onboarding.openModels")}
+            </button>
+          </Show>
+        </div>
+      </Show>
+    );
+  }
+
   return (
     <aside
       id="bot-roster"
-      class={`roster${props.chrome.collapsed() ? " roster--collapsed" : ""}`}
+      class={`roster${props.chrome.collapsed() ? " roster--collapsed" : ""}${modifier() ? ` ${modifier()}` : ""}`}
       aria-label={t("roster.list")}
     >
       <header class="roster__head">
@@ -1108,46 +1229,115 @@ export default function Roster(props: RosterPorts) {
               </Loading>
             </FaultBoundary>
           </Show>
-          <div class="roster__entries">
-            <RosterBotsSection
-              data={props.data}
-              selection={props.selection}
-              actions={props.actions}
-              nav={props.nav}
-              chrome={props.chrome}
-              rows={botsRows}
-            />
-            <RosterGroupsSection
-              data={props.data}
-              selection={props.selection}
-              actions={props.actions}
-              chrome={props.chrome}
-              rows={groupsRows}
-            />
-            <RosterBoardsSection
-              boards={props.data.boards()}
-              unread={props.data.unread()}
-              waiting={boardWaiting()}
-              muted={(board) =>
-                props.chrome.notifications.muted({ kind: "board", board: board.board })
-              }
-              archivedBoards={props.data.archivedBoards()}
-              boardSummaries={props.data.boardSummaries()}
-              activeBoardId={props.selection.activeBoardId()}
-              onBoard={(board) => {
-                if (rowMenu() !== null) closeRowMenu(false);
-                props.actions.onBoard?.(board);
-              }}
-              showArchived={showArchivedBoards()}
-              onShowArchived={setShowArchivedBoards}
-              mobile={props.chrome.mobile()}
-              onOpenMenu={(board, anchor, point) =>
-                openRowMenu("board", board.board, anchor, point)
-              }
-              onCloseMenu={() => closeRowMenu()}
-              menuOpen={(board) => rowMenuFor("board", board.board) !== null}
-            />
-          </div>
+          <Show
+            when={modifier() === "roster--solo-primary"}
+            fallback={
+              <Show
+                when={modifier() === "roster--solo-with-containers"}
+                fallback={
+                  <div class="roster__entries">
+                    <RosterBotsSection
+                      data={props.data}
+                      selection={props.selection}
+                      actions={props.actions}
+                      nav={props.nav}
+                      chrome={props.chrome}
+                      rows={botsRows}
+                    />
+                    <RosterGroupsSection
+                      data={props.data}
+                      selection={props.selection}
+                      actions={props.actions}
+                      chrome={props.chrome}
+                      rows={groupsRows}
+                    />
+                    <RosterBoardsSection
+                      boards={props.data.boards()}
+                      unread={props.data.unread()}
+                      waiting={boardWaiting()}
+                      muted={(board) =>
+                        props.chrome.notifications.muted({ kind: "board", board: board.board })
+                      }
+                      archivedBoards={props.data.archivedBoards()}
+                      boardSummaries={props.data.boardSummaries()}
+                      activeBoardId={props.selection.activeBoardId()}
+                      onBoard={(board) => {
+                        if (rowMenu() !== null) closeRowMenu(false);
+                        props.actions.onBoard?.(board);
+                      }}
+                      showArchived={showArchivedBoards()}
+                      onShowArchived={setShowArchivedBoards}
+                      mobile={props.chrome.mobile()}
+                      onOpenMenu={(board, anchor, point) =>
+                        openRowMenu("board", board.board, anchor, point)
+                      }
+                      onCloseMenu={() => closeRowMenu()}
+                      menuOpen={(board) => rowMenuFor("board", board.board) !== null}
+                    />
+                  </div>
+                }
+              >
+                <div class="roster__solo-lane">
+                  <RosterBotsSection
+                    data={props.data}
+                    selection={props.selection}
+                    actions={props.actions}
+                    nav={props.nav}
+                    chrome={props.chrome}
+                    rows={botsRows}
+                    solo
+                  />
+                </div>
+                <div class="roster__entries">
+                  <RosterGroupsSection
+                    data={props.data}
+                    selection={props.selection}
+                    actions={props.actions}
+                    chrome={props.chrome}
+                    rows={groupsRows}
+                  />
+                  <RosterBoardsSection
+                    boards={props.data.boards()}
+                    unread={props.data.unread()}
+                    waiting={boardWaiting()}
+                    muted={(board) =>
+                      props.chrome.notifications.muted({ kind: "board", board: board.board })
+                    }
+                    archivedBoards={props.data.archivedBoards()}
+                    boardSummaries={props.data.boardSummaries()}
+                    activeBoardId={props.selection.activeBoardId()}
+                    onBoard={(board) => {
+                      if (rowMenu() !== null) closeRowMenu(false);
+                      props.actions.onBoard?.(board);
+                    }}
+                    showArchived={showArchivedBoards()}
+                    onShowArchived={setShowArchivedBoards}
+                    mobile={props.chrome.mobile()}
+                    onOpenMenu={(board, anchor, point) =>
+                      openRowMenu("board", board.board, anchor, point)
+                    }
+                    onCloseMenu={() => closeRowMenu()}
+                    menuOpen={(board) => rowMenuFor("board", board.board) !== null}
+                  />
+                </div>
+              </Show>
+            }
+          >
+            <div class="roster__solo-canvas">
+              <div class="roster__solo-lane">
+                <RosterBotsSection
+                  data={props.data}
+                  selection={props.selection}
+                  actions={props.actions}
+                  nav={props.nav}
+                  chrome={props.chrome}
+                  rows={botsRows}
+                  solo
+                />
+              </div>
+              {soloDock()}
+            </div>
+          </Show>
         </div>
       </nav>
 

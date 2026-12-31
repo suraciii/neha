@@ -8,6 +8,7 @@ import { BotAvatar } from "@/entities/bot";
 import type { AttentionEntry, Bot, Chat } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import type { botStateOf } from "@/shared/lib/bots";
+import type { BotModelReadiness } from "@/shared/lib/models";
 import Badge from "@/shared/ui/Badge";
 import Button from "@/shared/ui/Button";
 import EmptyState from "@/shared/ui/EmptyState";
@@ -27,6 +28,35 @@ import type { RowPressBinding } from "./rowPress";
 
 type RowState = ReturnType<typeof botStateOf>;
 
+type SoloStageState =
+  | { kind: "waiting"; mark: "waiting"; text: string; description: string }
+  | { kind: "draft"; mark: "idle"; text: string; description: string }
+  | { kind: "running"; mark: "working" | "unread"; text: string; description: string }
+  | { kind: "unread"; mark: "unread"; text: string; time: string | null; description: string }
+  | { kind: "model"; mark: "waiting"; text: string; description: string }
+  | { kind: "offline"; mark: "idle"; text: string; description: string }
+  | {
+      kind: "idle";
+      mark: "idle";
+      text: string;
+      time: string | null;
+      greeting: boolean;
+      description: string;
+    };
+
+function soloWaitingText(entry: AttentionEntry): string {
+  switch (entry.kind) {
+    case "approval":
+      return t("chat.waiting");
+    case "question":
+      return t("chat.waiting.question");
+    case "credential":
+      return t("chat.waiting.credential");
+    case "control_request":
+      return t("chat.waiting.controlRequest");
+  }
+}
+
 // What a Bot row and its retained Chat rows read from the roster: the shared
 // row menu/peek state and the helpers that name a row's state and preview.
 export interface RosterBotsRows {
@@ -36,6 +66,7 @@ export interface RosterBotsRows {
   chatOf: (bot: Bot) => Chat | null;
   ownerOf: (bot: Bot) => string | null;
   stateOf: (bot: Bot, chat: Chat | null, entry: AttentionEntry | undefined) => RowState;
+  modelReadinessOf: (bot: Bot, chat: Chat | null) => BotModelReadiness | null;
   previewOf: (bot: Bot, chat: Chat | null) => string;
   draftOf: (conversationId: string | null) => string;
   timeOf: (chat: Chat | null) => string | null;
@@ -70,6 +101,8 @@ interface RosterBotsSectionProps {
   nav: RosterNavPort;
   chrome: RosterChromePort;
   rows: RosterBotsRows;
+  // The solo home's centered stage, only when the roster is in 1a or 1b.
+  solo?: boolean;
 }
 
 export default function RosterBotsSection(props: RosterBotsSectionProps) {
@@ -131,6 +164,7 @@ export default function RosterBotsSection(props: RosterBotsSectionProps) {
               return props.rows.attentionByBotGroup().get(bot.id);
             };
             const state = () => props.rows.stateOf(bot, chat(), entry());
+            const muted = () => props.chrome.notifications.muted({ kind: "bot", bot: bot.id });
             // A working Bot's answer can also be unread; the row still
             // reads as working and keeps its running pulse.
             const stateKey = () => (state().tone === "running" ? "working" : state().mark);
@@ -157,6 +191,118 @@ export default function RosterBotsSection(props: RosterBotsSectionProps) {
               isPrimary() && state().tone === "running" && !props.chrome.collapsed()
                 ? "roster-work"
                 : undefined;
+            const soloState = (): SoloStageState | null => {
+              if (!props.solo || !isPrimary()) return null;
+              const knownChat = chat();
+              const waitingEntry = entry();
+              if (waitingEntry !== undefined) {
+                const reason = soloWaitingText(waitingEntry);
+                return {
+                  kind: "waiting",
+                  mark: "waiting",
+                  text: reason,
+                  description: reason,
+                };
+              }
+              if (draft() !== "") {
+                return {
+                  kind: "draft",
+                  mark: "idle",
+                  text: draft(),
+                  description: `${t("roster.draftPrefix")}${draft()}`,
+                };
+              }
+              const uncertain = props.data.connectionUncertain?.() === true;
+              const recorded = knownChat ? (props.data.statuses()[knownChat.id] ?? null) : null;
+              const status = uncertain && recorded === "working" ? null : recorded;
+              const background = props.rows.backgroundLabel(knownChat);
+              if (status === "working" || background !== "") {
+                const progress =
+                  status === "working" && knownChat
+                    ? props.data.progress()[knownChat.id]
+                    : undefined;
+                const trusted =
+                  progress !== undefined &&
+                  progress.total > 0 &&
+                  progress.done > 0 &&
+                  progress.done <= progress.total;
+                const text = trusted
+                  ? t(
+                      progress.total === 1
+                        ? "roster.solo.workingSteps.one"
+                        : "roster.solo.workingSteps",
+                      { done: progress.done, total: progress.total },
+                    )
+                  : t("group.directory.working");
+                return {
+                  kind: "running",
+                  mark: unread() ? "unread" : "working",
+                  text,
+                  description: text,
+                };
+              }
+              if (unread()) {
+                const text = preview();
+                const at = time();
+                return {
+                  kind: "unread",
+                  mark: "unread",
+                  text,
+                  time: at,
+                  description: `${t("group.directory.unread")} · ${text}${at ? ` ${at}` : ""}`,
+                };
+              }
+              const readiness = props.rows.modelReadinessOf(bot, knownChat);
+              if (readiness === "needs_setup" || readiness === "model_unavailable") {
+                const text = t("chat.onboarding.resumeTitle");
+                return { kind: "model", mark: "waiting", text, description: text };
+              }
+              const computer = props.data.computers().find((known) => known.id === bot.computer);
+              if (
+                !uncertain &&
+                computer !== undefined &&
+                computer.kind === "local" &&
+                computer.online === false
+              ) {
+                const text = t("roster.solo.localComputerOffline");
+                return { kind: "offline", mark: "idle", text, description: text };
+              }
+              const previewRecord = knownChat ? props.data.previews()[knownChat.id] : undefined;
+              if (
+                knownChat !== null &&
+                !props.data.readFailed() &&
+                !props.data.workspaceFailed() &&
+                previewRecord === null
+              ) {
+                const text = t("chat.empty.greeting");
+                return {
+                  kind: "idle",
+                  mark: "idle",
+                  text,
+                  time: null,
+                  greeting: true,
+                  description: text,
+                };
+              }
+              const text = preview();
+              const at = time();
+              return {
+                kind: "idle",
+                mark: "idle",
+                text,
+                time: at,
+                greeting: false,
+                description: `${text}${at ? ` ${at}` : ""}`,
+              };
+            };
+            const soloStage = () => (props.solo && isPrimary() ? soloState() : null);
+            const rowMark = () => soloStage()?.mark ?? state().mark;
+            const rowUnread = () => {
+              const stage = soloStage();
+              return stage !== null
+                ? stage.mark === "unread"
+                : unread() && state().mark !== "waiting";
+            };
             const previewHidden = () =>
               isPrimary() &&
               !(props.chrome.mobile() && (state().mark === "unread" || draft() !== ""));
@@ -185,6 +331,97 @@ export default function RosterBotsSection(props: RosterBotsSectionProps) {
             ];
             const previewPrimary = () => {
               if (primaryRow && isPrimary() && !active()) props.rows.openPeek(primaryRow);
+            };
+            const renderSoloStatus = () => {
+              const current = soloStage();
+              if (current === null) return null;
+              switch (current.kind) {
+                case "waiting":
+                  return (
+                    <span
+                      class="roster__state roster__state--waiting roster__solo-status roster__solo-status--waiting"
+                      data-roster-state="waiting"
+                      data-solo-state="waiting"
+                    >
+                      {current.text}
+                    </span>
+                  );
+                case "draft":
+                  return (
+                    <span
+                      class="roster__preview roster__solo-status roster__solo-status--draft"
+                      data-solo-state="draft"
+                    >
+                      <span class="roster__solo-clip">
+                        <span class="roster__draft-prefix" data-roster-draft>
+                          {t("roster.draftPrefix")}
+                        </span>
+                        {current.text}
+                      </span>
+                    </span>
+                  );
+                case "running":
+                  return (
+                    <span
+                      class="roster__state roster__state--working roster__solo-status roster__solo-status--running"
+                      data-roster-state="working"
+                      data-solo-state="running"
+                    >
+                      {current.text}
+                    </span>
+                  );
+                case "unread":
+                  return (
+                    <span
+                      class="roster__preview roster__solo-status roster__solo-status--unread"
+                      data-solo-state="unread"
+                    >
+                      {current.text}
+                      <Show when={current.time}>
+                        {(at) => <span class="roster__time">{at()}</span>}
+                      </Show>
+                    </span>
+                  );
+                case "model":
+                  return (
+                    <span
+                      class="roster__state roster__state--waiting roster__solo-status roster__solo-status--model"
+                      data-solo-state="model"
+                    >
+                      {current.text}
+                    </span>
+                  );
+                case "offline":
+                  return (
+                    <span
+                      class="roster__state roster__solo-status roster__solo-status--offline"
+                      data-solo-state="offline"
+                    >
+                      <Icon name="monitor" size="sm" />
+                      {current.text}
+                    </span>
+                  );
+                case "idle":
+                  return (
+                    <span
+                      class="roster__preview roster__solo-status roster__solo-status--idle"
+                      data-solo-state="idle"
+                      data-solo-greeting={current.greeting ? "true" : undefined}
+                    >
+                      <Show
+                        when={current.time}
+                        fallback={<span class="roster__solo-clip">{current.text}</span>}
+                      >
+                        {(at) => (
+                          <>
+                            <span class="roster__solo-clip">{current.text}</span>
+                            <span class="roster__time">{at()}</span>
+                          </>
+                        )}
+                      </Show>
+                    </span>
+                  );
+              }
             };
             onSettled(() => () => {
               if (primaryRow && untrack(props.rows.peek) === primaryRow) props.rows.closePeek();
@@ -224,7 +461,7 @@ export default function RosterBotsSection(props: RosterBotsSectionProps) {
                 }}
               >
                 <button
-                  class={`roster__row${isPrimary() ? " roster__row--primary" : ""}${active() ? " is-active" : ""}${unread() && state().mark !== "waiting" ? " is-unread" : ""}${props.chrome.notifications.muted({ kind: "bot", bot: bot.id }) ? " is-muted" : ""}`}
+                  class={`roster__row${isPrimary() ? " roster__row--primary" : ""}${active() ? " is-active" : ""}${rowUnread() ? " is-unread" : ""}${muted() ? " is-muted" : ""}`}
                   type="button"
                   ref={(element) => {
                     primaryRow = element;
@@ -232,6 +469,10 @@ export default function RosterBotsSection(props: RosterBotsSectionProps) {
                   }}
                   aria-current={active() ? "page" : undefined}
                   aria-keyshortcuts="ContextMenu Shift+F10"
+                  aria-label={
+                    soloStage() !== null ? `${t("roster.openChat")} · ${bot.name}` : undefined
+                  }
+                  aria-description={soloStage()?.description}
                   data-bot-row={bot.id}
                   data-unread={unread() ? "true" : undefined}
                   onMouseEnter={rowTip.onMouseEnter}
@@ -274,7 +515,7 @@ export default function RosterBotsSection(props: RosterBotsSectionProps) {
                     <BotAvatar
                       name={bot.name}
                       size={isPrimary() ? "lg" : "md"}
-                      state={state().mark}
+                      state={rowMark()}
                       motion={rosterMotion()}
                       showDot={isPrimary() || !props.chrome.mobile()}
                       picture={bot.picture}
@@ -285,10 +526,10 @@ export default function RosterBotsSection(props: RosterBotsSectionProps) {
                       </span>
                     </Show>
                   </span>
-                  <span class="roster__text">
+                  <span class={`roster__text${soloStage() !== null ? " roster__solo-text" : ""}`}>
                     <span class="roster__top">
                       <span class="roster__name">{bot.name}</span>
-                      <Show when={props.chrome.notifications.muted({ kind: "bot", bot: bot.id })}>
+                      <Show when={muted()}>
                         <span
                           class="roster__muted-icon"
                           role="img"
@@ -312,64 +553,73 @@ export default function RosterBotsSection(props: RosterBotsSectionProps) {
                           </Badge>
                         )}
                       </Show>
-                      <Show when={!props.chrome.mobile()}>
+                      <Show when={!props.chrome.mobile() && !props.solo}>
                         <Show when={time()}>
                           {(at) => <span class="roster__time">{at()}</span>}
                         </Show>
                       </Show>
                     </span>
                     <Show
-                      when={state().mark === "waiting"}
+                      when={soloStage() !== null}
                       fallback={
                         <Show
-                          when={draft() !== ""}
+                          when={state().mark === "waiting"}
                           fallback={
                             <Show
-                              when={state().text !== null}
+                              when={draft() !== ""}
                               fallback={
-                                props.rows.backgroundLabel(chat()) ? (
-                                  <span class="roster__preview">
-                                    {props.rows.backgroundLabel(chat())}
-                                  </span>
-                                ) : (
+                                <Show
+                                  when={state().text !== null}
+                                  fallback={
+                                    props.rows.backgroundLabel(chat()) ? (
+                                      <span class="roster__preview">
+                                        {props.rows.backgroundLabel(chat())}
+                                      </span>
+                                    ) : (
+                                      <span
+                                        class={
+                                          previewHidden()
+                                            ? "roster__preview sr-only"
+                                            : "roster__preview"
+                                        }
+                                      >
+                                        {preview()}
+                                      </span>
+                                    )
+                                  }
+                                >
                                   <span
-                                    class={
-                                      previewHidden()
-                                        ? "roster__preview sr-only"
-                                        : "roster__preview"
-                                    }
+                                    class={`roster__state roster__state--${stateKey()}`}
+                                    data-roster-state={stateKey()}
                                   >
-                                    {preview()}
+                                    {state().text}
                                   </span>
-                                )
+                                </Show>
                               }
                             >
                               <span
-                                class={`roster__state roster__state--${stateKey()}`}
-                                data-roster-state={stateKey()}
+                                class={
+                                  previewHidden() ? "roster__preview sr-only" : "roster__preview"
+                                }
                               >
-                                {state().text}
+                                <span class="roster__draft-prefix" data-roster-draft>
+                                  {t("roster.draftPrefix")}
+                                </span>
+                                {draft()}
                               </span>
                             </Show>
                           }
                         >
                           <span
-                            class={previewHidden() ? "roster__preview sr-only" : "roster__preview"}
+                            class="roster__state roster__state--waiting"
+                            data-roster-state="waiting"
                           >
-                            <span class="roster__draft-prefix" data-roster-draft>
-                              {t("roster.draftPrefix")}
-                            </span>
-                            {draft()}
+                            {state().text}
                           </span>
                         </Show>
                       }
                     >
-                      <span
-                        class="roster__state roster__state--waiting"
-                        data-roster-state="waiting"
-                      >
-                        {state().text}
-                      </span>
+                      {renderSoloStatus()}
                     </Show>
                   </span>
                   <Show when={props.chrome.mobile() && !isPrimary()}>

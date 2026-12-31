@@ -174,6 +174,8 @@ export interface FlatRosterProps {
   onGroupRestore?: (group: Group) => Promise<string | null>;
   // Opens the Chat a Bot names when this page has not read it yet.
   onStart: (bot: Bot) => void;
+  // Opens the Bot's private Chat with the real Composer focused.
+  onWrite?: (bot: Bot) => void;
   // Reads the Computers the roster's forms describe, before they offer them.
   onNameBot: () => void;
   // Opens the search surface over the client.
@@ -199,6 +201,9 @@ export interface FlatRosterProps {
   onAllTasks?: () => void;
   onAutomations?: () => void;
   onSettings: () => void;
+  // Opens Settings → Models, or its Personal Models scope.
+  onOpenModelsSettings?: () => void;
+  onOpenPersonalModelsSettings?: () => void;
   // Opens Settings on this device's notification settings, from the Get the
   // app dialog an already installed Home Screen app opens.
   onOpenNotifications?: () => void;
@@ -314,6 +319,7 @@ export function rosterPorts(props: FlatRosterProps): RosterPorts {
       onGroupAction: onGroupAction ? (group, action) => onGroupAction(group, action) : undefined,
       onGroupRestore: onGroupRestore ? (group) => onGroupRestore(group) : undefined,
       onStart: (bot) => props.onStart(bot),
+      onWrite: props.onWrite,
       onNameBot: () => props.onNameBot(),
       onBoard: onBoard ? (board) => onBoard(board) : undefined,
       onBoardSettings: onBoardSettings ? (board, tab) => onBoardSettings(board, tab) : undefined,
@@ -330,6 +336,8 @@ export function rosterPorts(props: FlatRosterProps): RosterPorts {
       onAutomations: props.onAutomations,
       onOpenAttention: props.onOpenAttention,
       onSettings: () => props.onSettings(),
+      onOpenModelsSettings: props.onOpenModelsSettings,
+      onOpenPersonalModelsSettings: props.onOpenPersonalModelsSettings,
       onOpenNotifications: props.onOpenNotifications,
       onOpenConnect: props.onOpenConnect,
       onOpenRemoteAccess: props.onOpenRemoteAccess,

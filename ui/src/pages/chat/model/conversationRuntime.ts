@@ -85,6 +85,8 @@ export interface ConversationDeps {
   setFocusMessage(message: string | null): void;
   focus?(): string | null;
   focusMessage?(): string | null;
+  requestComposerFocus(chat: string): void;
+  clearComposerFocus(): void;
   readQuestions(conversation: string): Promise<QuestionView[] | null>;
   readChatVault(chat: string): Promise<VaultList | null>;
   adoptQuestions(questions: QuestionView[]): void;
@@ -212,10 +214,12 @@ export function createConversationRuntime(deps: ConversationDeps) {
       leaveSettingsTo?: (chat: Chat) => void;
       replace?: boolean;
       recordHistory?: boolean;
+      focusComposer?: boolean;
     } = {},
   ) {
     const known = deps.chat.chats.find((chat) => chat.bot === bot.id);
     deps.setView("chats");
+    deps.clearComposerFocus();
     if (known !== undefined) {
       options.leaveSettingsTo?.(known);
       // Choosing a Chat is a step of its own: the phone's history gets an entry,
@@ -235,6 +239,13 @@ export function createConversationRuntime(deps: ConversationDeps) {
         );
       }
       await selectChat(known);
+      if (
+        options.focusComposer === true &&
+        deps.activeConversation()?.id === known.id &&
+        deps.chat.conversationLoadState === "ready"
+      ) {
+        deps.requestComposerFocus(known.id);
+      }
       return;
     }
     try {
@@ -272,6 +283,13 @@ export function createConversationRuntime(deps: ConversationDeps) {
         );
       }
       await selectChat(chat);
+      if (
+        options.focusComposer === true &&
+        deps.activeConversation()?.id === chat.id &&
+        deps.chat.conversationLoadState === "ready"
+      ) {
+        deps.requestComposerFocus(chat.id);
+      }
     } catch (reason) {
       // A Bot the Space no longer allows shows its refusal where the Chat would
       // have been; reading the Bot list again takes the row off the roster, so
@@ -915,6 +933,7 @@ export function createConversationRuntime(deps: ConversationDeps) {
 
   function evictActiveConversation(conversation: Conversation, reason?: unknown): void {
     const id = conversation.id;
+    deps.clearComposerFocus();
     if (deps.activeId() !== id) {
       deps.cache.evict(id);
       deps.evictThreadCache?.(id);
@@ -1112,6 +1131,7 @@ export function createConversationRuntime(deps: ConversationDeps) {
     } = {},
   ) {
     cancelPendingCloseBack();
+    deps.clearComposerFocus();
     const id = conversation.id;
     const groupTarget = isGroup(conversation);
     const previous = deps.activeConversation();
@@ -1561,6 +1581,7 @@ export function createConversationRuntime(deps: ConversationDeps) {
   }
 
   function clearActiveConversation() {
+    deps.clearComposerFocus();
     activeToken = null;
     const current = deps.activeConversation();
     deps.resetGroupStreamVisible?.();

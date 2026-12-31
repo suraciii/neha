@@ -7,7 +7,7 @@ import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 
 import { ProtocolError } from "@/shared/api";
-import { setLocale } from "@/shared/i18n";
+import { setLocale, t } from "@/shared/i18n";
 import { space } from "@/test/fakeSpace";
 import { button, element, mobile, openSettingsSection, renderApp, useView } from "@/test/view";
 
@@ -78,11 +78,11 @@ describe("In-chat Primary Bot onboarding", () => {
       expect(card.textContent).toContain("Connect a model and we can start chatting.");
       expect(card.querySelector(".chat-welcome__avatar .bav")).toBeTruthy();
     });
-    // Roster marks Neha with Needs a model while keeping the Primary badge.
+    // Roster marks Neha with the model-not-ready line while keeping the Primary badge.
     const nehaRow = element(view, `[data-bot-row="${space.bot.id}"]`);
     expect(nehaRow.textContent).toContain("Neha");
     expect(nehaRow.textContent).toContain("Primary");
-    expect(nehaRow.textContent).toContain("Needs a model");
+    expect(nehaRow.textContent).toContain(t("chat.onboarding.resumeTitle"));
 
     // The welcome card owns the room of the blocked composer: no unusable
     // message box is rendered before a Model is ready.
@@ -114,7 +114,7 @@ describe("In-chat Primary Bot onboarding", () => {
       "Model connected — we're ready to chat.",
     );
     expect(element(view, `[data-bot-row="${space.bot.id}"]`).textContent).not.toContain(
-      "Needs a model",
+      t("chat.onboarding.resumeTitle"),
     );
     await waitFor(() =>
       expect(document.activeElement).toBe(element<HTMLTextAreaElement>(view, ".composer__input")),
@@ -243,7 +243,7 @@ describe("In-chat Primary Bot onboarding", () => {
     expect(view.container.querySelector("[data-onboarding-switch-model]")).toBeNull();
     expect(view.container.querySelector("[data-onboarding-open-models]")).toBeNull();
     expect(element(view, `[data-bot-row="${space.bot.id}"]`).textContent).toContain(
-      "Model unavailable",
+      t("chat.onboarding.resumeTitle"),
     );
     await waitFor(() => {
       const trigger = view.container.querySelector<HTMLButtonElement>(".bot-model__trigger");
@@ -283,11 +283,11 @@ describe("In-chat Primary Bot onboarding", () => {
     expect(view.container.textContent).toContain("你好，我是 Neha");
     flush(() => setLocale("en-US"));
 
-    // Back returns to Roster, where Neha shows Primary + Needs a model.
+    // Back returns to Roster, where Neha shows Primary + the model-not-ready line.
     flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".chat__back")));
     await waitFor(() => {
       const nehaRow = element(view, `[data-bot-row="${space.bot.id}"]`);
-      expect(nehaRow.textContent).toContain("Needs a model");
+      expect(nehaRow.textContent).toContain(t("chat.onboarding.resumeTitle"));
     });
   });
 

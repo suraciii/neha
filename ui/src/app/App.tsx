@@ -2152,6 +2152,7 @@ export default function App() {
                               setPendingGroupAction({ group, action }),
                             onGroupRestore: (group) => chatRuntime.archiveGroup(group, false),
                             onStart: (bot) => void openBotChat(bot),
+                            onWrite: (bot) => void openBotChat(bot, { focusComposer: true }),
                             onNameBot: () => void refreshComputers(),
                             onBoard: (known) => openBoard(known.board),
                             onBoardSettings: boardDialogs.openBoardSettings,
@@ -2168,6 +2169,8 @@ export default function App() {
                             onAutomations: () => selectView("automations"),
                             onOpenAttention: () => boardInbox.show(),
                             onSettings: () => openSettings(),
+                            onOpenModelsSettings: openModelsSettings,
+                            onOpenPersonalModelsSettings: openPersonalModelsSettings,
                             onOpenNotifications: () => openSettingsLink("notifications"),
                             onOpenConnect: () => setPhoneConnectRequested(true),
                             onOpenRemoteAccess:
