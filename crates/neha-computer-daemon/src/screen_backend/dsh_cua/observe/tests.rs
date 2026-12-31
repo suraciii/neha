@@ -339,6 +339,7 @@ fn extract_app_identity_reads_real_windows_and_macos_authorization_shapes() {
         Some("windows-auth-hash")
     );
     assert_eq!(identity.bundle_id, None);
+    assert_eq!(identity.list_identity, None);
     assert_eq!(
         identity.executables,
         vec![r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"]
@@ -432,6 +433,10 @@ fn extract_app_identity_reads_real_windows_and_macos_authorization_shapes() {
     assert_eq!(notes.authorization_id.as_deref(), Some("mac-auth-hash"));
     assert_eq!(notes.bundle_id.as_deref(), Some("com.apple.Notes"));
     assert_eq!(
+        notes.list_identity.as_deref(),
+        Some("/Applications/Notes.app")
+    );
+    assert_eq!(
         notes.executables,
         vec!["/Applications/Notes.app/Contents/MacOS/Notes"]
     );
@@ -465,6 +470,7 @@ fn extract_app_identity_reads_real_windows_and_macos_authorization_shapes() {
     );
     assert_eq!(tool.canonical_app_id, "tool");
     assert_eq!(tool.bundle_id, None);
+    assert_eq!(tool.list_identity, None);
     assert_eq!(tool.executables, vec!["/opt/tools/Tool"]);
 }
 
@@ -641,4 +647,24 @@ fn authorize_app_requires_tracked_handle_identity_and_protection() {
         ),
         None
     );
+}
+
+#[test]
+fn reverse_domain_aumids_are_refused_as_protected_credential_apps() {
+    for aumid in [
+        "com.bitwarden.desktop",
+        "org.keepassxc.keepassxc",
+        "me.proton.pass.electron",
+    ] {
+        let identity = AppIdentity {
+            canonical_app_id: format!("aumid:{}", aumid.to_ascii_lowercase()),
+            aumids: vec![aumid.to_owned()],
+            ..AppIdentity::default()
+        };
+        assert_eq!(
+            protected_identity_reason("My Vault", &identity),
+            Some(PROTECTED_APP_REFUSAL),
+            "reverse-domain AUMID {aumid}"
+        );
+    }
 }
