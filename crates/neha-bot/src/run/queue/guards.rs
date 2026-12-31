@@ -45,12 +45,21 @@ pub struct ActiveRunGuard<'a> {
     pub(super) bot: Id,
     pub(super) lane: Lane,
     pub(super) run: Id,
+    pub(super) settle_dispatch: bool,
+}
+
+impl ActiveRunGuard<'_> {
+    /// Arms Subagent dispatch settlement on drop once `RunStarted` has
+    /// committed, transferring cleanup ownership from `UnstartedSubagentDispatch`.
+    pub(crate) fn arm_subagent_settle(&mut self) {
+        self.settle_dispatch = !self.lane.is_main();
+    }
 }
 
 impl Drop for ActiveRunGuard<'_> {
     fn drop(&mut self) {
         self.runs.clear_active(self.bot, self.lane, self.run);
-        if !self.lane.is_main() {
+        if self.settle_dispatch {
             self.runs.note_subagent_settled(self.run);
         }
     }

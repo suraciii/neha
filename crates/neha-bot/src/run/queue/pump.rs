@@ -443,10 +443,16 @@ impl RunQueue {
             bot,
             lane,
             run,
+            settle_dispatch: !lane.is_main(),
         }
     }
 
-    /// Marks a Run's lane active and returns the guard that clears it.
+    /// Marks a starting Run's lane active before `RunStarted` commits.
+    ///
+    /// Dispatch settlement stays unarmed until [`ActiveRunGuard::arm_subagent_settle`]
+    /// is called after `RunStarted` commits so a failed or aborted start falls
+    /// back to `UnstartedSubagentDispatch` instead of prematurely settling the
+    /// queued Run.
     pub(crate) fn set_active_run_guarded(
         &self,
         bot: Id,
@@ -455,7 +461,15 @@ impl RunQueue {
         run: Id,
         subagent: Option<Id>,
     ) -> ActiveRunGuard<'_> {
-        self.set_active_guarded(bot, Lane::for_run(chat, thread, subagent), run)
+        let lane = Lane::for_run(chat, thread, subagent);
+        self.set_active(bot, lane, run);
+        ActiveRunGuard {
+            runs: self,
+            bot,
+            lane,
+            run,
+            settle_dispatch: false,
+        }
     }
 
     /// Returns the raw active-Run marker of one `(bot, chat, thread)` main pump, for

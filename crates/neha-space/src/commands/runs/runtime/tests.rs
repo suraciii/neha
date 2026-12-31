@@ -842,6 +842,7 @@ async fn background_start_eligibility_gates_subagent_delivery_and_process_event_
     let tainted_schedule_delivery = Id::new();
     let shared_automation_delivery = Id::new();
     let clean_schedule_wake = Id::new();
+    let shared_group_human_wake = Id::new();
     let tainted_wake = Id::new();
     let unknown_taint_wake = Id::new();
     let watcher_wake = Id::new();
@@ -1079,6 +1080,16 @@ async fn background_start_eligibility_gates_subagent_delivery_and_process_event_
             ),
         );
         state.runs.insert(
+            shared_group_human_wake,
+            make_run(
+                shared_group_human_wake,
+                shared_group,
+                neha::record::RunOrigin::ProcessEvent,
+                None,
+                None,
+            ),
+        );
+        state.runs.insert(
             tainted_wake,
             make_run(
                 tainted_wake,
@@ -1149,6 +1160,17 @@ async fn background_start_eligibility_gates_subagent_delivery_and_process_event_
         background_start_refusal(&state, clean_schedule_wake, bot_id, acting, granted),
         None,
         "a clean OwnerSchedule ProcessEvent may start a background process on Granted Local"
+    );
+    assert_eq!(
+        background_start_refusal(&state, shared_group_human_wake, bot_id, acting, home),
+        None,
+        "a shared-Group human ProcessEvent wake keeps its Shared trust tier on Home Local"
+    );
+    assert!(
+        background_start_refusal(&state, shared_group_human_wake, bot_id, acting, granted)
+            .as_deref()
+            .is_some_and(|reason| reason.contains("private conversation")),
+        "a shared-Group ProcessEvent wake is still refused on a Granted Local Computer"
     );
     for (name, run_id) in [
         ("tainted ProcessEvent", tainted_wake),

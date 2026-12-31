@@ -215,7 +215,7 @@ pub async fn start_run<'a>(
     // The Run becomes this Conversation lane's executing Run under the same
     // gate that sees it start, so a send either queues behind the still-queued
     // Run or steers this one, never both.
-    let active_run = runs.set_active_run_guarded(
+    let mut active_run = runs.set_active_run_guarded(
         pending.bot.id,
         pending.chat.id(),
         pending.thread_id,
@@ -276,6 +276,7 @@ pub async fn start_run<'a>(
         // Returning drops the guard, which clears the marker this start set.
         Err(error) => return Err(error),
     };
+    active_run.arm_subagent_settle();
     Ok(StartRunOutcome::Started(active_run))
 }
 

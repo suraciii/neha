@@ -1428,6 +1428,89 @@ mod tests {
         );
     }
 
+    #[test]
+    fn unarmed_active_run_guard_leaves_unstarted_dispatch_cleanup_to_unstarted_guard() {
+        let (_clock, queue) = queue_with_clock();
+        let (parent, bot, chat, subagent) = (Id::new(), Id::new(), Id::new(), Id::new());
+        let (leader, follower) = (Id::new(), Id::new());
+        queue.note_subagent_batch(leader, parent, bot, 1);
+        queue.note_subagent_batch(follower, parent, bot, 1);
+        assert!(is_proceed(queue.try_begin_subagent_dispatch(
+            bot,
+            leader,
+            "provider-a",
+            "model-a",
+            4
+        )));
+
+        // Simulate `start_run` failing or aborting before `RunStarted` commits:
+        // the unarmed `ActiveRunGuard` drops first without settling dispatch,
+        // and then `UnstartedSubagentDispatch` drops to release the unstarted
+        // Leader while preserving `batches_by_run` and removing the unopened lane.
+        {
+            let _unstarted = UnstartedSubagentDispatch::new(&queue, leader, true);
+            {
+                let _active = queue.set_active_run_guarded(bot, chat, None, leader, Some(subagent));
+            }
+            let state = queue
+                .dispatch
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert!(
+                state.active_providers.contains_key(&leader),
+                "unarmed ActiveRunGuard drop must not settle dispatch before RunStarted commits"
+            );
+            assert!(state.leader_runs.contains_key(&leader));
+        }
+
+        {
+            let state = queue
+                .dispatch
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert!(!state.active_providers.contains_key(&leader));
+            assert!(
+                state.batches_by_run.contains_key(&leader),
+                "unstarted release keeps the queued Leader in its batch for retry"
+            );
+            assert!(
+                state.batches.is_empty(),
+                "unopened Leader lane is removed instead of opening the warmup gate"
+            );
+        }
+
+        // The sibling now becomes the new Leader (its gate starts closed, so the
+        // retried original Leader waits behind it instead of bursting through).
+        assert!(is_proceed(queue.try_begin_subagent_dispatch(
+            bot,
+            follower,
+            "provider-a",
+            "model-a",
+            4
+        )));
+        assert!(
+            matches!(
+                queue.try_begin_subagent_dispatch(bot, leader, "provider-a", "model-a", 4),
+                DispatchAttempt::Wait { .. }
+            ),
+            "the next sibling takes over as Leader with a closed warmup gate"
+        );
+
+        // Once armed after `RunStarted` commits, dropping `ActiveRunGuard`
+        // settles dispatch via `note_subagent_settled` and opens the gate.
+        {
+            let mut active =
+                queue.set_active_run_guarded(bot, chat, None, follower, Some(subagent));
+            active.arm_subagent_settle();
+        }
+        assert!(
+            is_proceed(queue.try_begin_subagent_dispatch(bot, leader, "provider-a", "model-a", 4)),
+            "dropping an armed ActiveRunGuard settles dispatch and opens the Leader gate"
+        );
+    }
+
     #[tokio::test]
     async fn retire_bot_dispatch_clears_retired_bot_and_wakes_surviving_bot_under_rate_limit() {
         let (_clock, queue) = queue_with_clock();
