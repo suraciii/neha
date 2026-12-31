@@ -3,7 +3,7 @@
 // a `process_start` result names. Pure: no DOM and no network.
 
 import type { ActionDetail, ApprovalCard, TraceAction } from "@/shared/api";
-import { t } from "@/shared/i18n";
+import { type MessageKey, t } from "@/shared/i18n";
 import { rawApprovalDetail } from "@/shared/lib/chat";
 import {
   failureLooksLikeLostComputer,
@@ -152,7 +152,94 @@ function localizedKnownActionError(error: string, computerName?: string | null):
   if (failureLooksLikeLostComputer(error)) {
     return t("chat.activity.lostComputer");
   }
+  const trimmed = error.trim();
+  const preferredName = nonEmptyComputerName(computerName);
+  const offline = offlineComputerName(trimmed);
+  if (offline !== undefined) {
+    return computerNamedOrPlain(
+      "chat.activity.computerOfflineNamed",
+      "chat.activity.computerOffline",
+      offline,
+    );
+  }
+  const noGrantNamed = quotedComputerName(trimmed, "this Bot has no grant for ");
+  if (
+    trimmed === "this Bot has no grant for that Computer" ||
+    trimmed.startsWith("this Bot has no grant for that Computer. Do not substitute ") ||
+    (noGrantNamed !== null &&
+      trimmed.startsWith(`this Bot has no grant for "${noGrantNamed}". Do not substitute `))
+  ) {
+    return computerNamedOrPlain(
+      "chat.activity.computerNoAccessNamed",
+      "chat.activity.computerNoAccess",
+      noGrantNamed ?? preferredName,
+    );
+  }
+  if (
+    trimmed === "only the Bot's owner may use its granted Computers" ||
+    trimmed.startsWith("only the Bot's owner may use its granted Computers. Do not substitute ") ||
+    trimmed === "the Computer belongs to someone else" ||
+    trimmed.startsWith("the Computer belongs to someone else. Do not substitute ")
+  ) {
+    return t("chat.activity.computerOwnerOnly");
+  }
+  const restricted =
+    "a granted Computer applies only in the owner's own Chat, solo Group, or solo Board during an owner-watched Run or the owner's own clean Schedule Automation (never a Watcher, Webhook, or externally tainted Run)";
+  if (trimmed === restricted || trimmed.startsWith(`${restricted}. Do not substitute `)) {
+    return t("chat.activity.computerRunRestricted");
+  }
+  const missingNamed = quotedComputerName(trimmed, "there is no Computer named ");
+  if (
+    (missingNamed !== null &&
+      trimmed.startsWith(
+        `there is no Computer named "${missingNamed}" available to this Run; do not substitute `,
+      )) ||
+    trimmed === "that Computer does not exist" ||
+    trimmed.startsWith("that Computer does not exist. Do not substitute ")
+  ) {
+    return t("chat.activity.computerNotFound");
+  }
   return null;
+}
+
+const OFFLINE_SUFFIX = " is offline, so nothing can run there now";
+const UPDATE_REQUIRED_SUFFIX =
+  " needs an update before it can be used again; update Neha on that computer, then reconnect it";
+const SPACE_OUTDATED_SUFFIX =
+  " runs a newer Neha version than this Space; update this Space, then reconnect that computer";
+
+function nonEmptyComputerName(value: string | null | undefined): string | null {
+  const trimmed = value?.trim() ?? "";
+  return trimmed === "" ? null : trimmed;
+}
+
+function quotedComputerName(error: string, lead: string): string | null {
+  if (!error.startsWith(lead)) return null;
+  const rest = error.slice(lead.length);
+  if (!rest.startsWith('"')) return null;
+  const end = rest.indexOf('"', 1);
+  if (end <= 1) return null;
+  return nonEmptyComputerName(rest.slice(1, end));
+}
+
+// Matches only the Space's fixed Local refusal sentences, so ordinary shell
+// stderr that merely mentions an offline computer stays as the command wrote it.
+function offlineComputerName(error: string): string | null | undefined {
+  if (error === "the source Computer is offline, so nothing can be read there now") return null;
+  for (const suffix of [OFFLINE_SUFFIX, UPDATE_REQUIRED_SUFFIX, SPACE_OUTDATED_SUFFIX]) {
+    if (!error.endsWith(suffix)) continue;
+    const name = nonEmptyComputerName(error.slice(0, error.length - suffix.length));
+    if (name !== null && !name.includes("\n")) return name;
+  }
+  return undefined;
+}
+
+function computerNamedOrPlain(
+  namedKey: MessageKey,
+  plainKey: MessageKey,
+  computer: string | null,
+): string {
+  return computer === null ? t(plainKey) : t(namedKey, { computer });
 }
 
 function stripDuplicateExitPrefix(error: string, exit: number | undefined): string {

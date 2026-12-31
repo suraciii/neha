@@ -9,7 +9,8 @@ const botGrants = {
     "No other Computer is available to grant. Pair a Local Computer or add an SSH Computer in Settings first.",
   "botGrants.local": "Local",
   "botGrants.noExtra": "No extra folders",
-  "botGrants.note": "These Computers are available only in your own Chats, while you are present.",
+  "botGrants.note":
+    "These computers are available in your own Chats, solo Groups or Boards, and your own scheduled Automations.",
   "botGrants.remove": "Remove access to {computer}",
   "botGrants.remove.failed": "The Computer Grant could not be removed.",
   "botGrants.rules.saved.gone": "Target Computer removed · not in effect",

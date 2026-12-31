@@ -1095,6 +1095,16 @@ const app: Record<AppKey, string> = {
   "chat.activity.wakeTimeout": "电脑未及时上线。",
   "chat.activity.wakeTimeoutNamed": "{computer} 未及时上线。",
   "chat.activity.lostComputer": "电脑在操作完成前断开了连接。",
+  "chat.activity.computerOffline": "目标电脑当前离线，暂时无法执行。",
+  "chat.activity.computerOfflineNamed": "{computer} 当前离线，暂时无法执行。",
+  "chat.activity.computerNoAccess":
+    "这个 Bot 还没有操作这台电脑的权限。请在「设置 → 电脑」中授权。",
+  "chat.activity.computerNoAccessNamed":
+    "这个 Bot 还没有操作 {computer} 的权限。请在「设置 → 电脑」中授权。",
+  "chat.activity.computerOwnerOnly": "只有电脑所有者本人才能使用已授权的电脑。",
+  "chat.activity.computerRunRestricted":
+    "当前运行不能使用已授权的电脑。请改用个人对话中的定时日程，或把 Bot 迁移到那台电脑。",
+  "chat.activity.computerNotFound": "当前运行找不到这台电脑，请核对名称。",
   "chat.activity.queued": "正在排队唤醒 {computer}…",
   "chat.activity.queuedHint.addLocal.after": "来运行。",
   "chat.activity.queuedHint.addLocal.before": "也可以",
@@ -3071,7 +3081,8 @@ const app: Record<AppKey, string> = {
   "settings.approvals.computers.policy.askFirst": "首次确认",
   "settings.approvals.computers.policy.askFirst.hint": "每个 Bot 首次使用这台电脑时都要先问你。",
   "settings.approvals.computers.policy.allow": "直接执行",
-  "settings.approvals.computers.policy.allow.hint": "处理个人任务时，可直接运行命令和读写文件。",
+  "settings.approvals.computers.policy.allow.hint":
+    "在你的聊天、个人群组、看板及你自己的定时日程中直接执行；开启自动审核时，读过外部内容后的变更仍会交由模型判断。",
   "settings.approvals.computers.policy.sshAskEvery.hint":
     "通过 SSH 运行命令或写入文件前都要先问你。",
   "settings.approvals.computers.policy.sshAllow.hint": "处理个人任务时，可直接通过 SSH 执行操作。",
@@ -3433,7 +3444,7 @@ const app: Record<AppKey, string> = {
   "settings.computers.pair.token.use": "改用一次性口令",
   "settings.computers.policy.allow": "允许直接执行",
   "settings.computers.policy.allow.hint":
-    "在你的聊天、个人群组或看板中直接执行；开启自动审核时，读过外部内容后的变更仍会交由模型判断。",
+    "在你的聊天、个人群组、看板及你自己的定时日程中直接执行；开启自动审核时，读过外部内容后的变更仍会交由模型判断。",
   "settings.computers.policy.askEvery": "每次询问",
   "settings.computers.policy.askEvery.hint": "读取直接进行；每次执行命令或写入文件前都会询问。",
   "settings.computers.policy.askFirst": "首次确认",
