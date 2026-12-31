@@ -108,7 +108,6 @@ mod mcp;
 mod mcp_app;
 mod mcp_discovery;
 mod mcp_tools;
-mod mcp_url_plugin;
 pub(crate) mod member_leave;
 pub(crate) mod memory;
 mod notifications;

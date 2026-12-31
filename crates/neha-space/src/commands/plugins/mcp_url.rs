@@ -10,13 +10,13 @@ use neha_loop::tools::InstallMcpUrlArgs;
 use neha_record::state::McpServerView;
 use serde_json::{Value, json};
 
-use super::PluginsEnv;
-use super::mcp_discovery::{AppliedCapabilities, mcp_connected};
-use super::plugins::{
-    PreparedInstall, plan_package_install, prepare_install, read_url_plugin, resolve_url_plugin,
-};
-use super::remote_mcp_url::{
+use super::super::PluginsEnv;
+use super::super::mcp_discovery::{AppliedCapabilities, mcp_connected};
+use super::super::remote_mcp_url::{
     check_mcp_allowed_domain, check_url_policy, clean_preview_text, discovery_error,
+};
+use super::{
+    PreparedInstall, plan_package_install, prepare_install, read_url_plugin, resolve_url_plugin,
 };
 use crate::error::ApiError;
 use crate::identity::Account;
@@ -28,7 +28,7 @@ fn is_local_name(host: &str) -> bool {
     host == "localhost" || host.ends_with(".localhost")
 }
 
-pub(super) async fn policy(
+pub(in crate::commands) async fn policy(
     context: &PluginsEnv<'_>,
     url: &str,
 ) -> Result<DeploymentPluginSnapshot, ApiError> {
@@ -157,7 +157,7 @@ fn lookup(
 }
 
 /// No approval is necessary only for a completely read-only repeat.
-pub(super) async fn preflight(
+pub(in crate::commands) async fn preflight(
     context: &PluginsEnv<'_>,
     acting: Id,
     bot: Id,
@@ -280,7 +280,7 @@ impl Existing {
 }
 
 /// Runs under the same roles, management, and library locks as a Bot update.
-pub(super) async fn already_bound(
+pub(in crate::commands) async fn already_bound(
     context: &PluginsEnv<'_>,
     account: &Account,
     bot: Id,
@@ -295,18 +295,18 @@ pub(super) async fn already_bound(
         .await
 }
 
-pub(super) struct PreparedUrlPlugin {
+pub(in crate::commands) struct PreparedUrlPlugin {
     pin: PinnedMcpUrlApproval,
     install: Option<PreparedInstall>,
 }
 
 impl PreparedUrlPlugin {
-    pub(super) fn name(&self) -> &str {
+    pub(in crate::commands) fn name(&self) -> &str {
         &self.pin.name
     }
 
     /// Reconstruct the exact package without probing again or accepting headers.
-    pub(super) fn new(
+    pub(in crate::commands) fn new(
         pin: PinnedMcpUrlApproval,
         args: &InstallMcpUrlArgs,
         primary: Id,
@@ -341,7 +341,7 @@ impl PreparedUrlPlugin {
 
     /// The caller holds the Bot and library locks. Never replace a package or
     /// enable another component whose name happened to match the approved one.
-    pub(super) async fn apply(
+    pub(in crate::commands) async fn apply(
         &self,
         context: &PluginsEnv<'_>,
         account: &Account,
