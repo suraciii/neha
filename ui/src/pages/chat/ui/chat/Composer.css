@@ -1377,4 +1377,60 @@
       padding-inline-end: 0;
     }
   }
+
+  @media (max-width: 900px) {
+    .chat--group .composer__pill:has(.composer__input:focus) {
+      box-shadow: var(--elev-composer-focus);
+    }
+
+    .chat--group .composer__attach:active:not(:disabled) {
+      transform: translateY(1px);
+    }
+
+    .chat--group .composer__mic:active:not(:disabled) {
+      background-color: var(--sunken);
+    }
+
+    .chat--group .composer__pill .btn.composer__send:not(.composer__primary):active:not(:disabled) {
+      background-color: var(--ink-2);
+      color: var(--bg);
+    }
+  }
+
+  @media (prefers-contrast: more) and (forced-colors: none) {
+    .chat--group .composer__pill {
+      box-shadow: none;
+      outline: 1px solid var(--control-line);
+    }
+
+    .chat--group .composer__pill:has(.composer__input:focus:not(:focus-visible)) {
+      outline: 2px solid var(--ink);
+      box-shadow: none;
+    }
+  }
+
+  @media (forced-colors: none) {
+    .chat--group .composer__pill:has(.composer__input:focus-visible) {
+      outline: none;
+      box-shadow: var(--focus-ring);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .chat--group .composer__attach:active:not(:disabled) {
+      transform: none;
+    }
+  }
+
+  @media (forced-colors: active) {
+    .chat--group .composer__attach:not(:focus-visible),
+    .chat--group .composer__mic:not(:focus-visible),
+    .chat--group .composer__pill .btn.composer__send:not(:focus-visible) {
+      outline: 1px solid ButtonText;
+    }
+
+    .chat--group .composer__pill .btn.composer__send .icon {
+      color: ButtonText;
+    }
+  }
 }

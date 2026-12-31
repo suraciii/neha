@@ -1948,4 +1948,205 @@ describe("Group Board reading surface", () => {
     );
     await waitFor(() => expect(threadListCount()).toBe(2));
   });
+
+  it("portals the mobile filter into the view band and keeps arrow keys on the view tabs", async () => {
+    stubMatchMedia({ width: 390 });
+    const group = testGroup();
+    const root: Message = {
+      ...message("Kickoff notes", "user", "2026-01-01T09:00:00.000Z", "m1"),
+      chat: "g1",
+    };
+    const thread = threadSummary("t1", "Kickoff notes", root);
+    requestGroupView("g1", "threads");
+    const screen = view({
+      conversationId: "g1",
+      group,
+      messages: [root],
+      commands: groupBoardCommands([thread], [], [root]),
+    });
+    const band = await waitFor(() => {
+      const found = screen.container.querySelector<HTMLElement>("[data-group-views]");
+      if (!found) throw new Error("no view band");
+      return found;
+    });
+    const filter = await waitFor(() => {
+      const found = band.querySelector<HTMLButtonElement>('button[aria-label="Filter"]');
+      if (!found) throw new Error("no filter in view band");
+      return found;
+    });
+    expect(band.querySelector("[data-group-views-actions]")?.contains(filter)).toBe(true);
+    expect(screen.getAllByRole("button", { name: "Filter" })).toHaveLength(1);
+    const segmented = band.querySelector<HTMLFieldSetElement>('[aria-label="Group view"]')!;
+    expect(segmented.contains(filter)).toBe(false);
+    expect(
+      [...segmented.querySelectorAll<HTMLButtonElement>("button")].map((b) => b.dataset.value),
+    ).toEqual(["stream", "threads"]);
+
+    flush(() => fireEvent.click(filter));
+    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeTruthy());
+    expect(filter.getAttribute("aria-expanded")).toBe("true");
+    flush(() =>
+      fireEvent.click(
+        document.querySelector<HTMLButtonElement>('[role="dialog"] button[aria-label="Close"]')!,
+      ),
+    );
+    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(filter));
+
+    const threadsTab = segmented.querySelector<HTMLButtonElement>('[data-value="threads"]')!;
+    threadsTab.focus();
+    flush(() => fireEvent.keyDown(threadsTab, { key: "ArrowRight" }));
+    await waitFor(() => expect(screen.container.querySelector("#group-stream-panel")).toBeTruthy());
+    expect(screen.container.querySelector("[data-group-views-actions]")).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Filter" })).toBeNull();
+  });
+
+  it("opens a mobile request row's waiting card and restores the row on return", async () => {
+    const restoreScroll = mockScrollIntoView();
+    try {
+      stubMatchMedia({ width: 390 });
+      const group = testGroup();
+      const root: Message = {
+        ...message("Kickoff notes", "user", "2026-01-01T09:00:00.000Z", "m1"),
+        chat: "g1",
+      };
+      const thread = threadSummary("t1", "Kickoff notes", root);
+      const approval: Approval = {
+        ...firstUse,
+        approval: "a-mobile-thread",
+        chat: "g1",
+        thread: "t1",
+        acting: "u1",
+      };
+      const onDecide = vi.fn();
+      requestGroupView("g1", "threads");
+      const screen = view({
+        conversationId: "g1",
+        group,
+        messages: [root],
+        commands: groupBoardCommands([thread], [], [root]),
+        groupApprovals: [approval],
+        attentionEntries: [waitingApprovalEntry(approval)],
+        onDecide,
+      });
+      const row = await waitFor(() => {
+        const found = screen.container.querySelector<HTMLButtonElement>('[data-thread-id="t1"]');
+        if (!found) throw new Error("no thread row");
+        return found;
+      });
+      expect(row.textContent).toContain("Approval needed");
+      expect(row.textContent).not.toContain("printf hi");
+      expect(row.getAttribute("aria-label")).not.toContain("printf hi");
+      flush(() => fireEvent.click(row));
+      await waitFor(() => expect(screen.container.querySelector("#thread-pane")).toBeTruthy());
+      await waitFor(() =>
+        expect(document.activeElement?.getAttribute("data-wait-card")).toBe("a-mobile-thread"),
+      );
+      expect(onDecide).not.toHaveBeenCalled();
+      flush(() => fireEvent.click(screen.getByRole("button", { name: "Close Thread" })));
+      await waitFor(() => expect(screen.container.querySelector("#thread-pane")).toBeNull());
+      await waitFor(() =>
+        expect(document.activeElement?.getAttribute("data-thread-id")).toBe("t1"),
+      );
+    } finally {
+      restoreScroll();
+    }
+  });
+
+  function mobileSignalView() {
+    stubMatchMedia({ width: 390 });
+    const group = testGroup();
+    const root: Message = {
+      ...message("Kickoff notes", "user", "2026-01-01T09:00:00.000Z", "m1"),
+      chat: "g1",
+    };
+    const threads: ThreadSummary[] = [
+      { ...threadSummary("fail", "Failed run", root), status: "failed" },
+      threadSummary("blocked", "Review access", root),
+      threadSummary("draft-only", "Quiet note", root),
+      { ...threadSummary("work-draft", "Editing note", root), status: "working" },
+      { ...threadSummary("work", "Running note", root), status: "working" },
+    ];
+    const blockedTask: TaskView = { ...boardTask("blocked"), state: "blocked" };
+    requestGroupView("g1", "threads");
+    const screen = view({
+      conversationId: "g1",
+      group,
+      messages: [root],
+      commands: groupBoardCommands(threads, [blockedTask], [root]),
+      threadDrafts: {
+        blocked: "Blocked draft",
+        "draft-only": "Draft text",
+        "work-draft": "Working draft",
+      },
+    });
+    const row = (id: string) =>
+      screen.container.querySelector<HTMLButtonElement>(`[data-thread-id="${id}"]`);
+    return { screen, row };
+  }
+
+  async function chooseMobileFilter(screen: ReturnType<typeof view>, label: string): Promise<void> {
+    const filter = screen.container.querySelector<HTMLButtonElement>(
+      '[data-group-views] button[aria-label="Filter"]',
+    );
+    if (!filter) throw new Error("no view-band filter");
+    flush(() => fireEvent.click(filter));
+    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeTruthy());
+    const option = [...document.querySelectorAll<HTMLButtonElement>('[role="dialog"] button')].find(
+      (button) => button.textContent?.includes(label),
+    );
+    if (!option) throw new Error(`no filter option ${label}`);
+    flush(() => fireEvent.click(option));
+    await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeNull());
+  }
+
+  it("shows exception before draft before working in mobile rows", async () => {
+    const { row } = mobileSignalView();
+    await waitFor(() => expect(row("fail")).toBeTruthy());
+    const failed = row("fail")!;
+    expect(failed.textContent).toContain("Run failed");
+    expect(failed.textContent).not.toContain("Draft");
+    expect(failed.querySelector('[data-thread-signal="exception"]')?.textContent).toContain(
+      "Run failed",
+    );
+    const blocked = row("blocked")!;
+    expect(blocked.textContent).toContain("Blocked");
+    expect(blocked.textContent).not.toContain("Draft");
+    const draftOnly = row("draft-only")!;
+    expect(draftOnly.textContent).toContain("Draft");
+    expect(draftOnly.querySelector('[data-thread-signal="draft"] use')?.getAttribute("href")).toBe(
+      "/sprite.svg#i-edit",
+    );
+    const workDraft = row("work-draft")!;
+    expect(workDraft.textContent).toContain("Draft");
+    expect(workDraft.textContent).not.toContain("Working");
+    expect(workDraft.querySelector('[data-thread-signal="working"]')).toBeNull();
+    const work = row("work")!;
+    expect(work.textContent).toContain("Working");
+    expect(work.querySelector('[data-thread-signal="working"] circle')).toBeTruthy();
+  });
+
+  it("suppresses the signal already expressed by the mobile filter condition", async () => {
+    const { screen, row } = mobileSignalView();
+    await waitFor(() => expect(row("draft-only")).toBeTruthy());
+
+    await chooseMobileFilter(screen, "Drafts");
+    expect(row("fail")).toBeNull();
+    const blocked = row("blocked")!;
+    expect(blocked.textContent).toContain("Blocked");
+    expect(blocked.querySelector('[data-thread-signal="draft"]')).toBeNull();
+    const draftOnly = row("draft-only")!;
+    expect(draftOnly.querySelector("[data-thread-signal]")).toBeNull();
+    const workDraft = row("work-draft")!;
+    expect(workDraft.textContent).toContain("Working");
+    expect(workDraft.querySelector('[data-thread-signal="draft"]')).toBeNull();
+
+    await chooseMobileFilter(screen, "Working");
+    expect(row("draft-only")).toBeNull();
+    const work = row("work")!;
+    expect(work.querySelector("[data-thread-signal]")).toBeNull();
+    const workingDraft = row("work-draft")!;
+    expect(workingDraft.textContent).toContain("Draft");
+    expect(workingDraft.querySelector('[data-thread-signal="working"]')).toBeNull();
+  });
 });

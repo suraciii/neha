@@ -344,6 +344,7 @@ export default function ChatView(props: ChatViewProps) {
     return task?.task ?? thread;
   };
   let boardFilterTrigger: HTMLButtonElement | undefined;
+  const [groupFilterMount, setGroupFilterMount] = createSignal<HTMLElement>();
   const {
     archivedTasks,
     archivedTasksError,
@@ -2166,13 +2167,18 @@ export default function ChatView(props: ChatViewProps) {
             exportBusy={exportBusy()}
           />
           <Show when={ports.team.group() && groupPhone() && groupSwitchShown()}>
-            <div class="chat__group-views">
+            <div class="chat__group-views" data-group-views="true">
               <SegmentedControl<GroupMainView>
                 class="chat__group-views-switch segmented--group"
                 label={t("group.view.switch")}
                 value={groupView()}
                 items={mobileGroupViewItems()}
                 onChange={(next) => chooseGroupView(next)}
+              />
+              <div
+                class="chat__group-views-actions"
+                data-group-views-actions="true"
+                ref={(element) => setGroupFilterMount(element)}
               />
             </div>
           </Show>
@@ -2610,6 +2616,7 @@ export default function ChatView(props: ChatViewProps) {
                         ? () => ports.session.onMarkAllThreadsRead()?.(group().id)
                         : undefined
                     }
+                    filterMount={groupPhone() ? groupFilterMount() : undefined}
                   />
                 </Loading>
               </section>

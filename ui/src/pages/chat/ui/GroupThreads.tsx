@@ -1,3 +1,4 @@
+import { Portal } from "@solidjs/web";
 import { createEffect, createMemo, createSignal, For, Show } from "solid-js";
 import { BotAvatar } from "@/entities/bot";
 import type {
@@ -26,11 +27,13 @@ import {
   quotaFailureOf,
 } from "@/shared/lib/errors";
 import { dateTimeLabel, dayLabel, isToday, plainPreview, timeOfDay } from "@/shared/lib/format";
+import { createMediaQuery } from "@/shared/lib/interaction";
 import Avatar from "@/shared/ui/Avatar";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
 import DialogShell from "@/shared/ui/DialogShell";
 import Icon from "@/shared/ui/Icon";
+import Spinner from "@/shared/ui/Spinner";
 import type { ThreadWaiting } from "../model/threadWaiting";
 import {
   compareThreadsByLastMessage,
@@ -39,6 +42,7 @@ import {
   threadLastMessage,
   threadTimeValue,
 } from "../model/threadWork";
+import { WAITING_ICONS } from "./chat/WaitJump";
 import "./GroupThreads.css";
 
 export type DirectoryFilter =
@@ -114,6 +118,10 @@ interface GroupThreadsProps {
   // moving the list's scroll position.
   restoreFocus?: string | null;
   onFocusRestored?: () => void;
+  // Mobile Threads host the filter button in the view band beside the
+  // segmented control. When the band is absent the directory keeps its own
+  // entry so there is never a second filter button.
+  filterMount?: HTMLElement;
 }
 
 // The Group's first-class Threads workbench: one list in last-Message time
@@ -122,6 +130,7 @@ interface GroupThreadsProps {
 export default function GroupThreads(props: GroupThreadsProps) {
   const [filter, setFilter] = createSignal<DirectoryFilter>("all");
   const [filterOpen, setFilterOpen] = createSignal(false);
+  const groupPhone = createMediaQuery("(max-width: 900px)");
   let bodyEl: HTMLDivElement | undefined;
   let filterTrigger: HTMLButtonElement | undefined;
   let openOrder: string[] = [];
@@ -292,6 +301,8 @@ export default function GroupThreads(props: GroupThreadsProps) {
       (kind) => kind !== "not_running" || notRunningCount() > 0 || filter() === "not_running",
     ),
   );
+  const filterHost = () =>
+    groupPhone() && props.filterMount?.isConnected ? props.filterMount : undefined;
 
   function clearFilter(): void {
     setFilter("all");
@@ -340,7 +351,8 @@ export default function GroupThreads(props: GroupThreadsProps) {
             }
           }
         }
-        target?.focus({ preventScroll: true });
+        if (target) target.focus({ preventScroll: true });
+        else if (filterTrigger?.isConnected) filterTrigger.focus({ preventScroll: true });
         props.onFocusRestored?.();
       });
     },
@@ -372,6 +384,14 @@ export default function GroupThreads(props: GroupThreadsProps) {
     const prompt = entry.prompt?.trim();
     if (prompt) return prompt;
     return plainPreview(localizedPreview(summary.thread.latest?.preview ?? "")).trim();
+  };
+  const mobileRowTitle = (summary: ThreadSummary): string => {
+    const raw = rowTitle(summary).trim();
+    if (waitingEntry(summary.thread.id) !== undefined) {
+      const question = plainPreview(localizedPreview(waitingPrompt(summary))).trim();
+      if (raw === "" || raw === question) return t("group.threads.label");
+    }
+    return raw;
   };
   const authorName = (author: Author) =>
     author.kind === "bot"
@@ -413,12 +433,34 @@ export default function GroupThreads(props: GroupThreadsProps) {
     }
   };
   const taskDanger = (task: TaskView) => task.state === "blocked" || task.state === "failed";
+  const taskExceptionWord = (task: TaskView | null): string => {
+    if (task?.state === "blocked") return t("group.directory.taskBlocked");
+    if (task?.state === "failed") return t("task.state.failed");
+    return "";
+  };
   const taskSuppressDoing = (
     task: TaskView,
     live: boolean,
     failedSignal: boolean,
     activity: TaskLiveActivity | null,
   ) => (live || failedSignal || activity === null) && isActiveTaskState(task.state);
+
+  const filterButton = () => (
+    <button
+      ref={(element) => {
+        if (element) filterTrigger = element;
+      }}
+      type="button"
+      class="group-reading__filter"
+      aria-label={t("task.filter.entry")}
+      aria-haspopup="dialog"
+      aria-expanded={filterOpen() ? "true" : "false"}
+      onClick={() => setFilterOpen(true)}
+    >
+      <Icon name="filter" size="sm" />
+      <span class="group-reading__filter-label">{t("task.filter.entry")}</span>
+    </button>
+  );
 
   function accessibleRowLabel(summary: ThreadSummary): string {
     const id = summary.thread.id;
@@ -450,6 +492,61 @@ export default function GroupThreads(props: GroupThreadsProps) {
       // The accessible row label carries the same localized preview as the
       // visible latest line, so screen readers never hear the raw failure text.
       plainPreview(localizedPreview(last.preview)),
+    ].filter((part) => part !== "");
+    return parts.join(" · ");
+  }
+
+  function mobileAccessibleRowLabel(summary: ThreadSummary): string {
+    const id = summary.thread.id;
+    const entry = waitingEntry(id);
+    const title = mobileRowTitle(summary);
+    const timeLabel = t("group.directory.lastMessageAria", {
+      time: dateTimeLabel(threadTimeValue(summary)),
+    });
+    if (entry !== undefined) {
+      return [
+        t(WAITING_KIND_KEYS[entry.kind]),
+        isUnread(id) ? t("group.threads.newReplies") : "",
+        title,
+        timeLabel,
+      ]
+        .filter((part) => part !== "")
+        .join(" · ");
+    }
+    const task = boundTask(id);
+    const live = threadIsLive(summary);
+    const tone = uncertain() ? null : threadBackgroundTone(summary);
+    const activity = liveActivity(summary);
+    const failedSignal =
+      !live && tone === null && activity === "failed" && task?.state !== "failed";
+    const draft = (props.drafts?.[id] ?? "").trim();
+    const last = threadLastMessage(summary);
+    const preview = plainPreview(localizedPreview(last.preview)).trim();
+    const previewFallback =
+      preview || (summary.thread.reply_count === 0 ? t("group.directory.noReplies") : "");
+    const sameFirstMessage =
+      !task?.title?.trim() &&
+      summary.thread.latest == null &&
+      summary.thread.reply_count === 0 &&
+      preview !== "" &&
+      preview === title;
+    const parts = [
+      isUnread(id) ? t("group.threads.newReplies") : "",
+      live ? t("group.directory.working") : "",
+      !live && tone === "waiting" ? t("chat.background.status.waiting") : "",
+      !live && tone === "queued" ? t("chat.background.status.queued") : "",
+      failedSignal ? t("boards.task.failed") : "",
+      task
+        ? taskSuppressDoing(task, live, failedSignal, activity)
+          ? t("group.directory.task")
+          : t("group.directory.taskState", { state: taskStateWord(task, activity) })
+        : "",
+      draft ? t("group.threads.draft") : "",
+      runningCoding(id) > 0 ? t("chat.coding.count", { count: runningCoding(id) }) : "",
+      title,
+      last.author ? authorName(last.author) : "",
+      sameFirstMessage ? "" : previewFallback,
+      timeLabel,
     ].filter((part) => part !== "");
     return parts.join(" · ");
   }
@@ -489,6 +586,29 @@ export default function GroupThreads(props: GroupThreadsProps) {
       if (text) return text;
       return summary.thread.reply_count === 0 ? t("group.directory.noReplies") : "";
     };
+    const mobileTitle = () => mobileRowTitle(summary);
+    const sameFirstMessage = () => {
+      const text = previewText();
+      return (
+        !task()?.title?.trim() &&
+        summary.thread.latest == null &&
+        summary.thread.reply_count === 0 &&
+        text !== "" &&
+        text === mobileTitle()
+      );
+    };
+    const trailing = (): { kind: "exception" | "draft" | "working"; word?: string } | null => {
+      const taskWord = taskExceptionWord(task());
+      if (failedSignal() || taskWord !== "") {
+        return {
+          kind: "exception",
+          word: failedSignal() ? t("boards.task.failed") : taskWord,
+        };
+      }
+      if (draft() !== "" && filter() !== "draft") return { kind: "draft" };
+      if (live() && filter() !== "working") return { kind: "working" };
+      return null;
+    };
     const taskText = () => {
       const current = task();
       if (current === null) return "";
@@ -514,6 +634,193 @@ export default function GroupThreads(props: GroupThreadsProps) {
         .filter(Boolean)
         .join(" ");
 
+    const legacyBody = () => (
+      <span class="group-threads__row-body">
+        <span class="group-threads__title-row">
+          <span class="group-threads__title">
+            <Show when={unread()}>
+              <span class="group-threads__dot" aria-hidden="true" />
+            </Show>
+            {title()}
+          </span>
+          <time class="group-threads__time" datetime={threadTimeValue(summary)}>
+            <span class="sr-only">
+              {t("group.directory.lastMessageAria", {
+                time: dateTimeLabel(threadTimeValue(summary)),
+              })}
+            </span>
+            {rowTime(summary)}
+          </time>
+        </span>
+        <span class="group-threads__latest">
+          <Show when={avatar()}>
+            {(face) => (
+              <span class="group-threads__avatar" aria-hidden="true">
+                <RowAvatarFace avatar={face()} />
+              </span>
+            )}
+          </Show>
+          <Show when={last().author}>
+            {(author) => <span class="group-threads__latest-author">{authorName(author())}</span>}
+          </Show>
+          <span class="group-threads__latest-text">{previewText()}</span>
+        </span>
+        <Show when={hasSignal()}>
+          <span class="group-threads__signal">
+            <Show
+              when={request()}
+              fallback={
+                <>
+                  <Show when={signalTone()}>
+                    {(state) => (
+                      <span class="group-threads__work">
+                        <Icon name={state() === "running" ? "play" : "clock"} size="sm" />
+                        <span>
+                          {state() === "running"
+                            ? t("group.directory.working")
+                            : state() === "waiting"
+                              ? t("chat.background.status.waiting")
+                              : t("chat.background.status.queued")}
+                        </span>
+                      </span>
+                    )}
+                  </Show>
+                  <Show when={failedSignal()}>
+                    <span class="group-threads__work group-threads__work--danger">
+                      <Icon name="alert" size="sm" />
+                      <span>{t("boards.task.failed")}</span>
+                    </span>
+                  </Show>
+                  <Show when={coding() > 0}>
+                    <span class="group-threads__coding">
+                      <Icon name="coding" size="sm" />
+                      <span>{coding()}</span>
+                    </span>
+                  </Show>
+                  <Show when={task()}>
+                    {(current) => (
+                      <span
+                        class={`group-threads__task${taskDanger(current()) ? " group-threads__task--danger" : ""}`}
+                      >
+                        <Icon name="tasks" size="sm" />
+                        <span>{taskText()}</span>
+                      </span>
+                    )}
+                  </Show>
+                  <Show when={draft() !== ""}>
+                    <span class="group-threads__draft">{t("group.threads.draft")}</span>
+                  </Show>
+                </>
+              }
+            >
+              {(request) => (
+                <span class="group-threads__request">
+                  <Icon name="shield" size="sm" />
+                  <span class="group-threads__request-text">
+                    <span class="group-threads__request-word">{request().label}</span>
+                    <Show when={request().prompt}>{(prompt) => <span> · {prompt()}</span>}</Show>
+                  </span>
+                </span>
+              )}
+            </Show>
+          </span>
+        </Show>
+      </span>
+    );
+
+    const phoneBody = () => (
+      <span class="group-threads__row-body">
+        <span class="group-threads__title-row">
+          <Show when={unread()}>
+            <span class="group-threads__dot" aria-hidden="true" />
+          </Show>
+          <span class="group-threads__title">{mobileTitle()}</span>
+          <time class="group-threads__time" datetime={threadTimeValue(summary)}>
+            <span class="sr-only">
+              {t("group.directory.lastMessageAria", {
+                time: dateTimeLabel(threadTimeValue(summary)),
+              })}
+            </span>
+            {rowTime(summary)}
+          </time>
+        </span>
+        <Show
+          when={entry()}
+          fallback={
+            <span class="group-threads__byline">
+              <span
+                class={`group-threads__latest${
+                  sameFirstMessage() ? " group-threads__latest--sole" : ""
+                }`}
+                data-thread-latest="true"
+              >
+                <Show when={avatar()}>
+                  {(face) => (
+                    <span class="group-threads__avatar" aria-hidden="true">
+                      <RowAvatarFace avatar={face()} />
+                    </span>
+                  )}
+                </Show>
+                <Show when={last().author}>
+                  {(author) => (
+                    <span class="group-threads__latest-author">{authorName(author())}</span>
+                  )}
+                </Show>
+                <Show when={!sameFirstMessage()}>
+                  <span class="group-threads__latest-text" data-thread-preview="true">
+                    {previewText()}
+                  </span>
+                </Show>
+              </span>
+              <Show when={trailing()}>
+                {(signal) => (
+                  <Show
+                    when={signal().kind === "exception"}
+                    fallback={
+                      <Show
+                        when={signal().kind === "draft"}
+                        fallback={
+                          <span
+                            class="group-threads__signal group-threads__work"
+                            data-thread-signal="working"
+                          >
+                            <Spinner size="sm" />
+                            <span>{t("group.directory.working")}</span>
+                          </span>
+                        }
+                      >
+                        <span
+                          class="group-threads__signal group-threads__draft"
+                          data-thread-signal="draft"
+                        >
+                          <Icon name="edit" size="sm" />
+                          <span>{t("group.threads.draft")}</span>
+                        </span>
+                      </Show>
+                    }
+                  >
+                    <span
+                      class="group-threads__signal group-threads__signal--danger"
+                      data-thread-signal="exception"
+                    >
+                      {signal().word}
+                    </span>
+                  </Show>
+                )}
+              </Show>
+            </span>
+          }
+        >
+          {(item) => (
+            <span class="group-threads__request" data-thread-request="true">
+              <Icon name={WAITING_ICONS[item().kind]} size="sm" />
+              <span>{t(WAITING_KIND_KEYS[item().kind])}</span>
+            </span>
+          )}
+        </Show>
+      </span>
+    );
+
     return (
       <li>
         <button
@@ -523,107 +830,17 @@ export default function GroupThreads(props: GroupThreadsProps) {
           data-thread-unread={unread() ? "true" : undefined}
           data-thread-status={summary.status}
           aria-current={selected() ? "true" : undefined}
-          aria-label={accessibleRowLabel(summary)}
+          aria-label={
+            groupPhone() ? mobileAccessibleRowLabel(summary) : accessibleRowLabel(summary)
+          }
           onClick={() => {
             rememberOpen();
             props.onOpen(id());
           }}
         >
-          <span class="group-threads__row-body">
-            <span class="group-threads__title-row">
-              <span class="group-threads__title">
-                <Show when={unread()}>
-                  <span class="group-threads__dot" aria-hidden="true" />
-                </Show>
-                {title()}
-              </span>
-              <time class="group-threads__time" datetime={threadTimeValue(summary)}>
-                <span class="sr-only">
-                  {t("group.directory.lastMessageAria", {
-                    time: dateTimeLabel(threadTimeValue(summary)),
-                  })}
-                </span>
-                {rowTime(summary)}
-              </time>
-            </span>
-            <span class="group-threads__latest">
-              <Show when={avatar()}>
-                {(face) => (
-                  <span class="group-threads__avatar" aria-hidden="true">
-                    <RowAvatarFace avatar={face()} />
-                  </span>
-                )}
-              </Show>
-              <Show when={last().author}>
-                {(author) => (
-                  <span class="group-threads__latest-author">{authorName(author())}</span>
-                )}
-              </Show>
-              <span class="group-threads__latest-text">{previewText()}</span>
-            </span>
-            <Show when={hasSignal()}>
-              <span class="group-threads__signal">
-                <Show
-                  when={request()}
-                  fallback={
-                    <>
-                      <Show when={signalTone()}>
-                        {(state) => (
-                          <span class="group-threads__work">
-                            <Icon name={state() === "running" ? "play" : "clock"} size="sm" />
-                            <span>
-                              {state() === "running"
-                                ? t("group.directory.working")
-                                : state() === "waiting"
-                                  ? t("chat.background.status.waiting")
-                                  : t("chat.background.status.queued")}
-                            </span>
-                          </span>
-                        )}
-                      </Show>
-                      <Show when={failedSignal()}>
-                        <span class="group-threads__work group-threads__work--danger">
-                          <Icon name="alert" size="sm" />
-                          <span>{t("boards.task.failed")}</span>
-                        </span>
-                      </Show>
-                      <Show when={coding() > 0}>
-                        <span class="group-threads__coding">
-                          <Icon name="coding" size="sm" />
-                          <span>{coding()}</span>
-                        </span>
-                      </Show>
-                      <Show when={task()}>
-                        {(current) => (
-                          <span
-                            class={`group-threads__task${taskDanger(current()) ? " group-threads__task--danger" : ""}`}
-                          >
-                            <Icon name="tasks" size="sm" />
-                            <span>{taskText()}</span>
-                          </span>
-                        )}
-                      </Show>
-                      <Show when={draft() !== ""}>
-                        <span class="group-threads__draft">{t("group.threads.draft")}</span>
-                      </Show>
-                    </>
-                  }
-                >
-                  {(request) => (
-                    <span class="group-threads__request">
-                      <Icon name="shield" size="sm" />
-                      <span class="group-threads__request-text">
-                        <span class="group-threads__request-word">{request().label}</span>
-                        <Show when={request().prompt}>
-                          {(prompt) => <span> · {prompt()}</span>}
-                        </Show>
-                      </span>
-                    </span>
-                  )}
-                </Show>
-              </span>
-            </Show>
-          </span>
+          <Show when={groupPhone()} fallback={legacyBody()}>
+            {phoneBody()}
+          </Show>
         </button>
       </li>
     );
@@ -635,74 +852,121 @@ export default function GroupThreads(props: GroupThreadsProps) {
       tabindex="-1"
       aria-label={t("group.threads.title", { name: props.group.name })}
     >
-      <Show
-        when={
-          props.loaded &&
-          (props.threads.length > 0 || filter() !== "all" || props.onLoadArchived !== undefined)
-        }
-      >
-        <div class="group-reading__bar" data-reading-bar>
-          <Show
-            when={filter() !== "all"}
-            fallback={<span class="group-reading__order">{t("group.directory.newestFirst")}</span>}
-          >
-            <button
-              type="button"
-              class="group-reading__choice group-reading__choice--current"
-              aria-label={
-                filter() === "archived"
-                  ? `${filterLabel(filter())} · ${t("group.directory.clearFilter")}`
-                  : `${filterLabel(filter())} ${countFor(filter())} · ${t("group.directory.clearFilter")}`
+      <Show when={props.loaded}>
+        <Show
+          when={groupPhone()}
+          fallback={
+            <Show
+              when={
+                props.threads.length > 0 || filter() !== "all" || props.onLoadArchived !== undefined
               }
-              onClick={clearFilter}
             >
-              <span>{filterLabel(filter())}</span>
-              <Show when={filter() !== "archived"}>
-                <span class="group-reading__count">{countFor(filter())}</span>
-              </Show>
-              <Icon name="x" size="sm" />
-            </button>
+              <div class="group-reading__bar" data-reading-bar>
+                <Show
+                  when={filter() !== "all"}
+                  fallback={
+                    <span class="group-reading__order">{t("group.directory.newestFirst")}</span>
+                  }
+                >
+                  <button
+                    type="button"
+                    class="group-reading__choice group-reading__choice--current"
+                    aria-label={
+                      filter() === "archived"
+                        ? `${filterLabel(filter())} · ${t("group.directory.clearFilter")}`
+                        : `${filterLabel(filter())} ${countFor(filter())} · ${t("group.directory.clearFilter")}`
+                    }
+                    onClick={clearFilter}
+                  >
+                    <span>{filterLabel(filter())}</span>
+                    <Show when={filter() !== "archived"}>
+                      <span class="group-reading__count">{countFor(filter())}</span>
+                    </Show>
+                    <Icon name="x" size="sm" />
+                  </button>
+                </Show>
+                <div class="group-reading__actions">
+                  <Show when={filter() === "all" && waitingCount() > 0}>
+                    <button
+                      type="button"
+                      class="group-reading__choice group-reading__choice--waiting"
+                      aria-label={`${t("group.directory.waiting")} ${waitingCount()}`}
+                      onClick={() => setFilter("waiting")}
+                    >
+                      <Icon name="shield" size="sm" />
+                      <span>{t("group.directory.waiting")}</span>
+                      <span class="group-reading__count">{waitingCount()}</span>
+                    </button>
+                  </Show>
+                  <Show when={filter() === "all" && waitingCount() === 0 && notRunningCount() > 0}>
+                    <button
+                      type="button"
+                      class="group-reading__choice group-reading__choice--idle"
+                      aria-label={`${t("group.directory.notRunning")} ${notRunningCount()}`}
+                      onClick={() => setFilter("not_running")}
+                    >
+                      <span>{t("group.directory.notRunning")}</span>
+                      <span class="group-reading__count">{notRunningCount()}</span>
+                    </button>
+                  </Show>
+                  {filterButton()}
+                </div>
+              </div>
+            </Show>
+          }
+        >
+          <Show when={filter() !== "all" || waitingCount() > 0}>
+            <div class="group-reading__bar" data-reading-bar>
+              <div class="group-reading__actions">
+                <Show
+                  when={filter() !== "all"}
+                  fallback={
+                    <Show when={waitingCount() > 0}>
+                      <button
+                        type="button"
+                        class="group-reading__choice group-reading__choice--waiting"
+                        aria-label={`${t("group.directory.waiting")} ${waitingCount()}`}
+                        onClick={() => setFilter("waiting")}
+                      >
+                        <Icon name="inbox" size="sm" />
+                        <span>{t("group.directory.waiting")}</span>
+                        <span class="group-reading__count">{waitingCount()}</span>
+                        <Icon name="chevron-right" size="sm" />
+                      </button>
+                    </Show>
+                  }
+                >
+                  <button
+                    type="button"
+                    class="group-reading__choice group-reading__choice--current"
+                    aria-label={
+                      filter() === "archived"
+                        ? `${filterLabel(filter())} · ${t("group.directory.clearFilter")}`
+                        : `${filterLabel(filter())} ${countFor(filter())} · ${t("group.directory.clearFilter")}`
+                    }
+                    onClick={clearFilter}
+                  >
+                    <span class="group-reading__choice-face">
+                      <span>{filterLabel(filter())}</span>
+                      <Show when={filter() !== "archived"}>
+                        <span class="group-reading__count">{countFor(filter())}</span>
+                      </Show>
+                      <Icon name="x" size="sm" />
+                    </span>
+                  </button>
+                </Show>
+                <Show when={!filterHost()}>{filterButton()}</Show>
+              </div>
+            </div>
           </Show>
-          <div class="group-reading__actions">
-            <Show when={filter() === "all" && waitingCount() > 0}>
-              <button
-                type="button"
-                class="group-reading__choice group-reading__choice--waiting"
-                aria-label={`${t("group.directory.waiting")} ${waitingCount()}`}
-                onClick={() => setFilter("waiting")}
-              >
-                <Icon name="shield" size="sm" />
-                <span>{t("group.directory.waiting")}</span>
-                <span class="group-reading__count">{waitingCount()}</span>
-              </button>
-            </Show>
-            <Show when={filter() === "all" && waitingCount() === 0 && notRunningCount() > 0}>
-              <button
-                type="button"
-                class="group-reading__choice group-reading__choice--idle"
-                aria-label={`${t("group.directory.notRunning")} ${notRunningCount()}`}
-                onClick={() => setFilter("not_running")}
-              >
-                <span>{t("group.directory.notRunning")}</span>
-                <span class="group-reading__count">{notRunningCount()}</span>
-              </button>
-            </Show>
-            <button
-              ref={(element) => {
-                filterTrigger = element;
-              }}
-              type="button"
-              class="group-reading__filter"
-              aria-haspopup="dialog"
-              aria-expanded={filterOpen() ? "true" : "false"}
-              onClick={() => setFilterOpen(true)}
-            >
-              <Icon name="filter" size="sm" />
-              <span>{t("task.filter.entry")}</span>
-            </button>
-          </div>
-        </div>
+          <Show when={!filterHost() && filter() === "all" && waitingCount() === 0}>
+            <div class="group-reading__actions group-reading__actions--fallback">
+              {filterButton()}
+            </div>
+          </Show>
+        </Show>
       </Show>
+      <Show when={filterHost()}>{(host) => <Portal mount={host()}>{filterButton()}</Portal>}</Show>
       <div class="group-threads__body" data-reading-body ref={bodyEl}>
         <Show when={filter() === "archived" ? props.archivedError : props.error}>
           {(said) => (
@@ -782,6 +1046,11 @@ export default function GroupThreads(props: GroupThreadsProps) {
                 <button
                   type="button"
                   class="group-reading__option"
+                  data-group-start={
+                    kind === "waiting" || kind === "unread" || kind === "archived"
+                      ? "true"
+                      : undefined
+                  }
                   aria-pressed={filter() === kind ? "true" : "false"}
                   onClick={() => {
                     setFilter(kind);
@@ -803,15 +1072,12 @@ export default function GroupThreads(props: GroupThreadsProps) {
             <Show when={unreadCount() > 0 && props.onMarkAllRead}>
               <button
                 type="button"
-                class="group-reading__option"
+                class="group-reading__option group-reading__option--read"
                 onClick={() => {
                   props.onMarkAllRead?.();
                   setFilterOpen(false);
                 }}
               >
-                <span class="group-reading__option-mark" aria-hidden="true">
-                  <Icon name="check" size="sm" />
-                </span>
                 <span class="group-reading__option-label">{t("group.threads.markAllRead")}</span>
               </button>
             </Show>
