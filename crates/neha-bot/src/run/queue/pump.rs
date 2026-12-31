@@ -2857,7 +2857,7 @@ impl PumpTurn<'_> {
             drop(revoking);
             drop(admit);
             if !lane.is_main() {
-                deps.plane.runs.note_subagent_settled(run.id);
+                deps.plane.runs.release_unstarted_subagent_dispatch(run.id);
             }
             return PumpFlow::Continue;
         };
@@ -2898,7 +2898,7 @@ impl PumpTurn<'_> {
                 drop(revoking);
                 drop(admit);
                 if !lane.is_main() {
-                    deps.plane.runs.note_subagent_settled(run.id);
+                    deps.plane.runs.release_unstarted_subagent_dispatch(run.id);
                 }
                 return PumpFlow::Park;
             }
@@ -2914,18 +2914,15 @@ impl PumpTurn<'_> {
                 drop(commit);
                 drop(revoking);
                 drop(admit);
+                if !lane.is_main() {
+                    deps.plane.runs.release_unstarted_subagent_dispatch(run.id);
+                }
                 if pumping_stopped(deps, self.stop) {
-                    if !lane.is_main() {
-                        deps.plane.runs.note_subagent_settled(run.id);
-                    }
                     return PumpFlow::Return;
                 }
                 if !wait_for_start_retry(&mut self.retry_backoff, self.stop, self.wake, _drain_work)
                     .await
                 {
-                    if !lane.is_main() {
-                        deps.plane.runs.note_subagent_settled(run.id);
-                    }
                     return PumpFlow::Return;
                 }
                 return PumpFlow::Continue;
@@ -3014,16 +3011,8 @@ impl PumpTurn<'_> {
         let deps = self.deps;
         let bot = self.bot;
         let lane = self.lane;
-        let terminal = !matches!(
-            &outcome,
-            Ok(crate::run::Finished::Waiting | crate::run::Finished::Draining)
-        );
         if !lane.is_main() {
-            if terminal {
-                deps.plane.runs.note_subagent_settled(run.id);
-            } else {
-                deps.plane.runs.note_subagent_paused(run.id);
-            }
+            deps.plane.runs.note_subagent_settled(run.id);
         }
         match outcome {
             Ok(crate::run::Finished::Completed(_)) => {

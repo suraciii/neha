@@ -2102,6 +2102,17 @@ pub mod test_support {
                 .set_subagent_provider_quota_for_test(&provider.to_string(), quota);
         }
 
+        /// Returns the active restricted Subagent quota for one Provider, if any.
+        pub fn subagent_provider_quota_for_test(
+            &self,
+            provider: neha::id::Id,
+            configured_cap: usize,
+        ) -> Option<usize> {
+            self.server
+                .runs
+                .subagent_provider_quota_for_test(&provider.to_string(), configured_cap)
+        }
+
         /// Returns a clone of this Space's recorded-event broadcast sender.
         #[must_use]
         pub fn events_sender_for_test(

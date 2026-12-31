@@ -1112,6 +1112,7 @@ async fn read_anthropic_stream(
     let mut reported_cost_micro_usd: Option<u64> = None;
     let mut stop_reason: Option<String> = None;
     let mut finished = false;
+    let mut stream_delta_seen = false;
 
     while let Some(event) = events.next().await {
         let event = event.map_err(super::stream_transport_error)?;
@@ -1163,6 +1164,10 @@ async fn read_anthropic_stream(
             }
         };
         let kind = event.kind.as_deref().unwrap_or(sse_event);
+        if !stream_delta_seen && matches!(kind, "content_block_start" | "content_block_delta") {
+            stream_delta_seen = true;
+            request.emit_first_stream_delta();
+        }
         match kind {
             "message_start" => {
                 let Some(message) = event.message else {

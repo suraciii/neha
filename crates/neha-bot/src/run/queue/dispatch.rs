@@ -4,8 +4,9 @@
 //!
 //! * Siblings dispatched in the same parent step and resolved to the same
 //!   Provider and Model start one Leader first. The other siblings wait for
-//!   the Leader's first streaming delta, an 8s timeout, or the Leader's
-//!   settlement, then launch one at a time on a 600ms cadence.
+//!   the Leader's first streaming content delta (text, thinking, or tool
+//!   call), an 8s timeout, or the Leader's settlement, then launch one at a
+//!   time on a 600ms cadence.
 //! * A Provider 429 shrinks that `(space, provider)` dispatch quota by half
 //!   (at least 1, at most once per 2s) and recovers one slot every 30s after
 //!   3 minutes without a 429. The state belongs to this Space's `RunQueue`,
@@ -311,29 +312,47 @@ impl RunQueue {
                 }
             }
         }
+        // A Provider quota is a throttle only while a 429 has shrunk it below
+        // the configured per-Bot limit. With no restriction the pump's
+        // existing per-Bot `max_concurrent_subagents` gate is authoritative;
+        // do not create a quota entry for a Provider that never rate-limited.
         let cap = configured_cap.max(1);
-        let active = state
-            .active_providers
-            .values()
-            .filter(|active| *active == &provider_key)
-            .count();
-        let quota = state
-            .provider_quotas
-            .entry(provider_key.clone())
-            .or_default()
-            .effective_quota(cap, now);
-        if active >= quota {
-            let until = state
-                .provider_quotas
-                .get(&provider_key)
-                .and_then(|quota| quota.next_quota_change_at(cap, now));
-            return (
-                DispatchAttempt::Wait {
-                    generation: state.generation,
-                    until,
-                },
-                notify,
-            );
+        let mut restricted_quota = None;
+        let mut recovered = false;
+        if let Some(entry) = state.provider_quotas.get_mut(&provider_key) {
+            if entry.restricted.is_some() {
+                let quota = entry.effective_quota(cap, now);
+                if entry.restricted.is_none() {
+                    recovered = true;
+                } else {
+                    restricted_quota = Some(quota);
+                }
+            } else {
+                recovered = true;
+            }
+        }
+        if recovered {
+            state.provider_quotas.remove(&provider_key);
+        }
+        if let Some(quota) = restricted_quota {
+            let active = state
+                .active_providers
+                .values()
+                .filter(|active| *active == &provider_key)
+                .count();
+            if active >= quota {
+                let until = state
+                    .provider_quotas
+                    .get(&provider_key)
+                    .and_then(|quota| quota.next_quota_change_at(cap, now));
+                return (
+                    DispatchAttempt::Wait {
+                        generation: state.generation,
+                        until,
+                    },
+                    notify,
+                );
+            }
         }
         let mut created_leader = false;
         if let Some(batch_key) = batch_key {
@@ -451,18 +470,8 @@ impl RunQueue {
     }
 
     /// Releases a Subagent's dispatch slot and opens its Leader gate when it
-    /// settles, fails, or is cancelled.
+    /// settles, waits, fails, or is cancelled.
     pub fn note_subagent_settled(&self, run: Id) {
-        self.settle_subagent_dispatch(run, true);
-    }
-
-    /// Opens a paused Subagent's Leader gate while keeping its Provider slot
-    /// counted: a Run waiting on a User answer is still in flight.
-    pub fn note_subagent_paused(&self, run: Id) {
-        self.settle_subagent_dispatch(run, false);
-    }
-
-    fn settle_subagent_dispatch(&self, run: Id, release_provider: bool) {
         let now = self.clock.monotonic_now();
         let mut state = self
             .dispatch
@@ -481,7 +490,7 @@ impl RunQueue {
             }
             changed = true;
         }
-        if release_provider && state.active_providers.remove(&run).is_some() {
+        if state.active_providers.remove(&run).is_some() {
             changed = true;
         }
         if let Some(batch_key) = state.batches_by_run.remove(&run) {
@@ -493,6 +502,53 @@ impl RunQueue {
             {
                 state.batches.remove(&batch_key);
             }
+        }
+        if changed {
+            state.generation = state.generation.wrapping_add(1);
+        }
+        drop(state);
+        if changed {
+            self.dispatch.notify.notify_waiters();
+        }
+    }
+
+    /// Releases dispatch state for a Run that was admitted but never started
+    /// (`begin_work` refused, `AtLimit`, or a retryable start failure).
+    ///
+    /// The Run stays `Queued`, so its batch registration must survive: the
+    /// next wake must still group it with its siblings. A Leader whose gate
+    /// never opened gives up its lane so the next candidate, or this Run on
+    /// retry, competes for Leader again.
+    pub fn release_unstarted_subagent_dispatch(&self, run: Id) {
+        let mut state = self
+            .dispatch
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut changed = false;
+        if let Some((batch_key, model_key)) = state.leader_runs.remove(&run) {
+            let mut remove_lane = false;
+            if let Some(batch) = state.batches.get(&batch_key)
+                && let Some(lane) = batch.lanes.get(&model_key)
+                && lane.leader == run
+                && !lane.gate_open
+            {
+                remove_lane = true;
+            }
+            if remove_lane {
+                let mut remove_batch = false;
+                if let Some(batch) = state.batches.get_mut(&batch_key) {
+                    batch.lanes.remove(&model_key);
+                    remove_batch = batch.lanes.is_empty();
+                }
+                if remove_batch {
+                    state.batches.remove(&batch_key);
+                }
+            }
+            changed = true;
+        }
+        if state.active_providers.remove(&run).is_some() {
+            changed = true;
         }
         if changed {
             state.generation = state.generation.wrapping_add(1);
@@ -530,24 +586,33 @@ impl RunQueue {
             .state
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        let entry = state
-            .provider_quotas
-            .entry(provider.to_owned())
-            .or_default();
-        let current = entry.effective_quota(cap, now);
-        let can_shrink = entry.last_shrink_at.is_none_or(|at| {
-            now.saturating_duration_since(at) >= PROVIDER_RATE_LIMIT_SHRINK_INTERVAL
-        });
-        entry.last_rate_limit_at = Some(now);
         let mut changed = false;
-        if can_shrink {
-            let next = (current / 2).max(1).min(cap);
-            entry.last_shrink_at = Some(now);
-            let restricted = (next < cap).then_some(next);
-            if entry.restricted != restricted {
-                entry.restricted = restricted;
-                changed = true;
+        let mut remove_entry = false;
+        {
+            let entry = state
+                .provider_quotas
+                .entry(provider.to_owned())
+                .or_default();
+            let current = entry.effective_quota(cap, now);
+            let can_shrink = entry.last_shrink_at.is_none_or(|at| {
+                now.saturating_duration_since(at) >= PROVIDER_RATE_LIMIT_SHRINK_INTERVAL
+            });
+            entry.last_rate_limit_at = Some(now);
+            if can_shrink {
+                let next = (current / 2).max(1).min(cap);
+                entry.last_shrink_at = Some(now);
+                let restricted = (next < cap).then_some(next);
+                if entry.restricted != restricted {
+                    entry.restricted = restricted;
+                    changed = true;
+                }
             }
+            if entry.restricted.is_none() {
+                remove_entry = true;
+            }
+        }
+        if remove_entry {
+            state.provider_quotas.remove(provider);
         }
         if changed {
             state.generation = state.generation.wrapping_add(1);
@@ -597,6 +662,41 @@ impl RunQueue {
         state.generation = state.generation.wrapping_add(1);
         drop(state);
         self.dispatch.notify.notify_waiters();
+    }
+
+    /// Returns the active restricted quota for a Provider, if one is in force.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn subagent_provider_quota_for_test(
+        &self,
+        provider: &str,
+        configured_cap: usize,
+    ) -> Option<usize> {
+        let now = self.clock.monotonic_now();
+        let cap = configured_cap.max(1);
+        let mut state = self
+            .dispatch
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let mut recovered = false;
+        let quota = if let Some(entry) = state.provider_quotas.get_mut(provider) {
+            if entry.restricted.is_some() {
+                let quota = entry.effective_quota(cap, now);
+                if entry.restricted.is_none() {
+                    recovered = true;
+                }
+                Some(quota)
+            } else {
+                recovered = true;
+                None
+            }
+        } else {
+            None
+        };
+        if recovered {
+            state.provider_quotas.remove(provider);
+        }
+        quota
     }
 }
 
@@ -973,5 +1073,172 @@ mod tests {
         );
         clock.advance(PROVIDER_RATE_LIMIT_RECOVERY_DELAY);
         assert_eq!(provider_quota(&queue, "provider-a", 4), 3);
+    }
+
+    #[test]
+    fn an_unrestricted_provider_lets_two_bots_run_until_a_429_shrinks_the_quota() {
+        let (clock, queue) = queue_with_clock();
+        let (bot_a, bot_b) = (Id::new(), Id::new());
+        let mut runs = Vec::new();
+        for index in 0..8 {
+            let run = Id::new();
+            let bot = if index < 4 { bot_a } else { bot_b };
+            // One unique parent per Run keeps every Run its own Leader, so
+            // only the Provider quota can gate them.
+            queue.note_subagent_batch(run, Id::new(), bot, 1);
+            runs.push(run);
+        }
+        for run in &runs {
+            assert!(
+                is_proceed(queue.try_begin_subagent_dispatch(*run, "provider-a", "model-a", 4)),
+                "without a 429 both Bots run up to their own per-Bot limit"
+            );
+        }
+        {
+            let state = queue
+                .dispatch
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert!(
+                state.provider_quotas.is_empty(),
+                "no quota entry is created for a Provider that never returned 429"
+            );
+        }
+
+        queue.note_provider_rate_limit("provider-a", 4);
+        assert_eq!(provider_quota(&queue, "provider-a", 4), 2);
+        let queued = Id::new();
+        assert!(
+            matches!(
+                queue.try_begin_subagent_dispatch(queued, "provider-a", "model-a", 4),
+                DispatchAttempt::Wait { .. }
+            ),
+            "after a 429 the (space, provider) quota shrinks to cap / 2"
+        );
+        for run in &runs[..7] {
+            queue.note_subagent_settled(*run);
+        }
+        assert!(
+            is_proceed(queue.try_begin_subagent_dispatch(queued, "provider-a", "model-a", 4)),
+            "a released slot admits the queued dispatch under the shrunk quota"
+        );
+
+        clock.advance(
+            PROVIDER_RATE_LIMIT_RECOVERY_DELAY + PROVIDER_RATE_LIMIT_RECOVERY_STEP_INTERVAL * 2,
+        );
+        let recovered = Id::new();
+        assert!(is_proceed(queue.try_begin_subagent_dispatch(
+            recovered,
+            "provider-a",
+            "model-a",
+            4
+        )));
+        {
+            let state = queue
+                .dispatch
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert!(
+                !state.provider_quotas.contains_key("provider-a"),
+                "a fully recovered Provider leaves no quota entry behind"
+            );
+        }
+    }
+
+    #[test]
+    fn a_waiting_subagent_releases_its_provider_slot_under_a_shrunk_quota() {
+        let (_clock, queue) = queue_with_clock();
+        queue.note_provider_rate_limit("provider-a", 2);
+        let (first, second) = (Id::new(), Id::new());
+        assert!(is_proceed(queue.try_begin_subagent_dispatch(
+            first,
+            "provider-a",
+            "model-a",
+            2
+        )));
+        assert!(
+            matches!(
+                queue.try_begin_subagent_dispatch(second, "provider-a", "model-a", 2),
+                DispatchAttempt::Wait { .. }
+            ),
+            "the shrunk quota of 1 holds the second Run while the first is active"
+        );
+        // A Waiting Run settles its execution without ending; it must release
+        // its Provider slot so another Run can use the slot.
+        queue.note_subagent_settled(first);
+        assert!(
+            is_proceed(queue.try_begin_subagent_dispatch(second, "provider-a", "model-a", 2)),
+            "a waiting Run no longer occupies the shrunk Provider slot"
+        );
+    }
+
+    #[test]
+    fn releasing_an_unstarted_leader_keeps_its_batch_and_lets_the_next_candidate_lead() {
+        let (_clock, queue) = queue_with_clock();
+        let (parent, bot) = (Id::new(), Id::new());
+        let (leader, follower) = (Id::new(), Id::new());
+        queue.note_subagent_batch(leader, parent, bot, 1);
+        queue.note_subagent_batch(follower, parent, bot, 1);
+        assert!(is_proceed(queue.try_begin_subagent_dispatch(
+            leader,
+            "provider-a",
+            "model-a",
+            4
+        )));
+        assert!(matches!(
+            queue.try_begin_subagent_dispatch(follower, "provider-a", "model-a", 4),
+            DispatchAttempt::Wait { .. }
+        ));
+
+        queue.release_unstarted_subagent_dispatch(leader);
+        {
+            let state = queue
+                .dispatch
+                .state
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert!(!state.active_providers.contains_key(&leader));
+            let batch = SubagentBatchKey {
+                parent,
+                bot,
+                step: 1,
+            };
+            assert_eq!(state.batches_by_run.get(&leader).copied(), Some(batch));
+            assert_eq!(state.batches_by_run.get(&follower).copied(), Some(batch));
+        }
+        assert!(
+            is_proceed(queue.try_begin_subagent_dispatch(follower, "provider-a", "model-a", 4)),
+            "the next sibling becomes the new Leader after the unstarted Leader releases"
+        );
+        assert!(
+            matches!(
+                queue.try_begin_subagent_dispatch(leader, "provider-a", "model-a", 4),
+                DispatchAttempt::Wait { .. }
+            ),
+            "the released Leader retries as a follower of the new Leader"
+        );
+    }
+
+    #[test]
+    fn releasing_an_unstarted_solo_leader_lets_it_retry_as_leader() {
+        let (_clock, queue) = queue_with_clock();
+        let (parent, bot) = (Id::new(), Id::new());
+        let run = Id::new();
+        queue.note_subagent_batch(run, parent, bot, 1);
+        assert!(is_proceed(queue.try_begin_subagent_dispatch(
+            run,
+            "provider-a",
+            "model-a",
+            4
+        )));
+        queue.release_unstarted_subagent_dispatch(run);
+        assert!(is_proceed(queue.try_begin_subagent_dispatch(
+            run,
+            "provider-a",
+            "model-a",
+            4
+        )));
     }
 }

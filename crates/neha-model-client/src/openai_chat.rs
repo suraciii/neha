@@ -165,6 +165,7 @@ pub(super) async fn chat_completions(
     let mut reported_cost_micro_usd: Option<u64> = None;
     let mut finished = false;
     let mut finish_failure: Option<ModelError> = None;
+    let mut stream_delta_seen = false;
     while let Some(event) = events.next().await {
         let event = event.map_err(super::stream_transport_error)?;
         if event.event == "error" {
@@ -217,6 +218,30 @@ pub(super) async fn chat_completions(
                 return Err(ModelError::ContextTooLarge);
             }
             return Err(ModelError::Provider(error.message(data)));
+        }
+        if !stream_delta_seen {
+            let has_delta = chunk.choices.first().is_some_and(|choice| {
+                choice
+                    .delta
+                    .content
+                    .as_deref()
+                    .is_some_and(|text| !text.is_empty())
+                    || choice
+                        .delta
+                        .reasoning_content
+                        .as_deref()
+                        .is_some_and(|text| !text.is_empty())
+                    || choice
+                        .delta
+                        .reasoning
+                        .as_deref()
+                        .is_some_and(|text| !text.is_empty())
+                    || !choice.delta.tool_calls.is_empty()
+            });
+            if has_delta {
+                stream_delta_seen = true;
+                request.emit_first_stream_delta();
+            }
         }
         if let Some(choice) = chunk.choices.first() {
             if finish_failure.is_none() {

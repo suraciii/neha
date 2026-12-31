@@ -2570,6 +2570,11 @@ pub async fn execute_run<R: RunActionRuntime>(
             runs.note_provider_rate_limit(&provider, cap);
         }) as Arc<dyn Fn() + Send + Sync>
     });
+    let on_first_stream_delta: Option<Arc<dyn Fn() + Send + Sync>> = pending.subagent.map(|_| {
+        let runs = Arc::clone(&deps.plane.runs);
+        let run = pending.run;
+        Arc::new(move || runs.note_subagent_first_delta(run)) as Arc<dyn Fn() + Send + Sync>
+    });
     let cancel_flag = cancel.clone();
     // Only the stop aborts an in-flight Provider request promptly. The Run's
     // wall-clock and Action budgets stay on the attempt-boundary guard, so a
@@ -2635,6 +2640,7 @@ pub async fn execute_run<R: RunActionRuntime>(
         abort_watch: Some(cancel.watch()),
         visible_text_seen: Some(Arc::clone(&visible_text_seen)),
         on_rate_limit: on_rate_limit.clone(),
+        on_first_stream_delta: on_first_stream_delta.clone(),
         meter: step_meter,
     };
     let space_model = PortedModel {

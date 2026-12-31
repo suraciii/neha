@@ -431,6 +431,7 @@ impl<'a> Compactor<'a> {
             abort_watch: None,
             visible_text_seen: None,
             on_rate_limit: self.on_rate_limit.clone(),
+            on_first_stream_delta: None,
             meter: self.meter.clone(),
         };
         let result = self.model_port.complete(&call, request).await;

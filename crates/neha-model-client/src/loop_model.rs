@@ -45,6 +45,9 @@ pub struct SpaceModel<'a> {
     text_restart: Option<Arc<dyn Fn() + Send + Sync>>,
     /// Called for each Provider attempt that answered HTTP 429.
     rate_limit: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Called once per Provider attempt when the first streaming content
+    /// delta (text, thinking, or tool call) arrives.
+    first_stream_delta: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 impl<'a> SpaceModel<'a> {
@@ -81,6 +84,7 @@ impl<'a> SpaceModel<'a> {
             text_delta: None,
             text_restart: None,
             rate_limit: None,
+            first_stream_delta: None,
         }
     }
 
@@ -107,6 +111,16 @@ impl<'a> SpaceModel<'a> {
     #[must_use]
     pub fn with_rate_limit_sink(mut self, sink: Option<Arc<dyn Fn() + Send + Sync>>) -> Self {
         self.rate_limit = sink;
+        self
+    }
+
+    /// Reports the first streaming content delta of each Provider attempt.
+    #[must_use]
+    pub fn with_first_stream_delta_sink(
+        mut self,
+        sink: Option<Arc<dyn Fn() + Send + Sync>>,
+    ) -> Self {
+        self.first_stream_delta = sink;
         self
     }
 
@@ -371,6 +385,7 @@ impl neha::model::Model for SpaceModel<'_> {
                 on_text_delta: self.text_delta.clone(),
                 on_text_restart: self.text_restart.clone(),
                 on_rate_limit: self.rate_limit.clone(),
+                on_first_stream_delta: self.first_stream_delta.clone(),
             };
             let meter_ref = self.meter.as_deref();
             let outcome = self

@@ -82,6 +82,8 @@ pub(crate) enum ScriptedReply {
         code: String,
         message: String,
     },
+    /// A plain HTTP status reply with this body.
+    Status(StatusCode, String),
 }
 
 impl ScriptedReply {
@@ -136,6 +138,7 @@ impl ScriptedReply {
             Self::StreamError { code, message } | Self::HoldStreamError { code, message } => {
                 WireReply::stream_error(code.clone(), message.clone())
             }
+            Self::Status(status, body) => WireReply::status(*status, body.clone()),
         }
     }
 }
@@ -177,7 +180,7 @@ pub(crate) fn with_automation_loader_step(script: Vec<ScriptedReply>) -> Vec<Scr
     loaded
 }
 
-fn is_subagent_request(body: &Value) -> bool {
+pub(crate) fn is_subagent_request(body: &Value) -> bool {
     body.get("messages")
         .and_then(Value::as_array)
         .and_then(|messages| messages.first())
@@ -419,6 +422,10 @@ pub(crate) fn hold_stream_error(code: &str, message: &str) -> ScriptedReply {
         code: code.to_owned(),
         message: message.to_owned(),
     }
+}
+
+pub(crate) fn rate_limited() -> ScriptedReply {
+    ScriptedReply::Status(StatusCode::TOO_MANY_REQUESTS, "slow down".to_owned())
 }
 
 pub(crate) fn hold_tools(calls: &[(&str, Value)]) -> ScriptedReply {

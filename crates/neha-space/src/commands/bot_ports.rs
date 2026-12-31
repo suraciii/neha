@@ -1574,7 +1574,8 @@ impl BotModelPort for BareModelClient {
             .with_reads_images(call.reads_images)
             .with_vendor(call.vendor)
             .with_cache_key(call.cache_key.clone())
-            .with_rate_limit_sink(call.on_rate_limit.clone());
+            .with_rate_limit_sink(call.on_rate_limit.clone())
+            .with_first_stream_delta_sink(call.on_first_stream_delta.clone());
             if let Some(guard) = call.budget {
                 model = model.with_budget_guard(guard);
             }
@@ -1599,7 +1600,13 @@ impl BotModelPort for BareModelClient {
                         restart_flag.store(false, std::sync::atomic::Ordering::Release);
                     })));
             }
-            neha_loop::Model::complete(&model, request).await
+            let outcome = neha_loop::Model::complete(&model, request).await;
+            if outcome.is_ok()
+                && let Some(sink) = &call.on_first_stream_delta
+            {
+                sink();
+            }
+            outcome
         })
     }
 
@@ -2207,7 +2214,8 @@ impl BotModelPort for PlaneModel {
             .with_reads_images(call.reads_images)
             .with_vendor(call.vendor)
             .with_cache_key(call.cache_key.clone())
-            .with_rate_limit_sink(call.on_rate_limit.clone());
+            .with_rate_limit_sink(call.on_rate_limit.clone())
+            .with_first_stream_delta_sink(call.on_first_stream_delta.clone());
             if let Some(guard) = call.budget {
                 model = model.with_budget_guard(guard);
             }
@@ -2231,12 +2239,10 @@ impl BotModelPort for PlaneModel {
                     let (delta, restart) = (Arc::clone(&sink), Arc::clone(&sink));
                     let (delta_flag, restart_flag) = (Arc::clone(&flag), flag);
                     let run = call.run;
-                    let runs = Arc::clone(&self.plane.runs);
                     model = model
                         .with_text_delta(Some(Arc::new(move |delta_text| {
                             let seen = if !delta_text.trim().is_empty() {
                                 delta_flag.store(true, std::sync::atomic::Ordering::Release);
-                                runs.note_subagent_first_delta(run);
                                 true
                             } else {
                                 delta_flag.load(std::sync::atomic::Ordering::Acquire)
@@ -2263,13 +2269,10 @@ impl BotModelPort for PlaneModel {
                 }
                 (None, Some(flag)) => {
                     let (delta_flag, restart_flag) = (Arc::clone(&flag), flag);
-                    let run = call.run;
-                    let runs = Arc::clone(&self.plane.runs);
                     model = model
                         .with_text_delta(Some(Arc::new(move |delta_text| {
                             if !delta_text.trim().is_empty() {
                                 delta_flag.store(true, std::sync::atomic::Ordering::Release);
-                                runs.note_subagent_first_delta(run);
                             }
                         })))
                         .with_text_restart(Some(Arc::new(move || {
@@ -2279,7 +2282,13 @@ impl BotModelPort for PlaneModel {
                 }
                 (None, None) => request,
             };
-            neha_loop::Model::complete(&model, request).await
+            let outcome = neha_loop::Model::complete(&model, request).await;
+            if outcome.is_ok()
+                && let Some(sink) = &call.on_first_stream_delta
+            {
+                sink();
+            }
+            outcome
         })
     }
 
@@ -2355,6 +2364,7 @@ impl BotModelPort for PlaneModel {
                 on_text_delta: None,
                 on_text_restart: None,
                 on_rate_limit: None,
+                on_first_stream_delta: None,
             };
             let started = std::time::Instant::now();
             match self

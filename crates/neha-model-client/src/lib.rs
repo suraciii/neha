@@ -319,6 +319,10 @@ pub struct ChatRequest<'a> {
     /// Called for each Provider attempt that answered HTTP 429, before the
     /// client retries or returns the failure.
     pub on_rate_limit: Option<Arc<dyn Fn() + Send + Sync>>,
+    /// Called once per Provider attempt when the first streaming content
+    /// delta (text, thinking, or tool call) arrives. Subagent dispatch uses
+    /// it to open the Leader warmup gate without waiting for visible text.
+    pub on_first_stream_delta: Option<Arc<dyn Fn() + Send + Sync>>,
 }
 
 /// The sink that receives a reply's text increments while they stream in.
@@ -366,6 +370,13 @@ impl ChatRequest<'_> {
             && !delta.is_empty()
         {
             sink(delta);
+        }
+    }
+
+    /// Tells the caller once per attempt that streaming content has begun.
+    fn emit_first_stream_delta(&self) {
+        if let Some(sink) = &self.on_first_stream_delta {
+            contained(|| sink());
         }
     }
 }
@@ -2756,6 +2767,7 @@ mod tests {
             on_text_delta: None,
             on_text_restart: None,
             on_rate_limit: None,
+            on_first_stream_delta: None,
         }
     }
 
