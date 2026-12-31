@@ -16,6 +16,8 @@ interface BoardsStoreDeps {
   events: () => number;
   // Moves when a Task event arrives without changing the Board list itself.
   taskEvents?: () => number;
+  // Notified after both Board list reads succeed with the authoritative ids.
+  onBoardsSynced?: (readableBoardIds: readonly string[]) => void;
 }
 
 export interface BoardsStore {
@@ -82,7 +84,9 @@ export function createBoardsStore(deps: BoardsStoreDeps): BoardsStore {
       );
       setActive(nextActive);
       setArchived(nextArchived);
-      detailCache.evictMissing([...nextActive, ...nextArchived].map((board) => board.board));
+      const readableBoardIds = [...nextActive, ...nextArchived].map((board) => board.board);
+      detailCache.evictMissing(readableBoardIds);
+      deps.onBoardsSynced?.(readableBoardIds);
       setError(null);
       setStatus("ready");
       loaded = true;

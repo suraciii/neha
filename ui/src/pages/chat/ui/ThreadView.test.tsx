@@ -2723,4 +2723,70 @@ describe("ThreadView detail task menu", () => {
     await waitFor(() => expect(cache.getThread("g1", "t1")).toBeUndefined());
     expect(view.container.textContent).toContain("Other thread");
   });
+
+  it("trusts authoritative GroupRunSummary.can_stop for Stop and mobile read-only cues", async () => {
+    // can_stop: true offers Stop even when no user Message carries the Run id
+    // (such as a Board claim or wake Run) and avoids the other-member mobile cue.
+    const stoppableGroup: Group = {
+      ...group,
+      active_runs: [
+        {
+          run: "board-claim-1",
+          bot: "b1",
+          thread_id: "t1",
+          status: "running",
+          can_stop: true,
+        },
+      ],
+    };
+    const stoppable = threadView({
+      mobile: true,
+      group: stoppableGroup,
+      messages: [root],
+      background: [],
+      summaries: [summary("t1", []), summary("t2", [])],
+      onRefreshThreads: async () => [summary("t1", []), summary("t2", [])],
+    });
+    const stopButton = await waitFor(() =>
+      within(stoppable.container).getByRole<HTMLButtonElement>("button", {
+        name: "Stop your work in this thread",
+      }),
+    );
+    expect(stoppable.container.querySelectorAll('[data-jobline="work"]')).toHaveLength(1);
+    flush(() => fireEvent.click(stopButton));
+    await waitFor(() =>
+      expect(stoppable.command).toHaveBeenCalledWith("run_stop", { run: "board-claim-1" }),
+    );
+
+    // can_stop: false omits Stop even when the viewer's Message names the Run,
+    // and keeps the read-only mobile cue.
+    const readOnlyGroup: Group = {
+      ...group,
+      active_runs: [
+        {
+          run: "locked-1",
+          bot: "b1",
+          thread_id: "t1",
+          status: "running",
+          can_stop: false,
+        },
+      ],
+    };
+    const readOnly = threadView({
+      mobile: true,
+      group: readOnlyGroup,
+      messages: [{ ...root, run: "locked-1", runs: ["locked-1"] }],
+      background: [],
+      summaries: [summary("t1", []), summary("t2", [])],
+    });
+    const row = await waitFor(() => {
+      const found = readOnly.container.querySelector<HTMLElement>('[data-jobline="work"]');
+      if (!found) throw new Error("no read-only mobile work line");
+      return found;
+    });
+    expect(row.textContent).toContain("Working…");
+    expect(
+      within(readOnly.container).queryByRole("button", { name: "Stop your work in this thread" }),
+    ).toBeNull();
+  });
 });

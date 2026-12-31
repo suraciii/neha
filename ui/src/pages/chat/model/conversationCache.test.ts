@@ -298,4 +298,28 @@ describe("the conversation cache", () => {
     expect(cache.get("h1")?.dirty).toBe(true);
     expect(cache.patchApprovalAcross("missing", { decided: true })).toBe(false);
   });
+
+  it("evicts missing Conversations and in-flight fetches strictly within their kind", () => {
+    const cache = createConversationCache();
+    cache.save("h1", draft("h1", { kind: "chat" }));
+    cache.save("h2", draft("h2", { kind: "chat" }));
+    cache.save("g1", draft("g1", { kind: "group" }));
+    const inFlightChat = cache.beginFetch("h3", "chat");
+    const inFlightGroup = cache.beginFetch("g2", "group");
+
+    cache.evictMissing("chat", ["h1"]);
+    expect(cache.get("h1")).toBeDefined();
+    expect(cache.get("h2")).toBeUndefined();
+    expect(cache.isInvalidated(inFlightChat)).toBe(true);
+    expect(cache.commit("h3", inFlightChat, draft("h3", { kind: "chat" }))).toBe(false);
+    // Groups stay completely untouched by a Chat roster eviction.
+    expect(cache.get("g1")).toBeDefined();
+    expect(cache.isInvalidated(inFlightGroup)).toBe(false);
+
+    cache.evictMissing("group", []);
+    expect(cache.get("g1")).toBeUndefined();
+    expect(cache.isInvalidated(inFlightGroup)).toBe(true);
+    expect(cache.commit("g2", inFlightGroup, draft("g2", { kind: "group" }))).toBe(false);
+    expect(cache.get("h1")).toBeDefined();
+  });
 });

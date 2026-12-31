@@ -106,3 +106,30 @@ it("clears cached Board details on reset and drops Boards missing from a readabl
   expect(store.detailCache.get("board1")).toBeUndefined();
   dispose();
 });
+
+it("notifies onBoardsSynced with readable Board ids only after refresh succeeds", async () => {
+  board("board1");
+  const synced: (readonly string[])[] = [];
+  let dispose!: () => void;
+  const store = createRoot((stop) => {
+    dispose = stop;
+    return createBoardsStore({
+      commands: new FakeCommands() as unknown as Commands,
+      ready: () => true,
+      events: () => 0,
+      onBoardsSynced: (ids) => synced.push([...ids]),
+    });
+  });
+  await settle();
+  expect(synced).toEqual([["board1"]]);
+
+  space.refuse.board_list = new ProtocolError("unavailable", "unavailable");
+  expect(await store.refresh()).toBe(false);
+  expect(synced).toEqual([["board1"]]);
+
+  delete space.refuse.board_list;
+  board("board2");
+  expect(await store.refresh()).toBe(true);
+  expect(synced).toEqual([["board1"], ["board2"]]);
+  dispose();
+});

@@ -363,7 +363,8 @@ export default function TaskThread(props: TaskThreadProps) {
     const current = ++generation;
     const hot = options.hot === true;
     const cache = untrack(() => props.threadCache);
-    const token = cache?.beginThreadFetch(container, thread);
+    const kind = untrack(() => props.kind);
+    const token = cache?.beginThreadFetch(container, thread, kind);
     if (!hot && !settled) setLoading(true);
     setError(null);
     try {
@@ -419,6 +420,7 @@ export default function TaskThread(props: TaskThreadProps) {
             }
           : {};
         cache.commitThread(container, thread, token, {
+          kind,
           messages: merged,
           hasEarlierMessages: nextHasEarlier,
           olderCursor: nextOlderCursor,

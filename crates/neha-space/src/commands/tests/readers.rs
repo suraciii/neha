@@ -5893,6 +5893,199 @@ async fn assert_bot_workspace_dir_reservations(fixture: &Fixture) {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn group_read_commands_annotate_active_run_can_stop_authoritatively() {
+    let fixture = Fixture::sqlite().await;
+    let base = base(&fixture).await;
+    let observer = join(&fixture, "Linus").await;
+
+    // Share the Bot with everyone so the Bot owner does not gain stop authority
+    // on ordinary Group Runs merely from a revoked-access fallback.
+    fixture
+        .append(
+            vec![draft(
+                EventKind::BotAccessChanged,
+                Author::User(base.owner.account.id),
+                json!({"bot": base.bot, "access": {"kind": "everyone"}}),
+            )],
+            None,
+        )
+        .await;
+    fixture
+        .command_ok(
+            &base.owner,
+            CommandCall::GroupGrantSet {
+                group: base.group,
+                principal: GroupPrincipal::User {
+                    id: observer.account.id,
+                },
+                role: GroupRole::Post,
+            },
+        )
+        .await;
+
+    let ordinary_thread = Id::new();
+    let ordinary_run = Id::new();
+    let wake_thread = Id::new();
+    let wake_run = Id::new();
+    let board_thread = Id::new();
+    let board_task = Id::new();
+    let board_run = Id::new();
+
+    fixture
+        .append(
+            vec![
+                draft(
+                    EventKind::MessageAdded,
+                    Author::User(base.member.account.id),
+                    json!({"chat": base.group, "message": ordinary_thread, "text": "ordinary"}),
+                ),
+                draft(
+                    EventKind::RunQueued,
+                    Author::Bot(base.bot),
+                    json!({
+                        "run": ordinary_run,
+                        "chat": base.group,
+                        "bot": base.bot,
+                        "command": Id::new(),
+                        "message": ordinary_thread,
+                    }),
+                )
+                .acting(base.member.account.id),
+                draft(
+                    EventKind::MessageAdded,
+                    Author::User(base.member.account.id),
+                    json!({"chat": base.group, "message": wake_thread, "text": "wake"}),
+                ),
+                draft(
+                    EventKind::RunQueued,
+                    Author::Bot(base.bot),
+                    json!({
+                        "run": wake_run,
+                        "chat": base.group,
+                        "bot": base.bot,
+                        "command": Id::new(),
+                        "message": wake_thread,
+                        "origin": "process_event",
+                    }),
+                )
+                .acting(base.member.account.id),
+                draft(
+                    EventKind::MessageAdded,
+                    Author::User(base.member.account.id),
+                    json!({"chat": base.group, "message": board_thread, "text": "board task"}),
+                ),
+                draft(
+                    EventKind::TaskCreated,
+                    Author::User(base.member.account.id),
+                    json!({
+                        "task": board_task,
+                        "group": base.group,
+                        "root_message": board_thread,
+                        "owner": base.member.account.id,
+                        "state": "ready",
+                    }),
+                ),
+                draft(
+                    EventKind::RunQueued,
+                    Author::Bot(base.bot),
+                    json!({
+                        "run": board_run,
+                        "chat": base.group,
+                        "bot": base.bot,
+                        "command": Id::new(),
+                        "message": board_thread,
+                        "origin": "board_task",
+                    }),
+                )
+                .acting(base.member.account.id),
+                draft(
+                    EventKind::TaskStateChanged,
+                    Author::Bot(base.bot),
+                    json!({
+                        "task": board_task,
+                        "state": "claimed",
+                        "bot": base.bot,
+                        "run": board_run,
+                        "by": base.bot,
+                    }),
+                )
+                .acting(base.member.account.id),
+            ],
+            None,
+        )
+        .await;
+
+    let run_map = |group_json: &Value| -> std::collections::HashMap<Id, Option<bool>> {
+        group_json["active_runs"]
+            .as_array()
+            .expect("active_runs array")
+            .iter()
+            .map(|entry| {
+                let id: Id = serde_json::from_value(entry["run"].clone()).unwrap();
+                let can_stop = entry.get("can_stop").and_then(Value::as_bool);
+                (id, can_stop)
+            })
+            .collect()
+    };
+
+    for (viewer, expected_ordinary, expected_wake, expected_board) in [
+        (&base.member, true, true, true),
+        (&base.owner, false, false, true),
+        (&observer, false, false, false),
+    ] {
+        let shown = fixture
+            .command_ok(viewer, CommandCall::GroupShow { group: base.group })
+            .await;
+        let listed = fixture
+            .command_ok(viewer, CommandCall::GroupList)
+            .await
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["id"] == json!(base.group))
+            .cloned()
+            .expect("group in group_list");
+        let conv_listed = fixture
+            .command_ok(viewer, CommandCall::ConversationList)
+            .await
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["kind"] == "group" && entry["id"] == json!(base.group))
+            .cloned()
+            .expect("group in conversation_list");
+
+        for (label, value) in [
+            ("group_show", shown),
+            ("group_list", listed),
+            ("conversation_list", conv_listed),
+        ] {
+            let flags = run_map(&value);
+            assert_eq!(
+                flags.get(&ordinary_run).copied(),
+                Some(Some(expected_ordinary)),
+                "{label}: ordinary run can_stop mismatch for {}",
+                viewer.account.display_name
+            );
+            assert_eq!(
+                flags.get(&wake_run).copied(),
+                Some(Some(expected_wake)),
+                "{label}: wake run can_stop mismatch for {}",
+                viewer.account.display_name
+            );
+            assert_eq!(
+                flags.get(&board_run).copied(),
+                Some(Some(expected_board)),
+                "{label}: board claim run can_stop mismatch for {}",
+                viewer.account.display_name
+            );
+        }
+    }
+
+    fixture.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn bot_workspace_dir_reservations_sqlite() {
     let fixture = Fixture::sqlite().await;
     assert_bot_workspace_dir_reservations(&fixture).await;

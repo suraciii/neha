@@ -231,7 +231,7 @@ export function createBoardDetailCache(
 
   function evictMissing(readableBoardIds: Iterable<string>): void {
     const readable = new Set(readableBoardIds);
-    for (const boardId of [...entries.keys()]) {
+    for (const boardId of new Set<string>([...entries.keys(), ...versions.keys()])) {
       if (!readable.has(boardId)) evict(boardId);
     }
   }

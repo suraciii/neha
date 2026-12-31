@@ -158,11 +158,18 @@ describe("the board detail cache", () => {
     cache.save("board1", draft("board1"));
     cache.save("board2", draft("board2"));
     cache.save("board3", draft("board3"));
+    const inFlightMissing = cache.beginFetch("board4");
+    const inFlightKept = cache.beginFetch("board1");
     cache.evictMissing(["board1", "board3"]);
     expect(cache.get("board1")).toBeDefined();
     expect(cache.get("board2")).toBeUndefined();
     expect(cache.get("board3")).toBeDefined();
     expect(cache.invalidationVersion("board2")).toBeGreaterThan(0);
+    expect(cache.isInvalidated(inFlightMissing)).toBe(true);
+    expect(cache.commit("board4", inFlightMissing, draft("board4"))).toBe(false);
+    expect(cache.get("board4")).toBeUndefined();
+    expect(cache.isInvalidated(inFlightKept)).toBe(false);
+    expect(cache.commit("board1", inFlightKept, draft("board1"))).toBe(true);
   });
 
   it("clears every Board and invalidates old tokens on reset", () => {

@@ -35,6 +35,7 @@ export interface GroupDeps {
   accountId: () => string | null;
   chatOf: (run: string) => string | undefined;
   seedGroups(groups: Group[]): void;
+  evictMissingGroups?: (readableGroupIds: readonly string[]) => void;
   backToList(): void;
   retireActiveChat(): void;
   selectGroup(group: Group): Promise<void> | void;
@@ -112,6 +113,7 @@ export function createGroupRuntime(deps: GroupDeps): GroupRuntime {
       const groups = await deps.commands.command("group_list");
       if (generation !== groupsRefreshGeneration) return;
       const sorted = [...groups].sort((left, right) => left.id.localeCompare(right.id));
+      deps.evictMissingGroups?.(sorted.map((group) => group.id));
       const current = deps.chat.activeGroup;
       const refreshed = current ? sorted.find((group) => group.id === current.id) : undefined;
       deps.seedGroups(sorted);

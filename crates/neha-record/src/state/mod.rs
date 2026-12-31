@@ -1621,6 +1621,23 @@ impl State {
         })
     }
 
+    /// Annotates each Group Run summary with whether `viewer` may stop it,
+    /// using [`Self::may_stop_run`] and SQL-resolved active Task bindings.
+    pub fn annotate_group_run_stop(
+        &self,
+        runs: &mut [GroupRunSummary],
+        tasks_by_run: &HashMap<Id, TaskView>,
+        viewer: Id,
+    ) {
+        for summary in runs {
+            let can_stop = self.runs.get(&summary.run).is_some_and(|run| {
+                let board = Self::run_is_board_claim_for_task(run, tasks_by_run.get(&run.id));
+                self.may_stop_run(run.bot, run.chat, run.acting, run.origin, board, viewer)
+            });
+            summary.can_stop = Some(can_stop);
+        }
+    }
+
     /// Returns the Subagents working in one Conversation.
     #[must_use]
     pub fn background_for_chat(&self, chat: Id, viewer: Option<Id>) -> Vec<SubagentView> {

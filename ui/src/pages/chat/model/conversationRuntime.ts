@@ -186,6 +186,10 @@ function keepSame<T>(previous: T | null, next: T | null): T | null {
 }
 
 export function createConversationRuntime(deps: ConversationDeps) {
+  // Tracks the active Conversation's cache token so leaving after an eviction
+  // cannot resurrect the retired snapshot back into the cache.
+  let activeToken: ConversationCacheToken | null = null;
+
   async function openBotChat(
     bot: Bot,
     options: { leaveSettingsTo?: (chat: Chat) => void; replace?: boolean } = {},
@@ -347,12 +351,15 @@ export function createConversationRuntime(deps: ConversationDeps) {
     const mergedConversation = (
       liveConversation ? { ...cached.conversation, ...liveConversation } : cached.conversation
     ) as Conversation;
-    const botId = isGroup(mergedConversation) ? null : mergedConversation.bot;
+    const botUsable = groupTarget || (mergedConversation as Chat).bot_usable !== false;
+    const botId = !groupTarget && botUsable ? (mergedConversation as Chat).bot : null;
     const liveBot = botId ? (deps.chat.bots.find((known) => known.id === botId) ?? null) : null;
-    const bot = liveBot ?? cached.bot;
+    const bot = botUsable ? (liveBot ?? cached.bot) : null;
     const generation = deps.computerChangeGeneration();
-    let computer = cached.computerGeneration === generation ? cached.computer : null;
-    const computerId = bot?.computer ?? cached.bot?.computer ?? cached.computer?.id ?? null;
+    let computer = botUsable && cached.computerGeneration === generation ? cached.computer : null;
+    const computerId = botUsable
+      ? (bot?.computer ?? cached.bot?.computer ?? cached.computer?.id ?? null)
+      : null;
     if (computerId !== null) {
       const liveComputer = deps.chat.computers.find((known) => known.id === computerId) ?? null;
       if (liveComputer) computer = liveComputer;
@@ -852,6 +859,7 @@ export function createConversationRuntime(deps: ConversationDeps) {
       deps.evictThreadCache?.(id);
       return;
     }
+    activeToken = null;
     const groupTarget = isGroup(conversation);
     deps.cache.evict(id);
     deps.evictThreadCache?.(id);
@@ -979,7 +987,12 @@ export function createConversationRuntime(deps: ConversationDeps) {
       }
       deps.updateChat({ conversationAuxDegraded: aux.degraded, conversationAuxSettled: true });
       void restoreAndFinish(answered, applied.merged, generation);
-      deps.cache.commit(conversation.id, token, captureSnapshot(answered));
+      if (
+        deps.cache.commit(conversation.id, token, captureSnapshot(answered)) &&
+        deps.activeId() === conversation.id
+      ) {
+        activeToken = token;
+      }
     } catch (reason) {
       if (deps.epochs.session() !== session) return;
       if (generation !== deps.epochs.run()) {
@@ -1010,7 +1023,13 @@ export function createConversationRuntime(deps: ConversationDeps) {
   }
 
   function saveLeavingConversation(conversation: Conversation): void {
-    if (deps.chat.conversationLoadState !== "ready" || deps.isBoardConversation(conversation.id)) {
+    if (
+      deps.chat.conversationLoadState !== "ready" ||
+      deps.isBoardConversation(conversation.id) ||
+      (activeToken !== null &&
+        activeToken.id === conversation.id &&
+        deps.cache.isInvalidated(activeToken))
+    ) {
       return;
     }
     deps.cache.save(conversation.id, captureSnapshot(conversation));
@@ -1055,6 +1074,7 @@ export function createConversationRuntime(deps: ConversationDeps) {
       deps.epochs.bumpRun();
       generation = deps.epochs.run();
       if (previous !== null) saveLeavingConversation(previous);
+      activeToken = null;
       // The Chat on screen keeps its view (and its apps' frames) until they close.
       deps.resetGroupStreamVisible?.();
       deps.handOffChat(id);
@@ -1168,7 +1188,8 @@ export function createConversationRuntime(deps: ConversationDeps) {
       deps.setFocusMessage(message ?? null);
       const optimisticallyRead = beginOptimisticRead(target);
       deps.finishInitialOpen();
-      token = deps.cache.beginFetch(id);
+      token = deps.cache.beginFetch(id, groupTarget ? "group" : "chat");
+      activeToken = token;
       const requestConversation = hot ? target : conversation;
       // The core read and every auxiliary read start together. Only the core
       // read gates leaving loading; auxiliary reads settle independently.
@@ -1346,7 +1367,7 @@ export function createConversationRuntime(deps: ConversationDeps) {
     const session = deps.epochs.session();
     const computerGeneration = deps.computerChangeGeneration();
     const wasManualUnread = deps.chat.manualUnread[conversation.id] === true;
-    const token = deps.cache.beginFetch(conversation.id);
+    const token = deps.cache.beginFetch(conversation.id, isGroup(conversation) ? "group" : "chat");
     deps.updateChat({
       ...conversationLoadPatch("ready", true),
       conversationRefreshRetrying: reconnect,
@@ -1459,6 +1480,7 @@ export function createConversationRuntime(deps: ConversationDeps) {
   }
 
   function clearActiveConversation() {
+    activeToken = null;
     const current = deps.activeConversation();
     deps.resetGroupStreamVisible?.();
     deps.handOffChat(null);

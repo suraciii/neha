@@ -887,4 +887,88 @@ describe("ChatPage conversation cache slice", () => {
       holdCheck();
     }
   });
+
+  it("does not resurrect an evicted active Chat on leave while still saving a non-evicted one", async () => {
+    const { view, space, runtime, chatState } = await mountCacheChat({
+      setup: (space) => {
+        twoChats(space);
+        space.messages = [message("m1", "h1", "1", "Hello Scout")];
+        space.otherMessages = [message("m3", "h2", "1", "Other chat")];
+      },
+    });
+    await waitFor(() => expect(messageRow(view, "m1")).toBeTruthy());
+
+    // Remove h1 from the authoritative Chat list and trigger a calibration
+    // refresh (via snapshot) so evictMissing invalidates h1 while it is open.
+    space.chats = [space.otherChat];
+    space.handlers?.onSnapshot?.([], "snap-evict", false);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    await drain();
+
+    // Switching away from the evicted Chat must not re-save its snapshot.
+    await runtime.selectChat(space.otherChat);
+    await waitFor(() => expect(chatState.activeChat?.id).toBe("h2"));
+
+    // Re-opening h1 must start cold (loading) instead of hydrating the stale snapshot.
+    const holdH1 = space.holdCommand("chat_read");
+    try {
+      const reopenH1 = runtime.selectChat(space.chat);
+      flush();
+      expect(chatState.conversationLoadState).toBe("loading");
+      holdH1();
+      await reopenH1;
+    } finally {
+      holdH1();
+    }
+
+    // By contrast, h2 was NOT evicted, so returning to h2 hydrates hot immediately.
+    const holdH2 = space.holdCommand("chat_read");
+    try {
+      const reopenH2 = runtime.selectChat(space.otherChat);
+      flush();
+      expect(chatState.conversationLoadState).toBe("ready");
+      expect(messageRow(view, "m3")).toBeTruthy();
+      holdH2();
+      await reopenH2;
+    } finally {
+      holdH2();
+    }
+  });
+
+  it("clears cached Bot and Computer on hydration when the live Chat marks bot_usable false", async () => {
+    const { space, runtime, chatState } = await mountCacheChat({
+      setup: (space) => {
+        twoChats(space);
+        space.bot = { ...space.bot, owner: "u2", access: { kind: "everyone" } };
+        space.messages = [message("m1", "h1", "1", "Hello Scout")];
+        space.otherMessages = [message("m3", "h2", "1", "Other chat")];
+      },
+    });
+    await waitFor(() => expect(chatState.activeBot?.id).toBe("b1"));
+    await runtime.selectChat(space.otherChat);
+    await waitFor(() => expect(chatState.activeChat?.id).toBe("h2"));
+
+    // Revoke access to the shared Bot so chat_list returns bot_usable: false.
+    space.bot = { ...space.bot, access: { kind: "owner_only" } };
+    space.handlers?.onSnapshot?.([], "snap-unusable", false);
+    await waitFor(() =>
+      expect(chatState.chats.find((entry) => entry.id === "h1")?.bot_usable).toBe(false),
+    );
+
+    const holdH1 = space.holdCommand("chat_read");
+    try {
+      const liveH1 = chatState.chats.find((entry) => entry.id === "h1");
+      if (!liveH1) throw new Error("expected h1 in chats");
+      const reopenH1 = runtime.selectChat(liveH1);
+      flush();
+      expect(chatState.activeChat?.id).toBe("h1");
+      expect(chatState.conversationLoadState).toBe("ready");
+      expect(chatState.activeBot).toBeNull();
+      expect(chatState.activeComputer).toBeNull();
+      holdH1();
+      await reopenH1;
+    } finally {
+      holdH1();
+    }
+  });
 });

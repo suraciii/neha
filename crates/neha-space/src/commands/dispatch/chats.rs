@@ -26,7 +26,7 @@ pub(super) async fn dispatch(
             group_update(context, account, command_id, fingerprint, arguments).await
         }
         CommandCall::GroupList => group_list(context, account).await,
-        CommandCall::GroupShow { group } => group_show(context, account, group),
+        CommandCall::GroupShow { group } => group_show(context, account, group).await,
         CommandCall::GroupGrantSet {
             group,
             principal,

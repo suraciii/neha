@@ -490,6 +490,9 @@ export default function App() {
     ready: () => shellState.workspace === "ready" && shellState.account !== null,
     events: boardEvents,
     taskEvents,
+    onBoardsSynced: (ids) => {
+      chatRuntime?.threadCache.evictMissingThreads("board", ids);
+    },
   });
   // A tick for the Automations page: Automation and Run events can change
   // the rows and an open history without a manual reload.

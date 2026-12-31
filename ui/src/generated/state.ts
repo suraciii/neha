@@ -1235,7 +1235,14 @@ status: RunStatus,
 /**
  * The Run's plan progress, when it holds a plan.
  */
-plan?: PlanProgress | null, };
+plan?: PlanProgress | null,
+/**
+ * Whether the requesting User may stop this Run.
+ *
+ * Filled by viewer-scoped read commands from [`super::State::may_stop_run`]
+ * and omitted in the shared record projection.
+ */
+can_stop?: boolean, };
 
 /**
  * A Group.

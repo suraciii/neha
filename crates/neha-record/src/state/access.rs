@@ -619,6 +619,7 @@ pub trait StateAccess: StateCollections {
                         .count(),
                     total: run.plan.len(),
                 }),
+                can_stop: None,
             })
             .collect();
         if let Some(view) = self.group_mut(&group) {
