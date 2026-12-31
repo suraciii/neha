@@ -1379,11 +1379,15 @@ const app = {
   "chat.approval.reason.automationExternal": "Automation run using external content.",
   "chat.approval.reason.subagent": "Please confirm this action before work continues.",
   "chat.approval.reviewFailed":
-    "Auto review didn't finish in time, so this step needs your confirmation.",
+    "Auto review couldn't finish, so this step needs your confirmation.",
   "chat.approval.reviewPaused": "Auto review paused this action",
   "chat.approval.reviewUnavailable":
     "No review model is available, so this step needs your confirmation.",
   "chat.approval.reason.rule": "A rule you set asks before this action.",
+  "chat.approval.reason.scriptAsk": "This skill asks for confirmation before running.",
+  "chat.approval.reason.localAskEveryNamed": "{computer} is set to ask before every action.",
+  "chat.approval.reason.localAskEvery": "This Local Computer is set to ask before every action.",
+  "chat.approval.reason.generic": "This action needs your confirmation before continuing.",
   "chat.approval.reason.sharedConversation": "Shared conversation",
   "chat.approval.reason.spaceManagement": "This manages your Bots and Groups.",
   "chat.approval.reason.sshAction":

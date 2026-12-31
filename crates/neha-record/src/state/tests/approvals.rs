@@ -3370,6 +3370,115 @@ fn review_approvals_derive_honest_review_context_from_run_origin_and_taint() {
 }
 
 #[test]
+fn rule_approvals_without_a_rule_project_unattended_review_context() {
+    use crate::state::ApprovalReviewContext;
+
+    let (mut state, owner, bot, chat) = replay_bot_state(1);
+    let computer = state.hot.bots[&bot].computer;
+    let mut seq = 10_i64;
+    let cases = [
+        (
+            "automation",
+            Some(false),
+            None,
+            Some(ApprovalReviewContext::Automation),
+        ),
+        (
+            "automation",
+            Some(true),
+            None,
+            Some(ApprovalReviewContext::AutomationExternal),
+        ),
+        (
+            "process_event",
+            Some(false),
+            None,
+            Some(ApprovalReviewContext::ProcessWake),
+        ),
+        (
+            "subagent",
+            Some(false),
+            None,
+            Some(ApprovalReviewContext::Subagent),
+        ),
+        ("automation", Some(false), Some(Id::new()), None),
+        ("user", Some(true), None, None),
+    ];
+    for (origin, external_taint, rule, expected) in cases {
+        let run = Id::new();
+        let command = Id::new();
+        let message = Id::new();
+        let mut queued = serde_json::json!({
+            "run": run,
+            "chat": chat,
+            "bot": bot,
+            "command": command,
+            "message": message,
+            "origin": origin,
+        });
+        if let Some(taint) = external_taint {
+            queued["external_taint"] = serde_json::json!(taint);
+        }
+        state
+            .apply(&acted_event(
+                EventKind::RunQueued,
+                Author::Bot(bot),
+                owner,
+                queued,
+                seq,
+            ))
+            .unwrap();
+        seq += 1;
+        state
+            .apply(&acted_event(
+                EventKind::RunStarted,
+                Author::Bot(bot),
+                owner,
+                serde_json::json!({
+                    "run": run,
+                    "chat": chat,
+                    "bot": bot,
+                    "command": command,
+                    "message": message,
+                }),
+                seq,
+            ))
+            .unwrap();
+        seq += 1;
+        let approval = Id::new();
+        let mut requested = approval_requested(chat, bot, computer, owner, run, approval);
+        if let Some(rule) = rule {
+            requested["rule"] = serde_json::json!(rule);
+        }
+        state
+            .apply(&acted_event(
+                EventKind::ApprovalRequested,
+                Author::Bot(bot),
+                owner,
+                requested,
+                seq,
+            ))
+            .unwrap();
+        seq += 1;
+        let view = state
+            .cold()
+            .approvals_iter()
+            .find(|view| view.approval == approval)
+            .cloned()
+            .expect("the approval");
+        assert_eq!(
+            view.review_context, expected,
+            "origin={origin} external_taint={external_taint:?} rule={rule:?}"
+        );
+        let audience = state
+            .hot
+            .approval_audience(&view, owner)
+            .expect("the audience view");
+        assert_eq!(audience.review_context, expected);
+    }
+}
+
+#[test]
 fn solo_process_event_first_use_answer_retires_bot_consent_without_machine_elevation() {
     let (mut state, owner, bot, chat) = replay_bot_state(1);
     let computer = state.hot.bots[&bot].computer;

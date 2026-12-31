@@ -475,6 +475,76 @@ describe("ApprovalCard", () => {
     }
   });
 
+  it("names the real source of a rule-reason card instead of blaming a user rule", () => {
+    const ghost: Approval = {
+      ...firstUse,
+      approval: "a-ghost",
+      action: "act-ghost",
+      reason: "rule",
+      rule: null,
+      lasting_scope: null,
+      computer: "c2",
+    };
+    const askEvery = { ...macBook, execution_policy: "ask_every" as const };
+
+    // A real user rule keeps the rule sentence, even beside another source.
+    const rule = card({ ...byRule, review_context: "automation", script: "run.sh" });
+    expect(rule.getByText("A rule you set asks before this action.")).toBeTruthy();
+    rule.unmount();
+
+    const automation = card({ ...ghost, review_context: "automation", script: "run.sh" });
+    expect(automation.getByText("Automation run requires confirmation.")).toBeTruthy();
+    automation.unmount();
+
+    const automationExternal = card({
+      ...ghost,
+      review_context: "automation_external",
+    });
+    expect(automationExternal.getByText("Automation run using external content.")).toBeTruthy();
+    automationExternal.unmount();
+
+    const script = card(
+      { ...ghost, tool: "run_skill_script", script: "run.sh" },
+      false,
+      undefined,
+      [askEvery],
+    );
+    expect(script.getByText("This skill asks for confirmation before running.")).toBeTruthy();
+    script.unmount();
+
+    const namedAskEvery = card(ghost, false, undefined, [askEvery]);
+    expect(namedAskEvery.getByText("My MacBook is set to ask before every action.")).toBeTruthy();
+    namedAskEvery.unmount();
+
+    const unnamedAskEvery = render(() => (
+      <ApprovalCard
+        approval={ghost}
+        botName="Scout"
+        pending={false}
+        computer={{ ...askEvery, name: "" }}
+        onDecide={() => undefined}
+      />
+    ));
+    expect(
+      unnamedAskEvery.getByText("This Local Computer is set to ask before every action."),
+    ).toBeTruthy();
+    unnamedAskEvery.unmount();
+
+    const generic = card(ghost, false, undefined, [macBook]);
+    expect(
+      generic.getByText("This action needs your confirmation before continuing."),
+    ).toBeTruthy();
+    generic.unmount();
+
+    const ambiguous = card({ ...ghost, ambiguous: true });
+    expect(ambiguous.getByText("This action has a form no rule can judge.")).toBeTruthy();
+    ambiguous.unmount();
+
+    flush(() => setLocale("zh-CN"));
+    const chineseAskEvery = card(ghost, false, undefined, [askEvery]);
+    expect(chineseAskEvery.getByText("My MacBook 设为每次操作前先确认。")).toBeTruthy();
+  });
+
   it("explains why a shared-group first-use card applies only once", () => {
     const view = render(() => (
       <ApprovalCard
@@ -1979,15 +2049,13 @@ describe("ApprovalCard", () => {
       "This changes a repository setting you did not ask about.",
     );
     expect(
-      paused.queryByText(
-        "Auto review didn't finish in time, so this step needs your confirmation.",
-      ),
+      paused.queryByText("Auto review couldn't finish, so this step needs your confirmation."),
     ).toBeNull();
     paused.unmount();
 
     const failed = card({ ...byRule, review_failed: true });
     expect(
-      failed.getByText("Auto review didn't finish in time, so this step needs your confirmation."),
+      failed.getByText("Auto review couldn't finish, so this step needs your confirmation."),
     ).toBeTruthy();
     expect(failed.queryByText("Auto review paused this action")).toBeNull();
     failed.unmount();
@@ -2046,13 +2114,11 @@ describe("ApprovalCard", () => {
       cwd: "projects/web",
     });
     expect(
-      failed.queryByText(
-        "Auto review didn't finish in time, so this step needs your confirmation.",
-      ),
+      failed.queryByText("Auto review couldn't finish, so this step needs your confirmation."),
     ).toBeNull();
     flush(() => fireEvent.click(failed.getByRole("button", { name: "Details" })));
     expect(
-      failed.getByText("Auto review didn't finish in time, so this step needs your confirmation."),
+      failed.getByText("Auto review couldn't finish, so this step needs your confirmation."),
     ).toBeTruthy();
     failed.unmount();
 

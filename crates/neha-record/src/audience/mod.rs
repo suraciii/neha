@@ -2604,10 +2604,20 @@ fn approval_projection(
         .or_else(|| approval.and_then(|approval| view.approval_runs.get(&approval).copied()));
     let subagent_title = run.and_then(|run| view.run_subagent_titles.get(&run).cloned());
     let thread = run.and_then(|run| view.run_threads.get(&run).copied().flatten());
-    let review_context = (event.kind == EventKind::ApprovalRequested
-        && event.data.get("reason").and_then(Value::as_str) == Some("review"))
-    .then(|| run.and_then(|run| view.run_review_contexts.get(&run).copied()))
-    .flatten();
+    let reason = event.data.get("reason").and_then(Value::as_str);
+    let rule_absent = event.data.get("rule").is_none_or(Value::is_null);
+    let projects_review_context = event.kind == EventKind::ApprovalRequested
+        && (reason == Some("review") || (reason == Some("rule") && rule_absent));
+    let review_context = projects_review_context
+        .then(|| run.and_then(|run| view.run_review_contexts.get(&run).copied()))
+        .flatten()
+        .filter(|context| {
+            reason == Some("review")
+                || !matches!(
+                    context,
+                    crate::state::ApprovalReviewContext::ExternalContent
+                )
+        });
     ApprovalProjection {
         conversation,
         can_answer,
