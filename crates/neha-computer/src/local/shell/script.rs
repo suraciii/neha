@@ -178,6 +178,7 @@ impl LocalRuntime {
                     let process = PreparedShell {
                         command,
                         spill_guard,
+                        uses_subreaper_wrapper: false,
                         _secret_files: secrets,
                         _temporary_files: vec![script, arguments_file, wrapper],
                     };
@@ -245,6 +246,7 @@ impl LocalRuntime {
                     let process = PreparedShell {
                         command,
                         spill_guard,
+                        uses_subreaper_wrapper: false,
                         _secret_files: secrets,
                         _temporary_files: vec![script],
                     };
@@ -284,6 +286,7 @@ impl LocalRuntime {
                     let process = PreparedShell {
                         command,
                         spill_guard,
+                        uses_subreaper_wrapper: false,
                         _secret_files: secrets,
                         _temporary_files: vec![script],
                     };

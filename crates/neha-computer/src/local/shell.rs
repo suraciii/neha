@@ -311,7 +311,7 @@ impl LocalRuntime {
         // and two Runs' credentials must not meet.
         let secret_entries = io.secret_files;
         let mut secrets: Option<SecretFiles> = None;
-        let process = if let Some(bwrap) = &self.hosted {
+        let (process, uses_subreaper_wrapper) = if let Some(bwrap) = &self.hosted {
             let mut arguments = hosted_sandbox_args(
                 bwrap,
                 &self.root,
@@ -360,7 +360,7 @@ impl LocalRuntime {
                 }
             }
             process.arg("/usr/bin/sh").arg("-c").arg(command);
-            process
+            (process, false)
         } else {
             match self.mode {
                 Mode::Managed => {
@@ -368,7 +368,7 @@ impl LocalRuntime {
                     {
                         let (process, script) = windows_shell(command, effective_cwd)?;
                         temporary_script = script;
-                        process
+                        (process, false)
                     }
                     #[cfg(all(unix, target_os = "linux"))]
                     {
@@ -379,18 +379,18 @@ impl LocalRuntime {
                             // exits, and it stays the session's leader, so a
                             // terminal session's controlling terminal belongs
                             // to it.
-                            native_shell_command(command, effective_cwd)
+                            (native_shell_command(command, effective_cwd), true)
                         } else {
                             let mut process = Command::new("sh");
                             process.arg("-c").arg(command).current_dir(effective_cwd);
-                            process
+                            (process, false)
                         }
                     }
                     #[cfg(all(unix, not(target_os = "linux")))]
                     {
                         let mut process = Command::new("sh");
                         process.arg("-c").arg(command).current_dir(effective_cwd);
-                        process
+                        (process, false)
                     }
                 }
                 // A Local command runs natively as the machine user. The
@@ -401,10 +401,15 @@ impl LocalRuntime {
                     {
                         let (process, script) = windows_shell(command, effective_cwd)?;
                         temporary_script = script;
-                        process
+                        (process, false)
                     }
                     #[cfg(not(windows))]
-                    native_shell_command(command, effective_cwd)
+                    {
+                        (
+                            native_shell_command(command, effective_cwd),
+                            cfg!(target_os = "linux"),
+                        )
+                    }
                 }
             }
         };
@@ -425,6 +430,7 @@ impl LocalRuntime {
         Ok(PreparedShell {
             command: process,
             spill_guard: spill_guard(io.env, io.secret_files),
+            uses_subreaper_wrapper,
             _secret_files: secrets,
             #[cfg(windows)]
             _temporary_files: temporary_script.into_iter().collect(),
@@ -494,6 +500,7 @@ impl LocalRuntime {
     async fn run_shell(&self, shell: PreparedShell, release: impl FnOnce()) -> ActionResult {
         let _shell_guard = self.shell_lock.lock().await;
         let mut process = shell.command;
+        let uses_subreaper_wrapper = shell.uses_subreaper_wrapper;
         let spill = shell
             .spill_guard
             .map(|guard| SpillTarget::for_runtime(self, guard));
@@ -564,12 +571,26 @@ impl LocalRuntime {
                     "cannot start a shell: Windows could not resume its process job child"
                 });
             }
-            super::process::run(child, in_flight, self.timeout, spill).await
+            super::process::run(
+                child,
+                in_flight,
+                self.timeout,
+                spill,
+                uses_subreaper_wrapper,
+            )
+            .await
         }
         #[cfg(not(windows))]
         {
             let in_flight = InFlight::start(&self.in_flight, child.id());
-            super::process::run(child, in_flight, self.timeout, spill).await
+            super::process::run(
+                child,
+                in_flight,
+                self.timeout,
+                spill,
+                uses_subreaper_wrapper,
+            )
+            .await
         }
     }
 
@@ -659,6 +680,7 @@ impl LocalRuntime {
         let PreparedShell {
             command: mut process,
             spill_guard: _,
+            uses_subreaper_wrapper: _,
             _secret_files,
             #[cfg(windows)]
             _temporary_files,
@@ -983,6 +1005,9 @@ struct PreparedShell {
     /// Spill guard for oversized output into `.neha-outputs/`, or `None` when
     /// Vault credentials are present and spilling is disabled.
     spill_guard: Option<SpillGuard>,
+    /// Whether `command` runs under `NATIVE_WRAPPER`, which reports any
+    /// leftover background processes it terminates on normal exit.
+    uses_subreaper_wrapper: bool,
     /// The private files this command's `secret_files` entries name.
     ///
     /// Dropping the guard removes the files, so a shell that finished, failed
@@ -1002,8 +1027,13 @@ struct PreparedShell {
 /// never interpolated into this script.
 #[cfg(target_os = "linux")]
 const NATIVE_WRAPPER: &str = r#"
+neha_signaled=0
 cleanup() {
     neha_round=0
+    neha_killed=0
+    neha_seen=" "
+    neha_zombies=" "
+    neha_confirm=0
     while [ "$neha_round" -lt 100 ]; do
         neha_found=0
         for neha_stat in /proc/[0-9]*/stat; do
@@ -1014,17 +1044,38 @@ cleanup() {
             neha_rest=${neha_line##*') '}
             set -- $neha_rest
             if [ "$2" = "$$" ]; then
-                kill -KILL "$neha_pid" 2>/dev/null
-                neha_found=1
+                if [ "$1" = Z ]; then
+                    case "$neha_zombies" in
+                        *" $neha_pid "*) ;;
+                        *) neha_zombies="$neha_zombies$neha_pid "; neha_found=1 ;;
+                    esac
+                    continue
+                fi
+                if kill -KILL "$neha_pid" 2>/dev/null; then
+                    case "$neha_seen" in
+                        *" $neha_pid "*) ;;
+                        *) neha_seen="$neha_seen$neha_pid "; neha_killed=$((neha_killed + 1)) ;;
+                    esac
+                    neha_found=1
+                fi
             fi
         done 2>/dev/null
-        [ "$neha_found" = 0 ] && return 0
+        if [ "$neha_found" = 1 ]; then
+            neha_confirm=1
+        elif [ "$neha_confirm" = 1 ]; then
+            neha_confirm=0
+        else
+            break
+        fi
         neha_round=$((neha_round + 1))
     done
+    if [ "$neha_signaled" = 0 ] && [ "$neha_killed" -gt 0 ]; then
+        printf '[neha] terminated %d background process(es) left behind on exit; '\''&'\''/'\''nohup'\''/'\''setsid'\'' do not survive command exit. Run the command in the foreground via process_start(background: true).\n' "$neha_killed" >&2
+    fi
 }
 trap 'neha_status=$?; cleanup; exit $neha_status' EXIT
-trap 'exit 130' INT
-trap 'exit 143' TERM
+trap 'neha_signaled=1; exit 130' INT
+trap 'neha_signaled=1; exit 143' TERM
 /bin/sh -c "$1"
 "#;
 

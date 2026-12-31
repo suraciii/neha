@@ -55,22 +55,21 @@ pub const DEFAULT_PROCESS_WATCH_MAX_SECS: u32 = 600;
 pub(super) fn process_specs(shell: ShellTarget) -> Vec<ToolSpec> {
     let start_description = match shell {
         ShellTarget::Posix => {
-            "Start a process; ends with Run unless background. Pass cwd instead of cd; invoke \
-             commands directly (no wrapper script or log redirect) and stream to stdout/stderr. \
-             For background + notify_on_exit, reply briefly and end your turn to wake on exit \
-             or silence."
+            "Start a process; ends with Run unless background. Pass cwd instead of cd; keep \
+             command foreground (no &/nohup, wrapper, or log redirect; exiting ends its tree) and \
+             stream stdout/stderr. With background + notify_on_exit, reply briefly and end your turn."
         }
         ShellTarget::PowerShell => {
-            "Start a PowerShell process; ends with Run unless background. Pass cwd instead of \
-             cd; invoke commands directly (no wrapper script or log redirect) and stream to \
-             stdout/stderr. For background + notify_on_exit, reply briefly and end your turn to \
-             wake on exit or silence."
+            "Start a PowerShell process; ends with Run unless background. Pass cwd instead of cd; \
+             keep command foreground (no backgrounding, wrapper, or log redirect; exiting ends its \
+             tree) and stream stdout/stderr. With background + notify_on_exit, reply briefly and \
+             end your turn."
         }
         ShellTarget::Mixed => {
             "Start a process in target shell; ends with Run unless background. Pass cwd instead \
-             of cd; invoke commands directly (no wrapper script or log redirect) and stream to \
-             stdout/stderr. For background + notify_on_exit, reply briefly and end your turn to \
-             wake on exit or silence."
+             of cd; keep command foreground (no &/nohup, wrapper, or log redirect; exiting ends its \
+             tree) and stream stdout/stderr. With background + notify_on_exit, reply briefly and \
+             end your turn."
         }
     };
     let start_command_description = match shell {

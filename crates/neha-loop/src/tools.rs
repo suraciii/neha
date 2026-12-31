@@ -559,23 +559,23 @@ pub fn specs_for(shell: ShellTarget) -> Vec<ToolSpec> {
     let shell_description = match shell {
         ShellTarget::Posix => format!(
             "Run a POSIX shell command in the Bot's Computer workspace. \
-             The output is the command's exit code, stdout, and stderr. \
-             Commands have a {} second limit; use process_start with \
-             background: true for longer or background work.",
+             Returns exit code, stdout, and stderr. {}s limit; leftover \
+             background children (&/nohup/setsid) are killed on exit—use \
+             process_start(background: true) for long or background work.",
             DEFAULT_TIMEOUT.as_secs()
         ),
         ShellTarget::PowerShell => format!(
-            "Run a PowerShell command on the Bot's Windows Computer (use PowerShell \
-             syntax, not POSIX/bash). The output is the command's exit code, stdout, \
-             and stderr. Commands have a {} second limit; use process_start with \
-             background: true for longer or background work.",
+            "Run a PowerShell command on the Bot's Windows Computer (PowerShell \
+             syntax, not POSIX/bash). Returns exit code, stdout, and stderr. \
+             {}s limit; leftover background children are killed on exit—use \
+             process_start(background: true) for long or background work.",
             DEFAULT_TIMEOUT.as_secs()
         ),
         ShellTarget::Mixed => format!(
-            "Run a shell command on the target Computer using its shell (PowerShell \
-             on Windows; POSIX sh on Unix, Hosted, or SSH). The output is the \
-             command's exit code, stdout, and stderr. Commands have a {} second \
-             limit; use process_start with background: true for longer or background work.",
+            "Run a shell command on the target Computer (PowerShell on Windows; \
+             POSIX sh on Unix/Hosted/SSH). Returns exit code, stdout, and stderr. \
+             {}s limit; leftover background children (&/nohup/setsid) are killed on \
+             exit—use process_start(background: true) for long/background work.",
             DEFAULT_TIMEOUT.as_secs()
         ),
     };

@@ -1855,6 +1855,19 @@ async fn a_full_access_shell_ends_a_background_process_in_its_own_session() {
 
     let result = runtime.execute(Action::Shell { command }).await;
     assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
+    assert!(
+        result.output.text.contains("[neha] terminated ")
+            && result
+                .output
+                .text
+                .contains("background process(es) left behind on exit")
+            && result
+                .output
+                .text
+                .contains("process_start(background: true)"),
+        "killing leftover background children must surface an explicit notice: {}",
+        result.output.text
+    );
     tokio::time::sleep(Duration::from_millis(900)).await;
     assert!(
         !session.exists(),
@@ -1883,6 +1896,11 @@ async fn a_full_access_timeout_ends_a_background_process_in_its_own_session() {
 
     let result = runtime.execute(Action::Shell { command }).await;
     assert_eq!(result.status, ActionStatus::TimedOut, "{result:?}");
+    assert!(
+        !result.output.text.contains("[neha] terminated "),
+        "a timed-out shell already explains the timeout: {}",
+        result.output.text
+    );
     tokio::time::sleep(Duration::from_millis(900)).await;
     assert!(
         !marker.exists(),
@@ -1926,11 +1944,143 @@ async fn cancelling_a_full_access_shell_ends_its_whole_tree() {
     assert!(runtime.cancel_in_flight());
     let result = running.await.unwrap();
     assert_ne!(result.status, ActionStatus::Succeeded, "{result:?}");
+    assert!(
+        !result.output.text.contains("[neha] terminated "),
+        "a cancelled shell must not emit an orphan-exit notice: {}",
+        result.output.text
+    );
     tokio::time::sleep(Duration::from_millis(900)).await;
     assert!(
         !marker.exists(),
         "a cancelled full-access command ends its whole process tree"
     );
+}
+
+/// Clean shell exits stay quiet, while a non-wrapper Managed shell (and native
+/// wrapper on Linux) surfaces an explicit notice when leftover background
+/// children are killed on normal exit.
+#[cfg(unix)]
+#[tokio::test]
+async fn shell_cleanup_notice_fires_only_when_leftover_children_are_reaped() {
+    let (_directory, managed) = runtime();
+    for command in ["echo ok", "yes | head -n 1"] {
+        let clean = managed
+            .execute(Action::Shell {
+                command: command.to_owned(),
+            })
+            .await;
+        assert_eq!(clean.status, ActionStatus::Succeeded, "{clean:?}");
+        assert!(
+            !clean.output.text.contains("[neha] terminated "),
+            "clean exit `{command}` must not emit a cleanup notice: {}",
+            clean.output.text
+        );
+    }
+
+    let managed_orphan = managed
+        .execute(Action::Shell {
+            command: "sleep 30 >/dev/null 2>&1 & echo launched".to_owned(),
+        })
+        .await;
+    assert_eq!(
+        managed_orphan.status,
+        ActionStatus::Succeeded,
+        "{managed_orphan:?}"
+    );
+    assert!(
+        managed_orphan.output.text.contains("launched"),
+        "{}",
+        managed_orphan.output.text
+    );
+    assert!(
+        managed_orphan
+            .output
+            .text
+            .contains("[neha] terminated background process(es) left behind on exit"),
+        "non-wrapper Unix shell must report reaped process-group children: {}",
+        managed_orphan.output.text
+    );
+
+    #[cfg(target_os = "linux")]
+    {
+        let native_dir = tempfile::tempdir().unwrap();
+        let native_root = native_dir.path().join("bot");
+        std::fs::create_dir(&native_root).unwrap();
+        let native = file_runtime_without_hidden(&native_root);
+
+        for command in ["echo ok", "yes | head -n 1"] {
+            let clean = native
+                .execute(Action::Shell {
+                    command: command.to_owned(),
+                })
+                .await;
+            assert_eq!(clean.status, ActionStatus::Succeeded, "{clean:?}");
+            assert!(
+                !clean.output.text.contains("[neha] terminated "),
+                "clean native exit `{command}` must not emit a cleanup notice: {}",
+                clean.output.text
+            );
+        }
+
+        let native_orphan = native
+            .execute(Action::Shell {
+                command: "sleep 30 >/dev/null 2>&1 & echo launched".to_owned(),
+            })
+            .await;
+        assert_eq!(
+            native_orphan.status,
+            ActionStatus::Succeeded,
+            "{native_orphan:?}"
+        );
+        assert!(
+            native_orphan.output.text.contains("launched"),
+            "{}",
+            native_orphan.output.text
+        );
+        assert!(
+            native_orphan
+                .output
+                .text
+                .contains("[neha] terminated 1 background process(es) left behind on exit"),
+            "native wrapper must count and report the single orphan on stderr: {}",
+            native_orphan.output.text
+        );
+        assert_eq!(
+            native_orphan
+                .output
+                .text
+                .matches("[neha] terminated ")
+                .count(),
+            1,
+            "native wrapper and kill_group must never emit duplicate notices: {}",
+            native_orphan.output.text
+        );
+
+        let nonzero = native
+            .execute(Action::Shell {
+                command: "sleep 30 >/dev/null 2>&1 & echo ok; exit 7".to_owned(),
+            })
+            .await;
+        assert_eq!(nonzero.status, ActionStatus::Failed, "{nonzero:?}");
+        let shell = nonzero
+            .output
+            .shell
+            .as_ref()
+            .expect("shell metadata present");
+        assert_eq!(shell.exit_code, Some(7), "{nonzero:?}");
+        assert_eq!(
+            shell.stdout, "ok\n",
+            "orphan cleanup notice must stay on stderr without polluting stdout"
+        );
+        assert!(
+            nonzero
+                .output
+                .text
+                .contains("[neha] terminated 1 background process(es) left behind on exit"),
+            "non-zero exit must still report the reaped orphan: {}",
+            nonzero.output.text
+        );
+    }
 }
 
 /// A run directory must name an existing folder.
