@@ -5,6 +5,8 @@ interface BoardPageState {
   page: string;
 }
 
+const POPSTATE_WAIT_MS = 300;
+
 function recordedPage(board: string): string | null {
   if (board === "") return null;
   const state = history.state as { nehaBoardPage?: unknown } | null;
@@ -53,11 +55,21 @@ export function createBoardPageOverlay(boardId: () => string) {
     if (pushed && recordedPage(board) !== null) {
       pushed = false;
       return new Promise<void>((resolve) => {
+        let timer: number | undefined;
         const done = () => {
+          if (timer !== undefined) window.clearTimeout(timer);
           window.removeEventListener("popstate", done);
           resolve();
         };
         window.addEventListener("popstate", done);
+        timer = window.setTimeout(() => {
+          // A restored tab at the start of its history can step nowhere:
+          // history.back() leaves the entry in place and fires no popstate.
+          if (recordedPage(board) !== null) {
+            history.replaceState({ ...(history.state ?? {}), nehaBoardPage: null }, "");
+          }
+          done();
+        }, POPSTATE_WAIT_MS);
         history.back();
       });
     }
