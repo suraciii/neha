@@ -79,6 +79,12 @@ export interface ChatSessionPort {
   // The first authoritative Message and Card read has landed (compatibility
   // boolean for `conversationLoadState === "ready"`).
   conversationLoaded: Accessor<boolean>;
+  // A background read is refreshing the open Conversation behind its content.
+  conversationRevalidating: Accessor<boolean>;
+  // The last background refresh failed while the cached content stayed shown.
+  conversationRefreshFailed?: Accessor<boolean>;
+  // Retries the background refresh for the open Conversation.
+  onRetryConversationRefresh?: () => Promise<void>;
   // Whether older Messages exist before the oldest loaded Message in this view.
   hasEarlierMessages: Accessor<boolean | undefined>;
   // Messages a deep link prepended ahead of the loaded page; single-Chat

@@ -1,7 +1,7 @@
 // The record fold: one event, the projection it changes, and the read it asks
 // for. Every branch runs against the owner object that holds its state; the
 // fold itself owns no state and makes no read on its own.
-import type { Bot, OutgoingDraftValues, RecordEvent, RunWait } from "@/shared/api";
+import type { Bot, Message, OutgoingDraftValues, RecordEvent, RunWait } from "@/shared/api";
 import {
   approvalAudience,
   approvalRequested,
@@ -49,6 +49,61 @@ import {
   showCredential,
   showQuestion,
 } from "./store";
+
+// Whether the signed-in account may still read a Bot after an access change.
+function botReadableBy(host: RecordHost, botId: string, access: unknown): boolean {
+  const accountId = host.accountId();
+  const owner =
+    host.chat.bots?.find((known) => known.id === botId)?.owner ??
+    host.chat.chats?.find((known) => known.bot === botId)?.owner ??
+    null;
+  if (owner !== null && owner === accountId) return true;
+  if (typeof access !== "object" || access === null) return false;
+  const kind = (access as { kind?: unknown }).kind;
+  if (kind === "everyone") return true;
+  if (kind === "named" && accountId !== null) {
+    const users = (access as { users?: unknown }).users;
+    return Array.isArray(users) && users.includes(accountId);
+  }
+  return false;
+}
+
+// Every Chat the workspace list places with a Bot, so a deleted or revoked
+// Bot blocks a late write even for a Conversation that is not cached yet.
+function chatIdsOfBot(host: RecordHost, botId: string): string[] {
+  return (host.chat.chats ?? []).filter((known) => known.bot === botId).map((known) => known.id);
+}
+
+function selfMember(host: RecordHost, member: unknown): boolean {
+  if (typeof member !== "object" || member === null) return false;
+  const value = member as { kind?: unknown; id?: unknown };
+  return value.kind === "user" && value.id === host.accountId();
+}
+
+// A Group's `everyone` grant removal only removes this reader's access when no
+// explicit membership or ownership still keeps the Group readable.
+function staysReadableAfterEveryoneRevoked(host: RecordHost, groupId: string): boolean {
+  const group =
+    host.chat.groups.find((known) => known.id === groupId) ??
+    (host.chat.activeGroup?.id === groupId ? host.chat.activeGroup : undefined);
+  if (!group) return false;
+  if (group.owner === host.accountId()) return true;
+  return group.members.some((known) => selfMember(host, known.member));
+}
+
+// Applies a cache invalidation or terminal patch to an inactive Conversation.
+function patchInactiveCache(
+  host: RecordHost,
+  conversation: string | null | undefined,
+  action?: (cache: NonNullable<RecordHost["cache"]>, id: string) => void,
+): void {
+  if (!conversation || conversation === (host.activeId?.() ?? null)) return;
+  if (host.isBoardConversation?.(conversation) === true) return;
+  const cache = host.cache;
+  if (!cache) return;
+  cache.markDirty(conversation);
+  action?.(cache, conversation);
+}
 
 function approvalRunOf(
   host: RecordHost,
@@ -151,6 +206,9 @@ function foldBoardMessageUnread(
 export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
   if (host.notifications.applyEvent(event)) return;
   host.desktop.notify(event);
+  // A Computer notice can change a cached Conversation's Computer snapshot:
+  // move the generation so hydration drops the older Computer record.
+  if (event.kind.startsWith("neha.computer.")) host.noteComputerChanged?.();
   // Another client changed this User's sending preference: the composer
   // reads the change without waiting for a Settings visit.
   if (event.kind === "neha.user.in_flight_mode") {
@@ -196,6 +254,25 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
   const isString = (value: unknown): value is string => typeof value === "string";
 
   const chat = "chat" in event.data && typeof event.data.chat === "string" ? event.data.chat : null;
+  const eventRun =
+    "run" in event.data && typeof event.data.run === "string" ? event.data.run : null;
+  const groupId =
+    "group" in event.data && typeof event.data.group === "string" ? event.data.group : null;
+  // Run events change a cached Conversation's Run projection and activity:
+  // mark the inactive cache dirty and retire an activity a finished Run owned.
+  if (event.kind.startsWith("neha.run.")) {
+    const owner = chat ?? (eventRun ? host.registry.chatOf(eventRun) : null) ?? null;
+    if (
+      owner !== null &&
+      owner !== (host.activeId?.() ?? null) &&
+      host.isBoardConversation?.(owner) !== true
+    ) {
+      host.cache?.markDirty(owner);
+      if (event.kind === "neha.run.finished" && eventRun) {
+        host.cache?.clearFinishedActivity(owner, eventRun);
+      }
+    }
+  }
   // A Board's Messages and Files are read by the Board's own Thread and
   // Library, never by a private Chat projection. One Board event re-reads
   // the lists, the open Board, and the Thread it shows.
@@ -218,6 +295,40 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     return;
   }
   if (applyGroupBoardEvent(host.groupEvents, event)) {
+    if (groupId !== null) {
+      const active = groupId === (host.activeId?.() ?? null);
+      const principal =
+        event.kind === "neha.group.grant_revoked" && "principal" in event.data
+          ? event.data.principal
+          : null;
+      const everyone =
+        typeof principal === "object" &&
+        principal !== null &&
+        (principal as { kind?: unknown }).kind === "everyone";
+      const grantRevokedSelf =
+        event.kind === "neha.group.grant_revoked" &&
+        (selfMember(host, principal) ||
+          (everyone && !staysReadableAfterEveryoneRevoked(host, groupId)));
+      if (
+        event.kind === "neha.group.deleted" ||
+        grantRevokedSelf ||
+        (event.kind === "neha.group.member_removed" && selfMember(host, event.data.member))
+      ) {
+        host.cache?.evict(groupId);
+      } else if (
+        !active &&
+        (event.kind === "neha.group.grant_revoked" ||
+          event.kind === "neha.group.archived" ||
+          event.kind === "neha.group.member_added" ||
+          event.kind === "neha.group.member_removed" ||
+          event.kind === "neha.group.grant_set" ||
+          event.kind === "neha.group.updated" ||
+          event.kind === "neha.group.bot_subscription_set" ||
+          event.kind === "neha.group.canvas_saved")
+      ) {
+        host.cache?.markDirty(groupId);
+      }
+    }
     if (
       event.kind === "neha.task.created" &&
       event.data.owner === host.accountId() &&
@@ -249,10 +360,11 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     return;
   }
   if (event.kind === "neha.group.state_changed") {
-    if (typeof event.data.group === "string") {
+    if (groupId !== null) {
+      if (groupId !== (host.activeId?.() ?? null)) host.cache?.markDirty(groupId);
       void host.groups.refreshGroups({ coalesce: true });
-      void host.groups.refreshGroupApprovals(event.data.group);
-      void host.groups.refreshGroupQuestions(event.data.group);
+      void host.groups.refreshGroupApprovals(groupId);
+      void host.groups.refreshGroupQuestions(groupId);
     }
     return;
   }
@@ -418,6 +530,17 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     if (event.kind === "neha.bot.access.changed") host.scheduler.queueAttentionRefresh();
     const name = retiredField("name", isString);
     const bot = retiredField("bot", isString);
+    if (bot !== null) {
+      const chatIds = chatIdsOfBot(host, bot);
+      if (
+        event.kind === "neha.bot.access.changed" &&
+        !botReadableBy(host, bot, event.data.access)
+      ) {
+        host.cache?.evictByBot(bot, chatIds);
+      } else {
+        host.cache?.markDirtyByBot(bot, { clearComputer: event.kind === "neha.bot.moved" });
+      }
+    }
     const patch: Partial<Bot> = {};
     if (name !== null) patch.name = name;
     if (event.kind === "neha.bot.updated") {
@@ -444,7 +567,10 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     // list retires what the page still derives.
     host.scheduler.queueAttentionRefresh();
     const bot = typeof event.data.bot === "string" ? event.data.bot : null;
-    if (bot) void host.bots.applyBotDeleted(bot);
+    if (bot) {
+      host.cache?.evictByBot(bot, chatIdsOfBot(host, bot));
+      void host.bots.applyBotDeleted(bot);
+    }
     return;
   }
   // Skill contents, server connection state, and Bot bindings all appear in
@@ -510,6 +636,13 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
   // is what tells a Bot's Library that its Files changed.
   if (event.kind === "neha.file.added" || event.kind === "neha.file.deleted") {
     host.setFileEvents((count) => count + 1);
+    if (chat !== null && chat !== host.activeId()) {
+      host.cache?.markDirty(chat);
+      if (event.kind === "neha.file.deleted") {
+        const fileId = typeof event.data.file === "string" ? event.data.file : null;
+        if (fileId) host.cache?.deleteFile(chat, fileId);
+      }
+    }
   }
   // An event that changed what a library holds or who may use it: the views
   // read the lists it touched again. Every other event leaves them alone.
@@ -640,36 +773,47 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
         }
       }
     }
+    const liveMessage: Message | null = id
+      ? {
+          id,
+          chat,
+          author: event.author,
+          acting: event.acting ?? null,
+          text,
+          at: event.at,
+          seq: event.seq,
+          run,
+          runs,
+          mentions: Array.isArray(event.data.mentions)
+            ? event.data.mentions.filter((value): value is string => typeof value === "string")
+            : [],
+          all_bots: event.data.all_bots === true,
+          reply_to: replyTo,
+          ...(isGroup && threadId ? { thread_id: threadId } : {}),
+          ...(handoff ? { handoff } : {}),
+          ...(automation ? { automation } : {}),
+          ...(sourceChannel ? { source_channel: sourceChannel } : {}),
+          file: carried,
+          ...(carriedFiles.length > 0 ? { files: carriedFiles } : {}),
+          ...(card ? { card } : {}),
+        }
+      : null;
     if (shown && card && id && !known?.card) host.retention.keepCard(id, chat, card);
     // The read that follows may predate the record's write of this Message,
     // so the live event keeps the whole Message, not only its Card. Non-root
     // Group Thread replies are excluded so `roots_only` Group reads do not
     // leave them unretired in the root stream; `groupMessageVersion` triggers
     // open ThreadView reloads directly.
-    if (shown && id && !known && !isGroupThreadReply && !unattributedGroupBotMessage) {
-      host.retention.keepMessage({
-        id,
-        chat,
-        author: event.author,
-        acting: event.acting ?? null,
-        text,
-        at: event.at,
-        seq: event.seq,
-        run,
-        runs,
-        mentions: Array.isArray(event.data.mentions)
-          ? event.data.mentions.filter((value): value is string => typeof value === "string")
-          : [],
-        all_bots: event.data.all_bots === true,
-        reply_to: replyTo,
-        ...(host.chat.activeGroup?.id === chat && threadId ? { thread_id: threadId } : {}),
-        ...(handoff ? { handoff } : {}),
-        ...(automation ? { automation } : {}),
-        ...(sourceChannel ? { source_channel: sourceChannel } : {}),
-        file: carried,
-        ...(carriedFiles.length > 0 ? { files: carriedFiles } : {}),
-        ...(card ? { card } : {}),
-      });
+    if (shown && liveMessage && !known && !isGroupThreadReply && !unattributedGroupBotMessage) {
+      host.retention.keepMessage(liveMessage);
+    }
+    // An inactive Conversation's snapshot takes the same live Message so
+    // switching to it shows the Message the roster already previewed. A gap
+    // stops the append until a full read replaces the snapshot.
+    if (chat !== host.activeId() && liveMessage) {
+      host.cache?.markDirty(chat);
+      const mainStreamAllowed = !isGroup || (!isThreadReply && !unattributedGroupBotMessage);
+      if (mainStreamAllowed) host.cache?.appendLiveMessage(chat, liveMessage);
     }
     // A `skill_save` Card records a Skill's save state, so the record never
     // names it in a Chat's preview; the live stream leaves the existing
@@ -830,6 +974,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     // is the Model's, never the stream's. The open Chat reads its record
     // again, and a read that lands after the reader moved on is dropped.
     if (chat && host.chat.activeChat?.id === chat) host.scheduler.queueRefresh();
+    else patchInactiveCache(host, chat);
     return;
   }
   if (event.kind === "neha.run.queued") {
@@ -1200,6 +1345,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     if (host.isBoardConversation(question.chat)) {
       host.setBoardContentEvents((count) => count + 1);
     }
+    patchInactiveCache(host, question.chat);
     const own = question.acting === host.accountId();
     const direct = question.direct ?? own;
     // Only a direct (L1) responder enters the global attention identity.
@@ -1246,6 +1392,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     if (target !== null && host.isBoardConversation(target)) {
       host.setBoardContentEvents((count) => count + 1);
     }
+    patchInactiveCache(host, target);
     host.forgetAnswerable("questions", id);
     host.attention.noteQuestionEvent(id, { seq: event.seq, decision });
     recordQuestion(host.setChatState, id, decision, event.seq);
@@ -1262,6 +1409,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     if (target !== null && host.isBoardConversation(target)) {
       host.setBoardContentEvents((count) => count + 1);
     }
+    patchInactiveCache(host, target);
     host.forgetAnswerable("questions", id);
     host.attention.noteQuestionEvent(id, { seq: event.seq, expired: true });
     expireQuestion(host.setChatState, id, event.seq);
@@ -1293,6 +1441,12 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
         : waitedRun
           ? host.registry.chatOf(waitedRun)
           : undefined);
+    patchInactiveCache(host, targetChat, (cache, conversationId) => {
+      cache.patchApproval(conversationId, id, {
+        expired: true,
+        ...(event.seq ? { seq: event.seq } : {}),
+      });
+    });
     const group = targetChat && host.isGroupConversation(targetChat) ? targetChat : null;
     const board = targetChat && host.isBoardConversation(targetChat) ? targetChat : null;
     if (group) {
@@ -1322,6 +1476,12 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     if (target !== null && host.isBoardConversation(target)) {
       host.setBoardContentEvents((count) => count + 1);
     }
+    patchInactiveCache(host, target, (cache, conversationId) => {
+      cache.patchCredential(conversationId, id, {
+        expired: true,
+        ...(event.seq ? { seq: event.seq } : {}),
+      });
+    });
     host.forgetAnswerable("requests", id);
     host.vault.noteEvent(id, { seq: event.seq, expired: true });
     expireRequest(host.setChatState, id, event.seq);
@@ -1343,6 +1503,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
       if (host.isBoardConversation(audience.conversation)) {
         host.setBoardContentEvents((count) => count + 1);
       } else {
+        patchInactiveCache(host, audience.conversation);
         // The Group's Waiting projection is the Space's, not this page's: read
         // it again so the roster, the header, and the Thread summaries follow
         // the audience Card without the acting User's private read.
@@ -1359,6 +1520,8 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     host.activity?.noteApprovalWait?.(approval.run, approval.action);
     if (host.isBoardConversation(approval.chat)) {
       host.setBoardContentEvents((count) => count + 1);
+    } else {
+      patchInactiveCache(host, approval.chat);
     }
     if (!host.registry.isSubagent(approval.run) && host.background.isBackgroundRun(approval.run)) {
       host.registry.markSubagent(approval.run);
@@ -1463,6 +1626,13 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
       if (host.isBoardConversation(conversation)) {
         host.setBoardContentEvents((count) => count + 1);
       } else {
+        patchInactiveCache(host, conversation, (cache, id) => {
+          cache.patchApproval(id, approval, {
+            decided: audience.decided,
+            ...(lasting === undefined ? {} : { decidedLasting: lasting }),
+            ...(event.seq ? { seq: event.seq } : {}),
+          });
+        });
         void host.groups.refreshGroups({ coalesce: true });
         if (host.activeId() === conversation) host.scheduler.queueRefresh();
       }
@@ -1479,6 +1649,18 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     const allow = "allow" in event.data ? event.data.allow : null;
     if (approval && typeof allow === "boolean") {
       rememberDecision(allow === true, decidedOutgoingDraft);
+      const patch = {
+        decided: allow,
+        ...(lasting === undefined ? {} : { decidedLasting: lasting }),
+        ...(event.seq ? { seq: event.seq } : {}),
+      };
+      if (decidedTarget !== null) {
+        patchInactiveCache(host, decidedTarget, (cache, id) => {
+          cache.patchApproval(id, approval, patch);
+        });
+      } else {
+        host.cache?.patchApprovalAcross(approval, patch);
+      }
     }
     if (approval && run) {
       host.attention.applyDecision(
@@ -1608,6 +1790,8 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     }
     if (host.isBoardConversation(request.chat)) {
       host.setBoardContentEvents((count) => count + 1);
+    } else {
+      patchInactiveCache(host, request.chat);
     }
     if (!host.registry.isSubagent(request.run) && host.background.isBackgroundRun(request.run)) {
       host.registry.markSubagent(request.run);
@@ -1658,6 +1842,12 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     if (target !== null && host.isBoardConversation(target)) {
       host.setBoardContentEvents((count) => count + 1);
     }
+    patchInactiveCache(host, target, (cache, id) => {
+      cache.patchCredential(id, request, {
+        saved: true,
+        ...(event.seq ? { seq: event.seq } : {}),
+      });
+    });
     host.forgetAnswerable("requests", request);
     host.vault.noteEvent(request, { seq: event.seq, answer: "saved" });
     host.vault.applyCredentialAnswer(request, "saved", null, event.seq);
@@ -1674,6 +1864,14 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     if (target !== null && host.isBoardConversation(target)) {
       host.setBoardContentEvents((count) => count + 1);
     }
+    patchInactiveCache(host, target, (cache, id) => {
+      cache.patchCredential(id, data.request, {
+        saved: false,
+        declined: false,
+        granted_entry: data.entry,
+        ...(event.seq ? { seq: event.seq } : {}),
+      });
+    });
     host.forgetAnswerable("requests", data.request);
     host.vault.noteEvent(data.request, {
       seq: event.seq,
@@ -1699,6 +1897,13 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     if (target !== null && host.isBoardConversation(target)) {
       host.setBoardContentEvents((count) => count + 1);
     }
+    patchInactiveCache(host, target, (cache, id) => {
+      cache.patchCredential(id, request, {
+        saved: false,
+        declined: true,
+        ...(event.seq ? { seq: event.seq } : {}),
+      });
+    });
     host.forgetAnswerable("requests", request);
     host.vault.noteEvent(request, { seq: event.seq, answer: "declined" });
     host.vault.applyCredentialAnswer(request, "declined", declinedRun, event.seq);

@@ -10,6 +10,7 @@ import type { Approval, Group, Message } from "@/shared/api";
 import { pageOf, serveFiles, space } from "@/test/fakeSpace";
 import {
   drain,
+  element,
   mobile,
   openChat,
   record,
@@ -684,5 +685,75 @@ describe("App Groups", () => {
     space.groupApprovals = [];
     record("neha.group.state_changed", { group: "g1" });
     await waitFor(() => expect(rowState(view)).not.toContain("Approval needed"));
+  });
+});
+
+describe("Group conversation cache", () => {
+  const groupTitle = (view: View): string =>
+    view.getByRole("heading", { level: 1 }).textContent ?? "";
+  const loading = (view: View): HTMLElement | null => view.queryByText("Loading…");
+
+  it("switches back to a cached Group without a loading flash and merges in place", async () => {
+    const first = { ...groupFixture(), id: "g1", name: "Launch" };
+    const second = { ...groupFixture(), id: "g2", name: "Second" };
+    space.groups = [first, second];
+    space.groupMessages = [
+      groupMessage("gm1", "Launch topic", "user", "u1"),
+      { ...groupMessage("gm2", "Second topic", "user", "u1"), chat: "g2", seq: "2" },
+    ];
+    const view = await openChat();
+    flush(() => fireEvent.click(rosterRow(view, "Launch")));
+    await waitFor(() => expect(groupTitle(view)).toContain("Launch"));
+    await waitFor(() => expect(loading(view)).toBeNull());
+    await waitFor(() => expect(element(view, '[data-message="gm1"]')).toBeTruthy());
+
+    flush(() => fireEvent.click(rosterRow(view, "Second")));
+    await waitFor(() => expect(groupTitle(view)).toContain("Second"));
+    await waitFor(() => expect(loading(view)).toBeNull());
+    await waitFor(() => expect(element(view, '[data-message="gm2"]')).toBeTruthy());
+
+    const release = space.holdCommand("conversation_read");
+    try {
+      flush(() => fireEvent.click(rosterRow(view, "Launch")));
+      expect(groupTitle(view)).toContain("Launch");
+      expect(loading(view)).toBeNull();
+      const row = element<HTMLElement>(view, '[data-message="gm1"]');
+      release();
+      await waitFor(() => expect(element(view, '[data-message="gm1"]')).toBe(row));
+      expect(loading(view)).toBeNull();
+    } finally {
+      release();
+    }
+  });
+
+  it("evicts a cached Group after a grant is revoked and cold-opens it next time", async () => {
+    const first = { ...groupFixture(), id: "g1", name: "Launch" };
+    const second = { ...groupFixture(), id: "g2", name: "Second" };
+    space.groups = [first, second];
+    space.groupMessages = [groupMessage("gm1", "Launch topic", "user", "u1")];
+    const view = await openChat();
+    flush(() => fireEvent.click(rosterRow(view, "Launch")));
+    await waitFor(() => expect(groupTitle(view)).toContain("Launch"));
+    await waitFor(() => expect(loading(view)).toBeNull());
+    flush(() => fireEvent.click(rosterRow(view, "Second")));
+    await waitFor(() => expect(groupTitle(view)).toContain("Second"));
+    await waitFor(() => expect(loading(view)).toBeNull());
+
+    record("neha.group.grant_revoked", {
+      group: "g1",
+      principal: { kind: "user", id: "u1" },
+    });
+    await drain();
+
+    const release = space.holdCommand("conversation_read");
+    try {
+      flush(() => fireEvent.click(rosterRow(view, "Launch")));
+      expect(loading(view)).toBeTruthy();
+      release();
+      await waitFor(() => expect(element(view, '[data-message="gm1"]')).toBeTruthy());
+      await waitFor(() => expect(loading(view)).toBeNull());
+    } finally {
+      release();
+    }
   });
 });

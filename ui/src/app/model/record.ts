@@ -92,6 +92,8 @@ export interface RecordFeedDeps {
   ) => void;
   /** Re-reads ephemeral Computer notices after a resumed snapshot. */
   refreshAfterResume(): Promise<void>;
+  /** Marks every cached Conversation snapshot as needing a full read after a gap. */
+  markAllGapped?: () => void;
   /** Drops derived caches that another session may have changed before a reconnect. */
   onResumed?: () => void;
   /** Reads this User's notification mutes. */
@@ -146,6 +148,7 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
     calibrate,
     seedRunsFromLists,
     refreshAfterResume,
+    markAllGapped,
     onResumed,
     loadMutes,
     loadReadState,
@@ -392,6 +395,10 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
               // of the page; a page without one resumes after its last event.
               saveCursor(isCursor(cursor) ? cursor : (applied ?? cursor));
             } else {
+              // A page that did not resume from its cursor missed an unknown
+              // span of the record: no cached Conversation may accept live
+              // patches until a full read replaces it.
+              markAllGapped?.();
               for (const event of page) {
                 if (event.kind === "neha.notification.muted") {
                   applyMutedEvent(event);

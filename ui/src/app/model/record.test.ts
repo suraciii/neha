@@ -13,7 +13,11 @@ function event(seq: string): RecordEvent {
   } as unknown as RecordEvent;
 }
 
-function feedWith(overrides: { calibrate: () => Promise<void>; apply: () => void }) {
+function feedWith(overrides: {
+  calibrate: () => Promise<void>;
+  apply: () => void;
+  markAllGapped?: () => void;
+}) {
   return createRecordFeed({
     commands: { subscribe: vi.fn(), supportsAutomations: () => false } as unknown as Commands,
     updateShell: vi.fn(),
@@ -21,6 +25,7 @@ function feedWith(overrides: { calibrate: () => Promise<void>; apply: () => void
     applyRecordEvent: overrides.apply,
     applyMutedEvent: vi.fn(),
     calibrate: overrides.calibrate,
+    markAllGapped: overrides.markAllGapped,
     refreshAfterResume: vi.fn(async () => {}),
     loadMutes: vi.fn(async () => {}),
     startPresence: vi.fn(),
@@ -67,6 +72,45 @@ describe("the record feed", () => {
     // The next session still calibrates.
     feed.queueCalibrate();
     expect(calibrate).toHaveBeenCalledTimes(2);
+  });
+
+  it("marks cached Conversations gapped only on non-resumed snapshots, not ordinary calibrations", async () => {
+    const markAllGapped = vi.fn();
+    let handlers: { onSnapshot?: (events: unknown[], cursor: string, resumed: boolean) => void } =
+      {};
+    const subscribe = vi.fn(async (next: typeof handlers) => {
+      handlers = next;
+    });
+    const feed = createRecordFeed({
+      commands: { subscribe, supportsAutomations: () => false } as unknown as Commands,
+      updateShell: vi.fn(),
+      updateChat: vi.fn(),
+      applyRecordEvent: vi.fn(),
+      applyMutedEvent: vi.fn(),
+      calibrate: vi.fn(async () => {}),
+      markAllGapped,
+      refreshAfterResume: vi.fn(async () => {}),
+      loadMutes: vi.fn(async () => {}),
+      startPresence: vi.fn(),
+      setAutomationsSupported: vi.fn(),
+      markMutesLoaded: vi.fn(),
+      orderBots: (bots) => bots,
+      seedChats: vi.fn(),
+      seedGroups: vi.fn(),
+      activeConversation: () => null,
+      activeId: () => null,
+      isMobile: () => false,
+      remember: vi.fn(),
+      selectConversation: vi.fn(async () => {}),
+    });
+    feed.queueCalibrate();
+    expect(markAllGapped).not.toHaveBeenCalled();
+
+    await feed.startFollowing();
+    handlers.onSnapshot?.([], "s1", true);
+    expect(markAllGapped).not.toHaveBeenCalled();
+    handlers.onSnapshot?.([], "s1", false);
+    expect(markAllGapped).toHaveBeenCalledTimes(1);
   });
 });
 

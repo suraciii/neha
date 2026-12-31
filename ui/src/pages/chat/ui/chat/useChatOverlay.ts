@@ -381,7 +381,12 @@ export function useChatOverlay(ports: ChatViewProps, options: ChatOverlayOptions
   }
 
   createEffect(
-    () => [ports.session.conversationId(), ports.chrome.retiring() === true] as const,
+    () =>
+      [
+        ports.session.conversationId(),
+        ports.chrome.retiring() === true,
+        ports.session.conversationLoaded(),
+      ] as const,
     ([conversationId, retiring]) => restoreRecordedOverlay(conversationId, retiring),
   );
 

@@ -264,7 +264,7 @@ export function createBotActions(deps: BotActionsDeps) {
       ) {
         // The Bot and its Chat both left the record, so no retained row remains.
         deps.setScreenOpen(false);
-        deps.backToList();
+        deps.retireActiveChat();
       }
       // Another client may have moved the Bot whose Chat is open: the Chat's
       // Computer follows the Bot, so its screen panel ends instead of showing
