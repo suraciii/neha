@@ -441,7 +441,7 @@
     gap: var(--gap-cluster);
     padding: var(--sp-1) var(--sp-1) var(--sp-1) var(--sp-4);
     border: 1px solid var(--line-strong);
-    border-radius: var(--r-pill);
+    border-radius: var(--r-composer);
     background: var(--task-surface);
   }
 
@@ -472,6 +472,7 @@
     min-width: 0;
     min-height: var(--h-ctl-md);
     max-height: calc(var(--h-ctl-lg) * 3);
+    overflow-y: auto;
     margin: 0;
     padding: var(--sp-2) 0;
     border: 0;
@@ -652,6 +653,48 @@
 
     .task-dialog__input {
       font-size: var(--text-lg);
+    }
+  }
+
+  @media (max-width: 560px) {
+    /* The phone reply bar follows the shared Chat composer: a multi-line
+       draft takes its own row above the controls with a sheet radius. */
+    .task-dialog__composer--multiline .task-dialog__type {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) auto auto;
+      align-items: end;
+      row-gap: var(--gap-detail);
+      border-radius: var(--r-sheet);
+    }
+
+    .task-dialog__composer--multiline .task-dialog__input {
+      grid-column: 1 / -1;
+      grid-row: 1;
+      padding-inline-end: var(--sp-3);
+    }
+
+    .task-dialog__composer--multiline .task-dialog__mic {
+      grid-column: 2;
+      grid-row: 2;
+    }
+
+    .task-dialog__composer--multiline .task-dialog__send {
+      grid-column: 3;
+      grid-row: 2;
+    }
+
+    /* Read the compact row, never the stacked layout that it can trigger. */
+    .task-dialog__composer--measuring .task-dialog__type {
+      display: flex;
+      flex-wrap: nowrap;
+      align-items: flex-end;
+      border-radius: var(--r-composer);
+    }
+
+    /* Fixed to the one-row box so the overflow answers whether the draft fits. */
+    .task-dialog__composer--measuring .task-dialog__input {
+      field-sizing: fixed;
+      padding-inline-end: 0;
     }
   }
 

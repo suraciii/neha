@@ -7,5 +7,6 @@ export * from "./paneStorage";
 export * from "./reducedMotion";
 export * from "./shortcuts";
 export * from "./theme";
+export * from "./useComposerFit";
 export * from "./viewport";
 export * from "./workspacePane";

@@ -13,6 +13,7 @@ import type {
 } from "@/shared/api";
 import { ApiError, api } from "@/shared/http";
 import { t } from "@/shared/i18n";
+import { stubMatchMedia } from "@/test/browserEnv";
 import Composer from "./Composer";
 import { chatPortsFromFlat } from "./chatPorts.testkit";
 import { ChatViewProvider } from "./context";
@@ -394,6 +395,24 @@ describe("the composer's voice dictation", () => {
       model: "m1",
       chat: "h1",
     });
+  });
+
+  it("drops the phone multiline sheet while dictation replaces the draft field", async () => {
+    stubMatchMedia({ width: 390, queries: { "(max-width: 560px)": true } });
+    installRecorder();
+    const screen = mount({ draft: "First line\nSecond line" });
+    const form = screen.composerEl?.closest("form");
+    if (!form) throw new Error("no composer form");
+    await waitFor(() => expect(form.classList.contains("composer--multiline")).toBe(true));
+
+    await startRecording(screen.container);
+    expect(form.classList.contains("composer--multiline")).toBe(false);
+
+    flush(() =>
+      fireEvent.click(need<HTMLButtonElement>(screen.container, ".composer__dictation-cancel")),
+    );
+    await waitFor(() => expect(query(screen.container, ".composer__input")).not.toBeNull());
+    await waitFor(() => expect(form.classList.contains("composer--multiline")).toBe(true));
   });
 
   it("offers a one-shot Restore original for polished text and clears it on edits", async () => {

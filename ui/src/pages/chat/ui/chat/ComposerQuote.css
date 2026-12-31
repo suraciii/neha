@@ -121,7 +121,7 @@
       grid-row: 1;
     }
 
-    .chat--single .composer--quoting .composer__input {
+    .composer:not(.composer--group).composer--quoting .composer__input {
       grid-row: 2;
     }
 

@@ -25,6 +25,7 @@ import { api } from "@/shared/http";
 import { setLocale, t } from "@/shared/i18n";
 import type { TaskTarget } from "@/shared/lib/domain";
 import { closeShortcutLayer } from "@/shared/lib/interaction";
+import { stubMatchMedia } from "@/test/browserEnv";
 import { element, mobile, useView } from "@/test/view";
 import { VIEW_CARD_KIND } from "@/widgets/answer-cards";
 import type { TaskDialogProps } from "../model/taskDialog";
@@ -689,6 +690,105 @@ describe("TaskDialog", () => {
     expect(element(fixture.view, "button.task-dialog__close")).toBeTruthy();
     expect(element(fixture.view, ".task-dialog__composer")).toBeTruthy();
     expect(dialog.querySelector(".task-dialog__scroll .task-dialog__composer")).toBeNull();
+  });
+
+  it("expands a phone Task reply composer to the stacked sheet for a multi-line draft", async () => {
+    stubMatchMedia({ width: 390, queries: { "(max-width: 560px)": true } });
+    renderDialog();
+    const input = await waitFor(() =>
+      screen.getByRole<HTMLTextAreaElement>("textbox", { name: t("boards.threadReply") }),
+    );
+    const form = input.closest("form");
+    if (!form) throw new Error("no Task reply form");
+    expect(form.classList.contains("task-dialog__composer--multiline")).toBe(false);
+
+    flush(() => fireEvent.input(input, { target: { value: "One line" } }));
+    await waitFor(() =>
+      expect(form.classList.contains("task-dialog__composer--multiline")).toBe(false),
+    );
+
+    flush(() => fireEvent.input(input, { target: { value: "First line\nSecond line" } }));
+    await waitFor(() =>
+      expect(form.classList.contains("task-dialog__composer--multiline")).toBe(true),
+    );
+
+    flush(() => fireEvent.input(input, { target: { value: "" } }));
+    await waitFor(() =>
+      expect(form.classList.contains("task-dialog__composer--multiline")).toBe(false),
+    );
+  });
+
+  it("drops the phone Task reply multiline sheet while dictation replaces the field", async () => {
+    stubMatchMedia({ width: 390, queries: { "(max-width: 560px)": true } });
+    class FakeMediaRecorder {
+      static isTypeSupported = () => true;
+      mimeType = "audio/webm;codecs=opus";
+      state = "inactive";
+      ondataavailable: ((event: { data: Blob }) => void) | null = null;
+      onstop: (() => void) | null = null;
+      start() {
+        this.state = "recording";
+      }
+      stop() {
+        this.state = "inactive";
+        queueMicrotask(() => this.onstop?.());
+      }
+    }
+    Object.defineProperty(window.navigator, "mediaDevices", {
+      configurable: true,
+      value: { getUserMedia: vi.fn(async () => ({ getTracks: () => [{ stop: vi.fn() }] })) },
+    });
+    vi.stubGlobal("MediaRecorder", FakeMediaRecorder);
+    const auto = {
+      provider_id: "p1",
+      provider_name: "OpenAI",
+      provider_scope: "space" as const,
+      model_id: "m1",
+      model: "gpt-4o-transcribe",
+      display_name: "GPT-4o Transcribe",
+    };
+    vi.spyOn(api, "voiceConfig").mockResolvedValue({
+      available: true,
+      auto,
+      models: [auto],
+    });
+    try {
+      renderDialog({ supportsVoice: true });
+      const input = await waitFor(() =>
+        screen.getByRole<HTMLTextAreaElement>("textbox", { name: t("boards.threadReply") }),
+      );
+      const form = input.closest("form");
+      if (!form) throw new Error("no Task reply form");
+      flush(() => fireEvent.input(input, { target: { value: "First line\nSecond line" } }));
+      await waitFor(() =>
+        expect(form.classList.contains("task-dialog__composer--multiline")).toBe(true),
+      );
+      const mic = screen.getByRole<HTMLButtonElement>("button", {
+        name: t("chatActions.dictation.start"),
+      });
+      await waitFor(() => expect(mic.disabled).toBe(false));
+      flush(() => fireEvent.click(mic));
+      await waitFor(() =>
+        expect(screen.queryByRole("textbox", { name: t("boards.threadReply") })).toBeNull(),
+      );
+      expect(form.classList.contains("task-dialog__composer--multiline")).toBe(false);
+      flush(() =>
+        fireEvent.click(
+          screen.getByRole<HTMLButtonElement>("button", {
+            name: t("chatActions.dictation.cancel"),
+          }),
+        ),
+      );
+      await waitFor(() =>
+        expect(screen.getByRole("textbox", { name: t("boards.threadReply") })).toBeTruthy(),
+      );
+      await waitFor(() =>
+        expect(form.classList.contains("task-dialog__composer--multiline")).toBe(true),
+      );
+    } finally {
+      Reflect.deleteProperty(window.navigator, "mediaDevices");
+      vi.unstubAllGlobals();
+    }
   });
 
   it("shows the reader's requests first and keeps another member's wait honest", async () => {
