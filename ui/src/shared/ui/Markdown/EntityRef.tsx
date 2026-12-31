@@ -311,6 +311,7 @@ function ResolvedEntityRef(props: {
             onClick={(event) => {
               event.preventDefault();
               event.stopPropagation();
+              event.currentTarget.focus({ preventScroll: true });
               try {
                 props.resolver.open(props.entity);
               } catch {

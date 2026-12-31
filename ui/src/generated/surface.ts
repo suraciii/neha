@@ -3938,6 +3938,10 @@ container_kind?: ContainerKind,
  */
 thread_id?: string,
 /**
+ * The Task bound to a Thread, when one exists.
+ */
+bound_task_id?: string,
+/**
  * A File's safe media type.
  */
 media_type?: string,

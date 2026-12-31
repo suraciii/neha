@@ -16,6 +16,12 @@ import type { TaskTarget } from "@/shared/lib/domain";
 import type { createAppNavigation } from "./navigation";
 import type { createTaskCardController } from "./taskCard";
 
+export interface EntityFileOverlay {
+  kind: "lightbox" | "document" | "pdf";
+  id: string;
+  name: string;
+}
+
 export interface EntityNavigationDeps {
   boards: ReturnType<typeof createBoardsStore>;
   allBoards: () => BoardView[];
@@ -25,11 +31,7 @@ export interface EntityNavigationDeps {
   taskCard: ReturnType<typeof createTaskCardController>;
   view: () => string;
   setStrayPage: Setter<string | null>;
-  setFileOverlay: Setter<{
-    kind: "lightbox" | "document" | "pdf";
-    id: string;
-    name: string;
-  } | null>;
+  setFileOverlay: (overlay: EntityFileOverlay) => void;
 }
 
 export function createEntityNavigation(deps: EntityNavigationDeps) {
@@ -71,6 +73,20 @@ export function createEntityNavigation(deps: EntityNavigationDeps) {
               },
               { origin: "other" },
               linkedTask,
+              deps.allBoards().find((board) => board.board === containerId) ?? null,
+            );
+            return;
+          }
+          if (entity.bound_task_id !== undefined) {
+            navigation.openTaskCard(
+              {
+                kind: "board",
+                container: containerId,
+                task: entity.bound_task_id,
+                thread: entity.id,
+              },
+              { origin: "other" },
+              null,
               deps.allBoards().find((board) => board.board === containerId) ?? null,
             );
             return;
@@ -136,7 +152,7 @@ export function createEntityNavigation(deps: EntityNavigationDeps) {
         // A failed open stays quiet; the resolved reference remains readable.
       }
     };
-    if (taskCard.state() !== null) {
+    if (entity.kind !== "file" && taskCard.state() !== null) {
       void taskCard.closeThen(run).catch(() => {});
     } else {
       run();

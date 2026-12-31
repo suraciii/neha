@@ -189,6 +189,7 @@ export default function PdfPreview(props: PdfPreviewProps) {
       layerClass="pdf-preview"
       class="pdf-preview__dialog"
       rawBody
+      inertSiblings
       closeRef={(element) => {
         closeButton = element;
       }}
