@@ -1904,7 +1904,19 @@ export default function ChatView(props: ChatViewProps) {
       if (ports.team.group()) openThread(message.thread_id ?? message.id, true);
       else composer.replyTo(message);
     },
-    onOpenThread: openThread,
+    onOpenThread: (thread, focus, waitFocus) => {
+      if (!waitFocus) {
+        openThread(thread, focus);
+        return;
+      }
+      if (threadId() !== thread) openThread(thread);
+      setThreadWaitFocus({
+        thread,
+        id: waitFocus.id,
+        kind: waitFocus.kind,
+        seq: ++threadWaitFocusSerial,
+      });
+    },
     onPromoteTask: (root) => {
       if (ports.team.group()) void quickPromoteGroupRoot(root);
       else setTaskForm({ mode: "create-from-chat", root });

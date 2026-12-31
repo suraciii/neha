@@ -48,6 +48,7 @@ import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import {
   ApprovalCard,
+  type ApprovalThreadSource,
   ControlRequestCard,
   CredentialDialog,
   GroupApprovalCard,
@@ -64,7 +65,12 @@ import { computerCanControl, localComputerNeedsDirectAssistance } from "../../mo
 import { canPostGroup } from "../../model/groupAuthority";
 import { messageFiles } from "../../model/messages";
 import { deriveSkillSaveCards, type SkillSaveCardView } from "../../model/skillSave";
-import { type ThreadWaiting, waitingByThread } from "../../model/threadWaiting";
+import {
+  resolveApprovalThread,
+  resolveApprovalThreadSource,
+  type ThreadWaiting,
+  waitingByThread,
+} from "../../model/threadWaiting";
 import ActivityCard, { WindowPreviewLightbox } from "../ActivityCard";
 
 import { useChatView } from "./context";
@@ -175,7 +181,11 @@ export interface MessageTimelineActions {
   onPrompt?: (text: string) => void;
   onQuoteSelection?: (quote: ChatQuote) => void;
   onReply: (message: Message) => void;
-  onOpenThread?: (thread: string, focus?: boolean) => void;
+  onOpenThread?: (
+    thread: string,
+    focus?: boolean,
+    waitFocus?: { id: string; kind: "approval" },
+  ) => void;
   onPromoteTask?: (root: Message) => void;
   onEditTask?: (task: TaskView, options?: { thenSetReady?: boolean }) => void;
   onTaskChanged?: () => void;
@@ -207,6 +217,7 @@ export interface MessageRowStream {
   cardsBefore: (position: number) => TimelineCard[];
   summaries: Accessor<Map<string, ThreadSummary>>;
   waitingThreadMap: Accessor<ReadonlyMap<string, ThreadWaiting>>;
+  threadSourceFor: (approval: GroupApproval) => ApprovalThreadSource | undefined;
   activityIndex: Accessor<Map<string, RunActivity>>;
   activities: Accessor<RunActivity[]>;
   heldAnchorId: Accessor<string | null>;
@@ -603,6 +614,51 @@ export default function MessageTimeline(props: MessageTimelineProps) {
   // A Thread keeps the timeline it already owns, and a one-to-one Chat keeps
   // its header identity and aligned bubbles.
   const groupStream = createMemo(() => chat.team.group() != null && !props.view.thread);
+  // The Thread attribution a Group main-stream card carries, when the reader
+  // can open that Thread: only the Group stream with a loaded Thread id shows
+  // it, so a one-to-one Chat, a Thread, and a Board draw nothing.
+  const approvalThreadOrigin = (approval: GroupApproval) => {
+    const group = chat.team.group();
+    if (!group || !groupStream() || !props.actions.onOpenThread) return null;
+    return resolveApprovalThreadSource(approval, {
+      group,
+      runThreadOf: chat.session.runThreadOf,
+      activities: chat.session.activities() ?? props.view.activities ?? [],
+      tasks: props.view.tasks,
+      summaries: props.view.threadSummaries,
+      messages: chat.session.messages(),
+    });
+  };
+  const approvalThreadSource = (approval: GroupApproval): ApprovalThreadSource | undefined => {
+    const origin = approvalThreadOrigin(approval);
+    const onOpenThread = props.actions.onOpenThread;
+    if (!origin || !onOpenThread) return undefined;
+    return {
+      title: origin.title,
+      onOpen: () => onOpenThread(origin.thread, false, { id: approval.approval, kind: "approval" }),
+    };
+  };
+  // Bulk-allow is withheld in the Group main stream when the waiting stack
+  // cannot be proven to belong to one Thread. A card with no resolvable
+  // Thread counts as unproven, so a cross-Thread batch is never one click.
+  const waitingThreadsMatch = createMemo(() => {
+    const group = chat.team.group();
+    if (!group || !groupStream()) return true;
+    const waiting = props.status.waiting();
+    if (waiting.length <= 1) return true;
+    let shared: string | null = null;
+    for (const card of waiting) {
+      const thread = resolveApprovalThread(card, {
+        group,
+        runThreadOf: chat.session.runThreadOf,
+        activities: chat.session.activities() ?? props.view.activities ?? [],
+      });
+      if (thread === null) return false;
+      if (shared === null) shared = thread;
+      else if (shared !== thread) return false;
+    }
+    return true;
+  });
   // The v7 phone composition (<=900px) changes only the Group stream's
   // geometry; the wide desktop layout keeps its author line, outside portraits,
   // hover actions, and thread summary.
@@ -884,6 +940,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             machineOwnerFirstUse={machineOwnerFirstUse(approval() as Approval)}
             allowAllOffered={
               (soloGroup() || !chat.team.group()) &&
+              waitingThreadsMatch() &&
               props.status
                 .waiting()
                 .every(
@@ -907,6 +964,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             position={props.timeline.position()}
             onDecide={chat.session.onDecide}
             onNavigate={(step) => props.timeline.show(step)}
+            threadSource={approvalThreadSource(approval())}
             onAllowAll={
               chat.team.group() && !soloGroup()
                 ? undefined
@@ -938,6 +996,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
             position={props.timeline.position()}
             total={props.status.waiting().length}
             onNavigate={(step) => props.timeline.show(step)}
+            threadSource={approvalThreadSource(card())}
             canAnswer={
               card().can_answer === true &&
               (card().direct === true || canPostGroup(chat.team.group(), chat.workspace.account()))
@@ -1488,6 +1547,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     cardsBefore,
     summaries,
     waitingThreadMap,
+    threadSourceFor: approvalThreadSource,
     activityIndex,
     activities,
     heldAnchorId,
@@ -1617,6 +1677,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
               identity={props.identity}
               status={props.status}
               ephemeralSubmitted={ephemeralSubmitted()}
+              threadSourceFor={approvalThreadSource}
               onOpenCredential={(request, trigger) => {
                 credentialTrigger = trigger;
                 setOpenCredentialId(request.request);
