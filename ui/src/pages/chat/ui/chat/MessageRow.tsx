@@ -555,6 +555,7 @@ export default function MessageRow(props: {
             identity={identity}
             status={status}
             ephemeralSubmitted={ephemeralSubmitted()}
+            threadSourceFor={props.stream.threadSourceFor}
             onOpenCredential={(request, trigger) => {
               props.stream.setCredentialTrigger(trigger);
               setOpenCredentialId(request.request);

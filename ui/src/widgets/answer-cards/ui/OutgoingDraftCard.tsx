@@ -20,6 +20,7 @@ import { Field, Input, Textarea } from "@/shared/ui/Field";
 import Icon from "@/shared/ui/Icon";
 import "./ApprovalCard.css";
 import "./OutgoingDraftCard.css";
+import ThreadSourceLink, { type ApprovalThreadSource } from "./ThreadSourceLink";
 
 export interface OutgoingDraftCardProps {
   draft: OutgoingDraft;
@@ -46,6 +47,8 @@ export interface OutgoingDraftCardProps {
   botName?: string;
   botPicture?: BotPicture | null;
   subagentTitle?: string | null;
+  // The source Thread a Group main-stream draft belongs to; absent elsewhere.
+  threadSource?: ApprovalThreadSource;
   waitingName?: string;
   // The state line a waiting draft shows: L2 cover, L3 read-only, or none for
   // a direct (L1) reader. Undefined keeps the legacy waiting note.
@@ -199,6 +202,9 @@ export default function OutgoingDraftCard(props: OutgoingDraftCardProps) {
           </Show>
           <div class="approval__head-text">
             <h2>{headline()}</h2>
+            <Show when={props.threadSource}>
+              {(source) => <ThreadSourceLink source={source()} />}
+            </Show>
             <Show when={props.subagentTitle}>
               {(title) => (
                 <p class="approval__source">

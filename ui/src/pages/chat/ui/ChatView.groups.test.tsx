@@ -1406,6 +1406,108 @@ describe("ChatView waiting jump capsule", () => {
       screen.container.querySelectorAll("[data-offscreen-wait], [data-offscreen-unread-threads]"),
     ).toHaveLength(1);
   });
+
+  it("opens a Group approval's source Thread from its card and focuses the card there", async () => {
+    const restoreScroll = mockScrollIntoView();
+    try {
+      const group = testGroup();
+      const root: Message = {
+        ...message("Kickoff notes", "user", "2026-01-01T09:00:00.000Z", "t1"),
+        chat: "g1",
+      };
+      const summary: ThreadSummary = {
+        thread: {
+          id: "t1",
+          chat: "g1",
+          author: root.author,
+          preview: "Kickoff notes",
+          created: root.at,
+          created_seq: root.seq,
+          reply_count: 1,
+          participants: [root.author],
+          last_activity: root.at,
+          last_activity_seq: root.seq,
+        },
+        status: "idle",
+      };
+      const task: TaskView = {
+        task: "tk1",
+        group: "g1",
+        root_message: "t1",
+        thread: "t1",
+        title: "Ship launch",
+        owner: "u1",
+        assignee: "b1",
+        tags: [],
+        needs: [],
+        state: "in_progress",
+        active_run: null,
+        claimed_by: "b1",
+        created: root.at,
+        changed_seq: "1",
+      };
+      const approval: Approval = {
+        ...firstUse,
+        approval: "a-source",
+        chat: "g1",
+        thread: "t1",
+        acting: "u1",
+      };
+      const commands = {
+        command: vi.fn(async (name: string) => {
+          if (name === "task_list") return [task];
+          if (name === "group_threads_list") return [summary];
+          if (name === "conversation_read") return { messages: [root], has_more: false };
+          if (name === "background_process_list") return { sessions: [] };
+          if (name === "quota_status") return null;
+          if (name === "group_show") return group;
+          return {};
+        }),
+      } as unknown as Commands;
+      const onDecide = vi.fn();
+      const screen = view({
+        conversationId: "g1",
+        group,
+        messages: [root],
+        commands,
+        groupApprovals: [approval],
+        attentionEntries: [approvalEntry(approval, group)],
+        onDecide,
+      });
+      const link = await waitFor(() =>
+        screen.getByRole("button", { name: "Open source Thread: Ship launch" }),
+      );
+      expect(link.textContent).toBe("From Thread: Ship launch");
+      flush(() => fireEvent.click(link));
+      await waitFor(() => expect(screen.container.querySelector("#thread-pane")).toBeTruthy());
+      await waitFor(() =>
+        expect(document.activeElement?.getAttribute("data-wait-card")).toBe("a-source"),
+      );
+      expect(document.activeElement?.closest("#thread-pane")).toBeTruthy();
+      const pane = await waitFor(() => {
+        const found = screen.container.querySelector<HTMLElement>("#thread-pane");
+        if (!found) throw new Error("no thread pane");
+        return found;
+      });
+      expect(
+        [...pane.querySelectorAll("button")].some((button) =>
+          (button.getAttribute("aria-label") ?? "").startsWith("Open source Thread:"),
+        ),
+      ).toBe(false);
+      expect(onDecide).not.toHaveBeenCalled();
+
+      // The same Thread stays mounted when its source row is used again; the
+      // focus request only moves focus back to the card.
+      (document.activeElement as HTMLElement | null)?.blur();
+      flush(() => fireEvent.click(link));
+      await waitFor(() =>
+        expect(document.activeElement?.getAttribute("data-wait-card")).toBe("a-source"),
+      );
+      expect(screen.container.querySelector("#thread-pane")).toBe(pane);
+    } finally {
+      restoreScroll();
+    }
+  });
 });
 
 describe("Group Board reading surface", () => {

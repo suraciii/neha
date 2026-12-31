@@ -2012,3 +2012,210 @@ describe("phone Group thread rows", () => {
     expect(view.container.textContent).not.toContain("\u0007");
   });
 });
+
+describe("Group main-stream approval Thread attribution", () => {
+  function groupApproval(overrides: Partial<Approval> = {}): Approval {
+    return {
+      approval: "a1",
+      run: "r1",
+      bot: "b1",
+      chat: "g1",
+      action: "act1",
+      step: 1,
+      tool: "shell",
+      summary: "shell: npm test",
+      reason: "rule",
+      rule: null,
+      ...overrides,
+    };
+  }
+
+  function threadSummary(id: string, preview: string): ThreadSummary {
+    return {
+      thread: {
+        id,
+        chat: "g1",
+        author: { kind: "user", id: "u1" },
+        preview,
+        created: "2026-01-01T09:00:00.000Z",
+        created_seq: id,
+        reply_count: 1,
+        participants: [{ kind: "user", id: "u1" }],
+        last_activity: "2026-01-01T09:00:00.000Z",
+        last_activity_seq: id,
+      },
+      status: "idle",
+    };
+  }
+
+  function threadTask(thread: string, title: string): TaskView {
+    return {
+      task: `tk-${thread}`,
+      group: "g1",
+      root_message: thread,
+      thread,
+      title,
+      owner: "u1",
+      assignee: "b1",
+      tags: [],
+      needs: [],
+      state: "in_progress",
+      active_run: null,
+      claimed_by: "b1",
+      created: "2026-01-01T09:00:00.000Z",
+      changed_seq: "1",
+    };
+  }
+
+  it("names a bound Task on the Group stream card and opens that Thread focused", async () => {
+    const onOpenThread = vi.fn();
+    const card = groupApproval({ approval: "a-thread", thread: "t1" });
+    const view = renderTimeline({
+      group,
+      messages: [],
+      groupApprovals: [card],
+      tasks: [threadTask("t1", "Ship launch")],
+      threadSummaries: [threadSummary("t1", "Kickoff notes")],
+      onOpenThread,
+    });
+    const link = await waitFor(() =>
+      view.getByRole("button", { name: "Open source Thread: Ship launch" }),
+    );
+    expect(link.textContent).toBe("From Thread: Ship launch");
+    expect(link.getAttribute("title")).toBeNull();
+    flush(() => fireEvent.click(link));
+    expect(onOpenThread).toHaveBeenCalledWith("t1", false, {
+      id: "a-thread",
+      kind: "approval",
+    });
+  });
+
+  it("falls back to the Thread summary preview and then the fallback copy", async () => {
+    const summaryView = renderTimeline({
+      group,
+      messages: [],
+      groupApprovals: [groupApproval({ thread: "t1" })],
+      threadSummaries: [threadSummary("t1", "**Kickoff** notes")],
+      onOpenThread: vi.fn(),
+    });
+    expect(
+      (
+        await waitFor(() =>
+          summaryView.getByRole("button", { name: "Open source Thread: Kickoff notes" }),
+        )
+      ).textContent,
+    ).toBe("From Thread: Kickoff notes");
+    summaryView.unmount();
+
+    const fallback = renderTimeline({
+      group,
+      messages: [],
+      groupApprovals: [groupApproval({ thread: "t-archived" })],
+      onOpenThread: vi.fn(),
+    });
+    expect(
+      (
+        await waitFor(() =>
+          fallback.getByRole("button", { name: "Open source Thread: From its Thread" }),
+        )
+      ).textContent,
+    ).toBe("From its Thread");
+  });
+
+  it("updates the source row when the stack moves to a card from another Thread", async () => {
+    const view = renderTimeline({
+      group,
+      messages: [],
+      groupApprovals: [
+        groupApproval({ approval: "a1", thread: "t1" }),
+        groupApproval({ approval: "a2", thread: "t2", run: "r2", action: "act2" }),
+      ],
+      tasks: [threadTask("t1", "Ship launch")],
+      threadSummaries: [threadSummary("t2", "Beta notes")],
+      onOpenThread: vi.fn(),
+    });
+    expect(
+      (await waitFor(() => view.getByRole("button", { name: "Open source Thread: Ship launch" })))
+        .textContent,
+    ).toBe("From Thread: Ship launch");
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Next approval" })));
+    expect(
+      (await waitFor(() => view.getByRole("button", { name: "Open source Thread: Beta notes" })))
+        .textContent,
+    ).toBe("From Thread: Beta notes");
+  });
+
+  it("draws no source row in a one-to-one Chat or inside a Thread", () => {
+    const single = renderTimeline({
+      messages: [],
+      approvals: [groupApproval({ chat: "h1", thread: "t1" })],
+      onOpenThread: vi.fn(),
+    });
+    expect(single.container.querySelector('[data-approval="a1"]')).toBeTruthy();
+    expect(single.queryByRole("button", { name: /^Open source Thread:/ })).toBeNull();
+    single.unmount();
+
+    const insideThread = renderTimeline({
+      group,
+      messages: [],
+      thread: "t1",
+      groupApprovals: [groupApproval({ thread: "t1" })],
+      threadSummaries: [threadSummary("t1", "Kickoff notes")],
+      onOpenThread: vi.fn(),
+    });
+    expect(insideThread.container.querySelector('[data-approval="a1"]')).toBeTruthy();
+    expect(insideThread.queryByRole("button", { name: /^Open source Thread:/ })).toBeNull();
+  });
+
+  it("withholds Allow all across different or unresolved Threads, and keeps it for one Thread", async () => {
+    const cross = renderTimeline({
+      group,
+      messages: [],
+      groupApprovals: [
+        groupApproval({ approval: "a1", thread: "t1" }),
+        groupApproval({ approval: "a2", thread: "t2", run: "r2", action: "act2" }),
+      ],
+    });
+    await waitFor(() => expect(cross.getByRole("button", { name: "Next approval" })).toBeTruthy());
+    expect(cross.queryByRole("button", { name: "Allow all" })).toBeNull();
+    cross.unmount();
+
+    const unresolved = renderTimeline({
+      group,
+      messages: [],
+      groupApprovals: [
+        groupApproval({ approval: "a1", thread: "t1" }),
+        groupApproval({ approval: "a2", run: "r-unmapped", action: "act2" }),
+      ],
+    });
+    await waitFor(() =>
+      expect(unresolved.getByRole("button", { name: "Next approval" })).toBeTruthy(),
+    );
+    expect(unresolved.queryByRole("button", { name: "Allow all" })).toBeNull();
+    unresolved.unmount();
+
+    const same = renderTimeline({
+      group,
+      messages: [],
+      groupApprovals: [
+        groupApproval({ approval: "a1", thread: "t1" }),
+        groupApproval({ approval: "a2", thread: "t1", run: "r2", action: "act2" }),
+      ],
+    });
+    await waitFor(() => expect(same.getByRole("button", { name: "Allow all" })).toBeTruthy());
+    same.unmount();
+
+    const insideThread = renderTimeline({
+      group,
+      messages: [],
+      thread: "t1",
+      groupApprovals: [
+        groupApproval({ approval: "a1", thread: "t1" }),
+        groupApproval({ approval: "a2", thread: "t1", run: "r2", action: "act2" }),
+      ],
+    });
+    await waitFor(() =>
+      expect(insideThread.getByRole("button", { name: "Allow all" })).toBeTruthy(),
+    );
+  });
+});

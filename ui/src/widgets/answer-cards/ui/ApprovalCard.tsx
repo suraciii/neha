@@ -57,6 +57,7 @@ import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import ApprovalAttribution, { hasReviewAttribution } from "./ApprovalAttribution";
 import OutgoingDraftCard from "./OutgoingDraftCard";
+import ThreadSourceLink, { type ApprovalThreadSource } from "./ThreadSourceLink";
 import "./ApprovalCard.css";
 
 interface ApprovalCardProps {
@@ -115,6 +116,9 @@ interface ApprovalCardProps {
   // Whether this Space can accept edited outgoing draft values. An older Space
   // keeps the draft read-only and only sends it as written.
   draftEditable?: boolean;
+  // The source Thread a Group main-stream card belongs to. Absent in a
+  // one-to-one Chat, inside a Thread, and on a Board, so those draw nothing.
+  threadSource?: ApprovalThreadSource;
   // Opens the native permission guide for an approval that needs a system
   // permission. Absent when this surface cannot reach the Computer, so the
   // card disables the guide button and explains why.
@@ -809,7 +813,8 @@ export default function ApprovalCard(props: ApprovalCardProps) {
     otherCautions().length > 0 ||
     sharesData() ||
     externalHosts().length > 0 ||
-    httpFillWarning() !== null;
+    httpFillWarning() !== null ||
+    props.threadSource !== undefined;
 
   const settingsButton = () => (
     <Show when={!props.readOnly && props.onOpenApprovalsSettings}>
@@ -1153,6 +1158,9 @@ export default function ApprovalCard(props: ApprovalCardProps) {
               </div>
               <Show when={settledOpen() && hasSettledDetails()}>
                 <div id={summaryId} class="approval__settled-details">
+                  <Show when={props.threadSource}>
+                    {(source) => <ThreadSourceLink source={source()} />}
+                  </Show>
                   <Show
                     when={!computerPermission() && !appApproval()}
                     fallback={
@@ -1238,6 +1246,9 @@ export default function ApprovalCard(props: ApprovalCardProps) {
                       <span>{said()}</span>
                     </p>
                   )}
+                </Show>
+                <Show when={props.threadSource}>
+                  {(source) => <ThreadSourceLink source={source()} />}
                 </Show>
                 <Show when={targetLine()}>
                   {(line) => (
@@ -1511,6 +1522,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
             botName={props.botName}
             botPicture={props.botPicture}
             subagentTitle={props.approval.subagent_title}
+            threadSource={props.threadSource}
             headerAction={settingsButton()}
             onSend={(values) =>
               props.onDecide(

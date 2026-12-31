@@ -18,5 +18,9 @@ export { default as GroupApprovalCard } from "./ui/GroupApprovalCard";
 export { default as MessageCardRenderer } from "./ui/MessageCardRenderer";
 export { default as OutgoingDraftCard } from "./ui/OutgoingDraftCard";
 export { default as QuestionCard } from "./ui/QuestionCard";
+export {
+  type ApprovalThreadSource,
+  default as ThreadSourceLink,
+} from "./ui/ThreadSourceLink";
 export { type TaskRefCardReference, taskRefCardReference } from "./ui/taskRefCardReference";
 export { VIEW_CARD_KIND } from "./ui/viewCardReference";

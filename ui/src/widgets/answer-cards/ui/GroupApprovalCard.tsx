@@ -32,6 +32,7 @@ import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
 import ApprovalAttribution, { hasReviewAttribution } from "./ApprovalAttribution";
 import OutgoingDraftCard from "./OutgoingDraftCard";
+import ThreadSourceLink, { type ApprovalThreadSource } from "./ThreadSourceLink";
 import "./ApprovalCard.css";
 
 const VISIBLE_CAUTIONS: Record<VisibleApprovalCaution, MessageKey> = {
@@ -82,6 +83,9 @@ interface GroupApprovalCardProps {
   canAnswer?: boolean;
   pending?: boolean;
   draftEditable?: boolean;
+  // The source Thread a Group main-stream card belongs to. Absent inside a
+  // Thread and on a Board, so those draw nothing.
+  threadSource?: ApprovalThreadSource;
   computers?: Computer[];
   computer?: Computer | null;
   onPermissionGuide?: (
@@ -333,7 +337,8 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
     otherCautions().length > 0 ||
     sharesData() ||
     externalHosts().length > 0 ||
-    httpFillWarning() !== null;
+    httpFillWarning() !== null ||
+    props.threadSource !== undefined;
 
   const total = () => props.total ?? 0;
   const place = () => (props.position ?? 0) + 1;
@@ -514,6 +519,9 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
               </div>
               <Show when={settledOpen() && hasSettledDetails()}>
                 <div id={summaryId} class="approval__settled-details">
+                  <Show when={props.threadSource}>
+                    {(source) => <ThreadSourceLink source={source()} />}
+                  </Show>
                   <Show when={appBody()}>
                     {(body) => <p class="approval__app-body">{body()}</p>}
                   </Show>
@@ -576,6 +584,9 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
                       <span>{said()}</span>
                     </p>
                   )}
+                </Show>
+                <Show when={props.threadSource}>
+                  {(source) => <ThreadSourceLink source={source()} />}
                 </Show>
                 <Show when={props.approval.subagent_title}>
                   {(title) => (
@@ -901,6 +912,9 @@ export default function GroupApprovalCard(props: GroupApprovalCardProps) {
                   source: escapeControls(outgoingDraftSourceLabel(draft().source)),
                 })}
               </h2>
+              <Show when={props.threadSource}>
+                {(source) => <ThreadSourceLink source={source()} />}
+              </Show>
               <Show when={tool()}>
                 <p class="approval__source">
                   {t("group.approval.headline", { name: props.botName, tool: tool() })}
