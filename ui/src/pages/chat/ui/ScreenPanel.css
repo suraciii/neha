@@ -451,7 +451,8 @@
     padding: var(--sp-4);
   }
 
-  .screen--room .screen__actions button {
+  .screen--room .screen__actions button,
+  .screen--room .screen__actions .screen__retry {
     min-width: var(--h-ctl-lg);
     min-height: var(--h-ctl-lg);
   }

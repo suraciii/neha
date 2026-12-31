@@ -48,6 +48,7 @@ import {
   classifyScreenFailure,
   errorText,
   initialInputMode,
+  isConnectionScreenErrorCode,
   NO_CAPABILITIES,
   type ScreenFailure,
 } from "./screenSupport";
@@ -1502,6 +1503,13 @@ export default function ScreenPanel(props: ScreenPanelProps) {
             pendingFailure = classified;
             pendingCode = code ?? null;
             if (currentState === "failed") setFailure(classified);
+          } else if (isConnectionScreenErrorCode(code)) {
+            // A live watch can still end with a Space error frame before the
+            // socket closes (moved, unauthorized, no_screen, desktop_failed).
+            // Keep that reason for the disconnect that follows; a local
+            // operation error (taken, not_controlling, …) never overwrites it.
+            pendingFailure = classified;
+            pendingCode = code ?? null;
           }
           if (code === "not_controlling") {
             closeVaultPicker();

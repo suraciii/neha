@@ -220,6 +220,24 @@ const SCREEN_FAILURES: Readonly<Record<string, ScreenFailure>> = {
   },
 };
 
+// The error codes that only report a local operation on an already live
+// screen; the connection stays up and a later disconnect must not inherit
+// them. Every other code (including a code this client does not know) names
+// why the Screen connection ended.
+const LIVE_LOCAL_ERROR_CODES = new Set([
+  "invalid_input",
+  "input_rejected",
+  "text_unsupported",
+  "taken",
+  "read_only",
+  "not_controlling",
+  "vault_fill_failed",
+]);
+
+export function isConnectionScreenErrorCode(code: string | null | undefined): boolean {
+  return typeof code === "string" && code !== "" && !LIVE_LOCAL_ERROR_CODES.has(code);
+}
+
 // A draining Hosted Computer explains its refusal in its own record even when
 // the viewer only hears a generic disconnect or an older Space sends no code.
 function drainingFailure(

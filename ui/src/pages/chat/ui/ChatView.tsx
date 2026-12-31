@@ -1441,7 +1441,6 @@ export default function ChatView(props: ChatViewProps) {
           computer={ports.session.computer()}
           localComputerId={ports.session.localComputerId()}
           screenOpen={ports.chrome.screenOpen()}
-          screenPhase={ports.chrome.screenPhase()}
           onScreenPhaseChange={ports.chrome.onScreenPhaseChange}
           bot={ports.team.bot()}
           status={ports.session.status()}

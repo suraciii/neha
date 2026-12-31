@@ -1098,7 +1098,6 @@ export default function ChatPage(props: ChatPageProps) {
               onDigestDismiss: digest.dismiss,
               onDigestOpenSheet: () => props.shell.navigate.onOpenAttentionSheet(),
               screenOpen: () => !leavingChat() && screenOpen(),
-              screenPhase: () => (!leavingChat() && screenOpen() ? screenState() : null),
               onScreenPhaseChange: (state) => {
                 if (untrack(() => leavingChat())) return;
                 reportScreenState(state);

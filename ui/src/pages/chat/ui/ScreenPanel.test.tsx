@@ -877,6 +877,38 @@ describe("the screen panel's failure recovery", () => {
     expect(restartClaimed).not.toHaveBeenCalled();
   });
 
+  it("keeps a connection-level error that arrives on a live screen", () => {
+    const cases = [
+      ["moved", "The Bot moved to another Computer. Open its screen from the Chat again."],
+      ["unauthorized", "Your sign-in expired. Refresh the page and try again."],
+      ["no_screen", "This Computer has no screen."],
+    ] as const;
+    for (const [code, expected] of cases) {
+      const view = restartPanel();
+      live();
+      flush(() => current().callbacks.onError("the Space ended the watch", code));
+      flush(() => current().callbacks.onState("failed", "disconnected"));
+      expect(note(view)).toContain(expected);
+      expect(note(view)).not.toContain("The screen connection was interrupted.");
+      expect(retryButton(view)).toBeNull();
+      expect(restartButton(view)).toBeNull();
+      expect(view.queryByRole("button", { name: "Reopen" })).toBeNull();
+      view.unmount();
+    }
+  });
+
+  it("does not let a live local error replace the later disconnect failure", () => {
+    const view = restartPanel();
+    live();
+    flush(() => current().callbacks.onError("another viewer is using this screen", "taken"));
+    expect(view.getByRole("alert").textContent).toContain("Another viewer is using this screen.");
+    flush(() => current().callbacks.onState("failed", "disconnected"));
+    expect(note(view)).toContain("The screen connection was interrupted. Try again.");
+    expect(note(view)).not.toContain("Another viewer is using this screen.");
+    expect(retryButton(view)).not.toBeNull();
+    expect(restartButton(view)).toBeNull();
+  });
+
   it("restarts directly when no background process is running and keeps the layout steady while restarting", async () => {
     const commands = restartCommands({ stop: "pending" });
     const view = restartPanel({ commands: commands.commands });

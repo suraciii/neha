@@ -35,8 +35,6 @@ interface ChatScreenProps {
   computer: Computer | null;
   localComputerId?: string | null;
   screenOpen: boolean;
-  // What the open Screen panel last reported, while it is open.
-  screenPhase?: ScreenState | null;
   onScreenPhaseChange?: (state: ScreenState) => void;
   bot: Bot | null;
   status: ChatStatus;

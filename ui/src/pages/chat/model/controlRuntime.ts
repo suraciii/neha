@@ -369,6 +369,7 @@ export function createControlRuntime(deps: TakeoverDeps): ControlRuntime {
     reset: () => {
       controlRequestRevisions.clear();
       controlRequestRevision = 0;
+      setScreenState(null);
     },
   };
 }

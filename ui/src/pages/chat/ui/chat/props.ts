@@ -465,9 +465,6 @@ export interface ChatChromePort {
   onDigestOpenSheet?: () => void;
   // Whether the reader has the Bot's screen open beside the Messages.
   screenOpen: Accessor<boolean>;
-  // What the open Screen panel last reported it is doing, separate from the
-  // panel's open state; null while no Screen is open.
-  screenPhase: Accessor<ScreenState | null>;
   // The panel's phase report, so the page can drive the Computer panel.
   onScreenPhaseChange: (state: ScreenState) => void;
   onScreenToggle: () => void;

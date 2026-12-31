@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import type { Computer } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
-import { classifyScreenFailure, errorText } from "./screenSupport";
+import { classifyScreenFailure, errorText, isConnectionScreenErrorCode } from "./screenSupport";
 
 beforeEach(() => setLocale("en-US"));
 
@@ -102,6 +102,43 @@ describe("Screen failure classification", () => {
       retryable: true,
       restartable: true,
     });
+  });
+
+  it("separates live local error codes from connection-level codes", () => {
+    for (const code of [
+      "invalid_input",
+      "input_rejected",
+      "text_unsupported",
+      "taken",
+      "read_only",
+      "not_controlling",
+      "vault_fill_failed",
+    ]) {
+      expect(isConnectionScreenErrorCode(code), code).toBe(false);
+    }
+    for (const code of [
+      "moved",
+      "no_screen",
+      "unauthorized",
+      "desktop_failed",
+      "not_started",
+      "refused",
+      "screen_disconnected",
+      "offline",
+      "not_taking_work",
+      "queue_exhausted",
+      "image_pull_failed",
+      "quota_exceeded",
+      "credit_suspended",
+      "compute_paused",
+      "unavailable",
+      "future_code",
+    ]) {
+      expect(isConnectionScreenErrorCode(code), code).toBe(true);
+    }
+    expect(isConnectionScreenErrorCode(undefined)).toBe(false);
+    expect(isConnectionScreenErrorCode(null)).toBe(false);
+    expect(isConnectionScreenErrorCode("")).toBe(false);
   });
 
   it("reads a draining Computer's reason when the Space code is generic or absent", () => {
