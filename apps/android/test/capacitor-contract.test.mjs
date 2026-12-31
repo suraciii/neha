@@ -308,3 +308,19 @@ test("extractors handle comments, multi-line nested call.reject args, and string
   assert.deepEqual([...jsContract.methods].sort(), ["directMethod", "optionalMethod"]);
   assert.deepEqual([...jsContract.events], ["realEvent"]);
 });
+
+test("SystemBars keeps native inset handling and the keyboard resize contract", () => {
+  const config = JSON.parse(
+    fs.readFileSync(path.join(ANDROID_ROOT, "capacitor.config.json"), "utf8"),
+  );
+  assert.equal(config.plugins.SystemBars.style, "DEFAULT");
+  assert.equal(config.plugins.SystemBars.insetsHandling, "native");
+  assert.equal(config.plugins.SystemBars.initialViewportFitValueHint, "cover");
+  assert.equal(config.plugins.Keyboard, undefined);
+
+  const manifest = fs.readFileSync(
+    path.join(ANDROID_ROOT, "android/app/src/main/AndroidManifest.xml"),
+    "utf8",
+  );
+  assert.match(manifest, /android:windowSoftInputMode="adjustResize"/);
+});

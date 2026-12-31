@@ -359,12 +359,10 @@ pub mod test_support {
                     .await
                     .expect("a loopback listener");
                 let address = listener.local_addr().expect("a bound address");
-                let config = server::Config {
-                    keys: vec![host_key],
-                    auth_rejection_time: Duration::from_millis(1),
-                    auth_rejection_time_initial: Some(Duration::ZERO),
-                    ..server::Config::default()
-                };
+                let mut config = server::Config::default();
+                config.keys = vec![host_key];
+                config.auth_rejection_time = Duration::from_millis(1);
+                config.auth_rejection_time_initial = Some(Duration::ZERO);
                 let mut server = MockServer {
                     authorized,
                     password: server_password,
@@ -586,6 +584,16 @@ pub mod test_support {
             } else {
                 Auth::reject()
             })
+        }
+
+        async fn channel_close(
+            &mut self,
+            channel: ChannelId,
+            _session: &mut Session,
+        ) -> Result<(), Self::Error> {
+            self.channels.lock().await.remove(&channel);
+            self.command_ids.remove(&channel);
+            Ok(())
         }
 
         async fn channel_open_session(

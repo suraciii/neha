@@ -10,7 +10,10 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
 use std::time::Duration;
 
-use neha::computer::{Action, ActionStatus, ByteError, ComputerRuntime, Picture, PictureFormat};
+use neha::computer::{
+    Action, ActionStatus, ByteError, ComputerRuntime, HEAD_BYTES, Picture, PictureFormat,
+    TAIL_BYTES,
+};
 use neha::id::Id;
 use neha::record::{SshAuthKind, SshComputerConfig};
 use neha::surface::SshAuthInput;
@@ -520,6 +523,66 @@ async fn a_shell_renders_its_exit_and_both_streams() {
     assert_eq!(
         remote.error.as_deref(),
         Some("the command exited with code 3")
+    );
+}
+
+#[tokio::test]
+async fn a_large_exec_output_streams_past_the_receive_window_and_truncates() {
+    let total = 3 * 1024 * 1024 + 4096;
+    let head = "BEGIN-LARGE-OUTPUT\n";
+    let tail = "\nEND-LARGE-OUTPUT";
+    let mut stdout = String::with_capacity(total);
+    stdout.push_str(head);
+    stdout.push_str(&"x".repeat(total - head.len() - tail.len()));
+    stdout.push_str(tail);
+    let hook: ExecHook = Arc::new(move |command| {
+        if command.trim() == "large-output" {
+            Some(ExecAnswer::ok(stdout.clone()))
+        } else {
+            None
+        }
+    });
+    let server = MockSshServer::start_with(MockHooks {
+        exec_hook: Some(hook),
+        ..MockHooks::default()
+    })
+    .await;
+    let fixture = Fixture::new(true).await;
+    let target = fixture.target(&server, false, "").await;
+    let runtime = fixture.runtime(target);
+    let result = tokio::time::timeout(
+        Duration::from_secs(10),
+        runtime.execute(Action::Shell {
+            command: "large-output".to_owned(),
+        }),
+    )
+    .await
+    .expect("a large exec output streams past the receive window without stalling");
+
+    assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
+    assert!(result.output.truncated, "{result:?}");
+    let omitted = (total - (HEAD_BYTES + TAIL_BYTES)) as u64;
+    assert_eq!(result.output.omitted_bytes, omitted, "{result:?}");
+    assert!(
+        result
+            .output
+            .text
+            .starts_with("exit code: 0\nstdout:\nBEGIN-LARGE-OUTPUT\n"),
+        "{}",
+        result.output.text
+    );
+    assert!(result.output.text.contains(tail), "{}", result.output.text);
+    assert!(
+        result
+            .output
+            .text
+            .contains(&format!("[... {omitted} bytes omitted ...]")),
+        "{}",
+        result.output.text
+    );
+    assert!(
+        result.output.shell.is_none(),
+        "stdout past the raw budget is not returned complete"
     );
 }
 
@@ -2202,6 +2265,54 @@ async fn exec_once_runs_one_command_with_stdin_and_the_mock_home() {
         result.output.text
     );
     assert_eq!(fixture.pool.status(target.computer), SshStatus::Connected);
+}
+
+#[tokio::test]
+async fn a_large_stdin_and_stdout_flow_concurrently_without_deadlocking() {
+    let fixture = Fixture::new(true).await;
+    let server = MockSshServer::start().await;
+    let target = fixture.target(&server, false, "").await;
+    let generation = fixture.pool.generation(target.computer);
+    // Both directions start with a 2 MiB window, so echoing this much stdin
+    // exceeds what a serial stdin write can push before the client reads.
+    let total = 8 * 1024 * 1024 + 4096;
+    let mut stdin = vec![b'a'; total];
+    stdin[..5].copy_from_slice(b"BEGIN");
+    stdin[total - 3..].copy_from_slice(b"END");
+    let result = tokio::time::timeout(
+        Duration::from_secs(10),
+        fixture.pool.exec_once(
+            &target,
+            generation,
+            "cat".to_owned(),
+            stdin,
+            Duration::from_secs(5),
+        ),
+    )
+    .await
+    .expect("large stdin and stdout must flow concurrently without deadlocking");
+
+    assert_eq!(result.status, ActionStatus::Succeeded, "{result:?}");
+    assert!(result.output.truncated, "{result:?}");
+    let omitted = (total - (HEAD_BYTES + TAIL_BYTES)) as u64;
+    assert_eq!(result.output.omitted_bytes, omitted, "{result:?}");
+    assert!(
+        result
+            .output
+            .text
+            .starts_with("exit code: 0\nstdout:\nBEGIN"),
+        "{}",
+        result.output.text
+    );
+    assert!(result.output.text.contains("END"), "{}", result.output.text);
+    assert!(
+        result
+            .output
+            .text
+            .contains(&format!("[... {omitted} bytes omitted ...]")),
+        "{}",
+        result.output.text
+    );
 }
 
 #[tokio::test]

@@ -290,7 +290,7 @@ describe("ConnectedProviderCards", () => {
     const titles = [...view.container.querySelectorAll(".model-group__title")].map(
       (title) => title.textContent,
     );
-    expect(titles).toEqual(["对话", "听写"]);
+    expect(titles).toEqual(["聊天", "语音输入"]);
     flush(() => setLocale("en-US"));
   });
 });

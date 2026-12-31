@@ -23,12 +23,12 @@ const chatActions: Record<ChatActionsKey, string> = {
   "chatActions.composer.dropFileHint":
     "要按本机路径引用文件，请拖入 Neha 桌面端，或直接粘贴其路径。",
 
-  // 对话与看板输入框里的语音听写：麦克风、原位录音条与温和的提示共用这一组文案。
-  "chatActions.dictation.start": "听写 · 语音输入",
-  "chatActions.dictation.startTitle": "听写成草稿，编辑后再发送",
-  "chatActions.dictation.cancel": "取消听写",
-  "chatActions.dictation.done": "完成听写",
-  "chatActions.dictation.recording": "听写中",
+  // 对话与看板输入框里的语音输入：麦克风、原位录音条与温和的提示共用这一组文案。
+  "chatActions.dictation.start": "语音输入",
+  "chatActions.dictation.startTitle": "语音输入为草稿，编辑后再发送",
+  "chatActions.dictation.cancel": "取消语音输入",
+  "chatActions.dictation.done": "完成语音输入",
+  "chatActions.dictation.recording": "语音输入中",
   "chatActions.dictation.transcribing": "正在转写…",
   "chatActions.dictation.preparing": "正在准备…",
   "chatActions.dictation.locked": "已锁定",
@@ -45,7 +45,7 @@ const chatActions: Record<ChatActionsKey, string> = {
   "chatActions.dictation.permission": "无法使用麦克风。请在浏览器或系统设置里允许麦克风访问。",
   "chatActions.dictation.recordingFailed": "录音没有开始，请再试一次。",
   "chatActions.dictation.checkFailed": "暂时无法读取语音设置，请稍后再试。",
-  "chatActions.dictation.draftOnly": "听写只写入草稿，不会发送。",
+  "chatActions.dictation.draftOnly": "语音输入只写入草稿，不会发送。",
   "chatActions.dictation.polished": "已整理口语 · 尚未发送",
   "chatActions.dictation.restore": "还原原文",
   "chatActions.dictation.failed.network": "网络连接中断，录音已保留，点重试可直接重新发送。",
@@ -120,7 +120,7 @@ const chatActions: Record<ChatActionsKey, string> = {
   "chatActions.voiceDock.voiceDelegationBlocked": "请先处理当前待处理事项，再试一次。",
   "chatActions.voiceDock.screenControlledError": "你正在控制屏幕，请先点按“我用完了”。",
   "chatActions.voiceDock.rateLimited": "语音服务正忙，请稍后再试。",
-  "chatActions.voiceDock.quota": "语音额度暂时用完了。",
+  "chatActions.voiceDock.quota": "语音用量暂时用完了。",
   "chatActions.voiceDock.permissionDenied":
     "麦克风被阻止了，请在浏览器或系统设置里允许麦克风访问。",
   "chatActions.voiceDock.unsupported": "当前浏览器或页面无法进行语音对话。",

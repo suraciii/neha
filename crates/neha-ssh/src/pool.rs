@@ -57,14 +57,14 @@ use super::{
 const DIAL_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long one connection may live.
 ///
-/// russh 0.66.1 only checks the pinned host key during the first key exchange;
-/// a rekey of an established session goes through `kex_done` alone. Keeping
-/// every connection we open younger than the library's one-hour rekey limit
-/// (`russh::Limits::default().rekey_time_limit`) means no connection we made
-/// reaches that path: an expired connection is closed and the next action
-/// dials again, pinning the fingerprint once more. A rekey started by the
-/// server stays inside the encrypted session and remains a documented
-/// limitation.
+/// russh 0.67 calls `Handler::check_server_key` only on the first key
+/// exchange; each rekey goes through the default
+/// `Handler::check_server_key_rekey` policy, which rejects a different key or
+/// certificate. Keeping every connection younger than the library's one-hour
+/// rekey limit (`russh::Limits::default().rekey_time_limit`) stays as defense
+/// in depth: an expired connection is closed and the next action dials again,
+/// pinning the fingerprint once more, so no session outlives its verified key
+/// for long.
 pub(super) const MAX_CONNECTION_AGE: Duration = Duration::from_secs(50 * 60);
 /// How often the sweeper looks for an idle connection.
 const SWEEP_INTERVAL: Duration = Duration::from_secs(30);
@@ -469,12 +469,11 @@ impl SshPool {
         interrupt_grace: Duration,
         cleanup_timeout: Duration,
     ) -> Arc<Self> {
-        let config = Arc::new(russh::client::Config {
-            inactivity_timeout: Some(INACTIVITY_TIMEOUT),
-            keepalive_interval: Some(Duration::from_secs(30)),
-            keepalive_max: 3,
-            ..russh::client::Config::default()
-        });
+        let mut config = russh::client::Config::default();
+        config.inactivity_timeout = Some(INACTIVITY_TIMEOUT);
+        config.keepalive_interval = Some(Duration::from_secs(30));
+        config.keepalive_max = 3;
+        let config = Arc::new(config);
         let pool = Arc::new(Self {
             #[cfg(test)]
             publish_pauses: Default::default(),

@@ -225,7 +225,7 @@ const console = {
   "console.admin.models.setDefault": "Set default",
   "console.admin.models.testProvider": "Test connection",
   "console.admin.models.testingProvider": "Testing...",
-  "console.admin.models.thinkingSupported": "Supports reasoning",
+  "console.admin.models.thinkingSupported": "Supports thinking levels",
   "console.admin.models.title": "Deployment Models",
   "console.admin.models.unpublish": "Unpublish",
   "console.admin.models.useSuggestedUrl": "Use {url}",

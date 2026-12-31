@@ -398,6 +398,12 @@ async function withBrowser(options, mock, home, username, password) {
   const browser = await chromium.launch(launchOptions);
   const context = await browser.newContext({ locale: "en-US" });
   const page = await context.newPage();
+  const phone = { width: 390, height: 800 };
+  const desktop = { width: 1280, height: 720 };
+  // The phone's Back walks browser history, so load the app in the phone
+  // layout: its first Chat is pushed over the Roster entry, which is the
+  // stack a phone user has when they leave a Chat.
+  await page.setViewportSize(phone);
   const consoleErrors = [];
   page.on("pageerror", (error) => consoleErrors.push(String(error)));
   const serves = [];
@@ -459,6 +465,10 @@ async function withBrowser(options, mock, home, username, password) {
     // New already offers Groups before the Provider connects. Wait for setup
     // to finish before opening the menu that also offers New Bot.
     await page.locator("form.provider-connect").first().waitFor({ state: "hidden" });
+    // On a phone the Roster is a screen of its own: leave the first Chat,
+    // then create the Bot from the Roster the way a phone user does.
+    const back = page.getByRole("button", { name: "Back to Chats" });
+    await back.click();
     await page.getByRole("button", { name: /^new$/i }).click();
     await page.getByRole("menuitem", { name: /new bot/i }).click();
     // A short name can't catch a missing slot opposite Back on a phone.
@@ -471,11 +481,7 @@ async function withBrowser(options, mock, home, username, password) {
     log("provider connected; the first Bot and its Chat are open");
 
     const composer = page.locator('textarea[name="message"]');
-    const desktop = page.viewportSize();
-    const phone = { width: 390, height: 800 };
-    await page.setViewportSize(phone);
     await page.evaluate(() => document.fonts.ready);
-    const back = page.getByRole("button", { name: "Back to Chats" });
     await back.click();
     const primary = page.locator("[data-bot-item]", { has: page.locator("[data-primary-bot]") });
     const primaryActions = primary.getByRole("button", { name: "Actions for Neha" });
@@ -495,9 +501,15 @@ async function withBrowser(options, mock, home, username, password) {
       fail(`the primary Chat and its menu must not compete for a tap: ${JSON.stringify({ open, name, more, moreStyle })}`);
     }
     await page.locator("[data-bot-row]").filter({ hasText: botName }).click();
+    const nextPaint = () => page.evaluate(() => new Promise((done) =>
+      requestAnimationFrame(() => requestAnimationFrame(() => done())),
+    ));
     const identity = page.locator(".chat__head .chat__name");
     const title = identity.getByText(botName, { exact: true });
     await title.waitFor();
+    // The header mirrors its side controls after a ResizeObserver pass; wait
+    // for the settled idle layout before comparing it with the working one.
+    await nextPaint();
     const idle = await identity.boundingBox();
     const text = await title.boundingBox();
     if (!idle || idle.height < 44 || Math.abs(idle.x + idle.width / 2 - phone.width / 2) > 1 ||
@@ -514,9 +526,6 @@ async function withBrowser(options, mock, home, username, password) {
     const compact = await pill.boundingBox();
     // Use the browser's actual line wrapping. Typing, deleting and pasting a
     // short draft should leave the text beside Send, not above an empty row.
-    const nextPaint = () => page.evaluate(() => new Promise((done) =>
-      requestAnimationFrame(() => requestAnimationFrame(() => done())),
-    ));
     for (const value of ["Hi", "Hi\nthere", "Hi"]) {
       await composer.fill(value);
       await nextPaint();

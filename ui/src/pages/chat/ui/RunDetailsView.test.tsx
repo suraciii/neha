@@ -898,14 +898,14 @@ describe("RunDetailsView", () => {
     const reasoningToggle = element<HTMLButtonElement>(provided, "button");
     expect(reasoningToggle.querySelector(".run-details__go")).toBeTruthy();
     fireEvent.click(reasoningToggle);
-    const sheet = await waitFor(() => screen.getByRole("dialog", { name: "Thinking" }));
+    const sheet = await waitFor(() => screen.getByRole("dialog", { name: "Reasoning" }));
     await waitFor(() => expect(sheet.textContent).toContain("The full reasoning text."));
     expect(sheet.textContent).toContain("128 B");
     expect(detailCalls(h.calls)).toEqual([{ run: "r1", target: { kind: "step", step: 2 } }]);
     fireEvent.click(within(sheet).getByRole("button", { name: "Close" }));
-    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Thinking" })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "Reasoning" })).toBeNull());
     fireEvent.click(element<HTMLButtonElement>(provided, "button"));
-    const reopened = await waitFor(() => screen.getByRole("dialog", { name: "Thinking" }));
+    const reopened = await waitFor(() => screen.getByRole("dialog", { name: "Reasoning" }));
     expect(reopened.textContent).toContain("The full reasoning text.");
     expect(detailCalls(h.calls)).toHaveLength(1);
     // A trailing Step with neither a call nor reasoning is the reply's own
@@ -1327,7 +1327,7 @@ describe("RunDetailsView", () => {
     expect(glance.textContent).toContain("1 call");
     const model = element<HTMLElement>(h.view.baseElement, ".run-details__model-line");
     expect(model.textContent).toContain("deepseek-flash");
-    expect(model.textContent).toContain("Thinking: Low");
+    expect(model.textContent).toContain("Thinking level: Low");
     const mark = element<HTMLElement>(meta, ".run-details__run-mark");
     expect(mark.dataset.status).toBe("running");
     expect(mark.querySelector(".spinner")).toBeTruthy();
@@ -1364,7 +1364,7 @@ describe("RunDetailsView", () => {
     expect(glance.textContent).toContain("Cache 48%");
     const model = element(h.view.baseElement, ".run-details__model-line");
     expect(model.textContent).toContain("deepseek-flash");
-    expect(model.textContent).toContain("Thinking: Max");
+    expect(model.textContent).toContain("Thinking level: Max");
     cleanup();
 
     const bare = setup(trace({ run: runItem({ action_count: 0, total_tokens: 0 }) }));
@@ -1711,7 +1711,7 @@ describe("RunDetailsView", () => {
     fireEvent.click(entry);
     const sheet = await waitFor(() => screen.getByRole("dialog", { name: "Model and usage" }));
     expect(sheet.textContent).toContain("deepseek-flash");
-    expect(sheet.textContent).toContain("Thinking: Max");
+    expect(sheet.textContent).toContain("Thinking level: Max");
     expect(sheet.textContent).toContain("Total 1.3K");
     expect(sheet.textContent).toContain("Uncached input");
     expect(sheet.textContent).toContain("1.23K");

@@ -34,6 +34,15 @@ Space's session and a provider sign-in still work.
   `nehaVoiceCall`, which accepts nothing but `{"event":"started"}` and
   `{"event":"ended"}` (`VoiceCallSignal`). A local Space's first canonical
   redirect falls back to `data:` links until the next navigation.
+- **Edge-to-edge Space surface.** On Android System WebView 144 and later, the
+  Space page draws behind the status bar and receives the real top system-bar
+  and display-cutout inset as `env(safe-area-inset-top)`. The shell consumes
+  left and right insets natively, leaves bottom and IME insets to the WebView,
+  and keeps the top safe area native while the update banner is visible or
+  when the page cannot confirm a resolved theme and `--safe-top` reading.
+  Older WebViews keep the native top inset. The shell reads the visible page's
+  resolved `data-theme` to match status and navigation icon contrast; the
+  Space page gets no native bridge.
 - **Voice conversations keep going in the background.** When the Space page
   opens a live voice conversation it tells the shell over `nehaVoiceCall`, and
   the shell starts a `microphone` foreground service (`VoiceCallService`) with

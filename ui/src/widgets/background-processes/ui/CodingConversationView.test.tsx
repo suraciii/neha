@@ -1787,8 +1787,8 @@ describe("CodingConversationView info popover", () => {
     const info = await openInfo();
     await waitFor(() => expect(document.activeElement).toBe(info));
     expect(info.getAttribute("role")).toBe("dialog");
-    expect(info.getAttribute("aria-label")).toBe("Conversation info");
-    expect(element(info, ".coding-conv__info-title").textContent).toBe("Conversation info");
+    expect(info.getAttribute("aria-label")).toBe("Chat info");
+    expect(element(info, ".coding-conv__info-title").textContent).toBe("Chat info");
     expect(infoRowValue(info, "Work")).toBe("Fix image preview");
     expect(infoRowValue(info, "Bot")).toBe("Neha Dev");
     expect(infoRowValue(info, "Coding tool")).toBe("dsh");
@@ -1896,7 +1896,7 @@ describe("CodingConversationView info popover", () => {
       ["The agent was denied permission for an action", "该动作没有获得授权。"],
       ["The agent reported an error", "该智能体报告了错误。"],
       ["The run reported an error", "该智能体报告了错误。"],
-      ["The run failed", "执行失败。"],
+      ["The run failed", "运行失败。"],
       ["The agent stopped: print_timeout", "该智能体已停止：print_timeout。"],
       ['The agent stopped with reason "error"', "该智能体因 error 停止。"],
       ['The agent ended with status "ERROR"', "该智能体以状态 ERROR 结束。"],
