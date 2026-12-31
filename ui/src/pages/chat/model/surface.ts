@@ -25,6 +25,7 @@ import type {
   ProviderTestResult,
   QuotaStatusResult,
   RunActivity,
+  RunContextResult,
   RunWait,
   SpaceSettings,
   ThinkingLevel,
@@ -336,6 +337,11 @@ export interface ChatPageSurface {
       model?: string;
     }) => Promise<ProviderTestResult>;
   };
+}
+
+/** Reads one Run's current context composition for the usage sheet. */
+export function runContext(commands: Commands, run: string): Promise<RunContextResult> {
+  return commands.command("run_context", { run });
 }
 
 // What the shell hands the page: the runtime and the stores, read live.

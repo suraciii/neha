@@ -973,6 +973,13 @@ pub enum CommandCall {
         /// The run.
         run: Id,
     },
+    /// Reads one Run's current context composition.
+    ///
+    /// The answer is read-only: nothing is committed, queued, or written.
+    RunContext {
+        /// The run.
+        run: Id,
+    },
     /// Stops a run the caller is acting for.
     ///
     /// A stopped run records `neha.run.finished` with status `cancelled`: no

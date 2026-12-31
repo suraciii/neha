@@ -5,6 +5,7 @@ import type {
   ActionDetail,
   ApprovalCard,
   Commands,
+  RunContextResult,
   RunItemDetailResult,
   RunListItem,
   RunTraceResult,
@@ -14,8 +15,10 @@ import type {
 } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import type { BackgroundProcessItem } from "@/shared/lib/computers";
+import { compactTokens } from "@/shared/lib/format";
 import { closeShortcutLayer, forgetShortcutLayers, shortcutFor } from "@/shared/lib/interaction";
 import { stubClipboard } from "@/test/browserEnv";
+import { declValue, findRules, readAllSheets } from "@/test/cssAudit";
 import RunDetailSheet, { type DetailTarget } from "./RunDetailSheet";
 
 function text(value?: string, inlined = true, bytes = value?.length ?? 4_096): TraceText {
@@ -1483,5 +1486,351 @@ describe("RunDetailSheet", () => {
     } finally {
       restore();
     }
+  });
+
+  const CONTEXT = {
+    step: 2,
+    used: 53_760,
+    limit: 128_000,
+    fixed: 10_752,
+    memory: 5_376,
+    conversation: 29_568,
+    actions: 8_064,
+  };
+
+  function contextAnswer(
+    overrides: Partial<typeof CONTEXT> | null = CONTEXT,
+    run = "r1",
+  ): RunContextResult {
+    return overrides === null ? { run } : { run, context: { ...CONTEXT, ...overrides } };
+  }
+
+  it("lazily loads run_context once for the usage target and folds the breakdown with the keyboard", async () => {
+    const h = setup(
+      { kind: "usage" },
+      {
+        trace: runTrace({ usage: USAGE }),
+        answer: (name) => {
+          if (name === "run_context") return contextAnswer();
+          throw new Error(`unexpected ${name}`);
+        },
+      },
+    );
+    const dialog = await waitFor(() => screen.getByRole("dialog", { name: "Model and usage" }));
+    const toggle = await waitFor(() =>
+      within(dialog).getByRole("button", { name: /Current context/ }),
+    );
+    expect(h.calls.filter((call) => call.name === "run_context")).toHaveLength(1);
+    expect(toggle.tagName).toBe("BUTTON");
+    expect(toggle.getAttribute("type")).toBe("button");
+    expect(toggle.getAttribute("aria-expanded")).toBe("false");
+    expect(toggle.textContent).toContain("42%");
+    const controls = toggle.getAttribute("aria-controls");
+    expect(controls).toBeTruthy();
+    const panel = dialog.querySelector(`#${controls}`) as HTMLElement | null;
+    expect(panel).toBeTruthy();
+    expect(panel?.hidden).toBe(true);
+    expect(within(dialog).queryByText("Fixed instructions and tools")).toBeNull();
+
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle.getAttribute("aria-expanded")).toBe("true"));
+    expect(panel?.hidden).toBe(false);
+    expect(within(dialog).getByText("53.8K of 128K used")).toBeTruthy();
+    expect(within(dialog).getByText("Fixed instructions and tools")).toBeTruthy();
+    expect(within(dialog).getByText("Memory")).toBeTruthy();
+    expect(within(dialog).getByText("Conversation and attachments")).toBeTruthy();
+    expect(within(dialog).getByText("Action results")).toBeTruthy();
+    expect(within(dialog).getByText(compactTokens(CONTEXT.fixed))).toBeTruthy();
+    expect(within(dialog).getByText(compactTokens(CONTEXT.memory))).toBeTruthy();
+    expect(within(dialog).getByText(compactTokens(CONTEXT.conversation))).toBeTruthy();
+    expect(within(dialog).getByText(compactTokens(CONTEXT.actions))).toBeTruthy();
+    const segments = dialog.querySelectorAll("[data-context-seg]");
+    expect(segments).toHaveLength(4);
+    expect((segments[0] as HTMLElement).style.getPropertyValue("--context-grow")).toBe(
+      String(CONTEXT.fixed),
+    );
+    expect(within(dialog).getByLabelText("Breakdown of current usage")).toBeTruthy();
+
+    fireEvent.keyDown(toggle, { key: "Enter" });
+    await waitFor(() => expect(toggle.getAttribute("aria-expanded")).toBe("false"));
+    expect(panel?.hidden).toBe(true);
+    fireEvent.keyDown(toggle, { key: " " });
+    await waitFor(() => expect(toggle.getAttribute("aria-expanded")).toBe("true"));
+    expect(panel?.hidden).toBe(false);
+
+    pressEscape();
+    await waitFor(() => expect(h.onClose).toHaveBeenCalledOnce());
+  });
+
+  it("does not prefetch run_context for other detail targets", async () => {
+    const h = setup(
+      { kind: "action", step: 1, action: action() },
+      {
+        answer: (name) => {
+          throw new Error(`unexpected ${name}`);
+        },
+      },
+    );
+    await waitFor(() => screen.getByRole("dialog", { name: /Shell command/ }));
+    expect(h.calls.filter((call) => call.name === "run_context")).toHaveLength(0);
+  });
+
+  it("renders nothing while context is missing, loading, failed, or incomplete", async () => {
+    const absent = setup(
+      { kind: "usage" },
+      {
+        trace: runTrace({ usage: USAGE }),
+        answer: (name) => {
+          if (name === "run_context") return contextAnswer(null);
+          throw new Error(`unexpected ${name}`);
+        },
+      },
+    );
+    let dialog = await waitFor(() => screen.getByRole("dialog", { name: "Model and usage" }));
+    await waitFor(() =>
+      expect(absent.calls.some((call) => call.name === "run_context")).toBe(true),
+    );
+    await Promise.resolve();
+    expect(dialog.querySelector("[data-run-context]")).toBeNull();
+    expect(within(dialog).queryByRole("button", { name: /Current context/ })).toBeNull();
+    cleanup();
+
+    const gate = deferred<RunContextResult>();
+    const loading = setup(
+      { kind: "usage" },
+      {
+        trace: runTrace({ usage: USAGE }),
+        answer: (name) => {
+          if (name === "run_context") return gate.promise;
+          throw new Error(`unexpected ${name}`);
+        },
+      },
+    );
+    dialog = await waitFor(() => screen.getByRole("dialog", { name: "Model and usage" }));
+    expect(dialog.querySelector("[data-run-context]")).toBeNull();
+    expect(dialog.textContent).not.toContain("Loading");
+    gate.resolve(contextAnswer({ limit: 0 }));
+    await waitFor(() =>
+      expect(loading.calls.some((call) => call.name === "run_context")).toBe(true),
+    );
+    await Promise.resolve();
+    expect(dialog.querySelector("[data-run-context]")).toBeNull();
+    cleanup();
+
+    const failed = setup(
+      { kind: "usage" },
+      {
+        trace: runTrace({ usage: USAGE }),
+        answer: (name) => {
+          if (name === "run_context") return Promise.reject(new Error("boom"));
+          throw new Error(`unexpected ${name}`);
+        },
+      },
+    );
+    dialog = await waitFor(() => screen.getByRole("dialog", { name: "Model and usage" }));
+    await waitFor(() =>
+      expect(failed.calls.some((call) => call.name === "run_context")).toBe(true),
+    );
+    await Promise.resolve();
+    expect(dialog.querySelector("[data-run-context]")).toBeNull();
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+  });
+
+  it("ignores a late run_context answer after switching Runs", async () => {
+    const first = deferred<RunContextResult>();
+    const second = deferred<RunContextResult>();
+    const command = vi.fn(async (name: string, args?: object) => {
+      if (name !== "run_context") throw new Error(`unexpected ${name}`);
+      return (args as { run?: string } | undefined)?.run === "r1" ? first.promise : second.promise;
+    });
+    const commands = { command } as unknown as Commands;
+    let setRun!: (value: string) => void;
+    render(() => {
+      const [run, set] = createSignal("r1");
+      setRun = set;
+      return (
+        <Show when={run()} keyed>
+          {(value) => (
+            <RunDetailSheet
+              run={value}
+              commands={commands}
+              target={{ kind: "usage" }}
+              trace={runTrace({ usage: USAGE })}
+              cache={new Map()}
+              onClose={() => {}}
+              onOpenConversation={() => {}}
+              onOpenApproval={() => {}}
+              onImage={() => {}}
+            />
+          )}
+        </Show>
+      );
+    });
+    await waitFor(() => screen.getByRole("dialog", { name: "Model and usage" }));
+    await waitFor(() => expect(command).toHaveBeenCalledTimes(1));
+    setRun("r2");
+    await waitFor(() => expect(command).toHaveBeenCalledTimes(2));
+    second.resolve(contextAnswer({ limit: 64_000 }, "r2"));
+    const nextDialog = await waitFor(() => screen.getByRole("dialog", { name: "Model and usage" }));
+    const toggle = await waitFor(() =>
+      within(nextDialog).getByRole("button", { name: /Current context/ }),
+    );
+    expect(toggle.textContent).toContain("84%");
+    first.resolve(contextAnswer({ limit: 128_000 }, "r1"));
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(toggle.textContent).toContain("84%");
+    fireEvent.click(toggle);
+    await waitFor(() => expect(toggle.getAttribute("aria-expanded")).toBe("true"));
+    expect(within(nextDialog).getByText("53.8K of 64K used")).toBeTruthy();
+    expect(within(nextDialog).queryByText("53.8K of 128K used")).toBeNull();
+  });
+
+  it("copies stats by visible range and formats the breakdown with compactTokens", async () => {
+    const { writeText } = stubClipboard();
+    setup(
+      { kind: "usage" },
+      {
+        trace: runTrace({ usage: USAGE, run: runItem({ model: "deepseek-flash" }) }),
+        answer: (name) => {
+          if (name === "run_context") return contextAnswer();
+          throw new Error(`unexpected ${name}`);
+        },
+      },
+    );
+    const dialog = await waitFor(() => screen.getByRole("dialog", { name: "Model and usage" }));
+    const toggle = await waitFor(() =>
+      within(dialog).getByRole("button", { name: /Current context/ }),
+    );
+    const copyButton = within(dialog).getByRole("button", { name: "Copy stats" });
+    fireEvent.click(copyButton);
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    let copied = String(writeText.mock.calls[0]?.[0]);
+    expect(copied).toContain("Current context: 42% (53.8K / 128K)");
+    expect(copied).not.toContain("Fixed instructions and tools:");
+    expect(copied).not.toContain("53,760");
+    expect(copied).not.toContain("10,752");
+
+    fireEvent.click(toggle);
+    await waitFor(() => expect(within(dialog).getByText("53.8K of 128K used")).toBeTruthy());
+    fireEvent.click(copyButton);
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(2));
+    copied = String(writeText.mock.calls[1]?.[0]);
+    expect(copied).toContain("Current context: 42% (53.8K / 128K)");
+    expect(copied).toContain(`Fixed instructions and tools: ${compactTokens(CONTEXT.fixed)}`);
+    expect(copied).toContain(`Memory: ${compactTokens(CONTEXT.memory)}`);
+    expect(copied).toContain(
+      `Conversation and attachments: ${compactTokens(CONTEXT.conversation)}`,
+    );
+    expect(copied).toContain(`Action results: ${compactTokens(CONTEXT.actions)}`);
+    expect(copied).not.toContain("10,752");
+    expect(copied).not.toContain("53,760");
+  });
+
+  it("keeps copy stats unchanged without a complete context breakdown", async () => {
+    const { writeText } = stubClipboard();
+    setup(
+      { kind: "usage" },
+      {
+        trace: runTrace({ usage: USAGE, run: runItem({ model: "deepseek-flash" }) }),
+        answer: (name) => {
+          if (name === "run_context") return contextAnswer(null);
+          throw new Error(`unexpected ${name}`);
+        },
+      },
+    );
+    const dialog = await waitFor(() => screen.getByRole("dialog", { name: "Model and usage" }));
+    await waitFor(() =>
+      expect(within(dialog).queryByRole("button", { name: /Current context/ })).toBeNull(),
+    );
+    fireEvent.click(within(dialog).getByRole("button", { name: "Copy stats" }));
+    await waitFor(() => expect(writeText).toHaveBeenCalledTimes(1));
+    const copied = String(writeText.mock.calls[0]?.[0]);
+    expect(copied).toContain("Model: deepseek-flash");
+    expect(copied).toContain("Usage: 5.27M");
+    expect(copied).toContain("Cache hit: 47.9%");
+    expect(copied).not.toContain("Current context");
+  });
+
+  it("uses the approved copy with no forbidden terms or exclamation marks in both locales", async () => {
+    for (const locale of ["zh-CN", "en-US"] as const) {
+      setLocale(locale);
+      setup(
+        { kind: "usage" },
+        {
+          trace: runTrace({ usage: USAGE }),
+          answer: (name) => {
+            if (name === "run_context") return contextAnswer();
+            throw new Error(`unexpected ${name}`);
+          },
+        },
+      );
+      const dialog = await waitFor(() =>
+        screen.getByRole("dialog", { name: locale === "zh-CN" ? "模型与用量" : "Model and usage" }),
+      );
+      const toggle = await waitFor(() =>
+        within(dialog).getByRole("button", {
+          name: locale === "zh-CN" ? /当前上下文/ : /Current context/,
+        }),
+      );
+      fireEvent.click(toggle);
+      await waitFor(() => expect(toggle.getAttribute("aria-expanded")).toBe("true"));
+      const section = toggle.closest("section");
+      expect(section).toBeTruthy();
+      const text = section?.textContent ?? "";
+      if (locale === "zh-CN") {
+        expect(within(dialog).getByLabelText("已用部分的构成")).toBeTruthy();
+        expect(text).toContain("当前上下文");
+        expect(text).toContain("已用 53.8K / 128K");
+        expect(text).toContain("固定设定与工具");
+        expect(text).toContain("记忆");
+        expect(text).toContain("对话与附件");
+        expect(text).toContain("操作结果");
+      } else {
+        expect(within(dialog).getByLabelText("Breakdown of current usage")).toBeTruthy();
+        expect(text).toContain("Current context");
+        expect(text).toContain("53.8K of 128K used");
+        expect(text).toContain("Fixed instructions and tools");
+        expect(text).toContain("Memory");
+        expect(text).toContain("Conversation and attachments");
+        expect(text).toContain("Action results");
+      }
+      expect(text).not.toMatch(/[!！]/);
+      expect(text).not.toMatch(/System Prompt|Schema|Token Envelope|KV Cache|Token/i);
+      cleanup();
+    }
+  });
+
+  it("keeps the phone hit area, forced-colors border, and reduced motion on the context row", () => {
+    const sheets = readAllSheets();
+    const path = "pages/chat/ui/RunDetailSheet.css";
+    const base = findRules(".run-detail-sheet__context-toggle", { path }, sheets);
+    expect(base.some((rule) => declValue(rule, "min-height") === "var(--h-ctl-md)")).toBe(true);
+    const phone = findRules(
+      ".run-detail-sheet__context-toggle",
+      { path, media: "(max-width: 900px)" },
+      sheets,
+    );
+    expect(phone.some((rule) => declValue(rule, "min-height") === "var(--h-ctl-lg)")).toBe(true);
+    expect(phone.some((rule) => declValue(rule, "min-width") === "var(--h-ctl-lg)")).toBe(true);
+    const forced = findRules(
+      ".run-detail-sheet__context-toggle",
+      { path, media: /forced-colors\s*:\s*active/ },
+      sheets,
+    );
+    expect(forced.some((rule) => declValue(rule, "border") === "1px solid ButtonText")).toBe(true);
+    const reduced = findRules(
+      ".run-detail-sheet__context-chevron",
+      { path, media: /prefers-reduced-motion\s*:\s*reduce/ },
+      sheets,
+    );
+    expect(reduced.some((rule) => declValue(rule, "transition") === "none")).toBe(true);
+    const bar = findRules(".run-detail-sheet__context-bar", { path }, sheets);
+    expect(bar.some((rule) => declValue(rule, "height") === "var(--sp-2)")).toBe(true);
+    expect(bar.some((rule) => declValue(rule, "gap") === "2px")).toBe(true);
+    expect(bar.some((rule) => declValue(rule, "background") === "var(--raised)")).toBe(true);
+    const seg = findRules(".run-detail-sheet__context-seg", { path }, sheets);
+    expect(seg.some((rule) => declValue(rule, "flex-grow") === "var(--context-grow)")).toBe(true);
+    expect(seg.some((rule) => declValue(rule, "flex-basis") === "0")).toBe(true);
   });
 });

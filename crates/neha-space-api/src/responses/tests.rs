@@ -640,6 +640,10 @@ fn every_command_variant_has_a_declared_result() {
                 result_type("run_usage").expect("the map answers run_usage");
                 "run_usage"
             }
+            CommandCall::RunContext { .. } => {
+                result_type("run_context").expect("the map answers run_context");
+                "run_context"
+            }
             CommandCall::RunStop { .. } => {
                 result_type("run_stop").expect("the map answers run_stop");
                 "run_stop"
@@ -1586,7 +1590,7 @@ fn a_bot_template_result_reads_its_recorded_wire_shape() {
 fn result_map_pins_the_command_variant_count() {
     assert_eq!(
         commands().len(),
-        232,
+        233,
         "the result map and the CommandCall variants disagree; update this pin with the next variant"
     );
 }

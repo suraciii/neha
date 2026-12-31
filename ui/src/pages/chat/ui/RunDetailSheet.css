@@ -357,6 +357,157 @@
     font-weight: 400;
   }
 
+  .run-detail-sheet__context {
+    position: relative;
+    min-width: 0;
+  }
+
+  .run-detail-sheet__context::before {
+    position: absolute;
+    content: "";
+    inset: 0 0 auto;
+    height: 1px;
+    background: var(--line);
+    pointer-events: none;
+  }
+
+  .run-detail-sheet__context-toggle {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    width: 100%;
+    min-height: var(--h-ctl-md);
+    padding: 0;
+    color: var(--ink-2);
+    font-size: var(--text-md);
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    text-align: left;
+  }
+
+  .run-detail-sheet__context-toggle[aria-expanded="true"] {
+    color: var(--ink);
+  }
+
+  .run-detail-sheet__context-title {
+    flex: none;
+  }
+
+  .run-detail-sheet__context-value {
+    margin-inline-start: auto;
+    color: var(--ink);
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .run-detail-sheet__context-chevron {
+    flex: none;
+    color: var(--ink-3);
+    transition: transform var(--dur-fast) var(--ease-soft);
+  }
+
+  .run-detail-sheet__context-toggle[aria-expanded="true"] .run-detail-sheet__context-chevron {
+    transform: rotate(180deg);
+  }
+
+  .run-detail-sheet__context-panel {
+    padding-top: var(--sp-1);
+  }
+
+  .run-detail-sheet__context-head {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-item);
+    min-width: 0;
+    margin-bottom: var(--gap-cluster);
+  }
+
+  .run-detail-sheet__context-used {
+    flex: none;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    white-space: nowrap;
+  }
+
+  .run-detail-sheet__context-bar {
+    display: flex;
+    flex: 1;
+    gap: 2px;
+    height: var(--sp-2);
+    min-width: 0;
+    background: var(--raised);
+  }
+
+  .run-detail-sheet__context-seg {
+    --context-grow: 0;
+    display: block;
+    flex-basis: 0;
+    flex-grow: var(--context-grow);
+    min-width: 0;
+    height: 100%;
+  }
+
+  .run-detail-sheet__context-seg--fixed,
+  .run-detail-sheet__context-swatch--fixed {
+    background: var(--chart-7);
+  }
+
+  .run-detail-sheet__context-seg--memory,
+  .run-detail-sheet__context-swatch--memory {
+    background: var(--chart-5);
+  }
+
+  .run-detail-sheet__context-seg--conversation,
+  .run-detail-sheet__context-swatch--conversation {
+    background: var(--chart-8);
+  }
+
+  .run-detail-sheet__context-seg--actions,
+  .run-detail-sheet__context-swatch--actions {
+    background: var(--chart-2);
+  }
+
+  .run-detail-sheet__context-parts {
+    display: flex;
+    flex-direction: column;
+    margin: 0;
+  }
+
+  .run-detail-sheet__context-part {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--gap-cluster);
+    min-height: var(--h-ctl-sm);
+    padding: 0;
+    font-size: var(--text-sm);
+  }
+
+  .run-detail-sheet__context-part dt {
+    display: flex;
+    align-items: center;
+    gap: var(--gap-cluster);
+    min-width: 0;
+    color: var(--ink-2);
+  }
+
+  .run-detail-sheet__context-part dd {
+    flex: none;
+    margin: 0;
+    color: var(--ink);
+    font-size: var(--text-md);
+    font-variant-numeric: tabular-nums;
+    font-weight: 500;
+    text-align: end;
+  }
+
+  .run-detail-sheet__context-swatch {
+    display: inline-block;
+    flex: none;
+    width: var(--sp-2);
+    height: var(--sp-2);
+  }
+
   .run-detail-sheet__facts {
     display: flex;
     flex-direction: column;
@@ -468,6 +619,11 @@
       height: var(--h-ctl-lg);
     }
 
+    .run-detail-sheet__context-toggle {
+      min-width: var(--h-ctl-lg);
+      min-height: var(--h-ctl-lg);
+    }
+
     .run-detail-sheet__foot {
       padding-bottom: calc(var(--sp-3) + var(--safe-bottom));
     }
@@ -511,9 +667,24 @@
     }
   }
 
+  @media (forced-colors: active) {
+    .run-detail-sheet__context-toggle {
+      border: 1px solid ButtonText;
+    }
+
+    .run-detail-sheet__context-bar > span,
+    .run-detail-sheet__context-swatch {
+      border: 1px solid CanvasText;
+    }
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .dialog.run-detail-sheet {
       animation: none;
+    }
+
+    .run-detail-sheet__context-chevron {
+      transition: none;
     }
   }
 }

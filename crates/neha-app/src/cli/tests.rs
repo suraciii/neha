@@ -4966,6 +4966,7 @@ fn cli_exposes_every_user_facing_command_call() {
             Search(_),
             MessageSend(_),
             RunShow { .. },
+            RunContext { .. },
             RunStop { .. },
             RunList(_),
             RunTrace(_),

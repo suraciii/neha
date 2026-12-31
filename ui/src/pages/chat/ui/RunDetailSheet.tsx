@@ -18,6 +18,7 @@ import type {
   ActionDetail,
   ApprovalCard,
   Commands,
+  RunContextBreakdown,
   RunItemDetailResult,
   RunTraceResult,
   StepReasoningDetail,
@@ -51,6 +52,7 @@ import RunStatusMark from "@/shared/ui/RunStatusMark";
 import { LoadingState } from "@/shared/ui/Spinner";
 import WebSources from "@/shared/ui/WebSources";
 import { ViewConversationButton } from "@/widgets/background-processes";
+import { runContext } from "../model/surface";
 import {
   actionErrorDetail,
   actionHeadline,
@@ -264,6 +266,7 @@ function usageLegendTone(key: string): string {
 
 export default function RunDetailSheet(props: RunDetailSheetProps) {
   const titleId = createUniqueId();
+  const contextPanelId = createUniqueId();
   const narrow = createNarrowViewport();
   const target = props.target;
   const actionTarget = target.kind === "action" ? target : null;
@@ -282,8 +285,12 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
       : undefined,
   );
   const [announcement, setAnnouncement] = createSignal("");
+  const [context, setContext] = createSignal<RunContextBreakdown | undefined>(undefined);
+  const [contextOpen, setContextOpen] = createSignal(false);
 
   let generation = 0;
+  let contextGeneration = 0;
+  let contextFor: string | null = null;
   let inflight: Promise<boolean> | null = null;
   let panel: HTMLDivElement | undefined;
   let backButton: HTMLButtonElement | undefined;
@@ -493,6 +500,35 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
   };
   const cwdText = () => props.trace.cwd?.trim() ?? "";
 
+  const contextReady = (): RunContextBreakdown | undefined => {
+    const value = context();
+    if (!value || !(value.used > 0) || !(value.limit > 0)) return undefined;
+    const parts = [value.fixed, value.memory, value.conversation, value.actions];
+    if (!parts.every((part) => typeof part === "number" && Number.isFinite(part) && part >= 0)) {
+      return undefined;
+    }
+    return value;
+  };
+  const contextPercent = (): number => {
+    const value = contextReady();
+    if (!value) return 0;
+    return Math.round((value.used / value.limit) * 100);
+  };
+  const contextParts = () => {
+    const value = contextReady();
+    if (!value) return [];
+    return [
+      { key: "fixed", label: t("runDetails.contextFixed"), value: value.fixed },
+      { key: "memory", label: t("runDetails.contextMemory"), value: value.memory },
+      {
+        key: "conversation",
+        label: t("runDetails.contextConversation"),
+        value: value.conversation,
+      },
+      { key: "actions", label: t("runDetails.contextActions"), value: value.actions },
+    ];
+  };
+
   const statsText = (): string => {
     const lines: string[] = [];
     const run = runInfo();
@@ -510,6 +546,17 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
     }
     const hit = cacheHit();
     if (hit !== null) lines.push(`${t("runDetails.cacheHit")}: ${percentLabel(hit)}%`);
+    const breakdown = contextReady();
+    if (breakdown) {
+      lines.push(
+        `${t("runDetails.contextTitle")}: ${contextPercent()}% (${compactTokens(breakdown.used)} / ${compactTokens(breakdown.limit)})`,
+      );
+      if (contextOpen()) {
+        for (const part of contextParts()) {
+          lines.push(`${part.label}: ${compactTokens(part.value)}`);
+        }
+      }
+    }
     const cwd = cwdText();
     if (cwd) lines.push(`${t("runDetails.workingDir")}: ${cwd}`);
     const cost = costInfo();
@@ -723,6 +770,34 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
     if (isSkill()) void loadFull();
     else void fetchDetail();
   }
+
+  async function loadContext(run: string) {
+    const gen = ++contextGeneration;
+    try {
+      const answer = await runContext(props.commands, run);
+      if (gen !== contextGeneration || props.run !== run) return;
+      if (answer.run !== run) return;
+      setContext(answer.context);
+    } catch {
+      if (gen === contextGeneration && props.run === run) setContext(undefined);
+    }
+  }
+
+  // Lazy context read: only the usage target asks the Space, once per Run.
+  createEffect(
+    () => props.run,
+    (run) => {
+      if (!usageTarget) return;
+      if (contextFor === run) return;
+      contextFor = run;
+      setContext(undefined);
+      setContextOpen(false);
+      void loadContext(run);
+    },
+  );
+  onCleanup(() => {
+    contextGeneration += 1;
+  });
 
   function stepBack(): boolean {
     if (full()) {
@@ -1522,6 +1597,78 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
                 </div>
               </Show>
             </div>
+          </Show>
+          <Show when={contextReady()}>
+            {(shown) => (
+              <section class="run-detail-sheet__context" data-run-context>
+                <button
+                  type="button"
+                  class="run-detail-sheet__context-toggle"
+                  aria-expanded={contextOpen() ? "true" : "false"}
+                  aria-controls={contextPanelId}
+                  onClick={() => setContextOpen((open) => !open)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter" || event.key === " ") {
+                      event.preventDefault();
+                      setContextOpen((open) => !open);
+                    }
+                  }}
+                >
+                  <span class="run-detail-sheet__context-title">
+                    {t("runDetails.contextTitle")}
+                  </span>{" "}
+                  <span class="run-detail-sheet__context-value">{contextPercent()}%</span>
+                  <Icon name="chevron-down" size="sm" class="run-detail-sheet__context-chevron" />
+                </button>
+                <div
+                  id={contextPanelId}
+                  class="run-detail-sheet__context-panel"
+                  hidden={!contextOpen()}
+                >
+                  <Show when={contextOpen()}>
+                    <div class="run-detail-sheet__context-head">
+                      <span class="run-detail-sheet__context-used">
+                        {t("runDetails.contextUsed", {
+                          used: compactTokens(shown().used),
+                          limit: compactTokens(shown().limit),
+                        })}
+                      </span>
+                      <div class="run-detail-sheet__context-bar" aria-hidden="true">
+                        <For each={contextParts()}>
+                          {(part) => (
+                            <span
+                              class={`run-detail-sheet__context-seg run-detail-sheet__context-seg--${part.key}`}
+                              data-context-seg={part.key}
+                              style={{ "--context-grow": String(part.value) }}
+                            />
+                          )}
+                        </For>
+                      </div>
+                    </div>
+                    <dl
+                      class="run-detail-sheet__context-parts"
+                      aria-label={t("runDetails.contextBreakdown")}
+                    >
+                      <For each={contextParts()}>
+                        {(part) => (
+                          <div class="run-detail-sheet__context-part">
+                            <dt>
+                              <span
+                                class={`run-detail-sheet__context-swatch run-detail-sheet__context-swatch--${part.key}`}
+                                data-context-swatch={part.key}
+                                aria-hidden="true"
+                              />
+                              {part.label}
+                            </dt>
+                            <dd>{compactTokens(part.value)}</dd>
+                          </div>
+                        )}
+                      </For>
+                    </dl>
+                  </Show>
+                </div>
+              </section>
+            )}
           </Show>
           <Show when={cwdText() !== "" || costInfo() !== null}>
             <dl class="run-detail-sheet__facts">

@@ -409,6 +409,8 @@ fn main() {
         neha::surface::ModelSetEnabled,
         neha::surface::ProviderProtocol,
         neha::surface::ActionDetail,
+        neha::surface::RunContextBreakdown,
+        neha::surface::RunContextResult,
         neha::surface::RunItemDetail,
         neha::surface::RunItemDetailResult,
         neha::surface::RunItemTarget,

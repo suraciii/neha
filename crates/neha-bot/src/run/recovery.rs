@@ -907,7 +907,7 @@ fn historical_refusal(
 /// The same rule the loop uses when it records a result: a successful action
 /// yields its output, and a failed one yields its reason with any extra output
 /// after it.
-fn action_result_text(action: &neha_record::state::ActionView) -> String {
+pub(crate) fn action_result_text(action: &neha_record::state::ActionView) -> String {
     match action.status {
         RecordedActionStatus::Succeeded => action.output.clone(),
         RecordedActionStatus::Failed

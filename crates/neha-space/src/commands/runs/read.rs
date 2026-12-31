@@ -41,20 +41,20 @@ const MAX_SUMMARY_ACTIONS: usize = 24;
 /// A Run resolved from one SQL snapshot. Terminal bodies always come from the
 /// projection; only active execution state is overlaid from Hot memory.
 #[derive(Clone)]
-enum ResolvedRun {
+pub(super) enum ResolvedRun {
     Hot(RunView),
     Projected(RunSnapshot),
 }
 
 impl ResolvedRun {
-    fn run(&self) -> &RunView {
+    pub(super) fn run(&self) -> &RunView {
         match self {
             Self::Hot(run) => run,
             Self::Projected(snapshot) => &snapshot.run,
         }
     }
 
-    fn metadata(&self) -> Option<&StoredRunMetadata> {
+    pub(super) fn metadata(&self) -> Option<&StoredRunMetadata> {
         match self {
             Self::Hot(_) => None,
             Self::Projected(snapshot) => snapshot.metadata.as_ref(),
@@ -658,7 +658,7 @@ fn ensure_resolved_readable(
     ensure_projected_readable(&state, account, run.run())
 }
 
-async fn resolve_run(
+pub(super) async fn resolve_run(
     context: &RunsEnv<'_>,
     account: &Account,
     run: Id,

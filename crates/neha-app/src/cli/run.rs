@@ -7,8 +7,8 @@ use clap::{ArgGroup, Subcommand};
 use neha::id::Id;
 use neha::record::RunStatus;
 use neha::surface::{
-    ActionDetail, CommandCall, RunItemDetail, RunItemDetailResult, RunItemTarget, RunList,
-    RunListItem, RunListResult, RunTrace, RunTraceResult, TraceAction, TraceDirection,
+    ActionDetail, CommandCall, RunContextResult, RunItemDetail, RunItemDetailResult, RunItemTarget,
+    RunList, RunListItem, RunListResult, RunTrace, RunTraceResult, TraceAction, TraceDirection,
     TraceReasoning, TraceStep,
 };
 use neha::usage::Usage;
@@ -73,6 +73,14 @@ pub(super) enum RunCommand {
     Plan {
         /// The run identifier.
         run: Id,
+    },
+    /// Show how one run's current context is composed.
+    Context {
+        /// The run identifier.
+        run: Id,
+        /// Print the answer as JSON.
+        #[arg(long)]
+        json: bool,
     },
 }
 
@@ -202,6 +210,16 @@ pub(super) async fn run(command: RunCommand) -> Result<()> {
                 client::command_typed(&credential, CommandCall::RunShow { run }).await?;
             let stdout = std::io::stdout();
             write_plan(&mut stdout.lock(), &result)?;
+        }
+        RunCommand::Context { run, json } => {
+            let result: RunContextResult =
+                client::command_typed(&credential, CommandCall::RunContext { run }).await?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&result)?);
+            } else {
+                let stdout = std::io::stdout();
+                write_context(&mut stdout.lock(), &result)?;
+            }
         }
     }
 
@@ -512,6 +530,34 @@ fn usage_total(usage: &Usage) -> u64 {
     .fold(0_u64, u64::saturating_add)
 }
 
+/// Prints one Run's current context composition the way `run context` reports it.
+fn write_context(out: &mut impl Write, result: &RunContextResult) -> Result<()> {
+    let Some(context) = &result.context else {
+        writeln!(out, "Run {}: context unavailable", result.run)?;
+        return Ok(());
+    };
+    let percent = if context.limit > 0 {
+        (u128::from(context.used) * 200 + u128::from(context.limit))
+            / (u128::from(context.limit) * 2)
+    } else {
+        0
+    };
+    writeln!(
+        out,
+        "Run {}: context {}% (used {} / limit {}) at step {}",
+        result.run, percent, context.used, context.limit, context.step
+    )?;
+    writeln!(out, "  Fixed instructions and tools: {}", context.fixed)?;
+    writeln!(out, "  Memory: {}", context.memory)?;
+    writeln!(
+        out,
+        "  Conversation and attachments: {}",
+        context.conversation
+    )?;
+    writeln!(out, "  Action results: {}", context.actions)?;
+    Ok(())
+}
+
 /// Prints one Run's human-readable trace.
 fn write_trace(out: &mut impl Write, trace: &Trace, raw: bool, reasoning: bool) -> Result<()> {
     let run = &trace.run;
@@ -676,8 +722,8 @@ mod tests {
 
     use super::super::{Cli, Top};
     use super::{
-        RunCommand, Trace, TraceAnswer, collect_trace, duration_text, write_list, write_plan,
-        write_trace,
+        RunCommand, Trace, TraceAnswer, collect_trace, duration_text, write_context, write_list,
+        write_plan, write_trace,
     };
 
     /// Parses a CLI command line.
@@ -1600,5 +1646,72 @@ mod tests {
             window_previews: Vec::new(),
             truncated: None,
         }
+    }
+
+    #[test]
+    fn run_context_parses_the_run_and_json_flag() {
+        let run = Id::new();
+        match parse(&["run", "context", &run.to_string()]) {
+            Top::Run {
+                command: RunCommand::Context { run: parsed, json },
+            } => {
+                assert_eq!(parsed, run);
+                assert!(!json);
+            }
+            _ => panic!("run context did not parse"),
+        }
+        match parse(&["run", "context", &run.to_string(), "--json"]) {
+            Top::Run {
+                command: RunCommand::Context { run: parsed, json },
+            } => {
+                assert_eq!(parsed, run);
+                assert!(json);
+            }
+            _ => panic!("run context --json did not parse"),
+        }
+    }
+
+    #[test]
+    fn run_context_prints_the_share_four_parts_and_step() {
+        let run = Id::new();
+        let result = neha::surface::RunContextResult {
+            run,
+            context: Some(neha::surface::RunContextBreakdown {
+                step: 3,
+                used: 53_760,
+                limit: 128_000,
+                fixed: 10_752,
+                memory: 5_376,
+                conversation: 29_568,
+                actions: 8_064,
+            }),
+        };
+        let mut shown = Vec::new();
+        write_context(&mut shown, &result).unwrap();
+        let shown = String::from_utf8(shown).unwrap();
+        assert!(
+            shown.contains(&format!("Run {run}: context 42%")),
+            "{shown}"
+        );
+        assert!(shown.contains("used 53760 / limit 128000"), "{shown}");
+        assert!(shown.contains("at step 3"), "{shown}");
+        assert!(
+            shown.contains("Fixed instructions and tools: 10752"),
+            "{shown}"
+        );
+        assert!(shown.contains("Memory: 5376"), "{shown}");
+        assert!(
+            shown.contains("Conversation and attachments: 29568"),
+            "{shown}"
+        );
+        assert!(shown.contains("Action results: 8064"), "{shown}");
+
+        let unavailable = neha::surface::RunContextResult { run, context: None };
+        let mut shown = Vec::new();
+        write_context(&mut shown, &unavailable).unwrap();
+        assert_eq!(
+            String::from_utf8(shown).unwrap(),
+            format!("Run {run}: context unavailable\n")
+        );
     }
 }
