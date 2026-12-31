@@ -852,4 +852,36 @@ describe("the Bot Library's row menus", () => {
     );
     expect(download.requests).toEqual(["/api/pages/pg1/download", "/api/pages/pg1/content?v=1"]);
   });
+
+  it("closes a Page and clears its history step when popstate never arrives", async () => {
+    const page = pageSummary({ id: "pg1", title: "Lesson" });
+    const command = vi.fn(async (name: string, args: { bot?: string }) => {
+      if (name === "page_library") return { bot: args.bot, pages: [page], files: [] };
+      if (name === "page_show") return pageOf({ id: "pg1", title: "Lesson", current_version: 3 });
+      throw new Error(`unexpected ${name}`);
+    });
+    const { view } = renderLibrary(bot, { command } as unknown as Commands);
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-library-page="pg1"]')).toBeTruthy(),
+    );
+    const row = view.container.querySelector<HTMLButtonElement>('[data-library-page="pg1"]');
+    if (!row) throw new Error("no Page row");
+    history.replaceState({ view: "bot-overview" }, "");
+    flush(() => fireEvent.click(row));
+    await waitFor(() => expect(view.getByRole("dialog", { name: "Lesson" })).toBeTruthy());
+    const back = vi.spyOn(window.history, "back").mockImplementation(() => {});
+    vi.useFakeTimers();
+    try {
+      flush(() => fireEvent.click(view.getByRole("button", { name: "Back" })));
+      expect(back).toHaveBeenCalledTimes(1);
+      expect(view.getByRole("dialog", { name: "Lesson" })).toBeTruthy();
+      await vi.advanceTimersByTimeAsync(300);
+      flush();
+      expect(view.queryByRole("dialog", { name: "Lesson" })).toBeNull();
+      expect((history.state as { libraryPage?: unknown } | null)?.libraryPage).toBeNull();
+    } finally {
+      vi.useRealTimers();
+      history.replaceState(null, "");
+    }
+  });
 });

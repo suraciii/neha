@@ -818,13 +818,14 @@ describe("PageViewer host bridge", () => {
     }
   });
 
-  it("swaps a Page link in place without closing the viewer", async () => {
+  it("swaps a Page link in place when the host opts in without closing the viewer", async () => {
     const restoreActivation = withUserActivation(true);
     try {
       const opened: ResolvedEntity[] = [];
       const h = bridgeView(
         async (id, kind) => ({ id, kind, title: "Other page", navigable: true }),
         opened,
+        { switchPageInPlace: true },
       );
       const frame = await waitFor(() => element<HTMLIFrameElement>(h.view.container, "iframe"));
       flush(() =>
@@ -840,6 +841,39 @@ describe("PageViewer host bridge", () => {
       );
       expect(h.onClose).not.toHaveBeenCalled();
       expect(h.view.queryByText("This link isn't available")).toBeNull();
+    } finally {
+      restoreActivation();
+    }
+  });
+
+  it("closes the viewer before opening another Page by default", async () => {
+    const restoreActivation = withUserActivation(true);
+    try {
+      let finishClose!: () => void;
+      const closing = new Promise<void>((resolve) => {
+        finishClose = resolve;
+      });
+      const opened: ResolvedEntity[] = [];
+      const h = bridgeView(
+        async (id, kind) => ({ id, kind, title: "Other page", navigable: true }),
+        opened,
+        { onClose: () => closing },
+      );
+      const frame = await waitFor(() => element<HTMLIFrameElement>(h.view.container, "iframe"));
+      flush(() =>
+        dispatchFromFrame(frame, {
+          neha: "page-open-link",
+          url: `neha:page/${ENTITY_ID}`,
+        }),
+      );
+      await waitFor(() => expect(h.onClose).toHaveBeenCalledTimes(1));
+      expect(opened).toEqual([]);
+      finishClose();
+      await waitFor(() =>
+        expect(opened).toEqual([
+          { id: ENTITY_ID, kind: "page", title: "Other page", navigable: true },
+        ]),
+      );
     } finally {
       restoreActivation();
     }
