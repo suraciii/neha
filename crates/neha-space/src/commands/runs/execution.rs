@@ -2242,6 +2242,122 @@ mod tests {
     }
 
     #[test]
+    fn a_clean_schedule_automation_offers_the_multi_computer_tools_but_a_watcher_does_not() {
+        use crate::commands::fixtures::{bot_view, private_chat, run_view};
+        use neha_record::entities::recorded_computer;
+        use neha_record::state::{SharedState, State, StateCollections as _};
+        use serde_json::json;
+
+        use super::offer_multi_computer_tools;
+
+        fn computer_argument(spec: &neha_loop::ToolSpec) -> Option<&serde_json::Value> {
+            spec.parameters.get("properties")?.get("computer")
+        }
+
+        fn build(trigger: serde_json::Value) -> (SharedState, Id, Id) {
+            let bot = bot_view();
+            let home = recorded_computer(
+                bot.computer,
+                bot.owner,
+                "hosted".to_owned(),
+                "/tmp/workspace".to_owned(),
+                "Space Computer".to_owned(),
+                neha::record::ComputerSharing::Shared,
+                false,
+                None,
+                None,
+                None,
+            )
+            .expect("the Hosted Home Computer");
+            let pluto = recorded_computer(
+                Id::new(),
+                bot.owner,
+                "local".to_owned(),
+                "/data".to_owned(),
+                "pluto".to_owned(),
+                neha::record::ComputerSharing::Shared,
+                false,
+                None,
+                None,
+                None,
+            )
+            .expect("the granted Local Computer");
+            let pluto_id = pluto.id;
+            let mut state = State::default();
+            state.computers.insert(home.id, home);
+            state.computer_order.push(bot.computer);
+            state.computers.insert(pluto_id, pluto);
+            state.computer_order.push(pluto_id);
+            state.insert_computer_grant((pluto_id, bot.id));
+            state.bots.insert(bot.id, bot.clone());
+            state.chats.insert(bot.chat, private_chat(&bot));
+            let work = Id::new();
+            let mut automation: neha_record::state::AutomationView =
+                serde_json::from_value(json!({
+                    "work": work,
+                    "bot": bot.id,
+                    "conversation": bot.chat,
+                    "creator": bot.owner,
+                    "name": "pluto disk check",
+                    "trigger": trigger,
+                    "prompt": "Check pluto's disks.",
+                    "time_zone": "UTC",
+                    "paused": false,
+                    "done": false,
+                    "next_due": null,
+                    "failures": 0,
+                    "seq": "1",
+                }))
+                .expect("the Automation view");
+            automation.prompt_author = Some(bot.owner);
+            state.automation.insert(work, automation);
+            let run = Id::new();
+            let mut view = run_view(None);
+            view.id = run;
+            view.bot = bot.id;
+            view.chat = bot.chat;
+            view.acting = bot.owner;
+            view.origin = neha::record::RunOrigin::Automation;
+            view.automation = Some(work);
+            view.automation_scheduled_at = Some(neha::time::Timestamp::UNIX_EPOCH);
+            view.quiet = false;
+            view.computer = Some(bot.computer);
+            state.runs.insert(run, view);
+            (SharedState::from_state(state), run, bot.id)
+        }
+
+        let (state, run, bot) = build(json!({"kind": "schedule", "every_seconds": 3600}));
+        let mut clean = offered();
+        offer_multi_computer_tools(&mut clean, &state, run, bot);
+        assert!(names(&clean).contains(&neha_loop::tools::LIST_COMPUTERS));
+        assert!(names(&clean).contains(&neha_loop::tools::TRANSFER_FILE));
+        let shell = clean
+            .tools
+            .iter()
+            .find(|tool| tool.name == neha_loop::tools::SHELL)
+            .expect("the shell tool");
+        assert!(
+            computer_argument(shell).is_some(),
+            "the clean Schedule Automation's shell accepts `computer`"
+        );
+
+        let (state, run, bot) =
+            build(json!({"kind": "watch", "command": "df -h", "every_seconds": 300}));
+        let mut watcher = offered();
+        offer_multi_computer_tools(&mut watcher, &state, run, bot);
+        assert!(!names(&watcher).contains(&neha_loop::tools::LIST_COMPUTERS));
+        let shell = watcher
+            .tools
+            .iter()
+            .find(|tool| tool.name == neha_loop::tools::SHELL)
+            .expect("the shell tool");
+        assert!(
+            computer_argument(shell).is_none(),
+            "a Watcher never receives the multi-Computer tool surface"
+        );
+    }
+
+    #[test]
     fn a_subagent_reads_the_canvas_but_is_never_offered_the_edit() {
         let mut tools = offered();
         offer_subagent_tools(

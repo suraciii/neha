@@ -1156,6 +1156,364 @@ fn a_grant_reaches_an_ssh_computer() {
     );
 }
 
+fn automation_view(
+    state: &mut State,
+    bot: &BotView,
+    conversation: Id,
+    creator: Id,
+    work: Id,
+    trigger: serde_json::Value,
+    prompt_author: Option<Id>,
+) {
+    let mut view: neha_record::state::AutomationView = serde_json::from_value(json!({
+        "work": work,
+        "bot": bot.id,
+        "conversation": conversation,
+        "creator": creator,
+        "name": "pluto disk check",
+        "trigger": trigger,
+        "prompt": "Check pluto's disks.",
+        "time_zone": "UTC",
+        "paused": false,
+        "done": false,
+        "next_due": null,
+        "failures": 0,
+        "seq": "1",
+    }))
+    .expect("an Automation view");
+    view.prompt_author = prompt_author;
+    state.automation.insert(work, view);
+}
+
+fn automation_run(
+    state: &mut State,
+    bot: &BotView,
+    work: Id,
+    chat: Id,
+    quiet: bool,
+    external_taint: Option<bool>,
+) -> RunView {
+    let mut view = run(state, bot, RunOrigin::Automation);
+    view.chat = chat;
+    view.automation = Some(work);
+    view.quiet = quiet;
+    view.external_taint = external_taint;
+    view.automation_scheduled_at = Some(neha::time::Timestamp::UNIX_EPOCH);
+    state.runs.insert(view.id, view.clone());
+    view
+}
+
+#[test]
+fn an_owner_schedule_automation_reaches_a_granted_local_computer() {
+    let mut state = State::default();
+    let owner = Id::new();
+    let home = computer(&mut state, owner, "Space Computer");
+    state.computers.get_mut(&home).unwrap().kind = "hosted".to_owned();
+    let pluto = computer(&mut state, owner, "pluto");
+    let bot = bot(&mut state, owner, home);
+    state.computer_grants.insert((pluto, bot.id));
+    let work = Id::new();
+    automation_view(
+        &mut state,
+        &bot,
+        bot.chat,
+        owner,
+        work,
+        json!({"kind": "schedule", "every_seconds": 3600}),
+        Some(owner),
+    );
+    let run = automation_run(&mut state, &bot, work, bot.chat, false, None);
+
+    assert_eq!(eligible_granted_computers(&state, &run, &bot), vec![pluto]);
+    assert_eq!(
+        resolve_run_computer_use(&state, &run, &bot, pluto),
+        Ok(ComputerUseKind::Granted)
+    );
+    assert_eq!(
+        resolve_named_computer(&state, &run, &bot, Some("pluto")),
+        Ok(pluto)
+    );
+    assert_eq!(
+        resolve_tool_target(&state, &run, &bot, &json!({"computer": "pluto"})),
+        Ok(pluto)
+    );
+}
+
+#[test]
+fn unattended_automations_keep_grants_off_and_get_an_actionable_refusal() {
+    struct Case {
+        label: &'static str,
+        trigger: serde_json::Value,
+        quiet: bool,
+        external_taint: Option<bool>,
+        shared: bool,
+        foreign_prompt_author: bool,
+    }
+    let cases = [
+        Case {
+            label: "Watcher",
+            trigger: json!({"kind": "watch", "command": "df -h", "every_seconds": 300}),
+            quiet: false,
+            external_taint: None,
+            shared: false,
+            foreign_prompt_author: false,
+        },
+        Case {
+            label: "quiet check",
+            trigger: json!({"kind": "schedule", "every_seconds": 3600}),
+            quiet: true,
+            external_taint: None,
+            shared: false,
+            foreign_prompt_author: false,
+        },
+        Case {
+            label: "Webhook",
+            trigger: json!({"kind": "webhook", "auth_mode": "bearer"}),
+            quiet: false,
+            external_taint: Some(true),
+            shared: false,
+            foreign_prompt_author: false,
+        },
+        Case {
+            label: "externally tainted Schedule",
+            trigger: json!({"kind": "schedule", "every_seconds": 3600}),
+            quiet: false,
+            external_taint: Some(true),
+            shared: false,
+            foreign_prompt_author: false,
+        },
+        Case {
+            label: "shared container Schedule",
+            trigger: json!({"kind": "schedule", "every_seconds": 3600}),
+            quiet: false,
+            external_taint: None,
+            shared: true,
+            foreign_prompt_author: false,
+        },
+        Case {
+            label: "Schedule whose prompt another User edited",
+            trigger: json!({"kind": "schedule", "every_seconds": 3600}),
+            quiet: false,
+            external_taint: None,
+            shared: false,
+            foreign_prompt_author: true,
+        },
+    ];
+    for case in cases {
+        let Case {
+            label,
+            trigger,
+            quiet,
+            external_taint,
+            shared,
+            foreign_prompt_author,
+        } = case;
+        let mut state = State::default();
+        let owner = Id::new();
+        let home = computer(&mut state, owner, "Space Computer");
+        state.computers.get_mut(&home).unwrap().kind = "hosted".to_owned();
+        let pluto = computer(&mut state, owner, "pluto");
+        let bot = bot(&mut state, owner, home);
+        state.computer_grants.insert((pluto, bot.id));
+        let conversation = if shared {
+            let group = group(&mut state, owner);
+            share_group(&mut state, group, Id::new());
+            group
+        } else {
+            bot.chat
+        };
+        let work = Id::new();
+        automation_view(
+            &mut state,
+            &bot,
+            conversation,
+            owner,
+            work,
+            trigger,
+            Some(if foreign_prompt_author {
+                Id::new()
+            } else {
+                owner
+            }),
+        );
+        let run = automation_run(&mut state, &bot, work, conversation, quiet, external_taint);
+
+        assert!(
+            eligible_granted_computers(&state, &run, &bot).is_empty(),
+            "{label} must not list granted Computers"
+        );
+        assert_eq!(
+            resolve_run_computer_use(&state, &run, &bot, pluto),
+            Err(ComputerUseError::RequiresPrivateAttendedChat),
+            "{label} must not reach a granted Computer"
+        );
+        let by_name = resolve_named_computer(&state, &run, &bot, Some("pluto"))
+            .expect_err("the unavailable name is refused");
+        assert!(
+            by_name.contains("pluto")
+                && by_name.contains("Home Computer")
+                && by_name.contains("Home")
+                && by_name.contains("Do not substitute the Bot's Home Computer")
+                && by_name.contains("clean Schedule")
+                && by_name.contains("moving a dedicated Bot onto \"pluto\""),
+            "{label} refusal must forbid substitution and name the target and next step: {by_name}"
+        );
+        assert!(
+            !by_name.contains("there is no Computer named") && !by_name.contains("instead"),
+            "{label} must not claim the existing Computer does not exist or offer it as a substitute: {by_name}"
+        );
+        let by_id = resolve_named_computer(&state, &run, &bot, Some(&pluto.to_string()))
+            .expect_err("the unavailable ID is refused");
+        assert!(
+            by_id.contains("Do not substitute the Bot's Home Computer")
+                && by_id.contains("clean Schedule")
+                && by_id.contains("moving a dedicated Bot onto \"pluto\""),
+            "{label} ID refusal must give the same actionable path: {by_id}"
+        );
+    }
+
+    // A Run acting for someone other than the Bot's owner cannot use the grant.
+    let mut state = State::default();
+    let owner = Id::new();
+    let home = computer(&mut state, owner, "Space Computer");
+    state.computers.get_mut(&home).unwrap().kind = "hosted".to_owned();
+    let pluto = computer(&mut state, owner, "pluto");
+    let bot = bot(&mut state, owner, home);
+    state.computer_grants.insert((pluto, bot.id));
+    let work = Id::new();
+    automation_view(
+        &mut state,
+        &bot,
+        bot.chat,
+        owner,
+        work,
+        json!({"kind": "schedule", "every_seconds": 3600}),
+        Some(owner),
+    );
+    let mut run = automation_run(&mut state, &bot, work, bot.chat, false, None);
+    run.acting = Id::new();
+    let refusal = resolve_named_computer(&state, &run, &bot, Some("pluto"))
+        .expect_err("a non-owner cannot use the Bot's grant");
+    assert!(
+        refusal.contains("there is no Computer named \"pluto\" available to this Run")
+            && refusal.contains(
+                "do not substitute the Bot's Home Computer \"Space Computer\" for it without asking the User"
+            )
+            && !refusal.contains("instead"),
+        "{refusal}"
+    );
+}
+
+#[test]
+fn computer_refusals_forbid_substitution_and_give_the_real_reason_and_next_step() {
+    // NotGranted: the owner's own Computer exists but the Bot has no grant.
+    let mut state = State::default();
+    let owner = Id::new();
+    let home = computer(&mut state, owner, "Home");
+    computer(&mut state, owner, "pluto");
+    let home_bot = bot(&mut state, owner, home);
+    let home_run = run(&mut state, &home_bot, RunOrigin::User);
+    let refusal = resolve_named_computer(&state, &home_run, &home_bot, Some("pluto"))
+        .expect_err("an ungranted Computer is refused");
+    assert!(
+        refusal.contains("this Bot has no grant for \"pluto\"")
+            && refusal.contains("Do not substitute the Bot's Home Computer \"Home\" for \"pluto\"")
+            && refusal
+                .contains("tell the User to grant \"pluto\" to this Bot or move this Bot there")
+            && !refusal.contains("instead"),
+        "{refusal}"
+    );
+
+    // NotBotOwner: the acting User owns a Computer, but not the Bot.
+    let other = Id::new();
+    let foreign_home = computer(&mut state, other, "Other Home");
+    let other_bot = bot(&mut state, owner, foreign_home);
+    let acting = Id::new();
+    computer(&mut state, acting, "acting-pluto");
+    let mut acting_run = run(&mut state, &other_bot, RunOrigin::User);
+    acting_run.acting = acting;
+    let refusal = resolve_named_computer(&state, &acting_run, &other_bot, Some("acting-pluto"))
+        .expect_err("a non-owner cannot use the Bot's grants");
+    assert!(
+        refusal.contains("only the Bot's owner may use its granted Computers")
+            && refusal.contains(
+                "Do not substitute the Bot's Home Computer \"Other Home\" for \"acting-pluto\""
+            )
+            && refusal.contains(
+                "ask the Bot's owner to run this from their own Chat or move the Bot there"
+            )
+            && !refusal.contains("instead"),
+        "{refusal}"
+    );
+
+    // NotComputerOwner: another User's Computer named by ID is not revealed
+    // as theirs, but the refusal still forbids substitution.
+    let stranger_pluto = computer(&mut state, Id::new(), "stranger-pluto");
+    let refusal = resolve_named_computer(
+        &state,
+        &home_run,
+        &home_bot,
+        Some(&stranger_pluto.to_string()),
+    )
+    .expect_err("another User's Computer is refused");
+    assert!(
+        refusal.contains("the Computer belongs to someone else")
+            && refusal.contains("Do not substitute the Bot's Home Computer \"Home\" for it")
+            && refusal.contains("ask the User to pick a Computer they own")
+            && !refusal.contains("instead"),
+        "{refusal}"
+    );
+
+    // NotGrantable: a Hosted Computer cannot be granted.
+    let hosted = computer(&mut state, owner, "Other Hosted");
+    state.computers.get_mut(&hosted).unwrap().kind = "hosted".to_owned();
+    let refusal = resolve_named_computer(&state, &home_run, &home_bot, Some("Other Hosted"))
+        .expect_err("a Hosted Computer cannot be granted");
+    assert!(
+        refusal.contains("only a Local Computer or an SSH Computer can be granted")
+            && refusal.contains(
+                "Do not substitute the Bot's Home Computer \"Home\" for \"Other Hosted\""
+            )
+            && refusal.contains("tell the User that the Bot must move to it to act there")
+            && !refusal.contains("instead"),
+        "{refusal}"
+    );
+
+    // An unknown ID is treated the same as an unknown name: no substitution
+    // without asking the User.
+    let refusal =
+        resolve_named_computer(&state, &home_run, &home_bot, Some(&Id::new().to_string()))
+            .expect_err("an unknown ID is refused");
+    assert!(
+        refusal.contains("that Computer does not exist")
+            && refusal.contains(
+                "Do not substitute the Bot's Home Computer \"Home\" for it without asking the User"
+            )
+            && !refusal.contains("instead"),
+        "{refusal}"
+    );
+}
+
+#[test]
+fn an_unknown_or_foreign_computer_name_still_claims_no_such_computer() {
+    let mut state = State::default();
+    let owner = Id::new();
+    let home = computer(&mut state, owner, "Home");
+    let bot = bot(&mut state, owner, home);
+    let run = run(&mut state, &bot, RunOrigin::User);
+    let _foreign = computer(&mut state, Id::new(), "secret-box");
+
+    assert_eq!(
+        resolve_named_computer(&state, &run, &bot, Some("ghost")).unwrap_err(),
+        "there is no Computer named \"ghost\" available to this Run; do not substitute the Bot's Home Computer \"Home\" for it without asking the User"
+    );
+    assert_eq!(
+        resolve_named_computer(&state, &run, &bot, Some("secret-box")).unwrap_err(),
+        "there is no Computer named \"secret-box\" available to this Run; do not substitute the Bot's Home Computer \"Home\" for it without asking the User",
+        "another User's Computer name is never confirmed"
+    );
+}
+
 #[test]
 fn outside_taint_reads_subagent_deliveries_detail_reads_and_watcher_triggers() {
     let mut state = State::default();
