@@ -666,6 +666,13 @@ pub(super) async fn bot_bearer(
             )
         })?
     };
+    if token.space_id != server.space_id {
+        return Err(ApiError::new(
+            StatusCode::UNAUTHORIZED,
+            ErrorCode::Unauthorized,
+            "the Bot run token is not valid",
+        ));
+    }
     if !server.delegated_member_active(token.acting).await? {
         return Err(ApiError::new(
             StatusCode::UNAUTHORIZED,

@@ -1464,6 +1464,15 @@ impl Recorder for RunRecorder<'_, '_> {
             ));
         }
         if neha_loop::tools::is_task(&call.tool) {
+            if matches!(
+                call.tool.as_str(),
+                neha_loop::tools::TASK_ATTACH | neha_loop::tools::TASK_SET_STATE
+            ) && let Some(wait) = self
+                .cross_container_write_wait(step, call, action, skipped, handoff)
+                .await?
+            {
+                return Ok(wait);
+            }
             return Ok(neha_loop::Authorization::Allow(
                 neha_loop::Dispatched::default(),
             ));
@@ -1931,8 +1940,19 @@ impl Recorder for RunRecorder<'_, '_> {
             if approval.server.is_none()
                 && (call.tool == neha::tool::WEB_FETCH
                     || approval.tool == neha::tool::WEB_FETCH
-                    || neha_loop::tools::is_self_container(&call.tool))
+                    || neha_loop::tools::is_self_container(&call.tool)
+                    || neha_loop::tools::is_task(&call.tool))
             {
+                if is_cross_container_write_tool(&call.tool)
+                    && !(approval.decided == Some(true)
+                        && approval.tool == call.tool
+                        && approval.arguments == call.arguments)
+                {
+                    return Ok(neha_loop::Authorization::Refuse(
+                        "the approval does not match this cross-container write, so it was not run"
+                            .to_owned(),
+                    ));
+                }
                 return allow_for_approval(&approval, call, neha_loop::Dispatched::default());
             }
             // The answer was given for one Computer. A grant the owner revoked
@@ -2661,6 +2681,14 @@ impl Recorder for RunRecorder<'_, '_> {
         skipped: &[neha::record::SkippedCall],
         handoff: bool,
     ) -> Result<neha_loop::Authorization, LoopError> {
+        if call.tool == neha_loop::tools::CANVAS_EDIT {
+            return Ok(self
+                .cross_container_write_wait(step, call, action, skipped, handoff)
+                .await?
+                .unwrap_or(neha_loop::Authorization::Allow(
+                    neha_loop::Dispatched::default(),
+                )));
+        }
         if !self.external_taint
             || !matches!(
                 call.tool.as_str(),
@@ -3382,6 +3410,17 @@ impl Recorder for RunRecorder<'_, '_> {
             messages: projection,
         }))
     }
+}
+
+/// Whether a built-in tool is one of the cross-container tracking writes.
+fn is_cross_container_write_tool(tool: &str) -> bool {
+    matches!(
+        tool,
+        neha_loop::tools::CREATE_TASK
+            | neha_loop::tools::TASK_ATTACH
+            | neha_loop::tools::TASK_SET_STATE
+            | neha_loop::tools::CANVAS_EDIT
+    )
 }
 
 /// Returns the projected deliveries whose current anchor Message still puts

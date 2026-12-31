@@ -2748,7 +2748,8 @@ async fn a_primary_bot_loads_space_tools_on_demand_without_reordering() {
     let system = requests[0]["messages"][0]["content"].as_str().unwrap();
     let group_line = format!(
         "- neha ({} tools): {}",
-        neha_loop::tools::SPACE_MANAGEMENT_NAMES.len() + 1,
+        // present_action plus the three cross-container tracking writes.
+        neha_loop::tools::SPACE_MANAGEMENT_NAMES.len() + 4,
         neha_bot::run::journal::NEHA_GROUP_SUMMARY,
     );
     assert_eq!(

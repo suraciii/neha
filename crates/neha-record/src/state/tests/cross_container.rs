@@ -1,10 +1,12 @@
 use super::*;
 
 use crate::state::{
-    AutomationView, BoardView, BotView, CONTAINER_CLOSED_REFUSAL, CROSS_CONTAINER_GROUP_GUIDANCE,
-    ChatView, GroupView, NO_SUCH_READABLE_CONTAINER, RunView, SHARED_CROSS_CONTAINER_REFUSAL,
-    SOLO_CROSS_CONTAINER_REFUSAL, State, cross_container_read_allowed,
-    resolve_readable_target_container,
+    ARCHIVED_CONTAINER_WRITE_REFUSAL, AutomationView, BoardView, BotView, CONTAINER_CLOSED_REFUSAL,
+    CONTAINER_WRITE_REFUSAL, CROSS_CONTAINER_GROUP_GUIDANCE, CROSS_CONTAINER_WRITE_GROUP_GUIDANCE,
+    ChatView, GroupView, NO_SUCH_READABLE_CONTAINER, POST_ROLE_REQUIRED_REFUSAL, RunView,
+    SHARED_CROSS_CONTAINER_REFUSAL, SOLO_CROSS_CONTAINER_REFUSAL, State, WritableTarget,
+    can_post_target, cross_container_read_allowed, cross_container_write_allowed,
+    resolve_readable_target_container, resolve_writable_target_container,
 };
 use neha::record::{
     AutomationSchedule, AutomationTrigger, AutomationWatch, AutomationWebhook, BotAccess,
@@ -769,5 +771,367 @@ fn an_active_schedule_enforces_live_external_taint_and_fails_closed_on_cold_evid
     assert_eq!(
         resolve_readable_target_container(&fixture.state, &clean, Some(fixture.group), false),
         Err(NO_SUCH_READABLE_CONTAINER)
+    );
+}
+
+#[test]
+fn a_1to1_chat_writes_owner_containers_only_for_an_attended_owner_run() {
+    let mut fixture = space();
+    let state = &fixture.state;
+    assert!(cross_container_write_allowed(
+        state,
+        fixture.bot,
+        fixture.owner,
+        fixture.chat,
+        &fixture.run
+    ));
+    assert_eq!(
+        resolve_writable_target_container(state, &fixture.run, None),
+        Err(CROSS_CONTAINER_WRITE_GROUP_GUIDANCE)
+    );
+    assert_eq!(
+        resolve_writable_target_container(state, &fixture.run, Some(fixture.owner_private)),
+        Ok(WritableTarget {
+            container: fixture.owner_private,
+            cross_container: true,
+            is_shared: false,
+        })
+    );
+    // The shared Group gives the Bot only Read, so the write requires Post.
+    assert_eq!(
+        resolve_writable_target_container(state, &fixture.run, Some(fixture.group)),
+        Err(POST_ROLE_REQUIRED_REFUSAL)
+    );
+    assert_eq!(
+        resolve_writable_target_container(state, &fixture.run, Some(fixture.board)),
+        Err(POST_ROLE_REQUIRED_REFUSAL)
+    );
+    assert_eq!(
+        resolve_writable_target_container(state, &fixture.run, Some(fixture.archived)),
+        Err(ARCHIVED_CONTAINER_WRITE_REFUSAL)
+    );
+    assert_eq!(
+        resolve_writable_target_container(state, &fixture.run, Some(Id::new())),
+        Err(NO_SUCH_READABLE_CONTAINER)
+    );
+    assert_eq!(
+        resolve_writable_target_container(state, &fixture.run, Some(fixture.bob_group)),
+        Err(POST_ROLE_REQUIRED_REFUSAL),
+        "the Bot's Read role refuses the write even when the acting User may read"
+    );
+    let opaque = Id::new();
+    fixture.state.groups.insert(
+        opaque,
+        group_view(
+            opaque,
+            fixture.bob,
+            vec![grant(GroupMemberRef::Bot { id: fixture.bot }, "post")],
+            false,
+        ),
+    );
+    assert_eq!(
+        resolve_writable_target_container(&fixture.state, &fixture.run, Some(opaque)),
+        Err(NO_SUCH_READABLE_CONTAINER),
+        "a Group the acting User cannot read stays opaque"
+    );
+
+    // A shared Group where the Bot posts still needs the acting User's Post.
+    let read_only_user = Id::new();
+    fixture.state.groups.insert(
+        read_only_user,
+        group_view(
+            read_only_user,
+            fixture.bob,
+            vec![
+                grant(GroupMemberRef::Bot { id: fixture.bot }, "post"),
+                grant(GroupMemberRef::User { id: fixture.owner }, "read"),
+            ],
+            false,
+        ),
+    );
+    assert_eq!(
+        resolve_writable_target_container(&fixture.state, &fixture.run, Some(read_only_user)),
+        Err(POST_ROLE_REQUIRED_REFUSAL)
+    );
+
+    // Post on both sides resolves a shared target with its shared flag.
+    let writable_shared = Id::new();
+    fixture.state.groups.insert(
+        writable_shared,
+        group_view(
+            writable_shared,
+            fixture.owner,
+            vec![
+                grant(GroupMemberRef::Bot { id: fixture.bot }, "post"),
+                grant(GroupMemberRef::User { id: fixture.owner }, "manage"),
+                grant(GroupMemberRef::User { id: fixture.bob }, "read"),
+            ],
+            false,
+        ),
+    );
+    assert_eq!(
+        resolve_writable_target_container(&fixture.state, &fixture.run, Some(writable_shared)),
+        Ok(WritableTarget {
+            container: writable_shared,
+            cross_container: true,
+            is_shared: true,
+        })
+    );
+    let writable_board = Id::new();
+    fixture.state.boards.insert(
+        writable_board,
+        board_view(
+            writable_board,
+            fixture.owner,
+            vec![
+                grant(GroupMemberRef::Bot { id: fixture.bot }, "post"),
+                grant(GroupMemberRef::User { id: fixture.owner }, "manage"),
+            ],
+            false,
+        ),
+    );
+    assert_eq!(
+        resolve_writable_target_container(&fixture.state, &fixture.run, Some(writable_board)),
+        Ok(WritableTarget {
+            container: writable_board,
+            cross_container: true,
+            is_shared: false,
+        })
+    );
+    assert!(can_post_target(
+        &fixture.state,
+        writable_shared,
+        fixture.bot,
+        fixture.owner
+    ));
+}
+
+#[test]
+fn cross_container_write_refuses_automation_wakes_subagents_unattended_and_shared_bot_use() {
+    let mut fixture = space();
+    let target = fixture.owner_private;
+    for run in [
+        {
+            let mut unattended = fixture.run.clone();
+            unattended.origin_attended = false;
+            unattended
+        },
+        {
+            let mut quiet = fixture.run.clone();
+            quiet.quiet = true;
+            quiet
+        },
+        {
+            let mut subagent = fixture.run.clone();
+            subagent.subagent = Some(Id::new());
+            subagent
+        },
+        run_view(
+            Id::new(),
+            fixture.chat,
+            fixture.bot,
+            fixture.owner,
+            RunOrigin::Automation,
+            true,
+        ),
+        run_view(
+            Id::new(),
+            fixture.chat,
+            fixture.bot,
+            fixture.owner,
+            RunOrigin::ProcessEvent,
+            true,
+        ),
+        run_view(
+            Id::new(),
+            fixture.chat,
+            fixture.bot,
+            fixture.owner,
+            RunOrigin::SubagentDelivery,
+            true,
+        ),
+    ] {
+        assert!(!cross_container_write_allowed(
+            &fixture.state,
+            fixture.bot,
+            fixture.owner,
+            fixture.chat,
+            &run
+        ));
+        assert_eq!(
+            resolve_writable_target_container(&fixture.state, &run, Some(target)),
+            Err(NO_SUCH_READABLE_CONTAINER)
+        );
+    }
+
+    // The shared Bot used by Bob in Bob's own 1:1 Chat may read Bob's
+    // intersection but never writes another container.
+    let bob_chat = Id::new();
+    fixture
+        .state
+        .chats
+        .insert(bob_chat, chat_view(bob_chat, fixture.bob, fixture.bot));
+    let bob_run = run_view(
+        Id::new(),
+        bob_chat,
+        fixture.bot,
+        fixture.bob,
+        RunOrigin::User,
+        true,
+    );
+    assert!(cross_container_read_allowed(
+        &fixture.state,
+        fixture.bot,
+        fixture.bob,
+        bob_chat,
+        &bob_run
+    ));
+    assert!(!cross_container_write_allowed(
+        &fixture.state,
+        fixture.bot,
+        fixture.bob,
+        bob_chat,
+        &bob_run
+    ));
+    assert_eq!(
+        resolve_writable_target_container(&fixture.state, &bob_run, Some(fixture.bob_group)),
+        Err(NO_SUCH_READABLE_CONTAINER)
+    );
+
+    // The Primary Bot reaches the owner's containers it has not joined.
+    let primary = fixture.state.primary_bots[&fixture.owner];
+    let primary_chat = Id::new();
+    fixture.state.chats.insert(
+        primary_chat,
+        chat_view(primary_chat, fixture.owner, primary),
+    );
+    let primary_run = run_view(
+        Id::new(),
+        primary_chat,
+        primary,
+        fixture.owner,
+        RunOrigin::User,
+        true,
+    );
+    assert!(cross_container_write_allowed(
+        &fixture.state,
+        primary,
+        fixture.owner,
+        primary_chat,
+        &primary_run
+    ));
+    assert_eq!(
+        resolve_writable_target_container(
+            &fixture.state,
+            &primary_run,
+            Some(fixture.owner_private)
+        ),
+        Ok(WritableTarget {
+            container: fixture.owner_private,
+            cross_container: true,
+            is_shared: false,
+        })
+    );
+}
+
+#[test]
+fn threaded_writes_stay_in_their_own_container_and_refuse_crossing() {
+    let mut fixture = space();
+    let solo = Id::new();
+    fixture.state.groups.insert(
+        solo,
+        group_view(
+            solo,
+            fixture.owner,
+            vec![
+                grant(GroupMemberRef::Bot { id: fixture.bot }, "post"),
+                grant(GroupMemberRef::User { id: fixture.owner }, "manage"),
+            ],
+            false,
+        ),
+    );
+    let shared = fixture.group;
+    for member in &mut fixture.state.groups.get_mut(&shared).unwrap().members {
+        if member.member == (GroupMemberRef::Bot { id: fixture.bot }) {
+            member.role = neha::record::GroupRole::Post;
+        }
+    }
+    let shared_run = run_view(
+        Id::new(),
+        shared,
+        fixture.bot,
+        fixture.owner,
+        RunOrigin::User,
+        true,
+    );
+    assert_eq!(
+        resolve_writable_target_container(&fixture.state, &shared_run, None),
+        Ok(WritableTarget {
+            container: shared,
+            cross_container: false,
+            is_shared: true,
+        })
+    );
+    assert_eq!(
+        resolve_writable_target_container(&fixture.state, &shared_run, Some(shared)),
+        Ok(WritableTarget {
+            container: shared,
+            cross_container: false,
+            is_shared: true,
+        })
+    );
+    assert_eq!(
+        resolve_writable_target_container(&fixture.state, &shared_run, Some(solo)),
+        Err(SHARED_CROSS_CONTAINER_REFUSAL)
+    );
+
+    let solo_run = run_view(
+        Id::new(),
+        solo,
+        fixture.bot,
+        fixture.owner,
+        RunOrigin::User,
+        true,
+    );
+    assert_eq!(
+        resolve_writable_target_container(&fixture.state, &solo_run, Some(shared)),
+        Err(SOLO_CROSS_CONTAINER_REFUSAL)
+    );
+    assert_eq!(
+        resolve_writable_target_container(&fixture.state, &solo_run, None),
+        Ok(WritableTarget {
+            container: solo,
+            cross_container: false,
+            is_shared: false,
+        })
+    );
+
+    // A Read-only Bot or an archived container refuses the current write.
+    let mut read_only = fixture.state.groups[&shared].clone();
+    for member in &mut read_only.members {
+        if member.member == (GroupMemberRef::Bot { id: fixture.bot }) {
+            member.role = neha::record::GroupRole::Read;
+        }
+    }
+    fixture.state.groups.insert(shared, read_only);
+    assert_eq!(
+        resolve_writable_target_container(&fixture.state, &shared_run, None),
+        Err(CONTAINER_WRITE_REFUSAL)
+    );
+    fixture.state.groups.insert(
+        solo,
+        group_view(
+            solo,
+            fixture.owner,
+            vec![
+                grant(GroupMemberRef::Bot { id: fixture.bot }, "post"),
+                grant(GroupMemberRef::User { id: fixture.owner }, "manage"),
+            ],
+            true,
+        ),
+    );
+    assert_eq!(
+        resolve_writable_target_container(&fixture.state, &solo_run, Some(solo)),
+        Err(CONTAINER_WRITE_REFUSAL)
     );
 }

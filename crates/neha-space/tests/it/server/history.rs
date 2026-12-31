@@ -536,6 +536,8 @@ async fn a_library_search_finds_the_bots_own_pages_and_files_without_an_approval
         run,
         acting,
         expires: std::time::Instant::now() + std::time::Duration::from_secs(60),
+        space_id: String::new(),
+        hard_expires: None,
     });
     let client = crate::server::http_client().clone();
     let saved: Value = client

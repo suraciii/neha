@@ -33,6 +33,7 @@ impl TaskSpace {
         };
         let (scout, helper, outsider, group, board) =
             (Id::new(), Id::new(), Id::new(), Id::new(), Id::new());
+        let primary = Id::new();
         let by = Author::User(owner.id);
         let mut drafts = vec![EventDraft::new(
             EventKind::UserJoined,
@@ -51,6 +52,21 @@ impl TaskSpace {
                 EventKind::BotCreated,
                 by,
                 json!({"bot": bot, "owner": owner.id, "name": name, "computer": computer,
+                       "chat": Id::new()}),
+            ));
+        }
+        {
+            let computer = Id::new();
+            drafts.push(EventDraft::new(
+                EventKind::ComputerCreated,
+                by,
+                json!({"computer": computer, "owner": owner.id, "kind": "hosted",
+                       "workspace": "/tmp/workspace"}),
+            ));
+            drafts.push(EventDraft::new(
+                EventKind::BotCreated,
+                by,
+                json!({"bot": primary, "owner": owner.id, "name": "Neha", "computer": computer,
                        "chat": Id::new()}),
             ));
         }
@@ -80,6 +96,12 @@ impl TaskSpace {
         space
             .record(Id::new(), "board-tasks:seed", drafts, json!({}))
             .await;
+        space
+            .state
+            .write()
+            .unwrap()
+            .primary_bots
+            .insert(owner.id, primary);
         Self {
             space,
             owner,
@@ -1131,6 +1153,10 @@ async fn draft_tasks_never_auto_claim_and_support_start_run_attach_set_state_and
         scope.write(),
         scope.board_run(run_id),
         scope.group,
+        Id::new(),
+        None,
+        None,
+        false,
         Some("Caching strategy".to_owned()),
         None,
         vec!["perf".to_owned()],
@@ -1150,6 +1176,10 @@ async fn draft_tasks_never_auto_claim_and_support_start_run_attach_set_state_and
         scope.write(),
         scope.board_run(run_id),
         scope.group,
+        Id::new(),
+        None,
+        None,
+        false,
         Some("Duplicate".to_owned()),
         None,
         Vec::new(),
@@ -1168,6 +1198,8 @@ async fn draft_tasks_never_auto_claim_and_support_start_run_attach_set_state_and
         scope.write(),
         scope.board_run(run_id),
         scope.group,
+        Id::new(),
+        false,
         attached_view.task,
         neha::record::TaskState::Ready,
         Some("Caching rollout".to_owned()),
@@ -1233,6 +1265,10 @@ async fn draft_tasks_never_auto_claim_and_support_start_run_attach_set_state_and
         scope.write(),
         scope.board_run(direct_ready_run),
         scope.group,
+        Id::new(),
+        None,
+        None,
+        false,
         Some("Ship login fix".to_owned()),
         Some(neha::record::TaskState::Ready),
         Vec::new(),
@@ -1268,6 +1304,8 @@ async fn draft_tasks_never_auto_claim_and_support_start_run_attach_set_state_and
         scope.write(),
         scope.board_run(direct_ready_run),
         scope.group,
+        Id::new(),
+        false,
         other_thread_task.task,
         neha::record::TaskState::Ready,
         None,
@@ -1318,6 +1356,10 @@ async fn draft_tasks_never_auto_claim_and_support_start_run_attach_set_state_and
         scope.write(),
         scope.board_run(handoff_run),
         scope.group,
+        Id::new(),
+        None,
+        None,
+        false,
         Some("Helper work".to_owned()),
         Some(neha::record::TaskState::Ready),
         Vec::new(),
@@ -1337,6 +1379,8 @@ async fn draft_tasks_never_auto_claim_and_support_start_run_attach_set_state_and
             scope.write(),
             scope.board_run(claiming_run),
             scope.group,
+            Id::new(),
+            false,
             attached_view.task,
             neha::record::TaskState::Draft,
             None,
@@ -1918,6 +1962,10 @@ async fn revoking_board_bot_stops_active_run_releases_bound_task_and_blocks_bot_
         scope.write(),
         scope.board_run(active_group_run),
         scope.board,
+        Id::new(),
+        None,
+        None,
+        false,
         Some("Blocked attach".to_owned()),
         Some(neha::record::TaskState::Draft),
         Vec::new(),
@@ -1932,6 +1980,8 @@ async fn revoking_board_bot_stops_active_run_releases_bound_task_and_blocks_bot_
         scope.write(),
         scope.board_run(active_group_run),
         scope.board,
+        Id::new(),
+        false,
         task_id,
         neha::record::TaskState::Draft,
         None,
@@ -2011,6 +2061,8 @@ async fn bot_set_state_in_two_bot_plain_group_self_assigns_or_delegates() {
         scope.write(),
         scope.board_run(self_run),
         scope.group,
+        Id::new(),
+        false,
         self_task.task,
         neha::record::TaskState::Ready,
         None,
@@ -2049,6 +2101,8 @@ async fn bot_set_state_in_two_bot_plain_group_self_assigns_or_delegates() {
         scope.write(),
         scope.board_run(self_run),
         scope.group,
+        Id::new(),
+        false,
         delegate_task.task,
         neha::record::TaskState::Ready,
         Some("Docs pass".to_owned()),
@@ -3022,6 +3076,8 @@ mod honest_lifecycle {
             scope.write(),
             scope.board_run(run),
             scope.group,
+            Id::new(),
+            false,
             bot_task,
             neha::record::TaskState::Ready,
             None,
@@ -3252,6 +3308,8 @@ mod honest_lifecycle {
                 scope.write(),
                 scope.board_run(run),
                 scope.group,
+                Id::new(),
+                false,
                 draft,
                 target,
                 None,
@@ -3286,6 +3344,8 @@ mod honest_lifecycle {
             scope.write(),
             scope.board_run(run),
             scope.group,
+            Id::new(),
+            false,
             completed_task,
             neha::record::TaskState::Blocked,
             None,
@@ -3325,6 +3385,8 @@ mod honest_lifecycle {
             scope.write(),
             scope.board_run(run),
             scope.group,
+            Id::new(),
+            false,
             failed_task,
             neha::record::TaskState::Blocked,
             None,
@@ -3395,6 +3457,8 @@ mod honest_lifecycle {
             scope.write(),
             scope.board_run(run),
             scope.group,
+            Id::new(),
+            false,
             dep_blocked,
             neha::record::TaskState::Ready,
             None,

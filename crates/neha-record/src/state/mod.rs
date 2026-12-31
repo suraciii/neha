@@ -142,9 +142,12 @@ pub mod cold_read;
 pub mod cross_container;
 pub use chats::format_message_text;
 pub use cross_container::{
-    CONTAINER_CLOSED_REFUSAL, CROSS_CONTAINER_GROUP_GUIDANCE, NO_SUCH_READABLE_CONTAINER,
-    SHARED_CROSS_CONTAINER_REFUSAL, SOLO_CROSS_CONTAINER_REFUSAL, cross_container_read_allowed,
-    resolve_readable_target_container,
+    ARCHIVED_CONTAINER_WRITE_REFUSAL, CONTAINER_CLOSED_REFUSAL, CONTAINER_WRITE_REFUSAL,
+    CROSS_CONTAINER_GROUP_GUIDANCE, CROSS_CONTAINER_WRITE_APPROVAL_REQUIRED,
+    CROSS_CONTAINER_WRITE_GROUP_GUIDANCE, NO_SUCH_READABLE_CONTAINER, POST_ROLE_REQUIRED_REFUSAL,
+    SHARED_CROSS_CONTAINER_REFUSAL, SOLO_CROSS_CONTAINER_REFUSAL, WritableTarget, can_post_target,
+    cross_container_read_allowed, cross_container_write_allowed, resolve_readable_target_container,
+    resolve_writable_target_container,
 };
 pub mod automation;
 pub mod computers;
@@ -749,6 +752,10 @@ pub struct BotToken {
     pub acting: Id,
     /// The Subagent the token belongs to, when the Run is one.
     pub subagent: Option<Id>,
+    /// The Space this token is bound to as its audience (RFC 8707).
+    pub space_id: String,
+    /// When the token stops being accepted regardless of sliding renewal.
+    pub hard_expires: Option<Instant>,
     /// When the token stops being accepted.
     pub expires: Instant,
 }

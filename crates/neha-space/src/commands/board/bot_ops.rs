@@ -23,10 +23,57 @@ fn require_bot_can_post(
     if !state
         .bot_container_role(group, bot)
         .is_some_and(|role| role.includes(neha::record::GroupRole::Post))
+        && !state.manages_space(bot, acting)
     {
         return Err(ApiError::forbidden("the Bot cannot post in the Group"));
     }
     Ok(())
+}
+
+/// Checks the one-time approval a cross-container Task write needs.
+///
+/// Returns whether a matching shared-target card authorizes the write. A
+/// shared target always needs a matching allowed card; a tainted solo target
+/// needs a matching card when one exists, while an Auto review Allow leaves no
+/// card. A missing shared card fails closed.
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn task_write_approval(
+    store: &neha_record_sql::store::ProjectedStore,
+    run: Id,
+    action: Id,
+    tool: &str,
+    expected: &neha_loop::tools::TaskCall,
+    cross_container: bool,
+    is_shared: bool,
+    external_taint: bool,
+) -> Result<bool, ApiError> {
+    if !cross_container {
+        return Ok(false);
+    }
+    let approval = store
+        .reader()
+        .approval_for_action(run, action)
+        .await
+        .map_err(store_error)?;
+    let matching = approval.as_ref().is_some_and(|view| {
+        view.decided == Some(true)
+            && view.tool == tool
+            && neha_loop::tools::parse(tool, &view.arguments.to_string())
+                == Ok(neha_loop::tools::Call::Space(
+                    neha_loop::tools::SpaceCall::Task(expected.clone()),
+                ))
+    });
+    if is_shared && !matching {
+        return Err(ApiError::forbidden(
+            neha_record::state::CROSS_CONTAINER_WRITE_APPROVAL_REQUIRED,
+        ));
+    }
+    if external_taint && approval.is_some() && !matching {
+        return Err(ApiError::forbidden(
+            neha_record::state::CROSS_CONTAINER_WRITE_APPROVAL_REQUIRED,
+        ));
+    }
+    Ok(is_shared && matching)
 }
 
 /// How a Bot's Task write identifies and formats its result.
@@ -632,6 +679,10 @@ pub(crate) async fn attach_from_bot(
     write: BoardWrite<'_>,
     run: BoardRun,
     group: Id,
+    action: Id,
+    explicit_thread: Option<Id>,
+    source_chat: Option<Id>,
+    approved_for_shared: bool,
     title: Option<String>,
     initial_state: Option<TaskState>,
     tags: Vec<String>,
@@ -647,29 +698,73 @@ pub(crate) async fn attach_from_bot(
     } = write;
     let BoardRun { bot, run, acting } = run;
     let title = tasks::normalize_optional_title(title)?;
+    let requested_state = initial_state;
     let initial_state = tasks::check_backlog_state(initial_state)?.unwrap_or(TaskState::Draft);
     let _group_lock = groups.lock_many(&[group]).await;
     let gate = runs.gate(bot).await;
-    let (thread_root, run_message, run_chat, external_taint) = {
+    let (thread_root, run_message, run_chat, external_taint, cross_container, is_shared) = {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
         let view = state
             .runs
             .get(&run)
             .filter(|run| run.status.is_active())
             .ok_or_else(|| ApiError::conflict("the Run already ended"))?;
+        let writable =
+            neha_record::state::resolve_writable_target_container(&state, view, Some(group))
+                .map_err(ApiError::forbidden)?;
+        if writable.cross_container && writable.is_shared && !approved_for_shared {
+            return Err(ApiError::forbidden(
+                neha_record::state::CROSS_CONTAINER_WRITE_APPROVAL_REQUIRED,
+            ));
+        }
         require_bot_can_post(&state, group, bot, acting)?;
-        let thread_root = view.thread_id.ok_or_else(|| {
-            ApiError::invalid_argument(
-                "task_attach can only be called inside a Group or Board Thread",
-            )
-        })?;
+        let thread_root = if writable.cross_container {
+            explicit_thread.ok_or_else(|| {
+                ApiError::invalid_argument(
+                    "In a 1:1 Chat, task_attach needs both `group` and `thread`.",
+                )
+            })?
+        } else {
+            view.thread_id.ok_or_else(|| {
+                ApiError::invalid_argument(
+                    "task_attach can only be called inside a Group or Board Thread",
+                )
+            })?
+        };
         (
             thread_root,
             view.message,
             view.chat,
             neha_record::state::taint::run_external_tainted_hot(&state, run),
+            writable.cross_container,
+            writable.is_shared,
         )
     };
+    let expected = neha_loop::tools::TaskCall::Attach {
+        group: cross_container.then_some(group),
+        thread: explicit_thread,
+        title: title.clone(),
+        state: requested_state,
+        tags: tags.clone(),
+        needs: needs.clone(),
+        assignee,
+    };
+    let verified = task_write_approval(
+        store,
+        run,
+        action,
+        neha_loop::tools::TASK_ATTACH,
+        &expected,
+        cross_container,
+        is_shared,
+        external_taint,
+    )
+    .await?;
+    if approved_for_shared && !verified {
+        return Err(ApiError::forbidden(
+            neha_record::state::CROSS_CONTAINER_WRITE_APPROVAL_REQUIRED,
+        ));
+    }
     let projected_tasks = store
         .reader()
         .tasks_for_groups(&[group], false)
@@ -681,16 +776,18 @@ pub(crate) async fn attach_from_bot(
     {
         drop(gate);
         drop(_group_lock);
-        return Ok((
-            json!({
-                "task": existing.task,
-                "message": existing.root_message,
-                "state": existing.state,
-                "title": existing.title,
-                "existing": true,
-            }),
-            Vec::new(),
-        ));
+        let mut result = json!({
+            "task": existing.task,
+            "message": existing.root_message,
+            "state": existing.state,
+            "title": existing.title,
+            "existing": true,
+        });
+        if cross_container {
+            result["group"] = json!(group);
+            result["thread"] = json!(thread_root);
+        }
+        return Ok((result, Vec::new()));
     }
     let root_msg = store
         .reader()
@@ -699,7 +796,16 @@ pub(crate) async fn attach_from_bot(
         .map_err(store_error)?
         .filter(|message| message.chat == group)
         .ok_or_else(|| ApiError::not_found("no such Thread root Message"))?;
-    let origin_message = if root_msg.author == Author::User(acting) {
+    let origin_message = if cross_container {
+        store
+            .reader()
+            .message_by_id(run_message)
+            .await
+            .map_err(store_error)?
+            .filter(|message| message.chat == run_chat && message.author == Author::User(acting))
+            .map(|_| run_message)
+            .or_else(|| (root_msg.author == Author::User(acting)).then_some(thread_root))
+    } else if root_msg.author == Author::User(acting) {
         Some(thread_root)
     } else {
         store
@@ -755,7 +861,8 @@ pub(crate) async fn attach_from_bot(
                 ));
             }
         }
-        let claim_after_turn = effective_state == TaskState::Ready
+        let claim_after_turn = !cross_container
+            && effective_state == TaskState::Ready
             && will_bot_claim_after_turn(&state, group, bot, acting, default_assignee, &tags);
         (default_assignee, effective_state, claim_after_turn)
     };
@@ -766,6 +873,10 @@ pub(crate) async fn attach_from_bot(
         "message": thread_root,
         "state": effective_state,
     });
+    if cross_container {
+        result["group"] = json!(group);
+        result["thread"] = json!(thread_root);
+    }
     if let Some(title) = &title {
         result["title"] = json!(title);
     }
@@ -782,7 +893,7 @@ pub(crate) async fn attach_from_bot(
             tags,
             needs,
             state: effective_state,
-            source_group: None,
+            source_group: cross_container.then_some(source_chat.unwrap_or(run_chat)),
             source_message: None,
             origin_message,
             external_taint: external_taint.then_some(true),
@@ -833,6 +944,8 @@ pub(crate) async fn set_state_from_bot(
     write: BoardWrite<'_>,
     run: BoardRun,
     group: Id,
+    action: Id,
+    approved_for_shared: bool,
     task_id: Id,
     target: TaskState,
     title: Option<String>,
@@ -870,16 +983,54 @@ pub(crate) async fn set_state_from_bot(
     }
     let _group_lock = groups.lock_many(&[group]).await;
     let gate = runs.gate(bot).await;
-    let (run_chat, run_thread) = {
+    let (run_chat, run_thread, cross_container, is_shared, external_taint) = {
         let state = state.read().map_err(|_| ApiError::internal("state lock"))?;
         let run_view = state
             .runs
             .get(&run)
             .filter(|run| run.status.is_active())
             .ok_or_else(|| ApiError::conflict("the Run already ended"))?;
+        let writable =
+            neha_record::state::resolve_writable_target_container(&state, run_view, Some(group))
+                .map_err(ApiError::forbidden)?;
+        if writable.cross_container && writable.is_shared && !approved_for_shared {
+            return Err(ApiError::forbidden(
+                neha_record::state::CROSS_CONTAINER_WRITE_APPROVAL_REQUIRED,
+            ));
+        }
         require_bot_can_post(&state, group, bot, acting)?;
-        (run_view.chat, run_view.thread_id)
+        (
+            run_view.chat,
+            run_view.thread_id,
+            writable.cross_container,
+            writable.is_shared,
+            neha_record::state::taint::run_external_tainted_hot(&state, run),
+        )
     };
+    let expected = neha_loop::tools::TaskCall::SetState {
+        group: cross_container.then_some(group),
+        task: task_id,
+        state: target,
+        title: title.clone(),
+        assignee,
+        reason: reason.clone(),
+    };
+    let verified = task_write_approval(
+        store,
+        run,
+        action,
+        neha_loop::tools::TASK_SET_STATE,
+        &expected,
+        cross_container,
+        is_shared,
+        external_taint,
+    )
+    .await?;
+    if approved_for_shared && !verified {
+        return Err(ApiError::forbidden(
+            neha_record::state::CROSS_CONTAINER_WRITE_APPROVAL_REQUIRED,
+        ));
+    }
     let view = load_task(store, task_id).await?;
     if view.group != group {
         return Err(ApiError::not_found("no such Task in this Group or Board"));
@@ -1059,6 +1210,10 @@ pub(crate) async fn set_state_from_bot(
         false
     };
     let mut result = json!({"task": task_id, "state": effective});
+    if cross_container {
+        result["group"] = json!(group);
+        result["thread"] = json!(view.thread);
+    }
     if let Some(title) = title {
         result["title"] = json!(title);
     }

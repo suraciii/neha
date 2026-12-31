@@ -40,7 +40,7 @@ pub(crate) use self::boards::{
 pub(super) use self::boards::{board_list, board_show};
 pub(crate) use self::bot_ops::{
     attach_from_bot, complete_from_bot, create_from_bot, list_from_bot, plan_from_bot,
-    set_state_from_bot, settle_from_bot,
+    set_state_from_bot, settle_from_bot, task_write_approval,
 };
 pub(crate) use self::delivery::{
     DeliveryDecision, claim_cascade_drafts, delivery_decision_locked,

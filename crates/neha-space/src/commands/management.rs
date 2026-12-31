@@ -4,7 +4,7 @@ use neha::entity_ref::{MAX_ENTITY_TITLE_CHARS, sanitize_display_text};
 use neha::id::Id;
 use neha::record::{
     ACTION_CARD_KIND, ActionCardInput, ActionTarget, ApprovalReason, Author, BoardOpen, CardData,
-    GroupPrincipal, GroupRole, INVITATION_CARD_KIND, InvitationCardReference, McpScope, RunStatus,
+    GroupPrincipal, INVITATION_CARD_KIND, InvitationCardReference, McpScope, RunStatus,
     SettingsSection, SkillLibrary, TaskState,
 };
 use neha::surface::{
@@ -1509,34 +1509,44 @@ pub(crate) async fn serve_self_container<'a>(
             (outcome.result, queued)
         }
         SelfContainerCall::CreateTask(arguments) => {
-            // Confirm this Bot and the acting User both hold Post in the target
-            // container and that it is not archived.
-            {
+            // Confirm the target is writable for both the User and this Bot,
+            // and that a shared or tainted cross-container write carries the
+            // matching one-time approval.
+            let (cross_container, is_shared) = {
                 let state = plane
                     .state
                     .read()
                     .map_err(|_| ApiError::internal("state lock"))?;
-                if !state.is_threaded_container(arguments.group)
-                    || state.container_archived(arguments.group)
-                {
-                    return Err(ApiError::not_found(
-                        "no such active Group or Board (call list_my_groups first)",
-                    ));
-                }
-                if !state
-                    .bot_container_role(arguments.group, log.bot)
-                    .is_some_and(|role| role.includes(GroupRole::Post))
-                {
+                let run = state
+                    .runs
+                    .get(&log.run)
+                    .ok_or_else(|| ApiError::conflict("the Run already ended"))?;
+                let writable = neha_record::state::resolve_writable_target_container(
+                    &state,
+                    run,
+                    Some(arguments.group),
+                )
+                .map_err(ApiError::forbidden)?;
+                (writable.cross_container, writable.is_shared)
+            };
+            if cross_container && (is_shared || external_taint) {
+                let approval = plane
+                    .store
+                    .reader()
+                    .approval_for_action(log.run, action)
+                    .await
+                    .map_err(crate::commands::store_error)?;
+                let matching = approval.as_ref().is_some_and(|view| {
+                    view.decided == Some(true)
+                        && view.tool == neha_loop::tools::CREATE_TASK
+                        && neha_loop::tools::parse_self_container(
+                            neha_loop::tools::CREATE_TASK,
+                            &view.arguments.to_string(),
+                        ) == Ok(SelfContainerCall::CreateTask(arguments.clone()))
+                });
+                if (is_shared && !matching) || (external_taint && approval.is_some() && !matching) {
                     return Err(ApiError::forbidden(
-                        "this Bot does not belong to that Group or Board",
-                    ));
-                }
-                if !state
-                    .container_role(arguments.group, log.acting)
-                    .is_some_and(|role| role.includes(GroupRole::Post))
-                {
-                    return Err(ApiError::forbidden(
-                        "the User cannot post in that Group or Board",
+                        neha_record::state::CROSS_CONTAINER_WRITE_APPROVAL_REQUIRED,
                     ));
                 }
             }

@@ -107,9 +107,9 @@ pub const CONTAINERS_GROUP: &str = "containers";
 
 /// The single summary line that stands for the built-in `containers` group.
 ///
-/// All four tools are named so a non-Primary Bot in an owner's 1:1 Chat loads
-/// exactly the schema it needs in one `load_tools` call.
-const CONTAINERS_GROUP_SUMMARY: &str = "Create a private Board or private Group with this Bot, create a Task in one of your Groups, or open a page with an action Card (`create_board`, `create_group`, `create_task`, `present_action`)";
+/// Every tool is named so a non-Primary Bot in an owner's 1:1 Chat loads
+/// exactly the schemas it needs in one `load_tools` call.
+const CONTAINERS_GROUP_SUMMARY: &str = "Create a private Board or private Group with this Bot, or track Tasks and the Canvas in your Groups (`create_board`, `create_group`, `create_task`, `task_attach`, `task_set_state`, `canvas_edit`, `present_action`)";
 
 /// The most tools one `load_tools` call loads.
 pub const LOAD_MAX_PER_CALL: usize = 16;
@@ -655,6 +655,24 @@ impl McpCatalog {
         self
     }
 
+    /// Adds the built-in `neha` group for a Primary Bot in its owner's 1:1
+    /// Chat, where the cross-container tracking writes join the management
+    /// tools. Group and Board Runs keep `with_neha_group` without them so the
+    /// top-level Task tools never duplicate.
+    pub fn with_neha_group_for_chat(mut self) -> Self {
+        let mut specs = neha_loop::tools::space_management_specs();
+        specs.push(neha_loop::tools::task_attach_spec());
+        specs.push(neha_loop::tools::task_set_state_spec());
+        specs.push(neha_loop::tools::canvas_edit_spec());
+        specs.push(neha_loop::tools::present_action_spec());
+        self.set_group(BuiltinGroup {
+            name: NEHA_GROUP,
+            summary: NEHA_GROUP_SUMMARY,
+            specs,
+        });
+        self
+    }
+
     /// Adds the built-in `automation` group to the catalog.
     ///
     /// Every non-Subagent main Run may load this group; a Subagent removes it
@@ -726,6 +744,9 @@ impl McpCatalog {
     /// and a non-owner never get this group.
     pub fn with_containers_group(mut self) -> Self {
         let mut specs = neha_loop::tools::self_container_write_specs();
+        specs.push(neha_loop::tools::task_attach_spec());
+        specs.push(neha_loop::tools::task_set_state_spec());
+        specs.push(neha_loop::tools::canvas_edit_spec());
         specs.push(neha_loop::tools::present_action_spec());
         self.set_group(BuiltinGroup {
             name: CONTAINERS_GROUP,

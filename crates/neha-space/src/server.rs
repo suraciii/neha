@@ -1750,8 +1750,11 @@ pub mod test_support {
     /// Issues one process-local Bot token directly on a [`SpaceServer`].
     pub fn issue_bot_token_for_server(
         server: &SpaceServer,
-        binding: neha_record::state::BotToken,
+        mut binding: neha_record::state::BotToken,
     ) -> String {
+        if binding.space_id.is_empty() {
+            binding.space_id = server.space_id.clone();
+        }
         server
             .bot_runtime
             .lock()
@@ -1897,7 +1900,13 @@ pub mod test_support {
         }
 
         /// Issues a process-local Bot token for an integration test.
-        pub fn issue_bot_token_for_test(&self, binding: neha_record::state::BotToken) -> String {
+        pub fn issue_bot_token_for_test(
+            &self,
+            mut binding: neha_record::state::BotToken,
+        ) -> String {
+            if binding.space_id.is_empty() {
+                binding.space_id = self.server.space_id.clone();
+            }
             self.server
                 .bot_runtime
                 .lock()

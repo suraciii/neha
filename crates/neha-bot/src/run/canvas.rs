@@ -21,7 +21,9 @@ use serde_json::json;
 use crate::run::action::HistoryScope;
 use crate::run::journal::RunLog;
 use neha_record::state::{
-    CanvasView, ContainerKind, State, StateAccess, resolve_readable_target_container,
+    CROSS_CONTAINER_WRITE_APPROVAL_REQUIRED, CanvasView, ContainerKind, State, StateAccess,
+    WritableTarget, can_post_target, resolve_readable_target_container,
+    resolve_writable_target_container,
 };
 
 /// Answers one Canvas tool call from the record.
@@ -101,23 +103,79 @@ async fn edit(
     log.admit_write(true)
         .await
         .map_err(|error| LoopError::Record(error.to_string()))?;
-    // The command surface takes the same Group lock, so a client's save and
-    // this Run's save never plan from one revision and write two.
-    let _group = log.locks().groups().lock_many(&[log.chat]).await;
+    // Resolve the target before taking its lock: a 1:1 Chat names the Group or
+    // Board, while an in-container call resolves its own container.
+    let target = match resolve_edit_target(log, request.group) {
+        Ok(target) => target,
+        Err(refusal) => return record_canvas_answer(log, step, call, refusal.to_owned()).await,
+    };
+    // The command surface takes the same container lock, so a client's save
+    // and this Run's save never plan from one revision and write two.
+    let _group = log.locks().groups().lock_many(&[target.container]).await;
     if let Some(answer) = recorded_answer(log, step, call)? {
         return Ok(ToolOutput::full(answer));
     }
 
     let at = log.expiry().clock().now();
-    let (scope, kind, plan) = {
+    // Recheck the target under its lock: a Grant revoked, an archive, or a
+    // solo container turned shared while the call waited wins over the plan.
+    let rechecked = {
         let state = log
             .state()
             .read()
             .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
-        let scope = HistoryScope::for_run(&state, log.run)?;
-        let plan = plan_edit(&state, &scope, request, at);
-        let kind = state.container_kind(scope.chat);
-        (scope, kind, plan)
+        let run = state
+            .runs
+            .get(&log.run)
+            .ok_or_else(|| LoopError::Record("the run is gone".to_owned()))?;
+        match resolve_writable_target_container(&state, run, request.group) {
+            Ok(current) if current.container == target.container => Ok((
+                current,
+                neha_record::state::taint::run_external_tainted_hot(&state, log.run),
+            )),
+            Ok(_) => Err("the target Group or Board changed; call the tool again"),
+            Err(refusal) => Err(refusal),
+        }
+    };
+    let (target, external_taint) = match rechecked {
+        Ok(rechecked) => rechecked,
+        Err(refusal) => {
+            return record_canvas_answer(log, step, call, refusal.to_owned()).await;
+        }
+    };
+    if target.cross_container && (target.is_shared || external_taint) {
+        let approvals = log
+            .store()
+            .reader()
+            .approvals_for_run(log.run)
+            .await
+            .map_err(|error| LoopError::Record(error.to_string()))?;
+        let card = approvals.iter().find(|approval| {
+            approval.run == log.run && approval.step == step && approval.call == call.call
+        });
+        let matches = card.is_some_and(|approval| {
+            approval.decided == Some(true)
+                && approval.tool == neha_loop::tools::CANVAS_EDIT
+                && approval.arguments == call.arguments
+        });
+        if (target.is_shared && !matches) || (external_taint && card.is_some() && !matches) {
+            return record_canvas_answer(
+                log,
+                step,
+                call,
+                CROSS_CONTAINER_WRITE_APPROVAL_REQUIRED.to_owned(),
+            )
+            .await;
+        }
+    }
+    let (kind, plan) = {
+        let state = log
+            .state()
+            .read()
+            .map_err(|_| LoopError::Record("the Space state is locked".to_owned()))?;
+        let plan = plan_edit(&state, log.bot, log.acting, target, request, at);
+        let kind = state.container_kind(target.container);
+        (kind, plan)
     };
     match plan {
         EditPlan::Write {
@@ -130,13 +188,13 @@ async fn edit(
                 Some(ContainerKind::Group) => (
                     EventKind::GroupCanvasSaved,
                     json!({
-                        "group": scope.chat, "revision": revision, "content": content,
+                        "group": target.container, "revision": revision, "content": content,
                     }),
                 ),
                 Some(ContainerKind::Board) => (
                     EventKind::BoardCanvasSaved,
                     json!({
-                        "board": scope.chat, "revision": revision, "content": content,
+                        "board": target.container, "revision": revision, "content": content,
                     }),
                 ),
                 Some(ContainerKind::Chat) | None => {
@@ -150,12 +208,33 @@ async fn edit(
                 .await?;
             Ok(ToolOutput::full(answer))
         }
-        EditPlan::Answer(answer) => {
-            let recorded = answered(log, step, call, &answer)?;
-            log.append(vec![recorded]).await?;
-            Ok(ToolOutput::full(answer))
-        }
+        EditPlan::Answer(answer) => record_canvas_answer(log, step, call, answer).await,
     }
+}
+
+/// Resolves the container one Canvas edit targets from live state.
+fn resolve_edit_target(
+    log: &RunLog<'_>,
+    group: Option<neha::id::Id>,
+) -> Result<WritableTarget, &'static str> {
+    let state = log
+        .state()
+        .read()
+        .map_err(|_| "the Space state is locked")?;
+    let run = state.runs.get(&log.run).ok_or("the run is gone")?;
+    resolve_writable_target_container(&state, run, group)
+}
+
+/// Records and returns one Canvas answer without writing a save.
+async fn record_canvas_answer(
+    log: &RunLog<'_>,
+    step: u32,
+    call: &LoopCall,
+    answer: String,
+) -> Result<ToolOutput, LoopError> {
+    let recorded = answered(log, step, call, &answer)?;
+    log.append(vec![recorded]).await?;
+    Ok(ToolOutput::full(answer))
 }
 
 /// The JSON a `canvas_read` answers with.
@@ -170,6 +249,8 @@ struct ReadAnswer<'a> {
 /// The JSON a successful `canvas_edit` answers with.
 #[derive(Serialize)]
 struct EditAnswer {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    group: Option<neha::id::Id>,
     revision: u64,
     updated_at: Timestamp,
     updated_by: Author,
@@ -223,26 +304,22 @@ fn read_answer(state: &State, scope: &HistoryScope, target: neha::id::Id) -> Str
 /// Plans one Canvas edit against the projection it just read.
 fn plan_edit(
     state: &State,
-    scope: &HistoryScope,
+    bot: neha::id::Id,
+    acting: neha::id::Id,
+    target: WritableTarget,
     request: &CanvasEditCall,
     at: Timestamp,
 ) -> EditPlan {
-    if !scope.group {
-        return EditPlan::Answer(chat_refusal());
+    let container = target.container;
+    match state.container_kind(container) {
+        Some(ContainerKind::Group | ContainerKind::Board) => {}
+        Some(ContainerKind::Chat) => return EditPlan::Answer(chat_refusal()),
+        None => return EditPlan::Answer(group_refusal()),
     }
-    let allowed = match state.container_kind(scope.chat) {
-        Some(ContainerKind::Board) => {
-            state.can_save_board_canvas(scope.chat, Author::Bot(scope.bot), Some(scope.acting))
-        }
-        Some(ContainerKind::Group) => {
-            state.can_act_in_conversation(scope.chat, scope.bot, scope.acting)
-        }
-        Some(ContainerKind::Chat) | None => return EditPlan::Answer(group_refusal()),
-    };
-    if !allowed {
+    if !can_post_target(state, container, bot, acting) {
         return EditPlan::Answer(forbidden_refusal());
     }
-    let current = current_canvas(state, scope.chat);
+    let current = current_canvas(state, container);
     let revision = current.map_or(0, |canvas| canvas.revision);
     if request.expected_revision != revision {
         return EditPlan::Answer(conflict_refusal(current));
@@ -280,9 +357,10 @@ fn plan_edit(
         return EditPlan::Answer(invalid_refusal("the Canvas revision is exhausted"));
     };
     let answer = json!(EditAnswer {
+        group: target.cross_container.then_some(container),
         revision: next,
         updated_at: at,
-        updated_by: Author::Bot(scope.bot),
+        updated_by: Author::Bot(bot),
     })
     .to_string();
 
@@ -493,6 +571,7 @@ mod tests {
 
     fn edit(expected_revision: u64, old_text: Option<&str>, new_text: &str) -> CanvasEditCall {
         CanvasEditCall {
+            group: None,
             expected_revision,
             old_text: old_text.map(str::to_owned),
             new_text: new_text.to_owned(),
@@ -503,6 +582,14 @@ mod tests {
         match plan {
             EditPlan::Answer(answer) => serde_json::from_str(&answer).unwrap(),
             EditPlan::Write { answer, .. } => serde_json::from_str(&answer).unwrap(),
+        }
+    }
+
+    fn target(scope: &HistoryScope) -> WritableTarget {
+        WritableTarget {
+            container: scope.chat,
+            cross_container: false,
+            is_shared: false,
         }
     }
 
@@ -522,7 +609,14 @@ mod tests {
     fn an_edit_writes_the_next_revision_and_only_a_matching_one() {
         let (state, scope) = canvas_state(None);
         let at = Timestamp::from_microseconds(42).unwrap();
-        let plan = plan_edit(&state, &scope, &edit(0, None, "# Goals"), at);
+        let plan = plan_edit(
+            &state,
+            scope.bot,
+            scope.acting,
+            target(&scope),
+            &edit(0, None, "# Goals"),
+            at,
+        );
         let EditPlan::Write {
             revision,
             content,
@@ -539,21 +633,49 @@ mod tests {
         assert_eq!(answer["updated_by"]["kind"], "bot");
 
         let (state, scope) = canvas_state(Some("alpha beta alpha"));
-        let plan = plan_edit(&state, &scope, &edit(0, None, "x"), at);
+        let plan = plan_edit(
+            &state,
+            scope.bot,
+            scope.acting,
+            target(&scope),
+            &edit(0, None, "x"),
+            at,
+        );
         let answer = answer_json(plan);
         assert_eq!(answer["error"], "conflict");
         assert_eq!(answer["revision"], 1);
         assert_eq!(answer["updated_by"]["kind"], "user");
 
-        let plan = plan_edit(&state, &scope, &edit(1, Some("alpha"), "one"), at);
+        let plan = plan_edit(
+            &state,
+            scope.bot,
+            scope.acting,
+            target(&scope),
+            &edit(1, Some("alpha"), "one"),
+            at,
+        );
         assert_eq!(
             answer_json(plan)["error"],
             "no_unique_match",
             "two occurrences are not one exact match"
         );
-        let plan = plan_edit(&state, &scope, &edit(1, Some("gamma"), "one"), at);
+        let plan = plan_edit(
+            &state,
+            scope.bot,
+            scope.acting,
+            target(&scope),
+            &edit(1, Some("gamma"), "one"),
+            at,
+        );
         assert_eq!(answer_json(plan)["matches"], 0);
-        let plan = plan_edit(&state, &scope, &edit(1, Some("beta"), "B!"), at);
+        let plan = plan_edit(
+            &state,
+            scope.bot,
+            scope.acting,
+            target(&scope),
+            &edit(1, Some("beta"), "B!"),
+            at,
+        );
         let EditPlan::Write {
             revision, content, ..
         } = plan
@@ -569,7 +691,9 @@ mod tests {
         let (state, scope) = canvas_state(Some("aaa"));
         let plan = plan_edit(
             &state,
-            &scope,
+            scope.bot,
+            scope.acting,
+            target(&scope),
             &edit(1, Some("aa"), "b"),
             Timestamp::UNIX_EPOCH,
         );
@@ -586,7 +710,14 @@ mod tests {
     fn an_edit_can_clear_the_canvas_and_refuses_invalid_content() {
         let (state, scope) = canvas_state(Some("notes"));
         let at = Timestamp::UNIX_EPOCH;
-        let plan = plan_edit(&state, &scope, &edit(1, None, ""), at);
+        let plan = plan_edit(
+            &state,
+            scope.bot,
+            scope.acting,
+            target(&scope),
+            &edit(1, None, ""),
+            at,
+        );
         let EditPlan::Write {
             revision, content, ..
         } = plan
@@ -595,10 +726,24 @@ mod tests {
         };
         assert_eq!((revision, content.as_str()), (2, ""));
 
-        let plan = plan_edit(&state, &scope, &edit(1, None, "a\0b"), at);
+        let plan = plan_edit(
+            &state,
+            scope.bot,
+            scope.acting,
+            target(&scope),
+            &edit(1, None, "a\0b"),
+            at,
+        );
         assert_eq!(answer_json(plan)["error"], "invalid");
         let large = "x".repeat(MAX_GROUP_CANVAS_BYTES + 1);
-        let plan = plan_edit(&state, &scope, &edit(1, None, &large), at);
+        let plan = plan_edit(
+            &state,
+            scope.bot,
+            scope.acting,
+            target(&scope),
+            &edit(1, None, &large),
+            at,
+        );
         assert_eq!(answer_json(plan)["error"], "invalid");
     }
 
@@ -606,7 +751,14 @@ mod tests {
     fn an_edit_outside_the_group_posts_nothing() {
         let (state, mut scope) = canvas_state(Some("notes"));
         scope.acting = Id::new();
-        let plan = plan_edit(&state, &scope, &edit(1, None, "new"), Timestamp::UNIX_EPOCH);
+        let plan = plan_edit(
+            &state,
+            scope.bot,
+            scope.acting,
+            target(&scope),
+            &edit(1, None, "new"),
+            Timestamp::UNIX_EPOCH,
+        );
         assert_eq!(answer_json(plan)["error"], "forbidden");
         assert_eq!(
             state.groups[&scope.chat].canvas.as_ref().unwrap().content,
@@ -615,13 +767,37 @@ mod tests {
         // A Bot that lost its Group role writes nothing either.
         let (mut state, scope) = canvas_state(Some("notes"));
         let group = scope.chat;
+        // Model a non-Primary specialist: the owner has a separate Primary Bot
+        // whose Space management does not cover this specialist's write.
+        let primary = Id::new();
+        let owner = state.groups[&group].owner;
+        state.bots.insert(
+            primary,
+            serde_json::from_value(json!({
+                "id": primary,
+                "owner": owner,
+                "name": "Primary",
+                "access": neha::record::BotAccess::OwnerOnly,
+                "computer": Id::new(),
+                "chat": Id::new(),
+            }))
+            .unwrap(),
+        );
+        state.primary_bots.insert(owner, primary);
         state
             .groups
             .get_mut(&group)
             .unwrap()
             .members
             .retain(|member| !matches!(member.member, GroupMemberRef::Bot { .. }));
-        let plan = plan_edit(&state, &scope, &edit(1, None, "new"), Timestamp::UNIX_EPOCH);
+        let plan = plan_edit(
+            &state,
+            scope.bot,
+            scope.acting,
+            target(&scope),
+            &edit(1, None, "new"),
+            Timestamp::UNIX_EPOCH,
+        );
         assert_eq!(answer_json(plan)["error"], "forbidden");
     }
 

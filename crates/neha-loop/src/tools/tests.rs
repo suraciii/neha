@@ -2233,6 +2233,100 @@ fn task_list_parses_no_argument_or_one_group() {
 }
 
 #[test]
+fn cross_container_task_and_canvas_arguments_parse_and_stay_within_schema_budget() {
+    let group = Id::new();
+    let thread = Id::new();
+    let task = Id::new();
+    assert_eq!(
+        parse(
+            TASK_ATTACH,
+            &serde_json::json!({
+                "group": group,
+                "thread": thread,
+                "title": "Track alpha",
+                "state": "draft",
+            })
+            .to_string(),
+        )
+        .unwrap(),
+        Call::Space(SpaceCall::Task(super::TaskCall::Attach {
+            group: Some(group),
+            thread: Some(thread),
+            title: Some("Track alpha".to_owned()),
+            state: Some(neha::record::TaskState::Draft),
+            tags: Vec::new(),
+            needs: Vec::new(),
+            assignee: None,
+        }))
+    );
+    assert_eq!(
+        parse(
+            TASK_SET_STATE,
+            &serde_json::json!({
+                "group": group,
+                "task": task,
+                "state": "blocked",
+                "reason": "waiting on API",
+            })
+            .to_string(),
+        )
+        .unwrap(),
+        Call::Space(SpaceCall::Task(super::TaskCall::SetState {
+            group: Some(group),
+            task,
+            state: neha::record::TaskState::Blocked,
+            title: None,
+            assignee: None,
+            reason: Some("waiting on API".to_owned()),
+        }))
+    );
+    assert_eq!(
+        parse(
+            CANVAS_EDIT,
+            &serde_json::json!({
+                "group": group,
+                "expected_revision": 3,
+                "old_text": "old",
+                "new_text": "new",
+            })
+            .to_string(),
+        )
+        .unwrap(),
+        Call::Memory(MemoryCall::CanvasEdit(CanvasEditCall {
+            group: Some(group),
+            expected_revision: 3,
+            old_text: Some("old".to_owned()),
+            new_text: "new".to_owned(),
+        }))
+    );
+    for spec in [
+        super::task_attach_spec(),
+        super::task_set_state_spec(),
+        super::canvas_edit_spec(),
+    ] {
+        assert!(
+            spec.description.len() < 300,
+            "{}: {}",
+            spec.name,
+            spec.description.len()
+        );
+        assert_eq!(spec.parameters["additionalProperties"], false);
+    }
+    assert_eq!(
+        super::task_attach_spec().parameters["properties"]["thread"]["format"],
+        "uuid"
+    );
+    assert_eq!(
+        super::task_set_state_spec().parameters["properties"]["group"]["format"],
+        "uuid"
+    );
+    assert_eq!(
+        super::canvas_edit_spec().parameters["properties"]["group"]["format"],
+        "uuid"
+    );
+}
+
+#[test]
 fn the_renamed_tools_have_no_old_aliases() {
     assert_eq!(
         NAMES.len(),
@@ -2760,6 +2854,7 @@ fn a_canvas_edit_carries_a_revision_and_refuses_unbounded_text() {
         )
         .unwrap(),
         Call::Memory(MemoryCall::CanvasEdit(CanvasEditCall {
+            group: None,
             expected_revision: 0,
             old_text: None,
             new_text: "# Plan".to_owned(),
@@ -2772,6 +2867,7 @@ fn a_canvas_edit_carries_a_revision_and_refuses_unbounded_text() {
         )
         .unwrap(),
         Call::Memory(MemoryCall::CanvasEdit(CanvasEditCall {
+            group: None,
             expected_revision: 12,
             old_text: Some("old".to_owned()),
             new_text: "new".to_owned(),
@@ -2800,6 +2896,7 @@ fn a_canvas_edit_carries_a_revision_and_refuses_unbounded_text() {
     assert_eq!(
         parse(CANVAS_EDIT, r#"{"expected_revision":4,"new_text":""}"#).unwrap(),
         Call::Memory(MemoryCall::CanvasEdit(CanvasEditCall {
+            group: None,
             expected_revision: 4,
             old_text: None,
             new_text: String::new(),

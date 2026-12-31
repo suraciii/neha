@@ -855,6 +855,19 @@ pub(crate) async fn discover_tools(
     // `neha` group; a Subagent never gets that group, even under a Primary
     // Bot parent. Both the authority and the Run's lane decide.
     let manages_space = run_may_manage_space(state, bot, acting, run);
+    let cross_container_write = manages_space
+        && chat.is_some_and(|chat| {
+            state.read().is_ok_and(|state| {
+                !neha_record::state::StateAccess::is_threaded_container(&*state, chat)
+                    && run.is_some_and(|run| {
+                        state.runs.get(&run).is_some_and(|view| {
+                            neha_record::state::cross_container_write_allowed(
+                                &state, bot, acting, chat, view,
+                            )
+                        })
+                    })
+            })
+        });
     let servers: Vec<neha_record::state::McpServerView> = match state.read() {
         Ok(state) => state.mcps_of(bot, acting).into_iter().cloned().collect(),
         Err(_) => Vec::new(),
@@ -931,7 +944,11 @@ pub(crate) async fn discover_tools(
         .with_pending_computer(computer_pending)
         .with_truncated_servers(truncated_servers);
     if manages_space {
-        catalog = catalog.with_neha_group();
+        catalog = if cross_container_write {
+            catalog.with_neha_group_for_chat()
+        } else {
+            catalog.with_neha_group()
+        };
     }
     // Every non-Subagent main Run may load the Automation tools on demand; a
     // Subagent never reaches them, even under a parent Run that may.

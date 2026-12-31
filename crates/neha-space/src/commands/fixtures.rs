@@ -484,7 +484,13 @@ impl TestSpace {
     }
 
     /// Issues one process-local Bot token for a command test.
-    pub(crate) fn issue_bot_token_for_test(&self, binding: neha_record::state::BotToken) -> String {
+    pub(crate) fn issue_bot_token_for_test(
+        &self,
+        mut binding: neha_record::state::BotToken,
+    ) -> String {
+        if binding.space_id.is_empty() {
+            binding.space_id = self.plane.space_id.clone();
+        }
         self.plane
             .bot_runtime
             .lock()

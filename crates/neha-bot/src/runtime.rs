@@ -26,6 +26,8 @@ pub type SharedRuntime = Arc<Mutex<RuntimeEphemeralState>>;
 pub struct RuntimeEphemeralState {
     /// The monotonic clock token lifetimes and managed-session TTLs read.
     clock: Arc<dyn Clock>,
+    /// The Space identifier stamped on every Run token as its audience.
+    space_id: String,
     /// Short-lived credentials a Bot's shell uses to reach this Space.
     pub bot_tokens: HashMap<String, BotToken>,
     /// Runs whose Hot resume note this process already put in a Model prompt.
@@ -61,8 +63,16 @@ impl RuntimeEphemeralState {
     /// measures.
     #[must_use]
     pub fn with_clock(clock: Arc<dyn Clock>) -> Self {
+        Self::with_clock_and_space(clock, "local".to_owned())
+    }
+
+    /// Builds the process-local runtime reading `clock` and binding every
+    /// issued token to `space_id`.
+    #[must_use]
+    pub fn with_clock_and_space(clock: Arc<dyn Clock>, space_id: String) -> Self {
         Self {
             clock: Arc::clone(&clock),
+            space_id,
             bot_tokens: HashMap::new(),
             consumed_resume_notes: HashSet::new(),
             process_sessions: Arc::new(crate::process_sessions::ProcessSessions::with_clock(clock)),
@@ -121,13 +131,70 @@ impl RuntimeEphemeralState {
         subagent: Option<Id>,
         lifetime: Duration,
     ) -> Option<IssuedRunToken> {
+        let now = self.clock.monotonic_now();
+        self.mint_run_token(
+            state,
+            bot,
+            chat,
+            run,
+            acting,
+            subagent,
+            now + lifetime,
+            None,
+        )
+    }
+
+    /// Issues a token for one Run binding with an explicit sliding lifetime and
+    /// a hard expiry ceiling measured from the runtime clock.
+    ///
+    /// A bounded token never outlives `hard_lifetime`, no matter how many times
+    /// [`Self::bot_token`] renews its sliding deadline.
+    #[allow(clippy::too_many_arguments)]
+    pub fn issue_run_token_bounded(
+        &mut self,
+        state: &State,
+        bot: Id,
+        chat: Id,
+        run: Id,
+        acting: Id,
+        subagent: Option<Id>,
+        lifetime: Duration,
+        hard_lifetime: Duration,
+    ) -> Option<IssuedRunToken> {
+        let now = self.clock.monotonic_now();
+        self.mint_run_token(
+            state,
+            bot,
+            chat,
+            run,
+            acting,
+            subagent,
+            now + lifetime,
+            Some(now + hard_lifetime),
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn mint_run_token(
+        &mut self,
+        state: &State,
+        bot: Id,
+        chat: Id,
+        run: Id,
+        acting: Id,
+        subagent: Option<Id>,
+        expires: std::time::Instant,
+        hard_expires: Option<std::time::Instant>,
+    ) -> Option<IssuedRunToken> {
         let binding = BotToken {
             bot,
             chat,
             run,
             acting,
             subagent,
-            expires: self.clock.monotonic_now() + lifetime,
+            space_id: self.space_id.clone(),
+            hard_expires,
+            expires,
         };
         if !Self::hot_binding_is_live(state, &binding) {
             return None;
@@ -151,10 +218,9 @@ impl RuntimeEphemeralState {
     /// Returns a token binding after checking its lifetime and Hot authority.
     pub fn bot_token(&mut self, state: &State, token: &str) -> Option<BotToken> {
         let now = self.clock.monotonic_now();
-        let expired = self
-            .bot_tokens
-            .get(token)
-            .is_none_or(|entry| entry.expires <= now);
+        let expired = self.bot_tokens.get(token).is_none_or(|entry| {
+            entry.expires <= now || entry.hard_expires.is_some_and(|hard| hard <= now)
+        });
         if expired {
             self.bot_tokens.remove(token);
             return None;
@@ -167,7 +233,10 @@ impl RuntimeEphemeralState {
             .bot_tokens
             .get_mut(token)
             .expect("the token was just found");
-        entry.expires = now + BOT_TOKEN_TTL;
+        entry.expires = match entry.hard_expires {
+            Some(hard) => (now + BOT_TOKEN_TTL).min(hard),
+            None => now + BOT_TOKEN_TTL,
+        };
         Some(entry.clone())
     }
 
@@ -180,7 +249,10 @@ impl RuntimeEphemeralState {
                 && live.run == token.run
                 && live.acting == token.acting
                 && live.subagent == token.subagent
+                && live.space_id == token.space_id
+                && live.hard_expires == token.hard_expires
                 && live.expires > now
+                && live.hard_expires.is_none_or(|hard| hard > now)
         });
         live && Self::hot_binding_is_live(state, token)
     }
@@ -318,6 +390,8 @@ mod tests {
             chat,
             run,
             acting: owner,
+            space_id: "local".to_owned(),
+            hard_expires: None,
             expires: Instant::now() + BOT_TOKEN_TTL,
         };
         (state, binding)
@@ -394,6 +468,68 @@ mod tests {
         assert!(runtime.token_is_live(&state, &issued.binding));
         clock.advance(Duration::from_secs(60));
         assert!(!runtime.token_is_live(&state, &issued.binding));
+    }
+
+    #[test]
+    fn a_bounded_token_caps_sliding_renewal_at_its_hard_expiry() {
+        let (state, binding) = active_state();
+        let clock = Arc::new(ManualClock::default());
+        let mut runtime =
+            RuntimeEphemeralState::with_clock_and_space(clock.clone(), "space-a".to_owned());
+        let issued = runtime
+            .issue_run_token_bounded(
+                &state,
+                binding.bot,
+                binding.chat,
+                binding.run,
+                binding.acting,
+                None,
+                Duration::from_secs(600),
+                Duration::from_secs(300),
+            )
+            .expect("a live Run mints a bounded token");
+        assert_eq!(issued.binding.space_id, "space-a");
+        assert_eq!(
+            issued.binding.hard_expires,
+            Some(clock.monotonic_now() + Duration::from_secs(300))
+        );
+        let hard = issued.binding.hard_expires.expect("a hard expiry");
+        assert!(runtime.token_is_live(&state, &issued.binding));
+
+        // Repeated use renews the sliding deadline only up to the hard cap.
+        for _ in 0..4 {
+            clock.advance(Duration::from_secs(50));
+            let used = runtime.bot_token(&state, &issued.token).unwrap();
+            assert!(used.expires <= hard);
+            assert_eq!(runtime.bot_tokens[&issued.token].expires, hard);
+        }
+        clock.advance(Duration::from_secs(100));
+        assert!(runtime.bot_token(&state, &issued.token).is_none());
+        assert!(!runtime.bot_tokens.contains_key(&issued.token));
+        assert!(!runtime.token_is_live(&state, &issued.binding));
+    }
+
+    #[test]
+    fn a_token_liveness_check_binds_the_space_audience() {
+        let (state, binding) = active_state();
+        let clock = Arc::new(ManualClock::default());
+        let mut runtime = RuntimeEphemeralState::with_clock_and_space(clock, "space-a".to_owned());
+        let issued = runtime
+            .issue_run_token(
+                &state,
+                binding.bot,
+                binding.chat,
+                binding.run,
+                binding.acting,
+                binding.subagent,
+            )
+            .unwrap();
+        assert_eq!(issued.binding.space_id, "space-a");
+        assert!(issued.binding.hard_expires.is_none());
+        assert!(runtime.token_is_live(&state, &issued.binding));
+        let mut foreign = issued.binding.clone();
+        foreign.space_id = "space-b".to_owned();
+        assert!(!runtime.token_is_live(&state, &foreign));
     }
 
     #[test]

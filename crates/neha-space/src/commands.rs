@@ -69,7 +69,7 @@ pub(crate) use board::{
     board_canvas_save, board_create, board_delete, board_grant, board_grant_landing, board_update,
     complete_from_bot, create_from_bot, list_from_bot, plan_from_bot, schedule_container,
     schedule_for_bot, schedule_ready_containers, set_state_from_bot, settle_from_bot,
-    task_create_from_bot,
+    task_create_from_bot, task_write_approval,
 };
 pub(crate) use page::read_library_pages;
 

@@ -8,7 +8,7 @@ Neha is agent-native: anything a User can do in the browser, a User, script, or 
 
 - **Single binary, one Record**: Hosting, pairing, maintenance, User workflows, and Bot shell tools live in one `neha` binary. It speaks the same Command surface and Record as the GUI without duplicating domain rules.
 - **Non-argument secret hygiene**: Secret flags leak into shell history and process tables. Every command reads secrets solely via hidden prompts, stdin, files, or environment variables (enforced by CLI tests).
-- **Strictly scoped Bot shell**: Inside a Bot's Computer shell, a Run token MAY read Board, Task, Thread, Page, and File context read-only. Beyond that it exposes only Conversation File transfer and Page authoring—never User sessions, Space administration, or arbitrary Space commands.
+- **Strictly scoped Bot shell**: Inside a Bot's Computer shell, a Run token MAY read Board, Task, Thread list, Page, and File context read-only in its own container. Beyond that it exposes only Conversation File transfer and Page authoring—never User sessions, Space administration, cross-container writes, or arbitrary Space commands.
 - **Offline operator recovery**: Deployment backup, manifest verification, restore, and locked-out password/Authenticator resets operate directly on a stopped deployment home so Operators never lose ownership of their data.
 
 ## Principles

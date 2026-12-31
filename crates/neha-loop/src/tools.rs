@@ -104,7 +104,7 @@ pub use memory::{
     LibraryKind, LibrarySearchCall, MAX_GROUP_MATCHES, MAX_GROUP_MESSAGES, MAX_GROUP_THREADS,
     MAX_HISTORY_CALL_ID_BYTES, MAX_HISTORY_MESSAGES, MAX_HISTORY_QUERY_BYTES,
     MAX_HISTORY_RESULT_BYTES, MAX_HISTORY_TERMS, MAX_LIBRARY_RESULTS, MemoryCall, PlanCall,
-    ReadHistoryCall, SearchHistoryCall, plan_output,
+    ReadHistoryCall, SearchHistoryCall, canvas_edit_spec, plan_output,
 };
 pub use process::{
     DEFAULT_PROCESS_WATCH_MAX_SECS, MAX_BACKGROUND_PROCESS_WAIT_MS, MAX_PROCESS_INPUT_BYTES,
@@ -127,7 +127,7 @@ pub use subagent::{
 };
 pub use task::{
     MAX_TASK_PLAN_TASKS, PlannedTask, TASK_ATTACH, TASK_COMPLETE, TASK_CREATE, TASK_FAIL,
-    TASK_PLAN, TASK_RELEASE, TASK_SET_STATE, TaskCall,
+    TASK_PLAN, TASK_RELEASE, TASK_SET_STATE, TaskCall, task_attach_spec, task_set_state_spec,
 };
 pub use vault::{
     CREDENTIAL_NAMES, ListedCredential, VaultCall, granted_output, list_output, request_output,
@@ -1593,6 +1593,8 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
                 check_draft_or_ready(state)?;
             }
             Ok(Call::Space(SpaceCall::Task(TaskCall::Attach {
+                group: arguments.group,
+                thread: arguments.thread,
                 title,
                 state: arguments.state,
                 tags: arguments.tags,
@@ -1613,6 +1615,7 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
             let title = normalize_task_title(arguments.title)?;
             let reason = normalize_task_reason(arguments.reason)?;
             Ok(Call::Space(SpaceCall::Task(TaskCall::SetState {
+                group: arguments.group,
                 task: arguments.task,
                 state,
                 title,
