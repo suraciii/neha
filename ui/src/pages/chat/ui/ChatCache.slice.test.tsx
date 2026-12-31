@@ -20,6 +20,12 @@ import type {
 } from "@/shared/api";
 import { ProtocolError } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
+import {
+  clearQuotaDismissals,
+  clearStoredDrafts,
+  loadStoredDrafts,
+  persistDraft,
+} from "@/shared/lib/browser";
 import { messageFor } from "@/shared/lib/errors";
 import { forgetShortcutLayers } from "@/shared/lib/interaction";
 import { stubMatchMedia } from "@/test/browserEnv";
@@ -42,6 +48,9 @@ afterEach(async () => {
   flush(() => setLocale("en-US"));
   document.body.replaceChildren();
   localStorage.clear();
+  sessionStorage.clear();
+  clearStoredDrafts();
+  clearQuotaDismissals();
   history.replaceState(null, "", "/");
   vi.useRealTimers();
   vi.restoreAllMocks();
@@ -538,7 +547,7 @@ describe("ChatPage conversation cache slice", () => {
       try {
         view.getByRole("button", { name: "Try again" }).click();
         flush();
-        expect(loading(view)).toBeTruthy();
+        await waitFor(() => expect(loading(view)).toBeTruthy());
         release();
         await waitFor(() => expect(messageRow(view, "m1")).toBeTruthy());
         await waitFor(() => expect(loading(view)).toBeNull());
@@ -574,7 +583,7 @@ describe("ChatPage conversation cache slice", () => {
       try {
         view.getByRole("button", { name: "Try again" }).click();
         flush();
-        expect(loading(view)).toBeTruthy();
+        await waitFor(() => expect(loading(view)).toBeTruthy());
         release();
         await waitFor(() => expect(messageRow(view, "m1")).toBeTruthy());
         await waitFor(() => expect(loading(view)).toBeNull());
@@ -661,5 +670,26 @@ describe("ChatPage conversation cache slice", () => {
     } finally {
       release();
     }
+  });
+
+  it("restores a stored draft without sending it and clears stored drafts on session reset", async () => {
+    let accountId = "";
+    const { view, space, runtime, chatState } = await mountCacheChat({
+      autoSelect: false,
+      setup: (space) => {
+        accountId = space.account.id;
+        space.messages = [message("m1", "h1", "1", "Hello Scout")];
+        persistDraft(space.account.id, "draft", space.chat.id, "Restored draft");
+      },
+    });
+    await runtime.selectChat(space.chat);
+    await waitFor(() => expect(messageRow(view, "m1")).toBeTruthy());
+    const input = view.container.querySelector<HTMLTextAreaElement>("form textarea");
+    if (!input) throw new Error("no composer");
+    await waitFor(() => expect(input.value).toBe("Restored draft"));
+    expect(space.messages).toHaveLength(1);
+    expect(chatState.messages).toHaveLength(1);
+    runtime.resetSession();
+    expect(loadStoredDrafts(accountId).drafts).toEqual({});
   });
 });

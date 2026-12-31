@@ -113,6 +113,10 @@ export interface RecordFeedDeps {
   activeId(): string | null;
   /** The open Conversation's visual load state, so only a failed one auto-retries. */
   conversationLoadState?: () => ChatState["conversationLoadState"];
+  /** Whether a ready Conversation's auxiliary first read degraded. */
+  conversationAuxDegraded?: () => boolean;
+  /** Whether the ready Conversation's background refresh failed. */
+  conversationRefreshFailed?: () => boolean;
   /** Monotonic generation of the open Conversation selection. */
   conversationGeneration?: () => number;
   isMobile(): boolean;
@@ -123,6 +127,8 @@ export interface RecordFeedDeps {
     message?: string | null,
     thread?: string | null,
   ): Promise<void>;
+  /** Silently re-reads the ready Conversation without forcing a reconnect. */
+  retryConversationRefresh?: (reconnect?: boolean) => Promise<void>;
   /** Opens a standalone Board from a notification or push deep link. */
   openBoard?: (board: string, thread?: string | null, message?: string | null) => void;
   /** Receives the Space settings read alongside the workspace lists. */
@@ -241,25 +247,39 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
     }
   }
 
+  function conversationRecovery(): "failed" | "degraded" | null {
+    const loadState = deps.conversationLoadState?.() ?? "idle";
+    if (loadState === "failed") return "failed";
+    if (
+      loadState === "ready" &&
+      (deps.conversationAuxDegraded?.() === true || deps.conversationRefreshFailed?.() === true)
+    ) {
+      return "degraded";
+    }
+    return null;
+  }
+
   function scheduleFailedConversationReload(): void {
     if (failedConversationTimer !== null) return;
     const conversation = activeConversation();
     if (conversation === null) return;
-    if (deps.conversationLoadState?.() !== "failed") return;
+    if (conversationRecovery() === null) return;
     const generation = deps.conversationGeneration?.() ?? 0;
     failedConversationTimer = window.setTimeout(() => {
       failedConversationTimer = null;
-      if (deps.conversationLoadState?.() !== "failed") return;
       const current = activeConversation();
       if (current === null || current.id !== conversation.id) return;
       if ((deps.conversationGeneration?.() ?? 0) !== generation) return;
-      void selectConversation(current);
+      const recovery = conversationRecovery();
+      if (recovery === "failed") void selectConversation(current);
+      else if (recovery === "degraded") void deps.retryConversationRefresh?.(false);
     }, FAILED_CONVERSATION_RETRY_DELAY_MS);
   }
 
   function installRecoverySignals(): void {
     if (recoveryCleanup !== null) return;
     recoveryOnline = typeof navigator === "undefined" ? true : navigator.onLine !== false;
+    let hiddenAt: number | null = null;
     const onOffline = () => {
       recoveryOnline = false;
     };
@@ -269,8 +289,19 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
       if (!wasOffline) return;
       scheduleFailedConversationReload();
     };
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") {
+        hiddenAt = Date.now();
+        return;
+      }
+      if (document.visibilityState !== "visible") return;
+      const away = hiddenAt === null ? 0 : Date.now() - hiddenAt;
+      hiddenAt = null;
+      if (away >= 5_000) scheduleFailedConversationReload();
+    };
     window.addEventListener("offline", onOffline);
     window.addEventListener("online", onOnline);
+    document.addEventListener("visibilitychange", onVisibility);
     const previousConnectionChange = commands.onConnectionChange;
     const onConnectionChange = (connected: boolean) => {
       previousConnectionChange?.(connected);
@@ -282,6 +313,7 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
     recoveryCleanup = () => {
       window.removeEventListener("offline", onOffline);
       window.removeEventListener("online", onOnline);
+      document.removeEventListener("visibilitychange", onVisibility);
       if (commands.onConnectionChange === onConnectionChange) {
         commands.onConnectionChange = previousConnectionChange;
       }
@@ -592,7 +624,9 @@ export function createRecordFeed(deps: RecordFeedDeps): RecordFeed {
       seedRunsFromLists?.(orderedChats, orderedGroups, true);
       const firstSuccess = !workspaceRead;
       workspaceRead = true;
-      updateShell({ workspace: "ready" });
+      // The workspace lists are ready; opening the first Conversation can take
+      // its own read, so the shell is no longer busy while that runs.
+      updateShell({ workspace: "ready", busy: false });
       const query = new URLSearchParams(location.search);
       const requested = query.get("chat");
       const requestedLanding = query.get("landing");

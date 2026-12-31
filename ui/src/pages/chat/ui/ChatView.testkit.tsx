@@ -22,6 +22,7 @@ import type {
   User,
   VaultRequest,
 } from "@/shared/api";
+import { clearQuotaDismissals, clearStoredDrafts } from "@/shared/lib/browser";
 import type { VoiceSessionCallbacks } from "@/shared/voice";
 import { botUsageOf, fileOf } from "@/test/builders";
 import type { ChatLocateRequest } from "../model/libraryOrigin";
@@ -265,7 +266,9 @@ export interface Overrides {
   conversationLoadState?: ConversationLoadState | Accessor<ConversationLoadState>;
   conversationLoaded?: boolean | Accessor<boolean>;
   conversationRevalidating?: boolean | Accessor<boolean>;
+  conversationAuxSettled?: boolean | Accessor<boolean>;
   conversationRefreshFailed?: boolean | Accessor<boolean>;
+  conversationRefreshRetrying?: boolean | Accessor<boolean>;
   onRetryConversationRefresh?: () => Promise<void>;
   mobile?: boolean;
   focus?: string | null | Accessor<string | null>;
@@ -512,10 +515,20 @@ export function view(overrides: Overrides = {}) {
         ? overrides.conversationRevalidating()
         : (overrides.conversationRevalidating ?? false);
     },
+    get conversationAuxSettled() {
+      return typeof overrides.conversationAuxSettled === "function"
+        ? overrides.conversationAuxSettled()
+        : overrides.conversationAuxSettled;
+    },
     get conversationRefreshFailed() {
       return typeof overrides.conversationRefreshFailed === "function"
         ? overrides.conversationRefreshFailed()
         : (overrides.conversationRefreshFailed ?? false);
+    },
+    get conversationRefreshRetrying() {
+      return typeof overrides.conversationRefreshRetrying === "function"
+        ? overrides.conversationRefreshRetrying()
+        : overrides.conversationRefreshRetrying;
     },
     onRetryConversationRefresh: overrides.onRetryConversationRefresh,
     get messages() {
@@ -596,5 +609,8 @@ export function useChatViewHooks() {
     // The Group view preference outlives a mount; a test that picks Canvas must
     // not open the next test's Chat on it.
     localStorage.clear();
+    sessionStorage.clear();
+    clearStoredDrafts();
+    clearQuotaDismissals();
   });
 }

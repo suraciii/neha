@@ -31,6 +31,7 @@ import type {
 } from "@/shared/api";
 import { isGroup } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { clearQuotaDismissals, clearStoredDrafts, persistDraft } from "@/shared/lib/browser";
 import { approvalConversation } from "@/shared/lib/chat";
 import { attentionId, compareBotIds, isSoloOwnerContainer, orderBots } from "@/shared/lib/domain";
 import { providerWriteError } from "@/shared/lib/errors";
@@ -1313,6 +1314,19 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     return selectConversation(current);
   }
 
+  // Re-reads the current Conversation after the connection notice's Retry
+  // already woke the socket: a ready Conversation refreshes silently, while a
+  // cold one starts a fresh read.
+  function reloadAfterReconnect(): Promise<void> {
+    const current = activeConversation();
+    if (!current) return Promise.resolve();
+    if (chatState.conversationLoadState === "ready") {
+      if (chatState.conversationRevalidating) return Promise.resolve();
+      return retryConversationRefresh(false);
+    }
+    return selectConversation(current);
+  }
+
   // Withdraws a takeover acceptance when the page cannot reach the Bot's
   // Chat, so the Run resumes instead of waiting for a claim this page cannot
   // make. A failed withdrawal is reported by the caller's own error.
@@ -1958,7 +1972,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       },
     );
     await openBotChat(bot, {
-      leaveSettingsTo: (chat) => setDraft(setChatState, chat.id, text, true),
+      leaveSettingsTo: (chat) => {
+        setDraft(setChatState, chat.id, text, true);
+        persistDraft(account()?.id ?? null, "draft", chat.id, text);
+      },
     });
     queueMicrotask(() =>
       document
@@ -2209,6 +2226,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // timers the runtime owns.
   function resetSession(): void {
     record().resetSession();
+    clearStoredDrafts();
+    clearQuotaDismissals();
     pendingUnknownUnread.clear();
     scheduler.clearAttentionRefresh();
     scheduler.reset();
@@ -2240,6 +2259,14 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       mainUnreadSeq: {},
       ...conversationLoadPatch("idle", false),
       conversationRefreshFailed: false,
+      conversationRefreshRetrying: false,
+      conversationAuxDegraded: false,
+      conversationAuxSettled: false,
+      drafts: {},
+      draftEdits: {},
+      draftQuotes: {},
+      threadDrafts: {},
+      threadDraftEdits: {},
     });
     conversationCache.reset();
     setMutesLoaded(false);
@@ -2412,10 +2439,13 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     activeConversation,
     activeId,
     conversationLoadState: () => chatState.conversationLoadState,
+    conversationAuxDegraded: () => chatState.conversationAuxDegraded,
+    conversationRefreshFailed: () => chatState.conversationRefreshFailed,
     conversationGeneration: () => epochs.run(),
     isMobile,
     remember,
     selectConversation,
+    retryConversationRefresh,
   };
 
   return {
@@ -2522,6 +2552,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     refreshComputers,
     refreshConversation,
     retryConversation,
+    reloadAfterReconnect,
     retryConversationRefresh,
     refreshVault,
     saveMemory: botPage.saveMemory,

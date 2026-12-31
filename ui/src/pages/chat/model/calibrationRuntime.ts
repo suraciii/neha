@@ -352,9 +352,19 @@ export function createCalibrationRuntime(deps: CalibrationDeps) {
         }
         for (const approval of fullCards) draft.pending[approval.approval] = approval;
         for (const id of groupKeys) {
+          const held = draft.groupApprovals[id] ?? [];
+          // `attention_list` names only L1 requests; a waiting L2/L3 audience
+          // card the Group's own read delivered must survive this merge.
+          const keptAudience = held.filter(
+            (card) =>
+              isWaitingApproval(card) &&
+              card.expired !== true &&
+              isAudienceApproval(card) &&
+              card.direct !== true,
+          );
           const merged = mergeGroupApprovals(
-            groupCards.get(id) ?? [],
-            draft.groupApprovals[id] ?? [],
+            [...(groupCards.get(id) ?? []), ...keptAudience],
+            held,
           );
           const remaining = merged.filter((card) => {
             if (!isWaitingApproval(card)) return true;

@@ -53,6 +53,10 @@ export interface ComposerProps {
   // Message, and a lost receipt from a delivered Message. Views that mount the
   // hook without them keep the shared Banner path.
   error?: string | null;
+  // Whether a send would not leave the client (device offline or a connection
+  // that stayed down past the short grace). The draft stays in place and the
+  // composer says it was not sent.
+  sendBlockedOffline?: () => boolean;
   messages?: Message[];
   onRefreshConversation?: () => Promise<void>;
 }
@@ -369,6 +373,23 @@ export function createComposer(
   // A Message whose send receipt never arrived: the draft stays sent, and the
   // reader can ask the record again instead of sending it twice.
   const [unconfirmed, setUnconfirmed] = createSignal<UnconfirmedDelivery | null>(null);
+  // A send that never left the client because the device is offline or the
+  // connection has stayed down: the draft stays and the composer says so.
+  const [sendNote, setSendNote] = createSignal<"offline" | null>(null);
+  let sendNoteDraft: string | null = null;
+  const clearSendNote = () => {
+    if (sendNote() !== null) setSendNote(null);
+    sendNoteDraft = null;
+  };
+  createEffect(
+    () => ({ draft: props.draft, note: sendNote() }),
+    ({ draft, note }) => {
+      if (note === "offline" && sendNoteDraft !== null && draft !== sendNoteDraft) {
+        setSendNote(null);
+        sendNoteDraft = null;
+      }
+    },
+  );
   // Whether this visit's lost Message is already in the record: a read that
   // ran for the lost receipt may have found it before the reader asks again.
   const recordedMessage = (text: string, before: ReadonlySet<string>) =>
@@ -657,6 +678,8 @@ export function createComposer(
       setSendFailure(null);
       setDismissedError(null);
       setUnconfirmed(null);
+      setSendNote(null);
+      sendNoteDraft = null;
     },
   );
 
@@ -773,6 +796,7 @@ export function createComposer(
   };
 
   function edit(value: string) {
+    clearSendNote();
     setDropNotice(null);
     props.onEdit(value);
     if (!props.group) return;
@@ -800,6 +824,7 @@ export function createComposer(
   // or tracked Group @mentions, and without spontaneously opening the mention
   // popover when the prompt carries `@`.
   function appendPrompt(text: string) {
+    clearSendNote();
     setDropNotice(null);
     setMentionOpen(false);
     setMentionQuery("");
@@ -815,6 +840,7 @@ export function createComposer(
   }
 
   function insertMention(name: string) {
+    clearSendNote();
     const token = `@${name} `;
     const caret = composer?.selectionStart ?? props.draft.length;
     const before = props.draft.slice(0, caret);
@@ -957,6 +983,7 @@ export function createComposer(
   // text keeps one separating space without doubling it. A path that already
   // carries a backtick stays bare: quoting it would misread where it ends.
   function insertLocalPaths(paths: readonly string[]) {
+    clearSendNote();
     const formatted = paths.map((path) => (path.includes("`") ? path : `\`${path}\``)).join(" ");
     const start = composer?.selectionStart ?? props.draft.length;
     const end = Math.max(start, composer?.selectionEnd ?? start);
@@ -1041,6 +1068,13 @@ export function createComposer(
     const started = visit();
     const edits = props.edits;
     if (!canSend()) return;
+    if (props.sendBlockedOffline?.() === true) {
+      sendNoteDraft = props.draft;
+      setSendNote("offline");
+      return;
+    }
+    setSendNote(null);
+    sendNoteDraft = null;
     const before = new Set((props.messages ?? []).map((message) => message.id));
     setSendFailure(null);
     setAttachmentError(null);
@@ -1344,6 +1378,7 @@ export function createComposer(
     canSend,
     canSubmit,
     send,
+    sendNote,
     sendFailure,
     unconfirmed,
     checkDelivery,

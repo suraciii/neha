@@ -13,11 +13,30 @@ type CachedCatalogs = Record<Locale, Readonly<Partial<Record<MessageKey, string>
 const CATALOG_CACHE_KEY = Symbol.for("neha.test.i18nCatalogs");
 
 let domCleanup: (() => void) | null = null;
+let domStorageCleanup: (() => void) | null = null;
 
 if (typeof document !== "undefined") {
-  const [{ cleanup, configure }, { catalogs, loadAllCatalogs, seedTestCatalogs }] =
-    await Promise.all([import("@solidjs/testing-library"), import("@/shared/i18n")]);
+  const [
+    { cleanup, configure },
+    { catalogs, loadAllCatalogs, seedTestCatalogs },
+    { clearStoredDrafts },
+    { clearQuotaDismissals },
+  ] = await Promise.all([
+    import("@solidjs/testing-library"),
+    import("@/shared/i18n"),
+    import("@/shared/lib/browser/sessionDrafts"),
+    import("@/shared/lib/browser/sessionQuotaDismissals"),
+  ]);
   domCleanup = cleanup;
+  domStorageCleanup = () => {
+    try {
+      sessionStorage.clear();
+    } catch {
+      // Storage may be unavailable in a DOM test; the memory copies still clear.
+    }
+    clearStoredDrafts();
+    clearQuotaDismissals();
+  };
 
   const sharedProcess = process as unknown as Record<symbol, CachedCatalogs | undefined>;
   const cached = sharedProcess[CATALOG_CACHE_KEY];
@@ -91,6 +110,11 @@ function cleanupAndAssertClean(phase: string): void {
     domCleanup?.();
   } catch (error) {
     cleanupError = error;
+  }
+  try {
+    domStorageCleanup?.();
+  } catch {
+    // Cleanup must not mask the test's own outcome.
   }
   try {
     assertClean(phase);

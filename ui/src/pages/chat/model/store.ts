@@ -157,6 +157,18 @@ export interface ChatState {
   // The last background refresh failed without discarding the cached content;
   // the view offers a persistent inline retry until a read succeeds.
   conversationRefreshFailed: boolean;
+  // A user-initiated retry of the background refresh is in flight; the banner
+  // button swaps its label for the spinner while this is true.
+  conversationRefreshRetrying: boolean;
+  // An auxiliary first-read (Files, approvals, credentials, Questions, or the
+  // Bot/Group details) failed or timed out while the core Messages landed. The
+  // Conversation stays ready; a later reconnect or re-entry reads the missing
+  // pieces again.
+  conversationAuxDegraded: boolean;
+  // Whether the auxiliary reads for the open Conversation have all settled
+  // (successfully or as a degraded miss). Focus and deep links wait for this
+  // before deciding a Card is absent.
+  conversationAuxSettled: boolean;
   files: Record<string, FileSummary>;
   // The active Chat's approval cards, oldest first: those still waiting and
   // the ones answered on this page.
@@ -324,6 +336,9 @@ export function emptyChatState(): ChatState {
     conversationLoaded: false,
     conversationRevalidating: false,
     conversationRefreshFailed: false,
+    conversationRefreshRetrying: false,
+    conversationAuxDegraded: false,
+    conversationAuxSettled: false,
     files: {},
     approvals: [],
     approvalSeqs: {},

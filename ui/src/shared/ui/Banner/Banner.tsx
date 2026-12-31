@@ -2,8 +2,9 @@ import type { JSX } from "@solidjs/web";
 import { children, Show } from "solid-js";
 import { t } from "@/shared/i18n";
 import { dataAttrs } from "@/shared/lib/interaction";
-import Icon from "@/shared/ui/Icon";
+import Icon, { type IconName } from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
+import Spinner from "@/shared/ui/Spinner";
 import "./Banner.css";
 
 export type BannerTone = "info" | "warning" | "error" | "success";
@@ -17,7 +18,10 @@ export interface BannerProps {
   dismissLabel?: string;
   retryLabel?: string;
   retryDisabled?: boolean;
+  retryLoading?: boolean;
+  retryLoadingLabel?: string;
   onRetry?: () => void;
+  icon?: IconName;
   id?: string;
   tabIndex?: number;
   ariaLive?: "off" | "polite" | "assertive";
@@ -33,6 +37,13 @@ export default function Banner(props: BannerProps) {
   const resolvedAction = children(() => props.action);
   const hasAction = () => resolvedAction.toArray().length > 0;
   const dismissLabel = () => props.dismissLabel ?? t("common.close");
+  const iconName = (): IconName =>
+    props.icon ??
+    (tone() === "error" || tone() === "warning"
+      ? "alert"
+      : tone() === "success"
+        ? "check"
+        : "info");
 
   return (
     <div
@@ -44,15 +55,7 @@ export default function Banner(props: BannerProps) {
       class={["banner", `banner--${tone()}`, props.class ?? ""].filter(Boolean).join(" ")}
       role={resolvedRole()}
     >
-      <Show when={tone() === "error" || tone() === "warning"}>
-        <Icon name="alert" size="sm" />
-      </Show>
-      <Show when={tone() === "info"}>
-        <Icon name="info" size="sm" />
-      </Show>
-      <Show when={tone() === "success"}>
-        <Icon name="check" size="sm" />
-      </Show>
+      <Icon name={iconName()} size="sm" />
       <span class="banner__text">{props.children}</span>
       <Show when={hasAction()}>
         <div class="banner__action">{resolvedAction()}</div>
@@ -61,10 +64,17 @@ export default function Banner(props: BannerProps) {
         <button
           type="button"
           class="banner__retry"
-          disabled={props.retryDisabled}
+          disabled={props.retryDisabled || props.retryLoading}
+          aria-busy={props.retryLoading ? "true" : undefined}
+          aria-label={props.retryLoading ? props.retryLoadingLabel : undefined}
           onClick={() => props.onRetry?.()}
         >
-          {props.retryLabel}
+          <Show when={props.retryLoading} fallback={props.retryLabel}>
+            <span class="banner__retry-busy">
+              <span class="banner__retry-label">{props.retryLabel}</span>
+              <Spinner size="sm" class="banner__retry-spinner" />
+            </span>
+          </Show>
         </button>
       </Show>
       <Show when={props.onDismiss}>

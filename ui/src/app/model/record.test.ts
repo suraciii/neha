@@ -133,7 +133,10 @@ function workspaceFeed(options: {
     thread?: string | null,
   ) => Promise<void>;
   conversationLoadState?: () => "idle" | "loading" | "ready" | "failed";
+  conversationAuxDegraded?: () => boolean;
+  conversationRefreshFailed?: () => boolean;
   conversationGeneration?: () => number;
+  retryConversationRefresh?: (reconnect?: boolean) => Promise<void>;
   connectionRevision?: () => number;
   onCommands?: (commands: Commands) => void;
 }) {
@@ -166,11 +169,14 @@ function workspaceFeed(options: {
     seedGroups: vi.fn(),
     activeConversation: options.activeConversation ?? (() => null),
     conversationLoadState: options.conversationLoadState,
+    conversationAuxDegraded: options.conversationAuxDegraded,
+    conversationRefreshFailed: options.conversationRefreshFailed,
     conversationGeneration: options.conversationGeneration,
     activeId: () => null,
     isMobile: () => false,
     remember: vi.fn(),
     selectConversation: options.selectConversation ?? vi.fn(async () => {}),
+    retryConversationRefresh: options.retryConversationRefresh,
   });
 }
 
@@ -725,6 +731,120 @@ describe("failed Conversation recovery and workspace waiters", () => {
       expect(selectConversation).toHaveBeenCalledTimes(1);
       feed.resetSession();
     } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("silently re-reads a ready Conversation whose auxiliary first read degraded after reconnect", async () => {
+    vi.useFakeTimers();
+    try {
+      let degraded = true;
+      let revision = 1;
+      let commands: Commands | undefined;
+      const retryConversationRefresh = vi.fn(async () => {});
+      const feed = workspaceFeed({
+        command: async () => [],
+        activeConversation: () => chat,
+        conversationLoadState: () => "ready",
+        conversationAuxDegraded: () => degraded,
+        conversationGeneration: () => 1,
+        connectionRevision: () => revision,
+        retryConversationRefresh,
+        onCommands: (value) => {
+          commands = value;
+        },
+      });
+      await feed.startFollowing();
+      commands?.onConnectionChange?.(true);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(retryConversationRefresh).not.toHaveBeenCalled();
+
+      revision = 2;
+      commands?.onConnectionChange?.(true);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(retryConversationRefresh).toHaveBeenCalledTimes(1);
+      expect(retryConversationRefresh).toHaveBeenCalledWith(false);
+
+      degraded = false;
+      commands?.onConnectionChange?.(false);
+      commands?.onConnectionChange?.(true);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(retryConversationRefresh).toHaveBeenCalledTimes(1);
+      feed.resetSession();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("silently re-reads a ready Conversation whose background refresh failed on reconnect", async () => {
+    vi.useFakeTimers();
+    try {
+      let revision = 1;
+      let commands: Commands | undefined;
+      const retryConversationRefresh = vi.fn(async () => {});
+      const feed = workspaceFeed({
+        command: async () => [],
+        activeConversation: () => chat,
+        conversationLoadState: () => "ready",
+        conversationRefreshFailed: () => true,
+        conversationGeneration: () => 1,
+        connectionRevision: () => revision,
+        retryConversationRefresh,
+        onCommands: (value) => {
+          commands = value;
+        },
+      });
+      await feed.startFollowing();
+      revision = 2;
+      commands?.onConnectionChange?.(true);
+      await vi.advanceTimersByTimeAsync(300);
+      expect(retryConversationRefresh).toHaveBeenCalledTimes(1);
+      expect(retryConversationRefresh).toHaveBeenCalledWith(false);
+      feed.resetSession();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("auto-recovers the current Conversation after returning to the tab from a long absence", async () => {
+    vi.useFakeTimers();
+    let visibility: DocumentVisibilityState = "visible";
+    const visibilitySpy = vi
+      .spyOn(document, "visibilityState", "get")
+      .mockImplementation(() => visibility);
+    try {
+      let state: "failed" | "loading" = "failed";
+      const selectConversation = vi.fn(async () => {
+        state = "loading";
+      });
+      const feed = workspaceFeed({
+        command: async () => [],
+        activeConversation: () => chat,
+        conversationLoadState: () => state,
+        conversationGeneration: () => 1,
+        selectConversation,
+      });
+      await feed.startFollowing();
+      visibility = "hidden";
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(4_999);
+      visibility = "visible";
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(300);
+      expect(selectConversation).not.toHaveBeenCalled();
+
+      visibility = "hidden";
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(5_001);
+      visibility = "visible";
+      document.dispatchEvent(new Event("visibilitychange"));
+      await vi.advanceTimersByTimeAsync(299);
+      expect(selectConversation).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(selectConversation).toHaveBeenCalledTimes(1);
+      feed.resetSession();
+    } finally {
+      visibilitySpy.mockRestore();
       vi.useRealTimers();
     }
   });

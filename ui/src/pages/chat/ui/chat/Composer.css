@@ -40,6 +40,18 @@
     margin: 0 var(--gap-detail) var(--gap-cluster);
   }
 
+  /* A send that could not leave the client: the draft stays in the field and
+     this quiet line sits directly above the composer, tied to the field by
+     aria-describedby. */
+  .composer__send-note {
+    margin: 0 var(--sp-2) var(--sp-2);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    font-weight: 400;
+    line-height: var(--lh-base);
+    overflow-wrap: anywhere;
+  }
+
   /* Clear monochrome notice when images are attached to a text-only Model. */
   .composer__image-warning {
     display: flex;

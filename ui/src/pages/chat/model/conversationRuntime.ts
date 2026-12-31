@@ -109,16 +109,30 @@ export interface ConversationDeps {
   followCachedRun(run: string, step: RunStep, startedAt?: string | null): void;
 }
 
-interface ConversationReadResult {
+interface ConversationCoreRead {
   messages: Message[];
   hasMore: boolean;
   olderCursor: string | null;
-  approvals: GroupApproval[];
+}
+
+interface ConversationAuxRead {
+  approvals?: GroupApproval[];
+  files?: FileSummary[];
+  bot?: BotResult | null;
+  shown?: Partial<Conversation>;
+  vault?: VaultList;
+  questions?: QuestionView[];
+  degraded: boolean;
+  accessLost?: unknown;
+}
+
+interface ConversationReadResult extends ConversationCoreRead {
+  approvals?: GroupApproval[];
   answered: Conversation;
-  files: FileSummary[];
-  bot: BotResult | null;
-  vault: VaultList | null;
-  questions: QuestionView[] | null;
+  files?: FileSummary[];
+  bot?: BotResult | null;
+  vault?: VaultList;
+  questions?: QuestionView[];
 }
 
 interface CachedActivityState {
@@ -146,6 +160,29 @@ function isAccessLost(reason: unknown): boolean {
     if (value.status === 403 || value.status === 404) return true;
   }
   return false;
+}
+
+// The core Message read is the one gate that leaves the loading state. A slow
+// Space or a dropped request must not spin forever, so the read has its own
+// bounded wait independent of the transport's command timeout.
+const CORE_READ_TIMEOUT_MS = 15_000;
+
+function withCoreTimeout<T>(read: Promise<T>): Promise<T> {
+  return new Promise<T>((resolve, reject) => {
+    const timer = setTimeout(() => {
+      reject(new ProtocolError("timeout", "The Space did not answer in time."));
+    }, CORE_READ_TIMEOUT_MS);
+    read.then(
+      (value) => {
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (reason) => {
+        clearTimeout(timer);
+        reject(reason);
+      },
+    );
+  });
 }
 
 // Keeps the previous object when a refreshed read carries the same JSON, so
@@ -384,60 +421,122 @@ export function createConversationRuntime(deps: ConversationDeps) {
     return true;
   }
 
-  async function fetchConversation(conversation: Conversation): Promise<ConversationReadResult> {
-    if (isGroup(conversation)) {
-      const [read, cards, shown, listed, asked, requests] = await Promise.all([
-        deps.commands.command("conversation_read", {
+  async function fetchCoreRead(conversation: Conversation): Promise<ConversationCoreRead> {
+    const raw = isGroup(conversation)
+      ? await deps.commands.command("conversation_read", {
           conversation: conversation.id,
           roots_only: true,
           limit: 50,
-        }),
-        deps.commands.command("approval_list", { chat: conversation.id }),
-        deps.commands.command("group_show", { group: conversation.id }),
-        deps.commands.command("file_list", { chat: conversation.id }),
-        deps.readQuestions(conversation.id),
-        deps.readChatVault(conversation.id),
-      ]);
-      const page = unpackMessagePage(read);
-      return {
-        messages: page.messages,
-        hasMore: page.has_more,
-        olderCursor: page.older_cursor ?? null,
-        approvals: cards,
-        answered: { ...conversation, ...shown },
-        files: listed,
-        bot: null,
-        vault: requests,
-        questions: asked,
-      };
-    }
-    const [read, listed, cards, known, credentials, asked] = await Promise.all([
-      deps.commands.command("chat_read", { chat: conversation.id, limit: 50 }),
-      deps.commands.command("file_list", { chat: conversation.id }),
-      deps.commands.command("approval_list", { chat: conversation.id }),
-      conversation.bot_usable === false
-        ? Promise.resolve(null)
-        : deps.commands.command("bot_show", { bot: conversation.bot }),
-      deps.readChatVault(conversation.id),
-      deps.readQuestions(conversation.id),
-    ]);
-    const page = unpackMessagePage(read);
+        })
+      : await deps.commands.command("chat_read", { chat: conversation.id, limit: 50 });
+    const page = unpackMessagePage(raw);
     return {
       messages: page.messages,
       hasMore: page.has_more,
       olderCursor: page.older_cursor ?? null,
-      approvals: cards,
-      answered: known?.chat ? { ...conversation, ...known.chat } : conversation,
-      files: listed,
-      bot: known,
-      vault: credentials,
-      questions: asked,
     };
   }
 
-  function applyConversationRead(
+  // Starts every auxiliary read in parallel with the core read. Each settles
+  // on its own: a failed or timed-out auxiliary read marks the Conversation's
+  // enrichment degraded instead of failing the whole screen.
+  async function fetchAuxReads(conversation: Conversation): Promise<ConversationAuxRead> {
+    const groupTarget = isGroup(conversation);
+    const groupRead = groupTarget
+      ? deps.commands.command("group_show", { group: conversation.id })
+      : null;
+    const botRead =
+      !groupTarget && conversation.bot_usable !== false
+        ? deps.commands.command("bot_show", { bot: conversation.bot })
+        : null;
+    const [filesR, approvalsR, vaultR, questionsR, shownR] = await Promise.allSettled([
+      deps.commands.command("file_list", { chat: conversation.id }),
+      deps.commands.command("approval_list", { chat: conversation.id }),
+      deps.readChatVault(conversation.id),
+      deps.readQuestions(conversation.id),
+      groupRead ?? botRead ?? Promise.resolve(null),
+    ] as const);
+    const result: ConversationAuxRead = { degraded: false };
+    const rejected = (reason: unknown) => {
+      result.degraded = true;
+      if (result.accessLost === undefined && isAccessLost(reason)) result.accessLost = reason;
+    };
+    if (filesR.status === "fulfilled") result.files = filesR.value;
+    else rejected(filesR.reason);
+    if (approvalsR.status === "fulfilled") result.approvals = approvalsR.value;
+    else rejected(approvalsR.reason);
+    if (vaultR.status === "fulfilled" && vaultR.value !== null) result.vault = vaultR.value;
+    else if (vaultR.status === "rejected") rejected(vaultR.reason);
+    else result.degraded = true;
+    if (questionsR.status === "fulfilled" && questionsR.value !== null) {
+      result.questions = questionsR.value;
+    } else if (questionsR.status === "rejected") rejected(questionsR.reason);
+    else result.degraded = true;
+    if (shownR.status === "fulfilled") {
+      if (groupTarget) {
+        if (shownR.value !== null) result.shown = shownR.value as Partial<Conversation>;
+        else result.degraded = true;
+      } else {
+        result.bot = shownR.value as BotResult | null;
+      }
+    } else rejected(shownR.reason);
+    return result;
+  }
+
+  function combineRead(
     conversation: Conversation,
-    data: ConversationReadResult,
+    core: ConversationCoreRead,
+    aux: ConversationAuxRead,
+  ): ConversationReadResult {
+    let answered = conversation;
+    if (isGroup(conversation)) {
+      if (aux.shown !== undefined) answered = { ...conversation, ...aux.shown } as Conversation;
+    } else if (aux.bot?.chat) {
+      answered = { ...conversation, ...aux.bot.chat } as Conversation;
+    }
+    return {
+      ...core,
+      approvals: aux.approvals,
+      answered,
+      files: aux.files,
+      bot: aux.bot,
+      vault: aux.vault,
+      questions: aux.questions,
+    };
+  }
+
+  function noteAnsweredRuns(answered: Conversation) {
+    if (
+      !isGroup(answered) &&
+      answered.active_run !== null &&
+      !deps.isSubagentRun(answered.active_run)
+    ) {
+      deps.noteRun(answered.active_run, answered.id, answered.bot);
+      setWait(deps.setChatState, answered.active_run, answered.waiting ?? null);
+    } else if (isGroup(answered)) {
+      for (const summary of answered.active_runs) {
+        deps.noteRun(summary.run, answered.id, summary.bot);
+        if (summary.thread_id) deps.setThread?.(summary.run, summary.thread_id);
+        deps.holdChatRun(
+          answered.id,
+          summary.run,
+          summary.status === "waiting"
+            ? "waiting"
+            : summary.status === "queued"
+              ? "queued"
+              : "running",
+        );
+      }
+    }
+  }
+
+  // Applies the core Message read: the only read that releases the loading
+  // state and renders the Conversation. Auxiliary data lands separately so a
+  // slow or failed File, approval, credential, Question, or Bot read never
+  // holds the history back.
+  function applyConversationCore(
+    conversation: Conversation,
+    data: ConversationCoreRead,
     options: {
       hot: boolean;
       focus?: string | null;
@@ -446,11 +545,10 @@ export function createConversationRuntime(deps: ConversationDeps) {
       deepLink?: Message;
       wasManualUnread: boolean;
       optimisticallyRead: boolean;
-      computerGeneration: number;
     },
   ): { answered: Conversation; merged: Message[] } | null {
     const id = conversation.id;
-    const answered = data.answered;
+    const answered = conversation;
     const groupTarget = isGroup(answered);
     const freshShown = deps.withCards(id, data.messages);
     if (groupTarget) deps.noteThreads(freshShown);
@@ -473,125 +571,175 @@ export function createConversationRuntime(deps: ConversationDeps) {
         merged = prependEarlierMessages(merged, deps.attachCards([linked]));
       }
     }
-
-    const finish = (
-      linkedMessage: Message | undefined,
-      detached: string[],
-      messages: Message[],
-    ): { answered: Conversation; merged: Message[] } => {
-      const deepThread =
-        options.thread ?? (linkedMessage ? (linkedMessage.thread_id ?? linkedMessage.id) : null);
-      if (deepThread && groupTarget) {
-        const state = {
-          ...(history.state ?? {}),
-          chat: id,
-          nehaOverlay: { kind: "thread", thread: deepThread },
-        };
-        // The Group entry stays underneath the Thread on a phone, so one Back
-        // closes the Thread and returns to the Group instead of the roster.
-        if (deps.isMobile()) history.pushState(state, "");
-        else history.replaceState(state, "");
+    const deepThread = options.thread ?? (linked ? (linked.thread_id ?? linked.id) : null);
+    if (deepThread && groupTarget) {
+      const state = {
+        ...(history.state ?? {}),
+        chat: id,
+        nehaOverlay: { kind: "thread", thread: deepThread },
+      };
+      // The Group entry stays underneath the Thread on a phone, so one Back
+      // closes the Thread and returns to the Group instead of the roster.
+      if (deps.isMobile()) history.pushState(state, "");
+      else history.replaceState(state, "");
+    }
+    let newestSeq: string | null = null;
+    for (const item of merged) {
+      if (item.seq === "optimistic") continue;
+      if (newestSeq === null || compareSeq(item.seq, newestSeq) > 0) {
+        newestSeq = item.seq;
       }
-      if (data.questions) deps.adoptQuestions(data.questions);
-      let newestSeq: string | null = null;
-      for (const item of messages) {
-        if (item.seq === "optimistic") continue;
-        if (newestSeq === null || compareSeq(item.seq, newestSeq) > 0) {
-          newestSeq = item.seq;
+    }
+    const canAutoReadAfterLoad =
+      isTabVisible() && (!groupTarget || (deps.isGroupStreamVisible?.() ?? true));
+    if (newestSeq !== null) {
+      deps.setChatState((draft) => {
+        const prev = draft.latestSeqs[answered.id];
+        if (!prev || compareSeq(newestSeq, prev) > 0) {
+          draft.latestSeqs[answered.id] = newestSeq;
         }
-      }
-      const canAutoReadAfterLoad =
-        isTabVisible() && (!groupTarget || (deps.isGroupStreamVisible?.() ?? true));
-      if (newestSeq !== null) {
-        deps.setChatState((draft) => {
-          const prev = draft.latestSeqs[answered.id];
-          if (!prev || compareSeq(newestSeq, prev) > 0) {
-            draft.latestSeqs[answered.id] = newestSeq;
-          }
-          const prevMain = draft.latestMainSeqs[answered.id];
-          if (!prevMain || compareSeq(newestSeq, prevMain) > 0) {
-            draft.latestMainSeqs[answered.id] = newestSeq;
-          }
-        });
-        if (canAutoReadAfterLoad) {
-          if (!options.optimisticallyRead) {
-            deps.captureOpenReadSeq?.(answered.id);
-            deps.noteConversationRead(answered.id);
-          }
-          if (deps.markConversationRead) {
-            deps.markConversationRead(answered.id, newestSeq);
-          } else {
-            deps.setChatState((draft) => {
-              draft.unread[answered.id] = false;
-            });
-          }
+        const prevMain = draft.latestMainSeqs[answered.id];
+        if (!prevMain || compareSeq(newestSeq, prevMain) > 0) {
+          draft.latestMainSeqs[answered.id] = newestSeq;
         }
-      } else if (canAutoReadAfterLoad) {
-        const isManualUnread =
-          options.wasManualUnread || deps.chat.manualUnread[answered.id] === true;
+      });
+      if (canAutoReadAfterLoad) {
         if (!options.optimisticallyRead) {
           deps.captureOpenReadSeq?.(answered.id);
           deps.noteConversationRead(answered.id);
-          if (deps.markConversationRead) {
-            deps.markConversationRead(answered.id);
-          } else {
-            deps.setChatState((draft) => {
-              draft.unread[answered.id] = false;
-            });
-          }
         }
-        if (isManualUnread) {
-          deps.setManualUnread?.(answered.id, false);
+        if (deps.markConversationRead) {
+          deps.markConversationRead(answered.id, newestSeq);
+        } else {
+          deps.setChatState((draft) => {
+            draft.unread[answered.id] = false;
+          });
         }
       }
-      deps.seedBackground(answered.id, answered.background);
-      const computerChanged = options.computerGeneration !== deps.computerChangeGeneration();
-      const freshCards = data.approvals.filter(
-        (card): card is Approval => !isAudienceApproval(card),
-      );
-      const nextActiveChat = groupTarget
-        ? null
-        : (keepSame(deps.chat.activeChat, answered as Chat) as Chat | null);
-      const nextActiveGroup = groupTarget
-        ? (keepSame(deps.chat.activeGroup, answered as Group) as Group | null)
-        : null;
-      const nextBot = groupTarget
-        ? null
-        : (keepSame(
-            deps.chat.activeBot,
-            data.bot?.bot ?? deps.chat.activeBot ?? null,
-          ) as Bot | null);
-      // A BotShow answer that started before an ephemeral Computer notice is
-      // older than that notice. Leave the snapshot empty until calibration
-      // rereads it rather than committing the stale answer.
-      const freshComputer = computerChanged
-        ? null
-        : data.bot !== null
-          ? data.bot.computer
-          : (deps.chat.activeComputer ?? null);
-      const nextComputer = keepSame(deps.chat.activeComputer, freshComputer);
-      deps.updateChat({
-        activeChat: nextActiveChat,
-        activeGroup: nextActiveGroup,
-        messages,
-        hasEarlierMessages: hasEarlier,
-        olderCursor,
-        detachedMessageIds: detached,
-        loadingEarlierMessages: false,
-        approvals: !groupTarget ? mergeApprovals(freshCards, deps.chat.approvals) : [],
-        activeBot: nextBot,
-        activeComputer: nextComputer,
+    } else if (canAutoReadAfterLoad) {
+      const isManualUnread =
+        options.wasManualUnread || deps.chat.manualUnread[answered.id] === true;
+      if (!options.optimisticallyRead) {
+        deps.captureOpenReadSeq?.(answered.id);
+        deps.noteConversationRead(answered.id);
+        if (deps.markConversationRead) {
+          deps.markConversationRead(answered.id);
+        } else {
+          deps.setChatState((draft) => {
+            draft.unread[answered.id] = false;
+          });
+        }
+      }
+      if (isManualUnread) {
+        deps.setManualUnread?.(answered.id, false);
+      }
+    }
+    deps.seedBackground(answered.id, answered.background);
+    const nextActiveChat = groupTarget
+      ? null
+      : (keepSame(deps.chat.activeChat, answered as Chat) as Chat | null);
+    const nextActiveGroup = groupTarget
+      ? (keepSame(deps.chat.activeGroup, answered as Group) as Group | null)
+      : null;
+    deps.updateChat({
+      activeChat: nextActiveChat,
+      activeGroup: nextActiveGroup,
+      messages: merged,
+      hasEarlierMessages: hasEarlier,
+      olderCursor,
+      detachedMessageIds,
+      loadingEarlierMessages: false,
+    });
+    deps.applyApprovalEvents();
+    deps.applyRequestEvents();
+    if (groupTarget) {
+      deps.setChatState((draft) => {
+        const listed = draft.groups.find((known) => known.id === answered.id);
+        draft.groups = listed
+          ? draft.groups.map((known) =>
+              known.id === answered.id
+                ? sameJson(known, answered)
+                  ? known
+                  : (answered as Group)
+                : known,
+            )
+          : [...draft.groups, answered as Group];
       });
-      rememberApprovalSeqs(deps.setChatState, freshCards);
-      if (computerChanged) void deps.refreshOpenComputers();
-      deps.applyApprovalEvents();
-      deps.applyRequestEvents();
-      if (groupTarget) {
-        deps.setChatState((draft) => {
+    }
+    const focusPending = deps.focus === undefined || deps.focus() === options.focus;
+    if (options.focus && focusPending) {
+      deps.setFocus(null);
+      deps.setFocus(options.focus);
+    }
+    const messagePending =
+      deps.focusMessage === undefined || deps.focusMessage() === options.message;
+    if (options.message && messagePending) {
+      deps.setFocusMessage(null);
+      deps.setFocusMessage(options.message);
+    }
+    noteAnsweredRuns(answered);
+    return { answered, merged };
+  }
+
+  // Applies whichever auxiliary reads answered. A missing field keeps the
+  // state already held (including a cached snapshot or prefill) instead of
+  // clearing it, and marks the Conversation's enrichment degraded.
+  function applyConversationAux(
+    conversation: Conversation,
+    aux: ConversationAuxRead,
+    options: { computerGeneration: number },
+  ): Conversation {
+    const groupTarget = isGroup(conversation);
+    let answered = conversation;
+    if (groupTarget && aux.shown !== undefined) {
+      answered = { ...conversation, ...aux.shown } as Conversation;
+    } else if (!groupTarget && aux.bot?.chat) {
+      answered = { ...conversation, ...aux.bot.chat } as Conversation;
+    }
+    if (aux.questions !== undefined) deps.adoptQuestions(aux.questions);
+    const freshCards = aux.approvals?.filter((card): card is Approval => !isAudienceApproval(card));
+    const patch: Partial<ChatState> = {};
+    if (!groupTarget) {
+      const nextActiveChat = keepSame(deps.chat.activeChat, answered as Chat) as Chat | null;
+      if (nextActiveChat !== deps.chat.activeChat) patch.activeChat = nextActiveChat;
+      if (aux.bot !== undefined) {
+        const nextBot = keepSame(
+          deps.chat.activeBot,
+          aux.bot?.bot ?? deps.chat.activeBot ?? null,
+        ) as Bot | null;
+        const computerChanged = options.computerGeneration !== deps.computerChangeGeneration();
+        // A BotShow answer that started before an ephemeral Computer notice is
+        // older than that notice. Leave the snapshot empty until calibration
+        // rereads it rather than committing the stale answer.
+        const freshComputer = computerChanged
+          ? null
+          : aux.bot !== null
+            ? aux.bot.computer
+            : (deps.chat.activeComputer ?? null);
+        const nextComputer = keepSame(deps.chat.activeComputer, freshComputer);
+        patch.activeBot = nextBot;
+        patch.activeComputer = nextComputer;
+        if (computerChanged) void deps.refreshOpenComputers();
+      }
+      if (freshCards !== undefined) {
+        patch.approvals = mergeApprovals(freshCards, deps.chat.approvals);
+      }
+    } else {
+      const nextActiveGroup = keepSame(deps.chat.activeGroup, answered as Group) as Group | null;
+      if (nextActiveGroup !== deps.chat.activeGroup) patch.activeGroup = nextActiveGroup;
+      if (freshCards !== undefined) patch.approvals = [];
+    }
+    if (Object.keys(patch).length > 0) deps.updateChat(patch);
+    if (freshCards !== undefined) rememberApprovalSeqs(deps.setChatState, freshCards);
+    if (groupTarget && (aux.approvals !== undefined || aux.shown !== undefined)) {
+      deps.setChatState((draft) => {
+        if (aux.approvals !== undefined) {
           draft.groupApprovals[answered.id] = mergeGroupApprovals(
-            data.approvals,
+            aux.approvals,
             draft.groupApprovals[answered.id] ?? [],
           );
+        }
+        if (aux.shown !== undefined) {
           const listed = draft.groups.find((known) => known.id === answered.id);
           draft.groups = listed
             ? draft.groups.map((known) =>
@@ -602,50 +750,20 @@ export function createConversationRuntime(deps: ConversationDeps) {
                   : known,
               )
             : [...draft.groups, answered as Group];
-        });
-      }
-      if (data.vault) {
-        adoptChatCredentials(deps.setChatState, data.vault.requests);
-        deps.applyRequestEvents();
-      }
-      const focusPending = deps.focus === undefined || deps.focus() === options.focus;
-      if (options.focus && focusPending) {
-        deps.setFocus(null);
-        deps.setFocus(options.focus);
-      }
-      const messagePending =
-        deps.focusMessage === undefined || deps.focusMessage() === options.message;
-      if (options.message && messagePending) {
-        deps.setFocusMessage(null);
-        deps.setFocusMessage(options.message);
-      }
-      if (
-        !groupTarget &&
-        answered.active_run !== null &&
-        !deps.isSubagentRun(answered.active_run)
-      ) {
-        deps.noteRun(answered.active_run, answered.id, answered.bot);
-        setWait(deps.setChatState, answered.active_run, answered.waiting ?? null);
-      } else if (groupTarget) {
-        for (const summary of answered.active_runs) {
-          deps.noteRun(summary.run, answered.id, summary.bot);
-          if (summary.thread_id) deps.setThread?.(summary.run, summary.thread_id);
-          deps.holdChatRun(
-            answered.id,
-            summary.run,
-            summary.status === "waiting"
-              ? "waiting"
-              : summary.status === "queued"
-                ? "queued"
-                : "running",
-          );
         }
-      }
-      mergeFiles(deps.setChatState, data.files);
-      return { answered, merged: messages };
-    };
-
-    return finish(linked, detachedMessageIds, merged);
+      });
+    }
+    deps.applyApprovalEvents();
+    if (aux.vault !== undefined) {
+      adoptChatCredentials(deps.setChatState, aux.vault.requests);
+    }
+    deps.applyRequestEvents();
+    if (aux.files !== undefined) mergeFiles(deps.setChatState, aux.files);
+    if (answered !== conversation) {
+      deps.seedBackground(answered.id, answered.background);
+      noteAnsweredRuns(answered);
+    }
+    return answered;
   }
 
   async function restoreAndFinish(
@@ -653,17 +771,22 @@ export function createConversationRuntime(deps: ConversationDeps) {
     merged: Message[],
     generation: number,
   ): Promise<void> {
-    const restored =
-      !isGroup(answered) && answered.bot_usable === false
-        ? true
-        : await deps.restoreRun(answered, merged, generation);
-    if (!restored && deps.isCurrentChat(answered, generation)) {
-      // The Space named another Run while the first answer was in flight.
-      // Read the current projection instead of revealing a stream whose
-      // Activity was cleared or still belongs to the superseded Run.
-      const current = deps.activeConversation();
-      if (current) await deps.refreshActive(current, generation);
-      await deps.settleCurrentRun(generation);
+    try {
+      const restored =
+        !isGroup(answered) && answered.bot_usable === false
+          ? true
+          : await deps.restoreRun(answered, merged, generation);
+      if (!restored && deps.isCurrentChat(answered, generation)) {
+        // The Space named another Run while the first answer was in flight.
+        // Read the current projection instead of revealing a stream whose
+        // Activity was cleared or still belongs to the superseded Run.
+        const current = deps.activeConversation();
+        if (current) await deps.refreshActive(current, generation);
+        await deps.settleCurrentRun(generation);
+      }
+    } catch {
+      // Run restoration only mounts the activity card; the already-read
+      // Messages stay on screen.
     }
   }
 
@@ -689,8 +812,14 @@ export function createConversationRuntime(deps: ConversationDeps) {
       hasEarlierMessages = existing.hasEarlierMessages;
       olderCursor = existing.olderCursor;
     }
-    const freshCards = data.approvals.filter((card): card is Approval => !isAudienceApproval(card));
-    const approvals = groupTarget ? [] : mergeApprovals(freshCards, existing?.approvals ?? []);
+    const freshCards = data.approvals?.filter(
+      (card): card is Approval => !isAudienceApproval(card),
+    );
+    const approvals = groupTarget
+      ? []
+      : freshCards !== undefined
+        ? mergeApprovals(freshCards, existing?.approvals ?? [])
+        : (existing?.approvals ?? []);
     const credentials = data.vault
       ? mergeCredentials(data.vault.requests, existing?.credentials ?? [])
       : (existing?.credentials ?? []);
@@ -701,15 +830,20 @@ export function createConversationRuntime(deps: ConversationDeps) {
       : { activity: null, stoppedActivity: null };
     const generation = deps.computerChangeGeneration();
     const computer =
-      generation === computerGeneration ? (data.bot?.computer ?? existing?.computer ?? null) : null;
-    const bot = data.bot?.bot ?? existing?.bot ?? null;
+      generation !== computerGeneration
+        ? null
+        : data.bot !== undefined
+          ? (data.bot?.computer ?? existing?.computer ?? null)
+          : (existing?.computer ?? null);
+    const bot =
+      data.bot !== undefined ? (data.bot?.bot ?? existing?.bot ?? null) : (existing?.bot ?? null);
     deps.cache.commit(id, token, {
       kind: groupTarget ? "group" : "chat",
       conversation: mergedConversation,
       messages: merged,
       hasEarlierMessages,
       olderCursor,
-      files: indexFiles(data.files),
+      files: data.files !== undefined ? indexFiles(data.files) : (existing?.files ?? {}),
       approvals,
       credentials,
       bot,
@@ -761,6 +895,9 @@ export function createConversationRuntime(deps: ConversationDeps) {
       answering: null,
       ...conversationLoadPatch("failed", false),
       conversationRefreshFailed: false,
+      conversationRefreshRetrying: false,
+      conversationAuxDegraded: false,
+      conversationAuxSettled: false,
     });
     if (reason !== undefined) deps.updateShell({ error: reason });
     void deps.refreshBots();
@@ -780,11 +917,23 @@ export function createConversationRuntime(deps: ConversationDeps) {
     optimisticallyRead: boolean,
   ): Promise<void> {
     try {
-      const data = await fetchConversation(conversation);
+      const coreRead = withCoreTimeout(fetchCoreRead(conversation));
+      const auxRead = fetchAuxReads(conversation);
+      const data = await coreRead;
       if (deps.epochs.session() !== session) return;
       if (generation !== deps.epochs.run()) {
-        if (deps.cache.isCurrent(token)) {
-          silentlyCacheRead(conversation, data, token, computerGeneration);
+        const aux = await auxRead;
+        if (deps.epochs.session() === session && deps.cache.isCurrent(token)) {
+          if (aux.accessLost !== undefined) {
+            deps.cache.evict(conversation.id);
+          } else {
+            silentlyCacheRead(
+              conversation,
+              combineRead(conversation, data, aux),
+              token,
+              computerGeneration,
+            );
+          }
         }
         return;
       }
@@ -792,27 +941,46 @@ export function createConversationRuntime(deps: ConversationDeps) {
         if (deps.cache.isInvalidated(token)) evictActiveConversation(conversation);
         return;
       }
-      const applied = applyConversationRead(conversation, data, {
+      const applied = applyConversationCore(conversation, data, {
         hot: true,
         focus,
         message,
         thread,
         wasManualUnread,
         optimisticallyRead,
-        computerGeneration,
       });
       if (applied === null) return;
-      await restoreAndFinish(applied.answered, applied.merged, generation);
+      deps.updateChat({
+        ...conversationLoadPatch("ready"),
+        conversationRefreshFailed: false,
+        conversationRefreshRetrying: false,
+      });
+      const aux = await auxRead;
       if (deps.epochs.session() !== session) return;
       if (generation !== deps.epochs.run()) {
         deps.cache.markDirty(conversation.id);
         return;
       }
-      deps.updateChat({
-        ...conversationLoadPatch("ready", false),
-        conversationRefreshFailed: false,
-      });
-      deps.cache.commit(conversation.id, token, captureSnapshot(applied.answered));
+      if (!deps.cache.isCurrent(token)) {
+        if (deps.cache.isInvalidated(token)) evictActiveConversation(conversation);
+        return;
+      }
+      if (aux.accessLost !== undefined) {
+        evictActiveConversation(conversation, aux.accessLost);
+        return;
+      }
+      let answered = applied.answered;
+      try {
+        answered = applyConversationAux(conversation, aux, {
+          computerGeneration,
+        });
+      } catch {
+        // The core Messages stay readable even when an auxiliary answer is
+        // malformed; the next read fills what was missing.
+      }
+      deps.updateChat({ conversationAuxDegraded: aux.degraded, conversationAuxSettled: true });
+      void restoreAndFinish(answered, applied.merged, generation);
+      deps.cache.commit(conversation.id, token, captureSnapshot(answered));
     } catch (reason) {
       if (deps.epochs.session() !== session) return;
       if (generation !== deps.epochs.run()) {
@@ -831,6 +999,8 @@ export function createConversationRuntime(deps: ConversationDeps) {
       deps.updateChat({
         ...conversationLoadPatch("ready", false),
         conversationRefreshFailed: true,
+        conversationRefreshRetrying: false,
+        conversationAuxSettled: true,
       });
     }
   }
@@ -937,6 +1107,9 @@ export function createConversationRuntime(deps: ConversationDeps) {
           answering: null,
           ...conversationLoadPatch("ready", true),
           conversationRefreshFailed: false,
+          conversationRefreshRetrying: false,
+          conversationAuxDegraded: false,
+          conversationAuxSettled: false,
         });
         committed = true;
         deps.restoreActivitySnapshot(hydrated.activity, hydrated.stoppedActivity);
@@ -978,6 +1151,9 @@ export function createConversationRuntime(deps: ConversationDeps) {
           answering: null,
           ...conversationLoadPatch("loading"),
           conversationRefreshFailed: false,
+          conversationRefreshRetrying: false,
+          conversationAuxDegraded: false,
+          conversationAuxSettled: false,
         });
         deps.updateShell({ error: null });
         if (isGroup(conversation) || deps.isBoardConversation(id)) {
@@ -990,11 +1166,25 @@ export function createConversationRuntime(deps: ConversationDeps) {
       deps.finishInitialOpen();
       token = deps.cache.beginFetch(id);
       const requestConversation = hot ? target : conversation;
-      const data = await fetchConversation(requestConversation);
+      // The core read and every auxiliary read start together. Only the core
+      // read gates leaving loading; auxiliary reads settle independently.
+      const coreRead = withCoreTimeout(fetchCoreRead(requestConversation));
+      const auxRead = fetchAuxReads(requestConversation);
+      const data = await coreRead;
       if (deps.epochs.session() !== session) return;
       if (generation !== deps.epochs.run()) {
-        if (deps.cache.isCurrent(token)) {
-          silentlyCacheRead(requestConversation, data, token, computerGeneration);
+        const aux = await auxRead;
+        if (deps.epochs.session() === session && deps.cache.isCurrent(token)) {
+          if (aux.accessLost !== undefined) {
+            deps.cache.evict(requestConversation.id);
+          } else {
+            silentlyCacheRead(
+              requestConversation,
+              combineRead(requestConversation, data, aux),
+              token,
+              computerGeneration,
+            );
+          }
         }
         return;
       }
@@ -1025,7 +1215,7 @@ export function createConversationRuntime(deps: ConversationDeps) {
           // A missing deep-link target falls through cleanly without blocking the Conversation.
         }
       }
-      const applied = applyConversationRead(requestConversation, data, {
+      const applied = applyConversationCore(requestConversation, data, {
         hot,
         focus,
         message,
@@ -1033,21 +1223,56 @@ export function createConversationRuntime(deps: ConversationDeps) {
         deepLink,
         wasManualUnread,
         optimisticallyRead,
-        computerGeneration,
       });
       if (applied === null) return;
       committed = true;
-      await restoreAndFinish(applied.answered, applied.merged, generation);
-      if (deps.epochs.session() !== session) return;
-      if (generation !== deps.epochs.run()) {
-        deps.cache.markDirty(id);
-        return;
-      }
+      // The core Messages are ready now: publish them before auxiliary reads
+      // or Run restoration settle.
       deps.updateChat({
         ...conversationLoadPatch("ready"),
         conversationRefreshFailed: false,
+        conversationRefreshRetrying: false,
       });
-      deps.cache.commit(id, token, captureSnapshot(applied.answered));
+      outcome = "ready";
+      const aux = await auxRead;
+      if (deps.epochs.session() !== session) return;
+      if (generation !== deps.epochs.run()) {
+        if (deps.cache.isCurrent(token)) {
+          silentlyCacheRead(
+            requestConversation,
+            combineRead(requestConversation, data, aux),
+            token,
+            computerGeneration,
+          );
+        } else {
+          deps.cache.markDirty(id);
+        }
+        return;
+      }
+      if (!deps.cache.isCurrent(token)) {
+        if (deps.cache.isInvalidated(token)) {
+          evictActiveConversation(requestConversation);
+          outcome = "failed";
+        }
+        return;
+      }
+      if (aux.accessLost !== undefined) {
+        evictActiveConversation(requestConversation, aux.accessLost);
+        outcome = "failed";
+        return;
+      }
+      let answered = applied.answered;
+      try {
+        answered = applyConversationAux(requestConversation, aux, {
+          computerGeneration,
+        });
+      } catch {
+        // The core Messages stay readable even when an auxiliary answer is
+        // malformed; the next read fills what was missing.
+      }
+      deps.updateChat({ conversationAuxDegraded: aux.degraded, conversationAuxSettled: true });
+      void restoreAndFinish(answered, applied.merged, generation);
+      deps.cache.commit(id, token, captureSnapshot(answered));
       outcome = "ready";
     } catch (reason) {
       if (deps.epochs.session() !== session) return;
@@ -1072,6 +1297,8 @@ export function createConversationRuntime(deps: ConversationDeps) {
         deps.updateChat({
           ...conversationLoadPatch("ready"),
           conversationRefreshFailed: true,
+          conversationRefreshRetrying: false,
+          conversationAuxSettled: true,
         });
         outcome = "ready";
         return;
@@ -1095,11 +1322,11 @@ export function createConversationRuntime(deps: ConversationDeps) {
     }
   }
 
-  async function retryConversationRefresh(): Promise<void> {
+  async function retryConversationRefresh(reconnect = true): Promise<void> {
     const conversation = deps.activeConversation();
     if (conversation === null) return;
     if (deps.chat.conversationLoadState !== "ready" || deps.chat.conversationRevalidating) return;
-    deps.reconnectNow?.();
+    if (reconnect) deps.reconnectNow?.();
     const generation = deps.epochs.run();
     const session = deps.epochs.session();
     const computerGeneration = deps.computerChangeGeneration();
@@ -1107,7 +1334,8 @@ export function createConversationRuntime(deps: ConversationDeps) {
     const token = deps.cache.beginFetch(conversation.id);
     deps.updateChat({
       ...conversationLoadPatch("ready", true),
-      conversationRefreshFailed: false,
+      conversationRefreshRetrying: reconnect,
+      conversationAuxSettled: false,
     });
     await refreshHot(
       conversation,
@@ -1242,6 +1470,9 @@ export function createConversationRuntime(deps: ConversationDeps) {
       answering: null,
       ...conversationLoadPatch("idle", false),
       conversationRefreshFailed: false,
+      conversationRefreshRetrying: false,
+      conversationAuxDegraded: false,
+      conversationAuxSettled: false,
     });
   }
 

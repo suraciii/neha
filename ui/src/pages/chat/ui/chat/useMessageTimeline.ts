@@ -50,6 +50,8 @@ export interface MessageTimelineSource {
   // A background read is still refreshing the Conversation, so a deep link
   // must not release a target it has not found yet.
   conversationRevalidating?: boolean;
+  // Auxiliary reads are still on their way; a named Card may arrive with them.
+  conversationAuxSettled?: boolean;
   group?: Group | null;
   messages: Message[];
   status: ChatStatus;
@@ -427,7 +429,8 @@ export function createMessageTimeline(
     () => {
       const card = props.focus;
       const ready = props.conversationLoaded;
-      const authoritative = !(props.conversationRevalidating === true);
+      const authoritative =
+        !(props.conversationRevalidating === true) && props.conversationAuxSettled !== false;
       const count =
         status.approvalCards().length +
         props.credentials.length +

@@ -116,6 +116,7 @@
     --chat-read: 768px;
     --chat-gutter: var(--gutter-page);
     --chat-gap: 10px;
+    --reconnect-pill-height: 46px;
     height: 100%;
     display: flex;
     flex-direction: column;
@@ -137,6 +138,7 @@
   .chat__conversation {
     position: relative;
     z-index: 0;
+    container-type: inline-size;
   }
 
   .chat--thread {
@@ -511,9 +513,110 @@
     color: var(--ink-2);
   }
 
+  .chat__quota-banner.banner--warning {
+    color: var(--ink-2);
+  }
+
+  .chat__quota-banner.banner--warning > .icon {
+    color: var(--warning);
+  }
+
   .chat__quota-text {
     flex: 1;
     min-width: 0;
+  }
+
+  /* A failed background refresh keeps the earlier Messages readable and offers
+     one quiet inline retry. The warning surface stays soft and borderless in
+     this Chat-only banner, with the info mark in warning ink. */
+  .chat__refresh-failed {
+    display: flex;
+    align-items: center;
+    flex-wrap: nowrap;
+    gap: var(--sp-2);
+    min-height: var(--h-ctl-lg);
+    margin: var(--sp-3) auto 0;
+    padding: 0 var(--sp-2) 0 var(--sp-3);
+    border: 0;
+    border-radius: var(--r-md);
+    background: var(--warning-soft);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    line-height: var(--lh-base);
+  }
+
+  .chat__refresh-failed > .icon {
+    flex: none;
+    margin-top: 0;
+    color: var(--warning);
+  }
+
+  .chat__refresh-failed .banner__text {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .chat__refresh-failed .banner__retry {
+    flex: none;
+    margin-left: 0;
+    min-width: var(--h-ctl-lg);
+    min-height: var(--h-ctl-lg);
+    padding: 0 var(--sp-2);
+    color: var(--ink);
+    font-weight: 600;
+    text-decoration: underline;
+    text-decoration-thickness: 1px;
+    text-underline-offset: 3px;
+  }
+
+  .chat__refresh-failed .banner__retry-busy {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+
+  .chat__refresh-failed .banner__retry-label {
+    visibility: hidden;
+  }
+
+  .chat__refresh-failed .banner__retry-spinner {
+    position: absolute;
+    inset: 0;
+    margin: auto;
+    width: 16px;
+    height: 16px;
+  }
+
+  .chat__refresh-failed .banner__retry-spinner .spinner__track {
+    stroke: var(--ink-4);
+  }
+
+  .chat__refresh-failed .banner__retry-spinner .spinner__arc {
+    stroke: var(--ink);
+  }
+
+  /* The shell's connection notice floats below the header and ends at y=110
+     (with the safe area); keep the first Message row below it instead of
+     behind it. The selector only matches while the notice is actually shown,
+     so the three-second grace stays quiet and the stream never shifts early. */
+  .app:has(.reconnect-notice) .chat__stream {
+    padding-top: calc(var(--sp-3) + var(--reconnect-pill-height) + var(--sp-4));
+  }
+
+  @media (max-width: 560px) {
+    .app:has(.reconnect-notice) .chat__stream {
+      padding-top: calc(
+        var(--h-head-page) +
+        var(--sp-3) +
+        var(--reconnect-pill-height) +
+        var(--sp-4) -
+        var(--h-ctl-lg) -
+        2 *
+        var(--sp-2)
+      );
+    }
   }
 }
 
@@ -803,6 +906,196 @@
     .chat--group .chat__group-composer {
       padding-top: var(--sp-3);
       padding-bottom: var(--sp-3);
+    }
+  }
+}
+
+@layer pages {
+  /* A phone's quota banner keeps the same reading column but lays out as a
+     compact grid: icon, wrapping text, and a corner dismiss; actions sit below
+     the text on one line. Only this Chat banner changes; shared Banner callers
+     keep their layout. */
+  @media (max-width: 900px) {
+    .chat__quota-banner {
+      --hit: var(--h-ctl-lg);
+      --inset: calc(var(--sp-3) / 2);
+      --tail: max(0px, calc(var(--hit) - 2em));
+      position: relative;
+      display: grid;
+      align-items: start;
+      grid-template-columns: 16px minmax(0, 1fr) var(--hit);
+      gap: 0 var(--sp-2);
+      padding: var(--inset) 0 0 var(--sp-3);
+      margin: var(--sp-3) auto var(--tail);
+      font-size: var(--text-sm);
+      line-height: var(--lh-snug);
+      border: 0;
+      border-radius: var(--r-md);
+      overflow: visible;
+      box-shadow: inset 0 0 0 1px var(--control-line);
+    }
+
+    .chat__quota-banner.banner--warning {
+      box-shadow: inset 0 0 0 1px var(--warning-bar);
+    }
+
+    .chat__quota-banner > .icon {
+      margin-top: calc((1.4em - 16px) / 2);
+    }
+
+    .chat__quota-banner .banner__text {
+      grid-column: 2;
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+
+    .chat__quota-banner .chat__quota-phrase {
+      white-space: nowrap;
+    }
+
+    .chat__quota-banner .banner__dismiss {
+      position: absolute;
+      right: 0;
+      top: calc(var(--inset) + 0.7em - var(--hit) / 2);
+      width: var(--h-ctl-lg);
+      height: var(--h-ctl-lg);
+      color: var(--ink-3);
+    }
+
+    .chat__quota-banner .banner__dismiss .icon {
+      width: 16px;
+      height: 16px;
+    }
+
+    .chat__quota-banner .banner__action {
+      grid-area: 2 / 2 / 3 / 4;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0 var(--sp-4);
+      margin: 0 var(--sp-2) calc(-1 * var(--tail)) 0;
+    }
+
+    .chat__quota-banner .banner__action :is(button, a) {
+      min-width: var(--h-ctl-lg);
+      min-height: var(--h-ctl-lg);
+      padding: 0 0 var(--tail);
+      border-color: transparent;
+      background: transparent;
+      color: var(--ink);
+      font-size: var(--text-sm);
+      font-weight: 500;
+      line-height: var(--lh-snug);
+      justify-content: flex-start;
+      white-space: nowrap;
+    }
+
+    .chat__quota-banner .banner__action :is(button, a) > span {
+      padding-block: var(--sp-1);
+      border-radius: var(--r-sm);
+      text-decoration: underline;
+      text-decoration-thickness: 1px;
+      text-underline-offset: 3px;
+    }
+
+    .chat__quota-banner .banner__action :is(button, a):first-child > span {
+      font-weight: 600;
+    }
+
+    .chat__quota-banner .banner__action :is(button, a):not(:first-child) > span {
+      font-weight: 500;
+    }
+
+    .chat__quota-banner .banner__action .credit-support-link {
+      text-decoration: underline;
+      text-decoration-thickness: 1px;
+      text-underline-offset: 3px;
+    }
+
+    .chat__quota-banner .banner__action :is(button, a):focus-visible {
+      box-shadow: none;
+    }
+
+    .chat__quota-banner .banner__action :is(button, a):focus-visible > span {
+      box-shadow: var(--focus-ring);
+    }
+
+    .chat__quota-banner .banner__action :is(button, a):focus-visible:not(:has(> span)) {
+      box-shadow: var(--focus-ring);
+    }
+
+    .chat__quota-banner:not(:has(.banner__action)) {
+      margin-bottom: 0;
+      padding-bottom: var(--sp-4);
+    }
+
+    @container (max-width: 350px) {
+      .chat__quota-banner {
+        grid-template-columns: minmax(0, 1fr) var(--hit);
+      }
+
+      .chat__quota-banner > .icon {
+        display: none;
+      }
+
+      .chat__quota-banner .banner__text {
+        grid-column: 1;
+      }
+
+      html:lang(en) .chat__quota-banner .banner__text {
+        grid-column: 1 / -1;
+        margin-right: var(--sp-3);
+      }
+
+      html:lang(en) .chat__quota-banner .banner__text::before {
+        content: "";
+        float: right;
+        width: calc(var(--hit) - var(--sp-1));
+        height: 1.8em;
+      }
+
+      .chat__quota-banner .banner__action {
+        grid-area: 2 / 1 / 3 / 3;
+      }
+    }
+  }
+
+  @media (max-width: 900px) and (forced-colors: active) {
+    .chat__quota-banner {
+      margin-bottom: 0;
+      padding-top: calc(26px - 0.7em);
+      outline: 1px solid CanvasText;
+      outline-offset: -1px;
+    }
+
+    .chat__quota-banner .banner__dismiss {
+      top: var(--sp-1);
+      right: var(--sp-1);
+    }
+
+    .chat__quota-banner .banner__action {
+      margin-bottom: 0;
+      padding-bottom: var(--sp-1);
+      gap: var(--sp-1);
+    }
+
+    .chat__quota-banner .banner__action :is(button, a) {
+      margin: 0;
+      padding: 0 2px;
+    }
+
+    .chat__quota-banner .banner__action :is(button, a):focus-visible {
+      outline-offset: 0;
+    }
+  }
+
+  @media (forced-colors: active) {
+    .chat__refresh-failed {
+      outline: 1px solid CanvasText;
+      outline-offset: -1px;
+    }
+
+    .chat__refresh-failed .banner__retry {
+      border: 1px solid ButtonText;
     }
   }
 }
