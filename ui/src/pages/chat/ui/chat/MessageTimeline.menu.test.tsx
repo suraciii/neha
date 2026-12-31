@@ -2218,4 +2218,56 @@ describe("Group main-stream approval Thread attribution", () => {
       expect(insideThread.getByRole("button", { name: "Allow all" })).toBeTruthy(),
     );
   });
+
+  it("keeps Allow all for background approvals that share one Thread summary", async () => {
+    const approvals = [
+      groupApproval({ approval: "a1", run: "r-bg1" }),
+      groupApproval({ approval: "a2", run: "r-bg2", action: "act2" }),
+    ];
+    const same = renderTimeline({
+      group,
+      messages: [],
+      groupApprovals: approvals,
+      threadSummaries: [
+        {
+          ...threadSummary("t1", "Kickoff notes"),
+          background: [
+            { subagent: "s1", title: "Research", status: "running", run: "r-bg1" },
+            { subagent: "s2", title: "Tests", status: "running", run: "r-bg2" },
+          ],
+        },
+      ],
+    });
+    await waitFor(() => expect(same.getByRole("button", { name: "Allow all" })).toBeTruthy());
+    same.unmount();
+
+    const unresolved = renderTimeline({
+      group,
+      messages: [],
+      groupApprovals: approvals,
+    });
+    await waitFor(() =>
+      expect(unresolved.getByRole("button", { name: "Next approval" })).toBeTruthy(),
+    );
+    expect(unresolved.queryByRole("button", { name: "Allow all" })).toBeNull();
+    unresolved.unmount();
+
+    const cross = renderTimeline({
+      group,
+      messages: [],
+      groupApprovals: approvals,
+      threadSummaries: [
+        {
+          ...threadSummary("t1", "Kickoff notes"),
+          background: [{ subagent: "s1", title: "Research", status: "running", run: "r-bg1" }],
+        },
+        {
+          ...threadSummary("t2", "Beta notes"),
+          background: [{ subagent: "s2", title: "Tests", status: "running", run: "r-bg2" }],
+        },
+      ],
+    });
+    await waitFor(() => expect(cross.getByRole("button", { name: "Next approval" })).toBeTruthy());
+    expect(cross.queryByRole("button", { name: "Allow all" })).toBeNull();
+  });
 });

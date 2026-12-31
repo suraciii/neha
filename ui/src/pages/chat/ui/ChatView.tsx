@@ -1408,20 +1408,7 @@ export default function ChatView(props: ChatViewProps) {
       const message = ports.session.messages().find((known) => known.id === entry.question.message);
       return message?.thread_id && message.thread_id !== message.id ? message.thread_id : null;
     }
-    if (entry.kind === "approval") {
-      const approval = entry.approval;
-      if ("thread" in approval && approval.thread) return approval.thread;
-      const run = "run" in approval ? approval.run : null;
-      return group.active_runs.find((known) => known.run === run)?.thread_id ?? null;
-    }
-    if (entry.kind === "credential") {
-      return (
-        entry.request.thread ||
-        group.active_runs.find((known) => known.run === entry.request.run)?.thread_id ||
-        null
-      );
-    }
-    return group.active_runs.find((known) => known.run === entry.run)?.thread_id ?? null;
+    return threadForEntry(entry, group, ports.session.messages(), summaries());
   }
   function jumpToWaiting(entry?: AttentionEntry) {
     const target = entry ?? offscreenWaiting()[0] ?? conversationWaiting()?.entries[0];
