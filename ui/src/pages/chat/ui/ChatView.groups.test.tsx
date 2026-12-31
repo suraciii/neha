@@ -1325,6 +1325,75 @@ describe("ChatView waiting jump capsule", () => {
     }
   });
 
+  it("opens a background approval's Thread when only the Thread summary maps its Run", async () => {
+    const restoreScroll = mockScrollIntoView();
+    try {
+      const group = testGroup();
+      const root: Message = {
+        ...message("Kickoff notes", "user", "2026-01-01T09:00:00.000Z", "t1"),
+        chat: "g1",
+      };
+      const summary: ThreadSummary = {
+        thread: {
+          id: "t1",
+          chat: "g1",
+          author: root.author,
+          preview: "Kickoff notes",
+          created: root.at,
+          created_seq: root.seq,
+          reply_count: 1,
+          participants: [root.author],
+          last_activity: root.at,
+          last_activity_seq: root.seq,
+        },
+        status: "working",
+        background: [{ subagent: "s1", title: "Research", status: "running", run: "r-bg" }],
+      };
+      const approval: Approval = {
+        ...firstUse,
+        approval: "a-bg",
+        chat: "g1",
+        run: "r-bg",
+        acting: "u1",
+      };
+      const commands = {
+        command: vi.fn(async (name: string) => {
+          if (name === "group_threads_list") return [summary];
+          if (name === "task_list") return [];
+          if (name === "conversation_read") return { messages: [], has_more: false };
+          if (name === "background_process_list") return { sessions: [] };
+          if (name === "quota_status") return null;
+          if (name === "group_show") return group;
+          return {};
+        }),
+      } as unknown as Commands;
+      const onDecide = vi.fn();
+      const screen = view({
+        conversationId: "g1",
+        group,
+        messages: [root],
+        commands,
+        groupApprovals: [approval],
+        attentionEntries: [approvalEntry(approval, group)],
+        onDecide,
+      });
+      // The root bar proves the Thread summary read has landed before the jump.
+      await waitFor(() =>
+        expect(screen.getByRole("button", { name: /Open Thread: Kickoff notes/ })).toBeTruthy(),
+      );
+      const jump = await waitFor(() => screen.getByRole("button", { name: "Approval needed" }));
+      flush(() => fireEvent.click(jump));
+      await waitFor(() => expect(screen.container.querySelector("#thread-pane")).toBeTruthy());
+      await waitFor(() =>
+        expect(document.activeElement?.getAttribute("data-approval")).toBe("a-bg"),
+      );
+      expect(document.activeElement?.closest("#thread-pane")).toBeTruthy();
+      expect(onDecide).not.toHaveBeenCalled();
+    } finally {
+      restoreScroll();
+    }
+  });
+
   it("jumps back to the first of stacked private-Chat approvals", async () => {
     const restoreScroll = mockScrollIntoView();
     try {
