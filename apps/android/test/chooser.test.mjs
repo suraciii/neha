@@ -1246,6 +1246,13 @@ test("the Chinese built-in notification panel localizes its method, mode, and ba
   assert.equal(chooser.el("push-custom-clear").textContent, "清除");
 });
 
+test("the Chinese chooser copy avoids retired terms and keeps the local Space limit wording", () => {
+  // The saved-Space limit is a local bookmark cap, not a Space quota.
+  assert.ok(source.includes("已达到 Space 数量上限"));
+  assert.match(source, /最多可保存 \$\{limit\} 个 Space。/);
+  assert.doesNotMatch(source, /账户|空间|凭据|接管|子智能体|允许规则/);
+});
+
 test("a custom Push Relay unlocks built-in notifications for a Direct Space", async () => {
   const chooser = openChooser({
     state: TWO_SPACES,

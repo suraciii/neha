@@ -608,21 +608,21 @@ pub fn code_message(
         },
         MailPurpose::SpaceInvite => PurposeCopy {
             english_subject: "Space invitation code",
-            chinese_subject: "Neha 空间邀请验证码",
+            chinese_subject: "Neha Space 邀请验证码",
             english_intent: "join this Neha Space with your email address",
-            chinese_intent: "使用你的邮箱地址加入这个 Neha 空间",
+            chinese_intent: "使用你的邮箱地址加入这个 Neha Space",
         },
         MailPurpose::Account => PurposeCopy {
             english_subject: "Your Neha email verification code",
             chinese_subject: "你的 Neha 邮箱验证码",
             english_intent: "verify your Neha Account email address",
-            chinese_intent: "验证你的 Neha 账户邮箱",
+            chinese_intent: "验证你的 Neha 账号邮箱",
         },
         MailPurpose::EmailChange => PurposeCopy {
             english_subject: "Your Neha email change code",
             chinese_subject: "你的 Neha 邮箱变更验证码",
             english_intent: "confirm this new email address for your Neha Account",
-            chinese_intent: "确认这个 Neha 账户的新邮箱地址",
+            chinese_intent: "确认这个 Neha 账号的新邮箱地址",
         },
         MailPurpose::Reset => PurposeCopy {
             english_subject: "Your Neha password reset code",
@@ -704,27 +704,27 @@ pub fn notice_message(locale: MailLocale, domain: &str, address: Option<&str>) -
         MailLocale::Zh => {
             let previous_text = previous
                 .map(|address| {
-                    format!("\n\n这封邮件发送到变更前的地址 {address}，该账户此前用它登录。")
+                    format!("\n\n这封邮件发送到变更前的地址 {address}，该账号此前用它登录。")
                 })
                 .unwrap_or_default();
             (
                 "你的 Neha 邮箱地址已变更".to_owned(),
                 "zh-CN",
                 format!(
-                    "你在 {domain} 上的 Neha 账户的登录邮箱地址已变更。{previous_text}\n\n如果这不是你发起的变更，请立即联系 {domain} 的 Operator。"
+                    "你在 {domain} 上的 Neha 账号的登录邮箱地址已变更。{previous_text}\n\n如果这不是你发起的变更，请立即联系 {domain} 的部署管理员。"
                 ),
                 format!(
-                    "你在 {} 上的 Neha 账户的登录邮箱地址已变更。",
+                    "你在 {} 上的 Neha 账号的登录邮箱地址已变更。",
                     escape_html(domain)
                 ),
                 previous.map(|address| {
                     format!(
-                        "这封邮件发送到变更前的地址 {}，该账户此前用它登录。",
+                        "这封邮件发送到变更前的地址 {}，该账号此前用它登录。",
                         escape_html(address)
                     )
                 }),
                 format!(
-                    "如果这不是你发起的变更，请立即联系 {} 的 Operator。",
+                    "如果这不是你发起的变更，请立即联系 {} 的部署管理员。",
                     escape_html(domain)
                 ),
             )
@@ -763,12 +763,12 @@ pub fn test_message(locale: MailLocale, domain: &str) -> MailMessage {
         MailLocale::Zh => (
             "zh-CN",
             format!(
-                "这封测试邮件说明 {domain} 已经配置好邮件网关、Bearer 令牌和发件地址，可以投递 Neha 账户邮件。收到它就表示邮件投递正常。"
+                "这封测试邮件说明 {domain} 已经配置好邮件网关、Bearer 令牌和发件地址，可以投递 Neha 账号邮件。收到它就表示邮件投递正常。"
             ),
             format!(
-                "这封测试邮件说明 {escaped_domain} 已经配置好邮件网关、Bearer 令牌和发件地址，可以投递 Neha 账户邮件。"
+                "这封测试邮件说明 {escaped_domain} 已经配置好邮件网关、Bearer 令牌和发件地址，可以投递 Neha 账号邮件。"
             ),
-            "收到它就表示邮件投递正常。这是 Operator 的连通性测试。".to_owned(),
+            "收到它就表示邮件投递正常。这是部署管理员的连通性测试。".to_owned(),
         ),
     };
     let html = html_page(
@@ -1044,5 +1044,35 @@ mod tests {
         let escaped = notice_message(MailLocale::En, "neha&co.test", Some("a<b>@example.com"));
         assert!(escaped.html.contains("neha&amp;co.test"));
         assert!(escaped.html.contains("a&lt;b&gt;@example.com"));
+    }
+
+    #[test]
+    fn terminology_hygiene() {
+        let mut messages = Vec::new();
+        for purpose in CODE_PURPOSES {
+            messages.push(code_message(purpose, MailLocale::Zh, "neha.test", "123456"));
+        }
+        messages.push(notice_message(
+            MailLocale::Zh,
+            "neha.test",
+            Some("old@example.com"),
+        ));
+        messages.push(notice_message(MailLocale::Zh, "neha.test", None));
+        messages.push(test_message(MailLocale::Zh, "neha.test"));
+        for forbidden in [
+            "账户",
+            "Neha 空间",
+            "空间邀请",
+            "Operator",
+            "\u{51ED}\u{636E}",
+            "接管",
+            "子智能体",
+        ] {
+            for message in &messages {
+                for body in [&message.subject, &message.text, &message.html] {
+                    assert!(!body.contains(forbidden), "{forbidden} in {body}");
+                }
+            }
+        }
     }
 }
