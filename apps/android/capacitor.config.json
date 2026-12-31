@@ -14,7 +14,8 @@
   "plugins": {
     "SystemBars": {
       "style": "DEFAULT",
-      "insetsHandling": "native"
+      "insetsHandling": "native",
+      "initialViewportFitValueHint": "cover"
     }
   }
 }

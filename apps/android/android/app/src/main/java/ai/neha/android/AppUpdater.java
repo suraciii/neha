@@ -21,6 +21,7 @@ import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.TextView;
 import androidx.appcompat.app.AlertDialog;
+import androidx.core.view.ViewCompat;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
 import java.io.FileInputStream;
@@ -1329,8 +1330,16 @@ final class AppUpdater {
             manifest != null,
             manifest != null && UpdatePolicy.isDismissed(manifest.versionCode(), dismissed)
         );
+        int bannerVisibility = bannerRow.getVisibility();
+        int dividerVisibility = bannerDivider.getVisibility();
         bannerRow.setVisibility(show ? View.VISIBLE : View.GONE);
         bannerDivider.setVisibility(show ? View.VISIBLE : View.GONE);
+        if (
+            bannerVisibility != bannerRow.getVisibility() ||
+            dividerVisibility != bannerDivider.getVisibility()
+        ) {
+            ViewCompat.requestApplyInsets(spaceShell);
+        }
         bannerUpdate.setText(R.string.update_action);
         bannerLater.setText(R.string.update_not_now);
         if (show) bannerText.setText(UpdatePolicy.bannerText(manifest.version(), manifest.size()));
