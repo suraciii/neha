@@ -15,6 +15,7 @@ import type {
   RunView,
   SubscriptionHandlers,
 } from "@/shared/api";
+import { ProtocolError } from "@/shared/api";
 import { createChatRuntime } from "./runtime";
 import { type ChatState, emptyChatState } from "./store";
 
@@ -132,6 +133,7 @@ function runtime(
     commands,
     readComputers,
     chatState,
+    setChatState,
     handlers: () => handlers,
     record: () => record,
     setBoardEvents,
@@ -2759,5 +2761,116 @@ describe("the runtime's conversation cache lifecycle", () => {
     await hot;
     flush();
     expect(chatState.conversationLoadState).toBe("ready");
+  });
+
+  it("evicts a Group's cached Threads when an active hot refresh loses access even if refreshGroups fails", async () => {
+    vi.useFakeTimers();
+    const group: Group = {
+      id: "g1",
+      owner: "u1",
+      name: "Project",
+      created: "2026-01-01T00:00:00.000Z",
+      members: [{ member: { kind: "user", id: "u1" } }],
+      status: "idle",
+      active_runs: [],
+    };
+    const chat: Chat = {
+      id: "h1",
+      owner: "u1",
+      bot: "b1",
+      status: "idle",
+      active_run: null,
+      plan: null,
+    } as unknown as Chat;
+    const fixture = runtime({
+      state: { groups: [group], chats: [chat] },
+      groups: [group],
+    });
+    const original = fixture.command.getMockImplementation()!;
+    let refuse = false;
+    let failGroups = false;
+    let groupReads = 0;
+    fixture.command.mockImplementation(async (name: string) => {
+      if (name === "group_show") return group as never;
+      if (name === "group_list" && failGroups) {
+        groupReads += 1;
+        throw new Error("group_list unavailable");
+      }
+      if (name === "conversation_read" && refuse) {
+        throw new ProtocolError("forbidden", "no access");
+      }
+      return original(name);
+    });
+
+    await fixture.value.selectGroup(group);
+    await fixture.value.selectChat(chat);
+    fixture.value.threadCache.saveGroup("g1", { summaries: [], tasks: [] });
+    fixture.value.threadCache.saveThread("g1", "t1", {
+      messages: [],
+      hasEarlierMessages: false,
+      olderCursor: null,
+    });
+
+    refuse = true;
+    failGroups = true;
+    await fixture.value.selectGroup(group);
+    await vi.advanceTimersByTimeAsync(60);
+    flush();
+    expect(groupReads).toBeGreaterThan(0);
+    expect(fixture.chatState.conversationLoadState).toBe("failed");
+    expect(fixture.value.threadCache.getGroup("g1")).toBeUndefined();
+    expect(fixture.value.threadCache.getThread("g1", "t1")).toBeUndefined();
+  });
+
+  it("evicts a no-longer-active Conversation's cached Threads when its hot refresh loses access", async () => {
+    const first = {
+      id: "h1",
+      owner: "u1",
+      bot: "b1",
+      status: "idle",
+      active_run: null,
+      plan: null,
+    } as unknown as Chat;
+    const second = {
+      id: "h2",
+      owner: "u1",
+      bot: "b2",
+      status: "idle",
+      active_run: null,
+      plan: null,
+    } as unknown as Chat;
+    const fixture = runtime({ state: { chats: [first, second] } });
+    await fixture.value.selectChat(first);
+    await fixture.value.selectChat(second);
+    fixture.value.threadCache.saveGroup("h1", { summaries: [], tasks: [] });
+    fixture.value.threadCache.saveThread("h1", "t1", {
+      messages: [],
+      hasEarlierMessages: false,
+      olderCursor: null,
+    });
+    fixture.value.threadCache.saveThread("h2", "t2", {
+      messages: [],
+      hasEarlierMessages: false,
+      olderCursor: null,
+    });
+
+    const original = fixture.command.getMockImplementation()!;
+    let loseAccess = false;
+    fixture.command.mockImplementation(async (name: string) => {
+      if (name === "chat_read" && loseAccess) {
+        loseAccess = false;
+        fixture.setChatState((draft) => {
+          draft.activeChat = second;
+        });
+        throw new ProtocolError("not_found", "gone");
+      }
+      return original(name);
+    });
+
+    loseAccess = true;
+    await fixture.value.selectChat(first);
+    expect(fixture.value.threadCache.getGroup("h1")).toBeUndefined();
+    expect(fixture.value.threadCache.getThread("h1", "t1")).toBeUndefined();
+    expect(fixture.value.threadCache.getThread("h2", "t2")).toBeDefined();
   });
 });

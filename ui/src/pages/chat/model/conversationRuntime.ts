@@ -861,10 +861,12 @@ export function createConversationRuntime(deps: ConversationDeps) {
     const id = conversation.id;
     if (deps.activeId() !== id) {
       deps.cache.evict(id);
+      deps.evictThreadCache?.(id);
       return;
     }
     const groupTarget = isGroup(conversation);
     deps.cache.evict(id);
+    deps.evictThreadCache?.(id);
     deps.dropFollowed();
     deps.clearActivities();
     deps.clearUsage();

@@ -412,7 +412,22 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
       (event.kind === "neha.board.deleted" || event.kind === "neha.board.grant_revoked") &&
       typeof event.data.board === "string"
     ) {
-      host.threadCache?.evictThreadsByConversation(event.data.board);
+      const boardId = event.data.board;
+      if (event.kind === "neha.board.deleted") {
+        host.threadCache?.evictThreadsByConversation(boardId);
+      } else if (event.kind === "neha.board.grant_revoked") {
+        const principal = event.data.principal;
+        const everyone =
+          typeof principal === "object" &&
+          principal !== null &&
+          (principal as { kind?: unknown }).kind === "everyone";
+        // Only the reader's own revocation (or revoking everyone) closes
+        // their cached Board Threads; another principal's revocation leaves
+        // them readable, matching the Board detail cache in App.tsx.
+        if (everyone || selfMember(host, principal)) {
+          host.threadCache?.evictThreadsByConversation(boardId);
+        }
+      }
     }
     if (
       event.kind === "neha.task.created" &&
