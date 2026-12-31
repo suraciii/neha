@@ -133,6 +133,8 @@ export default function ChatPage(props: ChatPageProps) {
     focusMessage,
     setFocus,
     setFocusMessage,
+    composerFocus,
+    consumeComposerFocus,
     screenOpen,
     screenState,
     reportScreenState,
@@ -932,6 +934,11 @@ export default function ChatPage(props: ChatPageProps) {
               stopped,
               focus: paneFocus,
               focusMessage: paneMessage,
+              composerFocusRequest: () => {
+                const request = composerFocus();
+                return request !== null && request.chat === pane.id ? request : null;
+              },
+              onComposerFocusHandled: (request) => consumeComposerFocus(request),
               locate: () => (pane.id === chat.activeChat?.id ? locate() : null),
               onLocateHandled: (request) => {
                 setLocate((current) => (current?.request === request ? null : current));

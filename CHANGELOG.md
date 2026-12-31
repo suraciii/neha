@@ -6,6 +6,24 @@ Neha uses calendar versioning (`YYYY.M.N` for Stable releases and `YYYY.M.N-beta
 
 ## Unreleased
 
+## 2027.1.0 - 2027-01-01
+
+This release lets Bots schedule a one-shot follow-up for themselves, shows whether in-progress Tasks are actually running, and brings faster approvals, a Run context breakdown, and steadier chats and channels.
+
+### Highlights
+
+- **Scheduled follow-ups (`schedule_wake`)**: When waiting on external work like CI or a deploy, a Bot can schedule one follow-up 30 seconds to 1 hour out and end its turn instead of idling or creating an Automation; a status bar above the composer can cancel it.
+- **Live Task activity**: Threads, Boards, and All Tasks show whether an in-progress Task is running, has failed, or is not running, with an on-demand Not running filter and one shared set of Task states, menus, and state history.
+- **Faster approvals**: Settings → Approvals is reorganized around approval mode, My computers, custom preferences, and saved permissions; Auto review uses the cheapest reasoning setting, defaults to a 20-second timeout, and names its real source.
+- **Run context breakdown**: Run details adds a collapsible Current context view splitting usage across fixed instructions and tools, Memory, conversation and attachments, and action results, also available via `neha run context <run-id>`.
+- **More autonomous Automations and Subagents**: Clean Schedule Automations can start background processes and write Notes in personal containers, while parallel Subagents warm up behind one leader and shrink their quota when rate-limited.
+
+### Fixes & Improvements
+
+- **Chat and navigation**: Fixed stale "Working" indicators after missed events, restored Run timers starting from zero, overlays that wedged or stacked, and phone Thread composer and plugin details issues.
+- **Channels and offline**: Channels show interrupted status honestly and recover on refresh when tokens are unreadable; standalone PostgreSQL deployments without `NEHA_KEK` keep polling channels.
+- **Security and stability**: Unified Origin validation, tightened Android external links and Desktop IPC sender checks, and fixed a Group Thread ACL race, realtime voice backpressure, and leftover fields when replacing a Vault card.
+
 ## 2026.12.5 - 2026-12-31
 
 This release upgrades Group Threads, Boards, and Task lifecycle tracking, overhauls Computer Use safety and usability, makes switching and weak-network chat noticeably smoother, and adds longer-running subagents, Webhook automations, and Deepgram Flux transcription.

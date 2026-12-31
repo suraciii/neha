@@ -549,7 +549,7 @@ describe("App with approvals", () => {
     // One card at a time, and its place among the two that wait.
     expect(view.container.querySelectorAll(".approval")).toHaveLength(1);
     expect(place(view)).toBe("1 of 2");
-    expect(element(view, ".roster__state").textContent).toContain("Waiting on you");
+    expect(element(view, ".roster__state").textContent).toContain("Waiting for your approval");
 
     // The first approval is allowed: its Run works again, and the Chat still
     // waits for the second one.
@@ -559,7 +559,7 @@ describe("App with approvals", () => {
     expect(view.container.querySelectorAll(".approval")).toHaveLength(2);
     // The answered approval leaves the attention list, and the roster row keeps
     // saying that the one that still waits waits.
-    expect(element(view, ".roster__state").textContent).toContain("Waiting on you");
+    expect(element(view, ".roster__state").textContent).toContain("Waiting for your approval");
     // The Run that was allowed works. The composer stays live, so a Message
     // sent now queues behind that Run.
     expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(false);

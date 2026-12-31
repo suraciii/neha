@@ -249,6 +249,8 @@ export interface ChatPageSurface {
     focusMessage: Accessor<string | null>;
     setFocus: Setter<string | null>;
     setFocusMessage: Setter<string | null>;
+    composerFocus: Accessor<{ chat: string; request: number } | null>;
+    consumeComposerFocus: (request: number) => void;
     screenOpen: Accessor<boolean>;
     screenState: Accessor<ScreenState | null>;
     reportScreenState: (state: ScreenState) => void;
@@ -431,6 +433,8 @@ export function createChatPageSurface(deps: ChatPageDeps): ChatPageSurface {
       focusMessage: runtime.focusMessage,
       setFocus: runtime.setFocus,
       setFocusMessage: runtime.setFocusMessage,
+      composerFocus: runtime.composerFocus,
+      consumeComposerFocus: runtime.consumeComposerFocus,
       screenOpen: runtime.screenOpen,
       screenState: runtime.screenState,
       reportScreenState: runtime.reportScreenState,

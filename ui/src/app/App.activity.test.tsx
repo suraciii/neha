@@ -1529,12 +1529,14 @@ describe("App run activity", () => {
     // The plan changes while the answer about the older one is still on its
     // way: the record's newer word wins, and the late read puts nothing back.
     record("neha.run.planned", { run: "r1", step: 1, call: "call1", entries: plan(7, 5) });
-    await waitFor(() => expect(states(view)).toEqual(["Working 5/7"]));
+    await waitFor(() =>
+      expect(states(view)).toEqual([t("roster.solo.workingSteps", { done: 5, total: 7 })]),
+    );
     space.releaseRunShow("r1");
     // The held answer decides when the stream may reveal itself: wait for the
     // loading line to go before reading the card the late answer describes.
     await waitFor(() => expect(view.container.querySelector(".chat__loading")).toBeNull());
-    expect(states(view)).toEqual(["Working 5/7"]);
+    expect(states(view)).toEqual([t("roster.solo.workingSteps", { done: 5, total: 7 })]);
     await waitFor(() => expect(title(view)).toBe("Line 6 · 5/7"));
   });
 });

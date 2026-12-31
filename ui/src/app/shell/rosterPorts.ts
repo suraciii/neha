@@ -113,6 +113,8 @@ export interface RosterActionsPort {
   onGroupAction?: (group: Group, action: GroupAction) => void;
   onGroupRestore?: (group: Group) => Promise<string | null>;
   onStart: (bot: Bot) => void;
+  // Opens the Bot's private Chat with its real Composer focused.
+  onWrite?: (bot: Bot) => void;
   onNameBot: () => void;
   onBoard?: (board: BoardView) => void;
   onBoardSettings?: (board: BoardView, tab: "settings" | "share") => void;
@@ -132,6 +134,8 @@ export interface RosterNavPort {
   onAutomations?: () => void;
   onOpenAttention?: () => void;
   onSettings: () => void;
+  onOpenModelsSettings?: () => void;
+  onOpenPersonalModelsSettings?: () => void;
   onOpenNotifications?: () => void;
   onOpenConnect?: () => void;
   onOpenRemoteAccess?: () => void;

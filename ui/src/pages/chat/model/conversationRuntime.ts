@@ -85,6 +85,8 @@ export interface ConversationDeps {
   setFocusMessage(message: string | null): void;
   focus?(): string | null;
   focusMessage?(): string | null;
+  requestComposerFocus(chat: string): void;
+  clearComposerFocus(): void;
   readQuestions(conversation: string): Promise<QuestionView[] | null>;
   readChatVault(chat: string): Promise<VaultList | null>;
   adoptQuestions(questions: QuestionView[]): void;
@@ -212,10 +214,12 @@ export function createConversationRuntime(deps: ConversationDeps) {
       leaveSettingsTo?: (chat: Chat) => void;
       replace?: boolean;
       recordHistory?: boolean;
+      focusComposer?: boolean;
     } = {},
   ) {
     const known = deps.chat.chats.find((chat) => chat.bot === bot.id);
     deps.setView("chats");
+    deps.clearComposerFocus();
     if (known !== undefined) {
       options.leaveSettingsTo?.(known);
       // Choosing a Chat is a step of its own: the phone's history gets an entry,
@@ -234,7 +238,7 @@ export function createConversationRuntime(deps: ConversationDeps) {
           options.replace,
         );
       }
-      await selectChat(known);
+      await selectChat(known, undefined, undefined, { focusComposer: options.focusComposer });
       return;
     }
     try {
@@ -271,7 +275,7 @@ export function createConversationRuntime(deps: ConversationDeps) {
           options.replace,
         );
       }
-      await selectChat(chat);
+      await selectChat(chat, undefined, undefined, { focusComposer: options.focusComposer });
     } catch (reason) {
       // A Bot the Space no longer allows shows its refusal where the Chat would
       // have been; reading the Bot list again takes the row off the roster, so
@@ -915,6 +919,7 @@ export function createConversationRuntime(deps: ConversationDeps) {
 
   function evictActiveConversation(conversation: Conversation, reason?: unknown): void {
     const id = conversation.id;
+    deps.clearComposerFocus();
     if (deps.activeId() !== id) {
       deps.cache.evict(id);
       deps.evictThreadCache?.(id);
@@ -1109,9 +1114,11 @@ export function createConversationRuntime(deps: ConversationDeps) {
     options: {
       recordHistory?: boolean;
       overlayHistoryMode?: "push" | "replace";
+      focusComposer?: boolean;
     } = {},
   ) {
     cancelPendingCloseBack();
+    deps.clearComposerFocus();
     const id = conversation.id;
     const groupTarget = isGroup(conversation);
     const previous = deps.activeConversation();
@@ -1128,6 +1135,7 @@ export function createConversationRuntime(deps: ConversationDeps) {
       !deps.chat.conversationRefreshFailed
     ) {
       if (!groupTarget) beginOptimisticRead(conversation);
+      if (options.focusComposer === true) deps.requestComposerFocus(id);
       return;
     }
     let generation = -1;
@@ -1147,6 +1155,16 @@ export function createConversationRuntime(deps: ConversationDeps) {
       deps.resetGroupStreamVisible?.();
       deps.handOffChat(id);
       deps.epochs.bumpNavigation();
+      const navigation = deps.epochs.navigation();
+      let focusRequested = false;
+      const requestFocusIfCurrent = () => {
+        if (focusRequested || options.focusComposer !== true) return;
+        if (deps.epochs.session() !== session) return;
+        if (generation !== deps.epochs.run()) return;
+        if (navigation !== deps.epochs.navigation()) return;
+        focusRequested = true;
+        deps.requestComposerFocus(id);
+      };
       const computerGeneration = deps.computerChangeGeneration();
       deps.dropFollowed();
       deps.clearActivities();
@@ -1256,6 +1274,7 @@ export function createConversationRuntime(deps: ConversationDeps) {
       deps.setFocusMessage(message ?? null);
       const optimisticallyRead = beginOptimisticRead(target);
       deps.finishInitialOpen();
+      if (hot) requestFocusIfCurrent();
       token = deps.cache.beginFetch(id, groupTarget ? "group" : "chat");
       activeToken = token;
       const requestConversation = hot ? target : conversation;
@@ -1329,6 +1348,7 @@ export function createConversationRuntime(deps: ConversationDeps) {
         conversationRefreshRetrying: false,
       });
       outcome = "ready";
+      requestFocusIfCurrent();
       const aux = await auxRead;
       if (deps.epochs.session() !== session) return;
       if (generation !== deps.epochs.run()) {
@@ -1460,7 +1480,11 @@ export function createConversationRuntime(deps: ConversationDeps) {
     chat: Chat,
     focus?: string | null,
     message?: string | null,
-    options?: { recordHistory?: boolean; overlayHistoryMode?: "push" | "replace" },
+    options?: {
+      recordHistory?: boolean;
+      overlayHistoryMode?: "push" | "replace";
+      focusComposer?: boolean;
+    },
   ) {
     return selectConversation(chat, focus, message, null, options);
   }
@@ -1561,6 +1585,7 @@ export function createConversationRuntime(deps: ConversationDeps) {
   }
 
   function clearActiveConversation() {
+    deps.clearComposerFocus();
     activeToken = null;
     const current = deps.activeConversation();
     deps.resetGroupStreamVisible?.();
