@@ -2946,6 +2946,76 @@ async fn live_shared_task_attach_waits_for_the_rar_card_and_resumes() {
     provider_task.abort();
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn live_shared_task_attach_without_state_reports_and_lands_in_progress() {
+    let fx = seed(true).await;
+    let shared_group = fx.shared_group;
+    let shared_thread = fx.shared_thread;
+    let (base_url, _requests, provider_task) = turn_provider(move |step, _body| match step {
+        0 => ModelTurn::Tool("load_tools", json!({"tools": ["task_attach"]})),
+        1 => ModelTurn::Tool(
+            "task_attach",
+            json!({
+                "group": shared_group,
+                "thread": shared_thread,
+                "title": "Live shared attach omitted state",
+            }),
+        ),
+        _ => ModelTurn::Text("SHARED_ATTACH_IN_PROGRESS_OK"),
+    })
+    .await;
+    configure_model(&fx.space, fx.specialist, &base_url).await;
+    let run = send_message(
+        &fx.space,
+        fx.owner,
+        fx.specialist_chat,
+        "track the shared topic",
+    )
+    .await;
+    let waiting = wait_for_run(&fx.space, run, |run| run.status == RunStatus::Waiting).await;
+    assert_eq!(waiting.status, RunStatus::Waiting);
+    let card = wait_approval(&fx.space, run).await;
+    assert_eq!(card.reason, ApprovalReason::Review);
+    assert_eq!(card.cautions, vec![Caution::SharesData]);
+    assert_eq!(card.lasting_scope, None);
+    assert_eq!(card.tool, neha_loop::tools::TASK_ATTACH);
+    for expected in [
+        "team-dev",
+        "2 members",
+        "task_attach",
+        "untracked shared topic",
+        "state=in_progress",
+    ] {
+        assert!(
+            card.summary.contains(expected),
+            "summary misses {expected:?}: {}",
+            card.summary
+        );
+    }
+    assert_eq!(card.review_reason.as_deref(), Some(SHARED_REVIEW_REASON));
+    decide(&fx.space, fx.owner, card.approval, true, false)
+        .await
+        .expect("the one-time answer lands");
+    let finished = wait_for_run(&fx.space, run, |run| run.status.is_terminal()).await;
+    assert_eq!(finished.status, RunStatus::Succeeded, "{finished:?}");
+    let events = all_events(&fx.space).await;
+    let created = events
+        .iter()
+        .find(|event| {
+            event.kind == EventKind::TaskCreated
+                && event.data["root_message"] == json!(shared_thread)
+        })
+        .expect("TaskCreated in the shared Group after the allow");
+    assert_eq!(
+        created.data["title"],
+        json!("Live shared attach omitted state")
+    );
+    assert_eq!(created.data["state"], json!("in_progress"));
+    fx.space.plane.runs.stop();
+    fx.space.plane.runs.shutdown().await;
+    provider_task.abort();
+}
+
 #[tokio::test]
 async fn cross_container_approval_summary_never_leaks_other_containers_text() {
     for case in 0..3 {

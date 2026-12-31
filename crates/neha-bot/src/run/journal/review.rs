@@ -592,7 +592,7 @@ async fn cross_container_write_summary(
             let state = arguments
                 .get("state")
                 .and_then(Value::as_str)
-                .unwrap_or("draft");
+                .unwrap_or("in_progress");
             let mut params = format!("state={state}");
             if let Some(title) = string_argument(arguments, "title") {
                 params.push_str(&format!(" title=\"{}\"", clip_chars(title, 60)));
