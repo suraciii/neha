@@ -33,14 +33,16 @@ import {
   taskFilterAssignees,
   taskFilterTags,
   taskMatchesFilter,
+  taskStalledAge,
   tasksById,
   unknownNeeds,
   WAITING_KIND_KEYS,
 } from "@/shared/lib/domain";
 import { messageFor } from "@/shared/lib/errors";
-import { dateTimeLabel, dayLabel, isToday, timeOfDay } from "@/shared/lib/format";
+import { dateTimeLabel } from "@/shared/lib/format";
 import {
   createNarrowViewport,
+  createNowTicker,
   isContextMenuKey,
   shouldYieldToNativeContextMenu,
   useReducedMotion,
@@ -512,6 +514,7 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
   const [confirmArchiveCompleted, setConfirmArchiveCompleted] = createSignal(false);
   const [confirmError, setConfirmError] = createSignal<string | null>(null);
   const narrowViewport = createNarrowViewport();
+  const now = createNowTicker();
   const reducedMotion = useReducedMotion();
   let root: HTMLDivElement | undefined;
   let scrollHost: HTMLElement | Window = window;
@@ -614,7 +617,7 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
   const byTask = createMemo(() => tasksById(props.tasks));
   function taskIsNotRunning(task: TaskView): boolean {
     if (props.liveOf !== undefined) {
-      return isLiveInfoNotRunning(task, props.liveOf(task));
+      return isLiveInfoNotRunning(task, props.liveOf(task), now());
     }
     return isTaskUnattended(task, { waiting: requestCount(task) > 0 });
   }
@@ -952,18 +955,12 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
         if (live.activity === "failed") {
           return { text: t("boards.task.failed"), tone: "failed", icon: "alert" };
         }
-        const timestamp = live.lastActivity;
-        let time = "";
-        if (timestamp) {
-          const date = new Date(timestamp);
-          if (!Number.isNaN(date.getTime())) {
-            time = isToday(date) ? timeOfDay(timestamp) : dayLabel(timestamp, locale());
-          }
-        }
+        if (!isLiveInfoNotRunning(task, live, now())) return null;
+        const age = taskStalledAge(live.lastActivity, now(), locale());
         return {
-          text: time ? t("boards.task.notRunningAt", { time }) : t("boards.task.notRunning"),
+          text: age ? t("boards.task.notRunningAt", { time: age }) : t("boards.task.notRunning"),
           tone: "in_progress",
-          icon: null,
+          icon: "clock",
         };
       }
       default:

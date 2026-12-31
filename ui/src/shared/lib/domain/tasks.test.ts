@@ -9,6 +9,7 @@ import {
   groupThreadRunSignals,
   isLiveInfoNotRunning,
   isTaskUnattended,
+  NOT_RUNNING_GRACE_MS,
   openNeeds,
   planPlainGroupReady,
   resolveTaskLiveInfo,
@@ -17,6 +18,7 @@ import {
   taskFilterActive,
   taskFilterCount,
   taskMatchesFilter,
+  taskStalledAge,
   taskStateLabelKey,
   taskStateTone,
   tasksById,
@@ -281,6 +283,84 @@ describe("task live activity projection", () => {
     ).toBe("waiting");
     expect(deriveTaskLiveActivity({ threadStatus: "failed" })).toBe("failed");
     expect(deriveTaskLiveActivity({ threadStatus: "idle" })).toBe("idle");
+    expect(deriveTaskLiveActivity({ nextWakeAt: "2027-01-01T10:00:00.000Z" })).toBe("running");
+    expect(
+      deriveTaskLiveActivity({
+        threadStatus: "failed",
+        nextWakeAt: "2027-01-01T10:00:00.000Z",
+      }),
+    ).toBe("running");
+  });
+
+  it("keeps a pending deferred wake running through resolveTaskLiveInfo", () => {
+    const row = task("t-wake", "in_progress");
+    const summary = {
+      thread: {
+        id: "t-wake",
+        chat: "g1",
+        author: { kind: "user" as const, id: "u1" },
+        preview: "Wake later",
+        created: "2026-01-01T09:00:00.000Z",
+        created_seq: "1",
+        reply_count: 0,
+        participants: [{ kind: "user" as const, id: "u1" }],
+        last_activity: "2026-01-01T09:00:00.000Z",
+        last_activity_seq: "1",
+      },
+      status: "idle" as const,
+      background: [],
+      next_wake_at: "2027-01-01T10:00:00.000Z",
+    };
+    const resolved = resolveTaskLiveInfo({
+      task: row,
+      summary,
+      waiting: false,
+      runningProcesses: 0,
+      liveSourcesReady: true,
+    });
+    expect(resolved).toEqual({
+      activity: "running",
+      lastActivity: "2026-01-01T09:00:00.000Z",
+    });
+    expect(isLiveInfoNotRunning(row, resolved)).toBe(false);
+  });
+
+  it("applies the ten-minute grace to idle Tasks while failures are immediate", () => {
+    const row = task("t-idle", "in_progress");
+    const now = Date.parse("2027-01-01T10:00:00.000Z");
+    const lastActivity = "2027-01-01T09:50:00.000Z";
+    expect(
+      isLiveInfoNotRunning(
+        row,
+        { activity: "idle", lastActivity: "2027-01-01T09:50:00.001Z" },
+        now,
+      ),
+    ).toBe(false);
+    expect(isLiveInfoNotRunning(row, { activity: "idle", lastActivity }, now)).toBe(true);
+    expect(
+      isLiveInfoNotRunning(
+        row,
+        { activity: "idle", lastActivity: "2027-01-01T09:59:00.000Z" },
+        now,
+      ),
+    ).toBe(false);
+    expect(isLiveInfoNotRunning(row, { activity: "failed" }, now)).toBe(true);
+    expect(isLiveInfoNotRunning(row, { activity: "running", lastActivity }, now)).toBe(false);
+    expect(isLiveInfoNotRunning(row, { activity: "idle" }, now)).toBe(true);
+    expect(NOT_RUNNING_GRACE_MS).toBe(600_000);
+  });
+
+  it("formats compact relative ages in both languages", () => {
+    const now = Date.parse("2027-01-01T10:00:00.000Z");
+    const age = (minutesAgo: number, language: "zh-CN" | "en-US") =>
+      taskStalledAge(new Date(now - minutesAgo * 60_000).toISOString(), now, language);
+    expect(age(40, "zh-CN")).toBe("40分钟前");
+    expect(age(120, "zh-CN")).toBe("2小时前");
+    expect(age(2 * 24 * 60, "zh-CN")).toBe("2天前");
+    expect(age(40, "en-US")).toBe("40m ago");
+    expect(age(120, "en-US")).toBe("2h ago");
+    expect(age(2 * 24 * 60, "en-US")).toBe("2d ago");
+    expect(taskStalledAge(null, now, "en-US")).toBe("");
   });
 
   it("holds idle status while live sources are still loading and surfaces running immediately", () => {

@@ -5,7 +5,7 @@ import { flush } from "solid-js";
 import { describe, expect, it } from "vitest";
 import { automationRelative } from "@/pages/chat/model/automation";
 import { catalogs, setLocale } from "@/shared/i18n";
-import { ZH_VENDOR_DISPLAY_NAMES } from "@/shared/lib/domain";
+import { taskStalledAge, ZH_VENDOR_DISPLAY_NAMES } from "@/shared/lib/domain";
 import { dateTimeLabel, dayLabel } from "@/shared/lib/format";
 import { formatCredits, formatMicroUsd, MICRO_USD_PER_USD } from "@/shared/lib/usage";
 
@@ -110,6 +110,9 @@ describe("bundled CJK font", () => {
       ...dateSamples.map((date) => dateTimeLabel(date.toISOString(), "zh-CN", "Asia/Shanghai")),
       ...[-30_000, -300_000, -7_200_000, -86_400_000, 172_800_000].map((offset) =>
         automationRelative(new Date(now + offset).toISOString(), now, "zh-CN"),
+      ),
+      ...[-40 * 60_000, -2 * 3_600_000, -2 * 86_400_000].map((offset) =>
+        taskStalledAge(new Date(now + offset).toISOString(), now, "zh-CN"),
       ),
       new Intl.DateTimeFormat("zh-CN", {
         year: "numeric",

@@ -28,7 +28,10 @@ export default function ThreadTaskStatus(props: ThreadTaskStatusProps) {
       data-thread-task={props.taskId}
     >
       <Show when={props.presentation.icon}>{(icon) => <Icon name={icon()} size="sm" />}</Show>
-      {t(props.presentation.labelKey)}
+      {t(
+        props.presentation.labelKey,
+        props.presentation.age === undefined ? undefined : { time: props.presentation.age },
+      )}
     </span>
   );
 }

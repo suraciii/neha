@@ -2220,7 +2220,12 @@ status: ChatStatus,
 /**
  * Subagents working in this Thread.
  */
-background?: Array<SubagentView>, };
+background?: Array<SubagentView>,
+/**
+ * The earliest `due_at` of this Thread's pending deferred wakes; absent
+ * when none is scheduled.
+ */
+next_wake_at?: string, };
 
 /**
  * One Thread of a Group: its Root Message and the replies under it.

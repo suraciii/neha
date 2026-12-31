@@ -626,7 +626,7 @@ describe("Group Thread directory", () => {
       runningProcessesByThread: new Map([["bg-task", 1]]),
       waitingByThread: new Map(),
     });
-    expect(matching(view, "Idle task")?.textContent).not.toContain("Not running");
+    expect(matching(view, "Idle task")?.textContent).toContain("Task · Not running");
     expect(matching(view, "Idle task")?.getAttribute("aria-label")).toContain("Task · Not running");
     expect(matching(view, "Failed run task")?.textContent).toContain("Run failed");
     expect(matching(view, "Failed run task")?.textContent).not.toContain("Task · In progress");
@@ -634,7 +634,7 @@ describe("Group Thread directory", () => {
     expect(matching(view, "Background process task")?.textContent).not.toContain("Not running");
     expect(matching(view, "Plain conversation")?.textContent).not.toContain("Not running");
 
-    expect(view.queryByRole("button", { name: "Not running 2" })).toBeNull();
+    expect(view.getByRole("button", { name: "Not running 2" })).toBeTruthy();
     flush(() => fireEvent.click(filterButton(view)));
     await waitFor(() => expect(document.querySelector('[role="dialog"]')).toBeTruthy());
     const notRunning = filterOptions().find((option) =>
@@ -661,7 +661,7 @@ describe("Group Thread directory", () => {
     expect(matching(loading, "Idle task")?.getAttribute("aria-label")).not.toContain("Not running");
     expect(loading.queryByRole("button", { name: /Not running/ })).toBeNull();
 
-    // Waiting shortcut keeps priority in the reading bar while Not running remains in the Filter sheet.
+    // Waiting and Not running shortcuts sit together in the reading bar.
     cleanup();
     const both = directory({
       threads: [
@@ -678,7 +678,7 @@ describe("Group Thread directory", () => {
       ]),
     });
     expect(both.getByRole("button", { name: "Waiting on you 1" })).toBeTruthy();
-    expect(both.queryByRole("button", { name: "Not running 1" })).toBeNull();
+    expect(both.getByRole("button", { name: "Not running 1" })).toBeTruthy();
     flush(() => fireEvent.click(filterButton(both)));
     expect(filterOptions().some((option) => option.textContent?.includes("Not running"))).toBe(
       true,
@@ -695,6 +695,37 @@ describe("Group Thread directory", () => {
     expect(filterOptions().some((option) => option.textContent?.includes("Not running"))).toBe(
       false,
     );
+  });
+
+  it("keeps scheduled and recent Tasks In progress and shows a stalled age", () => {
+    const now = Date.now();
+    const recent = new Date(now - 5 * 60_000).toISOString();
+    const stale = new Date(now - 2 * 3_600_000).toISOString();
+    const view = directory({
+      threads: [
+        {
+          ...summary("wake", "Scheduled task", "u2", "idle", { latest: { at: stale } }),
+          next_wake_at: new Date(now + 5 * 60_000).toISOString(),
+        },
+        summary("recent", "Recent task", "u2", "idle", { latest: { at: recent } }),
+        summary("stale", "Stale task", "u2", "idle", { latest: { at: stale } }),
+        summary("failed", "Failed task", "u2", "failed", { latest: { at: recent } }),
+      ],
+      tasks: [
+        taskOf("tk-wake", "wake", "in_progress"),
+        taskOf("tk-recent", "recent", "in_progress"),
+        taskOf("tk-stale", "stale", "in_progress"),
+        taskOf("tk-failed", "failed", "in_progress"),
+      ],
+      waitingByThread: new Map(),
+    });
+    expect(matching(view, "Scheduled task")?.textContent).toContain("Task · In progress");
+    expect(matching(view, "Scheduled task")?.textContent).not.toContain("Not running");
+    expect(matching(view, "Recent task")?.textContent).toContain("Task · In progress");
+    expect(matching(view, "Recent task")?.textContent).not.toContain("Not running");
+    expect(matching(view, "Stale task")?.textContent).toContain("Task · Not running · 2h ago");
+    expect(matching(view, "Failed task")?.textContent).toContain("Run failed");
+    expect(view.getByRole("button", { name: "Not running 2" })).toBeTruthy();
   });
 
   it("shows the waiting shortcut only when there is a request for me and no filter is active", () => {

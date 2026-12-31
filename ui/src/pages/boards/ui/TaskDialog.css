@@ -123,6 +123,28 @@
     font-size: var(--text-md);
   }
 
+  .task-dialog__live {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--gap-detail);
+    color: var(--ink-3);
+    font-size: var(--text-md);
+    font-weight: 500;
+    line-height: 1.5;
+    white-space: nowrap;
+  }
+
+  .task-dialog__live .icon {
+    flex: none;
+    width: var(--sp-4);
+    height: var(--sp-4);
+  }
+
+  .task-dialog__live--danger {
+    color: var(--danger);
+    font-weight: 600;
+  }
+
   .task-dialog__byline .task-dialog__history {
     flex: 0 1 auto;
   }
@@ -152,6 +174,113 @@
     color: var(--ink-3);
     font-size: var(--text-sm);
     line-height: 1.4;
+  }
+
+  .task-dialog__recovery {
+    position: relative;
+    display: flex;
+    flex: none;
+    align-items: center;
+    gap: var(--gap-cluster);
+    min-height: 44px;
+    padding: 0 var(--task-pad);
+    background: var(--sidebar);
+    color: var(--ink-3);
+    font-size: var(--text-md);
+    font-weight: 500;
+    line-height: 1.5;
+  }
+
+  .task-dialog__recovery::after {
+    content: "";
+    position: absolute;
+    inset-inline: 0;
+    bottom: 0;
+    height: 1px;
+    background: var(--line);
+    pointer-events: none;
+  }
+
+  .task-dialog__recovery-status {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--gap-detail);
+    min-width: 0;
+    white-space: nowrap;
+  }
+
+  .task-dialog__recovery-status .icon {
+    flex: none;
+    width: var(--sp-4);
+    height: var(--sp-4);
+  }
+
+  .task-dialog__recovery-status--danger {
+    color: var(--danger);
+    font-weight: 600;
+  }
+
+  .task-dialog__recovery-action {
+    flex: none;
+    min-width: var(--h-composer);
+    min-height: var(--h-composer);
+    margin-inline-start: auto;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    color: var(--ink);
+  }
+
+  .task-dialog__recovery-action > span {
+    display: grid;
+    place-items: center;
+    min-height: var(--sp-7);
+    padding: 0 var(--sp-3);
+    border-radius: var(--r-sm);
+    background: var(--ink);
+    color: var(--bg);
+    font-size: var(--text-sm);
+    font-weight: 500;
+  }
+
+  .task-dialog__recovery-action:hover:not(:disabled),
+  .task-dialog__recovery-action:active:not(:disabled) {
+    background: transparent;
+    color: var(--ink);
+  }
+
+  .task-dialog__recovery-action:hover:not(:disabled) > span,
+  .task-dialog__recovery-action:active:not(:disabled) > span {
+    background: var(--ink-2);
+  }
+
+  .task-dialog__recovery-action.btn--quiet > span {
+    border: 1px solid var(--control-line);
+    background: var(--raised);
+    color: var(--ink-2);
+  }
+
+  .task-dialog__recovery-action.btn--quiet:hover:not(:disabled) > span,
+  .task-dialog__recovery-action.btn--quiet:active:not(:disabled) > span {
+    background: var(--sunken);
+    color: var(--ink);
+  }
+
+  @media (forced-colors: active) {
+    .task-dialog__recovery {
+      outline: 1px solid CanvasText;
+      outline-offset: -1px;
+    }
+
+    .task-dialog__recovery-action > span {
+      outline: 1px solid CanvasText;
+      outline-offset: -1px;
+    }
+
+    .task-dialog__recovery-action.btn--quiet > span {
+      border-color: CanvasText;
+    }
   }
 
   .task-dialog__sections {
@@ -632,6 +761,11 @@
 
     .task-dialog__hero {
       padding: var(--sp-2) var(--task-pad) var(--sp-4);
+    }
+
+    .task-dialog__recovery-action {
+      min-width: var(--h-ctl-lg);
+      min-height: var(--h-ctl-lg);
     }
 
     .task-dialog__sections {

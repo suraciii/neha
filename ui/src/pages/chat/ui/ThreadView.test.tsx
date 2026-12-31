@@ -1750,6 +1750,55 @@ describe("ThreadView Task bar and archived Group", () => {
     ).toBeNull();
   });
 
+  it("continues a failed or stalled in_progress Task with a mentioned Group reply", async () => {
+    const onSend = vi.fn(async () => "sent" as const);
+    const failed = threadView({
+      messages: [root],
+      background: [],
+      tasks: [taskOf({ state: "in_progress" })],
+      summaries: [{ ...summary("t1", []), status: "failed" }, summary("t2", [])],
+      onSend,
+    });
+    const failedRow = await waitFor(() => {
+      const found = failed.container.querySelector<HTMLElement>("[data-kind]");
+      if (!found) throw new Error("no failed notice row");
+      return found;
+    });
+    expect(failedRow.textContent).toContain("Run failed");
+    const primary = within(failedRow).getByRole("button", { name: "Continue" });
+    expect(primary.className).toContain("btn--primary");
+    flush(() => fireEvent.click(primary));
+    await waitFor(() => expect(onSend).toHaveBeenCalled());
+    const call = onSend.mock.calls[0] as unknown[] | undefined;
+    expect(call?.[0]).toBe("@Scout Continue");
+    expect(call?.[2]).toMatchObject({
+      mentions: ["b1"],
+      thread: "t1",
+      replyTo: "t1",
+    });
+    // The press is not an optimistic state change: the failure stays until a read says otherwise.
+    expect(failed.container.querySelector("[data-kind]")?.textContent).toContain("Run failed");
+    cleanup();
+
+    const stalled = summary("t1", []);
+    stalled.thread.last_activity = new Date(Date.now() - 2 * 3_600_000).toISOString();
+    const quietView = threadView({
+      messages: [root],
+      background: [],
+      tasks: [taskOf({ state: "in_progress" })],
+      summaries: [stalled, summary("t2", [])],
+      onSend,
+    });
+    const quietRow = await waitFor(() => {
+      const found = quietView.container.querySelector<HTMLElement>("[data-kind]");
+      if (!found) throw new Error("no stalled notice row");
+      return found;
+    });
+    expect(quietRow.textContent).toContain("Not running · 2h ago");
+    const quiet = within(quietRow).getByRole("button", { name: "Continue" });
+    expect(quiet.className).toContain("btn--quiet");
+  });
+
   it("completes directly with no active Run and confirms with an active Run or blocked work", async () => {
     const idle = threadView({ tasks: [taskOf({ state: "in_progress" })], background: [] });
     await waitFor(() =>
@@ -2949,6 +2998,10 @@ describe("ThreadView phone layout", () => {
       messages: [root],
       tasks: [taskOf({ state: "in_progress" })],
       background: [],
+      summaries: [
+        { ...summary("t1", []), next_wake_at: "2099-01-01T00:00:00.000Z" },
+        summary("t2", []),
+      ],
     });
     const normalBar = await waitFor(() => originBar(normal.container));
     const meta = element<HTMLElement>(normalBar, "[data-thread-root-meta]");

@@ -1,12 +1,14 @@
 import type { TaskState, TaskView } from "@/shared/api";
-import type { MessageKey } from "@/shared/i18n";
-import type { TaskPermissions } from "@/shared/lib/domain";
-import { taskStateLabelKey } from "@/shared/lib/domain";
+import { type Locale, locale, type MessageKey } from "@/shared/i18n";
+import type { TaskLiveInfo, TaskPermissions } from "@/shared/lib/domain";
+import { isLiveInfoNotRunning, taskStalledAge, taskStateLabelKey } from "@/shared/lib/domain";
 import type { IconName } from "@/shared/ui/Icon";
 import { type TaskMenuShortcut, taskMenuShortcut } from "@/widgets/task-lanes";
 
 export type ThreadTaskPlacement = "rootMeta" | "head" | "notice" | "fallback";
 export type ThreadTaskTone = "normal" | "danger" | "quiet";
+export type ThreadTaskAction = "continue";
+export type ThreadTaskActionTone = "primary" | "quiet";
 
 export interface ThreadTaskPresentation {
   placement: ThreadTaskPlacement;
@@ -14,7 +16,10 @@ export interface ThreadTaskPresentation {
   state: TaskState;
   icon?: IconName;
   reason?: string;
+  age?: string;
   shortcut?: TaskMenuShortcut;
+  action?: ThreadTaskAction;
+  actionTone?: ThreadTaskActionTone;
   tone: ThreadTaskTone;
 }
 
@@ -26,6 +31,9 @@ export interface ThreadTaskPresentationInput {
   mobile: boolean;
   rootCollapsible: boolean;
   permissions: TaskPermissions | null;
+  live?: TaskLiveInfo | null;
+  now?: number;
+  language?: Locale;
 }
 
 // One derived status for a Thread's bound Task: where it belongs (the root's
@@ -41,13 +49,41 @@ export function threadTaskPresentation(
   const state = task.state;
   const active = state === "claimed" || state === "in_progress";
   const working = active && input.working;
+  const live = input.live ?? null;
+  const now = input.now ?? Date.now();
+  const language = input.language ?? locale();
   const reason =
     state === "blocked" || state === "failed" ? task.state_reason?.trim() || undefined : undefined;
-  const notice = state === "blocked" || state === "failed" || state === "draft";
+  let notice = state === "blocked" || state === "failed" || state === "draft";
   let labelKey: MessageKey;
   let icon: IconName | undefined;
   let tone: ThreadTaskTone = "normal";
-  if (working) {
+  let age: string | undefined;
+  let action: ThreadTaskAction | undefined;
+  let actionTone: ThreadTaskActionTone | undefined;
+  const liveNotice =
+    state === "in_progress" &&
+    !working &&
+    live !== null &&
+    (live.activity === "failed" ||
+      (live.activity === "idle" && isLiveInfoNotRunning(task, live, now)));
+  if (liveNotice && live !== null) {
+    notice = true;
+    if (live.activity === "failed") {
+      labelKey = "boards.task.failed";
+      icon = "alert";
+      tone = "danger";
+      actionTone = "primary";
+    } else {
+      const relative = taskStalledAge(live.lastActivity, now, language);
+      labelKey = relative ? "boards.task.notRunningAt" : "boards.task.notRunning";
+      if (relative) age = relative;
+      icon = "clock";
+      tone = "normal";
+      actionTone = "quiet";
+    }
+    action = "continue";
+  } else if (working) {
     // Borrow the live activity word without renaming the persisted state.
     labelKey = "group.directory.working";
     icon = "play";
@@ -90,7 +126,10 @@ export function threadTaskPresentation(
     state,
     ...(icon === undefined ? {} : { icon }),
     ...(reason === undefined ? {} : { reason }),
+    ...(age === undefined ? {} : { age }),
     ...(shortcut === undefined ? {} : { shortcut }),
+    ...(action === undefined ? {} : { action }),
+    ...(actionTone === undefined ? {} : { actionTone }),
     tone,
   };
 }

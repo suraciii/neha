@@ -251,6 +251,9 @@ interface Fixture {
   bots?: Bot[];
   tasks?: TaskView[];
   titles?: Record<string, string>;
+  threadStatus?: ThreadSummary["status"];
+  threadLastActivity?: string;
+  threadNextWakeAt?: string;
   messages?: Message[] | ((args: Record<string, unknown>) => Message[]);
   approvals?:
     | Array<Approval | ApprovalAudienceView>
@@ -331,11 +334,14 @@ function renderDialog(options: Fixture = {}) {
               created_seq: id,
               reply_count: 0,
               participants: [{ kind: "user", id: "u1" }],
-              last_activity: "2026-01-01T09:00:00.000Z",
+              last_activity: options.threadLastActivity ?? "2026-01-01T09:00:00.000Z",
               last_activity_seq: id,
             },
-            status: "idle",
+            status: options.threadStatus ?? "idle",
             background: [],
+            ...(options.threadNextWakeAt === undefined
+              ? {}
+              : { next_wake_at: options.threadNextWakeAt }),
           } as unknown as ThreadSummary;
         });
       case "file_list":
@@ -493,6 +499,59 @@ describe("TaskDialog", () => {
     expect(called(fixture.command, "conversation_read")).toEqual([
       { conversation: "board1", thread: "m1", limit: 50 },
     ]);
+  });
+
+  it("shows the in-progress live state and continues a failed or stalled Task with mentions", async () => {
+    const failed = renderDialog({
+      tasks: [taskOf({ state: "in_progress" })],
+      threadStatus: "failed",
+    });
+    await waitFor(() => expect(element(failed.view, "[data-task-recovery]")).toBeTruthy());
+    const failedRow = element<HTMLElement>(failed.view, "[data-task-recovery]");
+    expect(failedRow.textContent).toContain(t("boards.task.failed"));
+    expect(element(failed.view, "[data-task-byline]").textContent).not.toContain(
+      t("boards.task.failed"),
+    );
+    const input = element<HTMLTextAreaElement>(failed.view, "textarea");
+    flush(() => fireEvent.input(input, { target: { value: "keep this draft" } }));
+    const primary = within(failedRow).getByRole("button", { name: t("chat.activity.continue") });
+    expect(primary.className).toContain("btn--primary");
+    flush(() => fireEvent.click(primary));
+    await waitFor(() =>
+      expect(called(failed.command, "message_send")).toEqual([
+        {
+          chat: "board1",
+          text: "@Scout Continue",
+          reply_to: "m1",
+          locale: "en-US",
+          mentions: ["b1"],
+        },
+      ]),
+    );
+    expect(input.value).toBe("keep this draft");
+    failed.view.unmount();
+
+    const stalled = renderDialog({
+      tasks: [taskOf({ state: "in_progress" })],
+      threadLastActivity: new Date(Date.now() - 2 * 3_600_000).toISOString(),
+    });
+    await waitFor(() => expect(element(stalled.view, "[data-task-recovery]")).toBeTruthy());
+    const stalledRow = element<HTMLElement>(stalled.view, "[data-task-recovery]");
+    expect(stalledRow.textContent).toContain(t("boards.task.notRunningAt", { time: "2h ago" }));
+    const quiet = within(stalledRow).getByRole("button", { name: t("chat.activity.continue") });
+    expect(quiet.className).toContain("btn--quiet");
+    stalled.view.unmount();
+
+    const waking = renderDialog({
+      tasks: [taskOf({ state: "in_progress" })],
+      threadNextWakeAt: "2099-01-01T00:00:00.000Z",
+    });
+    await waitFor(() =>
+      expect(element(waking.view, "[data-task-byline]").textContent).toContain(
+        t("task.state.in_progress"),
+      ),
+    );
+    expect(waking.view.container.querySelector("[data-task-recovery]")).toBeNull();
   });
 
   it("folds the Task state timeline into the byline and reuses the loaded task_show data", async () => {
@@ -1565,11 +1624,11 @@ describe("TaskDialog", () => {
     expect(element(fixture.view, ".task-dialog__byline").textContent).toContain(
       t("task.state.ready"),
     );
-    tasks[0] = taskOf({ state: "claimed", claimed_by: "b1" });
+    tasks[0] = taskOf({ state: "claimed", claimed_by: "b1", active_run: "r1" });
     flush(() => setEvents(1));
     await waitFor(() =>
       expect(element(fixture.view, ".task-dialog__byline").textContent).toContain(
-        t("task.state.claimed"),
+        t("group.directory.working"),
       ),
     );
     fixture.view.unmount();

@@ -2930,6 +2930,102 @@ mod honest_lifecycle {
     }
 
     #[tokio::test]
+    async fn group_threads_list_reports_the_earliest_pending_wake_per_thread() {
+        use neha_record::store::deferred_wake::{DeferredWakeRow, DeferredWakeStatus};
+
+        let scope = TaskSpace::open().await;
+        let first = scope.root(scope.group, "First thread").await;
+        let second = scope.root(scope.group, "Second thread").await;
+        let third = scope.root(scope.group, "Third thread").await;
+        let now = scope.space.plane.expiry.clock().now();
+        let later =
+            neha::time::Timestamp::from_microseconds(now.as_microseconds() + 900_000_000).unwrap();
+        let earlier =
+            neha::time::Timestamp::from_microseconds(now.as_microseconds() + 300_000_000).unwrap();
+        let wake = |bot, thread, due_at| DeferredWakeRow {
+            bot_id: bot,
+            chat_id: scope.group,
+            thread_id: Some(thread),
+            acting_user_id: scope.owner.id,
+            origin_run_id: Id::new(),
+            origin_message_id: thread,
+            origin_automation_id: None,
+            origin_attended: true,
+            externally_tainted: false,
+            reason: "check CI".to_owned(),
+            due_at: Some(due_at),
+            consecutive_wakes: 0,
+            status: DeferredWakeStatus::Pending,
+            created_at: now,
+            updated_at: now,
+        };
+        for row in [
+            wake(scope.scout, first, later),
+            wake(scope.helper, first, earlier),
+            wake(scope.scout, second, later),
+        ] {
+            scope
+                .space
+                .plane
+                .store
+                .deferred_wakes()
+                .upsert_deferred_wake(row)
+                .await
+                .unwrap();
+        }
+
+        let rows = scope
+            .user(CommandCall::GroupThreadsList {
+                group: scope.group,
+                archived: None,
+            })
+            .await
+            .unwrap();
+        let by_id = |id: Id| {
+            rows.as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["thread"]["id"] == json!(id))
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(by_id(first)["next_wake_at"], json!(earlier));
+        assert_eq!(by_id(second)["next_wake_at"], json!(later));
+        assert!(
+            by_id(third).get("next_wake_at").is_none(),
+            "a Thread without a pending wake omits next_wake_at"
+        );
+
+        scope
+            .user(CommandCall::DeferredWakeCancel(
+                neha::surface::DeferredWakeCancel {
+                    chat: scope.group,
+                    thread: Some(first),
+                    bot: None,
+                },
+            ))
+            .await
+            .unwrap();
+        let rows = scope
+            .user(CommandCall::GroupThreadsList {
+                group: scope.group,
+                archived: None,
+            })
+            .await
+            .unwrap();
+        assert!(
+            rows.as_array()
+                .unwrap()
+                .iter()
+                .find(|row| row["thread"]["id"] == json!(first))
+                .unwrap()
+                .get("next_wake_at")
+                .is_none(),
+            "cancelling the pending wake removes next_wake_at"
+        );
+    }
+
+    #[tokio::test]
     async fn archive_refuses_nonterminal_task_and_archived_container() {
         let scope = TaskSpace::open().await;
         let (task, _root) = create_ready(&scope, Vec::new()).await;

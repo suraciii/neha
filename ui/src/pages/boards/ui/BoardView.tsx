@@ -51,7 +51,7 @@ import {
 } from "@/shared/lib/domain";
 import { isAccessLost } from "@/shared/lib/errors";
 import { dateTimeLabel, plainPreview } from "@/shared/lib/format";
-import { createNarrowViewport } from "@/shared/lib/interaction";
+import { createNarrowViewport, createNowTicker } from "@/shared/lib/interaction";
 import { createHistoryDialog } from "@/shared/lib/navigation";
 import ActionMenu, { type ActionMenuItem } from "@/shared/ui/ActionMenu";
 import Badge from "@/shared/ui/Badge";
@@ -184,6 +184,7 @@ export default function BoardView(props: BoardViewProps) {
   const [actionBusy, setActionBusy] = createSignal(false);
   const [actionError, setActionError] = createSignal<string | null>(null);
   const narrow = createNarrowViewport();
+  const now = createNowTicker();
   const requestQueue = createHistoryDialog({ isMobile: narrow, key: "BoardRequests" });
   let boardGeneration = 0;
   let taskGeneration = 0;
@@ -269,7 +270,7 @@ export default function BoardView(props: BoardViewProps) {
     });
   }
   function isBoardTaskNotRunning(task: TaskView): boolean {
-    return isLiveInfoNotRunning(task, boardTaskLiveOf(task));
+    return isLiveInfoNotRunning(task, boardTaskLiveOf(task), now());
   }
   const notRunningCount = createMemo(() => tasks().filter(isBoardTaskNotRunning).length);
   const dependentsByTask = createMemo(() => {
