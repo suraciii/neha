@@ -472,7 +472,9 @@ export default function Roster(props: RosterPorts) {
         // entry, not the Chat's own status, is what the row reads.
         return botStateOf(entry === undefined ? {} : { waiting: true, detail: entry.detail });
       }
-      const status = props.data.statuses()[chat.id] ?? null;
+      const connectionUncertain = props.data.connectionUncertain?.() === true;
+      const recorded = props.data.statuses()[chat.id] ?? null;
+      const status = connectionUncertain && recorded === "working" ? null : recorded;
       return botStateOf({
         // A Bot row marks waiting only for its own L1 entry; the coarse Chat
         // status also reflects another member's shared wait and must not tint
@@ -509,6 +511,7 @@ export default function Roster(props: RosterPorts) {
   }
 
   function backgroundLabel(chat: Chat | null): string {
+    if (props.data.connectionUncertain?.() === true) return "";
     if ((chat?.background?.length ?? 0) === 0) return "";
     return t("chat.working");
   }

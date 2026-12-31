@@ -153,6 +153,7 @@ interface RenderOptions {
   expanded?: boolean;
   failed?: boolean;
   stopped?: boolean;
+  paused?: boolean | (() => boolean);
   hasReply?: boolean;
   showBot?: boolean;
   jobline?: boolean;
@@ -191,6 +192,7 @@ function renderCard(activityValue: RunActivity, options: RenderOptions = {}) {
       files={options.files ?? {}}
       failed={options.failed ?? false}
       stopped={options.stopped ?? false}
+      paused={typeof options.paused === "function" ? options.paused() : options.paused}
       hasReply={options.hasReply}
       showBot={options.showBot}
       jobline={options.jobline}
@@ -1049,6 +1051,32 @@ describe("ActivityCard elapsed time", () => {
     vi.advanceTimersByTime(5000);
     flush();
     expect(view.container.querySelector(".activity__elapsed")?.textContent).toBe("45s");
+  });
+
+  it("freezes elapsed time while paused and resumes without counting the pause", () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date("2026-01-01T00:01:10.000Z"));
+    const [paused, setPaused] = createSignal(false);
+    const value = activity({
+      startedAt: "2026-01-01T00:01:00.000Z",
+      actions: [toolAction({ status: "running", tool: "shell" })],
+    });
+    const { view } = renderCard(value, { expanded: true, paused: () => paused() });
+    expect(view.container.textContent).toContain("10s");
+
+    setPaused(true);
+    flush();
+    vi.advanceTimersByTime(5_000);
+    flush();
+    expect(view.container.textContent).toContain("10s");
+    expect(view.container.textContent).not.toContain("15s");
+
+    setPaused(false);
+    flush();
+    expect(view.container.textContent).toContain("10s");
+    vi.advanceTimersByTime(1_000);
+    flush();
+    expect(view.container.textContent).toContain("11s");
   });
 
   it("shows no elapsed time once the Run is completed or stopped", () => {

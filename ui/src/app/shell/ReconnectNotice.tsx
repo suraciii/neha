@@ -2,12 +2,11 @@
 // Only a connection that stays down earns this small notice, and even then it
 // takes no focus and covers no control while it is there. When the device is
 // explicitly offline, the notice says so instead and offers no retry.
-import { createEffect, createSignal, Show, untrack } from "solid-js";
+import { createSignal, onCleanup, Show, untrack } from "solid-js";
 import type { Commands } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { createConnectionUncertainty } from "@/shared/lib/browser";
 
-// How long the connection may stay down before the page says so.
-const NOTICE_DELAY_MS = 3_000;
 // The retry action is offered only after the connection has been down this
 // long in total, measured from the disconnect rather than from the pill.
 const ACTION_DELAY_MS = 15_000;
@@ -15,25 +14,12 @@ const ACTION_DELAY_MS = 15_000;
 // connection that keeps failing cannot become a permanent wait.
 const RETRY_FALLBACK_MS = 6_000;
 
-function browserOnline(): boolean {
-  return typeof navigator === "undefined" || navigator.onLine !== false;
-}
-
 export default function ReconnectNotice(props: { commands: Commands; onRetry?: () => void }) {
-  const [offline, setOffline] = createSignal(!browserOnline());
-  const [visible, setVisible] = createSignal(false);
-  const [actionable, setActionable] = createSignal(false);
+  const connection = createConnectionUncertainty(props.commands);
+  const [actionable, setActionable] = createSignal(false, { ownedWrite: true });
   let retrying = false;
-
-  let showTimer: number | null = null;
   let actionTimer: number | null = null;
   let retryTimer: number | null = null;
-
-  function clearShowTimer(): void {
-    if (showTimer === null) return;
-    window.clearTimeout(showTimer);
-    showTimer = null;
-  }
 
   function clearActionTimer(): void {
     if (actionTimer === null) return;
@@ -48,117 +34,63 @@ export default function ReconnectNotice(props: { commands: Commands; onRetry?: (
   }
 
   function clearTimers(): void {
-    clearShowTimer();
     clearActionTimer();
     clearRetryTimer();
   }
 
-  function hide(): void {
-    clearTimers();
-    retrying = false;
-    setVisible(false);
-    setActionable(false);
-  }
-
-  function restoreAction(): void {
-    clearRetryTimer();
-    retrying = false;
-    setVisible(true);
-    setActionable(true);
-  }
-
-  function startReconnectFlow(): void {
-    clearTimers();
-    retrying = false;
-    setVisible(false);
-    setActionable(false);
-    if (props.commands.isConnected()) return;
-    showTimer = window.setTimeout(() => {
-      showTimer = null;
-      if (untrack(offline) || props.commands.isConnected()) return;
-      setVisible(true);
-    }, NOTICE_DELAY_MS);
+  function syncActionState(offline: boolean, disconnected: boolean): void {
+    if (offline || !disconnected) {
+      clearTimers();
+      retrying = false;
+      setActionable(false);
+      return;
+    }
+    if (retrying) {
+      // A fresh disconnect signal confirms the retry did not take.
+      clearTimers();
+      retrying = false;
+      setActionable(true);
+      return;
+    }
+    if (actionTimer !== null || untrack(actionable)) return;
     actionTimer = window.setTimeout(() => {
       actionTimer = null;
-      if (untrack(offline) || props.commands.isConnected()) return;
-      setVisible(true);
+      if (connection.isOffline() || !connection.isDisconnected()) return;
       setActionable(true);
     }, ACTION_DELAY_MS);
   }
 
-  function beginDisconnect(): void {
-    if (untrack(offline)) return;
-    if (props.commands.isConnected()) {
-      hide();
-      return;
-    }
-    if (retrying) {
-      restoreAction();
-      return;
-    }
-    if (untrack(visible) || showTimer !== null || actionTimer !== null) return;
-    startReconnectFlow();
-  }
-
   function retry(): void {
-    if (untrack(offline) || !untrack(visible) || !untrack(actionable) || retrying) return;
-    clearShowTimer();
+    if (connection.isOffline() || !actionable() || retrying) return;
     clearActionTimer();
     retrying = true;
     setActionable(false);
     retryTimer = window.setTimeout(() => {
       retryTimer = null;
-      if (untrack(offline)) return;
-      if (props.commands.isConnected()) {
-        hide();
-        return;
-      }
-      restoreAction();
+      if (connection.isOffline() || !connection.isDisconnected()) return;
+      retrying = false;
+      setActionable(true);
     }, RETRY_FALLBACK_MS);
     props.commands.reconnectNow?.();
     props.onRetry?.();
   }
 
-  createEffect(
-    () => props.commands,
-    (commands) => {
-      const removeConnectionListener = commands.addConnectionListener((connected) => {
-        if (connected) hide();
-        else beginDisconnect();
-      });
-      const onOffline = () => {
-        setOffline(true);
-        hide();
-      };
-      const onOnline = () => {
-        if (!untrack(offline)) return;
-        setOffline(false);
-        startReconnectFlow();
-      };
-      window.addEventListener("offline", onOffline);
-      window.addEventListener("online", onOnline);
-      if (!browserOnline()) {
-        setOffline(true);
-        hide();
-      } else {
-        setOffline(false);
-        startReconnectFlow();
-      }
-      return () => {
-        clearTimers();
-        window.removeEventListener("offline", onOffline);
-        window.removeEventListener("online", onOnline);
-        removeConnectionListener();
-      };
-    },
-  );
+  const removeChangeListener = connection.onChange((state) => {
+    syncActionState(state.offline, state.disconnected);
+  });
+
+  onCleanup(() => {
+    clearTimers();
+    removeChangeListener();
+    connection.dispose();
+  });
 
   return (
     <div role="status" aria-live="polite" class="reconnect-slot">
-      <Show when={offline()}>
+      <Show when={connection.offline()}>
         <div class="reconnect-notice reconnect-notice--offline">{t("connection.offline")}</div>
       </Show>
-      <Show when={!offline() && visible()}>
+      <Show when={!connection.offline() && connection.reconnecting()}>
         {/* biome-ignore lint/a11y/noStaticElementInteractions: the pill is a pointer convenience; the native retry button inside is the keyboard control. */}
         {/* biome-ignore lint/a11y/useKeyWithClickEvents: the native retry button inside is the keyboard control, so the pill needs no key handler. */}
         <div

@@ -1084,7 +1084,11 @@ export default function Composer(props: ComposerProps) {
   };
   // Only ordinary follow-ups share the button. When voice replaces it the
   // progress line must still offer Stop, just as it does for waiting Runs.
-  const mergedStop = () => sendMode() === "join" && !dictating() && !voiceOpen();
+  // A connection the page cannot confirm hides Stop instead of promising a
+  // control that cannot reach the Space.
+  const connectionUncertain = () => view.session.connectionUncertain?.() === true;
+  const mergedStop = () =>
+    sendMode() === "join" && !connectionUncertain() && !dictating() && !voiceOpen();
   const sendWord = (): string | null => {
     const mode = sendMode();
     if (mode === "retry") return t("chat.composer.retry");

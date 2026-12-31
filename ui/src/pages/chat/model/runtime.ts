@@ -31,7 +31,12 @@ import type {
 } from "@/shared/api";
 import { isGroup } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { clearQuotaDismissals, clearStoredDrafts, persistDraft } from "@/shared/lib/browser";
+import {
+  clearQuotaDismissals,
+  clearStoredDrafts,
+  createConnectionUncertainty,
+  persistDraft,
+} from "@/shared/lib/browser";
 import { approvalConversation } from "@/shared/lib/chat";
 import { attentionId, compareBotIds, isSoloOwnerContainer, orderBots } from "@/shared/lib/domain";
 import { providerWriteError } from "@/shared/lib/errors";
@@ -88,9 +93,12 @@ import {
   compareTimestamps,
   conversationLoadPatch,
   forgetRunAttention,
+  hasActiveRuns,
+  reconcileChatRuns,
   setDraft,
   setPreview,
   setWait,
+  snapshotActiveRuns,
 } from "./store";
 import { createThreadCache } from "./threadCache";
 import { createVaultRuntime } from "./vaultRuntime";
@@ -99,6 +107,10 @@ import { createWorkStopController } from "./workStop";
 // The answer a full-access switch carries: the version of the risk the owner
 // agreed to. A client that names an older one cannot widen a Bot's access.
 const FULL_ACCESS_CONSENT = 1;
+
+// How long an unexplained empty Work jobline may sit online before the page
+// checks the Space once. It is a one-shot verification, never a poll.
+const SHELL_WORK_CHECK_DELAY_MS = 8_000;
 
 // The shell views the chat's route callbacks name.
 export type ChatView =
@@ -312,6 +324,11 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // Task Threads. The runtime owns the one instance beside the Conversation
   // cache; resetSession() and dispose() clear both.
   const threadCache = createThreadCache();
+  // The one read-only view of whether the page has confirmed it is out of
+  // touch with the Space. The reconnect notice and the working projection
+  // share this rule so they never disagree about when live work is uncertain.
+  const connection = createConnectionUncertainty(commands);
+  const connectionUncertain = () => connection.uncertain();
 
   const activeConversation = (): Conversation | null =>
     chatState.activeGroup ?? chatState.activeChat;
@@ -1248,6 +1265,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     setView,
     handOffChat: (chat) => paneHandoff.handOffChat(chat),
     dropFollowed: runRuntime.dropFollowed,
+    clearFollowed,
+    followedRun: () => runRuntime.followed()?.run ?? null,
+    clearGroupActivities,
+    isSettled: (run) => runRuntime.isSettled(run),
     clearUsage: () => runUsage.clear(),
     clearActivities: reset,
     forgetChat: (chat) => retention.forgetChat(chat),
@@ -1434,8 +1455,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     refreshActive,
     followNamed: (run) => followNamed(run),
     clearFollowed: () => clearFollowed(),
+    followedRun: () => runRuntime.followed()?.run ?? null,
+    clearGroupActivities,
   });
-  const { calibrate, seedRunsFromLists } = calibration;
+  const { calibrate, reconcileRunsFromLists } = calibration;
 
   const groups = createGroupRuntime({
     commands,
@@ -2165,6 +2188,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     computerUpdates,
     groupProgress,
     groupStates,
+    shellWorkJobline,
     shownActivities,
     shownActivity,
     waitingBots,
@@ -2172,6 +2196,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     waitingRunOf,
   } = createChatSelectors({
     account,
+    connectionUncertain,
     activeConversation,
     activeId,
     activity,
@@ -2186,6 +2211,120 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     isRootRun: (run) => registry.isRootRun(run),
     workingPredecessor,
   });
+
+  // An empty Work jobline with no Activity card and no waiting card is only a
+  // placeholder. If it sits online that way for a few seconds, verify the Chat
+  // once with `bot_show`; when the Space still names an active Run, read it so
+  // the real Activity card can appear. The same Chat and Run set is checked at
+  // most once, and no timer repeats after it fires.
+  let shellWorkTimer: number | null = null;
+  let pendingShellWorkKey: string | null = null;
+  const checkedShellWork = new Set<string>();
+
+  function clearShellWorkTimer(): void {
+    if (shellWorkTimer !== null) {
+      window.clearTimeout(shellWorkTimer);
+      shellWorkTimer = null;
+    }
+    pendingShellWorkKey = null;
+  }
+
+  async function verifyShellWork(chat: Chat, generation: number, session: number) {
+    if (connectionUncertain()) return;
+    if (chat.bot_usable === false) return;
+    const knownBeforeRead = new Set(Object.keys(chatState.runs[chat.id]?.active ?? {}));
+    if (knownBeforeRead.size === 0) return;
+    try {
+      const shown = await commands.command("bot_show", { bot: chat.bot });
+      if (epochs.session() !== session || epochs.run() !== generation) return;
+      if (chatState.activeChat?.id !== chat.id || chatState.activeGroup !== null) return;
+      if (connectionUncertain()) return;
+      const fresh = shown.chat;
+      const current = chatState.activeChat;
+      if (!fresh || fresh.id !== chat.id || !current) return;
+      const nextChat = { ...current, ...fresh } as Chat;
+      const listed = chatState.chats.find((known) => known.id === fresh.id);
+      updateChat({
+        activeChat: nextChat,
+        ...(listed
+          ? {
+              chats: chatState.chats.map((known) =>
+                known.id === fresh.id ? ({ ...known, ...fresh } as Chat) : known,
+              ),
+            }
+          : {}),
+      });
+      const activeRun = fresh.active_run;
+      const authoritative = activeRun && !runRuntime.isSettled(activeRun) ? [activeRun] : [];
+      const retired = reconcileChatRuns(
+        setChatState,
+        fresh.id,
+        authoritative,
+        knownBeforeRead,
+        fresh.status,
+        { preserveSiblings: true },
+      );
+      if (retired.length > 0) {
+        clearGroupActivities(retired);
+        const followed = runRuntime.followed()?.run ?? null;
+        if (followed !== null && retired.includes(followed)) clearFollowed();
+      }
+      const run = authoritative[0];
+      if (run === undefined) return;
+      const read = runRuntime.readRun(`${generation}:shell:${run}`, run, "reconcile");
+      if (!read) return;
+      try {
+        const view = await read.promise;
+        if (epochs.session() !== session || epochs.run() !== generation) return;
+        if (chatState.activeChat?.id !== chat.id || chatState.activeGroup !== null) return;
+        runRuntime.applyRunView(view, read.planRead, read.previewRevision);
+      } catch {
+        // The Run may have ended; a later lifecycle read settles the Chat.
+      }
+    } catch {
+      // A failed check leaves the projection for the next lifecycle event.
+    }
+  }
+
+  createEffect(
+    () => {
+      const shell = shellWorkJobline();
+      const conversation = activeConversation();
+      const singleChat = shell && conversation !== null && !isGroup(conversation);
+      const activeRuns = singleChat
+        ? Object.keys(chatState.runs[conversation.id]?.active ?? {})
+            .filter((run) => !isSubagentRun(run))
+            .sort()
+        : [];
+      return {
+        chat: singleChat ? (conversation as Chat) : null,
+        key:
+          singleChat && activeRuns.length > 0
+            ? `${conversation.id}\u0000${activeRuns.join(",")}`
+            : null,
+      };
+    },
+    ({ chat, key }) => {
+      if (chat === null || key === null || checkedShellWork.has(key)) {
+        clearShellWorkTimer();
+        return;
+      }
+      if (pendingShellWorkKey === key) return;
+      clearShellWorkTimer();
+      pendingShellWorkKey = key;
+      const generation = epochs.run();
+      const session = epochs.session();
+      shellWorkTimer = window.setTimeout(() => {
+        shellWorkTimer = null;
+        pendingShellWorkKey = null;
+        if (checkedShellWork.has(key)) return;
+        if (epochs.session() !== session || epochs.run() !== generation) return;
+        if (chatState.activeChat?.id !== chat.id || chatState.activeGroup !== null) return;
+        checkedShellWork.add(key);
+        void verifyShellWork(chat, generation, session);
+      }, SHELL_WORK_CHECK_DELAY_MS);
+    },
+  );
 
   digestRuntime = createDigestRuntime({
     commands,
@@ -2246,6 +2385,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // timers the runtime owns.
   function resetSession(): void {
     record().resetSession();
+    clearShellWorkTimer();
+    checkedShellWork.clear();
     clearStoredDrafts();
     clearQuotaDismissals();
     pendingUnknownUnread.clear();
@@ -2336,6 +2477,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     runRuntime.dispose();
     removeConnectionListener?.();
     removePreviewReconnectListener?.();
+    clearShellWorkTimer();
+    checkedShellWork.clear();
+    connection.dispose();
     commands.onComputerChanged = null;
     commands.onWindowPreviewsChanged = null;
     computers.dispose();
@@ -2440,7 +2584,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     applyRecordEvent: handleRecordEvent,
     applyMutedEvent: (event: RecordEvent) => notifications.applyEvent(event),
     calibrate,
-    seedRunsFromLists,
+    snapshotActiveRuns: () => snapshotActiveRuns(chatState.runs),
+    reconcileRunsFromLists,
+    hasActiveRuns: () => hasActiveRuns(chatState.runs),
+    connectionUncertain,
     refreshAfterResume,
     markAllGapped: () => {
       conversationCache.markAllGapped();
@@ -2497,6 +2644,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     chatStates,
     chatStatus,
     closeBotPage,
+    connectionUncertain,
     closeChat,
     connectVendor,
     connectProvider,

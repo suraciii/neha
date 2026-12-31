@@ -116,6 +116,7 @@ export default function ChatPage(props: ChatPageProps) {
   const attentionEntries = () => page.attentionGroups?.()?.waiting ?? [];
   const {
     status: chatStatus,
+    connectionUncertain,
     canStop,
     busy: busyChat,
     activity,
@@ -838,13 +839,16 @@ export default function ChatPage(props: ChatPageProps) {
               activities,
               submitting,
               status,
+              connectionUncertain: () => connectionUncertain(),
               inFlightMode,
               queue,
               busy,
               canStop: stoppable,
               background: () => openChat()?.background,
               canStopWork: () =>
-                !group() && (stoppable() || canStopBackground(openChat()?.background, false)),
+                !group() &&
+                !connectionUncertain() &&
+                (stoppable() || canStopBackground(openChat()?.background, false)),
               workStopping: () => !group() && workStoppingSignal(),
               workStopError: () => (!group() ? workStopErrorSignal() : null),
               onStopWork: () => {
@@ -1188,6 +1192,7 @@ export default function ChatPage(props: ChatPageProps) {
                   "local_app_control",
                 )}
                 status={chatStatus()}
+                connectionUncertain={connectionUncertain()}
                 activity={shownActivity() ?? (chatStatus() === "waiting" ? activity() : null)}
                 screenOpen={!leavingChat() && screenOpen()}
                 screenState={!leavingChat() && screenOpen() ? screenState() : null}

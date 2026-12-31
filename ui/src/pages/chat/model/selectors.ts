@@ -212,6 +212,8 @@ export function stopTargetRun(input: {
 
 export interface ChatSelectorInputs {
   account: Accessor<Account | null>;
+  // Offline or disconnected long enough that live work must not be claimed.
+  connectionUncertain?: Accessor<boolean>;
   activeConversation: Accessor<Conversation | null>;
   activeId: Accessor<string | null>;
   activity: Accessor<RunActivity | null>;
@@ -234,6 +236,7 @@ export interface ChatSelectorInputs {
 
 export function createChatSelectors({
   account,
+  connectionUncertain,
   activeConversation,
   activeId,
   activity,
@@ -248,6 +251,13 @@ export function createChatSelectors({
   isRootRun,
   workingPredecessor,
 }: ChatSelectorInputs) {
+  const uncertain = connectionUncertain ?? (() => false);
+  // While the page is out of touch, a local Run it cannot confirm must not be
+  // presented as live work. The stored projection stays intact so a reconnect
+  // reconciles it and restores the true state.
+  const effectiveStatus = (status: ChatStatus): ChatStatus =>
+    uncertain() && status === "working" ? "idle" : status;
+
   // What each Chat is doing, for the roster row that names it.
   const chatStates = createMemo<Record<string, ChatStatus>>(() => {
     const states: Record<string, ChatStatus> = {};
@@ -255,7 +265,7 @@ export function createChatSelectors({
       // The Chat on screen carries the Bot's own word about it, which is newer
       // than the list's, so its mark reads the same as its header.
       const shown = chatState.activeChat?.id === chat.id ? chatState.activeChat : chat;
-      states[chat.id] = statusOf(chatState, shown, isSubagentRun);
+      states[chat.id] = effectiveStatus(statusOf(chatState, shown, isSubagentRun));
     }
     return states;
   });
@@ -296,7 +306,7 @@ export function createChatSelectors({
     const states: Record<string, ChatStatus> = {};
     for (const group of chatState.groups) {
       const shown = chatState.activeGroup?.id === group.id ? chatState.activeGroup : group;
-      states[group.id] = statusOf(chatState, shown, isSubagentRun);
+      states[group.id] = effectiveStatus(statusOf(chatState, shown, isSubagentRun));
     }
     return states;
   });
@@ -480,7 +490,7 @@ export function createChatSelectors({
 
   const chatStatus = (): ChatStatus => {
     const current = activeConversation();
-    return current ? statusOf(chatState, current, isSubagentRun) : "idle";
+    return current ? effectiveStatus(statusOf(chatState, current, isSubagentRun)) : "idle";
   };
   const holdsChat = (status: ChatStatus) => status === "working" || status === "waiting";
   // The Run the Chat on screen waits for its screen in: the one the Space names
@@ -564,6 +574,7 @@ export function createChatSelectors({
   // The Chat follows its current target. An open plan belongs to a specific
   // Run and must never offer Stop for the work that replaces it.
   const canStop = (run?: string) => {
+    if (uncertain()) return false;
     const target = stopTargetRun({
       chatId: activeId(),
       activeChat: chatState.activeChat,
@@ -576,6 +587,49 @@ export function createChatSelectors({
     return target !== null && (run === undefined || target === run);
   };
 
+  // An empty `<WorkJobline>`: online, a single Chat holds an active Run, but
+  // no Activity card and no waiting card explains it. The runtime uses this
+  // to run one quiet authoritative check after the shell has sat unexplained.
+  const shellWorkJobline = (): boolean => {
+    if (uncertain()) return false;
+    if (!chatState.conversationLoaded) return false;
+    const current = activeConversation();
+    if (current === null || isGroup(current)) return false;
+    if (chatState.runs[current.id] === undefined) return false;
+    if (shownActivities().length > 0) return false;
+    if (chatStatus() === "waiting" || waitingOf() !== null) return false;
+    if (
+      Object.values(chatState.pending).some(
+        (card) => card.chat === current.id && isWaitingApproval(card) && card.expired !== true,
+      )
+    ) {
+      return false;
+    }
+    if (
+      Object.values(chatState.questions).some(
+        (question) =>
+          question.chat === current.id &&
+          !question.decision &&
+          !question.expired &&
+          !question.closed,
+      )
+    ) {
+      return false;
+    }
+    if (
+      Object.values(chatState.credentials).some(
+        (card) => !isRequestAnswered(card) && card.expired !== true,
+      ) ||
+      Object.values(chatState.requests).some(
+        (card) => card.chat === current.id && !isRequestAnswered(card) && card.expired !== true,
+      )
+    ) {
+      return false;
+    }
+    if (attentionEntries().some((entry) => entry.conversationId === current.id)) return false;
+    return canStop();
+  };
+
   return {
     attentionEntries,
     computerUpdates,
@@ -584,10 +638,12 @@ export function createChatSelectors({
     chatProgress,
     chatStates,
     chatStatus,
+    connectionUncertain: uncertain,
     followedStep,
     groupProgress,
     groupStates,
     groupWaitingForMe,
+    shellWorkJobline,
     shownActivities,
     shownActivity,
     waitingBots,

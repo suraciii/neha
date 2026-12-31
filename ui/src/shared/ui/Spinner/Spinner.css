@@ -51,6 +51,10 @@
     }
   }
 
+  .spinner--paused .spinner__ring {
+    animation-play-state: paused;
+  }
+
   @media (prefers-reduced-motion: reduce) {
     .spinner__ring {
       animation: none;

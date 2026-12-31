@@ -12,7 +12,11 @@ import "./RunStatusMark.css";
 export type RunMarkStatus =
   "queued" | "running" | "waiting" | "succeeded" | "failed" | "cancelled" | "timed_out" | "unknown";
 
-export default function RunStatusMark(props: { status: RunMarkStatus; class?: string }) {
+export default function RunStatusMark(props: {
+  status: RunMarkStatus;
+  class?: string;
+  paused?: boolean;
+}) {
   return (
     <span
       class={["run-status-mark", `run-status-mark--${props.status}`, props.class ?? ""]
@@ -23,7 +27,7 @@ export default function RunStatusMark(props: { status: RunMarkStatus; class?: st
     >
       <Switch>
         <Match when={props.status === "running"}>
-          <Spinner size="sm" />
+          <Spinner size="sm" paused={props.paused} />
         </Match>
         <Match when={props.status === "waiting"}>
           <Icon name="pause" size="sm" />

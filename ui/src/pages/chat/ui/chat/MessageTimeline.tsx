@@ -1397,6 +1397,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
         showBot={!!chat.team.group()}
         jobline={jobline}
         voiceJobline={voiceJobline()}
+        paused={connectionUncertain()}
         onOpenSettingsModels={
           chat.actions.onOpenModelsSettings
             ? () => chat.actions.onOpenModelsSettings?.(bot()?.model ?? "__default__")
@@ -1893,7 +1894,9 @@ export default function MessageTimeline(props: MessageTimelineProps) {
     props.status.credentialWaiting() ||
     props.status.controlRequest() !== null;
   const oldVoiceWait = () => props.view.voiceActive === true && waitingOnUser(props.status);
-  const backgroundTone = () => backgroundWorkTone(chat.session.background());
+  const connectionUncertain = () => chat.session.connectionUncertain?.() === true;
+  const backgroundTone = () =>
+    connectionUncertain() ? null : backgroundWorkTone(chat.session.background());
   const stopAvailable = () => chat.session.canStopWork() || chat.session.canStop();
   const workStopError = () => chat.session.workStopError() ?? null;
   const otherMemberMainRunning = () =>
@@ -2177,6 +2180,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
                             voiceActive={props.view.voiceActive}
                             composerStop={props.view.composerStop}
                             thread={isThread()}
+                            paused={connectionUncertain()}
                           />
                         </Show>
                       }

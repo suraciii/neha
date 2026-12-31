@@ -45,6 +45,7 @@ import {
   adoptChatCredentials,
   conversationLoadPatch,
   mergeFiles,
+  reconcileChatRuns,
   rememberApprovalSeqs,
   setWait,
 } from "./store";
@@ -65,6 +66,10 @@ export interface ConversationDeps {
   setView(view: ChatView): void;
   handOffChat(chat: string | null): void;
   dropFollowed(): void;
+  clearFollowed?(): void;
+  followedRun?(): string | null;
+  clearGroupActivities?(runs: Iterable<string>): void;
+  isSettled?(run: string): boolean;
   clearUsage(): void;
   clearActivities(): void;
   forgetChat(chat: string): void;
@@ -127,6 +132,8 @@ interface ConversationAuxRead {
   questions?: QuestionView[];
   degraded: boolean;
   accessLost?: unknown;
+  // The Conversation's active Runs before the auxiliary reads were sent.
+  knownActiveRuns?: ReadonlySet<string>;
 }
 
 interface ConversationReadResult extends ConversationCoreRead {
@@ -439,6 +446,7 @@ export function createConversationRuntime(deps: ConversationDeps) {
   // on its own: a failed or timed-out auxiliary read marks the Conversation's
   // enrichment degraded instead of failing the whole screen.
   async function fetchAuxReads(conversation: Conversation): Promise<ConversationAuxRead> {
+    const knownActiveRuns = new Set(Object.keys(deps.chat.runs[conversation.id]?.active ?? {}));
     const groupTarget = isGroup(conversation);
     const groupRead = groupTarget
       ? deps.commands.command("group_show", { group: conversation.id })
@@ -454,7 +462,7 @@ export function createConversationRuntime(deps: ConversationDeps) {
       deps.readQuestions(conversation.id),
       groupRead ?? botRead ?? Promise.resolve(null),
     ] as const);
-    const result: ConversationAuxRead = { degraded: false };
+    const result: ConversationAuxRead = { degraded: false, knownActiveRuns };
     const rejected = (reason: unknown) => {
       result.degraded = true;
       if (result.accessLost === undefined && isAccessLost(reason)) result.accessLost = reason;
@@ -693,6 +701,37 @@ export function createConversationRuntime(deps: ConversationDeps) {
       answered = { ...conversation, ...aux.shown } as Conversation;
     } else if (!groupTarget && aux.bot?.chat) {
       answered = { ...conversation, ...aux.bot.chat } as Conversation;
+    }
+    // A `bot_show` or `group_show` answer is the Space's authoritative word
+    // about the open Conversation's active Runs. Reconcile against the Runs
+    // held before that read was sent, so switching to or reopening a Chat
+    // retires a stale Run while a Run started meanwhile survives.
+    const shownAuthoritative = groupTarget ? aux.shown !== undefined : aux.bot?.chat !== undefined;
+    if (shownAuthoritative) {
+      const active = !groupTarget
+        ? (answered as Chat).active_run
+        : (answered as Group).active_runs.map((summary) => summary.run);
+      const authoritative =
+        active == null
+          ? []
+          : Array.isArray(active)
+            ? active.filter((run) => deps.isSettled?.(run) !== true)
+            : deps.isSettled?.(active) === true
+              ? []
+              : [active];
+      const retired = reconcileChatRuns(
+        deps.setChatState,
+        answered.id,
+        authoritative,
+        aux.knownActiveRuns,
+        answered.status,
+        { preserveSiblings: !groupTarget },
+      );
+      if (retired.length > 0) {
+        deps.clearGroupActivities?.(retired);
+        const followed = deps.followedRun?.() ?? null;
+        if (followed !== null && retired.includes(followed)) deps.clearFollowed?.();
+      }
     }
     if (aux.questions !== undefined) deps.adoptQuestions(aux.questions);
     const freshCards = aux.approvals?.filter((card): card is Approval => !isAudienceApproval(card));

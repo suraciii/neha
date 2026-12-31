@@ -215,6 +215,8 @@ export interface ChatFlatProps {
   canStop: boolean;
   // The current Conversation's or Thread's active background work.
   background?: readonly BackgroundWorkItem[];
+  // Offline or disconnected long enough that live work must not be claimed.
+  connectionUncertain?: boolean;
   // The work row may offer Stop for the current snapshot of work.
   canStopWork?: boolean;
   // A work-row Stop is on its way to the Space.
@@ -559,6 +561,7 @@ export function chatPortsFromFlat(flat: Record<string, unknown>): ChatViewProps 
       busy: read("busy"),
       canStop: read("canStop"),
       background: read("background"),
+      connectionUncertain: () => flat.connectionUncertain === true,
       canStopWork: read("canStopWork"),
       workStopping: read("workStopping"),
       workStopError: read("workStopError"),

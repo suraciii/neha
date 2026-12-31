@@ -7,6 +7,7 @@ import type {
   BoardTaskOutcome,
   Bot,
   Chat,
+  ChatStatus,
   Computer,
   ComputerUpdateNotice,
   FileSummary,
@@ -550,14 +551,80 @@ export function setWait(setChat: ChatSetter, run: string, waiting: RunWait | nul
   });
 }
 
-// The Space says a Chat holds no Run and is idle: the page lets go of the Runs
-// it still holds for it, so a Run that works while the page follows another
-// does not keep the Chat busy after the Space says the Chat is free.
-export function releaseRuns(setChat: ChatSetter, chat: string) {
+// The active Runs each Conversation held before an authoritative read was
+// sent. Only Runs in this snapshot may be retired by that answer; a Run a live
+// event added while the read was in flight stays until a later read names it.
+export type ActiveRunSnapshot = Record<string, ReadonlySet<string>>;
+
+// Snapshots every Conversation's active Runs before a list read starts.
+export function snapshotActiveRuns(runs: ChatState["runs"]): ActiveRunSnapshot {
+  const snapshot: ActiveRunSnapshot = {};
+  for (const [chat, entry] of Object.entries(runs)) {
+    const active = Object.keys(entry.active);
+    if (active.length > 0) snapshot[chat] = new Set(active);
+  }
+  return snapshot;
+}
+
+// Whether any Conversation still holds an active Run.
+export function hasActiveRuns(runs: ChatState["runs"]): boolean {
+  return Object.values(runs).some((entry) => Object.keys(entry.active).length > 0);
+}
+
+export interface ReconcileRunOptions {
+  // A Chat's `active_run` names only the Run the Space follows; other Runs
+  // may still be waiting, running, or queued siblings. A caller reading a
+  // Chat list keeps those unless the Space says the Chat is idle or failed
+  // with no active Run. A Group's `active_runs` names every active Run, so
+  // its caller retires everything outside the list.
+  preserveSiblings?: boolean;
+}
+
+// Reconciles one Conversation's active Runs against the Space's authoritative
+// answer. Only Runs the page held before the read are retired; a Run that
+// started while the read was in flight is never removed by an older answer.
+// The Space's status also refreshes the Conversation's last outcome so a
+// failed Chat is not left hidden behind a stale success and an idle Chat
+// returns to its preview. Returns the retired Run ids so callers can clear
+// their activities and follow.
+export function reconcileChatRuns(
+  setChat: ChatSetter,
+  chat: string,
+  authoritativeActiveRuns: Iterable<string>,
+  knownBeforeRead: ReadonlySet<string> | undefined,
+  serverStatus?: ChatStatus | null,
+  options: ReconcileRunOptions = {},
+): string[] {
+  const authoritative = new Set(authoritativeActiveRuns);
+  const known = knownBeforeRead ?? new Set<string>();
+  const retired: string[] = [];
   setChat((draft) => {
     const runs = draft.runs[chat];
-    if (runs) runs.active = {};
+    for (const run of known) {
+      if (authoritative.has(run)) continue;
+      if (options.preserveSiblings === true && authoritative.size > 0) {
+        // While the Chat waits, another waiting or running sibling is not
+        // named by `active_run`. Once the Space says the Chat works, it has
+        // no waiting Run at all, so only a queued successor may remain beside
+        // the followed Run; stale waiting/running Runs are retired.
+        const step = runs?.active[run];
+        if (serverStatus === "waiting") continue;
+        if (serverStatus === "working" && step === "queued") continue;
+      }
+      retired.push(run);
+      delete draft.waits[run];
+      if (runs) delete runs.active[run];
+    }
+    if (!runs) {
+      if (serverStatus === "failed") {
+        draft.runs[chat] = { active: {}, last: "failed" };
+      }
+      return;
+    }
+    if (serverStatus === "failed") runs.last = "failed";
+    else if (serverStatus === "idle" && Object.keys(runs.active).length === 0) runs.last = null;
   });
+  return retired;
 }
 
 // A Bot Message that arrived while another Chat was on screen is new activity
