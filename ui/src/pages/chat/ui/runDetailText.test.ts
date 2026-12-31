@@ -271,6 +271,175 @@ describe("actionErrorLine and actionErrorDetail", () => {
     ).toBe("退出码 1");
   });
 
+  it("localizes offline and unavailable computer refusals in both locales", () => {
+    flush(() => setLocale("zh-CN"));
+    expect(
+      actionErrorLine(
+        action({
+          status: "failed",
+          error: "pluto is offline, so nothing can run there now",
+        }),
+        undefined,
+        "pluto",
+      ),
+    ).toBe("pluto 当前离线，暂时无法执行。");
+    expect(
+      actionErrorLine(
+        action({
+          status: "failed",
+          error: "the source Computer is offline, so nothing can be read there now",
+        }),
+      ),
+    ).toBe("目标电脑当前离线，暂时无法执行。");
+    expect(
+      actionErrorLine(
+        action({
+          status: "failed",
+          error:
+            "pluto needs an update before it can be used again; update Neha on that computer, then reconnect it",
+        }),
+      ),
+    ).toBe("pluto 当前离线，暂时无法执行。");
+
+    flush(() => setLocale("en-US"));
+    expect(
+      actionErrorLine(
+        action({
+          status: "failed",
+          error: "Desk Mac is offline, so nothing can run there now",
+        }),
+      ),
+    ).toBe("Desk Mac is offline right now.");
+    // A failed granted-Computer call records no action computer, so the
+    // reader's Home Computer name must not replace the name the refusal states.
+    expect(
+      actionErrorLine(
+        action({
+          status: "failed",
+          error: "pluto is offline, so nothing can run there now",
+        }),
+        undefined,
+        "Home Computer",
+      ),
+    ).toBe("pluto is offline right now.");
+    expect(
+      actionErrorLine(
+        action({
+          status: "failed",
+          error: "the source Computer is offline, so nothing can be read there now",
+        }),
+      ),
+    ).toBe("The target computer is offline right now.");
+    expect(
+      actionErrorLine(
+        action({
+          status: "failed",
+          error:
+            "pluto runs a newer Neha version than this Space; update this Space, then reconnect that computer",
+        }),
+      ),
+    ).toBe("pluto is offline right now.");
+  });
+
+  it("localizes missing-grant refusals with and without a computer name", () => {
+    const noGrant =
+      'this Bot has no grant for "pluto". Do not substitute the Bot\'s Home Computer "Space Computer" for "pluto"; tell the User to grant "pluto" to this Bot or move this Bot there';
+    flush(() => setLocale("zh-CN"));
+    expect(actionErrorLine(action({ status: "failed", error: noGrant }), undefined, "pluto")).toBe(
+      "这个 Bot 还没有操作 pluto 的权限。请在「设置 → 电脑」中授权。",
+    );
+    expect(
+      actionErrorLine(
+        action({ status: "failed", error: "this Bot has no grant for that Computer" }),
+      ),
+    ).toBe("这个 Bot 还没有操作这台电脑的权限。请在「设置 → 电脑」中授权。");
+
+    flush(() => setLocale("en-US"));
+    expect(actionErrorLine(action({ status: "failed", error: noGrant }))).toBe(
+      "This Bot does not have access to pluto. Grant access in Settings → Computers.",
+    );
+    expect(
+      actionErrorLine(action({ status: "failed", error: noGrant }), undefined, "Home Computer"),
+    ).toBe("This Bot does not have access to pluto. Grant access in Settings → Computers.");
+    expect(
+      actionErrorLine(
+        action({
+          status: "failed",
+          error:
+            "this Bot has no grant for that Computer. Do not substitute another Computer for it; tell the User to grant that Computer to this Bot or move this Bot there",
+        }),
+      ),
+    ).toBe("This Bot does not have access to that computer. Grant access in Settings → Computers.");
+  });
+
+  it("localizes owner-only, restricted-trigger, and missing-computer refusals", () => {
+    const restricted =
+      "a granted Computer applies only in the owner's own Chat, solo Group, or solo Board during an owner-watched Run or the owner's own clean Schedule Automation (never a Watcher, Webhook, or externally tainted Run)";
+    flush(() => setLocale("zh-CN"));
+    expect(
+      actionErrorLine(
+        action({
+          status: "failed",
+          error:
+            "only the Bot's owner may use its granted Computers. Do not substitute another Computer for the requested Computer; ask the Bot's owner to run this from their own Chat or move the Bot there",
+        }),
+      ),
+    ).toBe("只有电脑所有者本人才能使用已授权的电脑。");
+    expect(actionErrorLine(action({ status: "failed", error: restricted }))).toBe(
+      "当前运行不能使用已授权的电脑。请改用个人对话中的定时日程，或把 Bot 迁移到那台电脑。",
+    );
+    expect(
+      actionErrorLine(
+        action({
+          status: "failed",
+          error:
+            'there is no Computer named "ghost" available to this Run; do not substitute the Bot\'s Home Computer "Space Computer" for it without asking the User',
+        }),
+      ),
+    ).toBe("当前运行找不到这台电脑，请核对名称。");
+
+    flush(() => setLocale("en-US"));
+    expect(
+      actionErrorLine(
+        action({
+          status: "failed",
+          error:
+            "the Computer belongs to someone else. Do not substitute another Computer for it; ask the User to pick a Computer they own",
+        }),
+      ),
+    ).toBe("Only the owner of this computer can use it here.");
+    expect(
+      actionErrorLine(
+        action({
+          status: "failed",
+          error: `${restricted}. Do not substitute the Bot's Home Computer "Space Computer" for "pluto"; report this to the User and suggest using a clean Schedule in their own Chat or moving a dedicated Bot onto "pluto"`,
+        }),
+      ),
+    ).toBe(
+      "This run cannot use a granted computer. Use a scheduled automation in your own chat, or move the Bot to that computer.",
+    );
+    expect(
+      actionErrorLine(
+        action({
+          status: "failed",
+          error:
+            "that Computer does not exist. Do not substitute another Computer for it without asking the User",
+        }),
+      ),
+    ).toBe("That computer is not available to this run. Check its name.");
+  });
+
+  it("leaves ordinary command stderr that mentions a computer untouched", () => {
+    for (const error of [
+      "bash: pluto is offline",
+      "stderr: that Computer does not exist in the config file",
+      "the tool said: a granted Computer applies only in the owner's own Chat",
+      "only the Bot's owner may use its granted Computers sometimes",
+    ]) {
+      expect(actionErrorLine(action({ status: "failed", error })), error).toBe(error);
+    }
+  });
+
   it("falls back to an unrepeated result hint", () => {
     expect(
       actionErrorLine(action({ status: "failed", summary: "check deploy", result_hint: "exit 1" })),

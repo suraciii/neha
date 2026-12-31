@@ -3,8 +3,8 @@ use crate::ports::{
     BotDeliveryDecision, BotHost, BotToolFailureStatus, RunOriginCheck, RunOriginMessage,
 };
 use neha::record::{
-    AutomationDaily, AutomationMonthly, AutomationSchedule, AutomationWebhook, AutomationWeekday,
-    AutomationWeekly, WebhookAuthMode,
+    AutomationDaily, AutomationMonthly, AutomationSchedule, AutomationWatch, AutomationWebhook,
+    AutomationWeekday, AutomationWeekly, WebhookAuthMode,
 };
 use neha::seq::Seq;
 use neha_record::state::schedule::{
@@ -463,6 +463,7 @@ fn a_fixed_interval_is_exact_and_the_firing_key_is_stable() {
 #[derive(Default)]
 struct TestLinks {
     revocations: tokio::sync::Mutex<()>,
+    hosted_workers: bool,
 }
 
 impl crate::ports::BotLinksPort for TestLinks {
@@ -475,7 +476,7 @@ impl crate::ports::BotLinksPort for TestLinks {
     }
 
     fn hosted_workers(&self) -> bool {
-        false
+        self.hosted_workers
     }
 
     fn channel_version(&self, _computer: Id) -> Option<u32> {
@@ -1190,6 +1191,189 @@ async fn creating_a_scheduled_automation_keeps_its_result_shape() {
             .as_str()
             .is_some_and(|message| message.starts_with("Saved; it will run automatically on ")),
         "{result}"
+    );
+}
+
+fn install_computer(harness: &AutomationHarness, id: Id, owner: Id, kind: &str, name: &str) {
+    let view = neha_record::entities::recorded_computer(
+        id,
+        owner,
+        kind.to_owned(),
+        "/tmp".to_owned(),
+        name.to_owned(),
+        neha::record::ComputerSharing::Exclusive,
+        false,
+        None,
+        None,
+        None,
+    )
+    .expect("a Computer view");
+    let mut state = harness.state.write().expect("state");
+    state.computers.insert(id, view);
+    if !state.computer_order.contains(&id) {
+        state.computer_order.push(id);
+    }
+}
+
+fn install_home_computer(harness: &AutomationHarness, kind: &str, name: &str) {
+    let home = {
+        let state = harness.state.read().expect("state");
+        state.bots.get(&harness.bot).expect("bot").computer
+    };
+    install_computer(harness, home, harness.user, kind, name);
+}
+
+fn grant_computer(harness: &AutomationHarness, kind: &str, name: &str) -> Id {
+    let id = Id::new();
+    install_computer(harness, id, harness.user, kind, name);
+    harness
+        .state
+        .write()
+        .expect("state")
+        .computer_grants
+        .insert((id, harness.bot));
+    id
+}
+
+fn watcher_trigger() -> AutomationTrigger {
+    AutomationTrigger::Watch(AutomationWatch {
+        command: "df -h".to_owned(),
+        every_seconds: 300,
+    })
+}
+
+async fn create_result(harness: &AutomationHarness, trigger: AutomationTrigger) -> Value {
+    harness
+        .ops()
+        .create(
+            Id::new(),
+            format!("create-{}", Id::new()),
+            harness.bot,
+            harness.chat,
+            harness.user,
+            "check".to_owned(),
+            trigger,
+            "do the work".to_owned(),
+            "UTC".to_owned(),
+        )
+        .await
+        .expect("create the Automation");
+    harness
+        .store
+        .recorded_results()
+        .last()
+        .expect("the create recorded a result")
+        .clone()
+}
+
+#[tokio::test]
+async fn watcher_notice_names_the_home_computer_only_for_multi_computer_bots() {
+    let multi = AutomationHarness::new();
+    install_home_computer(&multi, "local", "Home Mac");
+    grant_computer(&multi, "local", "pluto");
+    let result = create_result(&multi, watcher_trigger()).await;
+    assert_eq!(
+        result["notice"],
+        json!(
+            "Watcher check commands always run on the Bot's Home Computer (Home Mac), never on granted Computers."
+        )
+    );
+
+    let single = AutomationHarness::new();
+    install_home_computer(&single, "local", "Home Mac");
+    let result = create_result(&single, watcher_trigger()).await;
+    assert!(result.get("notice").is_none(), "{result}");
+
+    let schedule = AutomationHarness::new();
+    install_home_computer(&schedule, "local", "Home Mac");
+    grant_computer(&schedule, "local", "pluto");
+    let result = create_result(&schedule, daily("09:00")).await;
+    assert!(result.get("notice").is_none(), "{result}");
+
+    let hosted_grant = AutomationHarness::new();
+    install_home_computer(&hosted_grant, "local", "Home Mac");
+    grant_computer(&hosted_grant, "hosted", "Not Grantable");
+    let result = create_result(&hosted_grant, watcher_trigger()).await;
+    assert!(
+        result.get("notice").is_none(),
+        "a Hosted Computer is never a granted target: {result}"
+    );
+}
+
+struct BilledQuota;
+
+impl crate::ports::BotQuotaPort for BilledQuota {
+    fn draining_reason(&self, _computer: Id) -> Option<String> {
+        None
+    }
+
+    fn hosted_compute_billed(&self) -> BoxFuture<'_, bool> {
+        Box::pin(async { true })
+    }
+
+    fn check_run_quota<'a>(
+        &'a self,
+        _store: &'a dyn neha_record::store::RecordBackend,
+        _scope: neha::usage::ProviderScope,
+        _model_name: &'a str,
+        _model_priced: bool,
+        _model_free: bool,
+        _acting: Id,
+        _now: Timestamp,
+        _in_group: bool,
+    ) -> BoxFuture<'a, Result<(), crate::error::BotError>> {
+        Box::pin(async { Ok(()) })
+    }
+
+    fn automation_quota_refusal<'a>(
+        &'a self,
+        _state: neha_record::state::StateRef<'a>,
+        _work: &'a AutomationView,
+        _in_group: bool,
+        _now: Timestamp,
+    ) -> BoxFuture<'a, Option<String>> {
+        Box::pin(async { None })
+    }
+}
+
+#[tokio::test]
+async fn watcher_notice_combines_with_the_hosted_compute_notice() {
+    let mut harness = AutomationHarness::new();
+    harness.links.hosted_workers = true;
+    install_home_computer(&harness, "hosted", "Space Computer");
+    grant_computer(&harness, "local", "pluto");
+    let quota = BilledQuota;
+    let ops = AutomationOps {
+        store: &harness.store,
+        state: &harness.state,
+        events: &harness.events,
+        runs: &harness.runs,
+        links: &harness.links,
+        expiry: &harness.expiry,
+        control: &harness.control,
+        server: None,
+        quota: Some(&quota),
+    };
+    ops.create(
+        Id::new(),
+        "create-billed-watcher".to_owned(),
+        harness.bot,
+        harness.chat,
+        harness.user,
+        "check".to_owned(),
+        watcher_trigger(),
+        "do the work".to_owned(),
+        "UTC".to_owned(),
+    )
+    .await
+    .expect("create the Watcher Automation");
+    let results = harness.store.recorded_results();
+    let result = results.last().expect("the create recorded a result");
+    assert_eq!(
+        result["notice"],
+        json!(
+            "each Watcher check wakes the Bot's Hosted Computer and counts toward Hosted Compute usage Watcher check commands always run on the Bot's Home Computer (Space Computer), never on granted Computers."
+        )
     );
 }
 

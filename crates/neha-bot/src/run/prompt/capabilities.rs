@@ -693,7 +693,9 @@ pub(super) fn multi_computer_prompt(
         "\nOmit `computer` to act on your Home Computer (or on the sole granted Local Computer \
          with app control for `app_*` tools). Pass `computer` (exact name or ID) to act on a \
          Granted Computer. Call `list_computers` to check live online status and capabilities. \
-         Filesystems are separate; use `transfer_file` to copy files between Computers.",
+         Filesystems are separate; use `transfer_file` to copy files between Computers. \
+         If a requested Computer is offline or unavailable, report that honestly instead of \
+         substituting another Computer's results.",
     );
     Some(text)
 }
