@@ -81,6 +81,7 @@ async fn task_origin_for_run(
         origin_message,
         external_taint,
         source_chat: Some(log.chat),
+        require_unshared_target: false,
     })
 }
 
@@ -1529,6 +1530,7 @@ pub(crate) async fn serve_self_container<'a>(
                 .map_err(ApiError::forbidden)?;
                 (writable.cross_container, writable.is_shared)
             };
+            let mut approved_for_shared = false;
             if cross_container && (is_shared || external_taint) {
                 let approval = plane
                     .store
@@ -1549,6 +1551,7 @@ pub(crate) async fn serve_self_container<'a>(
                         neha_record::state::CROSS_CONTAINER_WRITE_APPROVAL_REQUIRED,
                     ));
                 }
+                approved_for_shared = is_shared && matching;
             }
             let assignee = arguments.assignee.or(Some(log.bot));
             let title = arguments.title.clone();
@@ -1587,6 +1590,7 @@ pub(crate) async fn serve_self_container<'a>(
                     origin_message: run_message,
                     external_taint,
                     source_chat: Some(log.chat),
+                    require_unshared_target: cross_container && !approved_for_shared,
                 },
             )
             .await?;

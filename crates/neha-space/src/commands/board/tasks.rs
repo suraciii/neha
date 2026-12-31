@@ -580,6 +580,14 @@ async fn create_task(
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
+        if let Some(origin) = bot_origin
+            && origin.require_unshared_target
+            && state.is_shared_container(group)
+        {
+            return Err(ApiError::forbidden(
+                neha_record::state::CROSS_CONTAINER_WRITE_APPROVAL_REQUIRED,
+            ));
+        }
         if let Some((source, _)) = source {
             state
                 .reads_group(source, account.id)

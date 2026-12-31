@@ -70,6 +70,10 @@ pub const NEHA_GROUP: &str = "neha";
 /// The single summary line that stands for the built-in `neha` group.
 pub const NEHA_GROUP_SUMMARY: &str = "Primary Bot tools for Space info, Bots, Computers, Groups, Boards, Invitations, and Plugins (search by domain term or exact name)";
 
+/// The single summary line for the `neha` group in an owner's 1:1 Chat, where
+/// it also carries the cross-container tracking writes.
+pub const NEHA_CHAT_GROUP_SUMMARY: &str = "Primary Bot tools for Space info, Bots, Computers, Groups, Boards, Tasks, Canvas, Invitations, and Plugins (search by domain term or exact name)";
+
 /// The name of the built-in Automation tool group.
 pub const AUTOMATION_GROUP: &str = "automation";
 
@@ -667,7 +671,7 @@ impl McpCatalog {
         specs.push(neha_loop::tools::present_action_spec());
         self.set_group(BuiltinGroup {
             name: NEHA_GROUP,
-            summary: NEHA_GROUP_SUMMARY,
+            summary: NEHA_CHAT_GROUP_SUMMARY,
             specs,
         });
         self
@@ -2439,8 +2443,9 @@ mod tests {
     use super::{
         AUTOMATION_GROUP, AUTOMATION_GROUP_SUMMARY, CatalogTool, ComputerMcpSource,
         DESCRIPTION_SUMMARY_MAX_CHARS, DOCUMENT_GROUP, DOCUMENT_GROUP_SUMMARY, ExposedMcpTool,
-        LOAD_MAX_PER_CALL, McpCatalog, NEHA_GROUP, NEHA_GROUP_SUMMARY, PROMPT_CATALOG_MAX_BYTES,
-        PendingComputerMcp, SEARCH_MAX_HITS, SKILL_GROUP, TEMPLATE_GROUP, description_summary,
+        LOAD_MAX_PER_CALL, McpCatalog, NEHA_CHAT_GROUP_SUMMARY, NEHA_GROUP, NEHA_GROUP_SUMMARY,
+        PROMPT_CATALOG_MAX_BYTES, PendingComputerMcp, SEARCH_MAX_HITS, SKILL_GROUP, TEMPLATE_GROUP,
+        description_summary,
     };
 
     /// One exposed tool with an empty schema and a plain description.
@@ -3175,6 +3180,22 @@ mod tests {
             !prompt.contains("space_info"),
             "no individual Space tool line enters the prompt: {prompt}"
         );
+    }
+
+    #[test]
+    fn the_primary_chat_neha_group_summary_names_tasks_and_canvas() {
+        let catalog = McpCatalog::default().with_neha_group_for_chat();
+        let prompt = catalog.prompt_catalog();
+        assert!(prompt.contains("Tasks, Canvas"), "{prompt}");
+        assert_eq!(
+            catalog.len(),
+            neha_loop::tools::SPACE_MANAGEMENT_NAMES.len() + 4
+        );
+        let line = format!(
+            "- {NEHA_GROUP} ({} tools): {NEHA_CHAT_GROUP_SUMMARY}",
+            neha_loop::tools::SPACE_MANAGEMENT_NAMES.len() + 4
+        );
+        assert!(prompt.contains(&line), "{prompt}");
     }
 
     #[test]

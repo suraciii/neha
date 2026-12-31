@@ -32,10 +32,10 @@ fn require_bot_can_post(
 
 /// Checks the one-time approval a cross-container Task write needs.
 ///
-/// Returns whether a matching shared-target card authorizes the write. A
-/// shared target always needs a matching allowed card; a tainted solo target
-/// needs a matching card when one exists, while an Auto review Allow leaves no
-/// card. A missing shared card fails closed.
+/// Returns whether an allowed card matches this call. A shared target always
+/// needs a matching allowed card; a tainted solo target needs a matching card
+/// when one exists, while an Auto review Allow leaves no card. A missing
+/// shared card fails closed.
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn task_write_approval(
     store: &neha_record_sql::store::ProjectedStore,
@@ -73,7 +73,7 @@ pub(crate) async fn task_write_approval(
             neha_record::state::CROSS_CONTAINER_WRITE_APPROVAL_REQUIRED,
         ));
     }
-    Ok(is_shared && matching)
+    Ok(matching)
 }
 
 /// How a Bot's Task write identifies and formats its result.

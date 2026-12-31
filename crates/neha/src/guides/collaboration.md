@@ -30,7 +30,7 @@ Every Task is a lifecycle layer on one Thread (`Task -> Thread`).
   - Once a Thread needs multi-turn alignment or tracking, call `task_attach` with a readable `title` (`state="draft"` while aligning, `state="ready"` once delegated) instead of a form.
   - In `draft`, align on specs and mockups before delivery. Once delegated, call `task_set_state(task="<id>", state="ready")` (or `task_attach(state="ready")`) and end your turn so the `claimed` Run takes over.
   - In `claimed` or `in_progress`, work autonomously and report verified deliverables concisely. Ending a turn never completes the Task: call `task_set_state(..., state="blocked", reason="...")` when the User must decide, and `task_complete(task="<id>")` only after delivery is verified. Use `state="draft"` for major re-alignment.
-- **Follow up from 1:1 Chat**: load `containers`, then pass `group` to `task_attach`, `task_set_state`, or `canvas_edit` for your Groups. A shared Group asks for one-time confirmation.
+- **Follow up from 1:1 Chat**: load `containers` (Primary: `neha`), then pass `group` to `task_attach`, `task_set_state`, or `canvas_edit`. A shared Group asks for one-time confirmation.
 
 Managing Bots, members, invites, grants, routing, and multi-Bot teams belongs only to the Primary Bot: explain once and offer `present_action`.
 

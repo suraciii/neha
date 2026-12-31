@@ -2750,7 +2750,7 @@ async fn a_primary_bot_loads_space_tools_on_demand_without_reordering() {
         "- neha ({} tools): {}",
         // present_action plus the three cross-container tracking writes.
         neha_loop::tools::SPACE_MANAGEMENT_NAMES.len() + 4,
-        neha_bot::run::journal::NEHA_GROUP_SUMMARY,
+        neha_bot::run::journal::NEHA_CHAT_GROUP_SUMMARY,
     );
     assert_eq!(
         system.matches(&group_line).count(),

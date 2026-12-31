@@ -186,6 +186,7 @@ async fn attach_task_from_bot(
                     .await
                     .ok()
                     .flatten()
+                    .filter(|message| message.chat == target.container)
                     .map(|message| message.text)
                     .unwrap_or_default(),
                 None => String::new(),

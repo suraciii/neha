@@ -2946,6 +2946,356 @@ async fn live_shared_task_attach_waits_for_the_rar_card_and_resumes() {
     provider_task.abort();
 }
 
+#[tokio::test]
+async fn cross_container_approval_summary_never_leaks_other_containers_text() {
+    for case in 0..3 {
+        let fx = seed(false).await;
+        let external_group = Id::new();
+        let external_thread = Id::new();
+        let external_task = Id::new();
+        let external_untitled_thread = Id::new();
+        let external_untitled_task = Id::new();
+        fx.space
+            .record(
+                Id::new(),
+                "external-secrets",
+                vec![
+                    draft(
+                        EventKind::GroupCreated,
+                        Author::User(fx.bob),
+                        json!({
+                            "group": external_group,
+                            "owner": fx.bob,
+                            "name": "bob-private",
+                        }),
+                    ),
+                    draft(
+                        EventKind::MessageAdded,
+                        Author::User(fx.bob),
+                        json!({
+                            "message": external_thread,
+                            "chat": external_group,
+                            "text": "SECRET_EXTERNAL_MESSAGE_TEXT",
+                        }),
+                    ),
+                    draft(
+                        EventKind::TaskCreated,
+                        Author::User(fx.bob),
+                        json!({
+                            "task": external_task,
+                            "group": external_group,
+                            "root_message": external_thread,
+                            "owner": fx.bob,
+                            "title": "SECRET_EXTERNAL_TASK_TITLE",
+                            "state": "draft",
+                        }),
+                    )
+                    .at_version(2),
+                    draft(
+                        EventKind::MessageAdded,
+                        Author::User(fx.bob),
+                        json!({
+                            "message": external_untitled_thread,
+                            "chat": external_group,
+                            "text": "SECRET_EXTERNAL_THREAD_TEXT",
+                        }),
+                    ),
+                    draft(
+                        EventKind::TaskCreated,
+                        Author::User(fx.bob),
+                        json!({
+                            "task": external_untitled_task,
+                            "group": external_group,
+                            "root_message": external_untitled_thread,
+                            "owner": fx.bob,
+                            "state": "draft",
+                        }),
+                    )
+                    .at_version(2),
+                ],
+                json!({}),
+            )
+            .await;
+        let (tool, call, secret) = match case {
+            0 => (
+                WriteTool::Attach,
+                loop_call(
+                    "leak-attach",
+                    neha_loop::tools::TASK_ATTACH,
+                    json!({
+                        "group": fx.shared_group,
+                        "thread": external_thread,
+                        "title": "Probe attach",
+                        "state": "draft",
+                    }),
+                ),
+                "SECRET_EXTERNAL_MESSAGE_TEXT",
+            ),
+            1 => (
+                WriteTool::SetState,
+                loop_call(
+                    "leak-set-state-titled",
+                    neha_loop::tools::TASK_SET_STATE,
+                    json!({
+                        "group": fx.shared_group,
+                        "task": external_task,
+                        "state": "draft",
+                    }),
+                ),
+                "SECRET_EXTERNAL_TASK_TITLE",
+            ),
+            _ => (
+                WriteTool::SetState,
+                loop_call(
+                    "leak-set-state-untitled",
+                    neha_loop::tools::TASK_SET_STATE,
+                    json!({
+                        "group": fx.shared_group,
+                        "task": external_untitled_task,
+                        "state": "draft",
+                    }),
+                ),
+                "SECRET_EXTERNAL_THREAD_TEXT",
+            ),
+        };
+        let action = Id::new();
+        assert!(matches!(
+            ask_write(&fx.space, &fx, tool, &call, action).await,
+            Authorization::Wait(_)
+        ));
+        let card = fx
+            .space
+            .plane
+            .store
+            .reader()
+            .approval_for_action(fx.specialist_run, action)
+            .await
+            .unwrap()
+            .expect("the shared write card");
+        assert!(
+            !card.summary.contains(secret) && !card.summary.contains("SECRET_EXTERNAL"),
+            "the shared write summary leaked external text: {}",
+            card.summary
+        );
+    }
+}
+
+#[tokio::test]
+async fn create_task_from_bot_rechecks_a_shared_target_under_the_group_lock() {
+    let fx = seed(false).await;
+    let context = fx.space.context();
+    let account = owner_account(fx.owner);
+    let options = || crate::commands::TaskCreateOptions {
+        title: Some("Race task".to_owned()),
+        state: Some(TaskState::Draft),
+        start_run: false,
+        file_ids: Vec::new(),
+        source_chat: None,
+    };
+    let err = match crate::commands::task_create_from_bot(
+        crate::commands::CommandEnvelope {
+            context: &context.board_env(),
+            account: &account,
+            command_id: Id::new(),
+            fingerprint: "race-shared".to_owned(),
+        },
+        fx.shared_group,
+        "Race body".to_owned(),
+        Some(fx.specialist),
+        Vec::new(),
+        Vec::new(),
+        options(),
+        crate::commands::board::BotTaskOrigin {
+            bot: fx.specialist,
+            origin_message: None,
+            external_taint: false,
+            source_chat: Some(fx.specialist_chat),
+            require_unshared_target: true,
+        },
+    )
+    .await
+    {
+        Ok(_) => panic!("a shared target needs the lock-held unshared recheck"),
+        Err(error) => error,
+    };
+    assert_eq!(err.code(), neha::error::ErrorCode::Forbidden);
+    assert!(
+        err.test_message()
+            .contains(CROSS_CONTAINER_WRITE_APPROVAL_REQUIRED)
+    );
+
+    let created = crate::commands::task_create_from_bot(
+        crate::commands::CommandEnvelope {
+            context: &context.board_env(),
+            account: &account,
+            command_id: Id::new(),
+            fingerprint: "race-shared-approved".to_owned(),
+        },
+        fx.shared_group,
+        "Race body".to_owned(),
+        Some(fx.specialist),
+        Vec::new(),
+        Vec::new(),
+        options(),
+        crate::commands::board::BotTaskOrigin {
+            bot: fx.specialist,
+            origin_message: None,
+            external_taint: false,
+            source_chat: Some(fx.specialist_chat),
+            require_unshared_target: false,
+        },
+    )
+    .await
+    .expect("an approved shared target passes the lock-held gate");
+    assert!(created.result["task"].as_str().is_some());
+    assert_eq!(created.result["state"], json!("draft"));
+}
+
+#[tokio::test]
+async fn primary_management_route_to_board_still_writes_a_shared_board() {
+    let fx = seed(false).await;
+    let log = run_log_for(
+        &fx.space,
+        (fx.owner, fx.primary, fx.primary_chat, fx.primary_run),
+    );
+    let answer = crate::commands::management::tool(
+        &fx.space.plane,
+        &log,
+        Id::new(),
+        neha_loop::tools::SpaceManagementCall::RouteToBoard(
+            neha_loop::tools::RouteToBoardArguments {
+                board: fx.shared_board,
+                canvas: None,
+                task: Some(neha_loop::tools::BoardTaskArguments {
+                    title: Some("Routed shared task".to_owned()),
+                    text: "Route into shared board".to_owned(),
+                    state: Some(TaskState::Draft),
+                    start_run: false,
+                    assignee: Some(fx.specialist),
+                    tags: Vec::new(),
+                    needs: Vec::new(),
+                    file_ids: Vec::new(),
+                }),
+            },
+        ),
+    )
+    .await
+    .expect("Primary route_to_board keeps its management path for shared Boards");
+    assert_eq!(answer["state"], json!("draft"));
+}
+
+#[tokio::test]
+async fn a_shared_approval_still_authorizes_after_the_target_shrinks_to_solo() {
+    let fx = seed(false).await;
+    let call = shared_call(&fx, WriteTool::Attach);
+    let action = Id::new();
+    assert!(matches!(
+        ask_write(&fx.space, &fx, WriteTool::Attach, &call, action).await,
+        Authorization::Wait(_)
+    ));
+    let card = fx
+        .space
+        .plane
+        .store
+        .reader()
+        .approval_for_action(fx.specialist_run, action)
+        .await
+        .unwrap()
+        .expect("the shared attach card");
+    decide(&fx.space, fx.owner, card.approval, true, false)
+        .await
+        .unwrap();
+    fx.space
+        .record(
+            Id::new(),
+            "shrink-shared",
+            vec![draft(
+                EventKind::GroupGrantRevoked,
+                Author::User(fx.owner),
+                json!({
+                    "group": fx.shared_group,
+                    "principal": {"kind": "user", "id": fx.bob},
+                }),
+            )],
+            json!({}),
+        )
+        .await;
+    let (attached, _) = crate::commands::attach_from_bot(
+        board_write(&fx.space),
+        board_run(fx.specialist, fx.specialist_run, fx.owner),
+        fx.shared_group,
+        action,
+        Some(fx.shared_thread),
+        Some(fx.specialist_chat),
+        true,
+        Some("Track shared".to_owned()),
+        Some(TaskState::Draft),
+        Vec::new(),
+        Vec::new(),
+        None,
+    )
+    .await
+    .expect("a matching approval still authorizes a target that shrank to solo");
+    assert_eq!(attached["group"], json!(fx.shared_group));
+}
+
+#[tokio::test]
+async fn cross_container_write_reads_live_hot_taint_when_the_recorder_cache_is_clean() {
+    let fx = seed(false).await;
+    fx.space
+        .plane
+        .state
+        .write()
+        .unwrap()
+        .runs
+        .get_mut(&fx.specialist_run)
+        .unwrap()
+        .external_taint = Some(true);
+    let call = solo_call(&fx, WriteTool::CanvasEdit);
+    let action = Id::new();
+    let model = bare_model();
+    let redactor = review_redactor(
+        &fx.space,
+        fx.computer,
+        fx.specialist,
+        fx.owner,
+        fx.specialist_run,
+    );
+    let mut recorder = review_recorder(
+        &fx.space,
+        &model,
+        fx.space.deps(),
+        (
+            fx.owner,
+            fx.specialist,
+            fx.specialist_chat,
+            fx.specialist_run,
+        ),
+        vec![call.clone()],
+        &redactor,
+    );
+    assert!(!recorder.external_taint);
+    let auth = neha_loop::Recorder::memory_approval(&mut recorder, 1, &call, action, &[], false)
+        .await
+        .unwrap();
+    assert!(
+        matches!(auth, Authorization::Wait(_)),
+        "live hot taint still requires the review card"
+    );
+    let card = fx
+        .space
+        .plane
+        .store
+        .reader()
+        .approval_for_action(fx.specialist_run, action)
+        .await
+        .unwrap()
+        .expect("the taint fallback card");
+    assert_eq!(card.reason, ApprovalReason::Review);
+    assert_eq!(card.cautions, vec![Caution::SharesData]);
+    assert_eq!(card.lasting_scope, None);
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn live_shared_create_task_waits_for_the_rar_card_and_resumes() {
     let fx = seed(true).await;

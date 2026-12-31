@@ -169,4 +169,8 @@ pub(crate) struct BotTaskOrigin {
     /// The Conversation the creating Run was running in, used to scope
     /// forwarded `file_ids` strictly to that Conversation.
     pub(crate) source_chat: Option<Id>,
+    /// Whether the write must still find the target unshared under the
+    /// group lock: set for a cross-container `create_task` that entered
+    /// without a matching shared-container approval card.
+    pub(crate) require_unshared_target: bool,
 }

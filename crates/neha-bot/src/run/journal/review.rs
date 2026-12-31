@@ -121,7 +121,10 @@ impl RunRecorder<'_, '_> {
                 .await?,
             ));
         }
-        if !self.external_taint {
+        let hot_tainted = self.log.state().read().is_ok_and(|state| {
+            neha_record::state::taint::run_external_tainted_hot(&state, self.log.run)
+        });
+        if !self.external_taint && !hot_tainted {
             return Ok(None);
         }
         match run_auto_review(
@@ -574,6 +577,7 @@ async fn cross_container_write_summary(
                     .await
                     .ok()
                     .flatten()
+                    .filter(|message| message.chat == target.container)
                     .map(|message| preview_line(&message.text))
                     .filter(|preview| !preview.is_empty());
                 match preview {
@@ -603,7 +607,7 @@ async fn cross_container_write_summary(
             let object = if let Ok(id) = task.parse::<Id>() {
                 let (title, preview): (Option<String>, Option<String>) =
                     match log.store().reader().task_by_id(id).await {
-                        Ok(Some(view)) => {
+                        Ok(Some(view)) if view.group == target.container => {
                             let title = view.title.filter(|title| !title.trim().is_empty());
                             let preview: Option<String> = if title.is_none() {
                                 log.store()
@@ -612,6 +616,7 @@ async fn cross_container_write_summary(
                                     .await
                                     .ok()
                                     .flatten()
+                                    .filter(|message| message.chat == target.container)
                                     .map(|message| preview_line(&message.text))
                                     .filter(|preview| !preview.is_empty())
                             } else {
