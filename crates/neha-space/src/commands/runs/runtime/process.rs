@@ -1716,7 +1716,57 @@ impl RedactingRuntime<'_> {
                 )
             })
             .collect::<Vec<_>>();
-        match serde_json::to_string(&serde_json::json!({"sessions": entries})) {
+        let conversation_background = listed
+            .sessions
+            .iter()
+            .filter(|info| info.background && !info.exited)
+            .count();
+        let capacity = match self.store.background_processes_for_computer(computer).await {
+            Ok(rows) => {
+                let mut computer_background = 0;
+                let mut bot_background = 0;
+                for row in rows {
+                    if row.status
+                        == neha_record_sql::store::background::BackgroundProcessStatus::Running
+                    {
+                        computer_background += 1;
+                        if row.bot_id == self.bot {
+                            bot_background += 1;
+                        }
+                    }
+                }
+                let mut computer_capacity = serde_json::json!({"running": computer_background});
+                if let Some(limit) = listed.computer_background_limit {
+                    computer_capacity["limit"] = serde_json::json!(limit);
+                }
+                Some(serde_json::json!({
+                    "conversation_background": {
+                        "running": conversation_background,
+                        "limit": neha_computer::local::MAX_PROCESS_BACKGROUND_PER_OWNER_PER_BOT,
+                    },
+                    "bot_background": {
+                        "running": bot_background,
+                        "limit": neha_computer::local::MAX_PROCESS_BACKGROUND_PER_BOT,
+                    },
+                    "computer_background": computer_capacity,
+                }))
+            }
+            Err(error) => {
+                tracing::warn!(
+                    target: "neha::process",
+                    event = "process.capacity_read_failed",
+                    computer = %computer,
+                    error = %error,
+                    "could not read background process capacity; omitting capacity from the listing"
+                );
+                None
+            }
+        };
+        let mut payload = serde_json::json!({"sessions": entries});
+        if let Some(capacity) = capacity {
+            payload["capacity"] = capacity;
+        }
+        match serde_json::to_string(&payload) {
             Ok(text) => ActionResult::succeeded(ToolOutput::full(text)),
             Err(error) => {
                 ActionResult::failed(format!("cannot describe the session listing: {error}"))

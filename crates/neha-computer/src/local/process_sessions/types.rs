@@ -25,6 +25,11 @@ pub const MAX_BACKGROUND_PER_BOT: usize = 12;
 /// A second, tighter bound: one conversation cannot take every background
 /// slot the Bot has, so another member of the same shared Bot still has room.
 pub const MAX_BACKGROUND_PER_OWNER_PER_BOT: usize = 8;
+/// How many background sessions one Computer may keep across all Bots.
+///
+/// A machine-wide bound independent of any single Bot, matching the industry
+/// default of 20 and staying above one Bot's own limit of 12.
+pub const DEFAULT_MAX_BACKGROUND_PER_COMPUTER: usize = 20;
 /// The longest a Hosted Computer's background session may run.
 pub const HOSTED_BACKGROUND_MAX_TTL: Duration = Duration::from_secs(2 * 60 * 60);
 /// How long a Hosted Computer's background session may sit with no watch and
@@ -314,4 +319,7 @@ pub struct Cursors {
 pub struct ProcessListReply {
     /// The sessions this Run owns on this Computer.
     pub sessions: Vec<ProcessInfo>,
+    /// The Computer-wide background session limit, when the Computer reports one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computer_background_limit: Option<usize>,
 }

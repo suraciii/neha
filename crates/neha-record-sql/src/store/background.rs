@@ -270,6 +270,12 @@ pub async fn background_processes_for_computer(
     exec: &mut DbExec<'_>,
     computer: Id,
 ) -> Result<Vec<BackgroundProcessRow>, StoreError> {
+    #[cfg(any(test, feature = "test-support"))]
+    if super::take_refuse_background_computer_list_for_test(computer) {
+        return Err(StoreError::Corrupt(
+            "a test refused this background listing".to_owned(),
+        ));
+    }
     let mut q = exec.sql();
     q.push("SELECT ")
         .push(COLUMNS)

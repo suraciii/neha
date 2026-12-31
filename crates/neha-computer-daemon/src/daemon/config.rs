@@ -11,10 +11,15 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context as _, Result, bail};
 use serde::{Deserialize, Serialize};
 
+use neha_computer::local::DEFAULT_MAX_BACKGROUND_PER_COMPUTER;
+
 /// The environment variable a Bot's shell reads for the bridge origin.
 pub const BRIDGE_ORIGIN_ENV: &str = "NEHA_BRIDGE_ORIGIN";
 /// The environment variable a Bot's shell reads for the bridge gate cookie.
 pub const BRIDGE_GATE_ENV: &str = "NEHA_BRIDGE_GATE";
+/// The environment variable that caps one Computer's background sessions
+/// across all Bots.
+pub const MAX_BACKGROUND_PROCESSES_ENV: &str = "NEHA_MAX_BACKGROUND_PROCESSES";
 
 /// The stable self-hosted direct target saved for one Space.
 ///
@@ -173,6 +178,12 @@ pub struct Config {
     pub token: String,
     /// The directory that holds one folder per Bot.
     pub workspace: PathBuf,
+    /// How many background sessions this Computer may keep across all Bots.
+    #[serde(
+        default = "default_max_background_processes",
+        skip_serializing_if = "is_default_max_background_processes"
+    )]
+    pub max_background_processes: usize,
     /// Whether this machine explicitly trusts this Space's self-built binary.
     ///
     /// This is a local opt-in stored in the pairing record. It is combined
@@ -233,6 +244,8 @@ impl Config {
         let computer =
             std::env::var("NEHA_WORKER_COMPUTER").context("NEHA_WORKER_COMPUTER is not set")?;
         let token = std::env::var("NEHA_WORKER_TOKEN").context("NEHA_WORKER_TOKEN is not set")?;
+        let max_background_processes =
+            worker_max_background_processes_from_lookup(|name| std::env::var_os(name))?;
         let workspace = worker_workspace_from_lookup(|name| std::env::var_os(name));
         if token.trim().is_empty() {
             bail!("NEHA_WORKER_TOKEN is empty");
@@ -261,6 +274,7 @@ impl Config {
             computer,
             token,
             workspace,
+            max_background_processes,
             trust_space_builds: false,
             direct: None,
             bridge: None,
@@ -274,6 +288,42 @@ impl Config {
         self.space_key = space_key_of(&self.space_url);
         Ok(self)
     }
+}
+
+/// Returns the default Computer-wide background session limit.
+fn default_max_background_processes() -> usize {
+    DEFAULT_MAX_BACKGROUND_PER_COMPUTER
+}
+
+/// Returns whether a limit equals the default, so a saved pairing keeps its
+/// existing JSON shape until the owner sets another value.
+fn is_default_max_background_processes(limit: &usize) -> bool {
+    *limit == default_max_background_processes()
+}
+
+/// Parses one `NEHA_MAX_BACKGROUND_PROCESSES` value.
+fn parse_max_background_processes(value: &str) -> Result<usize> {
+    let limit: usize = value.trim().parse().with_context(|| {
+        format!("{MAX_BACKGROUND_PROCESSES_ENV} must be a positive whole number")
+    })?;
+    if limit == 0 {
+        bail!("{MAX_BACKGROUND_PROCESSES_ENV} must be at least 1");
+    }
+    Ok(limit)
+}
+
+/// Reads the Computer-wide background session limit from a worker's
+/// environment, defaulting when the variable is absent.
+fn worker_max_background_processes_from_lookup(
+    mut lookup: impl FnMut(&str) -> Option<std::ffi::OsString>,
+) -> Result<usize> {
+    let Some(value) = lookup(MAX_BACKGROUND_PROCESSES_ENV) else {
+        return Ok(default_max_background_processes());
+    };
+    let value = value
+        .to_str()
+        .with_context(|| format!("{MAX_BACKGROUND_PROCESSES_ENV} is not valid UTF-8"))?;
+    parse_max_background_processes(value)
 }
 
 /// Reads the Hosted Worker's working directory from `NEHA_WORKER_WORKING_DIR`,
@@ -623,6 +673,7 @@ mod tests {
             computer: "01890a5d-ac96-774b-bcce-b302099a8057".to_owned(),
             token: "machine-token".to_owned(),
             workspace: std::path::PathBuf::from("/workspaces/direct"),
+            max_background_processes: neha_computer::local::DEFAULT_MAX_BACKGROUND_PER_COMPUTER,
             trust_space_builds: false,
             direct: Some(direct_target()),
             bridge: Some(BridgeAccess {
@@ -983,5 +1034,97 @@ mod tests {
             std::path::PathBuf::from("/new/work")
         );
         assert_eq!(lookup(&[]), std::path::PathBuf::from("/workspace"));
+    }
+
+    #[test]
+    fn worker_max_background_processes_defaults_and_rejects_zero_or_invalid() {
+        let lookup = |pairs: &[(&str, &str)]| {
+            super::worker_max_background_processes_from_lookup(|name| {
+                pairs
+                    .iter()
+                    .find(|(key, _)| *key == name)
+                    .map(|(_, value)| std::ffi::OsString::from(value))
+            })
+        };
+        assert_eq!(
+            lookup(&[]).unwrap(),
+            super::DEFAULT_MAX_BACKGROUND_PER_COMPUTER
+        );
+        assert_eq!(
+            lookup(&[("NEHA_MAX_BACKGROUND_PROCESSES", "7")]).unwrap(),
+            7
+        );
+        assert_eq!(
+            lookup(&[("NEHA_MAX_BACKGROUND_PROCESSES", " 1 ")]).unwrap(),
+            1
+        );
+        for unusable in ["", "0", "-1", "many", "1.5"] {
+            assert!(
+                lookup(&[("NEHA_MAX_BACKGROUND_PROCESSES", unusable)]).is_err(),
+                "{unusable:?}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn worker_env_reads_max_background_processes() {
+        let mut env = crate::test_env::EnvGuard::new();
+        let directory = tempfile::tempdir().unwrap();
+        env.set("NEHA_WORKER_SPACE_URL", "https://space.example.com");
+        env.set(
+            "NEHA_WORKER_COMPUTER",
+            "01890a5d-ac96-774b-bcce-b302099a8057",
+        );
+        env.set("NEHA_WORKER_TOKEN", "machine-token");
+        env.set(
+            "NEHA_WORKER_WORKING_DIR",
+            &directory.path().to_string_lossy(),
+        );
+        env.remove("NEHA_MAX_BACKGROUND_PROCESSES");
+        let config = Config::from_worker_env().expect("the worker config loads");
+        assert_eq!(
+            config.max_background_processes,
+            super::DEFAULT_MAX_BACKGROUND_PER_COMPUTER
+        );
+
+        env.set("NEHA_MAX_BACKGROUND_PROCESSES", "7");
+        let config = Config::from_worker_env().expect("the worker config loads");
+        assert_eq!(config.max_background_processes, 7);
+
+        for unusable in ["0", "-1", "many"] {
+            env.set("NEHA_MAX_BACKGROUND_PROCESSES", unusable);
+            assert!(
+                Config::from_worker_env().is_err(),
+                "{unusable:?} must be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn a_saved_configuration_omits_the_default_background_limit() {
+        let config = direct_config();
+        let saved = serde_json::to_value(&config).unwrap();
+        assert!(saved.get("max_background_processes").is_none(), "{saved}");
+
+        let mut custom = config;
+        custom.max_background_processes = 6;
+        let saved = serde_json::to_value(&custom).unwrap();
+        assert_eq!(saved["max_background_processes"], 6);
+        let restored: Config = serde_json::from_value(saved).unwrap();
+        assert_eq!(restored.max_background_processes, 6);
+
+        let legacy: Config = serde_json::from_value(serde_json::json!({
+            "space_key": "https://space.example.com",
+            "space_url": "https://space.example.com",
+            "computer": "01890a5d-ac96-774b-bcce-b302099a8057",
+            "token": "machine-token",
+            "workspace": "/workspaces/legacy",
+        }))
+        .unwrap();
+        assert_eq!(
+            legacy.max_background_processes,
+            super::DEFAULT_MAX_BACKGROUND_PER_COMPUTER
+        );
     }
 }

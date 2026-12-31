@@ -5908,3 +5908,429 @@ async fn multi_window_app_act_batch_preserves_targeted_steps_and_observes_latest
         } if app == "app-1" && window == "w2"
     ));
 }
+
+/// One durable background-process row for the capacity assertions.
+#[allow(clippy::too_many_arguments)]
+fn capacity_row(
+    computer: Id,
+    bot: Id,
+    chat: Id,
+    acting: Id,
+    session: &str,
+    label: &str,
+    command: &str,
+    cwd: &str,
+    status: neha_record_sql::store::background::BackgroundProcessStatus,
+) -> neha_record_sql::store::background::BackgroundProcessRow {
+    neha_record_sql::store::background::BackgroundProcessRow {
+        computer_id: computer,
+        session_id: session.to_owned(),
+        bot_id: bot,
+        chat_id: chat,
+        thread_id: None,
+        origin_message_id: Id::new(),
+        origin_run_id: None,
+        externally_tainted: false,
+        acting_user_id: acting,
+        owner_key: neha_bot::process_events::owner_key(chat, None, acting),
+        label: label.to_owned(),
+        command_summary: command.to_owned(),
+        cwd: cwd.to_owned(),
+        pty: false,
+        notify_on_exit: false,
+        watch_id: None,
+        watch_idle_secs: None,
+        watch_max_secs: None,
+        consecutive_auto_wakes: 0,
+        status,
+        exit_code: None,
+        created_at: 1_000,
+        updated_at: 1_000,
+        exited_at: None,
+        expires_at: None,
+        agent_tool: None,
+        agent_session_id: None,
+        conversation_snapshot: None,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn process_list_capacity_counts_without_leaking_other_conversations_or_bots() {
+    use neha_record_sql::store::background::BackgroundProcessStatus;
+
+    let space = TestSpace::open().await;
+    let owner = Id::new();
+    let computer = Id::new();
+    let other_computer = Id::new();
+    let bot = Id::new();
+    let other_bot = Id::new();
+    let chat_a = Id::new();
+    let chat_b = Id::new();
+    let other_chat = Id::new();
+    let run_a = Id::new();
+    let run_b = Id::new();
+    let other_run = Id::new();
+    {
+        let mut state = space.state.write().unwrap();
+        let mut comp = computer_view(computer, "local");
+        comp.owner = owner;
+        comp.working_dir = "/tmp/workspace".to_owned();
+        state.computers.insert(computer, comp);
+
+        let mut bot_v = bot_view();
+        bot_v.id = bot;
+        bot_v.owner = owner;
+        bot_v.name = "Scout".to_owned();
+        bot_v.computer = computer;
+        bot_v.chat = chat_a;
+        state.bots.insert(bot, bot_v);
+
+        let mut other_bot_v = bot_view();
+        other_bot_v.id = other_bot;
+        other_bot_v.owner = owner;
+        other_bot_v.name = "Other Bot Secret Name".to_owned();
+        other_bot_v.computer = computer;
+        other_bot_v.chat = other_chat;
+        state.bots.insert(other_bot, other_bot_v);
+
+        for (chat_id, bot_id, active_run) in [
+            (chat_a, bot, Some(run_a)),
+            (chat_b, bot, Some(run_b)),
+            (other_chat, other_bot, Some(other_run)),
+        ] {
+            state.chats.insert(
+                chat_id,
+                neha_record::state::ChatView {
+                    id: chat_id,
+                    owner,
+                    bot: bot_id,
+                    status: neha_record::state::ChatStatus::Idle,
+                    active_run,
+                    plan: None,
+                    waiting: None,
+                    background: None,
+                    last_message_preview: None,
+                },
+            );
+        }
+        for (run_id, chat_id, bot_id) in [
+            (run_a, chat_a, bot),
+            (run_b, chat_b, bot),
+            (other_run, other_chat, other_bot),
+        ] {
+            let mut rv = run_view(None);
+            rv.id = run_id;
+            rv.chat = chat_id;
+            rv.bot = bot_id;
+            rv.acting = owner;
+            rv.computer = Some(computer);
+            rv.message = Id::new();
+            rv.status = RunStatus::Running;
+            state.runs.insert(run_id, rv);
+        }
+    }
+
+    let owner_key_a = neha_bot::process_events::owner_key(chat_a, None, owner);
+    let owner_key_b = neha_bot::process_events::owner_key(chat_b, None, owner);
+    let other_key = neha_bot::process_events::owner_key(other_chat, None, owner);
+    for row in [
+        capacity_row(
+            computer,
+            bot,
+            chat_a,
+            owner,
+            "thread-a-running",
+            "thread-a-secret-label",
+            "cargo build thread-a-secret-command",
+            "/secret/thread-a",
+            BackgroundProcessStatus::Running,
+        ),
+        capacity_row(
+            computer,
+            bot,
+            chat_a,
+            owner,
+            "thread-a-exited",
+            "thread-a-exited-label",
+            "thread-a-exited-command",
+            "/secret/thread-a-exited",
+            BackgroundProcessStatus::Exited,
+        ),
+        capacity_row(
+            computer,
+            other_bot,
+            other_chat,
+            owner,
+            "other-bot-running-1",
+            "other-bot-secret-label-1",
+            "other-bot-secret-command-1",
+            "/secret/other-bot-1",
+            BackgroundProcessStatus::Running,
+        ),
+        capacity_row(
+            computer,
+            other_bot,
+            other_chat,
+            owner,
+            "other-bot-running-2",
+            "other-bot-secret-label-2",
+            "other-bot-secret-command-2",
+            "/secret/other-bot-2",
+            BackgroundProcessStatus::Running,
+        ),
+        capacity_row(
+            computer,
+            other_bot,
+            other_chat,
+            owner,
+            "other-bot-exited",
+            "other-bot-exited-label",
+            "other-bot-exited-command",
+            "/secret/other-bot-exited",
+            BackgroundProcessStatus::Exited,
+        ),
+        capacity_row(
+            other_computer,
+            bot,
+            chat_a,
+            owner,
+            "other-computer-running",
+            "other-computer-secret-label",
+            "other-computer-secret-command",
+            "/secret/other-computer",
+            BackgroundProcessStatus::Running,
+        ),
+    ] {
+        space
+            .plane
+            .store
+            .processes()
+            .insert_background_process(row)
+            .await
+            .unwrap();
+    }
+
+    let groups = GroupLocks::default();
+    let (inner, mut outgoing, link) =
+        remote_runtime(computer, bot, neha_computer::channel::CHANNEL_VERSION);
+    let mut rt = runtime(
+        &space,
+        (owner, computer, bot, chat_b, run_b),
+        inner,
+        &groups,
+    );
+    rt.plane = Some(&space.plane);
+    rt.deps = Some(space.deps());
+
+    let bot_text = bot.to_string();
+    let expected_owner_key = owner_key_b.clone();
+    let responder = tokio::spawn(async move {
+        for (index, limit) in [(0, Some(20)), (1, None), (2, Some(20))] {
+            let frame = tokio::time::timeout(Duration::from_secs(5), outgoing.recv())
+                .await
+                .expect("the process list frame arrives")
+                .expect("the link stays open");
+            let neha_computer::HostFrame::ProcessList {
+                id, bot, owner_key, ..
+            } = frame
+            else {
+                panic!("expected ProcessList, got {frame:?}");
+            };
+            assert_eq!(bot, bot_text);
+            assert_eq!(owner_key.as_deref(), Some(expected_owner_key.as_str()));
+            let sessions = if index == 2 {
+                vec![neha_computer::ProcessInfo {
+                    session: "thread-b-running".to_owned(),
+                    command: "sleep 30".to_owned(),
+                    label: Some("thread-b work".to_owned()),
+                    background: true,
+                    owner_key: Some(expected_owner_key.clone()),
+                    pty: false,
+                    watch_armed: false,
+                    notify_on_exit: false,
+                    exited: false,
+                    stdout_cursor: 0,
+                    stderr_cursor: 0,
+                }]
+            } else {
+                Vec::new()
+            };
+            let reply = neha_computer::ProcessListReply {
+                sessions,
+                computer_background_limit: limit,
+            };
+            link.deliver(
+                id,
+                Answer::ActionResult {
+                    result: neha_computer::ActionResult::succeeded(
+                        neha_computer::ToolOutput::full(serde_json::to_string(&reply).unwrap()),
+                    ),
+                    picture: None,
+                    ui_preview: None,
+                },
+            );
+        }
+    });
+
+    // Thread B has no background work of its own: the listing is empty, while
+    // the counts still reflect Thread A and the other Bot on the Computer.
+    let listed = rt.run_process(None, neha_computer::ProcessCall::List).await;
+    assert_eq!(
+        listed.status,
+        neha_computer::ActionStatus::Succeeded,
+        "{listed:?}"
+    );
+    let parsed: serde_json::Value = serde_json::from_str(&listed.output.text).unwrap();
+    assert_eq!(parsed["sessions"], json!([]));
+    assert_eq!(
+        parsed["capacity"]["conversation_background"],
+        json!({"running": 0, "limit": 8})
+    );
+    assert_eq!(
+        parsed["capacity"]["bot_background"],
+        json!({"running": 1, "limit": 12})
+    );
+    assert_eq!(
+        parsed["capacity"]["computer_background"],
+        json!({"running": 3, "limit": 20})
+    );
+    for leaked in [
+        chat_a.to_string(),
+        other_computer.to_string(),
+        other_bot.to_string(),
+        other_chat.to_string(),
+        owner_key_a.clone(),
+        other_key.clone(),
+        "Other Bot Secret Name".to_owned(),
+        "thread-a-secret-label".to_owned(),
+        "cargo build thread-a-secret-command".to_owned(),
+        "/secret/thread-a".to_owned(),
+        "other-bot-secret-label-1".to_owned(),
+        "other-bot-secret-command-1".to_owned(),
+        "/secret/other-bot-1".to_owned(),
+        "thread-a-running".to_owned(),
+        "other-bot-running-1".to_owned(),
+        "other-computer-secret-label".to_owned(),
+        "other-computer-secret-command".to_owned(),
+        "/secret/other-computer".to_owned(),
+        "other-computer-running".to_owned(),
+    ] {
+        assert!(
+            !listed.output.text.contains(&leaked),
+            "the capacity listing leaks {leaked:?}: {}",
+            listed.output.text
+        );
+    }
+
+    // An older Computer omits `computer_background_limit`; the capacity
+    // object then carries only the count for the whole Computer.
+    let old = rt.run_process(None, neha_computer::ProcessCall::List).await;
+    assert_eq!(
+        old.status,
+        neha_computer::ActionStatus::Succeeded,
+        "{old:?}"
+    );
+    let parsed: serde_json::Value = serde_json::from_str(&old.output.text).unwrap();
+    assert_eq!(parsed["sessions"], json!([]));
+    assert_eq!(
+        parsed["capacity"]["computer_background"],
+        json!({"running": 3})
+    );
+    assert!(
+        parsed["capacity"]["computer_background"]
+            .get("limit")
+            .is_none()
+    );
+
+    // A background session listed for Thread B counts as its own occupancy,
+    // and the durable row it now has also counts for the Bot and Computer.
+    space
+        .plane
+        .store
+        .processes()
+        .insert_background_process(capacity_row(
+            computer,
+            bot,
+            chat_b,
+            owner,
+            "thread-b-running",
+            "thread-b work",
+            "sleep 30",
+            "/tmp/workspace",
+            BackgroundProcessStatus::Running,
+        ))
+        .await
+        .unwrap();
+    let listed = rt.run_process(None, neha_computer::ProcessCall::List).await;
+    assert_eq!(
+        listed.status,
+        neha_computer::ActionStatus::Succeeded,
+        "{listed:?}"
+    );
+    let parsed: serde_json::Value = serde_json::from_str(&listed.output.text).unwrap();
+    assert_eq!(parsed["sessions"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        parsed["capacity"]["conversation_background"],
+        json!({"running": 1, "limit": 8})
+    );
+    assert_eq!(
+        parsed["capacity"]["bot_background"],
+        json!({"running": 2, "limit": 12})
+    );
+    assert_eq!(
+        parsed["capacity"]["computer_background"],
+        json!({"running": 4, "limit": 20})
+    );
+    responder.await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn process_list_omits_capacity_when_the_store_read_fails() {
+    let (space, owner, computer, bot, chat, run) = protocol_space().await;
+    let groups = GroupLocks::default();
+    let (inner, mut outgoing, link) =
+        remote_runtime(computer, bot, neha_computer::channel::CHANNEL_VERSION);
+    let mut rt = runtime(&space, (owner, computer, bot, chat, run), inner, &groups);
+    rt.plane = Some(&space.plane);
+    rt.deps = Some(space.deps());
+
+    let responder = tokio::spawn(async move {
+        let frame = tokio::time::timeout(Duration::from_secs(5), outgoing.recv())
+            .await
+            .expect("the process list frame arrives")
+            .expect("the link stays open");
+        let neha_computer::HostFrame::ProcessList { id, .. } = frame else {
+            panic!("expected ProcessList, got {frame:?}");
+        };
+        let reply = neha_computer::ProcessListReply {
+            sessions: Vec::new(),
+            computer_background_limit: Some(20),
+        };
+        link.deliver(
+            id,
+            Answer::ActionResult {
+                result: neha_computer::ActionResult::succeeded(neha_computer::ToolOutput::full(
+                    serde_json::to_string(&reply).unwrap(),
+                )),
+                picture: None,
+                ui_preview: None,
+            },
+        );
+    });
+
+    let _refuse = neha_record_sql::store::refuse_next_background_computer_list_for_test(computer);
+    let listed = rt.run_process(None, neha_computer::ProcessCall::List).await;
+    responder.await.unwrap();
+    assert_eq!(
+        listed.status,
+        neha_computer::ActionStatus::Succeeded,
+        "{listed:?}"
+    );
+    let parsed: serde_json::Value = serde_json::from_str(&listed.output.text).unwrap();
+    assert_eq!(parsed["sessions"], json!([]));
+    assert!(
+        parsed.get("capacity").is_none(),
+        "a failed capacity read must omit capacity instead of inventing zeroes: {}",
+        listed.output.text
+    );
+}
