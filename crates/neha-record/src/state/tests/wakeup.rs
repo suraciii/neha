@@ -2005,6 +2005,8 @@ fn affects_event_matches_every_event_kind_exhaustively_and_non_wakeup_plans_skip
             | EventKind::VaultUpdated
             | EventKind::ScreenControl
             | EventKind::NotificationMuted
+            | EventKind::SummonAdded
+            | EventKind::SummonDismissed
             | EventKind::UserInFlightMode
             | EventKind::UserWebSearchSet
             | EventKind::UserPrimaryBotSet

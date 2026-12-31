@@ -280,9 +280,12 @@ async fn delivery_bot_and_group_mutes_cover_only_their_object() {
     let (mut fixture, _outsider) = group_fixture(
         &["Scout", "Helper"],
         vec![
-            GroupReply::Text("done".to_owned()),
-            GroupReply::Text("done".to_owned()),
-            GroupReply::Text("done".to_owned()),
+            GroupReply::Tool(json!({"command": "echo ok"})),
+            GroupReply::Text("denied and done".to_owned()),
+            GroupReply::Tool(json!({"command": "echo ok"})),
+            GroupReply::Text("denied and done".to_owned()),
+            GroupReply::Tool(json!({"command": "echo ok"})),
+            GroupReply::Text("denied and done".to_owned()),
         ],
     )
     .await;
@@ -299,11 +302,24 @@ async fn delivery_bot_and_group_mutes_cover_only_their_object() {
         },
     )
     .await;
+    // Bot 0's wait is muted; Bot 1's wait still reaches the owner.
     for (index, bot) in fixture.bots.iter().enumerate() {
         let mut message = group_message(fixture.group, "work");
         message.mentions.push(*bot);
         let queued = group_send(&mut fixture.owner, message).await;
         let run: Id = serde_json::from_value(queued["runs"][0]["run"].clone()).unwrap();
+        let approval = group_approval(&mut fixture.owner, fixture.group, run).await;
+        let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+        command(
+            &mut fixture.owner,
+            CommandCall::ApprovalDecide {
+                approval: approval_id,
+                allow: false,
+                lasting: false,
+                outgoing_draft: None,
+            },
+        )
+        .await;
         group_run(&mut fixture.owner, run, "succeeded").await;
         let last = fixture
             .running
@@ -326,10 +342,22 @@ async fn delivery_bot_and_group_mutes_cover_only_their_object() {
         },
     )
     .await;
-    let mut message = group_message(fixture.group, "work");
+    let mut message = group_message(fixture.group, "@Scout work");
     message.mentions.push(fixture.bots[1]);
     let queued = group_send(&mut fixture.owner, message).await;
     let run: Id = serde_json::from_value(queued["runs"][0]["run"].clone()).unwrap();
+    let approval = group_approval(&mut fixture.owner, fixture.group, run).await;
+    let approval_id: Id = serde_json::from_value(approval["approval"].clone()).unwrap();
+    command(
+        &mut fixture.owner,
+        CommandCall::ApprovalDecide {
+            approval: approval_id,
+            allow: false,
+            lasting: false,
+            outgoing_draft: None,
+        },
+    )
+    .await;
     group_run(&mut fixture.owner, run, "succeeded").await;
     let last = fixture
         .running
@@ -339,7 +367,7 @@ async fn delivery_bot_and_group_mutes_cover_only_their_object() {
         .await
         .unwrap();
     neha_space::test_support::server::wait_push_processed(&fixture.running, last).await;
-    assert_eq!(device.count(), 1);
+    assert_eq!(device.count(), 1, "the Group mute silences its waits too");
     device.task.abort();
     fixture.close().await;
 }
@@ -377,7 +405,11 @@ async fn delivery_group_mentions_address_only_users_and_explicit_finishes_addres
         .await
         .unwrap();
     neha_space::test_support::server::wait_push_processed(&fixture.running, last).await;
-    assert_eq!((owner.count(), member.count()), (0, 1));
+    assert_eq!(
+        (owner.count(), member.count()),
+        (0, 2),
+        "@all is a T2 broadcast to the other reader"
+    );
     group_send(
         &mut fixture.owner,
         group_message(fixture.group, "ordinary post"),
@@ -391,7 +423,7 @@ async fn delivery_group_mentions_address_only_users_and_explicit_finishes_addres
         .await
         .unwrap();
     neha_space::test_support::server::wait_push_processed(&fixture.running, last).await;
-    assert_eq!((owner.count(), member.count()), (0, 1));
+    assert_eq!((owner.count(), member.count()), (0, 2));
     let mut addressed = group_message(fixture.group, "@Scout work");
     addressed.mentions.push(fixture.bots[0]);
     let queued = group_send(&mut fixture.owner, addressed).await;
@@ -405,7 +437,11 @@ async fn delivery_group_mentions_address_only_users_and_explicit_finishes_addres
         .await
         .unwrap();
     neha_space::test_support::server::wait_push_processed(&fixture.running, last).await;
-    assert_eq!((owner.count(), member.count()), (1, 1));
+    assert_eq!(
+        (owner.count(), member.count()),
+        (0, 2),
+        "an ordinary Group RunFinished is T3a"
+    );
     owner.task.abort();
     member.task.abort();
     fixture.close().await;
@@ -431,6 +467,10 @@ async fn delivery_presence_suppresses_only_push_and_expires_without_sleep() {
         None,
     )
     .await;
+    neha_space::test_support::server::set_push_storm_window_for_test(
+        &fixture.running,
+        std::time::Duration::from_millis(0),
+    );
     let device = push_device().await;
     delivery_subscribe(&fixture, &fixture.owner_token, &device).await;
     delivery_command(
@@ -1104,7 +1144,11 @@ async fn delivery_named_all_user_is_not_addressed_by_the_structured_alias() {
         .await
         .unwrap();
     neha_space::test_support::server::wait_push_processed(&fixture.running, last).await;
-    assert_eq!((all_device.count(), owner_device.count()), (0, 0));
+    assert_eq!(
+        (all_device.count(), owner_device.count()),
+        (1, 0),
+        "@all is a T2 broadcast, not a structured mention of the User named all"
+    );
     all_device.task.abort();
     owner_device.task.abort();
     fixture.close().await;
@@ -1152,7 +1196,7 @@ async fn delivery_rechecks_group_access_before_each_queued_http_request() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn delivery_bot_reply_mentions_are_recorded_and_obey_bot_mute() {
+async fn delivery_bot_reply_mentions_are_recorded_but_never_push() {
     let (mut fixture, _outsider) = group_fixture(
         &["Scout"],
         vec![
@@ -1178,38 +1222,17 @@ async fn delivery_bot_reply_mentions_are_recorded_and_obey_bot_mute() {
         .await
         .unwrap();
     neha_space::test_support::server::wait_push_processed(&fixture.running, last).await;
-    assert_eq!((owner.count(), member.count()), (1, 1));
+    assert_eq!(
+        (owner.count(), member.count()),
+        (0, 0),
+        "a Bot free-text @mention is recorded but never pushes"
+    );
     let history = group_history(&mut fixture).await;
     let reply = history
         .iter()
         .find(|message| message["text"] == "@Eve first reply")
         .unwrap();
     assert_eq!(reply["mentions"], json!([fixture.member_id]));
-    delivery_command(
-        &fixture,
-        &fixture.member_token,
-        CommandCall::NotificationMute {
-            scope: neha::record::NotificationScope::Bot {
-                bot: fixture.bots[0],
-            },
-            muted: true,
-        },
-    )
-    .await;
-    let mut message = group_message(fixture.group, "@Scout work");
-    message.mentions.push(fixture.bots[0]);
-    let queued = group_send(&mut fixture.owner, message).await;
-    let run: Id = serde_json::from_value(queued["runs"][0]["run"].clone()).unwrap();
-    group_run(&mut fixture.owner, run, "succeeded").await;
-    let last = fixture
-        .running
-        .test_fields()
-        .store
-        .last_seq()
-        .await
-        .unwrap();
-    neha_space::test_support::server::wait_push_processed(&fixture.running, last).await;
-    assert_eq!((owner.count(), member.count()), (2, 1));
     owner.task.abort();
     member.task.abort();
     fixture.close().await;
@@ -1239,7 +1262,11 @@ async fn delivery_bot_reply_all_addresses_bots_not_users() {
         .await
         .unwrap();
     neha_space::test_support::server::wait_push_processed(&fixture.running, last).await;
-    assert_eq!((owner.count(), member.count()), (1, 0));
+    assert_eq!(
+        (owner.count(), member.count()),
+        (0, 0),
+        "a Bot @all reply never pushes a User"
+    );
     let history = group_history(&mut fixture).await;
     let reply = history
         .iter()
@@ -1370,8 +1397,8 @@ async fn delivery_recovered_final_message_keeps_group_mentions_and_push() {
     neha_space::test_support::server::wait_push_processed(&restarted, last).await;
     assert_eq!(
         device.count(),
-        1,
-        "recovery pushes the recovered address to Eve"
+        0,
+        "a recovered Bot final Message in a Group never pushes a User"
     );
     restarted.shutdown().await;
     device.task.abort();

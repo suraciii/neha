@@ -64,6 +64,8 @@ pub enum TaskListFilter {
     ReadyUnbound,
     /// Return only `claimed` or `in_progress` Tasks.
     InProgress,
+    /// Return only `blocked` Tasks with no active Run bound.
+    BlockedUnbound,
 }
 
 #[derive(Clone, Debug)]
@@ -74,6 +76,8 @@ pub enum ReadRequest {
         after: Seq,
         limit: Option<usize>,
     },
+    /// Every summon-added and summon-dismissed event, oldest first.
+    SummonEvents,
     MessagePage(MessagePageQuery),
     LastMessagePreviews {
         chats: Vec<Id>,
@@ -476,6 +480,7 @@ pub enum RunReadRequest {
 #[derive(Debug)]
 pub enum ReadResponse {
     Messages(Vec<MessageView>),
+    SummonEvents(Vec<neha::record::Event>),
     MessagePage(MessagePageRows),
     LastMessagePreviews(BTreeMap<Id, LastMessagePreview>),
     Threads(Vec<ThreadSnapshot>),
@@ -595,6 +600,7 @@ impl ReadResponse {
     read_response_extractors! {
         direct:
             (messages, Messages, Vec<MessageView>, "messages"),
+            (summon_events, SummonEvents, Vec<neha::record::Event>, "summon events"),
             (message_page, MessagePage, MessagePageRows, "message page"),
             (last_message_previews, LastMessagePreviews, BTreeMap<Id, LastMessagePreview>, "last message previews"),
             (pages, Pages, Vec<PageView>, "pages"),

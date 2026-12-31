@@ -20,6 +20,21 @@ pub async fn read_projection_snapshot_with_batch(
     batch_rows: usize,
 ) -> Result<ReadResponse, StoreError> {
     match request {
+        ReadRequest::SummonEvents => {
+            let mut q = exec.sql();
+            q.push(EVENTS)
+                .push(" WHERE ")
+                .where_space()
+                .push("kind IN ('neha.summon.added', 'neha.summon.dismissed') ORDER BY seq ASC");
+            let rows = exec.fetch_all(q).await?;
+            let mut events = Vec::with_capacity(rows.len());
+            for row in &rows {
+                if let Some(event) = event_from_row(row)? {
+                    events.push(event);
+                }
+            }
+            Ok(ReadResponse::SummonEvents(events))
+        }
         ReadRequest::Messages {
             chat,
             thread,
@@ -373,6 +388,9 @@ pub async fn read_projection_snapshot_with_batch(
                     }
                     TaskListFilter::InProgress => {
                         q.push(" AND state IN ('claimed', 'in_progress')");
+                    }
+                    TaskListFilter::BlockedUnbound => {
+                        q.push(" AND state = 'blocked' AND active_run_id IS NULL");
                     }
                 }
                 match archived {

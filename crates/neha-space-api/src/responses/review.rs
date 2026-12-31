@@ -106,6 +106,99 @@ pub struct AttentionItem {
     pub wait: Option<RunWaitView>,
 }
 
+/// One soft summon attached to a Bot's final Message.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct SummonAttentionItem {
+    /// The summon identity.
+    pub summon: Id,
+    /// The final Bot Message the summon is attached to.
+    pub message: Id,
+    /// The Chat, Group, or Board that holds it.
+    pub conversation: Id,
+    /// Whether `conversation` names a Chat, Group, or standalone Board.
+    pub conversation_kind: AttentionConversationKind,
+    /// The Thread holding the Message, when it is in a Thread.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub thread: Option<Id>,
+    /// The Bot that asked.
+    pub bot: Id,
+    /// The Run that wrote the Message.
+    pub run: Id,
+    /// What the Bot asks; absent for a blocked Task without `ping_user`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub kind: Option<neha::record::SummonKind>,
+    /// A short reason shown in the app.
+    pub reason: String,
+    /// Explicit target Users; empty targets the blocked Task owners.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub users: Vec<Id>,
+    /// Tasks blocked by the same turn, merged with this summon.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tasks: Vec<Id>,
+    /// The User the request primarily waits for.
+    pub waiting_on: Id,
+    /// When the summon was recorded.
+    pub created_at: Timestamp,
+    /// The record position of the summon event.
+    pub seq: Seq,
+}
+
+/// Why a Task is in the attention list.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+#[serde(rename_all = "snake_case")]
+pub enum TaskRequestKind {
+    /// An unbound blocked Task waiting on a person's decision.
+    Blocked,
+    /// An in-progress Task whose latest work failed and needs a person.
+    Failed,
+}
+
+/// One blocked or failed Task that waits for the caller.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct TaskRequestAttentionItem {
+    /// The Task.
+    pub task: Id,
+    /// The Board or Group that holds it.
+    pub board: Id,
+    /// Whether `board` names a Group or standalone Board.
+    pub conversation_kind: AttentionConversationKind,
+    /// The name a reader shows for the Board or Group.
+    pub board_name: String,
+    /// The Task's Thread.
+    pub thread: Id,
+    /// The Task's title, when it has one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub title: Option<String>,
+    /// Whether the Task is blocked or failed.
+    pub kind: TaskRequestKind,
+    /// Its lifecycle state.
+    pub state: TaskState,
+    /// Why it is blocked or failed, when the record carries one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub reason: Option<String>,
+    /// The Bot working or assigned to it, when one is known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional = nullable)]
+    pub bot: Option<Id>,
+    /// The User it belongs to.
+    pub waiting_on: Id,
+    /// When it entered this request state.
+    pub created_at: Timestamp,
+    /// The record position that last changed it.
+    pub seq: Seq,
+}
+
+fn is_zero(value: &usize) -> bool {
+    *value == 0
+}
+
 /// The answer of `attention_list`.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, TS)]
 #[ts(export_to = "commands.ts")]
@@ -131,6 +224,24 @@ pub struct AttentionListResult {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub computer_updates: Option<Vec<neha::computer::ComputerUpdateNotice>>,
+    /// Soft summons and blocked-Task requests that wait for the caller.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub summons: Vec<SummonAttentionItem>,
+    /// Blocked or failed Tasks that wait for the caller.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub task_requests: Vec<TaskRequestAttentionItem>,
+    /// The caller's unmuted, undismissed T1 request count, excluding Computer
+    /// updates. Absent on an older Space.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub waiting_requests: usize,
+}
+
+/// The answer of `summon_dismiss`.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, TS)]
+#[ts(export_to = "commands.ts")]
+pub struct SummonDismissResult {
+    /// The summon or blocked Task that was dismissed.
+    pub dismissed: Id,
 }
 
 /// One File a recently finished Board Task delivered.

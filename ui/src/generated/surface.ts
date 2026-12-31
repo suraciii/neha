@@ -1874,7 +1874,11 @@ subagent: string, } } | { "name": "subagent_stop", "args": {
 /**
  * The Subagent.
  */
-subagent: string, } } | { "name": "attention_list" } | { "name": "chat_suggestions", "args": {
+subagent: string, } } | { "name": "attention_list" } | { "name": "summon_dismiss", "args": {
+/**
+ * The summon or blocked Task identifier from `attention_list`.
+ */
+summon: string, } } | { "name": "chat_suggestions", "args": {
 /**
  * The Bot whose empty Chat asks for suggestions.
  */

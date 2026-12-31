@@ -18,15 +18,19 @@ use neha::id::Id;
 use neha::record::NotificationScope;
 use serde::Serialize;
 
+use crate::commands::attention::{
+    request_scope, summon_and_task_items, waiting_items, waiting_request_count,
+};
 use crate::commands::store_error;
 use crate::error::ApiError;
-use neha_space_api::responses::{AttentionConversationKind, AttentionKind};
+use neha_space_api::responses::{AttentionConversationKind, AttentionKind, TaskRequestKind};
 
 use super::{Authed, SpaceServer};
 
 #[derive(Serialize)]
 pub(super) struct SpaceAttentionBody {
     waiting_bots: usize,
+    waiting_requests: usize,
     items: Vec<SpaceAttentionItem>,
 }
 
@@ -57,22 +61,22 @@ pub(super) async fn get(
         .await
         .map_err(store_error)?;
 
-    let (waiting_bots, items) = {
+    let context = server.command_context();
+    let (summons, task_requests) =
+        summon_and_task_items(&context.attention_env(), account.id).await?;
+    let (waiting_bots, waiting_requests, items) = {
         let state = server
             .state
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
-        let raw_items = crate::commands::attention::waiting_items(
-            &state,
-            account.id,
-            &pending_approvals,
-            &pending_requests,
-        );
-        // Match the browser client's waiting-bot deduplication
-        // (`ui/src/pages/chat/model/selectors.ts`): one Bot with several
-        // pending waits counts once.
+        let raw_items = waiting_items(&state, account.id, &pending_approvals, &pending_requests);
+        let waiting_requests =
+            waiting_request_count(&state, account.id, &raw_items, &summons, &task_requests);
+        // Match the browser client's legacy waiting-bot deduplication for
+        // shells that predate `waiting_requests`: one Bot with several pending
+        // waits counts once.
         let mut distinct_bots: HashSet<Id> = HashSet::with_capacity(raw_items.len());
-        let mut items = Vec::with_capacity(raw_items.len());
+        let mut items = Vec::with_capacity(raw_items.len() + summons.len() + task_requests.len());
         for item in raw_items {
             distinct_bots.insert(item.bot);
             let kind = match item.kind {
@@ -104,11 +108,54 @@ pub(super) async fn get(
                 muted,
             });
         }
-        (distinct_bots.len(), items)
+        for item in summons {
+            let kind = match item.kind {
+                Some(neha::record::SummonKind::Decision) => "summon_decision",
+                Some(neha::record::SummonKind::Advice) => "summon_advice",
+                Some(neha::record::SummonKind::Material) => "summon_material",
+                Some(neha::record::SummonKind::Review) => "summon_review",
+                None => "summon",
+            };
+            let bot_name = state
+                .bots
+                .get(&item.bot)
+                .map(|bot| bot.name.clone())
+                .unwrap_or_default();
+            let scope = request_scope(item.conversation_kind, item.conversation, Some(item.bot));
+            let muted = state.notification_muted(account.id, scope, Some(item.bot));
+            items.push(SpaceAttentionItem {
+                id: item.summon,
+                kind,
+                bot_name,
+                conversation: item.conversation,
+                muted,
+            });
+        }
+        for item in task_requests {
+            let kind = match item.kind {
+                TaskRequestKind::Blocked => "blocked",
+                TaskRequestKind::Failed => "failed",
+            };
+            let bot_name = item
+                .bot
+                .and_then(|bot| state.bots.get(&bot).map(|bot| bot.name.clone()))
+                .unwrap_or_else(|| item.board_name.clone());
+            let scope = request_scope(item.conversation_kind, item.board, item.bot);
+            let muted = state.notification_muted(account.id, scope, item.bot);
+            items.push(SpaceAttentionItem {
+                id: item.task,
+                kind,
+                bot_name,
+                conversation: item.board,
+                muted,
+            });
+        }
+        (distinct_bots.len(), waiting_requests, items)
     };
 
     Ok(Json(SpaceAttentionBody {
         waiting_bots,
+        waiting_requests,
         items,
     }))
 }

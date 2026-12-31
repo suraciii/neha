@@ -25,7 +25,10 @@ use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use neha::id::Id;
-use neha::record::{Author, ControlAnswer, PageCardReference, RunStatus, RunWaitReason, TaskState};
+use neha::record::{
+    Author, ControlAnswer, EventDraft, EventKind, GroupRole, NotificationScope, PageCardReference,
+    RunStatus, RunWaitReason, SummonAdded, SummonDismissed, TaskState,
+};
 use neha::seq::Seq;
 use neha::time::Timestamp;
 use serde_json::json;
@@ -34,7 +37,7 @@ use crate::assist_llm::{AssistKind, AssistPrompt};
 use crate::channel::short_field;
 use crate::commands::computer_views::computer_update_notices;
 use crate::commands::suggestions::Locale;
-use crate::commands::{AttentionEnv, Outcome, store_error};
+use crate::commands::{AttentionEnv, Outcome, append, json_error, replay_owned, store_error};
 use crate::error::ApiError;
 use crate::identity::Account;
 use neha_record::state::waits::{ActiveWait, WaitSlots};
@@ -43,7 +46,8 @@ use neha_record_sql::store::read::MessagePageQuery;
 use neha_space_api::responses::{
     ApprovalCard, ApprovalCardFull, ApprovalScopeDisplay, AttentionConversationKind, AttentionItem,
     AttentionKind, AttentionListResult, BoardTaskOutcome, DigestAckResult, DigestSnapshotResult,
-    DigestSummarySource, OutcomeFile, OutcomePage, VaultRequest,
+    DigestSummarySource, OutcomeFile, OutcomePage, SummonAttentionItem, SummonDismissResult,
+    TaskRequestAttentionItem, TaskRequestKind, VaultRequest,
 };
 
 /// The most recent unread Board Task results one attention answer lists.
@@ -76,6 +80,11 @@ const DIGEST_ASSIST_SYSTEM_EN: &str = "In 2-3 plain sentences, brief the user on
 const DIGEST_CACHE_TTL: Duration = Duration::from_secs(10 * 60);
 /// The most validated digest summaries one Space keeps.
 const DIGEST_CACHE_CAPACITY: usize = 256;
+/// How long a soft summon or blocked Task stays in the T1 projection before
+/// it ages out.
+const SUMMON_MAX_AGE_MICROS: i64 = 7 * 24 * 60 * 60 * 1_000_000;
+/// The most later Messages one summon checks for a reply or a Bot advance.
+const SUMMON_LATER_MESSAGE_LIMIT: usize = 64;
 
 /// Returns the static prompt prefix of one locale's digest summary.
 const fn digest_assist_system(locale: Locale) -> &'static str {
@@ -83,6 +92,431 @@ const fn digest_assist_system(locale: Locale) -> &'static str {
         Locale::Zh => DIGEST_ASSIST_SYSTEM_ZH,
         Locale::En => DIGEST_ASSIST_SYSTEM_EN,
     }
+}
+
+/// Maps one conversation kind to the mute scope notifications use.
+pub(crate) fn request_scope(
+    kind: AttentionConversationKind,
+    conversation: Id,
+    bot: Option<Id>,
+) -> NotificationScope {
+    match kind {
+        AttentionConversationKind::Chat => NotificationScope::Bot {
+            bot: bot.unwrap_or(conversation),
+        },
+        AttentionConversationKind::Group => NotificationScope::Group {
+            group: conversation,
+        },
+        AttentionConversationKind::Board => NotificationScope::Board {
+            board: conversation,
+        },
+    }
+}
+
+/// Returns the non-archived Conversations the caller may read for Task
+/// attention, together with their display names.
+fn readable_task_containers(state: &State, account: Id) -> (Vec<Id>, HashMap<Id, String>) {
+    let mut readable = Vec::new();
+    let mut names = HashMap::new();
+    for (id, board) in &state.boards {
+        if !board.archived && state.reads_conversation(*id, account) {
+            readable.push(*id);
+            names.insert(*id, board.name.clone());
+        }
+    }
+    for (id, group) in &state.groups {
+        if !group.archived && state.reads_conversation(*id, account) {
+            readable.push(*id);
+            names.insert(*id, group.name.clone());
+        }
+    }
+    readable.sort_unstable();
+    readable.dedup();
+    (readable, names)
+}
+
+/// Loads the soft summons and blocked/failed Task requests that wait for
+/// `account`, applying target visibility, auto-dismissal, manual dismissal,
+/// and the 7-day aging bound.
+pub(crate) async fn summon_and_task_items(
+    context: &AttentionEnv<'_>,
+    account: Id,
+) -> Result<(Vec<SummonAttentionItem>, Vec<TaskRequestAttentionItem>), ApiError> {
+    let reader = context.core.store.reader();
+    let events = reader.summon_events().await.map_err(store_error)?;
+    let now = Timestamp::now().as_microseconds();
+    let cutoff = now.saturating_sub(SUMMON_MAX_AGE_MICROS);
+    let mut dismissals: HashMap<Id, HashMap<Id, Seq>> = HashMap::new();
+    let mut summon_added: Vec<(neha::record::Event, SummonAdded)> = Vec::new();
+    let mut covered_blocked_tasks: HashSet<Id> = HashSet::new();
+    for event in &events {
+        match event.kind {
+            EventKind::SummonAdded => {
+                if let Ok(data) = serde_json::from_value::<SummonAdded>(event.data.clone()) {
+                    for task in &data.tasks {
+                        covered_blocked_tasks.insert(*task);
+                    }
+                    summon_added.push((event.clone(), data));
+                }
+            }
+            EventKind::SummonDismissed => {
+                if let Ok(data) = serde_json::from_value::<SummonDismissed>(event.data.clone()) {
+                    dismissals
+                        .entry(data.summon)
+                        .or_default()
+                        .entry(data.user)
+                        .and_modify(|seq| {
+                            if event.seq > *seq {
+                                *seq = event.seq;
+                            }
+                        })
+                        .or_insert(event.seq);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let mut task_ids: Vec<Id> = Vec::new();
+    let mut thread_pairs: Vec<(Id, Id)> = Vec::new();
+    for (event, data) in &summon_added {
+        if event.at.as_microseconds() < cutoff {
+            continue;
+        }
+        for task in &data.tasks {
+            if !task_ids.contains(task) {
+                task_ids.push(*task);
+            }
+        }
+        if let Some(thread) = data.thread
+            && !thread_pairs.contains(&(data.chat, thread))
+        {
+            thread_pairs.push((data.chat, thread));
+        }
+    }
+    let tasks_map = if task_ids.is_empty() {
+        HashMap::new()
+    } else {
+        reader.tasks_by_ids(&task_ids).await.map_err(store_error)?
+    };
+    let thread_task_map: HashMap<(Id, Id), neha_record::state::TaskView> =
+        if thread_pairs.is_empty() {
+            HashMap::new()
+        } else {
+            reader
+                .tasks_for_threads(&thread_pairs)
+                .await
+                .map_err(store_error)?
+                .into_iter()
+                .map(|task| ((task.group, task.thread), task))
+                .collect()
+        };
+
+    let mut summons = Vec::new();
+    for (event, data) in summon_added {
+        if event.at.as_microseconds() < cutoff {
+            continue;
+        }
+        let targets: Vec<Id> = if !data.users.is_empty() {
+            data.users.clone()
+        } else if !data.tasks.is_empty() {
+            let mut targets = Vec::new();
+            for task in &data.tasks {
+                if let Some(view) = tasks_map.get(task)
+                    && !targets.contains(&view.owner)
+                {
+                    targets.push(view.owner);
+                }
+            }
+            if !targets.contains(&data.acting) {
+                targets.push(data.acting);
+            }
+            targets
+        } else {
+            vec![data.acting]
+        };
+        if !targets.contains(&account) {
+            continue;
+        }
+        if dismissals
+            .get(&data.summon)
+            .and_then(|users| users.get(&account))
+            .is_some_and(|seq| *seq > event.seq)
+        {
+            continue;
+        }
+        if !data.tasks.is_empty()
+            && !data.tasks.iter().any(|task| {
+                tasks_map.get(task).is_some_and(|view| {
+                    view.state == TaskState::Blocked && view.active_run.is_none()
+                })
+            })
+        {
+            continue;
+        }
+        if data.tasks.is_empty()
+            && let Some(thread) = data.thread
+            && let Some(task) = thread_task_map.get(&(data.chat, thread))
+            && matches!(
+                task.state,
+                TaskState::Completed
+                    | TaskState::Canceled
+                    | TaskState::Draft
+                    | TaskState::Ready
+                    | TaskState::Failed
+            )
+        {
+            continue;
+        }
+        let later = reader
+            .messages_after(
+                data.chat,
+                data.thread,
+                event.seq,
+                Some(SUMMON_LATER_MESSAGE_LIMIT),
+            )
+            .await
+            .map_err(store_error)?;
+        let mut dismissed = false;
+        for message in &later {
+            match message.author {
+                Author::User(user) => {
+                    if data.kind.is_none() || targets.contains(&user) {
+                        dismissed = true;
+                        break;
+                    }
+                }
+                Author::Bot(bot) if bot == data.bot => {
+                    dismissed = true;
+                    break;
+                }
+                _ => {}
+            }
+        }
+        if dismissed {
+            continue;
+        }
+        let state = context
+            .core
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        if !state.reads_conversation(data.chat, account)
+            || !state.bots.contains_key(&data.bot)
+            || !state.users.contains_key(&account)
+        {
+            continue;
+        }
+        let Some(kind) = conversation_kind(&state, data.chat) else {
+            continue;
+        };
+        let reason = short_field(&data.reason, OUTCOME_HINT_CHARS).unwrap_or_default();
+        let waiting_on = targets.first().copied().unwrap_or(data.acting);
+        summons.push(SummonAttentionItem {
+            summon: data.summon,
+            message: data.message,
+            conversation: data.chat,
+            conversation_kind: kind,
+            thread: data.thread,
+            bot: data.bot,
+            run: data.run,
+            kind: data.kind,
+            reason,
+            users: data.users,
+            tasks: data.tasks,
+            waiting_on,
+            created_at: event.at,
+            seq: event.seq,
+        });
+    }
+    summons.sort_by_key(|item| (item.created_at, item.seq));
+
+    let (readable, names) = {
+        let state = context
+            .core
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        readable_task_containers(&state, account)
+    };
+    let blocked_tasks = if readable.is_empty() {
+        Vec::new()
+    } else {
+        reader
+            .blocked_tasks_for_groups(&readable)
+            .await
+            .map_err(store_error)?
+    };
+    let (idle_rows, _) = idle_in_progress_tasks(context, account).await?;
+    let failed_ids: Vec<Id> = idle_rows
+        .iter()
+        .filter(|row| row.get("activity").and_then(serde_json::Value::as_str) == Some("failed"))
+        .filter_map(|row| {
+            row.get("task")
+                .and_then(serde_json::Value::as_str)
+                .and_then(|text| text.parse::<Id>().ok())
+        })
+        .collect();
+    let failed_tasks = if failed_ids.is_empty() {
+        HashMap::new()
+    } else {
+        reader
+            .tasks_by_ids(&failed_ids)
+            .await
+            .map_err(store_error)?
+    };
+    let mut task_requests = Vec::new();
+    {
+        let state = context
+            .core
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        for task in blocked_tasks {
+            if task.state != TaskState::Blocked || task.active_run.is_some() {
+                continue;
+            }
+            if covered_blocked_tasks.contains(&task.task) {
+                continue;
+            }
+            if task
+                .state_changed_at
+                .unwrap_or(task.created)
+                .as_microseconds()
+                < cutoff
+            {
+                continue;
+            }
+            if !state.reads_conversation(task.group, account) {
+                continue;
+            }
+            let visible = task.owner == account
+                || state
+                    .container_role(task.group, account)
+                    .is_some_and(|role| role.includes(GroupRole::Post));
+            if !visible {
+                continue;
+            }
+            if dismissals
+                .get(&task.task)
+                .and_then(|users| users.get(&account))
+                .is_some_and(|seq| *seq > task.changed_seq)
+            {
+                continue;
+            }
+            let Some(kind) = conversation_kind(&state, task.group) else {
+                continue;
+            };
+            task_requests.push(TaskRequestAttentionItem {
+                task: task.task,
+                board: task.group,
+                conversation_kind: kind,
+                board_name: names.get(&task.group).cloned().unwrap_or_default(),
+                thread: task.thread,
+                title: task
+                    .title
+                    .as_deref()
+                    .and_then(|title| short_field(title, OUTCOME_TITLE_CHARS)),
+                kind: TaskRequestKind::Blocked,
+                state: task.state,
+                reason: task
+                    .state_reason
+                    .as_deref()
+                    .and_then(|reason| short_field(reason, OUTCOME_HINT_CHARS)),
+                bot: task.claimed_by.or(task.assignee),
+                waiting_on: task.owner,
+                created_at: task.state_changed_at.unwrap_or(task.created),
+                seq: task.changed_seq,
+            });
+        }
+        for task in failed_tasks.values() {
+            if !matches!(task.state, TaskState::Claimed | TaskState::InProgress) {
+                continue;
+            }
+            if task
+                .state_changed_at
+                .unwrap_or(task.created)
+                .as_microseconds()
+                < cutoff
+            {
+                continue;
+            }
+            if !state.reads_conversation(task.group, account) {
+                continue;
+            }
+            let visible = task.owner == account
+                || state
+                    .container_role(task.group, account)
+                    .is_some_and(|role| role.includes(GroupRole::Post));
+            if !visible {
+                continue;
+            }
+            if dismissals
+                .get(&task.task)
+                .and_then(|users| users.get(&account))
+                .is_some_and(|seq| *seq > task.changed_seq)
+            {
+                continue;
+            }
+            let Some(kind) = conversation_kind(&state, task.group) else {
+                continue;
+            };
+            task_requests.push(TaskRequestAttentionItem {
+                task: task.task,
+                board: task.group,
+                conversation_kind: kind,
+                board_name: names.get(&task.group).cloned().unwrap_or_default(),
+                thread: task.thread,
+                title: task
+                    .title
+                    .as_deref()
+                    .and_then(|title| short_field(title, OUTCOME_TITLE_CHARS)),
+                kind: TaskRequestKind::Failed,
+                state: task.state,
+                reason: task
+                    .state_reason
+                    .as_deref()
+                    .and_then(|reason| short_field(reason, OUTCOME_HINT_CHARS)),
+                bot: task.claimed_by.or(task.assignee),
+                waiting_on: task.owner,
+                created_at: task.state_changed_at.unwrap_or(task.created),
+                seq: task.changed_seq,
+            });
+        }
+    }
+    task_requests.sort_by_key(|item| (item.created_at, item.seq));
+    Ok((summons, task_requests))
+}
+
+/// Counts the caller's unmuted T1 request items: hard waits, summons, and
+/// blocked/failed Task requests, excluding Computer updates.
+pub(crate) fn waiting_request_count(
+    state: &State,
+    account: Id,
+    items: &[AttentionItem],
+    summons: &[SummonAttentionItem],
+    task_requests: &[TaskRequestAttentionItem],
+) -> usize {
+    let mut count = 0usize;
+    for item in items {
+        let scope = request_scope(item.conversation_kind, item.conversation, Some(item.bot));
+        if !state.notification_muted(account, scope, Some(item.bot)) {
+            count += 1;
+        }
+    }
+    for item in summons {
+        let scope = request_scope(item.conversation_kind, item.conversation, Some(item.bot));
+        if !state.notification_muted(account, scope, Some(item.bot)) {
+            count += 1;
+        }
+    }
+    for item in task_requests {
+        let scope = request_scope(item.conversation_kind, item.board, item.bot);
+        if !state.notification_muted(account, scope, item.bot) {
+            count += 1;
+        }
+    }
+    count
 }
 
 /// Builds the full answer of `attention_list`, reading SQL-loaded waiting rows
@@ -118,6 +552,7 @@ pub(crate) async fn attention_list_command(
         .digest_floor(watermark.map(|seen| seen.seq));
     let candidates = outcome_candidates(context, account.id, floor).await?;
     let outcomes = enrich_outcomes(context, account.id, candidates, OutcomeDetail::Full).await;
+    let (summons, task_requests) = summon_and_task_items(context, account.id).await?;
     {
         let state = context
             .core
@@ -125,12 +560,17 @@ pub(crate) async fn attention_list_command(
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let items = waiting_items(&state, account.id, &pending_approvals, &pending_requests);
+        let waiting_requests =
+            waiting_request_count(&state, account.id, &items, &summons, &task_requests);
         let computer_updates = computer_update_notices(context.computers, &state, account.id);
         let result = AttentionListResult {
             items,
             recent_outcomes: (!outcomes.is_empty()).then_some(outcomes),
             digest_seen_at: watermark.map(|seen| seen.at),
             computer_updates,
+            summons,
+            task_requests,
+            waiting_requests,
         };
         // Question payloads carry the viewer's direct-responsibility flags
         // like `question_list` does, so the client can render L1/L2/L3 state
@@ -159,6 +599,68 @@ pub(crate) async fn attention_list_command(
         }
         Outcome::read(value)
     }
+}
+
+/// Dismisses one active soft summon or blocked Task for the caller.
+pub(crate) async fn summon_dismiss(
+    context: &AttentionEnv<'_>,
+    account: &Account,
+    command_id: Id,
+    fingerprint: String,
+    summon: Id,
+) -> Result<Outcome, ApiError> {
+    if let Some(outcome) =
+        replay_owned(context.core.store, command_id, &fingerprint, account).await?
+    {
+        return Ok(outcome);
+    }
+    let (summons, task_requests) = summon_and_task_items(context, account.id).await?;
+    let chat = summons
+        .iter()
+        .find(|item| item.summon == summon)
+        .map(|item| item.conversation)
+        .or_else(|| {
+            task_requests
+                .iter()
+                .find(|item| item.task == summon)
+                .map(|item| item.board)
+        })
+        .ok_or_else(|| ApiError::not_found("no such active request"))?;
+    {
+        let state = context
+            .core
+            .state
+            .read()
+            .map_err(|_| ApiError::internal("state lock"))?;
+        if !state.reads_conversation(chat, account.id) {
+            return Err(ApiError::not_found("no such active request"));
+        }
+    }
+    let result =
+        serde_json::to_value(SummonDismissResult { dismissed: summon }).map_err(json_error)?;
+    let appended = append(
+        context.core.store,
+        account.id,
+        command_id,
+        fingerprint,
+        vec![EventDraft::new(
+            EventKind::SummonDismissed,
+            Author::User(account.id),
+            json!({"summon": summon, "user": account.id, "chat": chat}),
+        )],
+        Some(result.clone()),
+        None,
+    )
+    .await?;
+    if appended.existing {
+        return super::recorded_outcome(context.core.store, command_id).await;
+    }
+    Ok(Outcome {
+        committed: appended.events.last().map(|event| event.seq),
+        result,
+        queued: Vec::new(),
+        events: appended.events,
+    })
 }
 
 /// Returns every request that waits for `account`, oldest first, using
@@ -201,6 +703,9 @@ pub(crate) fn attention_list_with(
         recent_outcomes: None,
         digest_seen_at: None,
         computer_updates: None,
+        summons: Vec::new(),
+        task_requests: Vec::new(),
+        waiting_requests: 0,
     }
 }
 
@@ -662,10 +1167,16 @@ struct WaitingCounts {
     question: u32,
     credential: u32,
     control_request: u32,
+    summon: u32,
+    task_request: u32,
 }
 
 impl WaitingCounts {
-    fn of(items: &[AttentionItem]) -> Self {
+    fn of(
+        items: &[AttentionItem],
+        summons: &[SummonAttentionItem],
+        task_requests: &[TaskRequestAttentionItem],
+    ) -> Self {
         let mut counts = Self::default();
         for item in items {
             match item.kind {
@@ -679,6 +1190,8 @@ impl WaitingCounts {
                 }
             }
         }
+        counts.summon = u32::try_from(summons.len()).unwrap_or(u32::MAX);
+        counts.task_request = u32::try_from(task_requests.len()).unwrap_or(u32::MAX);
         counts
     }
 }
@@ -818,6 +1331,7 @@ pub(crate) async fn digest_snapshot(
         .presence
         .digest_floor(watermark.map(|seen| seen.seq));
     let candidates = outcome_candidates(context, account.id, floor).await?;
+    let (summons, task_requests) = summon_and_task_items(context, account.id).await?;
     let (items, computer_updates) = {
         let state = context
             .core
@@ -829,8 +1343,9 @@ pub(crate) async fn digest_snapshot(
             computer_update_notices(context.computers, &state, account.id),
         )
     };
-    let waiting = u32::try_from(items.len()).unwrap_or(u32::MAX);
-    let counts = WaitingCounts::of(&items);
+    let waiting =
+        u32::try_from(items.len() + summons.len() + task_requests.len()).unwrap_or(u32::MAX);
+    let counts = WaitingCounts::of(&items, &summons, &task_requests);
     let unread_outcomes = u32::try_from(candidates.len()).unwrap_or(u32::MAX);
     let backlog = waiting.saturating_add(unread_outcomes);
     let result = if backlog < 2 {
@@ -954,6 +1469,8 @@ fn digest_assist_input(counts: WaitingCounts, outcomes: &[BoardTaskOutcome]) -> 
             "question": counts.question,
             "credential": counts.credential,
             "control_request": counts.control_request,
+            "summon": counts.summon,
+            "task_request": counts.task_request,
         },
         "tasks": tasks,
     }))
@@ -1110,6 +1627,7 @@ pub(crate) async fn attention_summary(
         .presence
         .digest_floor(watermark.map(|seen| seen.seq));
     let candidates = outcome_candidates(context, account.id, floor).await?;
+    let (summons, task_requests) = summon_and_task_items(context, account.id).await?;
     let (waiting, computer_updates) = {
         let state = context
             .core
@@ -1117,7 +1635,7 @@ pub(crate) async fn attention_summary(
             .read()
             .map_err(|_| ApiError::internal("state lock"))?;
         let items = waiting_items(&state, account.id, &pending_approvals, &pending_requests);
-        let waiting = items
+        let mut waiting = items
             .iter()
             .map(|item| {
                 let mut row = json!({
@@ -1143,6 +1661,67 @@ pub(crate) async fn attention_summary(
                 row
             })
             .collect::<Vec<_>>();
+        for item in &summons {
+            let mut row = json!({
+                "kind": "summon",
+                "conversation": item.conversation,
+                "conversation_kind": item.conversation_kind,
+                "bot": item.bot,
+                "run": item.run,
+                "id": item.summon,
+                "created_at": item.created_at,
+                "waiting_on": item.waiting_on,
+                "summary": short_field(&item.reason, OUTCOME_HINT_CHARS).unwrap_or_default(),
+                "summon_kind": item.kind,
+            });
+            if let Some(thread) = item.thread {
+                row["thread"] = json!(thread);
+            }
+            if let Some(name) = state
+                .groups
+                .get(&item.conversation)
+                .map(|group| group.name.clone())
+                .or_else(|| {
+                    state
+                        .boards
+                        .get(&item.conversation)
+                        .map(|board| board.name.clone())
+                })
+            {
+                row["conversation_name"] = json!(short_field(&name, OUTCOME_TITLE_CHARS));
+            }
+            if let Some(name) = state.bots.get(&item.bot).map(|bot| bot.name.clone()) {
+                row["bot_name"] = json!(short_field(&name, OUTCOME_TITLE_CHARS));
+            }
+            waiting.push(row);
+        }
+        for item in &task_requests {
+            let mut row = json!({
+                "kind": "task_request",
+                "conversation": item.board,
+                "conversation_kind": item.conversation_kind,
+                "board": item.board,
+                "board_name": short_field(&item.board_name, OUTCOME_TITLE_CHARS),
+                "task": item.task,
+                "thread": item.thread,
+                "state": item.state,
+                "request_kind": item.kind,
+                "id": item.task,
+                "created_at": item.created_at,
+                "waiting_on": item.waiting_on,
+                "summary": item.reason.as_deref().and_then(|reason| short_field(reason, OUTCOME_HINT_CHARS)).or_else(|| item.title.as_deref().and_then(|title| short_field(title, OUTCOME_TITLE_CHARS))).unwrap_or_default(),
+            });
+            if let Some(title) = &item.title {
+                row["title"] = json!(short_field(title, OUTCOME_TITLE_CHARS));
+            }
+            if let Some(bot) = item.bot {
+                row["bot"] = json!(bot);
+                if let Some(name) = state.bots.get(&bot).map(|bot| bot.name.clone()) {
+                    row["bot_name"] = json!(short_field(&name, OUTCOME_TITLE_CHARS));
+                }
+            }
+            waiting.push(row);
+        }
         (
             waiting,
             computer_update_notices(context.computers, &state, account.id).unwrap_or_default(),

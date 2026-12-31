@@ -599,7 +599,8 @@ pub(crate) fn dispatch_class(command: &CommandCall) -> DispatchClass {
         | CommandCall::WebSearchGet
         | CommandCall::ReadStateList => DispatchClass::FastRead,
 
-        CommandCall::NotificationMute { .. }
+        CommandCall::SummonDismiss { .. }
+        | CommandCall::NotificationMute { .. }
         | CommandCall::PreferenceSet { .. }
         | CommandCall::PreferenceApprovalModeSet { .. }
         | CommandCall::ApprovalExceptionAdd { .. }

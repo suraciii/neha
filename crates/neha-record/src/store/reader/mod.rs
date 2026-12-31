@@ -27,6 +27,14 @@ impl StoreReader {
         self.backend.events_from(cursor, limit).await
     }
 
+    /// Reads every summon-added and summon-dismissed event, oldest first.
+    pub async fn summon_events(&self) -> Result<Vec<neha::record::Event>, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::SummonEvents)
+            .await?
+            .summon_events()
+    }
+
     /// Sums the distinct File bytes retained by this Space.
     pub async fn total_file_bytes(&self) -> Result<u64, StoreError> {
         self.backend.total_file_bytes().await
@@ -234,6 +242,26 @@ impl StoreReader {
             .await?
             .file()
     }
+    /// Reads the unbound `blocked` Tasks of the named Groups in one projection snapshot.
+    pub async fn blocked_tasks_for_groups(
+        &self,
+        groups: &[Id],
+    ) -> Result<Vec<crate::state::TaskView>, StoreError> {
+        if groups.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.backend
+            .projection_read(read::ReadRequest::Tasks {
+                groups: groups.to_vec(),
+                filter: read::TaskListFilter::BlockedUnbound,
+                after_task: None,
+                limit: None,
+                archived: neha::surface::ArchiveFilter::Exclude,
+            })
+            .await?
+            .tasks_without_history()
+    }
+
     /// Reads the Tasks of the named Groups in one projection snapshot.
     pub async fn tasks_for_groups(
         &self,

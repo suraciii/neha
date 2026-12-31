@@ -94,9 +94,9 @@ describe("the window title", () => {
     await waitFor(() => expect(document.title).toBe("Acme Studio — Neha"));
   });
 
-  it("counts the Bots that wait, not their requests", async () => {
-    // One Bot waits on an approval and a credential request: the title names
-    // one Bot waiting, not two requests.
+  it("counts the unmuted T1 requests, not the Bots that wait", async () => {
+    // One Bot waits on an approval and a credential request: both are T1
+    // requests, so the title counts two items rather than one Bot.
     space.approvals.push({
       approval: "a-r2",
       run: "r2",
@@ -123,7 +123,7 @@ describe("the window title", () => {
       declined: false,
     });
     renderApp();
-    await waitFor(() => expect(document.title).toBe("(1) localhost — Neha"));
+    await waitFor(() => expect(document.title).toBe("(2) localhost — Neha"));
   });
 
   it("takes a rename from the shell's attention channel", async () => {

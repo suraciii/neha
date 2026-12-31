@@ -1640,7 +1640,8 @@ export class FakeCommands {
           | "skill_draft_confirm"
           | "skill_draft_dismiss"
           | "skill_save_undo"
-          | "task_complete";
+          | "task_complete"
+          | "summon_dismiss";
         const unsupported: UnsupportedCommandName = name;
         throw new Error(`the fake Space cannot answer ${unsupported}`);
       }

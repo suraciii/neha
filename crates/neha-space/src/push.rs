@@ -17,9 +17,9 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use futures_util::future::BoxFuture;
 use neha::id::Id;
 use neha::record::{
-    ApprovalRequested, Author, AutomationStopped, Event, EventKind, MessageAdded,
-    NotificationScope, QuestionRequested, RunFinished, RunOrigin, RunStatus, TaskState,
-    TaskStateChanged, VaultRequested,
+    ApprovalRequested, Author, AutomationStopped, Event, EventKind, GroupMemberRef, MessageAdded,
+    NotificationScope, QuestionRequested, RunFinished, RunOrigin, RunStatus, SummonAdded,
+    SummonKind, TaskState, TaskStateChanged, VaultRequested,
 };
 use neha::seq::Seq;
 use p256::PublicKey;
@@ -104,7 +104,17 @@ pub(crate) struct Status {
     pub relay_url: Option<String>,
 }
 
+/// Which delivery tier a notice belongs to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum NoticeTier {
+    /// Hard waits, summons, blocking failures, and human @mentions.
+    T1,
+    /// Final 1:1 replies, Automation results, human @all, and Computer updates.
+    T2,
+}
+
 /// A notification the record asked for, before it is addressed to a device.
+#[derive(Clone)]
 struct Notice {
     account: Id,
     actor: Option<String>,
@@ -120,6 +130,12 @@ struct Notice {
     /// The Run whose Hot presence was observed before the SQL snapshot. Terminal
     /// Runs may already be evicted, so absence alone is not a deletion signal.
     run: Option<Id>,
+    /// The Run the notice belongs to, for same-turn suppression; kept even
+    /// after the Run is evicted from Hot state.
+    source_run: Option<Id>,
+    tier: NoticeTier,
+    /// The number of folded T1 notices for an aggregate notification.
+    count: Option<u32>,
 }
 
 #[derive(Serialize)]
@@ -130,6 +146,126 @@ struct Payload<'a> {
     tag: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     actor: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    count: Option<u32>,
+}
+
+fn summon_tag(conversation: Id, thread: Option<Id>) -> String {
+    match thread {
+        Some(thread) => format!("summon:{conversation}:{thread}"),
+        None => format!("summon:{conversation}"),
+    }
+}
+
+fn update_tag(conversation: Id) -> String {
+    format!("update:{conversation}")
+}
+
+/// The T1 storm window state kept by the push follower task.
+#[derive(Default)]
+struct Storm {
+    windows: HashMap<Id, StormWindow>,
+}
+
+struct StormWindow {
+    deadline: tokio::time::Instant,
+    pending: Vec<Notice>,
+}
+
+impl Storm {
+    fn has_window(&self, account: Id) -> bool {
+        self.windows.contains_key(&account)
+    }
+
+    /// Opens the folding window after a first T1 was actually delivered.
+    fn open_window(&mut self, account: Id, now: tokio::time::Instant, window: Duration) {
+        self.windows.insert(
+            account,
+            StormWindow {
+                deadline: now + window,
+                pending: Vec::new(),
+            },
+        );
+    }
+
+    /// Folds a later T1 for an account whose window is open.
+    fn push_pending(&mut self, notice: Notice) {
+        if let Some(window) = self.windows.get_mut(&notice.account) {
+            window.pending.push(notice);
+        }
+    }
+
+    fn next_deadline(&self) -> Option<tokio::time::Instant> {
+        self.windows.values().map(|window| window.deadline).min()
+    }
+
+    fn flush_due(&mut self, now: tokio::time::Instant) -> Vec<(Id, Vec<Notice>)> {
+        let accounts: Vec<Id> = self
+            .windows
+            .iter()
+            .filter(|(_, window)| window.deadline <= now)
+            .map(|(account, _)| *account)
+            .collect();
+        accounts
+            .into_iter()
+            .filter_map(|account| {
+                let window = self.windows.remove(&account)?;
+                (!window.pending.is_empty()).then_some((account, window.pending))
+            })
+            .collect()
+    }
+}
+
+/// Builds one content-free aggregate notice from the T1 notices that arrived
+/// after the first one in the window.
+fn aggregate_notice(account: Id, pending: &[Notice]) -> Option<Notice> {
+    let first = pending.first()?;
+    Some(Notice {
+        account,
+        actor: None,
+        bot: None,
+        conversation: first.conversation,
+        thread: None,
+        scope: NotificationScope::Space,
+        attention: crate::presence::NoticeKind::Waiting,
+        title: "Neha".to_owned(),
+        kind: "summon_aggregate",
+        url: "/?requests=1".to_owned(),
+        tag: "summon:batch".to_owned(),
+        run: None,
+        source_run: None,
+        tier: NoticeTier::T2,
+        count: Some(u32::try_from(pending.len()).unwrap_or(u32::MAX)),
+    })
+}
+
+/// Drops duplicate T1 notices with the same tag (keeping the newest), and
+/// suppresses a T2 Run notice when the same Run already produced a T1 notice
+/// in this batch.
+fn shape_notices(notices: Vec<Notice>) -> Vec<Notice> {
+    let t1_runs: HashSet<Id> = notices
+        .iter()
+        .filter(|notice| notice.tier == NoticeTier::T1)
+        .filter_map(|notice| notice.source_run)
+        .collect();
+    let filtered: Vec<Notice> = notices
+        .into_iter()
+        .filter(|notice| {
+            !(notice.tier == NoticeTier::T2
+                && notice.kind == "finished"
+                && notice.source_run.is_some_and(|run| t1_runs.contains(&run)))
+        })
+        .collect();
+    let mut seen = HashSet::new();
+    let mut shaped = Vec::with_capacity(filtered.len());
+    for notice in filtered.into_iter().rev() {
+        if notice.tier == NoticeTier::T1 && !seen.insert((notice.account, notice.tag.clone())) {
+            continue;
+        }
+        shaped.push(notice);
+    }
+    shaped.reverse();
+    shaped
 }
 
 /// Returns whether a Computer update notification may reach one owner.
@@ -159,6 +295,7 @@ fn computer_update_notice(
         url: "/settings/computers",
         tag: &tag,
         actor: Some(name),
+        count: None,
     })
     .ok()?;
     Some((tag, payload))
@@ -347,6 +484,9 @@ pub(crate) struct Push {
     backoff: Mutex<HashMap<String, Backoff>>,
     /// The last event whose notifications finished, for deterministic tests.
     pub(crate) processed: AtomicU64,
+    /// The T1 storm folding window in milliseconds; 15s in production, a test
+    /// may shorten it to prove folding without sleeping.
+    storm_window_ms: AtomicU64,
     /// Forces account cleanup to fail without touching the stored subscriptions.
     #[cfg(feature = "test-support")]
     pub(crate) fail_account_cleanup: AtomicBool,
@@ -416,6 +556,7 @@ impl Push {
             address_policy: std::sync::RwLock::new(AddressPolicy::from_environment()),
             backoff: Mutex::new(HashMap::new()),
             processed: AtomicU64::new(0),
+            storm_window_ms: AtomicU64::new(15_000),
             #[cfg(feature = "test-support")]
             fail_account_cleanup: AtomicBool::new(false),
         };
@@ -573,6 +714,15 @@ impl Push {
     /// Replaces the address policy this Space enforces, for tests that stand
     /// a loopback fake device beside the Space.
     #[cfg(any(test, feature = "test-support"))]
+    /// Shortens the T1 storm window for a deterministic test.
+    #[cfg(any(test, feature = "test-support"))]
+    pub(crate) fn set_t1_storm_window_for_test(&self, window: Duration) {
+        self.storm_window_ms.store(
+            u64::try_from(window.as_millis()).unwrap_or(u64::MAX),
+            Ordering::Relaxed,
+        );
+    }
+
     pub(crate) fn set_address_policy_for_test(&self, policy: AddressPolicy) {
         *self
             .address_policy
@@ -853,7 +1003,11 @@ impl Push {
         }
         let request = push_request(events);
         let mut projections = PushNotifications::default();
-        if !request.runs.is_empty() || !request.messages.is_empty() || !request.bots.is_empty() {
+        if !request.runs.is_empty()
+            || !request.messages.is_empty()
+            || !request.bots.is_empty()
+            || !request.tasks.is_empty()
+        {
             let runs_before = {
                 let Ok(state) = context.state.read() else {
                     return Vec::new();
@@ -898,7 +1052,7 @@ impl Push {
             .collect::<Vec<_>>();
         notices
             .retain(|notice| !state.notification_muted(notice.account, notice.scope, notice.bot));
-        notices
+        shape_notices(notices)
     }
 
     /// Builds the same notices from a Hot fixture for classification unit tests.
@@ -922,7 +1076,7 @@ impl Push {
             .flat_map(|event| event_notices(event, hot, &projections))
             .collect::<Vec<_>>();
         notices.retain(|notice| !hot.notification_muted(notice.account, notice.scope, notice.bot));
-        notices
+        shape_notices(notices)
     }
 
     /// Addresses one notice to the live sessions of its User.
@@ -956,6 +1110,7 @@ impl Push {
             url: &notice.url,
             tag: &notice.tag,
             actor: notice.actor.as_deref(),
+            count: notice.count,
         })
         .ok()?;
         Some((subscriptions, payload))
@@ -1462,55 +1617,99 @@ fn check_public_addresses(
 pub(crate) fn spawn(context: PushContext, mut cursor: Seq) -> JoinHandle<()> {
     tokio::spawn(async move {
         let mut receiver = context.events.subscribe();
-        catch_up(&context, &mut cursor).await;
+        let mut storm = Storm::default();
+        catch_up(&context, &mut cursor, &mut storm).await;
         loop {
-            match receiver.recv().await {
-                Ok(event) => {
-                    if event.seq <= cursor {
-                        continue;
-                    }
-                    // Publishers append and then broadcast independently, so a
-                    // later sequence may arrive first. Drain the ordered record
-                    // instead of advancing the cursor over the missing event.
-                    if cursor.next() != Some(event.seq) {
-                        catch_up(&context, &mut cursor).await;
-                        continue;
-                    }
-                    let mut batch = vec![event];
-                    let mut recover = false;
-                    while batch.len() < 256 {
-                        match receiver.try_recv() {
-                            Ok(next) if next.seq <= cursor => {}
-                            Ok(next) => {
-                                if batch.last().and_then(|last| last.seq.next()) == Some(next.seq) {
-                                    batch.push(next);
-                                } else {
-                                    // This buffered event stays in the record;
-                                    // catch-up reads it after the contiguous batch.
-                                    recover = true;
-                                    break;
+            let deadline = storm.next_deadline();
+            let timer = async move {
+                match deadline {
+                    Some(deadline) => tokio::time::sleep_until(deadline).await,
+                    None => std::future::pending::<()>().await,
+                }
+            };
+            tokio::select! {
+                message = receiver.recv() => {
+                    match message {
+                        Ok(event) => {
+                            if event.seq <= cursor {
+                                continue;
+                            }
+                            // Publishers append and then broadcast independently, so a
+                            // later sequence may arrive first. Drain the ordered record
+                            // instead of advancing the cursor over the missing event.
+                            if cursor.next() != Some(event.seq) {
+                                catch_up(&context, &mut cursor, &mut storm).await;
+                                continue;
+                            }
+                            let mut batch = vec![event];
+                            let mut recover = false;
+                            while batch.len() < 256 {
+                                match receiver.try_recv() {
+                                    Ok(next) if next.seq <= cursor => {}
+                                    Ok(next) => {
+                                        if batch.last().and_then(|last| last.seq.next()) == Some(next.seq) {
+                                            batch.push(next);
+                                        } else {
+                                            // This buffered event stays in the record;
+                                            // catch-up reads it after the contiguous batch.
+                                            recover = true;
+                                            break;
+                                        }
+                                    }
+                                    Err(TryRecvError::Lagged(_)) => {
+                                        recover = true;
+                                        break;
+                                    }
+                                    Err(TryRecvError::Empty | TryRecvError::Closed) => break,
                                 }
                             }
-                            Err(TryRecvError::Lagged(_)) => {
-                                recover = true;
-                                break;
+                            process_batch(&context, batch, &mut cursor, &mut storm).await;
+                            if recover {
+                                catch_up(&context, &mut cursor, &mut storm).await;
                             }
-                            Err(TryRecvError::Empty | TryRecvError::Closed) => break,
                         }
-                    }
-                    process_batch(&context, batch, &mut cursor).await;
-                    if recover {
-                        catch_up(&context, &mut cursor).await;
+                        Err(RecvError::Lagged(_)) => catch_up(&context, &mut cursor, &mut storm).await,
+                        Err(RecvError::Closed) => break,
                     }
                 }
-                Err(RecvError::Lagged(_)) => catch_up(&context, &mut cursor).await,
-                Err(RecvError::Closed) => break,
+                _ = timer => {
+                    flush_storm(&context, &mut storm).await;
+                }
             }
         }
     })
 }
 
-async fn process_batch(context: &PushContext, events: Vec<Arc<Event>>, cursor: &mut Seq) {
+async fn flush_storm(context: &PushContext, storm: &mut Storm) {
+    for (account, pending) in storm.flush_due(tokio::time::Instant::now()) {
+        let remaining: Vec<Notice> = match context.state.read() {
+            Ok(state) => pending
+                .into_iter()
+                .filter(|notice| {
+                    !state.notification_muted(notice.account, notice.scope, notice.bot)
+                        && state.reads_conversation(notice.conversation, notice.account)
+                        && !context.host.suppresses(
+                            notice.account,
+                            notice.attention,
+                            notice.conversation,
+                            notice.thread,
+                        )
+                })
+                .collect(),
+            Err(_) => continue,
+        };
+        if let Some(notice) = aggregate_notice(account, &remaining) {
+            process_notice(context, &notice).await;
+        }
+    }
+}
+
+async fn process_batch(
+    context: &PushContext,
+    events: Vec<Arc<Event>>,
+    cursor: &mut Seq,
+    storm: &mut Storm,
+) {
     let Some(last) = events.last().map(|event| event.seq) else {
         return;
     };
@@ -1519,8 +1718,22 @@ async fn process_batch(context: &PushContext, events: Vec<Arc<Event>>, cursor: &
     }
     *cursor = last;
     let notices = context.push.notices_batch(context, &events).await;
+    let now = tokio::time::Instant::now();
     for notice in notices {
-        process_notice(context, &notice).await;
+        if notice.tier == NoticeTier::T1 {
+            if storm.has_window(notice.account) {
+                storm.push_pending(notice);
+            } else {
+                let delivered = process_notice(context, &notice).await;
+                if delivered {
+                    let window =
+                        Duration::from_millis(context.push.storm_window_ms.load(Ordering::Relaxed));
+                    storm.open_window(notice.account, now, window);
+                }
+            }
+        } else {
+            process_notice(context, &notice).await;
+        }
     }
     context
         .push
@@ -1528,13 +1741,14 @@ async fn process_batch(context: &PushContext, events: Vec<Arc<Event>>, cursor: &
         .store(last.as_i64() as u64, Ordering::SeqCst);
 }
 
-async fn process_notice(context: &PushContext, notice: &Notice) {
+async fn process_notice(context: &PushContext, notice: &Notice) -> bool {
     // A notice belongs to the sessions that exist now: a revoked browser, a
     // changed password, or a sign-out everywhere stops its device.
     let live = context.host.live_session_ids(notice.account).await;
     let Some((subscriptions, payload)) = context.push.jobs(notice, &live).await else {
-        return;
+        return false;
     };
+    let mut delivered = false;
     // Sends are sequential: two notifications for one Chat must not race and
     // let the older tag replace the newer one, and shutdown must not leave a
     // detached send behind. One slow endpoint delays the next device by at
@@ -1566,6 +1780,7 @@ async fn process_notice(context: &PushContext, notice: &Notice) {
                 let bot_present = notice.bot.is_none_or(|bot| state.bots.contains_key(&bot));
                 let run_present = notice.run.is_none_or(|run| state.runs.contains_key(&run));
                 let allowed = notice.kind == "automation_stopped"
+                    || notice.kind == "summon_aggregate"
                     || (bot_present
                         && run_present
                         && state.reads_conversation(notice.conversation, notice.account)
@@ -1602,7 +1817,7 @@ async fn process_notice(context: &PushContext, notice: &Notice) {
             Readiness::Ready => {}
         }
         match context.push.deliver(&subscription, &payload).await {
-            Delivery::Sent => {}
+            Delivery::Sent => delivered = true,
             Delivery::Gone => context.push.remove(&subscription).await,
             Delivery::CoolingDown { retry_ms } => {
                 let host = endpoint_host(&subscription.endpoint);
@@ -1622,9 +1837,10 @@ async fn process_notice(context: &PushContext, notice: &Notice) {
             }
         }
     }
+    delivered
 }
 
-async fn catch_up(context: &PushContext, cursor: &mut Seq) {
+async fn catch_up(context: &PushContext, cursor: &mut Seq, storm: &mut Storm) {
     let reader = context.store.reader();
     loop {
         let before = *cursor;
@@ -1651,6 +1867,7 @@ async fn catch_up(context: &PushContext, cursor: &mut Seq) {
                 context,
                 page.events.into_iter().map(Arc::new).collect(),
                 cursor,
+                storm,
             )
             .await;
         }
@@ -1670,6 +1887,7 @@ fn event_notices(event: &Event, state: &State, projections: &PushNotifications) 
         EventKind::QuestionRequested => question(event, state, projections),
         EventKind::MessageAdded => mentions(event, state, projections),
         EventKind::TaskStateChanged => task_notice(event, state, projections).into_iter().collect(),
+        EventKind::SummonAdded => summon(event, state, projections),
         EventKind::AutomationStopped => stopped(event, state).into_iter().collect(),
         _ => Vec::new(),
     }
@@ -1722,7 +1940,7 @@ fn push_request(events: &[Arc<Event>]) -> PushNotificationRequest {
             }
             EventKind::MessageAdded => {
                 if let Ok(data) = serde_json::from_value::<MessageAdded>(event.data.clone()) {
-                    if data.mentions.is_empty() {
+                    if data.mentions.is_empty() && !data.all_bots {
                         continue;
                     }
                     messages.insert(data.message);
@@ -1737,6 +1955,12 @@ fn push_request(events: &[Arc<Event>]) -> PushNotificationRequest {
                 }
                 if let Ok(data) = serde_json::from_value::<TaskStateChanged>(event.data.clone()) {
                     tasks.insert(data.task);
+                }
+            }
+            EventKind::SummonAdded => {
+                if let Ok(data) = serde_json::from_value::<SummonAdded>(event.data.clone()) {
+                    bots.insert(data.bot);
+                    tasks.extend(data.tasks);
                 }
             }
             _ => {}
@@ -1785,6 +2009,8 @@ fn projections_from_state(state: &neha_record::state::ReplayState) -> PushNotifi
                 subagent_parent: run.subagent_parent,
                 reply: run.reply,
                 presented_view_card: State::view_presented_view_card(run),
+                background_running: false,
+                deferred_pending: false,
             },
         );
     }
@@ -1853,43 +2079,19 @@ fn finished(event: &Event, state: &State, projections: &PushNotifications) -> Op
     if run.quiet || run.subagent.is_some() {
         return None;
     }
-    // An Automation Run the Hosted Worker queue refused ends quietly: the
-    // platform was busy, so it waits for its next scheduled chance instead of
-    // buzzing the User.
     if run.origin == RunOrigin::Automation
         && data.status == RunStatus::Failed
         && data.error.as_deref() == Some(neha::computer::HOSTED_COMPUTER_BUSY_REFUSAL)
     {
         return None;
     }
-    // A Run that succeeded without posting a reply or presenting a Card ended
-    // silently: the Model chose NO_REPLY (a process wake that only renewed a
-    // watch, an Automation Run with nothing to say, or the automatic wake a
-    // ready Hosted Computer queues), or a handoff Run whose target answers.
-    // Nothing a notification could show was posted, so it must not buzz the
-    // User. The cold push projection carries no `allow_silent` flag and the
-    // Hot Run is already evicted, so the observable silent end — Succeeded
-    // with no reply and no presented Card — is the condition. A Run that must
-    // answer fails on an empty final reply instead of ending this way, so this
-    // never hides a failure.
     let reply = data.reply.or(run.reply);
-    let process_event = run.origin == RunOrigin::ProcessEvent;
     if data.status == RunStatus::Succeeded && reply.is_none() && !run.presented_view_card {
         return None;
     }
-    // A Subagent's finish is the parent's data, not a User-facing event: the
-    // parent's later reply is what reaches the Notification.
-    let kind = match data.status {
-        RunStatus::Succeeded => "finished",
-        RunStatus::Failed => "failed",
-        _ => return None,
-    };
-    // A Task's claim and its bound delivery Runs end here too, but a Task's
-    // owner is notified from its own terminal transition. The Task Root is the
-    // source both kinds use, whichever container holds the Task: a legacy
-    // Group Task Root can address its Bot, and a claim Run may finish before,
-    // or instead of, settling the Task. An ordinary Group delivery names no
-    // binding parent and keeps the Group notice rule.
+    if !matches!(data.status, RunStatus::Succeeded | RunStatus::Failed) {
+        return None;
+    }
     let thread_root = run.thread.or(source.thread).unwrap_or(source.id);
     let task_run = projections.task_threads.contains(&(run.chat, thread_root));
     if task_run
@@ -1901,16 +2103,10 @@ fn finished(event: &Event, state: &State, projections: &PushNotifications) -> Op
     {
         return None;
     }
-    // The container kind decides the route and scope. A Board Thread is not a
-    // Group: it has its own Grants, its own Mutes, and its own link.
     let container = state.container_kind(run.chat)?;
     let account = if run.origin == RunOrigin::Automation {
         state.automation_for_run(run.id)?.creator
-    } else if process_event {
-        // The wake was delivered to the acting User's own Conversation, and
-        // its reply may come long after the anchoring Message. It follows the
-        // Run's acting User instead of that Message's mentions, so a Board
-        // Thread whose root never addressed the Bot still reaches them.
+    } else if run.origin == RunOrigin::ProcessEvent {
         run.acting
     } else if container != ContainerKind::Chat {
         let Author::User(author) = source.author else {
@@ -1928,8 +2124,6 @@ fn finished(event: &Event, state: &State, projections: &PushNotifications) -> Op
         }
         author
     } else {
-        // A Chat has one owner, and its source Message is that owner's. This
-        // keeps the own-event rule without reading the Hot Chat roster.
         if source.author != Author::User(run.acting) || event.acting != Some(run.acting) {
             return None;
         }
@@ -1938,8 +2132,6 @@ fn finished(event: &Event, state: &State, projections: &PushNotifications) -> Op
     if !state.reads_conversation(run.chat, account) {
         return None;
     }
-    // In a Chat, a User whose Bot Access was taken away gets no notice. A Group
-    // or Board notice follows the container Grant instead.
     if container == ContainerKind::Chat {
         state.can_use_bot(run.bot, account)?;
     }
@@ -1955,49 +2147,77 @@ fn finished(event: &Event, state: &State, projections: &PushNotifications) -> Op
             return None;
         }
     }
+    let thread = run.thread.or(source.thread);
     let mut url = format!("/?chat={}", run.chat);
-    if let Some(thread) = run.thread.or(source.thread) {
+    if let Some(thread) = thread {
         url.push_str(&format!("&thread={thread}"));
     }
     if let Some(message) = reply {
         url.push_str(&format!("&message={message}"));
     }
-
+    let failed = data.status == RunStatus::Failed;
+    let tier = if failed {
+        NoticeTier::T1
+    } else if run.origin == RunOrigin::ProcessEvent {
+        // T3a: a succeeded process-event follow-up stays silent.
+        return None;
+    } else if run.origin == RunOrigin::Automation {
+        NoticeTier::T2
+    } else if container == ContainerKind::Chat {
+        // T3a when a background process, deferred wake, or Subagent is still
+        // continuing the conversation.
+        if data.subagents_pending || run.background_running || run.deferred_pending {
+            return None;
+        }
+        NoticeTier::T2
+    } else {
+        // T3a: ordinary Group and Board Run ends stay silent.
+        return None;
+    };
+    let (kind, tag, attention) = if failed {
+        (
+            "failed",
+            summon_tag(run.chat, thread),
+            crate::presence::NoticeKind::Result,
+        )
+    } else {
+        (
+            "finished",
+            update_tag(run.chat),
+            crate::presence::NoticeKind::Result,
+        )
+    };
     Some(Notice {
         account,
         actor: None,
         bot: Some(run.bot),
         conversation: run.chat,
-        thread: run.thread.or(source.thread),
+        thread,
         scope: notice_scope(container, run.chat, run.bot),
-        attention: crate::presence::NoticeKind::Result,
+        attention,
         title,
         kind,
         url,
-        tag: format!("chat-{}", run.chat),
+        tag,
         run: state.runs.contains_key(&run.id).then_some(run.id),
+        source_run: Some(run.id),
+        tier,
+        count: None,
     })
 }
 
-/// A Task's completion or failure addresses its owner.
-///
-/// The Task's terminal `TaskStateChanged` is the settlement fact. A Run may
-/// release its Task and keep working, fail its Task and finish successfully,
-/// or never finish at all when a delivery budget fails the Task, so neither a
-/// Run's own end nor the batch-end Task state proves who settled it.
 fn task_notice(event: &Event, state: &State, projections: &PushNotifications) -> Option<Notice> {
     let data: TaskStateChanged = serde_json::from_value(event.data.clone()).ok()?;
-    let kind = match data.state {
-        TaskState::Completed => "finished",
-        TaskState::Failed => "failed",
-        _ => return None,
-    };
+    // Default Group/Board Task completion is T3a (0 OS notifications).
+    if data.state != TaskState::Failed {
+        return None;
+    }
     let Author::Bot(bot) = event.author else {
         return None;
     };
     let task = projections.tasks.get(&data.task)?;
     let container = state.container_kind(task.group)?;
-    if event.acting != Some(task.owner) || !state.reads_conversation(task.group, task.owner) {
+    if !state.reads_conversation(task.group, task.owner) {
         return None;
     }
     let title = bot_notice_title(
@@ -2015,10 +2235,13 @@ fn task_notice(event: &Event, state: &State, projections: &PushNotifications) ->
         scope: notice_scope(container, task.group, bot),
         attention: crate::presence::NoticeKind::Result,
         title,
-        kind,
+        kind: "failed",
         url: format!("/?chat={}&thread={}", task.group, task.thread),
-        tag: format!("chat-{}", task.group),
+        tag: summon_tag(task.group, Some(task.thread)),
         run: None,
+        source_run: data.run,
+        tier: NoticeTier::T1,
+        count: None,
     })
 }
 
@@ -2136,8 +2359,11 @@ fn waiting_notice_for(
             Some(thread) => format!("/?chat={chat}&thread={thread}&{target}"),
             None => format!("/?chat={chat}&{target}"),
         },
-        tag: format!("chat-{chat}"),
+        tag: summon_tag(chat, thread),
         run: state.runs.contains_key(&run.id).then_some(run.id),
+        source_run: Some(run.id),
+        tier: NoticeTier::T1,
+        count: None,
     })
 }
 
@@ -2215,7 +2441,6 @@ fn stopped(event: &Event, state: &State) -> Option<Notice> {
     };
     Some(Notice {
         account: data.creator,
-        // The Bot may already be deleted; its name is not part of the notice.
         actor: None,
         bot: Some(data.bot),
         conversation: data.conversation,
@@ -2225,12 +2450,95 @@ fn stopped(event: &Event, state: &State) -> Option<Notice> {
         title: "Automation stopped".to_owned(),
         kind: "automation_stopped",
         url,
-        tag: format!("automation-stopped:{}", data.work),
+        tag: summon_tag(data.conversation, None),
         run: None,
+        source_run: None,
+        tier: NoticeTier::T1,
+        count: None,
     })
 }
 
+fn summon(event: &Event, state: &State, projections: &PushNotifications) -> Vec<Notice> {
+    let Ok(data) = serde_json::from_value::<SummonAdded>(event.data.clone()) else {
+        return Vec::new();
+    };
+    let Some(container) = state.container_kind(data.chat) else {
+        return Vec::new();
+    };
+    let Some(bot_name) = projections.bot_names.get(&data.bot) else {
+        return Vec::new();
+    };
+    let title = bot_notice_title(state, container, data.chat, bot_name);
+    let mut recipients: Vec<Id> = if !data.users.is_empty() {
+        data.users.clone()
+    } else if !data.tasks.is_empty() {
+        let mut recipients = Vec::new();
+        for task in &data.tasks {
+            if let Some(view) = projections.tasks.get(task)
+                && !recipients.contains(&view.owner)
+            {
+                recipients.push(view.owner);
+            }
+        }
+        if !recipients.contains(&data.acting) {
+            recipients.push(data.acting);
+        }
+        recipients
+    } else {
+        vec![data.acting]
+    };
+    recipients.sort_unstable();
+    recipients.dedup();
+    let kind = match data.kind {
+        Some(SummonKind::Decision) => "summon_decision",
+        Some(SummonKind::Advice) => "summon_advice",
+        Some(SummonKind::Material) => "summon_material",
+        Some(SummonKind::Review) => "summon_review",
+        None => "summon",
+    };
+    let thread = data.thread;
+    let tag = summon_tag(data.chat, thread);
+    let mut url = format!("/?chat={}", data.chat);
+    if let Some(thread) = thread {
+        url.push_str(&format!("&thread={thread}"));
+    }
+    url.push_str(&format!("&message={}", data.message));
+    recipients
+        .into_iter()
+        .filter_map(|account| {
+            if !state.reads_conversation(data.chat, account) {
+                return None;
+            }
+            if container == ContainerKind::Chat {
+                state.can_use_bot(data.bot, account)?;
+            }
+            Some(Notice {
+                account,
+                actor: None,
+                bot: Some(data.bot),
+                conversation: data.chat,
+                thread,
+                scope: notice_scope(container, data.chat, data.bot),
+                attention: crate::presence::NoticeKind::Address,
+                title: title.clone(),
+                kind,
+                url: url.clone(),
+                tag: tag.clone(),
+                run: None,
+                source_run: Some(data.run),
+                tier: NoticeTier::T1,
+                count: None,
+            })
+        })
+        .collect()
+}
+
 fn mentions(event: &Event, state: &State, projections: &PushNotifications) -> Vec<Notice> {
+    // A Bot's free-text `@` never pushes a User; structured summons are the
+    // only Bot-to-User call. Fail closed on any Bot-authored mention.
+    let Author::User(author) = event.author else {
+        return Vec::new();
+    };
     let Ok(data) = serde_json::from_value::<MessageAdded>(event.data.clone()) else {
         return Vec::new();
     };
@@ -2254,7 +2562,7 @@ fn mentions(event: &Event, state: &State, projections: &PushNotifications) -> Ve
                 .iter()
                 .filter(|user| {
                     group.members.iter().any(
-                        |member| matches!(member.member, neha::record::GroupMemberRef::User { id } if id == **user),
+                        |member| matches!(member.member, GroupMemberRef::User { id } if id == **user),
                     ) || (public && state.users.contains_key(user))
                 })
                 .copied()
@@ -2265,8 +2573,6 @@ fn mentions(event: &Event, state: &State, projections: &PushNotifications) -> Ve
             let Some(board) = state.boards.get(&data.chat) else {
                 return Vec::new();
             };
-            // A Board addresses its Grantees and, on an Everyone Board, every
-            // Space Member. A Bot never inherits Everyone.
             let users = data
                 .mentions
                 .iter()
@@ -2277,7 +2583,6 @@ fn mentions(event: &Event, state: &State, projections: &PushNotifications) -> Ve
                 .collect::<Vec<_>>();
             (users, board.name.clone())
         }
-        // A Chat has no `@` addressing.
         ContainerKind::Chat => return Vec::new(),
     };
     users.sort_unstable();
@@ -2287,47 +2592,115 @@ fn mentions(event: &Event, state: &State, projections: &PushNotifications) -> Ve
         ContainerKind::Board => NotificationScope::Board { board: data.chat },
         ContainerKind::Chat => return Vec::new(),
     };
-    let actor = match event.author {
-        Author::User(user) => state.users.get(&user).map(|user| user.display_name.clone()),
-        Author::Bot(bot) => {
-            let Some(name) = projections.bot_names.get(&bot) else {
-                return Vec::new();
-            };
-            Some(name.clone())
-        }
-    };
-    let bot = match event.author {
-        Author::User(_) => None,
-        Author::Bot(bot) => Some(bot),
-    };
+    let actor = state
+        .users
+        .get(&author)
+        .map(|user| user.display_name.clone());
     let thread = message.thread.filter(|t| {
         container == ContainerKind::Board || message.reply_to.is_some() || *t != message.id
     });
+    let url = match thread {
+        Some(thread) => format!(
+            "/?chat={}&thread={thread}&message={}",
+            data.chat, data.message
+        ),
+        None => format!("/?chat={}&message={}", data.chat, data.message),
+    };
+    let mut all_readers: Vec<Id> = match container {
+        ContainerKind::Group => {
+            let mut readers = state
+                .groups
+                .get(&data.chat)
+                .map(|group| group.grants().user_ids())
+                .unwrap_or_default();
+            if state
+                .groups
+                .get(&data.chat)
+                .is_some_and(|group| group.everyone.is_some())
+            {
+                readers.extend(
+                    state
+                        .users
+                        .keys()
+                        .copied()
+                        .filter(|user| state.reads_conversation(data.chat, *user)),
+                );
+            }
+            readers
+        }
+        ContainerKind::Board => {
+            let mut readers = state
+                .boards
+                .get(&data.chat)
+                .map(|board| board.grants().user_ids())
+                .unwrap_or_default();
+            if state
+                .boards
+                .get(&data.chat)
+                .is_some_and(|board| board.everyone.is_some())
+            {
+                readers.extend(
+                    state
+                        .users
+                        .keys()
+                        .copied()
+                        .filter(|user| state.reads_conversation(data.chat, *user)),
+                );
+            }
+            readers
+        }
+        ContainerKind::Chat => Vec::new(),
+    };
+    all_readers.sort_unstable();
+    all_readers.dedup();
+    let broadcast = data.all_bots
+        || (!users.is_empty()
+            && users.len() > 1
+            && all_readers.iter().all(|user| users.contains(user)));
+    if broadcast {
+        let recipients: Vec<Id> = all_readers
+            .into_iter()
+            .filter(|user| *user != author)
+            .collect();
+        return recipients
+            .into_iter()
+            .map(|account| Notice {
+                account,
+                actor: actor.clone(),
+                bot: None,
+                conversation: data.chat,
+                thread,
+                scope,
+                attention: crate::presence::NoticeKind::Address,
+                title: title.clone(),
+                kind: "announcement",
+                url: url.clone(),
+                tag: update_tag(data.chat),
+                run: None,
+                source_run: None,
+                tier: NoticeTier::T2,
+                count: None,
+            })
+            .collect();
+    }
     users
         .into_iter()
         .map(|account| Notice {
             account,
             actor: actor.clone(),
-            bot,
+            bot: None,
             conversation: data.chat,
             thread,
             scope,
-            // An address is new activity in this Conversation, not a Bot
-            // result: only a lease for this Conversation covers it.
             attention: crate::presence::NoticeKind::Address,
             title: title.clone(),
             kind: "message",
-            url: match thread {
-                Some(thread) => {
-                    format!(
-                        "/?chat={}&thread={thread}&message={}",
-                        data.chat, data.message
-                    )
-                }
-                None => format!("/?chat={}&message={}", data.chat, data.message),
-            },
-            tag: format!("chat-{}", data.chat),
+            url: url.clone(),
+            tag: summon_tag(data.chat, thread),
             run: None,
+            source_run: None,
+            tier: NoticeTier::T1,
+            count: None,
         })
         .collect()
 }

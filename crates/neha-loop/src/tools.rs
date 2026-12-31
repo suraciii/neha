@@ -85,10 +85,10 @@ pub use neha::tool::{
     BROWSER_NAVIGATE, BROWSER_SNAPSHOT, CALL_MCP_TOOL, CANVAS_READ, DELETE_CREDENTIAL,
     DOCUMENT_CONVERT, DOCUMENT_NAMES, DOCUMENT_RECALCULATE, DOCUMENT_RENDER, EDIT_FILE, FORGET,
     GROUP_READ, GROUP_SEARCH, LIBRARY_SEARCH, LIST_CREDENTIALS, LIST_FILES, LIST_MEMORIES,
-    LOAD_TOOLS, PLAN, PROCESS_LIST, PROCESS_READ, PROCESS_START, PROCESS_STOP, PROCESS_WRITE,
-    READ_FILE, READ_HISTORY, REMEMBER, REQUEST_CONTROL, REQUEST_CREDENTIAL, RUN_SKILL_SCRIPT,
-    SCHEDULE_WAKE, SCREEN_ACT, SCREEN_NAMES, SCREENSHOT, SEARCH_HISTORY, SHELL, SKILL,
-    SUBAGENT_LIST, SUBAGENT_NAMES, SUBAGENT_SEND, SUBAGENT_SPAWN, SUBAGENT_STOP, TASK_LIST,
+    LOAD_TOOLS, PING_USER, PLAN, PROCESS_LIST, PROCESS_READ, PROCESS_START, PROCESS_STOP,
+    PROCESS_WRITE, READ_FILE, READ_HISTORY, REMEMBER, REQUEST_CONTROL, REQUEST_CREDENTIAL,
+    RUN_SKILL_SCRIPT, SCHEDULE_WAKE, SCREEN_ACT, SCREEN_NAMES, SCREENSHOT, SEARCH_HISTORY, SHELL,
+    SKILL, SUBAGENT_LIST, SUBAGENT_NAMES, SUBAGENT_SEND, SUBAGENT_SPAWN, SUBAGENT_STOP, TASK_LIST,
     WEB_FETCH, WEB_SEARCH, WRITE_FILE, clears_observation, is_browser, is_document,
     is_document_convert, is_document_recalculate, is_document_render, is_screen, is_subagent,
     observes_screen, observes_screen_result,
@@ -164,7 +164,7 @@ pub const MAX_TRANSFER_FILE_BYTES: usize = 16 * 1024 * 1024;
 use self::automation::{AutomationArguments, AutomationCreateArguments};
 use self::memory::{
     canvas_edit, canvas_read, forget, group_read, group_search, library_search, list, memory_specs,
-    plan, read_history, remember, search_history,
+    ping_user, plan, read_history, remember, search_history,
 };
 use self::process::{process_call, process_specs};
 #[cfg(test)]
@@ -207,7 +207,7 @@ pub fn browser_specs() -> Vec<ToolSpec> {
 /// `load_tools`. The retired application tool names live in
 /// [`LEGACY_APP_NAMES`] and are included by [`is_builtin`] for historical
 /// replay without taking slots in this current vocabulary.
-pub const NAMES: [&str; 101] = [
+pub const NAMES: [&str; 102] = [
     SHELL,
     READ_FILE,
     WRITE_FILE,
@@ -234,6 +234,7 @@ pub const NAMES: [&str; 101] = [
     CANVAS_READ,
     CANVAS_EDIT,
     LIBRARY_SEARCH,
+    PING_USER,
     PLAN,
     SCHEDULE_WAKE,
     ASK_USER,
@@ -318,8 +319,8 @@ pub const NAMES: [&str; 101] = [
 #[must_use]
 pub fn offered_to_subagent(name: &str) -> bool {
     match name {
-        ASK_USER | HANDOFF_TO_BOT | REQUEST_CONTROL | PRESENT_CARD | PRESENT_WIDGET | REMEMBER
-        | FORGET | SCHEDULE_WAKE | REQUEST_CREDENTIAL | CANVAS_EDIT => false,
+        ASK_USER | PING_USER | HANDOFF_TO_BOT | REQUEST_CONTROL | PRESENT_CARD | PRESENT_WIDGET
+        | REMEMBER | FORGET | SCHEDULE_WAKE | REQUEST_CREDENTIAL | CANVAS_EDIT => false,
         _ => {
             !is_screen(name)
                 && !is_automation(name)
@@ -346,7 +347,7 @@ pub fn is_task(name: &str) -> bool {
 }
 
 /// The Record tools, which the loop answers itself without a Computer action.
-pub const RECORD_NAMES: [&str; 10] = [
+pub const RECORD_NAMES: [&str; 11] = [
     REMEMBER,
     FORGET,
     LIST_MEMORIES,
@@ -357,6 +358,7 @@ pub const RECORD_NAMES: [&str; 10] = [
     CANVAS_READ,
     CANVAS_EDIT,
     LIBRARY_SEARCH,
+    PING_USER,
 ];
 
 /// Returns whether a tool name is one the loop declares itself.
@@ -1824,6 +1826,7 @@ pub fn parse(name: &str, arguments: &str) -> Result<Call, String> {
         GROUP_READ => Ok(Call::Memory(group_read(arguments)?)),
         GROUP_SEARCH => Ok(Call::Memory(group_search(arguments)?)),
         LIBRARY_SEARCH => Ok(Call::Memory(library_search(arguments)?)),
+        PING_USER => Ok(Call::Memory(ping_user(arguments)?)),
         CANVAS_READ => Ok(Call::Memory(canvas_read(arguments)?)),
         CANVAS_EDIT => Ok(Call::Memory(canvas_edit(arguments)?)),
         PLAN => Ok(Call::Plan(plan(arguments)?)),

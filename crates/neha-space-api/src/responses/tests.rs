@@ -693,6 +693,10 @@ fn every_command_variant_has_a_declared_result() {
                 result_type("attention_list").expect("the map answers attention_list");
                 "attention_list"
             }
+            CommandCall::SummonDismiss { .. } => {
+                result_type("summon_dismiss").expect("the map answers summon_dismiss");
+                "summon_dismiss"
+            }
             CommandCall::ChatSuggestions { .. } => {
                 result_type("chat_suggestions").expect("the map answers chat_suggestions");
                 "chat_suggestions"
@@ -1013,6 +1017,10 @@ fn every_command_variant_has_a_declared_result() {
         (&CommandCall::GroupList, "group_list"),
         (&CommandCall::BoardList { archived: false }, "board_list"),
         (&CommandCall::AttentionList, "attention_list"),
+        (
+            &CommandCall::SummonDismiss { summon: Id::new() },
+            "summon_dismiss",
+        ),
         (
             &CommandCall::DigestSnapshot { locale: None },
             "digest_snapshot",
@@ -1607,7 +1615,7 @@ fn a_bot_template_result_reads_its_recorded_wire_shape() {
 fn result_map_pins_the_command_variant_count() {
     assert_eq!(
         commands().len(),
-        237,
+        238,
         "the result map and the CommandCall variants disagree; update this pin with the next variant"
     );
 }

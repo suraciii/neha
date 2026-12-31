@@ -467,7 +467,10 @@ async fn space_attention_endpoint_requires_auth_dedups_bots_respects_mutes_and_o
         .json()
         .await
         .unwrap();
-    assert_eq!(empty, json!({"waiting_bots": 0, "items": []}));
+    assert_eq!(
+        empty,
+        json!({"waiting_bots": 0, "waiting_requests": 0, "items": []})
+    );
 
     // Create two waits for the SAME Bot (Scout) — a Question in Scout's Chat
     // and an Approval in a Group — plus a Vault request for a SECOND Bot (Pilot).
@@ -524,6 +527,7 @@ async fn space_attention_endpoint_requires_auth_dedups_bots_respects_mutes_and_o
 
     let body: Value = serde_json::from_str(&raw_text).unwrap();
     assert_eq!(body["waiting_bots"], 2);
+    assert_eq!(body["waiting_requests"], 3);
     let items = body["items"].as_array().unwrap();
     assert_eq!(items.len(), 3);
     // Verify exact minimal schema on every item.
@@ -587,6 +591,7 @@ async fn space_attention_endpoint_requires_auth_dedups_bots_respects_mutes_and_o
         .await
         .unwrap();
     assert_eq!(after_group_mute["waiting_bots"], 2);
+    assert_eq!(after_group_mute["waiting_requests"], 2);
     assert_eq!(after_group_mute["items"][0]["muted"], false);
     assert_eq!(after_group_mute["items"][1]["muted"], true);
     assert_eq!(after_group_mute["items"][2]["muted"], false);
@@ -620,9 +625,120 @@ async fn space_attention_endpoint_requires_auth_dedups_bots_respects_mutes_and_o
             .all(|item| item["muted"] == true),
         "Space-wide mute must mark every item muted: {after_space_mute}"
     );
+    assert_eq!(after_space_mute["waiting_requests"], 0);
 
     device.close(None).await.unwrap();
     mute_socket.close(None).await.unwrap();
+    owner.close(None).await.unwrap();
+    provider_task.abort();
+    running.shutdown().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn attention_lists_soft_summons_auto_dismisses_on_reply_and_dismisses_idempotently() {
+    let (_dir, running, invite) = running().await;
+    let (mut owner, _owner_token) = admin(&running, &invite).await;
+    let (base, provider_task, _recorded) = scripted_provider_recording(vec![
+        tool(
+            "ping_user",
+            json!({"kind": "decision", "reason": "Choose the deploy window"}),
+        ),
+        text("I need your decision."),
+        text("Acknowledged."),
+        tool(
+            "ping_user",
+            json!({"kind": "material", "reason": "Send the manifest"}),
+        ),
+        text("Please send the manifest."),
+    ])
+    .await;
+    command(&mut owner, Id::new(), provider_add(base)).await;
+    let (computer, machine) = paired_computer(&mut owner, &running).await;
+    let created = command(&mut owner, Id::new(), add_bot("Scout", Some(computer))).await;
+    let bot = id_of(&created["bot"]["id"]);
+    let chat = id_of(&created["chat"]["id"]);
+    let mut device = screen_daemon(&running, &machine, computer).await;
+    wait_online(&mut owner, computer).await;
+
+    // 1. A `ping_user` call attaches a soft summon to the final Message.
+    let run = run_of(&submit(&mut owner, chat, "plan the deploy", None).await);
+    let finished = wait_run(&mut owner, run).await;
+    assert_eq!(finished["status"], "succeeded");
+    let listed = command(&mut owner, Id::new(), CommandCall::AttentionList).await;
+    assert_eq!(listed["waiting_requests"], 1);
+    let summons = listed["summons"].as_array().expect("the summons list");
+    assert_eq!(summons.len(), 1);
+    let first = &summons[0];
+    assert_eq!(first["kind"], "decision");
+    assert_eq!(first["reason"], "Choose the deploy window");
+    assert_eq!(first["conversation"], json!(chat));
+    assert_eq!(first["conversation_kind"], "chat");
+    assert_eq!(first["bot"], json!(bot));
+    let owner_id = id_of(&first["waiting_on"]);
+    assert_eq!(first["users"], json!([owner_id]));
+    assert_eq!(first["message"], finished["reply"]);
+
+    // 2. A later User reply in the same Conversation auto-dismisses it.
+    let run = run_of(&submit(&mut owner, chat, "morning", None).await);
+    let finished = wait_run(&mut owner, run).await;
+    assert_eq!(finished["status"], "succeeded");
+    let listed = command(&mut owner, Id::new(), CommandCall::AttentionList).await;
+    assert_eq!(
+        listed
+            .get("waiting_requests")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        0
+    );
+    assert!(
+        listed
+            .get("summons")
+            .and_then(Value::as_array)
+            .is_none_or(Vec::is_empty),
+        "a User reply settles the soft summon"
+    );
+
+    // 3. Another summon can be dismissed manually; replaying the same command
+    // identity returns the same answer and writes no second dismissal.
+    let run = run_of(&submit(&mut owner, chat, "prepare release", None).await);
+    let finished = wait_run(&mut owner, run).await;
+    assert_eq!(finished["status"], "succeeded");
+    let listed = command(&mut owner, Id::new(), CommandCall::AttentionList).await;
+    let summons = listed["summons"].as_array().expect("the summons list");
+    assert_eq!(summons.len(), 1);
+    assert_eq!(summons[0]["kind"], "material");
+    let summon = id_of(&summons[0]["summon"]);
+    let command_id = Id::new();
+    let first = command(
+        &mut owner,
+        command_id,
+        CommandCall::SummonDismiss { summon },
+    )
+    .await;
+    assert_eq!(first, json!({"dismissed": summon}));
+    let replay = command(
+        &mut owner,
+        command_id,
+        CommandCall::SummonDismiss { summon },
+    )
+    .await;
+    assert_eq!(replay, first);
+    let listed = command(&mut owner, Id::new(), CommandCall::AttentionList).await;
+    assert_eq!(
+        listed
+            .get("waiting_requests")
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+        0
+    );
+    assert!(
+        listed
+            .get("summons")
+            .and_then(Value::as_array)
+            .is_none_or(Vec::is_empty)
+    );
+
+    device.close(None).await.unwrap();
     owner.close(None).await.unwrap();
     provider_task.abort();
     running.shutdown().await;

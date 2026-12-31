@@ -4,11 +4,14 @@
 
 use neha::id::Id;
 use neha::memory::{MemoryKind, MemoryScope};
-use neha::record::{MAX_GROUP_CANVAS_BYTES, PlanEntry, PlanState};
+use neha::record::{
+    MAX_GROUP_CANVAS_BYTES, MAX_SUMMON_REASON_CHARS, MAX_SUMMON_TARGETS, PlanEntry, PlanState,
+    SummonKind, validate_summon_reason,
+};
 use neha::seq::Seq;
 use neha::time::Timestamp;
 use neha::tool::{
-    CANVAS_READ, FORGET, GROUP_READ, GROUP_SEARCH, LIBRARY_SEARCH, LIST_MEMORIES, PLAN,
+    CANVAS_READ, FORGET, GROUP_READ, GROUP_SEARCH, LIBRARY_SEARCH, LIST_MEMORIES, PING_USER, PLAN,
     READ_HISTORY, REMEMBER, SEARCH_HISTORY,
 };
 use serde::Deserialize;
@@ -73,6 +76,15 @@ pub enum MemoryCall {
     },
     /// Edit a Group's shared Markdown Canvas under its revision.
     CanvasEdit(CanvasEditCall),
+    /// Attach a soft summon to the final Message of this Run.
+    PingUser {
+        /// What the User is asked to do.
+        kind: SummonKind,
+        /// A short reason shown only in the app.
+        reason: String,
+        /// Explicit target Users; empty targets the acting User.
+        users: Vec<Id>,
+    },
 }
 
 /// The most words one `search_history` call matches.
@@ -595,6 +607,38 @@ pub(super) fn memory_specs() -> Vec<ToolSpec> {
             }),
         },
         ToolSpec {
+            name: PING_USER.to_owned(),
+            description: "Ask the acting User, or named Users here, to decide, advise, supply \
+                          non-secret material, or review when you finish. Attach to the final \
+                          Message instead of a free-text @mention; never include secrets or use \
+                          for routine updates."
+                .to_owned(),
+            parameters: json!({
+                "type": "object",
+                "properties": {
+                    "kind": {
+                        "type": "string",
+                        "enum": ["decision", "advice", "material", "review"],
+                        "description": "What you need from the User."
+                    },
+                    "reason": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": MAX_SUMMON_REASON_CHARS,
+                        "description": "A short reason shown in the app, never in an OS notification."
+                    },
+                    "users": {
+                        "type": "array",
+                        "maxItems": MAX_SUMMON_TARGETS,
+                        "items": {"type": "string", "format": "uuid"},
+                        "description": "Users to summon in this Group or Board; omit for the acting User."
+                    }
+                },
+                "required": ["kind", "reason"],
+                "additionalProperties": false
+            }),
+        },
+        ToolSpec {
             name: PLAN.to_owned(),
             description: "Set the plan for this request: the flat list of lines the Bot will \
                           work through, oldest first. Every call replaces the whole list, and \
@@ -1104,6 +1148,39 @@ struct CanvasReadArguments {
     group: Option<Id>,
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PingUserArguments {
+    kind: SummonKind,
+    reason: String,
+    #[serde(default)]
+    users: Vec<Id>,
+}
+
+/// Turns one raw `ping_user` call into what it asks for.
+pub(super) fn ping_user(arguments: &str) -> Result<MemoryCall, String> {
+    let arguments: PingUserArguments =
+        serde_json::from_str(arguments).map_err(|error| error.to_string())?;
+    let reason = arguments.reason.trim().to_owned();
+    validate_summon_reason(&reason).map_err(|error| error.to_string())?;
+    if arguments.users.len() > MAX_SUMMON_TARGETS {
+        return Err(format!(
+            "ping_user names at most {MAX_SUMMON_TARGETS} Users"
+        ));
+    }
+    let mut users = Vec::with_capacity(arguments.users.len());
+    for user in arguments.users {
+        if !users.contains(&user) {
+            users.push(user);
+        }
+    }
+    Ok(MemoryCall::PingUser {
+        kind: arguments.kind,
+        reason,
+        users,
+    })
+}
+
 #[cfg(test)]
 mod library_tests {
     use neha::id::Id;
@@ -1338,6 +1415,58 @@ mod library_tests {
             update.parameters["properties"]["trigger"]["oneOf"][0]["properties"]["workdays"]["properties"]
                 ["calendar"]["const"],
             "CN"
+        );
+    }
+
+    #[test]
+    fn ping_user_is_strict_bounded_and_not_offered_to_subagents() {
+        use neha::record::SummonKind;
+        use neha::tool::PING_USER;
+
+        let spec = specs()
+            .into_iter()
+            .find(|spec| spec.name == PING_USER)
+            .expect("the ping_user schema");
+        assert_eq!(spec.parameters["additionalProperties"], false);
+        assert!(
+            !super::super::offered_to_subagent(PING_USER),
+            "a Subagent cannot summon Users"
+        );
+        let user = Id::new();
+        let call = parse(
+            PING_USER,
+            &json!({
+                "kind": "decision",
+                "reason": "  Pick a window  ",
+                "users": [user, user],
+            })
+            .to_string(),
+        )
+        .expect("a valid ping_user call");
+        assert_eq!(
+            call,
+            Call::Memory(MemoryCall::PingUser {
+                kind: SummonKind::Decision,
+                reason: "Pick a window".to_owned(),
+                users: vec![user],
+            })
+        );
+        for bad in [
+            json!({"kind": "advice", "reason": "x".repeat(81)}),
+            json!({"kind": "advice", "reason": "bad\nreason"}),
+            json!({"kind": "advice", "reason": "   "}),
+            json!({"kind": "advice", "reason": "ok", "extra": true}),
+            json!({"kind": "unknown", "reason": "ok"}),
+        ] {
+            assert!(parse(PING_USER, &bad.to_string()).is_err(), "{bad}");
+        }
+        let too_many: Vec<Id> = (0..65).map(|_| Id::new()).collect();
+        assert!(
+            parse(
+                PING_USER,
+                &json!({"kind": "advice", "reason": "ok", "users": too_many}).to_string()
+            )
+            .is_err()
         );
     }
 }

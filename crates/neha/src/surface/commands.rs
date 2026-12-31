@@ -1066,6 +1066,11 @@ pub enum CommandCall {
     /// request, or screen takeover request leaves the list as soon as the
     /// record settles it.
     AttentionList,
+    /// Dismisses one active soft summon or blocked Task for the caller.
+    SummonDismiss {
+        /// The summon or blocked Task identifier from `attention_list`.
+        summon: Id,
+    },
     /// Suggests three starting prompts for an empty Chat with one Bot.
     ///
     /// The answer is read-only: it records no Event, and when no Model can

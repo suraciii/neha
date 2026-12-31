@@ -451,6 +451,10 @@ pub struct PushRun {
     pub reply: Option<Id>,
     /// Whether this Run successfully presented at least one declarative `view` Card.
     pub presented_view_card: bool,
+    /// Whether the Run's Conversation/Thread has a running background process.
+    pub background_running: bool,
+    /// Whether the Run's Conversation/Thread has a pending deferred wake.
+    pub deferred_pending: bool,
 }
 
 /// The Message fields needed for audience and deep-link decisions.

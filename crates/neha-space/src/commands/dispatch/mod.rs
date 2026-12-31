@@ -287,6 +287,7 @@ impl RouteCommand for CommandCall {
             | CommandCall::PluginEnable { .. }
             | CommandCall::PluginDisable { .. } => Routed::Plugins(self),
             CommandCall::AttentionList
+            | CommandCall::SummonDismiss { .. }
             | CommandCall::ChatSuggestions { .. }
             | CommandCall::DigestSnapshot { .. }
             | CommandCall::DigestAck { .. } => Routed::Attention(self),
@@ -488,6 +489,8 @@ pub(super) async fn dispatch(route: Route<'_>, routed: Routed) -> Result<Outcome
             Box::pin(attention::dispatch(
                 &context.attention_env(),
                 account,
+                command_id,
+                fingerprint,
                 command,
             ))
             .await
@@ -555,6 +558,7 @@ mod tests {
         ("approval_exception_toggle", "approvals"),
         ("approval_list", "approvals"),
         ("attention_list", "attention"),
+        ("summon_dismiss", "attention"),
         ("automation_create", "automation"),
         ("automation_history", "automation"),
         ("automation_list", "automation"),

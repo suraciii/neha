@@ -475,7 +475,19 @@ pub async fn finish_recovered_final(
         .read()
         .map_err(|_| BotError::internal("state lock"))?
         .finished_usage(run.id, Some(usage));
-    let (text, silent) = settle_completion(state, run.id, run.allow_silent, text, succeeded)?;
+    let summon = if succeeded && run.subagent.is_none() {
+        pending_summon_from_state(state, run.id, run.acting)?
+    } else {
+        None
+    };
+    let (text, silent) = settle_completion(
+        state,
+        run.id,
+        run.allow_silent,
+        text,
+        succeeded,
+        summon.as_ref().map(|summon| summon.reason.as_str()),
+    )?;
     let silent = silent || run.subagent.is_some();
     let reply = if silent {
         None
@@ -488,6 +500,17 @@ pub async fn finish_recovered_final(
     let mut drafts = Vec::new();
     if !silent {
         drafts.push(reply.expect("a non-silent completion has a Message").1);
+    }
+    if let (Some(summon), Some(message)) = (summon.as_ref(), message) {
+        drafts.push(summon_draft(
+            run.id,
+            run.chat,
+            run.thread_id,
+            run.bot,
+            run.acting,
+            message,
+            summon,
+        )?);
     }
     // An active claim waits for the Subagents its bound Run spawned. The answer
     // is decided once, here under the Bot's gate, because only the host can see
@@ -747,8 +770,19 @@ where
     }
     // A Subagent never writes to the Chat: its answer is the parent's data,
     // and the parent decides what the User sees.
-    let (text, silent) =
-        settle_completion(state, pending.run, pending.allow_silent, text, succeeded)?;
+    let summon = if succeeded && pending.subagent.is_none() {
+        pending_summon_from_state(state, pending.run, pending.acting)?
+    } else {
+        None
+    };
+    let (text, silent) = settle_completion(
+        state,
+        pending.run,
+        pending.allow_silent,
+        text,
+        succeeded,
+        summon.as_ref().map(|summon| summon.reason.as_str()),
+    )?;
     let silent = silent || pending.subagent.is_some();
     // An active claim waits for the Subagents its bound Run spawned; only the
     // natural end of the Run decides that once under the Bot's gate, and the
@@ -770,6 +804,7 @@ where
         subagents_pending,
         error_code,
         error,
+        summon.as_ref(),
     )?;
     let completion = BotError::append(
         store,
@@ -825,12 +860,16 @@ fn settle_completion(
     allow_silent: bool,
     text: String,
     succeeded: bool,
+    summon_reason: Option<&str>,
 ) -> Result<(String, bool), BotError> {
     if !succeeded {
         return Ok((text, false));
     }
     let state = state.read().map_err(|_| BotError::internal("state lock"))?;
     if state.run_handed_off_without_later_steer(run) {
+        if let Some(reason) = summon_reason {
+            return Ok((reason.to_owned(), false));
+        }
         return Ok((String::new(), true));
     }
     let may_end_silently = state.run_may_end_silently_with(run, allow_silent);
@@ -839,6 +878,9 @@ fn settle_completion(
     // recovery already fail non-silent empty/sentinel replies cleanly; this is
     // the final settlement floor so literal `NO_REPLY` never leaks into Chat.
     if text.trim().is_empty() {
+        if let Some(reason) = summon_reason {
+            return Ok((reason.to_owned(), false));
+        }
         if may_end_silently {
             return Ok((String::new(), true));
         }
@@ -847,12 +889,170 @@ fn settle_completion(
         ));
     }
     match neha_loop::silent::classify_final_reply(&text, may_end_silently) {
-        neha_loop::silent::FinalReply::Silent => Ok((String::new(), true)),
+        neha_loop::silent::FinalReply::Silent => {
+            if let Some(reason) = summon_reason {
+                Ok((reason.to_owned(), false))
+            } else {
+                Ok((String::new(), true))
+            }
+        }
         neha_loop::silent::FinalReply::Prose(text) => Ok((text, false)),
-        neha_loop::silent::FinalReply::Sentinel(_) => Err(BotError::invalid_argument(
-            "the Model returned an empty reply",
-        )),
+        neha_loop::silent::FinalReply::Sentinel(_) => {
+            if let Some(reason) = summon_reason {
+                Ok((reason.to_owned(), false))
+            } else {
+                Err(BotError::invalid_argument(
+                    "the Model returned an empty reply",
+                ))
+            }
+        }
     }
+}
+
+/// The soft summon a successful completion attaches to its final Message.
+struct PendingSummon {
+    kind: Option<neha::record::SummonKind>,
+    reason: String,
+    users: Vec<Id>,
+    tasks: Vec<Id>,
+}
+
+pub(crate) const PING_USER_REFUSAL_PREFIX: &str = "ping_user refused:";
+
+/// Rebuilds the summon this Run asked for from its recorded replies and
+/// Actions, so a live completion and a recovered completion emit the same
+/// SummonAdded event.
+fn pending_summon_from_state(
+    state: neha_record::state::StateRef<'_>,
+    run: Id,
+    acting: Id,
+) -> Result<Option<PendingSummon>, BotError> {
+    let state = state.read().map_err(|_| BotError::internal("state lock"))?;
+    let run_view = state
+        .runs
+        .get(&run)
+        .ok_or_else(|| BotError::internal("the Run is missing"))?;
+    let mut kind = None;
+    let mut reason = String::new();
+    let mut users: Vec<Id> = Vec::new();
+    if let Some(replies) = state.replies.get(&run) {
+        for reply in replies {
+            for call in &reply.calls {
+                if call.tool != neha_loop::tools::PING_USER || call.refused.is_some() {
+                    continue;
+                }
+                let Ok(neha_loop::tools::Call::Memory(neha_loop::tools::MemoryCall::PingUser {
+                    kind: requested_kind,
+                    reason: requested_reason,
+                    users: requested_users,
+                })) = neha_loop::tools::parse(&call.tool, &call.arguments.to_string())
+                else {
+                    continue;
+                };
+                let Some(answer) = state.memory_answer(run, reply.step, &call.call) else {
+                    continue;
+                };
+                if answer.starts_with(PING_USER_REFUSAL_PREFIX) {
+                    continue;
+                }
+                kind = Some(requested_kind);
+                reason = requested_reason;
+                for user in requested_users {
+                    if !users.contains(&user) {
+                        users.push(user);
+                    }
+                }
+            }
+        }
+    }
+    let mut blocked: Vec<(Id, String)> = Vec::new();
+    for action in &run_view.actions {
+        if action.tool != neha_loop::tools::TASK_SET_STATE
+            || action.status != neha::record::ActionStatus::Succeeded
+            || action.truncated
+        {
+            continue;
+        }
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(&action.output) else {
+            continue;
+        };
+        let Some(task) = value
+            .get("task")
+            .and_then(serde_json::Value::as_str)
+            .and_then(|text| text.parse::<Id>().ok())
+        else {
+            continue;
+        };
+        let Some(next) = value.get("state").and_then(serde_json::Value::as_str) else {
+            continue;
+        };
+        if next == "blocked" {
+            let blocked_reason = action
+                .arguments
+                .get("reason")
+                .and_then(serde_json::Value::as_str)
+                .map(str::trim)
+                .filter(|text| !text.is_empty())
+                .map(|text| {
+                    text.chars()
+                        .take(neha::record::MAX_SUMMON_REASON_CHARS)
+                        .collect::<String>()
+                })
+                .unwrap_or_else(|| "Waiting for your reply.".to_owned());
+            if let Some((_, existing)) = blocked.iter_mut().find(|(id, _)| *id == task) {
+                *existing = blocked_reason;
+            } else {
+                blocked.push((task, blocked_reason));
+            }
+        } else {
+            blocked.retain(|(id, _)| *id != task);
+        }
+    }
+    if kind.is_none() && blocked.is_empty() {
+        return Ok(None);
+    }
+    if reason.is_empty() {
+        reason = blocked
+            .first()
+            .map(|(_, value)| value.clone())
+            .unwrap_or_else(|| "Waiting for your reply.".to_owned());
+    }
+    if kind.is_some() && users.is_empty() {
+        users.push(acting);
+    }
+    let tasks = blocked.into_iter().map(|(task, _)| task).collect();
+    Ok(Some(PendingSummon {
+        kind,
+        reason,
+        users,
+        tasks,
+    }))
+}
+
+fn summon_draft(
+    run: Id,
+    chat: Id,
+    thread: Option<Id>,
+    bot: Id,
+    acting: Id,
+    message: Id,
+    summon: &PendingSummon,
+) -> Result<EventDraft, BotError> {
+    let data = neha::record::SummonAdded {
+        summon: Id::new(),
+        message,
+        chat,
+        thread,
+        bot,
+        run,
+        acting,
+        kind: summon.kind,
+        reason: summon.reason.clone(),
+        users: summon.users.clone(),
+        tasks: summon.tasks.clone(),
+    };
+    let data = serde_json::to_value(data).map_err(|error| BotError::internal(error.to_string()))?;
+    Ok(EventDraft::new(EventKind::SummonAdded, Author::Bot(bot), data).acting(acting))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -868,6 +1068,7 @@ fn completion_drafts(
     subagents_pending: bool,
     error_code: Option<RunFailureCode>,
     error: Option<String>,
+    summon: Option<&PendingSummon>,
 ) -> Result<Vec<EventDraft>, BotError> {
     let usage = state
         .read()
@@ -894,6 +1095,17 @@ fn completion_drafts(
     let mut drafts = Vec::new();
     if !silent {
         drafts.push(reply.expect("a non-silent completion has a Message").1);
+    }
+    if let (Some(summon), Some(message)) = (summon, reply_id) {
+        drafts.push(summon_draft(
+            pending.run,
+            pending.chat.id(),
+            pending.thread_id,
+            pending.bot.id,
+            pending.acting,
+            message,
+            summon,
+        )?);
     }
     // A Run that ends in failure leaves no child lane of its Board Task
     drafts.push(crate::run::finish_run_with_code(
@@ -929,6 +1141,8 @@ fn final_message_draft(
         let is_automation =
             viewed.is_some_and(|run| run.origin == neha::record::RunOrigin::Automation);
         // Board replies address the Thread's members just like Group replies.
+        // The push layer fail-closes on Bot-authored mentions: free-text `@`
+        // never triggers a human notification; structured `ping_user` does.
         let mentions = if neha_record::state::StateAccess::is_threaded_container(&*state, chat)
             && !is_automation
         {
@@ -3231,7 +3445,7 @@ mod tests {
         );
         state.runs.insert(run, view);
         let shared = shared_state(state);
-        let error = settle_completion(&shared, run, true, String::new(), true)
+        let error = settle_completion(&shared, run, true, String::new(), true, None)
             .expect_err("a run that acted cannot end silently on nothing");
         assert!(
             error.to_string().contains("empty reply"),
@@ -3246,7 +3460,7 @@ mod tests {
         state.runs.insert(run, run_view(run));
         let shared = shared_state(state);
         assert_eq!(
-            settle_completion(&shared, run, true, String::new(), true).unwrap(),
+            settle_completion(&shared, run, true, String::new(), true, None).unwrap(),
             (String::new(), true)
         );
     }
@@ -3276,14 +3490,14 @@ mod tests {
         // Automation checks with shell or browser tools; `NO_REPLY` ends the
         // Run quietly instead of posting the sentinel into the Chat.
         assert_eq!(
-            settle_completion(&shared, run, true, "NO_REPLY".to_owned(), true).unwrap(),
+            settle_completion(&shared, run, true, "NO_REPLY".to_owned(), true, None).unwrap(),
             (String::new(), true)
         );
         // An addressed Run must answer; literal `NO_REPLY` is rejected rather
         // than posted into the Chat.
         shared.write().unwrap().addressed_by_steer_runs.insert(run);
         assert!(
-            settle_completion(&shared, run, true, "NO_REPLY".to_owned(), true).is_err(),
+            settle_completion(&shared, run, true, "NO_REPLY".to_owned(), true, None).is_err(),
             "literal NO_REPLY must never be settled as a User-visible message"
         );
     }
@@ -3315,12 +3529,12 @@ mod tests {
             let shared = shared_state(state);
 
             assert_eq!(
-                settle_completion(&shared, run, true, "NO_REPLY".to_owned(), true).unwrap(),
+                settle_completion(&shared, run, true, "NO_REPLY".to_owned(), true, None).unwrap(),
                 (String::new(), true)
             );
             shared.write().unwrap().addressed_by_steer_runs.insert(run);
             assert!(
-                settle_completion(&shared, run, true, "NO_REPLY".to_owned(), true).is_err(),
+                settle_completion(&shared, run, true, "NO_REPLY".to_owned(), true, None).is_err(),
                 "addressed {origin:?} must not publish literal NO_REPLY"
             );
         }
@@ -3347,7 +3561,7 @@ mod tests {
         state.runs.insert(run, view);
         let shared = shared_state(state);
         assert!(
-            settle_completion(&shared, run, true, "NO_REPLY".to_owned(), true).is_err(),
+            settle_completion(&shared, run, true, "NO_REPLY".to_owned(), true, None).is_err(),
             "literal NO_REPLY must be rejected instead of posted"
         );
     }
