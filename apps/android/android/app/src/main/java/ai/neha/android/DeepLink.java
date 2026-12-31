@@ -147,7 +147,7 @@ final class DeepLink {
     static String buildRedeemRequestBody(String code) {
         StringBuilder sb = new StringBuilder();
         sb.append("{\"code\":");
-        PushPayload.quoteJson(sb, code);
+        JsonValues.quote(sb, code == null ? "" : code);
         sb.append('}');
         return sb.toString();
     }
@@ -303,7 +303,7 @@ final class DeepLink {
 
     private static String extractTopLevelStringField(String json, String fieldName) {
         try {
-            MiniJson parser = new MiniJson(json);
+            JsonValues parser = JsonValues.reader(json);
             parser.expect('{');
             String result = null;
             parser.whitespace();
@@ -323,186 +323,6 @@ final class DeepLink {
             return result;
         } catch (IllegalArgumentException invalid) {
             return null;
-        }
-    }
-
-    private static final class MiniJson {
-        private final String source;
-        private int offset;
-
-        MiniJson(String source) {
-            this.source = source;
-        }
-
-        void expect(char expected) {
-            whitespace();
-            if (offset >= source.length() || source.charAt(offset) != expected) throw invalid();
-            offset++;
-        }
-
-        boolean consume(char expected) {
-            whitespace();
-            if (offset < source.length() && source.charAt(offset) == expected) {
-                offset++;
-                return true;
-            }
-            return false;
-        }
-
-        void whitespace() {
-            while (offset < source.length()) {
-                char c = source.charAt(offset);
-                if (c != ' ' && c != '\n' && c != '\r' && c != '\t') break;
-                offset++;
-            }
-        }
-
-        String string() {
-            expect('"');
-            StringBuilder value = new StringBuilder();
-            while (offset < source.length()) {
-                char c = source.charAt(offset++);
-                if (c == '"') return value.toString();
-                if (c < 0x20) throw invalid();
-                if (c != '\\') {
-                    value.append(c);
-                    continue;
-                }
-                if (offset >= source.length()) throw invalid();
-                char escaped = source.charAt(offset++);
-                switch (escaped) {
-                    case '"':
-                        value.append('"');
-                        break;
-                    case '\\':
-                        value.append('\\');
-                        break;
-                    case '/':
-                        value.append('/');
-                        break;
-                    case 'b':
-                        value.append('\b');
-                        break;
-                    case 'f':
-                        value.append('\f');
-                        break;
-                    case 'n':
-                        value.append('\n');
-                        break;
-                    case 'r':
-                        value.append('\r');
-                        break;
-                    case 't':
-                        value.append('\t');
-                        break;
-                    case 'u':
-                        if (offset + 4 > source.length()) throw invalid();
-                        String hex = source.substring(offset, offset + 4);
-                        for (int i = 0; i < 4; i++) {
-                            char h = hex.charAt(i);
-                            boolean ok = (h >= '0' && h <= '9')
-                                || (h >= 'a' && h <= 'f')
-                                || (h >= 'A' && h <= 'F');
-                            if (!ok) throw invalid();
-                        }
-                        value.append((char) Integer.parseInt(hex, 16));
-                        offset += 4;
-                        break;
-                    default:
-                        throw invalid();
-                }
-            }
-            throw invalid();
-        }
-
-        String nullableString() {
-            whitespace();
-            if (offset + 4 <= source.length() && source.startsWith("null", offset)) {
-                offset += 4;
-                return null;
-            }
-            return string();
-        }
-
-        void skipValue(int depth) {
-            if (depth > 16) throw invalid();
-            whitespace();
-            if (offset >= source.length()) throw invalid();
-            char c = source.charAt(offset);
-            if (c == '"') {
-                string();
-            } else if (c == '{') {
-                offset++;
-                whitespace();
-                if (!consume('}')) {
-                    do {
-                        string();
-                        expect(':');
-                        skipValue(depth + 1);
-                    } while (consume(','));
-                    expect('}');
-                }
-            } else if (c == '[') {
-                offset++;
-                whitespace();
-                if (!consume(']')) {
-                    do {
-                        skipValue(depth + 1);
-                    } while (consume(','));
-                    expect(']');
-                }
-            } else if (source.startsWith("true", offset)) {
-                offset += 4;
-            } else if (source.startsWith("false", offset)) {
-                offset += 5;
-            } else if (source.startsWith("null", offset)) {
-                offset += 4;
-            } else if (c == '-' || (c >= '0' && c <= '9')) {
-                if (c == '-') offset++;
-                if (offset >= source.length()) throw invalid();
-                char first = source.charAt(offset);
-                if (first == '0') {
-                    offset++;
-                } else if (first >= '1' && first <= '9') {
-                    while (offset < source.length() && source.charAt(offset) >= '0' && source.charAt(offset) <= '9') {
-                        offset++;
-                    }
-                } else {
-                    throw invalid();
-                }
-                if (offset < source.length() && source.charAt(offset) == '.') {
-                    offset++;
-                    if (offset >= source.length() || source.charAt(offset) < '0' || source.charAt(offset) > '9') {
-                        throw invalid();
-                    }
-                    while (offset < source.length() && source.charAt(offset) >= '0' && source.charAt(offset) <= '9') {
-                        offset++;
-                    }
-                }
-                if (offset < source.length() && (source.charAt(offset) == 'e' || source.charAt(offset) == 'E')) {
-                    offset++;
-                    if (offset < source.length() && (source.charAt(offset) == '+' || source.charAt(offset) == '-')) {
-                        offset++;
-                    }
-                    if (offset >= source.length() || source.charAt(offset) < '0' || source.charAt(offset) > '9') {
-                        throw invalid();
-                    }
-                    while (offset < source.length() && source.charAt(offset) >= '0' && source.charAt(offset) <= '9') {
-                        offset++;
-                    }
-                }
-            } else {
-                throw invalid();
-            }
-        }
-
-        void finish() {
-            whitespace();
-            if (offset != source.length()) throw invalid();
-        }
-
-        private static IllegalArgumentException invalid() {
-            return new IllegalArgumentException("Invalid JSON.");
         }
     }
 }
