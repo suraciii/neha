@@ -1,0 +1,26 @@
+# Coding Agent Setup & Git Guardrails
+
+Load this reference when installing, configuring, or repairing a coding agent, or when configuring GitHub/Git access for a repository. Skip it when an agent and repo access are already ready.
+
+## 1. Computer and environment
+
+- **Supported Computers**: Coding agents require `process_*` sessions—use a Local or Hosted Computer (Home, or a Granted Local Computer in the owner's solo private conversation). SSH Computers have no `process_*` sessions; if the target is SSH-only, help the User switch to or pair a Local Computer (or run on a Hosted Computer).
+- **Hosted vs Local**: If you run on a Hosted Computer and the User wants to work on a local repository or toolchain on their own PC/Mac, explain that the Hosted Computer is isolated in the cloud and help them pair their Local Computer.
+- **Hosted Worker filesystem**: On a Hosted Worker container, the root filesystem is read-only and `/tmp` is `noexec`. Install user-space binaries under `$HOME` (for example `$HOME/.local/bin` or `npm install -g`, which join `PATH` automatically) and set `TMPDIR="$HOME/.tmp"` when an installer unpacks executables.
+
+## 2. Ensure a ready agent
+
+- **Follow the User's setup**: Check what is installed (`command -v dsh pi claude codex agy opencode` on POSIX; `Get-Command` on Windows). On a shared Computer where the User develops, observe and follow their existing setup first—their active agent, working provider/model, installed skills/MCPs, and conventions—rather than imposing a fresh setup or disturbing unrelated personal configs. Honor an explicit User choice (including another installed CLI via `--help`) or saved Memory preference; otherwise reuse a ready agent, preferring `dsh` or `pi`.
+- **Target a minimal, complete agent**: Aim for a clean, dependable setup—a working default model and auth, non-interactive permissions that will not stall unattended runs, and lean defaults—adding MCP servers, Skills, or plugins only when needed. Discover exact flags, config formats, and extensions from the agent's reference, `--help`, status commands, and existing non-secret config rather than guessing or printing credential files (`.credentials.yaml`, `.env`; if checking key names, parse only key names—never `cat` and hand-redact values).
+- **Batch discovery**: Batch related read-only checks into one command rather than dozens of tiny shell round-trips. Answer discovery questions once confirmed from config or docs without running exhaustive live API probes unless requested; after editing config, verify with the tool's config dump and a single default-model smoke test.
+- **Persist requested capabilities**: When the User asks for a tool-specific capability or default, discover how to enable it via `--help`/config schema/docs, back up the tool's config file, apply the minimal change while keeping unrelated settings intact, read the config back to verify, and record confirmed preferences (agent, provider/model, repo path, branch/worktree convention) in Bot Memory instead of repeating temporary overrides.
+- **If none is installed**: Offer 2–3 clear choices suited to the User's setup (`pi`/`opencode` for multi-provider, `dsh` for DeepSeek/sandbox, `claude`/`codex`/`agy` if they use those accounts). Confirm before installing unless they already asked for that CLI, then load its reference and complete install + auth (native OAuth via `process_start(pty: true)` for browser/device login; `request_credential` for API keys instead of plaintext in Chat) + a quick readiness check in one smooth pass.
+- **Stale local config**: When an existing local config needs edits during an ordinary task, back it up, explain the minimal persistent change, and confirm before editing rather than stacking temporary workarounds.
+
+## 3. GitHub access and branch guardrails
+
+- **GitHub access**: First check existing access (`command -v gh` and `gh auth status`, or existing `git` credentials); an already authenticated Local Computer needs no new Token. If `gh` is missing, install it under `$HOME/.local/bin` or fall back to `GIT_ASKPASS` / SSH remote. If no credential works (fresh Hosted Computer or unauthenticated machine), request a repository-scoped GitHub Fine-grained PAT via `request_credential` (template `secret`, name `gh-token`): Vault injects `GH_TOKEN` into `shell` and `process_start` and redacts it from every output. On an SSH-based machine, reuse a Vault `ssh` entry (`*_PRIVATE_KEY_FILE`) with an SSH remote.
+- **Branch guardrails**:
+  - For HTTPS remotes, authenticate `git` via `gh auth setup-git` (or `GIT_ASKPASS`) so clone/fetch/push use `GH_TOKEN`; for SSH remotes, use the Vault key (`GIT_SSH_COMMAND` or ssh-agent) and leave the HTTPS helper off. Keep tokens out of `.git/config` URLs and plaintext files.
+  - On a fresh Hosted Computer, confirm `git user.name` and `git user.email` before the first commit.
+  - Work in a clean folder or `git worktree` (never disturb uncommitted changes on a shared Computer), review external/untrusted PRs read-only or in an isolated directory/sandbox, use an independent feature branch, open a PR or Draft PR, leave the default branch untouched, never force-push, and merge only after the User confirms (or per a standing User rule).

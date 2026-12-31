@@ -264,6 +264,10 @@ static PACKAGES: LazyLock<[BuiltinPackage; 12]> = LazyLock::new(|| {
                     include_bytes!("../data/plugins/coding/skills/coding/SKILL.md"),
                 ),
                 (
+                    "skills/coding/references/setup.md",
+                    include_bytes!("../data/plugins/coding/skills/coding/references/setup.md"),
+                ),
+                (
                     "skills/coding/references/dsh.md",
                     include_bytes!("../data/plugins/coding/skills/coding/references/dsh.md"),
                 ),

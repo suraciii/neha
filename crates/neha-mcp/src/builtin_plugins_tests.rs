@@ -43,6 +43,7 @@ fn every_official_package_is_valid_embeddable_package_data() {
         if coding {
             expected_files.insert("skills/coding/SKILL.md".to_owned());
             for reference in [
+                "setup.md",
                 "dsh.md",
                 "pi.md",
                 "claude.md",
@@ -235,9 +236,16 @@ fn every_official_package_is_valid_embeddable_package_data() {
                     "dsh.md",
                     "opencode.md",
                     "pi.md",
+                    "setup.md",
                 ])
             );
+            let coding_bytes = package_files["skills/coding/SKILL.md"].len();
+            assert!(
+                coding_bytes <= 6 * 1024,
+                "the coding SKILL.md stays concise at <= 6 KiB ({coding_bytes} bytes)"
+            );
             for reference in [
+                "setup.md",
                 "dsh.md",
                 "pi.md",
                 "claude.md",

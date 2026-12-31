@@ -1047,8 +1047,8 @@ pub(super) fn final_reply(content: Option<String>, usage: Usage, allow_silent: b
 /// Step milestones at which a long single-turn tool loop receives a calm,
 /// one-shot checkpoint hint so it considers delegating or delivering a working
 /// draft instead of running unboundedly without replying.
-const INTERACTIVE_BG_CHECKPOINT_FIRST: u32 = 15;
-const INTERACTIVE_BG_CHECKPOINT_SECOND: u32 = 35;
+const INTERACTIVE_BG_CHECKPOINT_FIRST: u32 = 8;
+const INTERACTIVE_BG_CHECKPOINT_SECOND: u32 = 20;
 const LONG_RUN_CHECKPOINT_FIRST: u32 = 25;
 const LONG_RUN_CHECKPOINT_SECOND: u32 = 60;
 
@@ -1490,7 +1490,7 @@ mod tests {
         let with_bg = [tool(neha::tool::PROCESS_START)];
         let without_bg = [tool(neha::tool::READ_FILE)];
 
-        for step in [1, 14, 16, 25, 34, 36, 59, 61, 120] {
+        for step in [1, 7, 9, 15, 19, 21, 25, 35, 59, 61, 120] {
             assert_eq!(
                 long_run_checkpoint_hint(step, &with_bg, LongRunCheckpoint::Interactive, false),
                 None,
@@ -1498,8 +1498,8 @@ mod tests {
             );
         }
         // Interactive Runs without `process_start` (SSH-only or no-Computer)
-        // keep the (25, 60) milestones instead of shifting to step 15.
-        for step in [1, 15, 24, 26, 35, 59, 61, 120] {
+        // keep the (25, 60) milestones instead of shifting to step 8.
+        for step in [1, 8, 15, 20, 24, 26, 35, 59, 61, 120] {
             assert_eq!(
                 long_run_checkpoint_hint(step, &without_bg, LongRunCheckpoint::Interactive, false),
                 None,
@@ -1507,31 +1507,31 @@ mod tests {
             );
         }
         for mode in [LongRunCheckpoint::NoBackground, LongRunCheckpoint::Subagent] {
-            for step in [1, 15, 24, 26, 35, 59, 61, 120] {
+            for step in [1, 8, 15, 20, 24, 26, 35, 59, 61, 120] {
                 assert_eq!(long_run_checkpoint_hint(step, &with_bg, mode, false), None);
             }
         }
 
         // Before any background `process_start` succeeds, an interactive Run
-        // gets an early step-15 delegation checkpoint.
+        // gets an early step-8 delegation checkpoint.
         let interactive_not_started =
-            long_run_checkpoint_hint(15, &with_bg, LongRunCheckpoint::Interactive, false)
-                .expect("step 15 milestone");
-        assert!(interactive_not_started.contains("reached step 15"));
+            long_run_checkpoint_hint(8, &with_bg, LongRunCheckpoint::Interactive, false)
+                .expect("step 8 milestone");
+        assert!(interactive_not_started.contains("reached step 8"));
         assert!(interactive_not_started.contains("stop extended local fact-finding"));
         assert!(interactive_not_started.contains("`process_start`"));
         assert!(interactive_not_started.contains("do not save it to Memory"));
 
-        let interactive_35 =
-            long_run_checkpoint_hint(35, &with_bg, LongRunCheckpoint::Interactive, false)
-                .expect("step 35 milestone");
-        assert!(interactive_35.contains("reached step 35"));
+        let interactive_20 =
+            long_run_checkpoint_hint(20, &with_bg, LongRunCheckpoint::Interactive, false)
+                .expect("step 20 milestone");
+        assert!(interactive_20.contains("reached step 20"));
 
         // Once a background `process_start` has succeeded, the checkpoint
         // pivots to wrapping up and letting `notify_on_exit` wake the Run.
         let interactive_started =
-            long_run_checkpoint_hint(15, &with_bg, LongRunCheckpoint::Interactive, true)
-                .expect("step 15 milestone after background process_start");
+            long_run_checkpoint_hint(8, &with_bg, LongRunCheckpoint::Interactive, true)
+                .expect("step 8 milestone after background process_start");
         assert!(interactive_started.contains("notify_on_exit"));
         assert!(!interactive_started.contains("stop extended local fact-finding"));
 
