@@ -298,6 +298,7 @@ impl RouteCommand for CommandCall {
             | CommandCall::RunUsage { .. }
             | CommandCall::RunContext { .. }
             | CommandCall::RunList(_)
+            | CommandCall::BotActiveRuns(_)
             | CommandCall::RunTrace(_)
             | CommandCall::RunItemDetail(_) => Routed::Runs(self),
             CommandCall::AutomationList { .. }
@@ -726,6 +727,7 @@ mod tests {
         ("rule_remove", "approvals"),
         ("run_item_detail", "runs"),
         ("run_list", "runs"),
+        ("bot_active_runs", "runs"),
         ("run_show", "runs"),
         ("run_stop", "runs"),
         ("run_trace", "runs"),

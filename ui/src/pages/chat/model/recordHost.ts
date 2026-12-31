@@ -105,6 +105,7 @@ export interface RecordHost {
   setProviderEvents: Setter<number>;
   setVaultEvents: Setter<number>;
   setTaskEvents: Setter<number>;
+  setRunEvents?: Setter<number>;
   // Re-reads the approval preferences after another client changed the
   // Space's review Model.
   refreshApprovalPreferences(): void;

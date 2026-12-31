@@ -4,10 +4,12 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use neha::id::Id;
 use neha::model::WebActivityRecord;
+use neha::record::{PlanState, RunOrigin};
 use neha::seq::Seq;
 use neha::surface::{
-    ActionDetail, RunCreatedBot, RunItemDetail, RunItemDetailResult, RunItemTarget, RunList,
-    RunListItem, RunListResult, RunSummary, RunTrace, RunTraceResult, StepReasoningDetail,
+    ActionDetail, BotActiveRuns, BotActiveRunsResult, RunCreatedBot, RunItemDetail,
+    RunItemDetailResult, RunItemTarget, RunList, RunListItem, RunListResult, RunQueueReason,
+    RunStepKind, RunSummary, RunTrace, RunTraceResult, RunWaitingKind, StepReasoningDetail,
     TraceAction, TraceDirection, TraceReasoning, TraceStep, TraceText,
 };
 use neha_loop::tools;
@@ -16,9 +18,13 @@ use crate::commands::ensure_result_size;
 use crate::computer_link::ComputerLinks;
 use crate::error::ApiError;
 use crate::identity::Account;
-use neha_record::state::{ActionView, MessageView, RunStatus, RunView, State, StateAccess};
+use neha_record::state::{
+    ActionView, MessageView, RunStatus, RunView, State, StateAccess, TaskView,
+};
 use neha_record_sql::store::read::{RunListQuery, RunSnapshot, RunSnapshotBatch};
-use neha_record_sql::store::{ReasoningSummary, StoredReasoning, StoredRunMetadata};
+use neha_record_sql::store::{
+    ProjectedStore, ReasoningSummary, StoredReasoning, StoredRunMetadata,
+};
 
 use super::choose_run;
 use super::summary;
@@ -160,6 +166,12 @@ pub(crate) async fn run_list(
         .run_costs(run_ids)
         .await
         .unwrap_or_default();
+    let page_runs: Vec<RunView> = resolved.iter().map(|run| run.run().clone()).collect();
+    let presentation_ctx = read_state(context.core.state, |state| {
+        Ok(presentation_context(state, &page_runs))
+    })?;
+    let presentations =
+        resolve_presentations(context.core.store, &presentation_ctx, &page_runs).await?;
     let mut result = RunListResult {
         runs: resolved
             .into_iter()
@@ -169,13 +181,19 @@ pub(crate) async fn run_list(
                     ResolvedRun::Projected(_) => run.metadata(),
                 };
                 let costs = run_costs.get(&run.run().id).copied();
-                run_list_item(
+                let mut item = run_list_item(
                     run.run(),
                     metadata,
                     costs,
                     run.action_count(),
                     run.has_reasoning(),
-                )
+                );
+                apply_presentation(
+                    &mut item,
+                    run.run(),
+                    presentations.by_run.get(&run.run().id),
+                );
+                item
             })
             .collect(),
         next_cursor,
@@ -251,6 +269,27 @@ pub(crate) async fn run_trace(
         busy_elsewhere,
         arguments,
     )?;
+    let trace_runs: Vec<RunView> = std::iter::once(root.run().clone())
+        .chain(children.iter().map(|child| child.run().clone()))
+        .collect();
+    let presentation_ctx = read_state(context.core.state, |state| {
+        Ok(presentation_context(state, &trace_runs))
+    })?;
+    let presentations =
+        resolve_presentations(context.core.store, &presentation_ctx, &trace_runs).await?;
+    let runs_by_id: HashMap<Id, RunView> =
+        trace_runs.into_iter().map(|run| (run.id, run)).collect();
+    let header_run = plan.header.run;
+    apply_presentation(
+        &mut plan.header,
+        &plan.run,
+        presentations.by_run.get(&header_run),
+    );
+    for subagent in &mut plan.subagents {
+        if let Some(run) = runs_by_id.get(&subagent.run) {
+            apply_presentation(subagent, run, presentations.by_run.get(&subagent.run));
+        }
+    }
     let summaries = context
         .core
         .store
@@ -864,6 +903,671 @@ fn bot_concurrency(
     }
 }
 
+const ACTIVE_TITLE_CHARS: usize = 36;
+const ACTIVE_STEP_CHARS: usize = 60;
+
+/// The human title and Conversation name one Run shows in a list.
+#[derive(Clone, Debug, Default)]
+struct RunPresentation {
+    title: Option<String>,
+    conversation_name: Option<String>,
+    thread_id: Option<Id>,
+}
+
+/// The State values a Run presentation reads before any Store I/O.
+struct PresentationContext {
+    conversation_names: HashMap<Id, String>,
+    automation_names: HashMap<Id, String>,
+    run_threads: HashMap<Id, Id>,
+}
+
+/// The Run presentations and active-Task bindings one batch read resolves.
+struct ResolvedPresentations {
+    by_run: HashMap<Id, RunPresentation>,
+    tasks_by_active_run: HashMap<Id, TaskView>,
+}
+
+fn presentation_context(state: &State, runs: &[RunView]) -> PresentationContext {
+    let mut conversation_names = HashMap::new();
+    let mut automation_names = HashMap::new();
+    let mut run_threads = HashMap::new();
+    for run in runs {
+        if let Some(name) = conversation_name_of(state, run.chat) {
+            conversation_names.entry(run.chat).or_insert(name);
+        }
+        if run.subagent.is_none() && state.is_threaded_container(run.chat) {
+            run_threads.insert(run.id, state.run_thread(run));
+        }
+        for id in [run.automation, run.origin_automation]
+            .into_iter()
+            .flatten()
+        {
+            if let Some(name) = state
+                .automation
+                .get(&id)
+                .map(|work| work.name.trim())
+                .filter(|name| !name.is_empty())
+            {
+                automation_names
+                    .entry(id)
+                    .or_insert_with(|| name.to_owned());
+            }
+        }
+    }
+    PresentationContext {
+        conversation_names,
+        automation_names,
+        run_threads,
+    }
+}
+
+fn conversation_name_of(state: &State, chat: Id) -> Option<String> {
+    state
+        .groups
+        .get(&chat)
+        .map(|group| group.name.clone())
+        .or_else(|| state.boards.get(&chat).map(|board| board.name.clone()))
+        .map(|name| name.trim().to_owned())
+        .filter(|name| !name.is_empty())
+}
+
+/// Resolves the human titles and Conversation names of one Run batch.
+///
+/// The fallback order is Board Task title, Group Thread root message's first
+/// sentence, Automation name, then the 1:1 trigger message's first sentence.
+/// The caller passes the State-derived names so no State lock is held across
+/// Store I/O.
+async fn resolve_presentations(
+    store: &ProjectedStore,
+    context: &PresentationContext,
+    runs: &[RunView],
+) -> Result<ResolvedPresentations, ApiError> {
+    let reader = store.reader();
+    let mut thread_pairs = Vec::new();
+    let mut thread_ids = Vec::new();
+    let mut active_run_ids = Vec::new();
+    for run in runs {
+        if run.subagent.is_some() {
+            continue;
+        }
+        if let Some(thread) = context.run_threads.get(&run.id).copied() {
+            thread_pairs.push((run.chat, thread));
+            thread_ids.push(thread);
+        }
+        if run.status.is_active() {
+            active_run_ids.push(run.id);
+        }
+    }
+    thread_pairs.sort_unstable();
+    thread_pairs.dedup();
+    thread_ids.sort_unstable();
+    thread_ids.dedup();
+    active_run_ids.sort_unstable();
+    active_run_ids.dedup();
+
+    let thread_tasks = if thread_pairs.is_empty() {
+        Vec::new()
+    } else {
+        reader
+            .tasks_for_threads(&thread_pairs)
+            .await
+            .map_err(store_error)?
+    };
+    let active_tasks = if active_run_ids.is_empty() {
+        Vec::new()
+    } else {
+        reader
+            .tasks_for_active_runs(&active_run_ids)
+            .await
+            .map_err(store_error)?
+    };
+    let threads = if thread_ids.is_empty() {
+        Vec::new()
+    } else {
+        reader
+            .threads_by_ids(&thread_ids)
+            .await
+            .map_err(store_error)?
+    };
+
+    let mut task_by_thread: HashMap<(Id, Id), &TaskView> = HashMap::new();
+    let mut tasks_by_active_run: HashMap<Id, TaskView> = HashMap::new();
+    for task in thread_tasks.iter().chain(active_tasks.iter()) {
+        task_by_thread.insert((task.group, task.thread), task);
+        if let Some(run) = task.active_run {
+            tasks_by_active_run.insert(run, task.clone());
+        }
+    }
+    let mut preview_by_thread: HashMap<Id, String> = HashMap::new();
+    for snapshot in &threads {
+        preview_by_thread.insert(snapshot.thread.id, snapshot.thread.preview.clone());
+    }
+
+    let mut message_texts: HashMap<Id, String> = HashMap::new();
+    for run in runs {
+        if run.subagent.is_some() || context.run_threads.contains_key(&run.id) {
+            continue;
+        }
+        let automation_name = run
+            .automation
+            .or(run.origin_automation)
+            .and_then(|id| context.automation_names.get(&id))
+            .map(String::as_str);
+        let task_title = tasks_by_active_run
+            .get(&run.id)
+            .and_then(|task| task.title.as_deref());
+        if clean_title(task_title).is_some() || clean_title(automation_name).is_some() {
+            continue;
+        }
+        if let Some(message) = reader
+            .message_by_id(run.message)
+            .await
+            .map_err(store_error)?
+        {
+            message_texts.insert(run.message, message.text);
+        }
+    }
+
+    let mut by_run = HashMap::new();
+    for run in runs {
+        let conversation_name = context.conversation_names.get(&run.chat).cloned();
+        let thread_id = context.run_threads.get(&run.id).copied().or(run.thread_id);
+        let title = if run.subagent.is_some() {
+            clean_title(run.subagent_title.as_deref())
+        } else {
+            let effective_thread = context.run_threads.get(&run.id).copied();
+            let task_title = tasks_by_active_run
+                .get(&run.id)
+                .and_then(|task| task.title.as_deref())
+                .or_else(|| {
+                    effective_thread.and_then(|thread| {
+                        task_by_thread
+                            .get(&(run.chat, thread))
+                            .and_then(|task| task.title.as_deref())
+                    })
+                });
+            let thread_preview = effective_thread
+                .and_then(|thread| preview_by_thread.get(&thread))
+                .map(String::as_str);
+            let automation_name = run
+                .automation
+                .or(run.origin_automation)
+                .and_then(|id| context.automation_names.get(&id))
+                .map(String::as_str);
+            let message_text = message_texts.get(&run.message).map(String::as_str);
+            resolve_run_title(task_title, thread_preview, automation_name, message_text)
+        };
+        by_run.insert(
+            run.id,
+            RunPresentation {
+                title,
+                conversation_name,
+                thread_id,
+            },
+        );
+    }
+    Ok(ResolvedPresentations {
+        by_run,
+        tasks_by_active_run,
+    })
+}
+
+fn clean_title(text: Option<&str>) -> Option<String> {
+    let line = text?.lines().map(str::trim).find(|line| !line.is_empty())?;
+    let cleaned = summary::one_line(line);
+    let trimmed = cleaned.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_owned())
+}
+
+/// Resolves one main Run's title in the fixed fallback order.
+fn resolve_run_title(
+    task_title: Option<&str>,
+    thread_preview: Option<&str>,
+    automation_name: Option<&str>,
+    message_text: Option<&str>,
+) -> Option<String> {
+    clean_title(task_title)
+        .or_else(|| thread_preview.and_then(|text| first_sentence(text, ACTIVE_TITLE_CHARS)))
+        .or_else(|| clean_title(automation_name))
+        .or_else(|| message_text.and_then(|text| first_sentence(text, ACTIVE_TITLE_CHARS)))
+}
+
+/// Takes the first sentence of a line, bounded to at most `max_chars` characters.
+fn first_sentence(text: &str, max_chars: usize) -> Option<String> {
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+    let line = summary::one_line(line);
+    let line = line.trim();
+    if line.is_empty() {
+        return None;
+    }
+    let end = line
+        .char_indices()
+        .find(|(index, ch)| match ch {
+            '。' | '！' | '？' | '；' | '!' | '?' | ';' => true,
+            '.' => {
+                let next = line[index + ch.len_utf8()..].chars().next();
+                next.is_none_or(char::is_whitespace)
+            }
+            _ => false,
+        })
+        .map(|(index, ch)| index + ch.len_utf8())
+        .unwrap_or(line.len());
+    let sentence = line[..end]
+        .trim()
+        .trim_end_matches(['.', '。', '!', '！', '?', '？', ';', '；'])
+        .trim();
+    if sentence.is_empty() {
+        return None;
+    }
+    Some(summary::clipped(sentence, max_chars))
+}
+
+fn apply_presentation(
+    item: &mut RunListItem,
+    run: &RunView,
+    presentation: Option<&RunPresentation>,
+) {
+    item.thread_id = presentation
+        .and_then(|value| value.thread_id)
+        .or(run.thread_id);
+    item.conversation_name = presentation.and_then(|value| value.conversation_name.clone());
+    item.queued_at = run.queued_at;
+    item.title = presentation
+        .and_then(|value| value.title.clone())
+        .or_else(|| {
+            run.subagent
+                .is_some()
+                .then(|| clean_title(run.subagent_title.as_deref()))
+                .flatten()
+        });
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ActiveGroup {
+    Waiting,
+    Running,
+    Queued,
+}
+
+impl ActiveGroup {
+    fn rank(self) -> u8 {
+        match self {
+            Self::Waiting => 0,
+            Self::Running => 1,
+            Self::Queued => 2,
+        }
+    }
+}
+
+fn active_group(run: &RunView, reason: Option<RunQueueReason>) -> ActiveGroup {
+    match run.status {
+        RunStatus::Waiting => ActiveGroup::Waiting,
+        RunStatus::Queued => ActiveGroup::Queued,
+        RunStatus::Running => match reason {
+            Some(RunQueueReason::Recovering | RunQueueReason::ComputerOffline) => {
+                ActiveGroup::Queued
+            }
+            _ => ActiveGroup::Running,
+        },
+        RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled => ActiveGroup::Queued,
+    }
+}
+
+fn queue_reason_for(
+    state: &State,
+    bot: Id,
+    run: &RunView,
+    executing: bool,
+) -> Option<RunQueueReason> {
+    if run.status == RunStatus::Waiting {
+        return None;
+    }
+    if state.is_recovering(run) {
+        return Some(RunQueueReason::Recovering);
+    }
+    let home = run
+        .computer
+        .or_else(|| state.bots.get(&bot).map(|view| view.computer));
+    let home_offline = home
+        .and_then(|computer| state.computers.get(&computer))
+        .is_some_and(|computer| computer.kind == "local" && !computer.online);
+    if home_offline
+        && !executing
+        && (run.status == RunStatus::Running
+            || (run.status == RunStatus::Queued && run.origin == RunOrigin::Automation))
+    {
+        return Some(RunQueueReason::ComputerOffline);
+    }
+    if run.status != RunStatus::Queued {
+        return None;
+    }
+    let thread = if state.is_threaded_container(run.chat) {
+        Some(state.run_thread(run))
+    } else {
+        run.thread_id
+    };
+    let earlier = state.runs.values().any(|other| {
+        let other_thread = if state.is_threaded_container(other.chat) {
+            Some(state.run_thread(other))
+        } else {
+            other.thread_id
+        };
+        other.id != run.id
+            && other.bot == bot
+            && other.chat == run.chat
+            && other_thread == thread
+            && other.subagent.is_none()
+            && matches!(other.status, RunStatus::Queued | RunStatus::Running)
+            && other.seq < run.seq
+    });
+    Some(if earlier {
+        RunQueueReason::PriorTurn
+    } else {
+        RunQueueReason::Slot
+    })
+}
+
+fn waiting_info(run: &RunView) -> (Option<RunWaitingKind>, Option<Id>) {
+    if run.status != RunStatus::Waiting {
+        return (None, None);
+    }
+    if let Some(id) = run.approval {
+        return (Some(RunWaitingKind::Approval), Some(id));
+    }
+    if let Some(id) = run.question {
+        return (Some(RunWaitingKind::Question), Some(id));
+    }
+    if let Some(wait) = &run.waiting {
+        return (
+            Some(RunWaitingKind::Control),
+            Some(wait.request.unwrap_or(run.id)),
+        );
+    }
+    if let Some(id) = run.vault_request {
+        return (Some(RunWaitingKind::Credential), Some(id));
+    }
+    (None, None)
+}
+
+fn current_step(state: &State, run: &RunView) -> (Option<String>, Option<RunStepKind>) {
+    if let Some(entry) = run
+        .plan
+        .iter()
+        .find(|entry| entry.state == PlanState::Doing)
+    {
+        let title = entry.title.trim();
+        if !title.is_empty() {
+            return (
+                Some(summary::clipped(
+                    &summary::one_line(title),
+                    ACTIVE_STEP_CHARS,
+                )),
+                None,
+            );
+        }
+    }
+    let Some(action) = run.actions.iter().rev().find(|action| visible(action)) else {
+        return (None, Some(RunStepKind::Thinking));
+    };
+    let process_tool = action.server.is_none()
+        && matches!(
+            action.tool.as_str(),
+            tools::PROCESS_START | tools::PROCESS_READ | tools::PROCESS_WRITE | tools::PROCESS_STOP
+        );
+    if process_tool {
+        let labels = summary::ProcessLabels::from_actions(&run.actions);
+        let charms = summary::for_action(state, action, &labels, None);
+        if let Some(label) = charms.summary {
+            return (
+                Some(summary::clipped(
+                    &summary::one_line(&label),
+                    ACTIVE_STEP_CHARS,
+                )),
+                Some(RunStepKind::Command),
+            );
+        }
+    }
+    let kind = match action.tool.as_str() {
+        tools::SHELL
+        | tools::PROCESS_START
+        | tools::PROCESS_READ
+        | tools::PROCESS_WRITE
+        | tools::PROCESS_STOP
+        | tools::PROCESS_LIST => RunStepKind::Command,
+        tools::WEB_SEARCH
+        | tools::WEB_FETCH
+        | tools::BROWSER_NAVIGATE
+        | tools::BROWSER_SNAPSHOT
+        | tools::BROWSER_ACT => RunStepKind::Browsing,
+        tools::READ_FILE
+        | tools::WRITE_FILE
+        | tools::EDIT_FILE
+        | tools::LIST_FILES
+        | tools::TRANSFER_FILE
+        | tools::RUN_SKILL_SCRIPT
+        | tools::SKILL => RunStepKind::Editing,
+        _ => RunStepKind::Thinking,
+    };
+    (None, Some(kind))
+}
+
+fn waiting_computer_name(state: &State, bot: Id, run: &RunView) -> Option<String> {
+    let home = run
+        .computer
+        .or_else(|| state.bots.get(&bot).map(|view| view.computer))?;
+    state
+        .computers
+        .get(&home)
+        .map(|computer| computer.name.clone())
+}
+
+struct ActiveEntry {
+    run: RunView,
+    reason: Option<RunQueueReason>,
+    group: ActiveGroup,
+}
+
+struct ActivePlan {
+    entries: Vec<ActiveEntry>,
+    executing_main: u32,
+    queued_main: u32,
+    waiting_main: u32,
+    opaque_busy_count: u32,
+    busy_elsewhere: bool,
+    slot_positions: HashMap<Id, u32>,
+}
+
+/// Classifies one Bot's active main Runs for the caller, using the executing
+/// set the scheduler reports so only executing Runs occupy concurrency slots.
+fn plan_active_work(
+    state: &State,
+    account: Id,
+    bot: Id,
+    limit: u32,
+    executing_ids: &HashSet<Id>,
+) -> ActivePlan {
+    let mut all: Vec<RunView> = state
+        .runs
+        .values()
+        .filter(|run| run.bot == bot && run.subagent.is_none() && run.status.is_active())
+        .cloned()
+        .collect();
+    all.sort_by_key(|run| (run.queued_at.or(run.started_at), run.seq));
+    let executing_main = u32::try_from(
+        all.iter()
+            .filter(|run| executing_ids.contains(&run.id))
+            .count(),
+    )
+    .unwrap_or(u32::MAX);
+    let mut entries = Vec::new();
+    let mut waiting_main = 0_u32;
+    let mut queued_main = 0_u32;
+    let mut opaque_busy_count = 0_u32;
+    for run in all {
+        let executing = executing_ids.contains(&run.id);
+        if !conversation_readable(state, run.chat, account) {
+            if executing {
+                opaque_busy_count = opaque_busy_count.saturating_add(1);
+            }
+            continue;
+        }
+        let reason = queue_reason_for(state, bot, &run, executing);
+        let group = active_group(&run, reason);
+        match group {
+            ActiveGroup::Waiting => waiting_main = waiting_main.saturating_add(1),
+            ActiveGroup::Queued => queued_main = queued_main.saturating_add(1),
+            ActiveGroup::Running => {}
+        }
+        entries.push(ActiveEntry { run, reason, group });
+    }
+    let mut slot_ids: Vec<(Seq, Id)> = entries
+        .iter()
+        .filter(|entry| entry.reason == Some(RunQueueReason::Slot))
+        .map(|entry| (entry.run.seq, entry.run.id))
+        .collect();
+    slot_ids.sort_unstable();
+    let slot_positions: HashMap<Id, u32> = slot_ids
+        .into_iter()
+        .enumerate()
+        .filter_map(|(index, (_, id))| u32::try_from(index + 1).ok().map(|position| (id, position)))
+        .collect();
+    entries.sort_by_key(|entry| {
+        (
+            entry.group.rank(),
+            entry.run.queued_at.or(entry.run.started_at),
+            entry.run.seq,
+        )
+    });
+    ActivePlan {
+        entries,
+        executing_main,
+        queued_main,
+        waiting_main,
+        opaque_busy_count,
+        busy_elsewhere: executing_main >= limit,
+        slot_positions,
+    }
+}
+
+/// Reads one Bot's live active main work and capacity occupancy.
+pub(crate) async fn bot_active_runs(
+    context: &RunsEnv<'_>,
+    account: &Account,
+    arguments: BotActiveRuns,
+) -> Result<Outcome, ApiError> {
+    let bot = arguments.bot;
+    let (active_runs, capacity, presentation_ctx) = read_state(context.core.state, |state| {
+        if state.can_use_bot(bot, account.id).is_none() {
+            return Err(ApiError::not_found("no such Bot"));
+        }
+        let limit = neha_bot::concurrency::effective_limits(
+            state,
+            &context.core.config.limits,
+            &context.core.config.ceilings,
+        )
+        .max_concurrent_runs_per_bot;
+        let executing_ids: HashSet<Id> = state
+            .runs
+            .values()
+            .filter(|run| {
+                run.bot == bot
+                    && run.subagent.is_none()
+                    && run.status.is_active()
+                    && context.core.runs.has_active_run(run.id)
+            })
+            .map(|run| run.id)
+            .collect();
+        let plan = plan_active_work(state, account.id, bot, limit, &executing_ids);
+        let mut items = Vec::with_capacity(plan.entries.len());
+        for entry in &plan.entries {
+            let run = &entry.run;
+            let (waiting_kind, waiting_target) = waiting_info(run);
+            let (current_step_label, current_step_kind) = if entry.group == ActiveGroup::Running {
+                current_step(state, run)
+            } else {
+                (None, None)
+            };
+            let mut item = run_list_item(run, None, None, action_count(run), has_reasoning(run));
+            item.thread_id = run.thread_id;
+            item.conversation_name = conversation_name_of(state, run.chat);
+            item.queued_at = run.queued_at;
+            item.current_step_label = current_step_label;
+            item.current_step_kind = current_step_kind;
+            item.waiting_kind = waiting_kind;
+            item.waiting_target = waiting_target;
+            item.queue_reason = entry.reason;
+            item.position = plan.slot_positions.get(&run.id).copied();
+            item.busy_elsewhere =
+                (entry.reason == Some(RunQueueReason::Slot)).then_some(plan.busy_elsewhere);
+            item.can_view_process = Some(run.acting == account.id);
+            item.computer_name = if entry.reason == Some(RunQueueReason::ComputerOffline) {
+                waiting_computer_name(state, bot, run)
+            } else {
+                None
+            };
+            items.push((item, run.clone(), entry.group));
+        }
+        let readable_runs: Vec<RunView> =
+            plan.entries.iter().map(|entry| entry.run.clone()).collect();
+        let presentation_ctx = presentation_context(state, &readable_runs);
+        Ok((
+            items,
+            (
+                plan.executing_main,
+                limit,
+                plan.queued_main,
+                plan.waiting_main,
+                plan.opaque_busy_count,
+            ),
+            presentation_ctx,
+        ))
+    })?;
+    let runs_for_titles: Vec<RunView> = active_runs.iter().map(|(_, run, _)| run.clone()).collect();
+    let presentations =
+        resolve_presentations(context.core.store, &presentation_ctx, &runs_for_titles).await?;
+    let can_stop: HashMap<Id, bool> = read_state(context.core.state, |state| {
+        Ok(active_runs
+            .iter()
+            .map(|(_, run, _)| {
+                let board = State::run_is_board_claim_for_task(
+                    run,
+                    presentations.tasks_by_active_run.get(&run.id),
+                );
+                (
+                    run.id,
+                    state
+                        .may_stop_run(run.bot, run.chat, run.acting, run.origin, board, account.id),
+                )
+            })
+            .collect())
+    })?;
+    let mut result_runs = Vec::with_capacity(active_runs.len());
+    for (mut item, run, _) in active_runs {
+        apply_presentation(&mut item, &run, presentations.by_run.get(&run.id));
+        item.can_stop = can_stop.get(&run.id).copied();
+        result_runs.push(item);
+    }
+    let (executing_main, max_concurrent_runs_per_bot, queued_main, waiting_main, opaque_busy_count) =
+        capacity;
+    let result = BotActiveRunsResult {
+        bot,
+        executing_main,
+        max_concurrent_runs_per_bot,
+        queued_main,
+        waiting_main,
+        opaque_busy_count,
+        runs: result_runs,
+    };
+    let outcome = read_command_state(context.core.state, |_| {
+        serde_json::to_value(result).map_err(json_error)
+    })?;
+    ensure_result_size(
+        &outcome.result,
+        "a bot active runs answer exceeds one frame",
+    )?;
+    Ok(outcome)
+}
+
 fn visible(action: &ActionView) -> bool {
     summary::visible_tool(&action.tool, action.server)
 }
@@ -910,6 +1614,19 @@ fn run_list_item(
         message: run.message,
         reply: run.reply,
         title: run.subagent_title.clone(),
+        thread_id: run.thread_id,
+        conversation_name: None,
+        queued_at: run.queued_at,
+        current_step_label: None,
+        current_step_kind: None,
+        waiting_kind: None,
+        waiting_target: None,
+        queue_reason: None,
+        position: None,
+        busy_elsewhere: None,
+        can_stop: None,
+        can_view_process: None,
+        computer_name: None,
         origin: run.origin,
         status: run.status,
         started_at: run.started_at,
@@ -1540,7 +2257,17 @@ fn truncate_bytes(text: &str, maximum: usize) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{State, trace_cwd_for, truncate_bytes};
+    use std::collections::HashSet;
+
+    use neha::id::Id;
+    use neha::record::{PlanEntry, PlanState, RunOrigin, RunStatus};
+    use neha_record::state::{ActionView, ChatStatus, ChatView, RunView};
+
+    use super::{
+        ActiveGroup, RunQueueReason, RunStepKind, RunWaitingKind, State, current_step,
+        first_sentence, plan_active_work, resolve_run_title, trace_cwd_for, truncate_bytes,
+        waiting_info,
+    };
 
     #[test]
     fn truncation_keeps_utf8_characters_whole() {
@@ -1615,5 +2342,312 @@ mod tests {
                 Some("/home/ada/private")
             );
         }
+    }
+
+    fn active_state() -> (State, Id, Id, Id) {
+        let owner = Id::new();
+        let other = Id::new();
+        let bot_id = Id::new();
+        let chat = Id::new();
+        let mut bot = crate::commands::fixtures::bot_view();
+        bot.id = bot_id;
+        bot.owner = owner;
+        bot.access = neha::record::BotAccess::Everyone;
+        bot.computer = Id::new();
+        let mut state = State::default();
+        state.bots.insert(bot_id, bot);
+        for (id, owner) in [(chat, owner), (Id::new(), other)] {
+            state.chats.insert(
+                id,
+                ChatView {
+                    id,
+                    owner,
+                    bot: bot_id,
+                    status: ChatStatus::Idle,
+                    active_run: None,
+                    plan: None,
+                    waiting: None,
+                    background: None,
+                    last_message_preview: None,
+                },
+            );
+        }
+        (state, owner, bot_id, chat)
+    }
+
+    fn run_for(bot: Id, chat: Id, acting: Id, status: RunStatus, seq: i64) -> RunView {
+        let mut run = crate::commands::fixtures::run_view(None);
+        run.bot = bot;
+        run.chat = chat;
+        run.acting = acting;
+        run.status = status;
+        run.seq = neha::seq::Seq::from_i64(seq).unwrap();
+        run.started =
+            (status == RunStatus::Running).then(|| neha::seq::Seq::from_i64(seq).unwrap());
+        run
+    }
+
+    fn action_view(tool: &str) -> ActionView {
+        ActionView {
+            id: Id::new(),
+            step: 1,
+            tool: tool.to_owned(),
+            arguments: serde_json::json!({}),
+            server: None,
+            skill: None,
+            script: None,
+            script_sha256: None,
+            finished: false,
+            status: neha::record::ActionStatus::Succeeded,
+            output: String::new(),
+            shell: None,
+            truncated: false,
+            omitted_bytes: 0,
+            error: None,
+            image: None,
+            computer: None,
+        }
+    }
+
+    #[test]
+    fn active_plan_counts_only_executing_runs_and_reports_opaque_slots() {
+        let (mut state, owner, bot, chat) = active_state();
+        let unreadable = state.chats.keys().copied().find(|id| *id != chat).unwrap();
+
+        let mut waiting = run_for(bot, chat, owner, RunStatus::Waiting, 1);
+        waiting.approval = Some(Id::new());
+        let running_one = run_for(bot, chat, owner, RunStatus::Running, 2);
+        let mut running_two = run_for(bot, chat, owner, RunStatus::Running, 3);
+        running_two.thread_id = Some(Id::new());
+        let opaque = run_for(bot, unreadable, owner, RunStatus::Running, 4);
+        let mut slot = run_for(bot, chat, owner, RunStatus::Queued, 5);
+        slot.thread_id = Some(Id::new());
+        let mut prior = run_for(bot, chat, owner, RunStatus::Queued, 6);
+        prior.thread_id = slot.thread_id;
+        let mut offline = run_for(bot, chat, owner, RunStatus::Queued, 7);
+        offline.origin = RunOrigin::Automation;
+        offline.thread_id = Some(Id::new());
+        let bot_computer = state.bots[&bot].computer;
+        state.computers.insert(
+            bot_computer,
+            neha_record::entities::recorded_computer(
+                bot_computer,
+                owner,
+                "local".to_owned(),
+                "/work".to_owned(),
+                "pluto".to_owned(),
+                neha::record::ComputerSharing::Shared,
+                false,
+                None,
+                None,
+                None,
+            )
+            .unwrap(),
+        );
+        state.computers.get_mut(&bot_computer).unwrap().online = false;
+        let mut recovering = run_for(bot, chat, owner, RunStatus::Running, 8);
+        recovering.thread_id = Some(Id::new());
+        state.recovered_runs.insert(recovering.id);
+
+        for run in [
+            &waiting,
+            &running_one,
+            &running_two,
+            &opaque,
+            &slot,
+            &prior,
+            &offline,
+            &recovering,
+        ] {
+            state.runs.insert(run.id, run.clone());
+        }
+        let executing: HashSet<Id> = [running_one.id, running_two.id, opaque.id]
+            .into_iter()
+            .collect();
+        let plan = plan_active_work(&state, owner, bot, 3, &executing);
+
+        assert_eq!(
+            plan.executing_main, 3,
+            "waiting and queued do not occupy slots"
+        );
+        assert_eq!(plan.waiting_main, 1);
+        assert_eq!(plan.queued_main, 4, "slot, prior, offline, and recovering");
+        assert_eq!(plan.opaque_busy_count, 1);
+        assert!(
+            plan.busy_elsewhere,
+            "three executing runs fill the limit of three"
+        );
+        assert_eq!(plan.slot_positions.get(&slot.id), Some(&1));
+        assert!(!plan.slot_positions.contains_key(&prior.id));
+        assert_eq!(
+            plan.entries
+                .iter()
+                .find(|entry| entry.run.id == waiting.id)
+                .map(|entry| entry.group),
+            Some(ActiveGroup::Waiting)
+        );
+        assert_eq!(
+            plan.entries
+                .iter()
+                .find(|entry| entry.run.id == slot.id)
+                .map(|entry| entry.reason),
+            Some(Some(RunQueueReason::Slot))
+        );
+        assert_eq!(
+            plan.entries
+                .iter()
+                .find(|entry| entry.run.id == prior.id)
+                .map(|entry| entry.reason),
+            Some(Some(RunQueueReason::PriorTurn))
+        );
+        assert_eq!(
+            plan.entries
+                .iter()
+                .find(|entry| entry.run.id == offline.id)
+                .map(|entry| entry.reason),
+            Some(Some(RunQueueReason::ComputerOffline))
+        );
+        assert_eq!(
+            plan.entries
+                .iter()
+                .find(|entry| entry.run.id == recovering.id)
+                .map(|entry| (entry.reason, entry.group)),
+            Some((Some(RunQueueReason::Recovering), ActiveGroup::Queued))
+        );
+        assert!(
+            !plan.entries.iter().any(|entry| entry.run.id == opaque.id),
+            "an unreadable executing Run is counted opaque, never listed"
+        );
+        let (kind, target) = waiting_info(&waiting);
+        assert_eq!(kind, Some(RunWaitingKind::Approval));
+        assert_eq!(target, waiting.approval);
+    }
+
+    #[test]
+    fn active_plan_keeps_a_partial_bot_not_busy_elsewhere() {
+        let (mut state, owner, bot, chat) = active_state();
+        let running = run_for(bot, chat, owner, RunStatus::Running, 1);
+        state.runs.insert(running.id, running.clone());
+        let executing: HashSet<Id> = [running.id].into_iter().collect();
+        let plan = plan_active_work(&state, owner, bot, 3, &executing);
+        assert_eq!(plan.executing_main, 1);
+        assert!(!plan.busy_elsewhere);
+        assert_eq!(plan.opaque_busy_count, 0);
+    }
+
+    #[test]
+    fn title_fallback_uses_task_then_thread_then_automation_then_message() {
+        assert_eq!(
+            resolve_run_title(
+                Some("Fix billing lock"),
+                Some("Thread root sentence. More"),
+                Some("Weekly report"),
+                Some("Trigger message")
+            )
+            .as_deref(),
+            Some("Fix billing lock")
+        );
+        assert_eq!(
+            resolve_run_title(
+                None,
+                Some("Thread root sentence. More"),
+                Some("Weekly report"),
+                Some("Trigger message")
+            )
+            .as_deref(),
+            Some("Thread root sentence")
+        );
+        assert_eq!(
+            resolve_run_title(None, None, Some("Weekly report"), Some("Trigger message"))
+                .as_deref(),
+            Some("Weekly report")
+        );
+        assert_eq!(
+            resolve_run_title(None, None, None, Some("First line. Second line")).as_deref(),
+            Some("First line")
+        );
+        assert_eq!(resolve_run_title(None, None, None, None), None);
+        assert_eq!(resolve_run_title(None, None, None, Some("   ")), None);
+    }
+
+    #[test]
+    fn first_sentence_keeps_whole_characters_and_bounds_the_title() {
+        assert_eq!(
+            first_sentence("整理周五的演示提纲。后面还有", 36).as_deref(),
+            Some("整理周五的演示提纲")
+        );
+        assert_eq!(
+            first_sentence("Version 1.5 is ready. Next", 36).as_deref(),
+            Some("Version 1.5 is ready")
+        );
+        let long = "这是一个非常长的标题".repeat(6);
+        let title = first_sentence(&long, 36).unwrap();
+        assert_eq!(title.chars().count(), 36);
+        assert!(title.ends_with('…'));
+        assert_eq!(first_sentence("  \n\n ", 36), None);
+    }
+
+    #[test]
+    fn waiting_info_names_each_card_kind_and_target() {
+        let mut run = crate::commands::fixtures::run_view(None);
+        run.status = RunStatus::Waiting;
+        let question = Id::new();
+        run.question = Some(question);
+        assert_eq!(
+            waiting_info(&run),
+            (Some(RunWaitingKind::Question), Some(question))
+        );
+        let credential = Id::new();
+        run.question = None;
+        run.vault_request = Some(credential);
+        assert_eq!(
+            waiting_info(&run),
+            (Some(RunWaitingKind::Credential), Some(credential))
+        );
+        let request = Id::new();
+        run.vault_request = None;
+        run.waiting = Some(neha_record::state::RunWaitView {
+            reason: neha::record::RunWaitReason::Control,
+            text: None,
+            answer: None,
+            request: Some(request),
+            computer: None,
+        });
+        assert_eq!(
+            waiting_info(&run),
+            (Some(RunWaitingKind::Control), Some(request))
+        );
+    }
+
+    #[test]
+    fn current_step_reads_plan_process_label_and_tool_category() {
+        let state = State::default();
+        let mut run = crate::commands::fixtures::run_view(None);
+        run.plan = vec![PlanEntry {
+            title: "Draft the outline".to_owned(),
+            state: PlanState::Doing,
+        }];
+        assert_eq!(
+            current_step(&state, &run),
+            (Some("Draft the outline".to_owned()), None)
+        );
+
+        run.plan.clear();
+        let mut start = action_view("process_start");
+        start.arguments = serde_json::json!({"label": "核对版本号", "command": "true"});
+        run.actions.push(start);
+        assert_eq!(
+            current_step(&state, &run),
+            (Some("核对版本号".to_owned()), Some(RunStepKind::Command))
+        );
+
+        run.actions.clear();
+        let mut edit = action_view("edit_file");
+        edit.arguments = serde_json::json!({"path": "src/main.rs"});
+        run.actions.push(edit);
+        assert_eq!(
+            current_step(&state, &run),
+            (None, Some(RunStepKind::Editing))
+        );
     }
 }

@@ -543,6 +543,50 @@ at_end: boolean, };
 export type BackgroundProcessView = "stream" | "screen" | "conversation";
 
 /**
+ * The parameters of `bot_active_runs`.
+ */
+export type BotActiveRuns = {
+/**
+ * The Bot whose active work is read.
+ */
+bot: string, };
+
+/**
+ * The answer to `bot_active_runs`: one Bot's live main work, scoped to what
+ * the caller may read.
+ */
+export type BotActiveRunsResult = {
+/**
+ * The Bot the answer describes.
+ */
+bot: string,
+/**
+ * Main Runs executing now, including Runs in Conversations the caller
+ * cannot read.
+ */
+executing_main: number,
+/**
+ * The effective per-Bot main Run limit.
+ */
+max_concurrent_runs_per_bot: number,
+/**
+ * Readable main Runs waiting in a queue.
+ */
+queued_main: number,
+/**
+ * Readable main Runs waiting for the acting User.
+ */
+waiting_main: number,
+/**
+ * Executing main Runs in Conversations the caller cannot read.
+ */
+opaque_busy_count: number,
+/**
+ * The readable active main Runs, grouped by status order.
+ */
+runs: Array<RunListItem>, };
+
+/**
  * One Bot's live main Run concurrency occupancy, scoped to what the caller
  * may read.
  */
@@ -1814,7 +1858,7 @@ run: string, } } | { "name": "run_stop", "args": {
 /**
  * The run.
  */
-run: string, } } | { "name": "run_list", "args": RunList } | { "name": "run_trace", "args": RunTrace } | { "name": "run_item_detail", "args": RunItemDetail } | { "name": "subagent_list", "args": {
+run: string, } } | { "name": "run_list", "args": RunList } | { "name": "bot_active_runs", "args": BotActiveRuns } | { "name": "run_trace", "args": RunTrace } | { "name": "run_item_detail", "args": RunItemDetail } | { "name": "subagent_list", "args": {
 /**
  * The Chat or Group.
  */
@@ -4177,9 +4221,67 @@ message: string,
  */
 reply?: string,
 /**
- * The Subagent's title, when this Run belongs to a Subagent.
+ * The Run's human-readable title: the Subagent title for a Subagent Run,
+ * or the Board Task, Thread root, Automation, or trigger-Message title
+ * for a main Run.
  */
 title?: string,
+/**
+ * The Group or Board Thread the Run works in, when it belongs to one.
+ */
+thread_id?: string,
+/**
+ * The Group or Board name the Run works in; absent for a 1:1 Chat.
+ */
+conversation_name?: string,
+/**
+ * When the Run was queued, for active rows' elapsed time.
+ */
+queued_at?: string,
+/**
+ * The current step in plain words: a doing plan entry or the latest
+ * process action's short label.
+ */
+current_step_label?: string,
+/**
+ * The action category when no step label names one.
+ */
+current_step_kind?: RunStepKind,
+/**
+ * The kind of human input a waiting Run stands on.
+ */
+waiting_kind?: RunWaitingKind,
+/**
+ * The identity of the waiting card: an Approval, Question, Credential
+ * request, or control request.
+ */
+waiting_target?: string,
+/**
+ * Why a queued or recovering Run has not started.
+ */
+queue_reason?: RunQueueReason,
+/**
+ * The queued Run's place in its Bot's slot queue, when it waits for a
+ * slot.
+ */
+position?: number,
+/**
+ * Whether a queued Run is parked because the Bot is at its concurrency
+ * limit.
+ */
+busy_elsewhere?: boolean,
+/**
+ * Whether the caller may stop this Run.
+ */
+can_stop?: boolean,
+/**
+ * Whether the caller may read this Run's process trace.
+ */
+can_view_process?: boolean,
+/**
+ * The Computer a queued Run waits for, when it is offline.
+ */
+computer_name?: string,
 /**
  * Where it came from.
  */
@@ -4258,6 +4360,16 @@ next_cursor?: string,
  * one Bot and the caller may use it.
  */
 concurrency?: BotConcurrency, };
+
+/**
+ * Why a queued or recovering Run has not started yet.
+ */
+export type RunQueueReason = "slot" | "prior_turn" | "recovering" | "computer_offline";
+
+/**
+ * The short action category a running Run is doing.
+ */
+export type RunStepKind = "command" | "browsing" | "editing" | "thinking";
 
 /**
  * The detail one Bot reply holds, for the entry that opens it.
@@ -4473,6 +4585,11 @@ usage: Usage | null,
  * The last event that changed the Run's usage total.
  */
 usage_seq: string, };
+
+/**
+ * The kind of human input a waiting Run stands on.
+ */
+export type RunWaitingKind = "approval" | "question" | "credential" | "control";
 
 /**
  * The parameters of `search`.

@@ -735,7 +735,7 @@ describe("App with a Chat the Space already knows", () => {
     // The Message the User sends queues second. The composer stays live while
     // the Run it sent waits.
     send(view, "second ask");
-    await waitFor(() => expect(queueText(view)).toBe("Waiting behind 1 request"));
+    await waitFor(() => expect(queueText(view)).toBe("Queued · 1 ahead"));
     expect(element<HTMLTextAreaElement>(view, "textarea").disabled).toBe(false);
     // The read about the Run that queued is on its way.
     await waitFor(() => expect(space.runShows).toContain("r1"));

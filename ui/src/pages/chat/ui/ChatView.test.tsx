@@ -2987,57 +2987,63 @@ describe("ChatView cold failure and single top slot", () => {
 });
 
 describe("ChatView queued Run controls", () => {
-  it("names a busy-elsewhere queue once in the composer and cancels it quietly", async () => {
+  it("opens the shared active work from a busy-elsewhere queue row", async () => {
     const onStop = vi.fn();
-    const onCancelQueued = vi.fn();
+    const onOpenActiveWork = vi.fn();
+    const activeWork = {
+      bot: "b1",
+      executing_main: 3,
+      max_concurrent_runs_per_bot: 3,
+      queued_main: 4,
+      waiting_main: 1,
+      opaque_busy_count: 0,
+      runs: [],
+    };
     const screen = view({
       status: "working",
       busy: true,
       canStop: true,
       queuedOnly: true,
       queue: { status: "queued", position: 1, busyElsewhere: true },
+      activeWork,
       onStop,
-      onCancelQueued,
+      onOpenActiveWork,
     });
-    const busyLabel = "Busy in other conversations; waiting for a slot";
-    await waitFor(() => expect(screen.getAllByText(busyLabel)).toHaveLength(1));
+    const queueRow = await waitFor(() => screen.getByRole("button", { name: "Queued · 3/3" }));
+    expect(queueRow.classList.contains("composer__queue")).toBe(true);
     expect(screen.container.querySelector('[data-jobline="work"]')).toBeNull();
     expect(screen.queryByRole("button", { name: "Stop work in this chat" })).toBeNull();
-    const cancel = screen.getByRole<HTMLButtonElement>("button", { name: "Cancel queued" });
-    expect(cancel.textContent).toBe("Cancel queued");
-    fireEvent.click(cancel);
-    expect(onCancelQueued).toHaveBeenCalledTimes(1);
+    fireEvent.click(queueRow);
+    expect(onOpenActiveWork).toHaveBeenCalledWith(expect.any(HTMLElement), "b1");
     expect(onStop).not.toHaveBeenCalled();
 
     // With a running predecessor the main Stop still stops that Run while
-    // the queue bar's owner cancels only the queued follow.
+    // the queue row names the requests ahead and opens the shared worklist.
     screen.unmount();
     const mixedStop = vi.fn();
-    const mixedCancel = vi.fn();
+    const mixedOpen = vi.fn();
     const mixed = view({
       status: "working",
       busy: true,
       canStop: true,
       queue: { status: "queued", position: 2 },
+      activeWork,
       onStop: mixedStop,
-      onCancelQueued: mixedCancel,
+      onOpenActiveWork: mixedOpen,
     });
-    await waitFor(() =>
-      expect(mixed.getAllByText("Waiting behind 1 request").length).toBeGreaterThan(0),
-    );
+    const mixedRow = await waitFor(() => mixed.getByRole("button", { name: "Queued · 1 ahead" }));
     const mixedJobline = mixed.container.querySelector<HTMLElement>('[data-jobline="work"]');
     expect(mixedJobline?.textContent).toContain("Working");
-    expect(mixedJobline?.textContent).not.toContain("Waiting behind 1 request");
-    expect(mixed.getAllByText("Waiting behind 1 request")).toHaveLength(1);
+    expect(mixedJobline?.textContent).not.toContain("Queued · 1 ahead");
     fireEvent.click(mixed.getByRole("button", { name: "Stop work in this chat" }));
     expect(mixedStop).toHaveBeenCalledTimes(1);
-    expect(mixedCancel).not.toHaveBeenCalled();
-    fireEvent.click(mixed.getByRole("button", { name: "Cancel queued" }));
-    expect(mixedCancel).toHaveBeenCalledTimes(1);
+    expect(mixedOpen).not.toHaveBeenCalled();
+    fireEvent.click(mixedRow);
+    expect(mixedOpen).toHaveBeenCalledWith(expect.any(HTMLElement), "b1");
   });
 
-  it("keeps the queue row but hides Cancel queued while the connection is uncertain", async () => {
-    const onCancelQueued = vi.fn();
+  it("shows the queue row as offline while the connection is uncertain", async () => {
+    const onOpenActiveWork = vi.fn();
     const screen = view({
       status: "idle",
       busy: true,
@@ -3045,12 +3051,13 @@ describe("ChatView queued Run controls", () => {
       queuedOnly: false,
       connectionUncertain: true,
       queue: { status: "queued", position: 1, busyElsewhere: true },
-      onCancelQueued,
+      onOpenActiveWork,
     });
-    const busyLabel = "Busy in other conversations; waiting for a slot";
-    await waitFor(() => expect(screen.getAllByText(busyLabel)).toHaveLength(1));
+    const row = await waitFor(() => screen.getByRole("button", { name: "Offline" }));
     expect(screen.container.querySelector('[data-jobline="work"]')).toBeNull();
     expect(screen.queryByRole("button", { name: "Stop work in this chat" })).toBeNull();
     expect(screen.queryByRole("button", { name: "Cancel queued" })).toBeNull();
+    fireEvent.click(row);
+    expect(onOpenActiveWork).toHaveBeenCalledWith(expect.any(HTMLElement), "b1");
   });
 });

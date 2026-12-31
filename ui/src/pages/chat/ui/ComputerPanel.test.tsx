@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   AutomationView,
   Bot,
+  BotActiveRunsResult,
   Chat,
   ChatStatus,
   Commands,
@@ -16,6 +17,7 @@ import type {
 import { setLocale, t } from "@/shared/i18n";
 import { dateTimeLabel, dayLabel, timeOfDay } from "@/shared/lib/format";
 import { botUsageOf, runListItem } from "@/test/builders";
+import type { ActiveWorkController } from "../model/activeWork";
 import type { AutomationState } from "../model/automation";
 import type { ScreenState } from "../model/screen";
 import ComputerPanel from "./ComputerPanel";
@@ -190,6 +192,8 @@ function view(
     onOpenPlan?: (run: string, trigger: HTMLElement) => void;
     groupIds?: string[];
     messages?: readonly Message[];
+    activeWork?: ActiveWorkController;
+    onOpenActiveWork?: (trigger: HTMLElement) => void;
   } = {},
 ) {
   const onWatch = vi.fn();
@@ -219,6 +223,8 @@ function view(
       onOpenRun={options.onOpenRun}
       onOpenPlan={options.onOpenPlan}
       groupIds={options.groupIds}
+      activeWork={options.activeWork}
+      onOpenActiveWork={options.onOpenActiveWork}
     />
   ));
   return { ...rendered, onWatch, commands };
@@ -3095,5 +3101,166 @@ describe("ComputerPanel about", () => {
     } finally {
       Reflect.deleteProperty(window, "nehaDesktop");
     }
+  });
+});
+
+function activeRun(overrides: Partial<RunListItem> = {}): RunListItem {
+  return {
+    run: "r1",
+    chat: "h1",
+    bot: "b1",
+    message: "m1",
+    origin: "user",
+    status: "running",
+    action_count: 0,
+    has_reasoning: false,
+    has_details: false,
+    total_tokens: 0,
+    ...overrides,
+  };
+}
+
+function activeController(data: BotActiveRunsResult): ActiveWorkController {
+  return {
+    data: () => data,
+    loading: () => false,
+    error: () => null,
+    refresh: async () => {},
+    removeRun: () => {},
+  };
+}
+
+function activeWork(overrides: Partial<BotActiveRunsResult> = {}): BotActiveRunsResult {
+  return {
+    bot: "b1",
+    executing_main: 3,
+    max_concurrent_runs_per_bot: 3,
+    queued_main: 4,
+    waiting_main: 1,
+    opaque_busy_count: 0,
+    runs: [],
+    ...overrides,
+  };
+}
+
+describe("ComputerPanel active work summary", () => {
+  it("shows a compact summary card for parallel work and opens the worklist", () => {
+    const onOpenActiveWork = vi.fn();
+    const rendered = view({}, undefined, bot, {
+      activeWork: activeController(
+        activeWork({ executing_main: 2, queued_main: 0, waiting_main: 0 }),
+      ),
+      onOpenActiveWork,
+    });
+    const card = within(rendered.container).getByRole<HTMLButtonElement>("button", {
+      name: /Running 2/,
+    });
+    expect(within(rendered.container).getByRole("img", { name: "Running 2" })).toBeTruthy();
+    fireEvent.click(card);
+    expect(onOpenActiveWork).toHaveBeenCalledWith(card);
+  });
+
+  it("adds the waiting clue and offline line to the full summary", () => {
+    const data = activeWork({
+      runs: [
+        activeRun({
+          run: "r-wait",
+          status: "waiting",
+          waiting_kind: "approval",
+          title: "Refactor billing lock",
+        }),
+      ],
+    });
+    const onOpenActiveWork = vi.fn();
+    const rendered = view({}, undefined, bot, {
+      activeWork: activeController(data),
+      onOpenActiveWork,
+    });
+    expect(
+      within(rendered.container).getByRole("img", {
+        name: "Waiting 1 · Running 3/3 · Queued 4",
+      }),
+    ).toBeTruthy();
+    const clue = within(rendered.container).getByText("Refactor billing lock").parentElement;
+    expect(clue?.querySelector("use")?.getAttribute("href")).toContain("i-shield");
+    rendered.unmount();
+
+    const offline = view({}, undefined, bot, {
+      activeWork: activeController(data),
+      connectionUncertain: true,
+      onOpenActiveWork,
+    });
+    const offlineClue = within(offline.container).getByText("Offline").parentElement;
+    expect(offlineClue?.querySelector("use")?.getAttribute("href")).toContain("i-wifi-off");
+    expect(
+      within(offline.container)
+        .getByRole("img", { name: "Offline · Waiting 1 · Running 3/3 · Queued 4" })
+        .classList.contains("active-counts--paused"),
+    ).toBe(true);
+    fireEvent.click(
+      within(offline.container).getByRole("button", { name: /Waiting 1 · Running 3\/3/ }),
+    );
+    expect(onOpenActiveWork).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a solo current Run as the ordinary single row", async () => {
+    const onOpenRun = vi.fn();
+    const rendered = view({}, undefined, bot, {
+      status: "working",
+      activity: {
+        ...activityAt(null),
+        plan: [{ title: "Drafting the outline", state: "doing" }],
+      },
+      activeWork: activeController(
+        activeWork({
+          executing_main: 1,
+          queued_main: 0,
+          waiting_main: 0,
+          runs: [activeRun({ title: "Clarify permissions", started_at: "2026-01-01T10:00:00Z" })],
+        }),
+      ),
+      onOpenRun,
+    });
+    expect(within(rendered.container).queryByRole("button", { name: /Running 1/ })).toBeNull();
+    const row = within(rendered.container).getByRole<HTMLButtonElement>("button", {
+      name: /Drafting the outline/,
+    });
+    fireEvent.click(row);
+    expect(onOpenRun).toHaveBeenCalledWith("r1", row);
+  });
+
+  it("keeps the recent-work row when the Bot is idle and counts opaque work in the summary", async () => {
+    const recent = runListItem({
+      run: "r-recent",
+      title: "Friday demo outline",
+      status: "succeeded",
+    });
+    const idle = view({}, undefined, bot, {
+      activeWork: activeController(
+        activeWork({ executing_main: 0, queued_main: 0, waiting_main: 0 }),
+      ),
+      commands: runCommands(recent),
+    });
+    await waitFor(() =>
+      expect(within(idle.container).getByText("Friday demo outline")).toBeTruthy(),
+    );
+    expect(within(idle.container).queryByText("Current work")).toBeNull();
+    idle.unmount();
+
+    const onOpenActiveWork = vi.fn();
+    const opaque = view({}, undefined, bot, {
+      activeWork: activeController(
+        activeWork({
+          executing_main: 1,
+          queued_main: 0,
+          waiting_main: 0,
+          opaque_busy_count: 1,
+        }),
+      ),
+      onOpenActiveWork,
+    });
+    expect(within(opaque.container).getByRole("img", { name: "Running 1" })).toBeTruthy();
+    fireEvent.click(within(opaque.container).getByRole("button", { name: /Running 1/ }));
+    expect(onOpenActiveWork).toHaveBeenCalledTimes(1);
   });
 });

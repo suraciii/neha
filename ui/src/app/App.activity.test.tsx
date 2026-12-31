@@ -872,13 +872,13 @@ describe("App run activity", () => {
     // predecessor's quiet row must stay while the queued Run takes its turn.
     type(view, "queue this next");
     submit(view);
-    await waitFor(() => expect(element(view, ".composer__queue").textContent).toContain("Waiting"));
+    await waitFor(() => expect(element(view, ".composer__queue").textContent).toContain("Queued"));
     space.activeRuns["h1"] = "r1";
     flush(() => fireEvent.click(element<HTMLButtonElement>(view, ".chat__stop")));
     await waitFor(() =>
       expect(view.container.querySelector(".chat__stream .activity--stopped")).toBeTruthy(),
     );
-    expect(element(view, ".composer__queue").textContent).toContain("Waiting");
+    expect(element(view, ".composer__queue").textContent).toContain("Queued");
 
     const queued = space.runs["r1"];
     if (!queued) throw new Error("the queued Run is not recorded");
@@ -971,7 +971,7 @@ describe("App run activity", () => {
     space.releaseSendAck();
     await waitFor(() => expect(space.sendsDone).toBe(1));
     // The send's late answer must not erase the stop that landed meanwhile.
-    await waitFor(() => expect(element(view, ".composer__queue").textContent).toContain("Waiting"));
+    await waitFor(() => expect(element(view, ".composer__queue").textContent).toContain("Queued"));
     expect(view.container.querySelector(".activity--stopped")).toBeTruthy();
 
     // Once the queued Run it now follows finishes, the stop retires.

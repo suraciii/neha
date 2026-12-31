@@ -106,6 +106,7 @@ import {
   computerComputeSupported,
   type Group,
   isLocalDeployment,
+  type RunListItem,
   webhookBaseOrigin,
   webhookReachability,
 } from "@/shared/api";
@@ -1844,6 +1845,49 @@ export default function App() {
     });
   }
 
+  // Opens the Conversation, Thread, or Board Task an active work row names.
+  // A waiting row lands on its original card; other rows land at their source
+  // Message when they have no waiting target.
+  function openActiveRunTarget(run: RunListItem) {
+    const focus =
+      run.waiting_kind !== undefined && run.waiting_kind !== null
+        ? (run.waiting_target ?? null)
+        : null;
+    const message = focus === null ? (run.message ?? null) : null;
+    const group = chatState.groups.find((known) => known.id === run.chat);
+    if (group) {
+      if (run.thread_id) {
+        void navigation.openGroupThreadTarget(group.id, run.thread_id, { focus, message });
+      } else {
+        void navigation.openConversationTarget(group, { focus, message });
+      }
+      return;
+    }
+    const chat = chatState.chats.find((known) => known.id === run.chat);
+    if (chat) {
+      void navigation.openConversationTarget(chat, { focus, message });
+      return;
+    }
+    const boardFocus = {
+      ...(run.thread_id ? { thread: run.thread_id } : {}),
+      ...(message ? { message } : {}),
+      tab: "tasks" as const,
+    };
+    const knownBoard = allBoards().find((known) => known.board === run.chat);
+    if (knownBoard) {
+      openBoard(knownBoard.board, { focus: boardFocus });
+      return;
+    }
+    void commands
+      .command("board_show", { board: run.chat })
+      .then((shown) => {
+        if (shown && shown.standalone !== false) {
+          openBoard(shown.board, { focus: boardFocus });
+        }
+      })
+      .catch(() => {});
+  }
+
   const chatShellPorts = (account: ChatShellPorts["session"]["account"]): ChatShellPorts => {
     const surfaces = createChatSurfaces({
       shellBusy: () => shellState.busy,
@@ -1892,6 +1936,11 @@ export default function App() {
         onOpenBoardTask: openBoardTaskFromChat,
         onOpenTaskRef: navigation.openTaskRef,
         onOpenRun: runDetails.open,
+        onOpenActiveRun: openActiveRunTarget,
+        onOpenConcurrencySettings: () => {
+          requestPreferencesAnchor("concurrency");
+          openSettingsLink("preferences");
+        },
         onOpenPlan: runDetails.openPlan,
         onOpenPlugins: () => openPluginsTab("added"),
         onOpenModelsSettings: openModelsSettings,
@@ -2517,6 +2566,21 @@ export default function App() {
                                         : (templateLinks.statusOf(chatState.pageBot.id) ?? null),
                                     channelsEnabled: () => channelsEnabled(shellState.featureFlags),
                                     settingsOpen,
+                                    runEvents: () => chatRuntime.runEvents(),
+                                    connectionUncertain: chatRuntime.connectionUncertain,
+                                    current: () => {
+                                      const conversation =
+                                        chatState.activeGroup?.id ??
+                                        chatState.activeChat?.id ??
+                                        null;
+                                      if (conversation === null) return null;
+                                      return {
+                                        chat: conversation,
+                                        thread: chatState.activeGroup
+                                          ? (chatRuntime.activeThreadId() ?? null)
+                                          : null,
+                                      };
+                                    },
                                   }}
                                   actions={chatRuntime}
                                   nav={{
@@ -2537,6 +2601,11 @@ export default function App() {
                                     openApprovals: openApprovalsSettings,
                                     openComputers: openComputerPairing,
                                     openRun: runDetails.open,
+                                    openActiveRun: openActiveRunTarget,
+                                    openConcurrencySettings: () => {
+                                      requestPreferencesAnchor("concurrency");
+                                      openSettingsLink("preferences");
+                                    },
                                   }}
                                   notifications={{
                                     muted: notificationMuted,

@@ -1,7 +1,16 @@
-import { cleanup, render, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Bot, Commands, RunActivity, RunListItem, RunListResult } from "@/shared/api";
+import type {
+  Bot,
+  BotActiveRunsResult,
+  Commands,
+  RunActivity,
+  RunListItem,
+  RunListResult,
+} from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
+import type { ActiveWorkFocus } from "../../model/activeWork";
 import ActivityTab from "./ActivityTab";
 
 const usage = {
@@ -37,12 +46,22 @@ function renderTab(
   runs: RunListItem[],
   activity: RunActivity | null = null,
   concurrency?: RunListResult["concurrency"],
+  options: {
+    activeWork?: BotActiveRunsResult;
+    current?: ActiveWorkFocus | null;
+    onOpenRun?: (run: string, trigger: HTMLElement) => void;
+    onOpenActiveRun?: (run: RunListItem) => void;
+    onOpenLimit?: () => void;
+    onDrillChange?: (drilled: boolean) => void;
+  } = {},
 ) {
-  const command = vi.fn(async (name: string) =>
-    name === "run_list"
-      ? { runs, next_cursor: null, ...(concurrency === undefined ? {} : { concurrency }) }
-      : ({} as never),
-  );
+  const command = vi.fn(async (name: string) => {
+    if (name === "run_list") {
+      return { runs, next_cursor: null, ...(concurrency === undefined ? {} : { concurrency }) };
+    }
+    if (name === "bot_active_runs" && options.activeWork) return options.activeWork;
+    throw new Error(`unexpected command ${name}`);
+  });
   const commands = { command } as unknown as Commands;
   return render(() => (
     <ActivityTab
@@ -54,6 +73,14 @@ function renderTab(
       active
       botId={() => "b1"}
       groupIds={[]}
+      runEvents={() => 0}
+      connectionUncertain={() => false}
+      current={() => options.current ?? null}
+      isAdmin={() => true}
+      onOpenRun={options.onOpenRun}
+      onOpenActiveRun={options.onOpenActiveRun}
+      onOpenLimit={options.onOpenLimit}
+      onDrillChange={options.onDrillChange}
     />
   ));
 }
@@ -88,24 +115,122 @@ describe("ActivityTab tool names", () => {
   });
 });
 
-describe("ActivityTab cost display", () => {
-  it("shows Unknown for a Run whose calls were all unpriced", async () => {
-    const view = renderTab([
-      run({ cost_micro_usd: 0, unpriced_calls: 1, provider_scope: "space" }),
-    ]);
-    await waitFor(() => expect(view.container.textContent).toContain("Unknown"));
-    expect(view.container.textContent).not.toContain("$0.00");
-  });
-
-  it("marks a partly unpriced Run with a plus suffix", async () => {
+describe("ActivityTab recent work rows", () => {
+  it("shows title, place, time, duration, and a result icon label", async () => {
     const view = renderTab([
       run({
-        cost_micro_usd: 2_500_000,
-        unpriced_calls: 1,
-        provider_scope: "space",
+        run: "r1",
+        title: "Release notes",
+        conversation_name: "Releases",
+        started_at: "2026-01-01T10:18:00.000Z",
+        duration_ms: 180_000,
+        status: "succeeded",
+      }),
+      run({
+        run: "r2",
+        started_at: "2026-01-01T10:18:00.000Z",
+        duration_ms: 30_000,
+        status: "failed",
       }),
     ]);
-    await waitFor(() => expect(view.container.textContent).toContain("$2.50+"));
+    const completed = await waitFor(() =>
+      view.getByRole("button", { name: /Release notes · Releases · .* · 3m · Completed/ }),
+    );
+    expect(completed.querySelector('[role="img"]')?.getAttribute("aria-label")).toBe("Completed");
+    const failed = view.getByRole("button", {
+      name: /Chat · Chat · .* · 30s · Failed/,
+    });
+    expect(failed.querySelector('[role="img"]')?.getAttribute("aria-label")).toBe("Failed");
+    expect(view.container.textContent).not.toContain("$");
+  });
+
+  it("adds the Active entry only when aggregate and drills into the native subpage", async () => {
+    const onDrillChange = vi.fn();
+    const activeWork: BotActiveRunsResult = {
+      bot: "b1",
+      executing_main: 3,
+      max_concurrent_runs_per_bot: 3,
+      queued_main: 4,
+      waiting_main: 1,
+      opaque_busy_count: 0,
+      runs: [
+        {
+          run: "r-wait",
+          chat: "h1",
+          bot: "b1",
+          message: "m1",
+          title: "Refactor billing lock",
+          waiting_kind: "approval",
+          waiting_target: "a1",
+          origin: "user",
+          status: "waiting",
+          can_stop: true,
+          can_view_process: true,
+          action_count: 0,
+          has_reasoning: false,
+          has_details: false,
+          total_tokens: 0,
+        },
+      ],
+    };
+    const view = renderTab([run({ run: "r1", title: "Release notes" })], null, undefined, {
+      activeWork,
+      current: null,
+      onDrillChange,
+    });
+    const entry = await waitFor(() =>
+      view.getByRole("button", {
+        name: "Active · Waiting 1 · Running 3/3 · Queued 4",
+      }),
+    );
+    expect(view.queryByRole("button", { name: "Activity" })).toBeNull();
+    flush(() => fireEvent.click(entry));
+    await waitFor(() => expect(view.getByRole("button", { name: "Activity" })).toBeTruthy());
+    expect(onDrillChange).toHaveBeenLastCalledWith(true);
+    expect(view.getByRole("heading", { name: "Active" })).toBeTruthy();
+    expect(
+      view.getByRole("button", { name: "Refactor billing lock · Approval · Chat" }),
+    ).toBeTruthy();
+    expect(view.getByText("Recent work")).toBeTruthy();
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Activity" })));
+    await waitFor(() => expect(view.queryByRole("heading", { name: "Active" })).toBeNull());
+    expect(onDrillChange).toHaveBeenLastCalledWith(false);
+    await waitFor(() => expect(document.activeElement).toBe(entry));
+    expect(view.getByRole("button", { name: /Release notes · Chat/ })).toBeTruthy();
+  });
+
+  it("keeps the solo current Run on the ordinary rows without an Active entry", async () => {
+    const activeWork: BotActiveRunsResult = {
+      bot: "b1",
+      executing_main: 1,
+      max_concurrent_runs_per_bot: 3,
+      queued_main: 0,
+      waiting_main: 0,
+      opaque_busy_count: 0,
+      runs: [
+        {
+          run: "r1",
+          chat: "h1",
+          bot: "b1",
+          message: "m1",
+          title: "Release notes",
+          origin: "user",
+          status: "running",
+          can_stop: true,
+          can_view_process: true,
+          action_count: 0,
+          has_reasoning: false,
+          has_details: false,
+          total_tokens: 0,
+        },
+      ],
+    };
+    const view = renderTab([], null, undefined, {
+      activeWork,
+      current: { chat: "h1", thread: null },
+    });
+    await waitFor(() => expect(view.getByText("No work yet.")).toBeTruthy());
+    expect(view.queryByRole("button", { name: /^Active ·/ })).toBeNull();
   });
 });
 

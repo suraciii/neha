@@ -6,6 +6,7 @@ import type {
   AttentionEntry,
   BoardView,
   Bot,
+  BotActiveRunsResult,
   BotTemplateStatusResult,
   CatalogVendor,
   Chat,
@@ -159,6 +160,14 @@ export interface ChatSessionPort {
   inFlightMode: Accessor<InFlightMode>;
   // The followed Run waits; the Chat shows the place it holds.
   queue: Accessor<RunProgress | null>;
+  // The queued Run's Bot, when a Group Thread shows a queue whose Bot is not
+  // the Team's single Bot. The shared queue row names it and opens its work.
+  queueBot?: Accessor<{ id: string; name: string } | null>;
+  // The Bot's live active work, read by the page; the queue row names its
+  // compact capacity from the same snapshot the drawer shows.
+  activeWork?: Accessor<BotActiveRunsResult | null>;
+  runEvents?: Accessor<number>;
+  onOpenActiveWork?: (trigger: HTMLElement, botId?: string) => void;
   // A Run of this Chat is active, whether or not this page follows it. The
   // composer stays live: a Message sent now queues behind the active Runs.
   busy: Accessor<boolean>;

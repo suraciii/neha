@@ -772,6 +772,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // newer roster read answered while its own read failed.
   const [botsGeneration, setBotsGeneration] = createSignal(0);
   const [pageEvents, setPageEvents] = createSignal(0);
+  // How many Run or wait events the record reported. The active-work reads
+  // refresh on this tick so a queued, waiting, or finished Run updates the
+  // overview, queue row, and shared worklist without polling.
+  const [runEvents, setRunEvents] = createSignal(0);
   // A Vault write or grant: the Credential Cards and the Vault workspace read
   // the entries again, wherever they are open.
   const [vaultEvents, setVaultEvents] = createSignal(0);
@@ -2579,6 +2583,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     setProviderEvents,
     setVaultEvents,
     setTaskEvents,
+    setRunEvents,
     setRuleEvents,
     refreshApprovalPreferences,
     refreshFeatureFlags,
@@ -2733,6 +2738,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     openBotPanel,
     pageBotId,
     pageEvents,
+    runEvents,
     vaultEvents,
     fileEvents,
     panes: paneHandoff.panes,

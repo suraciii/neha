@@ -1,11 +1,12 @@
 import { createEffect, createSignal, For, Loading, lazy, Show, untrack } from "solid-js";
-import type { PlanEntry, RunActivity } from "@/shared/api";
+import type { PlanEntry, RunActivity, RunListItem } from "@/shared/api";
 import { localComputerId as readLocalComputerId } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import { loadStoredDrafts, persistDraft } from "@/shared/lib/browser";
 import { isFeatureEnabled } from "@/shared/lib/flags";
 import Button from "@/shared/ui/Button";
 import EmptyState from "@/shared/ui/EmptyState";
+import { type ActiveWorkFocus, createActiveWorkController } from "../model/activeWork";
 import {
   type BotTemplateCardReference,
   type BotTemplateCardStatus,
@@ -31,6 +32,7 @@ import {
 } from "../model/store";
 import { type ChatPageDeps, type ChatShellPorts, createChatPageSurface } from "../model/surface";
 import { canStopBackground } from "../model/workStop";
+import ActiveWorkDrawer from "./active/ActiveWorkDrawer";
 import ChatView from "./ChatView";
 import type { ChatViewProps } from "./chat/props";
 
@@ -109,6 +111,7 @@ export default function ChatPage(props: ChatPageProps) {
   const {
     page: pageEvents,
     file: fileEvents,
+    run: runEvents,
     task: taskEvents,
     threadRequest,
     clearThreadRequest,
@@ -145,6 +148,58 @@ export default function ChatPage(props: ChatPageProps) {
     workStopError: workStopErrorSignal,
     retryWorkStop,
   } = page.run;
+  const chatActiveWork = createActiveWorkController({
+    commands,
+    botId: () => chat.activeChat?.bot ?? null,
+    tick: () => runEvents(),
+    uncertain: () => connectionUncertain(),
+  });
+  const [activeWorkTarget, setActiveWorkTarget] = createSignal<{
+    botId: string;
+    trigger: HTMLElement;
+  } | null>(null);
+  const drawerActiveWork = createActiveWorkController({
+    commands,
+    botId: () => activeWorkTarget()?.botId ?? null,
+    tick: () => runEvents(),
+    uncertain: () => connectionUncertain(),
+  });
+  const activeWorkBot = () => {
+    const target = activeWorkTarget();
+    if (target === null) return null;
+    return (
+      chat.bots.find((candidate) => candidate.id === target.botId) ??
+      (chat.activeBot?.id === target.botId ? chat.activeBot : null)
+    );
+  };
+  const activeWorkFocus = (): ActiveWorkFocus | null => {
+    const conversation = chat.activeGroup?.id ?? chat.activeChat?.id ?? null;
+    if (conversation === null) return null;
+    return {
+      chat: conversation,
+      thread: chat.activeGroup ? (props.deps.runtime.activeThreadId() ?? null) : null,
+    };
+  };
+  const activeWorkIsAdmin = () => {
+    const me = account();
+    return me.is_admin === true || me.role === "owner" || me.role === "admin";
+  };
+  function openActiveWorkDrawer(botId: string | null | undefined, trigger: HTMLElement) {
+    if (botId === null || botId === undefined) return;
+    setActiveWorkTarget({ botId, trigger });
+  }
+  function openActiveRun(run: RunListItem) {
+    setActiveWorkTarget(null);
+    props.shell.navigate.onOpenActiveRun?.(run);
+  }
+  function openActiveRunTrace(run: RunListItem, trigger: HTMLElement) {
+    setActiveWorkTarget(null);
+    onOpenRun(run.run, trigger);
+  }
+  function openActiveConcurrency() {
+    setActiveWorkTarget(null);
+    props.shell.navigate.onOpenConcurrencySettings?.();
+  }
   const { mounted: panes, leaving: leavingChat, finishRetire: finishChatRetire } = page.panes;
   // Leaving the Chat forgets what its Screen last reported; a late callback
   // from the departing panel must not paint the next Chat's Computer row.
@@ -852,6 +907,10 @@ export default function ChatPage(props: ChatPageProps) {
               connectionUncertain: () => connectionUncertain(),
               inFlightMode,
               queue,
+              activeWork: () => (chat.activeChat ? chatActiveWork.data() : null),
+              runEvents: () => runEvents(),
+              onOpenActiveWork: (trigger, botId) =>
+                openActiveWorkDrawer(botId ?? chat.activeChat?.bot ?? null, trigger),
               queuedOnly,
               busy,
               canStop: stoppable,
@@ -1215,6 +1274,10 @@ export default function ChatPage(props: ChatPageProps) {
                 onOpenRun={onOpenRun}
                 onOpenPlan={currentPlan() ? openPlanPeek : undefined}
                 groupIds={groups().map((group) => group.id)}
+                activeWork={chatActiveWork}
+                onOpenActiveWork={(trigger) =>
+                  openActiveWorkDrawer(chat.activeChat?.bot ?? null, trigger)
+                }
               />
             </ChatSidebar>
           </Loading>
@@ -1270,6 +1333,27 @@ export default function ChatPage(props: ChatPageProps) {
                 setTemplateDrawer(null);
                 void props.shell.navigate.onTemplateImported(result);
               }}
+            />
+          </Loading>
+        )}
+      </Show>
+      <Show when={activeWorkTarget()}>
+        {(target) => (
+          <Loading fallback={null}>
+            <ActiveWorkDrawer
+              bot={activeWorkBot()}
+              data={drawerActiveWork.data()}
+              loading={drawerActiveWork.loading()}
+              offline={connectionUncertain()}
+              current={activeWorkFocus()}
+              isAdmin={activeWorkIsAdmin()}
+              commands={commands}
+              activeWork={drawerActiveWork}
+              restoreFocus={target().trigger}
+              onClose={() => setActiveWorkTarget(null)}
+              onOpenConversation={(_run, _trigger) => openActiveRun(_run)}
+              onOpenTrace={(run, trigger) => openActiveRunTrace(run, trigger)}
+              onOpenLimit={openActiveConcurrency}
             />
           </Loading>
         )}

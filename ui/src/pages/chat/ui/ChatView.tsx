@@ -1562,7 +1562,11 @@ export default function ChatView(props: ChatViewProps) {
         const entry = (conversationWaiting()?.entries ?? []).find(
           (candidate) => attentionId(candidate) === focus,
         );
-        if (!entry) return;
+        if (!entry) {
+          focusWaitCardWhenMounted(focus);
+          ports.session.onFocused();
+          return;
+        }
         const thread = jumpThreadOf(entry, group);
         if (groupView() !== "stream") chooseGroupView("stream");
         if (thread !== null) {

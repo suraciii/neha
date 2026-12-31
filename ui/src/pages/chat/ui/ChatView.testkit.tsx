@@ -7,6 +7,7 @@ import type {
   Approval,
   AttentionEntry,
   Bot,
+  BotActiveRunsResult,
   CatalogVendor,
   Chat,
   ChatStatus,
@@ -323,6 +324,9 @@ export interface Overrides {
   queuedOnly?: boolean;
   connectionUncertain?: boolean;
   onCancelQueued?: () => void;
+  activeWork?: BotActiveRunsResult | null;
+  runEvents?: number;
+  onOpenActiveWork?: ChatViewProps["onOpenActiveWork"];
   activity?: ChatViewProps["activity"];
   activities?: ChatViewProps["activities"];
   onOpenRun?: ChatViewProps["onOpenRun"];
@@ -440,6 +444,9 @@ export function view(overrides: Overrides = {}) {
     stopping: overrides.stopping ?? false,
     onStop: overrides.onStop ?? (() => undefined),
     onCancelQueued: overrides.onCancelQueued,
+    activeWork: overrides.activeWork ?? null,
+    runEvents: overrides.runEvents ?? 0,
+    onOpenActiveWork: overrides.onOpenActiveWork,
     activity: overrides.activity ?? null,
     activities: overrides.activities,
     onOpenRun: overrides.onOpenRun,

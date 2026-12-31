@@ -24,7 +24,9 @@ pub(crate) use self::execution::{finish_quiet_run, finish_run, offered_tools};
 pub(crate) use self::mcp::{
     append_recorded_space_management, discover_computer_mcp, run_may_manage_space,
 };
-pub(crate) use self::read::{fill_run_summaries, run_item_detail, run_list, run_trace};
+pub(crate) use self::read::{
+    bot_active_runs, fill_run_summaries, run_item_detail, run_list, run_trace,
+};
 #[cfg(not(test))]
 pub(crate) use self::recovery::prepare_recovery;
 #[cfg(test)]
