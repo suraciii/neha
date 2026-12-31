@@ -25,6 +25,7 @@ import type {
 } from "@/shared/api";
 import { unpackMessagePage } from "@/shared/api";
 import { t } from "@/shared/i18n";
+import { createProcessList, runningProcessCountsByThread } from "@/shared/lib/computers";
 import {
   attentionId,
   type BoardFocusRequest,
@@ -32,14 +33,18 @@ import {
   boardRequestsFor,
   canManageBoard,
   canPostBoard,
+  isLiveInfoNotRunning,
   locateBoardRequestTask,
   noTaskFilter,
+  resolveTaskLiveInfo,
   type TaskFilter,
+  type TaskLiveInfo,
   type TaskOpenOptions,
   type TaskOpenOrigin,
   type TaskPermissions,
   taskBotOwner,
   taskFilterActive,
+  taskFilterCount,
   taskMatchesFilter,
   taskPermissions,
   taskRequestEntries,
@@ -59,7 +64,7 @@ import IconButton from "@/shared/ui/IconButton";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import { LoadingState } from "@/shared/ui/Spinner";
 import TabBar, { Tab, TabPanel } from "@/shared/ui/TabBar";
-import { BackgroundProcessesPill } from "@/widgets/background-processes";
+import { BackgroundProcessPill } from "@/widgets/background-processes";
 import TaskFormSheet from "@/widgets/task-form-sheet";
 import { BoardTaskFilter, BoardTaskLanes, focusTaskFilterAfterClear } from "@/widgets/task-lanes";
 import type { BoardDetailCache, BoardDetailCacheToken } from "../model/boardDetailCache";
@@ -143,6 +148,8 @@ export default function BoardView(props: BoardViewProps) {
   const [tasksError, setTasksError] = createSignal<string | null>(null);
   const [titles, setTitles] = createSignal<Record<string, string>>({});
   const [replyCounts, setReplyCounts] = createSignal<Record<string, number>>({});
+  const [threadSummaries, setThreadSummaries] = createSignal<Record<string, ThreadSummary>>({});
+  const [threadsLoaded, setThreadsLoaded] = createSignal(false);
   const [files, setFiles] = createSignal<Record<string, FileSummary>>({});
   const [threadHints, setThreadHints] = createSignal<
     Record<string, { file?: string; page?: boolean }>
@@ -189,6 +196,7 @@ export default function BoardView(props: BoardViewProps) {
   let snapshotFiles: Record<string, FileSummary> = {};
   let snapshotThreadHints: Record<string, { file?: string; page?: boolean }> = {};
   let snapshotReplyCounts: Record<string, number> = {};
+  let snapshotThreadSummaries: Record<string, ThreadSummary> | undefined;
   let moreTrigger: HTMLButtonElement | undefined;
   let mainPane: HTMLDivElement | undefined;
   const [headerElement, setHeaderElement] = createSignal<HTMLElement>();
@@ -198,10 +206,16 @@ export default function BoardView(props: BoardViewProps) {
   let returnScroll = 0;
   let returnBoard: string | null = null;
 
+  const processList = createProcessList(props.commands, () => {
+    const current = board();
+    return current && current.board === props.boardId ? { chat: current.board } : null;
+  });
+  const runningProcessesByThread = createMemo(() =>
+    runningProcessCountsByThread(processList.running()),
+  );
   const manage = () => board() !== null && canManageBoard(board(), props.account);
   const post = () => board() !== null && canPostBoard(board(), props.account);
-  const activeFilterCount = () =>
-    taskFilter().tags.length + (taskFilter().assignee === null ? 0 : 1);
+  const activeFilterCount = () => taskFilterCount(taskFilter());
   const filterActive = () => taskFilterActive(taskFilter());
   const filterLabel = () => (filterActive() ? t("task.filter.active") : t("task.filter.entry"));
   const owner = () => board()?.owner === props.account.id;
@@ -233,6 +247,23 @@ export default function BoardView(props: BoardViewProps) {
   );
   const requestCount = createMemo(() => boardRequests().length);
   const requestEntries = createMemo(() => taskRequestEntries(boardRequests(), tasks()));
+  function boardTaskLiveOf(task: TaskView): TaskLiveInfo | null {
+    const summary = threadSummaries()[task.thread] ?? threadSummaries()[task.root_message];
+    return resolveTaskLiveInfo({
+      task,
+      summary,
+      waiting: (requestEntries()[task.task]?.length ?? 0) > 0,
+      runningProcesses: Math.max(
+        runningProcessesByThread().get(task.thread) ?? 0,
+        runningProcessesByThread().get(task.root_message) ?? 0,
+      ),
+      liveSourcesReady: threadsLoaded() && summary !== undefined && processList.ready(),
+    });
+  }
+  function isBoardTaskNotRunning(task: TaskView): boolean {
+    return isLiveInfoNotRunning(task, boardTaskLiveOf(task));
+  }
+  const notRunningCount = createMemo(() => tasks().filter(isBoardTaskNotRunning).length);
   const dependentsByTask = createMemo(() => {
     const counts: Record<string, number> = {};
     for (const task of tasks()) {
@@ -285,6 +316,9 @@ export default function BoardView(props: BoardViewProps) {
       files: snapshotFiles,
       threadHints: snapshotThreadHints,
       replyCounts: snapshotReplyCounts,
+      ...(snapshotThreadSummaries !== undefined
+        ? { threadSummaries: snapshotThreadSummaries }
+        : {}),
     });
   }
 
@@ -390,16 +424,23 @@ export default function BoardView(props: BoardViewProps) {
           ] as const;
         }),
       );
+      const nextSummaries = Object.fromEntries(
+        summaries.map((summary: ThreadSummary) => [summary.thread.id, summary] as const),
+      );
       snapshotTitles = nextTitles;
       snapshotReplyCounts = nextReplyCounts;
       snapshotThreadHints = nextHints;
+      snapshotThreadSummaries = nextSummaries;
       setTitles(nextTitles);
       setReplyCounts(nextReplyCounts);
       setThreadHints(nextHints);
+      setThreadSummaries(nextSummaries);
+      setThreadsLoaded(true);
       commitBoardSnapshot();
     } catch {
       // A Thread preview is decoration: the Task keeps its own id when the
-      // summaries cannot be read.
+      // summaries cannot be read. Leave `threadsLoaded` false so read failures
+      // never masquerade as idle Tasks.
       if (current !== taskGeneration || boardId !== props.boardId) return;
       snapshotThreadHints = {};
       setThreadHints({});
@@ -582,7 +623,11 @@ export default function BoardView(props: BoardViewProps) {
         initialTitle: boardTaskTitle(task),
         outsideFilter: (taskId) =>
           taskFilterActive(taskFilter()) &&
-          !tasks().some((known) => known.task === taskId && taskMatchesFilter(known, taskFilter())),
+          !tasks().some(
+            (known) =>
+              known.task === taskId &&
+              taskMatchesFilter(known, taskFilter(), isBoardTaskNotRunning),
+          ),
         onClosed: (closedTask) => {
           if (returnBoard !== props.boardId) {
             returnBoard = null;
@@ -629,7 +674,11 @@ export default function BoardView(props: BoardViewProps) {
       return;
     }
     const known = tasks().find((task) => task.task === taskId);
-    if (known && taskFilterActive(taskFilter()) && !taskMatchesFilter(known, taskFilter())) {
+    if (
+      known &&
+      taskFilterActive(taskFilter()) &&
+      !taskMatchesFilter(known, taskFilter(), isBoardTaskNotRunning)
+    ) {
       setTaskFilter(noTaskFilter());
       window.setTimeout(() => {
         const next = findCard();
@@ -666,12 +715,15 @@ export default function BoardView(props: BoardViewProps) {
         setFiles({});
         setThreadHints({});
         setReplyCounts({});
+        setThreadSummaries({});
+        setThreadsLoaded(false);
         snapshotBoard = null;
         snapshotTasks = [];
         snapshotTitles = {};
         snapshotFiles = {};
         snapshotThreadHints = {};
         snapshotReplyCounts = {};
+        snapshotThreadSummaries = undefined;
         requestQueue.leave();
         setRequestNotice(null);
         setInfoOpen(false);
@@ -699,6 +751,7 @@ export default function BoardView(props: BoardViewProps) {
           snapshotFiles = cached.files;
           snapshotThreadHints = cached.threadHints;
           snapshotReplyCounts = cached.replyCounts;
+          snapshotThreadSummaries = cached.threadSummaries;
           setBoard(cached.board);
           setStatus("ready");
           setError(null);
@@ -709,6 +762,8 @@ export default function BoardView(props: BoardViewProps) {
           setFiles(cached.files);
           setThreadHints(cached.threadHints);
           setReplyCounts(cached.replyCounts);
+          setThreadSummaries(cached.threadSummaries ?? {});
+          setThreadsLoaded(cached.threadSummaries !== undefined);
         } else {
           const seedBoard =
             untrack(() =>
@@ -1093,7 +1148,13 @@ export default function BoardView(props: BoardViewProps) {
               <div class="board-view__actions page__actions">
                 {/* The Board's background processes are the container's, so the
                     top bar reads them without a Thread filter. */}
-                <BackgroundProcessesPill commands={props.commands} chat={current().board} />
+                <BackgroundProcessPill
+                  items={processList.running()}
+                  resetKey={`${current().board}/`}
+                  commands={props.commands}
+                  onOpen={processList.refresh}
+                  onChanged={processList.refresh}
+                />
                 <Show when={!narrow()}>
                   <Show when={!manage()}>
                     <IconButton
@@ -1215,6 +1276,8 @@ export default function BoardView(props: BoardViewProps) {
                   bots={props.bots}
                   deletedBots={current().deleted_bots}
                   filter={taskFilter()}
+                  notRunningCount={notRunningCount()}
+                  isTaskNotRunning={isBoardTaskNotRunning}
                   open={filtersOpen()}
                   onOpenChange={setFiltersOpen}
                   onFilterChange={setTaskFilter}
@@ -1288,6 +1351,7 @@ export default function BoardView(props: BoardViewProps) {
                             props.unreadThreads?.[task.root_message],
                         )
                       }
+                      liveOf={boardTaskLiveOf}
                       attachmentOf={(task) => attachmentByTask()[task.task] ?? null}
                       account={props.account}
                       commands={props.commands}

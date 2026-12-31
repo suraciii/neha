@@ -474,6 +474,9 @@ describe("Group Thread directory", () => {
     flush(() => setLocale("zh-CN"));
     const view = directory({
       threads: [
+        summary("plain", "Plain idle thread", "u2", "idle", {
+          latest: { at: "2026-01-01T09:59:00.000Z" },
+        }),
         summary("claimed", "Claimed thread", "u2", "idle", {
           latest: { at: "2026-01-01T09:58:00.000Z" },
         }),
@@ -491,12 +494,98 @@ describe("Group Thread directory", () => {
         taskOf("tk-waiting", "waiting", "waiting"),
       ],
     });
-    expect(matching(view, "Claimed thread")?.textContent).toContain("任务 · 进行中");
+    expect(matching(view, "Plain idle thread")?.textContent).not.toContain("未运行");
+    expect(matching(view, "Claimed thread")?.textContent).toContain("任务 · 未运行");
     expect(matching(view, "Blocked thread")?.textContent).toContain("任务 · 受阻");
     expect(matching(view, "Waiting thread")?.textContent).toContain("任务 · 待开始");
     expect(view.container.textContent).toContain("最新消息在前");
     expect(view.container.textContent).not.toContain("已认领");
-    expect(view.container.textContent).not.toContain("未运行");
+  });
+
+  it("distinguishes idle, failed, and background-running active Tasks and exposes on-demand filtering", async () => {
+    const view = directory({
+      threads: [
+        summary("idle-task", "Idle task", "u2", "idle", {
+          latest: { at: "2026-01-01T09:58:00.000Z" },
+        }),
+        summary("failed-task", "Failed run task", "u2", "failed", {
+          latest: { at: "2026-01-01T09:55:00.000Z" },
+        }),
+        summary("bg-task", "Background process task", "u2", "idle", {
+          latest: { at: "2026-01-01T09:50:00.000Z" },
+        }),
+        summary("plain-idle", "Plain conversation", "u2", "idle", {
+          latest: { at: "2026-01-01T09:45:00.000Z" },
+        }),
+      ],
+      tasks: [
+        taskOf("tk-idle", "idle-task", "in_progress"),
+        taskOf("tk-failed", "failed-task", "in_progress"),
+        taskOf("tk-bg", "bg-task", "in_progress"),
+      ],
+      runningProcessesByThread: new Map([["bg-task", 1]]),
+      waitingByThread: new Map(),
+    });
+    expect(matching(view, "Idle task")?.textContent).toContain("Task · Not running");
+    expect(matching(view, "Failed run task")?.textContent).toContain("Run failed");
+    expect(matching(view, "Failed run task")?.textContent).not.toContain("Task · In progress");
+    expect(matching(view, "Background process task")?.textContent).toContain("Working");
+    expect(matching(view, "Background process task")?.textContent).not.toContain("Not running");
+    expect(matching(view, "Plain conversation")?.textContent).not.toContain("Not running");
+
+    const shortcut = view.getByRole("button", { name: "Not running 2" });
+    flush(() => fireEvent.click(shortcut));
+    expect(rowIds(view)).toEqual(["idle-task", "failed-task"]);
+
+    // While process reads are still settling, active Tasks stay quiet rather than flashing Not running.
+    cleanup();
+    const loading = directory({
+      threads: [
+        summary("idle-task", "Idle task", "u2", "idle", {
+          latest: { at: "2026-01-01T09:58:00.000Z" },
+        }),
+      ],
+      tasks: [taskOf("tk-idle", "idle-task", "in_progress")],
+      processesReady: false,
+      waitingByThread: new Map(),
+    });
+    expect(matching(loading, "Idle task")?.textContent).not.toContain("Not running");
+    expect(loading.queryByRole("button", { name: /Not running/ })).toBeNull();
+
+    // Waiting shortcut keeps priority in the reading bar while Not running remains in the Filter sheet.
+    cleanup();
+    const both = directory({
+      threads: [
+        summary("idle-task", "Idle task", "u2", "idle", {
+          latest: { at: "2026-01-01T09:58:00.000Z" },
+        }),
+        summary("wait-thread", "Waiting thread", "u2", "waiting", {
+          latest: { at: "2026-01-01T09:59:00.000Z" },
+        }),
+      ],
+      tasks: [taskOf("tk-idle", "idle-task", "in_progress")],
+      waitingByThread: new Map([
+        ["wait-thread", { kind: "question", bot: "b1", prompt: "Confirm?" }],
+      ]),
+    });
+    expect(both.getByRole("button", { name: "Waiting on you 1" })).toBeTruthy();
+    expect(both.queryByRole("button", { name: "Not running 1" })).toBeNull();
+    flush(() => fireEvent.click(filterButton(both)));
+    expect(filterOptions().some((option) => option.textContent?.includes("Not running"))).toBe(
+      true,
+    );
+
+    // When no unattended active Task exists, the shortcut pill and filter option stay hidden.
+    cleanup();
+    const quiet = directory({
+      threads: [summary("plain-only", "Plain only", "u2", "idle")],
+      waitingByThread: new Map(),
+    });
+    expect(quiet.queryByRole("button", { name: /Not running/ })).toBeNull();
+    flush(() => fireEvent.click(filterButton(quiet)));
+    expect(filterOptions().some((option) => option.textContent?.includes("Not running"))).toBe(
+      false,
+    );
   });
 
   it("shows the waiting shortcut only when there is a request for me and no filter is active", () => {

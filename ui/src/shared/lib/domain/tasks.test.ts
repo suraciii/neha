@@ -5,10 +5,17 @@ import {
   boardTaskLane,
   boardTaskPriority,
   cleanTaskTitleText,
+  deriveTaskLiveActivity,
+  groupThreadRunSignals,
+  isLiveInfoNotRunning,
+  isTaskUnattended,
   openNeeds,
   planPlainGroupReady,
+  resolveTaskLiveInfo,
   sortBoardTasks,
   taskExecutor,
+  taskFilterActive,
+  taskFilterCount,
   taskMatchesFilter,
   taskStateLabelKey,
   taskStateTone,
@@ -243,5 +250,105 @@ describe("planPlainGroupReady", () => {
     expect(planPlainGroupReady(group(["b1", "b2"]), task("t1", "draft"), bots)).toEqual({
       kind: "pick_assignee",
     });
+  });
+});
+
+describe("task live activity projection", () => {
+  it("enforces waiting > running > failed > idle priority", () => {
+    expect(
+      deriveTaskLiveActivity({
+        waiting: true,
+        activeRun: true,
+        threadStatus: "failed",
+        runningProcesses: 2,
+      }),
+    ).toBe("waiting");
+    expect(
+      deriveTaskLiveActivity({
+        threadStatus: "failed",
+        runningProcesses: 1,
+      }),
+    ).toBe("running");
+    expect(
+      deriveTaskLiveActivity({
+        background: [{ subagent: "s1", title: "Sub", status: "queued", run: "r1" }],
+      }),
+    ).toBe("running");
+    expect(
+      deriveTaskLiveActivity({
+        background: [{ subagent: "s2", title: "Sub", status: "waiting", run: "r2" }],
+      }),
+    ).toBe("waiting");
+    expect(deriveTaskLiveActivity({ threadStatus: "failed" })).toBe("failed");
+    expect(deriveTaskLiveActivity({ threadStatus: "idle" })).toBe("idle");
+  });
+
+  it("holds idle status while live sources are still loading and surfaces running immediately", () => {
+    const idleTask = task("t-idle", "in_progress");
+    const runTask = task("t-run", "in_progress", { active_run: "r1" });
+    expect(
+      resolveTaskLiveInfo({
+        task: idleTask,
+        waiting: false,
+        runningProcesses: 0,
+        liveSourcesReady: false,
+      }),
+    ).toBeNull();
+    expect(
+      resolveTaskLiveInfo({
+        task: runTask,
+        waiting: false,
+        runningProcesses: 0,
+        liveSourcesReady: false,
+      }),
+    ).toEqual({ activity: "running" });
+    const resolved = resolveTaskLiveInfo({
+      task: idleTask,
+      waiting: false,
+      runningProcesses: 0,
+      liveSourcesReady: true,
+    });
+    expect(resolved).toEqual({ activity: "idle" });
+    expect(isLiveInfoNotRunning(idleTask, resolved)).toBe(true);
+    expect(isLiveInfoNotRunning(task("t-ready", "ready"), resolved)).toBe(false);
+  });
+
+  it("filters unattended active Tasks with notRunning", () => {
+    const idle = task("t1", "in_progress");
+    const active = task("t2", "in_progress", { active_run: "r1" });
+    const done = task("t3", "completed");
+    expect(isTaskUnattended(idle)).toBe(true);
+    expect(isTaskUnattended(active)).toBe(false);
+    expect(isTaskUnattended(done)).toBe(false);
+
+    const filter = { tags: [], assignee: null, notRunning: true };
+    expect(taskFilterActive(filter)).toBe(true);
+    expect(taskFilterCount(filter)).toBe(1);
+    expect(taskMatchesFilter(idle, filter)).toBe(true);
+    expect(taskMatchesFilter(active, filter)).toBe(false);
+    expect(taskMatchesFilter(done, filter)).toBe(false);
+    expect(taskMatchesFilter(idle, filter, () => false)).toBe(false);
+  });
+
+  it("partitions group.active_runs into waiting and running signals per Thread", () => {
+    const group = {
+      active_runs: [
+        { run: "r1", bot: "b1", thread_id: "t1", status: "waiting" as const },
+        { run: "r2", bot: "b2", thread_id: "t2", status: "queued" as const },
+        { run: "r3", bot: "b3", thread_id: "t3", status: "failed" as const },
+      ],
+    };
+    expect(groupThreadRunSignals(group, ["t1"])).toEqual({ waiting: true, running: false });
+    expect(groupThreadRunSignals(group, ["t2"])).toEqual({ waiting: false, running: true });
+    expect(groupThreadRunSignals(group, ["t3"])).toEqual({ waiting: false, running: false });
+    expect(
+      resolveTaskLiveInfo({
+        task: task("t1", "in_progress"),
+        waiting: false,
+        groupWaitingRun: true,
+        runningProcesses: 0,
+        liveSourcesReady: false,
+      }),
+    ).toEqual({ activity: "waiting" });
   });
 });

@@ -19,6 +19,8 @@ interface GroupBoardFilterProps {
   tasks: TaskView[];
   bots: Bot[];
   deletedBots?: Array<{ bot: string; name: string }>;
+  // Active (`claimed` / `in_progress`) Tasks with idle or failed live activity.
+  notRunningCount?: number;
   restoreFocus?: HTMLElement | null | (() => HTMLElement | undefined);
   onApply: (filter: TaskFilter) => void;
   onClose: () => void;
@@ -31,6 +33,7 @@ export default function GroupBoardFilter(props: GroupBoardFilterProps) {
   const initial = untrack(() => props.filter);
   const [tags, setTags] = createSignal<string[]>([...initial.tags]);
   const [assignee, setAssignee] = createSignal<string | null>(initial.assignee);
+  const [notRunning, setNotRunning] = createSignal<boolean>(initial.notRunning === true);
   const allTags = createMemo(() => taskFilterTags(props.tasks));
   const assignees = createMemo(() => taskFilterAssignees(props.tasks));
   const retainedAssignee = () => {
@@ -48,7 +51,13 @@ export default function GroupBoardFilter(props: GroupBoardFilterProps) {
     if (deleted) return t("group.botDeleted", { name: deleted.name });
     return t("boards.task.botUnavailable");
   };
-  const active = () => tags().length > 0 || assignee() !== null;
+  const active = () => tags().length > 0 || assignee() !== null || notRunning();
+  const showNotRunning = () =>
+    (props.notRunningCount ?? 0) > 0 || notRunning() || initial.notRunning === true;
+  const notRunningLabel = () => {
+    const count = props.notRunningCount ?? 0;
+    return count > 0 ? t("task.filter.notRunningCount", { count }) : t("task.filter.notRunning");
+  };
 
   function toggleTag(tag: string) {
     setTags((current) =>
@@ -61,7 +70,11 @@ export default function GroupBoardFilter(props: GroupBoardFilterProps) {
   }
 
   function apply() {
-    props.onApply({ tags: tags(), assignee: assignee() });
+    props.onApply({
+      tags: tags(),
+      assignee: assignee(),
+      ...(notRunning() ? { notRunning: true } : {}),
+    });
     props.onClose();
   }
 
@@ -95,6 +108,16 @@ export default function GroupBoardFilter(props: GroupBoardFilterProps) {
             <For each={assignees()}>{(id) => <option value={id}>{botOption(id)}</option>}</For>
           </Select>
         </div>
+        <Show when={showNotRunning()}>
+          <fieldset class="group-board-filter__tags">
+            <legend>{t("task.filter.status")}</legend>
+            <div class="group-board-filter__chips">
+              <FilterChip active={notRunning()} onClick={() => setNotRunning((value) => !value)}>
+                {notRunningLabel()}
+              </FilterChip>
+            </div>
+          </fieldset>
+        </Show>
         <Show when={allTags().length > 0}>
           <fieldset class="group-board-filter__tags">
             <legend>{t("task.filter.tags")}</legend>
