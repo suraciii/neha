@@ -28,7 +28,7 @@ The command runs on the Bot's Computer, so it can reach what that Computer can r
 
 The default Watcher interval is 15 minutes.
 
-A Schedule Run can also act on a Computer granted to the Bot in your own 1:1 Chat, single-owner Group, or solo Board when the Schedule is clean: you created it, you wrote its prompt, and the Run has not read external content. A Watcher's checks always run on the Bot's Home Computer and never on a granted Computer; a Webhook firing, a Schedule in a shared Group or Board, another User's Run, and an externally tainted Schedule cannot use a granted Computer either. When a Computer a Run asks for is offline, unavailable, or no longer granted, the Bot reports that honestly instead of substituting another Computer's results. For unattended work, use **Auto review** when a review Model should judge each change against the Schedule prompt, or set a single Local Computer to **Run directly** so your own clean Schedule runs there without asking under Standard or Minimal prompts; explicit Ask rules and hard boundaries still ask either way.
+A Schedule Run can also act on a Computer granted to the Bot in your own 1:1 Chat, single-owner Group, or solo Board when the Schedule is clean: you created it, you wrote its prompt, and the Run has not read external content. In those solo containers, a clean Schedule Run may also start persistent background processes (`process_start` with `background: true`); in a Group or Board, its first background start anchors a tracking Thread for that Firing so exit and silence wakes stay inside that Thread. A Watcher's checks always run on the Bot's Home Computer and never on a granted Computer; a Webhook firing, a Schedule in a shared Group or Board, another User's Run, and an externally tainted Schedule cannot use a granted Computer or start background processes either. When a Computer a Run asks for is offline, unavailable, or no longer granted, the Bot reports that honestly instead of substituting another Computer's results. For unattended work, use **Auto review** when a review Model should judge each change against the Schedule prompt, or set a single Local Computer to **Run directly** so your own clean Schedule runs there without asking under Standard or Minimal prompts; explicit Ask rules and hard boundaries still ask either way.
 
 ### Trigger with a Webhook
 
@@ -64,7 +64,7 @@ A Webhook Automation's row offers a **Webhook setup** panel for its creator and 
 
 **New Automation** at the top of the page picks a Bot and opens its Chat with "Set up a schedule to " in the message box; text already there stays above it. The page has no create or edit form, and Neha sends nothing for you: creating or changing an Automation stays a conversation with the Bot, and you finish and send the request.
 
-Elsewhere, Automations only preview. The Chat sidebar's **Automations** card shows a count by state ("{count} active", "paused", "failing", "completed") with **Manage in Automations**; its **New automation** action writes the same opening into the message box, and with no Automations the card reads **Suggestions** and offers that shortcut. The Bot settings page's **Automations** row opens a preview with the same count and each Automation's name and state, plus **Manage in Automations**. Both show the Space-paused note while Automations are paused. A Schedule starts its work; a Watcher runs one check and starts work only if its fingerprint changes; a Webhook trigger starts work for an authenticated request. The Firing uses the request time and follows the same limits.
+Elsewhere, Automations only preview. The Chat sidebar's **Automations** card shows a count by state ("{count} active", "paused", "failing", "completed") with **Manage in Automations**; its **New automation** action writes the same opening into the message box, and with no Automations the card reads **Suggestions** and offers that shortcut. The Bot settings page's **Automations** row opens a preview with the same count and each Automation's name and state, plus **Manage in Automations**. Both show the Space-paused note while Automations are paused. Group and Board settings sheets also list any Automations attached to that container (name and state) with a **Manage in Automations** link, staying hidden when none exist. A Schedule starts its work; a Watcher runs one check and starts work only if its fingerprint changes; a Webhook trigger starts work for an authenticated request. The Firing uses the request time and follows the same limits.
 
 A Firing is one due occurrence. Its history shows what happened:
 
@@ -110,7 +110,7 @@ The default values can be changed by the Space's configuration. The repeating-in
 | Time per Automation Run | 1 hour |
 | Actions per Automation Run | 200 |
 
-An Automation never starts a second Run while its earlier Run is active. The later Firing is `skipped` and stays in history.
+An Automation never starts a second Run while its earlier Run—or a background process started by that earlier Run—is still active. The later Firing is `skipped` and stays in history.
 
 At the Space's concurrency or hourly limit, the Firing is `skipped` with the reason and starts no Run. Its next run time does not change.
 

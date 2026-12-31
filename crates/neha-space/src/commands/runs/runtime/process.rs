@@ -288,10 +288,12 @@ pub(crate) fn background_start_refusal(
         | neha::record::RunOrigin::SubagentDelivery
         | neha::record::RunOrigin::ProcessEvent => {}
         neha::record::RunOrigin::Automation => {
-            return Some(
-                "Automation cannot start a background process: its Automation Message is not a real Conversation anchor for a later wake"
-                    .to_owned(),
-            );
+            if state.local_trust_tier(run) != neha_record::state::LocalTrustTier::OwnerSchedule {
+                return Some(
+                    "only the owner's own clean Schedule Automation in a solo Chat, Group, or Board may start a background process"
+                        .to_owned(),
+                );
+            }
         }
         neha::record::RunOrigin::Subagent => {
             return Some(
@@ -356,6 +358,7 @@ struct FinishProcess<'a> {
     connection: Option<&'a str>,
     background_start: Option<&'a BackgroundStart>,
     owner_key: Option<&'a str>,
+    anchored_tracking_thread: Option<Id>,
 }
 
 /// Inputs that write the durable row and sealed launch rules of one background
@@ -424,6 +427,18 @@ impl RedactingRuntime<'_> {
         if starting_background {
             if let Some(reason) = self.background_start_refusal(target) {
                 return ActionResult::failed(reason);
+            }
+            if self.run_is_automation()
+                && neha_record::state::taint::run_external_tainted_reader(
+                    &self.store.reader(),
+                    self.state,
+                    self.run,
+                )
+                .await
+            {
+                return ActionResult::failed(
+                    "an externally tainted Automation Run cannot start a background process",
+                );
             }
             let Some((owner_key, start)) = self.derived_background_start(target) else {
                 return ActionResult::failed(
@@ -558,7 +573,7 @@ impl RedactingRuntime<'_> {
         let list_owner = matches!(call, neha_computer::ProcessCall::List)
             .then(|| self.derived_owner_key())
             .flatten();
-        let dispatch_owner = background
+        let mut dispatch_owner = background
             .as_ref()
             .map(|row| row.owner_key.clone())
             .or_else(|| {
@@ -661,6 +676,36 @@ impl RedactingRuntime<'_> {
         if let Some(reason) = self.process_refusal(target) {
             return ActionResult::failed(reason);
         }
+        // A clean Schedule Automation in a Group or Board has no Thread Root
+        // until it emits its first visible Message. Anchor one quiet tracking
+        // Thread before starting the first background process so the process
+        // (and its live CodingConversationView, Steers, and exit wake) sit in
+        // a real Thread the User can follow inside the Group.
+        let anchored_tracking_thread = if starting_background {
+            match self.ensure_automation_tracking_thread(&call).await {
+                Ok(anchored) => {
+                    if anchored.is_some() {
+                        // Re-verify the final barrier after awaiting the anchor
+                        // append so a concurrent stop, drain, or revocation
+                        // cannot slip past onto a Managed Computer.
+                        if let Some(reason) = self.process_refusal(target) {
+                            return ActionResult::failed(reason);
+                        }
+                        let Some((owner_key, start)) = self.derived_background_start(target) else {
+                            return ActionResult::failed(
+                                "this Run has no Conversation to own a background process",
+                            );
+                        };
+                        dispatch_owner = Some(owner_key.clone());
+                        background_start = Some(BackgroundStart { owner_key, ..start });
+                    }
+                    anchored
+                }
+                Err(reason) => return ActionResult::failed(reason),
+            }
+        } else {
+            None
+        };
         // The frame may then wait for room in the channel's queue. The same
         // check has the last word once the room is there, with nothing
         // awaiting between it and the queue, so a revocation that lands
@@ -742,6 +787,7 @@ impl RedactingRuntime<'_> {
             connection: connection.as_deref(),
             background_start: background_start.as_ref(),
             owner_key: dispatch_owner.as_deref(),
+            anchored_tracking_thread,
         })
         .await
     }
@@ -879,18 +925,90 @@ impl RedactingRuntime<'_> {
             .computers
             .get(&target)
             .is_some_and(|view| view.kind == "hosted");
+        let origin_message = if run.origin == neha::record::RunOrigin::Automation {
+            run.thread_id.unwrap_or(run.message)
+        } else {
+            run.message
+        };
         Some((
             owner_key.clone(),
             BackgroundStart {
                 owner_key,
                 chat: run.chat,
                 thread: run.thread_id,
-                origin_message: run.message,
+                origin_message,
                 origin_run: self.run,
                 acting: run.acting,
                 hosted,
             },
         ))
+    }
+
+    fn run_is_automation(&self) -> bool {
+        self.state.read().ok().is_some_and(|state| {
+            state
+                .runs
+                .get(&self.run)
+                .is_some_and(|run| run.origin == neha::record::RunOrigin::Automation)
+        })
+    }
+
+    /// Anchors a quiet tracking Thread Root in a Group or Board when a clean
+    /// Schedule Automation starts its first background process without an
+    /// existing Thread.
+    async fn ensure_automation_tracking_thread(
+        &self,
+        call: &neha_computer::ProcessCall,
+    ) -> Result<Option<Id>, String> {
+        let neha_computer::ProcessCall::Start { label, .. } = call else {
+            return Ok(None);
+        };
+        let Some(log) = self.log.as_ref() else {
+            return Ok(None);
+        };
+        let anchor_info = {
+            let state = self
+                .state
+                .read()
+                .map_err(|_| "the Space state is locked".to_owned())?;
+            let Some(run) = state.runs.get(&self.run) else {
+                return Ok(None);
+            };
+            if run.origin != neha::record::RunOrigin::Automation
+                || run.thread_id.is_some()
+                || !neha_record::state::StateAccess::is_threaded_container(&*state, run.chat)
+            {
+                return Ok(None);
+            }
+            let automation = state.automation_of(run);
+            let text = label
+                .as_deref()
+                .map(str::trim)
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+                .or_else(|| automation.as_ref().map(|work| work.name.clone()))
+                .unwrap_or_else(|| "Scheduled run".to_owned());
+            Some((run.chat, automation, text))
+        };
+        let Some((chat, automation, text)) = anchor_info else {
+            return Ok(None);
+        };
+        let anchor_id = Id::new();
+        let draft = neha_record::conversation::drafts::MessageDraft::bot_final(
+            log.bot,
+            log.acting,
+            chat,
+            anchor_id,
+            text,
+            log.run,
+            Vec::new(),
+        )
+        .automation(automation)
+        .into_draft();
+        log.append(vec![draft])
+            .await
+            .map_err(|error| format!("could not anchor tracking Thread for Automation: {error}"))?;
+        Ok(Some(anchor_id))
     }
 
     /// Derives the current Run's ownership key for a background listing.
@@ -1154,6 +1272,7 @@ impl RedactingRuntime<'_> {
             connection,
             background_start,
             owner_key,
+            anchored_tracking_thread,
         } = request;
         let windowed = matches!(
             call,
@@ -1283,7 +1402,27 @@ impl RedactingRuntime<'_> {
         } else {
             result
         };
-        let result = self.hide_local_workspace(computer, result);
+        let mut result = self.hide_local_workspace(computer, result);
+        if succeeded
+            && let Some(thread_id) = anchored_tracking_thread
+            && let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&result.output.text)
+            && let Some(map) = value.as_object_mut()
+        {
+            map.insert(
+                "tracking_thread".to_owned(),
+                serde_json::Value::String(thread_id.to_string()),
+            );
+            map.insert(
+                "note".to_owned(),
+                serde_json::Value::String(
+                    "Anchored in a tracking Thread for this scheduled run; end with NO_REPLY if you have nothing else to add while it runs."
+                        .to_owned(),
+                ),
+            );
+            if let Ok(text) = serde_json::to_string(&value) {
+                result.output = ToolOutput::full(text);
+            }
+        }
         redacted_result(result, &scrubber)
     }
 

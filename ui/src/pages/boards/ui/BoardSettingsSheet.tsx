@@ -30,6 +30,7 @@ import Icon from "@/shared/ui/Icon";
 import InlineConfirm from "@/shared/ui/InlineConfirm";
 import { MenuItem, MenuPanel, MenuSeparator } from "@/shared/ui/Menu";
 import TabBar, { Tab } from "@/shared/ui/TabBar";
+import { ContainerAutomations } from "@/widgets/container-automations";
 import { boardCommandError } from "../model/errors";
 import "./BoardSettingsSheet.css";
 
@@ -47,9 +48,10 @@ interface BoardSettingsSheetProps {
   initialTab?: "settings" | "share";
   // Re-reads the Board after a write so the sheet shows the record's answer.
   onRefresh: () => Promise<void>;
-  // Optional navigation to a Bot's memory or model settings.
+  // Optional navigation to a Bot's memory or model settings, or Automations.
   onOpenBotMemory?: (botId: string) => void;
   onOpenBotModel?: (botId: string) => void;
+  onOpenAutomations?: () => void;
   onClose: () => void;
 }
 
@@ -1302,6 +1304,15 @@ export default function BoardSettingsSheet(props: BoardSettingsSheetProps) {
 
           <Show when={props.soloLocal}>{grantsSection()}</Show>
         </form>
+        <Show when={props.onOpenAutomations}>
+          {(openAutomations) => (
+            <ContainerAutomations
+              containerId={props.board().board}
+              commands={props.commands}
+              onManage={openAutomations()}
+            />
+          )}
+        </Show>
       </Show>
 
       <Show when={tab() === "share" && !props.soloLocal}>

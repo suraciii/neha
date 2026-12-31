@@ -82,7 +82,7 @@ interface BoardsPageProps {
   notificationMuted: (scope: NotificationScope) => boolean;
   notificationBusy: (scope: NotificationScope) => boolean;
   onNotificationMute: (scope: NotificationScope, muted: boolean) => Promise<boolean>;
-  onNavigate: (next: "chats" | "boards" | "all-tasks") => void;
+  onNavigate: (next: "chats" | "boards" | "all-tasks" | "automations") => void;
   onOpenBoard: (board: string) => void;
   onCloseBoard: () => void;
   // Opens one Task's card above whichever list holds it, without changing the
@@ -205,7 +205,7 @@ function BoardsIndex(props: {
   users: User[];
   bots: Bot[];
   computers: Computer[];
-  onNavigate: (next: "chats" | "boards" | "all-tasks") => void;
+  onNavigate: (next: "chats" | "boards" | "all-tasks" | "automations") => void;
   onOpenBoard: (board: string) => void;
   notificationMuted: (scope: NotificationScope) => boolean;
   notificationBusy: (scope: NotificationScope) => boolean;
@@ -580,6 +580,10 @@ function BoardsIndex(props: {
                 initialTab={pending().tab}
                 onRefresh={async () => {
                   await props.refresh();
+                }}
+                onOpenAutomations={() => {
+                  setSettings(null);
+                  props.onNavigate("automations");
                 }}
                 onClose={() => setSettings(null)}
               />

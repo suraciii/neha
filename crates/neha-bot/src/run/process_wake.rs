@@ -347,16 +347,43 @@ pub async fn enqueue(
     };
     // The anchor Message routes the Run into its Thread. Hot state keeps no
     // Message history (the reducer writes it to the cold projection), so the
-    // Thread is resolved from the record. The marker line carries it into
-    // the recorded input, which is how the replay after a restart routes the
-    // same Run the same way without a new wire field.
+    // Thread is resolved from the record. A 1:1 Chat Automation Run has no
+    // recorded anchor Message (its synthetic `run.message` is never written to
+    // `messages`), so when `!is_threaded_container` and `origin_run_id`
+    // positively resolves to that Automation Run in this Chat, we wake into
+    // the 1:1 Chat with `anchor = None`. Every other missing anchor fails
+    // closed.
     let anchor = match plane
         .store
         .reader()
         .message_by_id(row.origin_message_id)
         .await
     {
-        Ok(Some(message)) if message.chat == row.chat_id => message,
+        Ok(Some(message)) if message.chat == row.chat_id => Some(message),
+        Ok(None) if !is_threaded_container => {
+            let Some(origin_run_id) = row.origin_run_id else {
+                return WakeOutcome::Refused;
+            };
+            let Ok(mut runs) = load_runs_for_trust(plane, &[origin_run_id]).await else {
+                return WakeOutcome::Failed;
+            };
+            let verified_chat_automation = runs.remove(&origin_run_id).is_some_and(|loaded| {
+                (loaded.run.origin == RunOrigin::Automation
+                    || (matches!(
+                        loaded.run.origin,
+                        RunOrigin::ProcessEvent | RunOrigin::SubagentDelivery
+                    ) && loaded.run.origin_automation.is_some()))
+                    && loaded.run.chat == row.chat_id
+                    && loaded.run.bot == row.bot_id
+                    && loaded.run.acting == row.acting_user_id
+                    && loaded.run.message == row.origin_message_id
+            });
+            if verified_chat_automation {
+                None
+            } else {
+                return WakeOutcome::Refused;
+            }
+        }
         // A deleted or foreign anchor cannot route the wake. The process stays
         // readable, but its Conversation no longer exists as it was.
         Ok(_) => return WakeOutcome::Refused,
@@ -398,8 +425,11 @@ pub async fn enqueue(
     // of settling prematurely or losing the Task chain. Detached
     // (`notify_on_exit: false`) processes do not hold or link to Board Tasks.
     let mut subagent_parent = None;
-    if is_threaded_container && row.notify_on_exit {
-        let thread = anchor.thread_id.unwrap_or(anchor.id);
+    if is_threaded_container
+        && row.notify_on_exit
+        && let Some(anchor_msg) = anchor.as_ref()
+    {
+        let thread = anchor_msg.thread_id.unwrap_or(anchor_msg.id);
         if let Ok(tasks) = plane
             .store
             .reader()
@@ -443,7 +473,7 @@ pub async fn enqueue(
     let wake_trust = resolve_wake_trust(
         plane,
         &row,
-        &anchor,
+        anchor.as_ref(),
         subagent_parent,
         space_owned_computer,
         solo_owner,
@@ -458,7 +488,7 @@ pub async fn enqueue(
     if watched_header && let Some((first_line, rest)) = wake_text.split_once('\n') {
         wake_text = format!("{first_line}\n[neha-wake] trust=watched\n{rest}");
     }
-    if let Some(thread) = anchor.thread_id {
+    if let Some(thread) = anchor.as_ref().and_then(|message| message.thread_id) {
         wake_text = format!("[neha-wake] thread={thread}\n{wake_text}");
     }
     let (command, fingerprint) = wake_command(computer, session, &tag);
@@ -972,7 +1002,7 @@ async fn resolve_legacy_process_step(
 async fn resolve_wake_trust(
     plane: &PlaneHolder,
     row: &BackgroundProcessRow,
-    anchor: &neha_record::state::MessageView,
+    anchor: Option<&neha_record::state::MessageView>,
     subagent_parent: Option<Id>,
     space_owned_computer: bool,
     solo_owner: bool,
@@ -987,16 +1017,18 @@ async fn resolve_wake_trust(
         }
     }
     let mut anchor_ids = Vec::new();
-    for id in anchor.run.into_iter().chain(
-        row.origin_run_id
-            .is_none()
-            .then_some(anchor.runs.as_slice())
-            .into_iter()
-            .flatten()
-            .copied(),
-    ) {
-        if !anchor_ids.contains(&id) {
-            anchor_ids.push(id);
+    if let Some(anchor) = anchor {
+        for id in anchor.run.into_iter().chain(
+            row.origin_run_id
+                .is_none()
+                .then_some(anchor.runs.as_slice())
+                .into_iter()
+                .flatten()
+                .copied(),
+        ) {
+            if !anchor_ids.contains(&id) {
+                anchor_ids.push(id);
+            }
         }
     }
     let mut initial_ids = explicit_ids.clone();
@@ -1103,7 +1135,7 @@ async fn resolve_wake_trust(
         inspected_bot_ids
     };
     let anchor_is_owner_user =
-        anchor.author == Author::User(row.acting_user_id) && anchor.acting.is_none();
+        anchor.is_some_and(|m| m.author == Author::User(row.acting_user_id) && m.acting.is_none());
 
     let (mut all_prove_watched, primary_schedule, legacy_process_candidates) = {
         let state = match plane.state.read() {

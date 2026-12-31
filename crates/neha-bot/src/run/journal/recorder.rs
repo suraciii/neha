@@ -27,7 +27,8 @@ use serde_json::{Value, json};
 
 use crate::approval::{cautions_for_call_with_script, skill_script_is_read_only};
 use crate::memory::{
-    MemoryWrite, memory_entries_for_call, origin_may_mutate_memory, plan_memory_with_entries,
+    MemoryWrite, memory_entries_for_call, origin_may_mutate_memory,
+    plan_memory_with_entries_for_taint,
 };
 use crate::ports::{BotToolFailureStatus, RunWebSearchRefresh};
 
@@ -2655,7 +2656,7 @@ impl Recorder for RunRecorder<'_, '_> {
                 .get(&self.log.run)
                 .map(|run| run.chat)
                 .ok_or_else(|| LoopError::Record("the run is gone".to_owned()))?;
-            plan_memory_with_entries(
+            plan_memory_with_entries_for_taint(
                 &state,
                 &entries,
                 self.log.bot,
@@ -2663,6 +2664,7 @@ impl Recorder for RunRecorder<'_, '_> {
                 chat,
                 self.log.run,
                 request,
+                self.external_taint,
             )
         };
         // A test can hold the planned write against the projection it read,

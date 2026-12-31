@@ -2815,6 +2815,11 @@ export default function App() {
                             <Loading fallback={null}>
                               <GroupSettingsSheet
                                 group={group}
+                                commands={commands}
+                                onOpenAutomations={() => {
+                                  setGroupSettings(null);
+                                  selectView("automations");
+                                }}
                                 onSave={(name, description) =>
                                   updateGroupDetails(group.id, name, description)
                                 }
@@ -2864,6 +2869,10 @@ export default function App() {
                                     soloLocal={soloLocal()}
                                     initialTab={pending().tab}
                                     onRefresh={refreshBoardSheet}
+                                    onOpenAutomations={() => {
+                                      setBoardSettings(null);
+                                      selectView("automations");
+                                    }}
                                     onClose={() => setBoardSettings(null)}
                                   />
                                 </Loading>

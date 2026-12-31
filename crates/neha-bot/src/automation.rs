@@ -49,6 +49,16 @@ pub trait AutomationAppend: Send + Sync {
     fn automation_reader(&self) -> Option<neha_record::store::StoreReader> {
         None
     }
+
+    /// Lists durable background processes owned by `bot` so no-overlap checks
+    /// treat a surviving Automation-started background process as active.
+    fn automation_background_processes(
+        &self,
+        _bot: Id,
+    ) -> BoxFuture<'_, Result<Vec<neha_record::store::background::BackgroundProcessRow>, StoreError>>
+    {
+        Box::pin(async { Ok(Vec::new()) })
+    }
 }
 
 impl AutomationAppend for ProjectedStore {
@@ -69,6 +79,14 @@ impl AutomationAppend for ProjectedStore {
     fn automation_reader(&self) -> Option<neha_record::store::StoreReader> {
         Some(self.record().reader())
     }
+
+    fn automation_background_processes(
+        &self,
+        bot: Id,
+    ) -> BoxFuture<'_, Result<Vec<neha_record::store::background::BackgroundProcessRow>, StoreError>>
+    {
+        Box::pin(async move { self.processes().background_processes_for_bot(bot).await })
+    }
 }
 
 impl AutomationAppend for Arc<ProjectedStore> {
@@ -88,6 +106,14 @@ impl AutomationAppend for Arc<ProjectedStore> {
 
     fn automation_reader(&self) -> Option<neha_record::store::StoreReader> {
         self.as_ref().automation_reader()
+    }
+
+    fn automation_background_processes(
+        &self,
+        bot: Id,
+    ) -> BoxFuture<'_, Result<Vec<neha_record::store::background::BackgroundProcessRow>, StoreError>>
+    {
+        self.as_ref().automation_background_processes(bot)
     }
 }
 
@@ -1265,9 +1291,24 @@ impl<'a> AutomationOps<'a> {
             .read()
             .is_ok_and(|state| state.groups.contains_key(&work.conversation));
         let active_all = self.active_runs_for(None).await?;
-        let work_has_active = active_all
-            .iter()
-            .any(|run| run.automation == Some(work.work));
+        let mut work_has_active = active_all.iter().any(|run| {
+            run.automation == Some(work.work) || run.origin_automation == Some(work.work)
+        });
+        if check_active && !work_has_active {
+            // `active_runs_for` filters to `RunOrigin::Automation` (backing the
+            // Space-wide concurrency counter). An active `ProcessEvent` wake or
+            // delivery derived from this Automation keeps
+            // `origin_automation == Some(work.work)` in Hot state.
+            work_has_active = self.state.read().is_ok_and(|state| {
+                state
+                    .runs
+                    .values()
+                    .any(|run| run.status.is_active() && run.origin_automation == Some(work.work))
+            });
+        }
+        if check_active && !work_has_active {
+            work_has_active = self.work_has_running_background_process(work).await?;
+        }
         let active_count = active_all.len();
         let admitted_in_hour = self
             .admitted_in_hour_excluding(self.expiry.clock().now(), excluded)
@@ -1316,6 +1357,59 @@ impl<'a> AutomationOps<'a> {
             ));
         }
         Ok(Admission::Ready)
+    }
+
+    /// Returns whether any running background process started by `work` is
+    /// still alive, so no-overlap skips a new scheduled tick until the earlier
+    /// work settles.
+    async fn work_has_running_background_process(
+        &self,
+        work: &AutomationView,
+    ) -> Result<bool, BotError> {
+        let rows = self
+            .store
+            .automation_background_processes(work.bot)
+            .await
+            .map_err(|error| BotError::internal(error.to_string()))?;
+        let reader = self.store.automation_reader();
+        for row in rows {
+            if row.status != neha_record::store::background::BackgroundProcessStatus::Running
+                || row.chat_id != work.conversation
+                || row.acting_user_id != work.creator
+            {
+                continue;
+            }
+            let Some(origin_run_id) = row.origin_run_id else {
+                continue;
+            };
+            let run_matches = {
+                let state = self
+                    .state
+                    .read()
+                    .map_err(|_| BotError::internal("state lock"))?;
+                state.runs.get(&origin_run_id).map(|run| {
+                    run.automation == Some(work.work) || run.origin_automation == Some(work.work)
+                })
+            };
+            let matches = match run_matches {
+                Some(matched) => matched,
+                None => match reader.as_ref() {
+                    Some(reader) => reader
+                        .run_by_id(origin_run_id)
+                        .await
+                        .map_err(|error| BotError::internal(error.to_string()))?
+                        .is_some_and(|run| {
+                            run.automation == Some(work.work)
+                                || run.origin_automation == Some(work.work)
+                        }),
+                    None => false,
+                },
+            };
+            if matches {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Records an admission refusal without changing a valid baseline.
