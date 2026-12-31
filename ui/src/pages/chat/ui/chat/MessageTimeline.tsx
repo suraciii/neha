@@ -223,6 +223,9 @@ export interface MessageTimelineProps {
   status: ChatStatusView;
   view: MessageTimelineView;
   actions: MessageTimelineActions;
+  // Content pinned at the stream's leading edge, such as a phone Thread's
+  // expanded origin while the keyboard is open so it scrolls with the replies.
+  leading?: () => JSX.Element;
 }
 
 // What one rendered Message row reads from the stream around it. The row
@@ -1641,6 +1644,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
       class={`chat__stream${loadingConversation() ? " chat__stream--loading" : ""}${
         groupStream() ? " chat__stream--group" : ""
       }`}
+      data-chat-stream="true"
       ref={(element) => {
         streamEl = element;
         setStreamElement(element);
@@ -1667,6 +1671,7 @@ export default function MessageTimeline(props: MessageTimelineProps) {
         </div>
       </Show>
       <Show when={readyConversation()}>
+        {props.leading?.()}
         <Show when={singleChat() && props.actions.onQuoteSelection}>
           {(take) => (
             <QuoteSelection

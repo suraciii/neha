@@ -20,6 +20,7 @@ import type {
 import { ProtocolError } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
 import type { BackgroundProcessItem } from "@/shared/lib/computers";
+import { closeShortcutLayer } from "@/shared/lib/interaction";
 import { fileOf } from "@/test/builders";
 import { createRunRegistry } from "../model/runRegistry";
 import { createThreadCache, type ThreadCache } from "../model/threadCache";
@@ -73,6 +74,26 @@ function summary(thread: string, items = background): ThreadSummary {
   };
 }
 
+function taskOf(overrides: Partial<TaskView> = {}): TaskView {
+  return {
+    task: "task-1",
+    group: "g1",
+    root_message: "t1",
+    thread: "t1",
+    title: "Align rollout",
+    owner: "u1",
+    assignee: "b1",
+    tags: [],
+    needs: [],
+    state: "in_progress",
+    active_run: null,
+    claimed_by: null,
+    created: "2026-01-01T09:00:00.000Z",
+    changed_seq: "1",
+    ...overrides,
+  };
+}
+
 function element<T extends Element>(container: HTMLElement, selector: string): T {
   const found = container.querySelector<T>(selector);
   if (!found) throw new Error(`no ${selector} in the view`);
@@ -103,7 +124,7 @@ function threadView(
     decidingQuestion?: string | null;
     error?: string | null;
     compact?: boolean;
-    mobile?: boolean;
+    mobile?: boolean | (() => boolean);
     files?: Record<string, FileSummary>;
     onRetryQuestions?: () => void;
     onSend?: ChatFlatProps["onSend"];
@@ -117,6 +138,9 @@ function threadView(
     runThreadOf?: (run: string) => string | undefined;
     onRefreshThreads?: () => Promise<ThreadSummary[] | null>;
     threadCache?: ThreadCache;
+    bots?: Bot[];
+    onEditTask?: (task: TaskView, options?: { thenSetReady?: boolean }) => void;
+    onTaskChanged?: () => void;
   } = {},
 ) {
   const command = vi.fn(async (name: string, args?: Record<string, unknown>) => {
@@ -143,6 +167,11 @@ function threadView(
         state: args?.state ?? "draft",
       };
     }
+    if (name === "task_update") return { task: args?.task };
+    if (name === "task_set_state") return { task: args?.task, state: args?.state };
+    if (name === "task_complete") return { task: args?.task, state: "completed" };
+    if (name === "task_cancel") return { task: args?.task, state: "canceled" };
+    if (name === "task_reopen") return { task: args?.task, state: "ready" };
     throw new Error(`unexpected command ${name}`);
   });
   const commands = { command } as unknown as Commands;
@@ -162,7 +191,7 @@ function threadView(
     bot: null,
     chat: null,
     group: options.group ?? group,
-    bots: [bot],
+    bots: options.bots ?? [bot],
     groupApprovals: options.groupApprovals ?? [],
     activities: options.activities ?? [],
     attentionEntries: options.attentionEntries ?? [],
@@ -226,7 +255,7 @@ function threadView(
       return groupMessageVersion();
     },
     get mobile() {
-      return options.mobile;
+      return typeof options.mobile === "function" ? options.mobile() : options.mobile;
     },
   };
   const Harness = () => (
@@ -236,8 +265,8 @@ function threadView(
         thread={thread()}
         summaries={options.summaries ?? [summary("t1", threadBackground()), summary("t2", [])]}
         tasks={tasks()}
-        onEditTask={() => {}}
-        onTaskChanged={() => {}}
+        onEditTask={options.onEditTask ?? (() => {})}
+        onTaskChanged={options.onTaskChanged ?? (() => {})}
         onClose={() => {}}
         onOpenPage={() => {}}
         onRefreshThreads={options.onRefreshThreads}
@@ -262,9 +291,67 @@ function threadView(
   };
 }
 
+async function openThreadMenu(view: ReturnType<typeof threadView>): Promise<HTMLElement> {
+  const trigger = view.getByRole("button", { name: "More actions" });
+  flush(() => fireEvent.click(trigger));
+  return await waitFor(() => {
+    const found = document.querySelector<HTMLElement>('[role="menu"]');
+    if (!found) throw new Error("no thread menu");
+    return found;
+  });
+}
+
+function taskMenuItem(id: string): HTMLButtonElement {
+  const found = document.querySelector<HTMLButtonElement>(`[data-task-menu-action="${id}"]`);
+  if (!found) throw new Error(`no task menu action ${id}`);
+  return found;
+}
+
+function taskMenuActionIds(): string[] {
+  return [...document.querySelectorAll<HTMLButtonElement>("[data-task-menu-action]")].map(
+    (item) => item.dataset.taskMenuAction ?? "",
+  );
+}
+
+function taskMenuSeparatorCount(): number {
+  return document.querySelectorAll('[role="menu"] .action-menu__sep').length;
+}
+
+async function openTaskHistory(view: ReturnType<typeof threadView>): Promise<HTMLElement> {
+  await openThreadMenu(view);
+  flush(() => fireEvent.click(taskMenuItem("history")));
+  return await waitFor(() => {
+    const found = document.querySelector<HTMLElement>('[data-task-history-dialog="true"]');
+    if (!found) throw new Error("no state history dialog");
+    return found;
+  });
+}
+
+function dialogButton(dialog: HTMLElement, name: string): HTMLButtonElement {
+  const found = [...dialog.querySelectorAll<HTMLButtonElement>("button")].find(
+    (button) => button.textContent?.trim() === name || button.getAttribute("aria-label") === name,
+  );
+  if (!found) throw new Error(`no ${name} button in dialog`);
+  return found;
+}
+
+function closeTaskHistory(dialog: HTMLElement): void {
+  flush(() => fireEvent.click(dialogButton(dialog, "Close")));
+}
+
+function dialogFooterButton(dialog: HTMLElement, name: string): HTMLButtonElement {
+  const found = [...dialog.querySelectorAll<HTMLButtonElement>("footer button")].find(
+    (button) => button.textContent?.trim() === name,
+  );
+  if (!found) throw new Error(`no ${name} footer button in dialog`);
+  return found;
+}
+
 afterEach(() => {
   cleanup();
   Reflect.deleteProperty(navigator, "clipboard");
+  Reflect.deleteProperty(window, "visualViewport");
+  vi.unstubAllGlobals();
   flush(() => setLocale("en-US"));
 });
 
@@ -694,7 +781,7 @@ describe("ThreadView question dock and editor", () => {
     expect(toggle.getAttribute("aria-pressed")).toBe("false");
     flush(() => fireEvent.click(toggle));
     expect(onToggleWide).toHaveBeenCalledTimes(1);
-    expect(view.container.querySelector(".thread-view__close")).toBeTruthy();
+    expect(view.getByRole("button", { name: "Close Thread" })).toBeTruthy();
   });
 });
 
@@ -1440,200 +1527,176 @@ describe("ThreadView active Run attribution via GroupRunSummary.thread_id", () =
 });
 
 describe("ThreadView Task bar and archived Group", () => {
-  it("transitions a Draft Task to Ready from the Thread status bar", async () => {
-    const draftTask: TaskView = {
-      task: "task-1",
-      group: "g1",
-      root_message: "t1",
-      thread: "t1",
-      title: "Align rollout",
-      owner: "u1",
-      assignee: "b1",
-      tags: [],
-      needs: [],
-      state: "draft",
-      active_run: null,
-      claimed_by: null,
-      created: "2026-01-01T09:00:00.000Z",
-      changed_seq: "1",
-    };
-    const view = threadView({ tasks: [draftTask], background: [] });
-    view.command.mockImplementation(async (name: string, args?: Record<string, unknown>) => {
-      if (name === "background_process_list") return { sessions: [] };
-      if (name === "conversation_read") return { messages: [root], has_more: false };
-      if (name === "task_set_state") return { task: args?.task, state: args?.state };
-      throw new Error(`unexpected command ${name}`);
-    });
-    const bar = await waitFor(() => {
-      const found = view.container.querySelector<HTMLElement>('[data-thread-task="task-1"]');
-      if (!found) throw new Error("no thread task bar");
-      return found;
-    });
-    expect(bar.textContent).toContain("Draft");
-    const readyButton = [...bar.querySelectorAll<HTMLButtonElement>("button")].find(
-      (button) => button.textContent?.trim() === "Start",
-    );
-    if (!readyButton) throw new Error("no Start button on Draft Task bar");
-    flush(() => fireEvent.click(readyButton));
-    await waitFor(() =>
-      expect(view.command).toHaveBeenCalledWith("task_set_state", {
-        task: "task-1",
-        state: "ready",
-      }),
-    );
-  });
-
-  it("reopens completed Tasks and retries failed Tasks while canceled Tasks offer neither", async () => {
-    const baseTask: TaskView = {
-      task: "task-1",
-      group: "g1",
-      root_message: "t1",
-      thread: "t1",
-      title: "Align rollout",
-      owner: "u1",
-      assignee: "b1",
-      tags: [],
-      needs: [],
-      state: "completed",
-      active_run: null,
-      claimed_by: null,
-      created: "2026-01-01T09:00:00.000Z",
-      changed_seq: "1",
-    };
-    for (const [state, label] of [
-      ["completed", "Reopen Task"],
-      ["failed", "Retry"],
-    ] as const) {
-      const view = threadView({ tasks: [{ ...baseTask, state }], background: [] });
-      view.command.mockImplementation(async (name: string, args?: Record<string, unknown>) => {
-        if (name === "background_process_list") return { sessions: [] };
-        if (name === "conversation_read") return { messages: [root], has_more: false };
-        if (name === "task_reopen") return { task: args?.task, state: "ready" };
-        if (name === "task_set_state") return { task: args?.task, state: args?.state };
-        throw new Error(`unexpected command ${name}`);
-      });
-      const bar = await waitFor(() => {
+  it("derives one status in the desktop head for normal states, with no independent task bar", async () => {
+    const cases: Array<{
+      task: TaskView;
+      label: string;
+      icon?: string;
+      quiet?: boolean;
+    }> = [
+      { task: taskOf({ state: "in_progress" }), label: "In progress" },
+      {
+        task: taskOf({ state: "claimed", active_run: "run-1", claimed_by: "b1" }),
+        label: "Working",
+        icon: "play",
+      },
+      { task: taskOf({ state: "completed" }), label: "Completed", icon: "check", quiet: true },
+      { task: taskOf({ state: "waiting" }), label: "Waiting", icon: "clock" },
+      { task: taskOf({ state: "ready" }), label: "Ready" },
+      { task: taskOf({ state: "canceled" }), label: "Canceled", quiet: true },
+    ];
+    for (const entry of cases) {
+      const view = threadView({ tasks: [entry.task], background: [] });
+      const status = await waitFor(() => {
         const found = view.container.querySelector<HTMLElement>('[data-thread-task="task-1"]');
-        if (!found) throw new Error("no thread task bar");
+        if (!found) throw new Error("no task status");
         return found;
       });
-      const button = within(bar).getByRole("button", { name: label });
-      if (state === "failed") {
-        expect(button.className).toContain("btn--primary");
+      expect(status.classList.contains("thread-task-status")).toBe(true);
+      expect(status.closest("header")).toBeTruthy();
+      expect(view.container.querySelector("[data-kind]")).toBeNull();
+      expect(view.getAllByText(entry.label)).toHaveLength(1);
+      if (entry.icon !== undefined) {
+        expect(status.querySelector(`use[href='/sprite.svg#i-${entry.icon}']`)).toBeTruthy();
       } else {
-        expect(button.className).toContain("btn--quiet");
+        expect(status.querySelector("use")).toBeNull();
       }
-      flush(() => fireEvent.click(button));
-      if (state === "failed") {
-        await waitFor(() =>
-          expect(view.command).toHaveBeenCalledWith("task_reopen", { task: "task-1" }),
-        );
-      } else {
-        await waitFor(() =>
-          expect(view.command).toHaveBeenCalledWith("task_set_state", {
-            task: "task-1",
-            state: "in_progress",
-          }),
-        );
-        expect(view.command).not.toHaveBeenCalledWith("task_reopen", expect.anything());
-      }
+      expect(status.classList.contains("thread-task-status--quiet")).toBe(entry.quiet === true);
       cleanup();
     }
-
-    const canceled = threadView({
-      tasks: [{ ...baseTask, state: "canceled" }],
-      background: [],
-    });
-    const canceledBar = await waitFor(() => {
-      const found = canceled.container.querySelector<HTMLElement>('[data-thread-task="task-1"]');
-      if (!found) throw new Error("no canceled thread task bar");
-      return found;
-    });
-    expect(within(canceledBar).queryByRole("button", { name: /Reopen Task|Retry/ })).toBeNull();
   });
 
-  it("marks a Task complete directly, and asks inline first while an active Run exists", async () => {
-    const baseTask: TaskView = {
-      task: "task-1",
-      group: "g1",
-      root_message: "t1",
-      thread: "t1",
-      title: "Align rollout",
-      owner: "u1",
-      assignee: "b1",
-      tags: [],
-      needs: [],
-      state: "in_progress",
-      active_run: null,
-      claimed_by: null,
-      created: "2026-01-01T09:00:00.000Z",
-      changed_seq: "1",
-    };
-
-    const idle = threadView({ tasks: [baseTask], background: [] });
-    idle.command.mockImplementation(async (name: string, args?: Record<string, unknown>) => {
-      if (name === "background_process_list") return { sessions: [] };
-      if (name === "conversation_read") return { messages: [root], has_more: false };
-      if (name === "task_complete") return { task: args?.task, state: "completed" };
-      throw new Error(`unexpected command ${name}`);
-    });
-    const idleBar = await waitFor(() => {
-      const found = idle.container.querySelector<HTMLElement>('[data-thread-task="task-1"]');
-      if (!found) throw new Error("no thread task bar");
+  it("retries failed Tasks directly with task_reopen and reopens completed Tasks from the menu", async () => {
+    const completed = threadView({ tasks: [taskOf({ state: "completed" })], background: [] });
+    const completedStatus = await waitFor(() => {
+      const found = completed.container.querySelector<HTMLElement>('[data-thread-task="task-1"]');
+      if (!found) throw new Error("no completed status");
       return found;
     });
-    flush(() => fireEvent.click(within(idleBar).getByRole("button", { name: "Mark complete" })));
+    expect(completedStatus.textContent).toContain("Completed");
+    expect(within(completedStatus).queryByRole("button")).toBeNull();
+    await openThreadMenu(completed);
+    expect(taskMenuActionIds()).toEqual(["reopen", "edit", "history"]);
+    flush(() => fireEvent.click(taskMenuItem("reopen")));
+    await waitFor(() =>
+      expect(completed.command).toHaveBeenCalledWith("task_set_state", {
+        task: "task-1",
+        state: "in_progress",
+      }),
+    );
+    expect(completed.command).not.toHaveBeenCalledWith("task_reopen", expect.anything());
+    cleanup();
+
+    const failed = threadView({
+      tasks: [taskOf({ state: "failed", state_reason: "Preview link expired" })],
+      background: [],
+    });
+    const failedRow = await waitFor(() => {
+      const found = failed.container.querySelector<HTMLElement>("[data-kind]");
+      if (!found) throw new Error("no failed notice row");
+      return found;
+    });
+    expect(failedRow.dataset.kind).toBe("notice");
+    expect(failedRow.textContent).toContain("Preview link expired");
+    const retry = within(failedRow).getByRole("button", { name: "Retry" });
+    expect(retry.className).toContain("btn--primary");
+    expect(retry.querySelector("button")).toBeNull();
+    flush(() => fireEvent.click(retry));
+    await waitFor(() =>
+      expect(failed.command).toHaveBeenCalledWith("task_reopen", { task: "task-1" }),
+    );
+    expect(failed.command).not.toHaveBeenCalledWith("task_set_state", expect.anything());
+    cleanup();
+
+    const canceled = threadView({ tasks: [taskOf({ state: "canceled" })], background: [] });
+    await waitFor(() =>
+      expect(canceled.container.querySelector('[data-thread-task="task-1"]')).toBeTruthy(),
+    );
+    await openThreadMenu(canceled);
+    expect(taskMenuActionIds()).toEqual(["edit", "history"]);
+    expect(
+      document.querySelector('[data-task-menu-action="retry"], [data-task-menu-action="reopen"]'),
+    ).toBeNull();
+  });
+
+  it("completes directly with no active Run and confirms with an active Run or blocked work", async () => {
+    const idle = threadView({ tasks: [taskOf({ state: "in_progress" })], background: [] });
+    await waitFor(() =>
+      expect(idle.container.querySelector('[data-thread-task="task-1"]')).toBeTruthy(),
+    );
+    await openThreadMenu(idle);
+    flush(() => fireEvent.click(taskMenuItem("complete")));
     await waitFor(() =>
       expect(idle.command).toHaveBeenCalledWith("task_complete", { task: "task-1" }),
     );
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
     cleanup();
 
     const running = threadView({
-      tasks: [{ ...baseTask, state: "claimed", active_run: "run-1", claimed_by: "b1" }],
+      tasks: [taskOf({ state: "claimed", active_run: "run-1", claimed_by: "b1" })],
       background: [],
     });
-    running.command.mockImplementation(async (name: string, args?: Record<string, unknown>) => {
-      if (name === "background_process_list") return { sessions: [] };
-      if (name === "conversation_read") return { messages: [root], has_more: false };
-      if (name === "task_complete") return { task: args?.task, state: "completed" };
-      throw new Error(`unexpected command ${name}`);
-    });
-    const runningBar = await waitFor(() => {
-      const found = running.container.querySelector<HTMLElement>('[data-thread-task="task-1"]');
-      if (!found) throw new Error("no thread task bar");
+    await waitFor(() =>
+      expect(running.container.querySelector('[data-thread-task="task-1"]')).toBeTruthy(),
+    );
+    await openThreadMenu(running);
+    flush(() => fireEvent.click(taskMenuItem("complete")));
+    const dialog = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[role="alertdialog"]');
+      if (!found) throw new Error("no complete confirmation");
       return found;
     });
-    flush(() => fireEvent.click(within(runningBar).getByRole("button", { name: "Mark complete" })));
-    await waitFor(() =>
-      expect(runningBar.textContent).toContain(
-        "This task is still in progress. Marking it complete will stop work on it.",
-      ),
+    expect(dialog.textContent).toContain("Mark complete?");
+    expect(dialog.textContent).toContain(
+      "This task is still in progress. Marking it complete will stop work on it.",
     );
     expect(running.command).not.toHaveBeenCalledWith("task_complete", expect.anything());
-    const confirm = within(runningBar).getByRole("button", { name: "Mark complete" });
-    flush(() => fireEvent.click(confirm));
+    const cancelButton = dialogFooterButton(dialog, "Cancel");
+    expect(document.activeElement).toBe(cancelButton);
+    flush(() => expect(closeShortcutLayer()).toBe(true));
+    await waitFor(() => expect(document.querySelector('[role="alertdialog"]')).toBeNull());
+    expect(running.command).not.toHaveBeenCalledWith("task_complete", expect.anything());
+    await openThreadMenu(running);
+    flush(() => fireEvent.click(taskMenuItem("complete")));
+    const again = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[role="alertdialog"]');
+      if (!found) throw new Error("no complete confirmation");
+      return found;
+    });
+    flush(() => fireEvent.click(dialogFooterButton(again, "Mark complete")));
     await waitFor(() =>
       expect(running.command).toHaveBeenCalledWith("task_complete", { task: "task-1" }),
     );
+    await waitFor(() => expect(document.querySelector('[role="alertdialog"]')).toBeNull());
+    cleanup();
+
+    const blocked = threadView({
+      tasks: [taskOf({ state: "blocked", active_run: "run-1", state_reason: "Waiting on owner" })],
+      background: [],
+    });
+    const row = await waitFor(() => {
+      const found = blocked.container.querySelector<HTMLElement>("[data-kind]");
+      if (!found) throw new Error("no blocked notice row");
+      return found;
+    });
+    expect(row.querySelector("[data-task-status]")?.textContent).toContain("Needs attention");
+    expect(row.textContent).toContain("Waiting on owner");
+    expect(blocked.queryByText("Working")).toBeNull();
+    await openThreadMenu(blocked);
+    flush(() => fireEvent.click(taskMenuItem("complete")));
+    const blockedDialog = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[role="alertdialog"]');
+      if (!found) throw new Error("no blocked completion confirmation");
+      return found;
+    });
+    expect(blocked.command).not.toHaveBeenCalledWith("task_complete", expect.anything());
+    flush(() => fireEvent.click(dialogFooterButton(blockedDialog, "Mark complete")));
+    await waitFor(() =>
+      expect(blocked.command).toHaveBeenCalledWith("task_complete", { task: "task-1" }),
+    );
   });
 
-  it("lazily loads the state timeline on expand, refreshes on changed_seq, and renders the attribution cases", async () => {
-    const baseTask: TaskView = {
-      task: "task-1",
-      group: "g1",
-      root_message: "t1",
-      thread: "t1",
-      title: "Align rollout",
-      owner: "u1",
-      assignee: "b1",
-      tags: [],
-      needs: [],
-      state: "in_progress",
-      active_run: null,
-      claimed_by: null,
-      created: "2026-01-01T09:00:00.000Z",
-      changed_seq: "1",
-    };
+  it("opens State history from the More menu, loads it once, refreshes on changed_seq, and shows the empty state", async () => {
     const firstHistory = [
       {
         seq: "1",
@@ -1667,7 +1730,7 @@ describe("ThreadView Task bar and archived Group", () => {
         actor: "u1",
       },
     ];
-    let currentTask: TaskView = { ...baseTask, state_history: firstHistory };
+    let currentTask: TaskView = taskOf({ state_history: firstHistory });
     const view = threadView({ tasks: [currentTask], background: [] });
     let showCalls = 0;
     view.command.mockImplementation(async (name: string, args?: Record<string, unknown>) => {
@@ -1680,95 +1743,96 @@ describe("ThreadView Task bar and archived Group", () => {
       }
       throw new Error(`unexpected command ${name}`);
     });
-    const bar = await waitFor(() => {
-      const found = view.container.querySelector<HTMLElement>('[data-thread-task="task-1"]');
-      if (!found) throw new Error("no thread task bar");
-      return found;
-    });
-    const details = () => bar.querySelector<HTMLDetailsElement>("[data-task-history]");
-    const summary = () => {
-      const found = details()?.querySelector<HTMLElement>("summary");
-      if (!found) throw new Error("no state history trigger");
-      return found;
-    };
-
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-thread-task="task-1"]')).toBeTruthy(),
+    );
     expect(showCalls).toBe(0);
-    expect(details()?.open).toBe(false);
-    flush(() => fireEvent.click(summary()));
+
+    let dialog = await openTaskHistory(view);
     await waitFor(() => expect(showCalls).toBe(1));
     await waitFor(() =>
-      expect(bar.textContent).toContain("Resumed automatically after your reply"),
+      expect(dialog.textContent).toContain("Resumed automatically after your reply"),
     );
-    expect(bar.textContent).toContain("Runtime");
-    expect(bar.textContent).toContain("Scout");
-    expect(bar.textContent).toContain("You");
-    expect(bar.textContent).toContain("Waiting on owner D1–D2");
-    const creationRow = bar.querySelector('[data-history-seq="1"]');
+    expect(dialog.textContent).toContain("Runtime");
+    expect(dialog.textContent).toContain("Scout");
+    expect(dialog.textContent).toContain("You");
+    expect(dialog.textContent).toContain("Waiting on owner D1–D2");
+    const creationRow = dialog.querySelector('[data-history-seq="1"]');
     expect(creationRow?.textContent).toContain("Runtime");
     expect(creationRow?.textContent).not.toContain("Member");
     expect(creationRow?.textContent).not.toContain("undefined");
+    closeTaskHistory(dialog);
+    await waitFor(() =>
+      expect(document.querySelector('[data-task-history-dialog="true"]')).toBeNull(),
+    );
 
-    // A changed_seq while the panel is open refreshes the timeline once.
+    // Reopening with the same changed_seq reuses the loaded timeline.
+    dialog = await openTaskHistory(view);
+    await Promise.resolve();
+    expect(showCalls).toBe(1);
+    closeTaskHistory(dialog);
+    await waitFor(() =>
+      expect(document.querySelector('[data-task-history-dialog="true"]')).toBeNull(),
+    );
+
+    // A changed_seq while closed does not fetch; the next open refreshes once.
     currentTask = {
-      ...baseTask,
-      changed_seq: "2",
+      ...taskOf({ changed_seq: "2" }),
       state_history: [
         ...firstHistory,
         {
           seq: "5",
           at: "2026-01-01T09:20:00.000Z",
-          from: "in_progress",
-          to: "completed",
-          source: "bot",
+          from: "in_progress" as const,
+          to: "completed" as const,
+          source: "bot" as const,
           actor: "b1",
           reason: "Delivered",
         },
       ],
     };
     flush(() => view.setTasks([currentTask]));
+    await Promise.resolve();
+    expect(showCalls).toBe(1);
+    dialog = await openTaskHistory(view);
     await waitFor(() => expect(showCalls).toBe(2));
-    await waitFor(() => expect(bar.textContent).toContain("Delivered"));
+    await waitFor(() => expect(dialog.textContent).toContain("Delivered"));
 
-    // Collapsing stops refreshes; reopening with the same changed_seq reuses
-    // the loaded timeline, while a later changed_seq refreshes again.
-    flush(() => fireEvent.click(summary()));
-    expect(details()?.open).toBe(false);
-    currentTask = { ...currentTask, changed_seq: "3" };
+    // A changed_seq while open refreshes the open layer once.
+    currentTask = {
+      ...taskOf({ changed_seq: "3" }),
+      state_history: [
+        ...(currentTask.state_history ?? []),
+        {
+          seq: "6",
+          at: "2026-01-01T09:25:00.000Z",
+          from: "completed" as const,
+          to: "in_progress" as const,
+          source: "user" as const,
+          actor: "u1",
+          reason: "Follow up",
+        },
+      ],
+    };
     flush(() => view.setTasks([currentTask]));
-    await Promise.resolve();
-    expect(showCalls).toBe(2);
-    flush(() => fireEvent.click(summary()));
     await waitFor(() => expect(showCalls).toBe(3));
-    flush(() => fireEvent.click(summary()));
-    flush(() => fireEvent.click(summary()));
-    await Promise.resolve();
-    expect(showCalls).toBe(3);
+    await waitFor(() => expect(dialog.textContent).toContain("Follow up"));
+    closeTaskHistory(dialog);
+    await waitFor(() =>
+      expect(document.querySelector('[data-task-history-dialog="true"]')).toBeNull(),
+    );
 
-    // A pre-timeline Task with no state_history degrades to the empty state.
-    currentTask = { ...baseTask, changed_seq: "4" };
+    // A pre-timeline Task degrades to the empty state.
+    currentTask = taskOf({ changed_seq: "4" });
     flush(() => view.setTasks([currentTask]));
+    dialog = await openTaskHistory(view);
     await waitFor(() => expect(showCalls).toBe(4));
-    await waitFor(() => expect(bar.textContent).toContain("No state changes recorded yet."));
-    expect(bar.textContent).not.toContain("undefined");
+    await waitFor(() => expect(dialog.textContent).toContain("No state changes recorded yet."));
+    expect(dialog.textContent).not.toContain("undefined");
   });
 
-  it("shows a timeline error and retries task_show when the reader asks", async () => {
-    const task: TaskView = {
-      task: "task-1",
-      group: "g1",
-      root_message: "t1",
-      thread: "t1",
-      title: "Align rollout",
-      owner: "u1",
-      assignee: "b1",
-      tags: [],
-      needs: [],
-      state: "in_progress",
-      active_run: null,
-      claimed_by: null,
-      created: "2026-01-01T09:00:00.000Z",
-      changed_seq: "1",
-    };
+  it("shows a history read error in a Banner and retries only task_show", async () => {
+    const task = taskOf();
     let showCalls = 0;
     const view = threadView({ tasks: [task], background: [] });
     view.command.mockImplementation(async (name: string) => {
@@ -1800,49 +1864,35 @@ describe("ThreadView Task bar and archived Group", () => {
       }
       throw new Error(`unexpected command ${name}`);
     });
-    const bar = await waitFor(() => {
-      const found = view.container.querySelector<HTMLElement>('[data-thread-task="task-1"]');
-      if (!found) throw new Error("no thread task bar");
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-thread-task="task-1"]')).toBeTruthy(),
+    );
+    const dialog = await openTaskHistory(view);
+    await waitFor(() => expect(showCalls).toBe(1));
+    const alert = await waitFor(() => {
+      const found = within(dialog).queryByRole("alert");
+      if (!found) throw new Error("no history error banner");
       return found;
     });
-    const details = bar.querySelector<HTMLDetailsElement>("[data-task-history]");
-    const summary = details?.querySelector<HTMLElement>("summary");
-    if (!summary) throw new Error("no state history trigger");
-    flush(() => fireEvent.click(summary));
-    await waitFor(() => expect(showCalls).toBe(1));
-    await waitFor(() => expect(within(bar).getByRole("alert")).toBeTruthy());
-    expect(within(bar).getByRole("alert").textContent).not.toBe("");
-    expect(bar.textContent).not.toContain("Recovered reason");
-    flush(() => fireEvent.click(within(bar).getByRole("button", { name: "Retry" })));
+    expect(alert.textContent).not.toBe("");
+    expect(dialog.textContent).not.toContain("Recovered reason");
+    expect(view.command).not.toHaveBeenCalledWith("task_reopen", expect.anything());
+    flush(() => fireEvent.click(within(dialog).getByRole("button", { name: "Retry" })));
     await waitFor(() => expect(showCalls).toBe(2));
-    await waitFor(() => expect(bar.textContent).toContain("Recovered reason"));
-    expect(within(bar).queryByRole("alert")).toBeNull();
+    await waitFor(() => expect(dialog.textContent).toContain("Recovered reason"));
+    expect(within(dialog).queryByRole("alert")).toBeNull();
+    expect(view.command).not.toHaveBeenCalledWith("task_reopen", expect.anything());
+    expect(view.command).not.toHaveBeenCalledWith("task_set_state", expect.anything());
   });
 
-  it("drops an in-flight timeline response after switching Threads", async () => {
-    const baseTask: TaskView = {
-      task: "task-1",
-      group: "g1",
-      root_message: "t1",
-      thread: "t1",
-      title: "First thread",
-      owner: "u1",
-      assignee: "b1",
-      tags: [],
-      needs: [],
-      state: "in_progress",
-      active_run: null,
-      claimed_by: null,
-      created: "2026-01-01T09:00:00.000Z",
-      changed_seq: "1",
-    };
-    const task2: TaskView = {
-      ...baseTask,
+  it("drops an in-flight history response after switching Threads", async () => {
+    const task1 = taskOf({ title: "First thread" });
+    const task2 = taskOf({
       task: "task-2",
       root_message: "t2",
       thread: "t2",
       title: "Second thread",
-    };
+    });
     const historyWith = (reason: string) => [
       {
         seq: "1",
@@ -1862,7 +1912,7 @@ describe("ThreadView Task bar and archived Group", () => {
     ];
     let resolveOld: ((value: TaskView) => void) | undefined;
     let showCalls = 0;
-    const view = threadView({ tasks: [baseTask, task2], background: [] });
+    const view = threadView({ tasks: [task1, task2], background: [] });
     view.command.mockImplementation(async (name: string, args?: Record<string, unknown>) => {
       if (name === "background_process_list") return { sessions: [] };
       if (name === "conversation_read") {
@@ -1882,7 +1932,7 @@ describe("ThreadView Task bar and archived Group", () => {
               resolveOld = resolve;
             });
           }
-          return { ...baseTask, state_history: historyWith("Fresh first thread reason") };
+          return { ...task1, state_history: historyWith("Fresh first thread reason") };
         }
         if (args?.task === "task-2") {
           return { ...task2, state_history: historyWith("Second thread reason") };
@@ -1890,40 +1940,102 @@ describe("ThreadView Task bar and archived Group", () => {
       }
       throw new Error(`unexpected command ${name}`);
     });
-    const barFor = (taskId: string) =>
-      waitFor(() => {
-        const found = view.container.querySelector<HTMLElement>(`[data-thread-task="${taskId}"]`);
-        if (!found) throw new Error(`no bar for ${taskId}`);
-        return found;
-      });
-    const bar1 = await barFor("task-1");
-    const summaryOf = (bar: HTMLElement) => {
-      const found = bar.querySelector<HTMLElement>("[data-task-history] summary");
-      if (!found) throw new Error("no state history trigger");
-      return found;
-    };
-    flush(() => fireEvent.click(summaryOf(bar1)));
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-thread-task="task-1"]')).toBeTruthy(),
+    );
+    const dialog1 = await openTaskHistory(view);
     await waitFor(() => expect(showCalls).toBe(1));
 
     flush(() => view.setThread("t2"));
-    const bar2 = await barFor("task-2");
-    flush(() => fireEvent.click(summaryOf(bar2)));
+    await waitFor(() =>
+      expect(document.querySelector('[data-task-history-dialog="true"]')).toBeNull(),
+    );
+    const dialog2 = await openTaskHistory(view);
     await waitFor(() => expect(showCalls).toBe(2));
-    await waitFor(() => expect(bar2.textContent).toContain("Second thread reason"));
+    await waitFor(() => expect(dialog2.textContent).toContain("Second thread reason"));
+    expect(dialog1.isConnected).toBe(false);
 
-    resolveOld?.({ ...baseTask, state_history: historyWith("Stale first thread reason") });
+    resolveOld?.({ ...task1, state_history: historyWith("Stale first thread reason") });
     await Promise.resolve();
     await Promise.resolve();
-    expect(bar2.textContent).toContain("Second thread reason");
-    expect(bar2.textContent).not.toContain("Stale first thread reason");
+    expect(dialog2.textContent).toContain("Second thread reason");
+    expect(dialog2.textContent).not.toContain("Stale first thread reason");
     expect(showCalls).toBe(2);
+    closeTaskHistory(dialog2);
+    await waitFor(() =>
+      expect(document.querySelector('[data-task-history-dialog="true"]')).toBeNull(),
+    );
 
     flush(() => view.setThread("t1"));
-    const bar1Again = await barFor("task-1");
-    flush(() => fireEvent.click(summaryOf(bar1Again)));
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-thread-task="task-1"]')).toBeTruthy(),
+    );
+    const dialog3 = await openTaskHistory(view);
     await waitFor(() => expect(showCalls).toBe(3));
-    await waitFor(() => expect(bar1Again.textContent).toContain("Fresh first thread reason"));
-    expect(bar1Again.textContent).not.toContain("Stale first thread reason");
+    await waitFor(() => expect(dialog3.textContent).toContain("Fresh first thread reason"));
+    expect(dialog3.textContent).not.toContain("Stale first thread reason");
+  });
+
+  it("shows the current blocked or failed reason in the history layer and deduplicates it by content", async () => {
+    let current = taskOf({
+      state: "failed",
+      state_reason: "Preview link expired",
+      state_history: [
+        {
+          seq: "1",
+          at: "2026-01-01T09:00:00.000Z",
+          to: "ready" as const,
+          source: "runtime" as const,
+        },
+        {
+          seq: "2",
+          at: "2026-01-01T09:05:00.000Z",
+          from: "ready" as const,
+          to: "failed" as const,
+          source: "bot" as const,
+          actor: "b1",
+        },
+      ],
+    });
+    const view = threadView({ tasks: [current], background: [] });
+    view.command.mockImplementation(async (name: string) => {
+      if (name === "background_process_list") return { sessions: [] };
+      if (name === "conversation_read") return { messages: [root], has_more: false };
+      if (name === "task_show") return current;
+      throw new Error(`unexpected command ${name}`);
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-thread-task="task-1"]')).toBeTruthy(),
+    );
+    const dialog = await openTaskHistory(view);
+    await waitFor(() =>
+      expect(dialog.querySelector('[data-history-current="true"]')?.textContent).toBe(
+        "Preview link expired",
+      ),
+    );
+    expect(within(dialog).getAllByText("Preview link expired")).toHaveLength(1);
+
+    current = {
+      ...current,
+      changed_seq: "2",
+      state_history: [
+        ...(current.state_history ?? []),
+        {
+          seq: "3",
+          at: "2026-01-01T09:10:00.000Z",
+          from: "in_progress" as const,
+          to: "failed" as const,
+          source: "bot" as const,
+          actor: "b1",
+          reason: "Preview link expired",
+        },
+      ],
+    };
+    flush(() => view.setTasks([current]));
+    await waitFor(() => expect(dialog.querySelector('[data-history-current="true"]')).toBeNull());
+    await waitFor(() =>
+      expect(within(dialog).getAllByText("Preview link expired")).toHaveLength(1),
+    );
   });
 
   it("hides composer and bubble Reply action when the Group is archived", async () => {
@@ -2166,11 +2278,18 @@ describe("ThreadView phone layout", () => {
     const bar = await waitFor(() => originBar(view.container));
     expect(bar.dataset.expanded).toBe("false");
     expect(bar.textContent).toContain("Research this");
-    expect(bar.textContent).toMatch(/Ada · \d{1,2}:\d{2}/);
+    const who = bar.querySelector("[data-thread-root-who]");
+    expect(who?.textContent).toMatch(/Ada·\d{1,2}:\d{2}/);
+    expect(who?.querySelector("time")?.getAttribute("datetime")).toBe(root.at);
     expect(bar.querySelector("use[href='/sprite.svg#i-chevron-down']")).toBeTruthy();
+    expect(view.container.textContent).not.toMatch(/\d+ replies/);
+    expect(view.container.querySelector("[data-thread-group-name]")?.textContent).toBe("Team");
     // The mobile root stays out of the reply stream.
     expect(view.container.querySelector('article[data-message="t1"]')).toBeNull();
     const toggle = element<HTMLButtonElement>(bar, "button");
+    expect(
+      toggle.querySelectorAll("button, a[href], input, select, textarea, [tabindex]"),
+    ).toHaveLength(0);
     flush(() => fireEvent.click(toggle));
     await waitFor(() => expect(bar.dataset.expanded).toBe("true"));
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
@@ -2427,6 +2546,20 @@ describe("ThreadView phone layout", () => {
     expect(mixedView.container.textContent).toContain("brief.pdf");
     mixedView.unmount();
 
+    // A root whose file has not loaded stays in the stream rather than hiding
+    // behind an origin bar that could not show it.
+    const unloadedView = threadView({
+      mobile: true,
+      messages: [{ ...root, file: "f-unloaded", files: ["f-unloaded"] }, reply],
+      files: {},
+    });
+    await waitFor(() =>
+      expect(unloadedView.container.querySelector('article[data-message="t1"]')).toBeTruthy(),
+    );
+    expect(unloadedView.queryByRole("region", { name: "Threads" })).toBeNull();
+    expect(unloadedView.container.querySelector("[data-thread-root-toggle]")).toBeNull();
+    unloadedView.unmount();
+
     // Raster-image-only root still collapses into the origin bar.
     const imageView = threadView({
       mobile: true,
@@ -2517,23 +2650,7 @@ describe("ThreadView phone layout", () => {
     expect(contextBar.textContent).not.toContain("[Screen context:");
   });
 
-  it("shows Working in the Thread header when a coding session is active on an idle summary and renders Start as a quiet button on draft Tasks", async () => {
-    const draftTask: TaskView = {
-      task: "task-1",
-      group: group.id,
-      root_message: "t1",
-      thread: "t1",
-      title: "Product design",
-      owner: account.id,
-      assignee: bot.id,
-      tags: [],
-      needs: [],
-      state: "draft",
-      active_run: null,
-      claimed_by: null,
-      created: "2026-04-06T00:00:00Z",
-      changed_seq: "2",
-    };
+  it("shows Working when only a coding session is active, while draft Tasks keep Draft and Start", async () => {
     const runningCoding: BackgroundProcessItem = {
       session_id: "s-coding-1",
       computer: "c1",
@@ -2551,28 +2668,59 @@ describe("ThreadView phone layout", () => {
       started_at: "2026-04-06T00:00:01Z",
       conversation_available: true,
     };
-    const view = threadView({
+    const unbound = threadView({
       background: [],
       messages: [root, reply],
-      tasks: [draftTask],
       processes: [runningCoding],
     });
-    await waitFor(() => expect(view.getByText("Working")).toBeTruthy());
-    expect(view.queryByText("Idle")).toBeNull();
-    const startBtn = view.getByRole("button", { name: "Start" });
-    expect(startBtn.className).not.toContain("btn--primary");
-    view.unmount();
+    await waitFor(() =>
+      expect(unbound.container.querySelector("[data-thread-status]")?.textContent).toBe("Working"),
+    );
+    expect(unbound.container.querySelector("[data-thread-task]")).toBeNull();
+    cleanup();
 
-    // Even before the Thread summary arrives, an active coding session still
-    // surfaces "Working" in the Thread header instead of hiding it.
-    const noSummaryView = threadView({
+    const codingOnly = threadView({
       background: [],
-      summaries: [],
       messages: [root, reply],
-      tasks: [draftTask],
+      tasks: [taskOf({ state: "in_progress", active_run: null })],
       processes: [runningCoding],
     });
-    await waitFor(() => expect(noSummaryView.getByText("Working")).toBeTruthy());
+    const status = await waitFor(() => {
+      const found = codingOnly.container.querySelector<HTMLElement>('[data-thread-task="task-1"]');
+      if (!found || !found.textContent?.includes("Working")) {
+        throw new Error("no coding-only Working status");
+      }
+      return found;
+    });
+    expect(status.textContent).toContain("Working");
+    expect(status.querySelector("use[href='/sprite.svg#i-play']")).toBeTruthy();
+    expect(codingOnly.container.querySelector("[data-kind]")).toBeNull();
+    await openThreadMenu(codingOnly);
+    expect(taskMenuActionIds()).toEqual(["complete", "edit", "history", "coding", "cancel"]);
+    expect(document.querySelector('[data-task-menu-action="stop"]')).toBeNull();
+    flush(() => fireEvent.click(taskMenuItem("complete")));
+    await waitFor(() =>
+      expect(codingOnly.command).toHaveBeenCalledWith("task_complete", { task: "task-1" }),
+    );
+    expect(document.querySelector('[role="alertdialog"]')).toBeNull();
+    cleanup();
+
+    const draft = threadView({
+      background: [],
+      messages: [root, reply],
+      tasks: [taskOf({ state: "draft" })],
+      processes: [runningCoding],
+    });
+    const row = await waitFor(() => {
+      const found = draft.container.querySelector<HTMLElement>("[data-kind]");
+      if (!found) throw new Error("no draft notice row");
+      return found;
+    });
+    expect(row.querySelector("[data-task-status]")?.textContent).toContain("Draft");
+    expect(draft.queryByText("Working")).toBeNull();
+    const start = within(row).getByRole("button", { name: "Start" });
+    expect(start.className).toContain("btn--primary");
+    expect(draft.container.querySelector("[data-thread-status]")).toBeNull();
   });
 
   it("shows the explicit Task title on the mobile origin bar and reveals the full root message on expand, or shows it in the mobile header when the root is not collapsible", async () => {
@@ -2629,64 +2777,869 @@ describe("ThreadView phone layout", () => {
         nonCollapsible.getByRole("heading", { level: 2, name: "Fix mobile header title" }),
       ).toBeTruthy(),
     );
+    await waitFor(() =>
+      expect(nonCollapsible.container.querySelector('article[data-message="t1"]')).toBeTruthy(),
+    );
+    expect(nonCollapsible.container.querySelector("[data-thread-root]")).toBeNull();
+    expect(nonCollapsible.container.querySelector("[data-thread-root-toggle]")).toBeNull();
+  });
+
+  it("renders no empty origin extra when a plain-text root expands without a distinct title or images", async () => {
+    const untitled = threadView({
+      mobile: true,
+      background: [],
+      messages: [{ ...root, text: "Plain root body" }, reply],
+    });
+    const untitledBar = await waitFor(() => originBar(untitled.container));
+    flush(() =>
+      fireEvent.click(element<HTMLButtonElement>(untitledBar, "[data-thread-root-toggle]")),
+    );
+    await waitFor(() => expect(untitledBar.dataset.expanded).toBe("true"));
+    expect(untitled.container.querySelector("[data-thread-root-extra]")).toBeNull();
+    cleanup();
+
+    const sameTitle = threadView({
+      mobile: true,
+      background: [],
+      messages: [{ ...root, text: "Same body" }, reply],
+      tasks: [taskOf({ title: "Same body" })],
+    });
+    const sameTitleBar = await waitFor(() => originBar(sameTitle.container));
+    flush(() =>
+      fireEvent.click(element<HTMLButtonElement>(sameTitleBar, "[data-thread-root-toggle]")),
+    );
+    await waitFor(() => expect(sameTitleBar.dataset.expanded).toBe("true"));
+    expect(sameTitle.container.querySelector("[data-thread-root-extra]")).toBeNull();
+  });
+
+  it("fuses normal phone Task status into the origin meta and renders one fallback or notice row without a root", async () => {
+    const normal = threadView({
+      mobile: true,
+      messages: [root],
+      tasks: [taskOf({ state: "in_progress" })],
+      background: [],
+    });
+    const normalBar = await waitFor(() => originBar(normal.container));
+    const meta = element<HTMLElement>(normalBar, "[data-thread-root-meta]");
+    expect(meta.querySelector("[data-task-status]")?.textContent).toContain("In progress");
+    expect(meta.querySelector("[data-thread-root-who]")?.textContent).toMatch(/Ada·\d{1,2}:\d{2}/);
+    expect(normal.container.querySelector("[data-kind]")).toBeNull();
+    expect(
+      element<HTMLElement>(normalBar, "[data-thread-root-toggle]").querySelectorAll(
+        "button, a[href], input, select, textarea, [tabindex]",
+      ),
+    ).toHaveLength(0);
+    cleanup();
+
+    const blocked = threadView({
+      mobile: true,
+      messages: [root],
+      tasks: [taskOf({ state: "blocked", state_reason: "Waiting on owner" })],
+      background: [],
+    });
+    const blockedBar = await waitFor(() => originBar(blocked.container));
+    expect(blockedBar.querySelector("[data-task-status]")).toBeNull();
+    expect(blockedBar.querySelector("[data-thread-root-who]")?.textContent).toMatch(
+      /Ada·\d{1,2}:\d{2}/,
+    );
+    const notice = element<HTMLElement>(blocked.container, "[data-kind]");
+    expect(notice.dataset.kind).toBe("notice");
+    expect(notice.textContent).toContain("Needs attention");
+    expect(notice.textContent).toContain("Waiting on owner");
+    expect(blocked.container.querySelectorAll("[data-kind]")).toHaveLength(1);
+    cleanup();
+
+    const cardRoot: Message = {
+      ...root,
+      card: { kind: "question", question: "q-card-root" },
+    };
+    const fallback = threadView({
+      mobile: true,
+      messages: [cardRoot],
+      tasks: [taskOf({ state: "in_progress" })],
+      background: [],
+    });
+    const fallbackRow = await waitFor(() => {
+      const found = fallback.container.querySelector<HTMLElement>("[data-kind]");
+      if (!found) throw new Error("no fallback row");
+      return found;
+    });
+    expect(fallbackRow.dataset.kind).toBe("fallback");
+    expect(fallbackRow.querySelectorAll("button")).toHaveLength(0);
+    expect(fallback.container.querySelector("[data-thread-root]")).toBeNull();
+    await waitFor(() =>
+      expect(fallback.container.querySelector('article[data-message="t1"]')).toBeTruthy(),
+    );
+    cleanup();
+
+    const cardFailed = threadView({
+      mobile: true,
+      messages: [cardRoot],
+      tasks: [taskOf({ state: "failed", state_reason: "Preview link expired" })],
+      background: [],
+    });
+    const failedRow = await waitFor(() => {
+      const found = cardFailed.container.querySelector<HTMLElement>("[data-kind]");
+      if (!found) throw new Error("no failed notice row");
+      return found;
+    });
+    expect(failedRow.dataset.kind).toBe("notice");
+    expect(cardFailed.container.querySelectorAll("[data-kind]")).toHaveLength(1);
+    expect(within(failedRow).getByRole("button", { name: "Retry" })).toBeTruthy();
+    await waitFor(() =>
+      expect(cardFailed.container.querySelector('article[data-message="t1"]')).toBeTruthy(),
+    );
+  });
+
+  it("moves the expanded origin into the stream while the phone keyboard is open", async () => {
+    let onResize: (() => void) | undefined;
+    const viewport = {
+      height: 400,
+      offsetTop: 0,
+      offsetLeft: 0,
+      width: 390,
+      addEventListener: (event: string, handler: () => void) => {
+        if (event === "resize") onResize = handler;
+      },
+      removeEventListener: () => {},
+    };
+    Object.defineProperty(window, "visualViewport", {
+      configurable: true,
+      value: viewport,
+    });
+    const view = threadView({
+      mobile: true,
+      messages: [{ ...root, text: "Full root body" }, reply],
+      tasks: [taskOf({ state: "in_progress", title: "Align rollout" })],
+      background: [],
+    });
+    const bar = await waitFor(() => originBar(view.container));
+    const toggle = element<HTMLButtonElement>(bar, "[data-thread-root-toggle]");
+    flush(() => fireEvent.click(toggle));
+    await waitFor(() => expect(bar.dataset.expanded).toBe("true"));
+    expect(bar.querySelector("use[href='/sprite.svg#i-chevron-up']")).toBeTruthy();
+    const streamExtra = await waitFor(() => {
+      const found = view.container.querySelector<HTMLElement>(
+        "[data-chat-stream] > [data-thread-root-extra]",
+      );
+      if (!found) throw new Error("no stream-leading origin extra");
+      return found;
+    });
+    expect(streamExtra.textContent).toContain("Full root body");
+    expect(bar.querySelector("[data-thread-root-extra]")).toBeNull();
+    expect(view.container.querySelectorAll("textarea")).toHaveLength(1);
+
+    viewport.height = 700;
+    flush(() => onResize?.());
+    await waitFor(() =>
+      expect(
+        view.container.querySelector("[data-chat-stream] > [data-thread-root-extra]"),
+      ).toBeNull(),
+    );
+    expect(bar.querySelector("[data-thread-root-extra]")?.textContent).toContain("Full root body");
+  });
+
+  it("tracks phone width for the keyboard listener and resets keyboard state across the breakpoint", async () => {
+    let onResize: (() => void) | undefined;
+    let added = 0;
+    let removed = 0;
+    const viewport = {
+      height: 400,
+      offsetTop: 0,
+      offsetLeft: 0,
+      width: 390,
+      addEventListener: (event: string, handler: () => void) => {
+        if (event === "resize") {
+          added += 1;
+          onResize = handler;
+        }
+      },
+      removeEventListener: (event: string) => {
+        if (event === "resize") {
+          removed += 1;
+          onResize = undefined;
+        }
+      },
+    };
+    Object.defineProperty(window, "visualViewport", { configurable: true, value: viewport });
+    const [mobile, setMobile] = createSignal(false);
+    const view = threadView({
+      mobile,
+      messages: [{ ...root, text: "Full root body" }, reply],
+      tasks: [taskOf({ state: "in_progress", title: "Align rollout" })],
+      background: [],
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector('article[data-message="t1"]')).toBeTruthy(),
+    );
+    expect(added).toBe(0);
+
+    // Narrowing to a phone after mount starts the visualViewport listener.
+    flush(() => setMobile(true));
+    const bar = await waitFor(() => originBar(view.container));
+    await waitFor(() => expect(added).toBe(1));
+    flush(() => fireEvent.click(element<HTMLButtonElement>(bar, "[data-thread-root-toggle]")));
+    await waitFor(() => expect(bar.dataset.expanded).toBe("true"));
+    const streamExtra = await waitFor(() => {
+      const found = view.container.querySelector<HTMLElement>(
+        "[data-chat-stream] > [data-thread-root-extra]",
+      );
+      if (!found) throw new Error("no stream-leading origin extra");
+      return found;
+    });
+    expect(streamExtra.textContent).toContain("Full root body");
+    expect(bar.querySelector("[data-thread-root-extra]")).toBeNull();
+
+    // Widening back stops the listener and clears keyboard state: no stale
+    // leading copy renders on the desktop stream.
+    flush(() => setMobile(false));
+    await waitFor(() => expect(removed).toBe(1));
+    await waitFor(() =>
+      expect(view.container.querySelector("[data-thread-root-extra]")).toBeNull(),
+    );
+    expect(view.container.querySelector('article[data-message="t1"]')).toBeTruthy();
+
+    // Returning to phone width with the keyboard closed keeps the body in place.
+    viewport.height = 700;
+    flush(() => setMobile(true));
+    const nextBar = await waitFor(() => originBar(view.container));
+    await waitFor(() => expect(nextBar.dataset.expanded).toBe("true"));
+    await waitFor(() =>
+      expect(nextBar.querySelector("[data-thread-root-extra]")?.textContent).toContain(
+        "Full root body",
+      ),
+    );
+    expect(
+      view.container.querySelector("[data-chat-stream] > [data-thread-root-extra]"),
+    ).toBeNull();
+    viewport.height = 400;
+    flush(() => onResize?.());
+    await waitFor(() =>
+      expect(
+        view.container.querySelector("[data-chat-stream] > [data-thread-root-extra]")?.textContent,
+      ).toContain("Full root body"),
+    );
+    expect(nextBar.querySelector("[data-thread-root-extra]")).toBeNull();
+  });
+
+  it("drops the stream-leading origin when the root stops being collapsible", async () => {
+    const viewport = {
+      height: 400,
+      offsetTop: 0,
+      offsetLeft: 0,
+      width: 390,
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    };
+    Object.defineProperty(window, "visualViewport", { configurable: true, value: viewport });
+    let liveRoot: Message = { ...root, text: "Full root body" };
+    const view = threadView({
+      mobile: true,
+      background: [],
+      tasks: [taskOf({ title: "Align rollout" })],
+      onRead: async () => ({ messages: [liveRoot, reply], has_more: false }),
+    });
+    const bar = await waitFor(() => originBar(view.container));
+    flush(() => fireEvent.click(element<HTMLButtonElement>(bar, "[data-thread-root-toggle]")));
+    await waitFor(() =>
+      expect(
+        view.container.querySelector("[data-chat-stream] > [data-thread-root-extra]")?.textContent,
+      ).toContain("Full root body"),
+    );
+
+    liveRoot = { ...liveRoot, card: { kind: "question", question: "q-late" } };
+    flush(() => view.setGroupMessageVersion((version) => version + 1));
+    await waitFor(() => expect(view.container.querySelector("[data-thread-root]")).toBeNull());
+    await waitFor(() =>
+      expect(view.container.querySelector('article[data-message="t1"]')).toBeTruthy(),
+    );
+    expect(view.container.querySelector("[data-thread-root-extra]")).toBeNull();
+  });
+
+  it("compensates the stream scroll for header changes and follows the foot", async () => {
+    const observers: Array<{ target: Element; callback: ResizeObserverCallback }> = [];
+    class FakeResizeObserver {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(target: Element) {
+        observers.push({ target, callback: this.callback });
+      }
+      unobserve() {}
+      disconnect() {}
+    }
+    vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+    try {
+      const view = threadView({ tasks: [taskOf()], messages: [root], background: [] });
+      await waitFor(() =>
+        expect(view.container.querySelector('[data-thread-task="task-1"]')).toBeTruthy(),
+      );
+      const stream = element<HTMLElement>(view.container, ".chat__stream");
+      const observer = observers.find((entry) => entry.target === stream);
+      if (!observer) throw new Error("stream ResizeObserver not attached");
+      let clientHeight = 500;
+      const scrollHeight = 2000;
+      let scrollTop = 300;
+      Object.defineProperty(stream, "clientHeight", {
+        configurable: true,
+        get: () => clientHeight,
+      });
+      Object.defineProperty(stream, "scrollHeight", {
+        configurable: true,
+        get: () => scrollHeight,
+      });
+      Object.defineProperty(stream, "scrollTop", {
+        configurable: true,
+        get: () => scrollTop,
+        set: (value: number) => {
+          scrollTop = value;
+        },
+      });
+      flush(() => stream.dispatchEvent(new Event("scroll")));
+      clientHeight = 456;
+      flush(() => observer.callback([], observer as unknown as ResizeObserver));
+      expect(scrollTop).toBe(344);
+
+      clientHeight = 500;
+      scrollTop = 1500;
+      flush(() => stream.dispatchEvent(new Event("scroll")));
+      clientHeight = 456;
+      flush(() => observer.callback([], observer as unknown as ResizeObserver));
+      expect(scrollTop).toBe(1544);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("lets the stream ResizeObserver alone compensate CodingSummaryBar visibility", async () => {
+    const observers: Array<{ target: Element; callback: ResizeObserverCallback }> = [];
+    class FakeResizeObserver {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(target: Element) {
+        observers.push({ target, callback: this.callback });
+      }
+      unobserve() {}
+      disconnect() {}
+    }
+    vi.stubGlobal("ResizeObserver", FakeResizeObserver);
+    const originalOffsetHeight = Object.getOwnPropertyDescriptor(
+      HTMLElement.prototype,
+      "offsetHeight",
+    );
+    Object.defineProperty(HTMLElement.prototype, "offsetHeight", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return this.classList.contains("chat__coding-bar") ? 44 : 0;
+      },
+    });
+    try {
+      const processes: CommandResultMap["background_process_list"]["sessions"] = [];
+      const view = threadView({
+        tasks: [taskOf()],
+        messages: [root],
+        background: [],
+        processes,
+      });
+      await waitFor(() =>
+        expect(view.container.querySelector('[data-thread-task="task-1"]')).toBeTruthy(),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+      const stream = element<HTMLElement>(view.container, "[data-chat-stream]");
+      const observer = observers.find((entry) => entry.target === stream);
+      if (!observer) throw new Error("stream ResizeObserver not attached");
+      let clientHeight = 500;
+      const scrollHeight = 2000;
+      let scrollTop = 300;
+      Object.defineProperty(stream, "clientHeight", {
+        configurable: true,
+        get: () => clientHeight,
+      });
+      Object.defineProperty(stream, "scrollHeight", {
+        configurable: true,
+        get: () => scrollHeight,
+      });
+      Object.defineProperty(stream, "scrollTop", {
+        configurable: true,
+        get: () => scrollTop,
+        set: (value: number) => {
+          scrollTop = value;
+        },
+      });
+      flush(() => stream.dispatchEvent(new Event("scroll")));
+      expect(view.queryByRole("button", { name: /Coding chat/ })).toBeNull();
+
+      // Showing the bar shrinks the stream; nothing moves before the observer runs.
+      processes.push({
+        session_id: "s-coding-scroll",
+        computer: "p1",
+        bot: bot.id,
+        chat: group.id,
+        thread: "t1",
+        origin_message: "t1",
+        status: "running",
+        pty: true,
+        can_inspect: true,
+        can_stop: true,
+        agent_tool: "dsh",
+        agent_session_id: "as-scroll",
+        label: "Fix parser",
+        started_at: "2026-01-01T09:05:10.000Z",
+        conversation_available: true,
+      });
+      view.commands.onBackgroundProcessesChanged?.("");
+      await waitFor(
+        () => expect(view.queryByRole("button", { name: /Coding chat/ })).toBeTruthy(),
+        { timeout: 2000 },
+      );
+      expect(scrollTop).toBe(300);
+      clientHeight = 456;
+      flush(() => observer.callback([], observer as unknown as ResizeObserver));
+      expect(scrollTop).toBe(344);
+
+      // Hiding the bar grows the stream back; only the observer compensates.
+      processes.length = 0;
+      view.commands.onBackgroundProcessesChanged?.("");
+      await waitFor(() => expect(view.queryByRole("button", { name: /Coding chat/ })).toBeNull(), {
+        timeout: 2000,
+      });
+      expect(scrollTop).toBe(344);
+      clientHeight = 500;
+      flush(() => observer.callback([], observer as unknown as ResizeObserver));
+      expect(scrollTop).toBe(300);
+    } finally {
+      if (originalOffsetHeight) {
+        Object.defineProperty(HTMLElement.prototype, "offsetHeight", originalOffsetHeight);
+      } else {
+        Reflect.deleteProperty(HTMLElement.prototype, "offsetHeight");
+      }
+      vi.unstubAllGlobals();
+    }
   });
 });
 
 describe("ThreadView detail task menu", () => {
-  const baseTask: TaskView = {
-    task: "task-1",
-    group: "g1",
-    root_message: "t1",
-    thread: "t1",
-    title: "Align rollout",
-    owner: "u1",
-    assignee: "b1",
-    tags: ["design"],
-    needs: [],
-    state: "draft",
-    active_run: null,
-    claimed_by: null,
-    created: "2026-01-01T09:00:00.000Z",
-    changed_seq: "1",
-  };
+  function runningCoding(): BackgroundProcessItem {
+    return {
+      session_id: "s-coding-1",
+      computer: "c1",
+      bot: bot.id,
+      chat: group.id,
+      thread: "t1",
+      origin_message: "t1",
+      status: "running",
+      pty: true,
+      can_inspect: true,
+      can_stop: true,
+      agent_tool: "agy",
+      agent_session_id: "sess-1",
+      label: "Product design",
+      started_at: "2026-04-06T00:00:01Z",
+      conversation_available: true,
+    };
+  }
 
-  it("opens the Thread More sheet with task actions and sets a Draft Task ready", async () => {
-    const view = threadView({ mobile: true, tasks: [baseTask], messages: [root] });
-    view.command.mockImplementation(async (name: string, args?: Record<string, unknown>) => {
-      if (name === "background_process_list") return { sessions: [] };
-      if (name === "conversation_read") return { messages: [root], has_more: false };
-      if (name === "task_set_state") return { task: args?.task, state: args?.state };
-      throw new Error(`unexpected command ${name}`);
+  it("opens the mobile More sheet with the shared order, separators, and Draft Start", async () => {
+    const onTaskChanged = vi.fn();
+    const view = threadView({
+      mobile: true,
+      tasks: [taskOf({ state: "draft", tags: ["design"] })],
+      messages: [root],
+      background: [],
+      onTaskChanged,
     });
     await waitFor(() =>
       expect(view.container.querySelector('[data-thread-task="task-1"]')).toBeTruthy(),
     );
-    flush(() => fireEvent.click(view.getByRole("button", { name: "More actions" })));
-    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
-    expect(document.querySelector('[class~="popover--sheet"]')).toBeTruthy();
-    expect(document.querySelector('[data-task-menu-action="edit"]')).toBeTruthy();
-    const ready = document.querySelector<HTMLButtonElement>('[data-task-menu-action="set-ready"]');
-    if (!ready) throw new Error("no set-ready task action");
-    flush(() => fireEvent.click(ready));
+    const trigger = view.getByRole("button", { name: "More actions" });
+    expect(trigger.getAttribute("aria-haspopup")).toBe("menu");
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(trigger.getAttribute("aria-controls")).toBeNull();
+    const menu = await openThreadMenu(view);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(trigger.getAttribute("aria-controls")).toBe(menu.id);
+    expect(menu.classList.contains("thread-task-menu")).toBe(true);
+    expect(menu.classList.contains("popover--sheet")).toBe(true);
+    expect(taskMenuActionIds()).toEqual(["complete", "set-ready", "edit", "history", "cancel"]);
+    expect(taskMenuSeparatorCount()).toBe(2);
+    expect(document.querySelector('[data-task-menu-action="set-draft"]')).toBeNull();
+    expect(menu.textContent).not.toContain("Move to Draft");
+    const items = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+    await waitFor(() => expect(document.activeElement).toBe(items[0]));
+    flush(() => fireEvent.click(taskMenuItem("set-ready")));
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
     await waitFor(() =>
       expect(view.command).toHaveBeenCalledWith("task_set_state", {
         task: "task-1",
         state: "ready",
       }),
     );
+    expect(onTaskChanged).toHaveBeenCalled();
   });
 
-  it("renders a completed Task state as a flat check instead of a green badge", async () => {
+  it("keeps More on read-only and archived Tasks with history and optional coding only", async () => {
+    const reader = {
+      id: "u2",
+      display_name: "Rae",
+      is_admin: false,
+      role: "member",
+    } as Account;
+    const readGroup: Group = {
+      ...group,
+      members: [
+        { member: { kind: "user", id: "u1" }, role: "manage" },
+        { member: { kind: "user", id: "u2" }, role: "read" },
+        { member: { kind: "bot", id: "b1" }, role: "post" },
+      ],
+    };
+    const task = taskOf({ state: "in_progress" });
+    const readOnly = threadView({
+      account: reader,
+      group: readGroup,
+      tasks: [task],
+      messages: [root],
+      background: [],
+    });
+    readOnly.command.mockImplementation(async (name: string) => {
+      if (name === "background_process_list") return { sessions: [] };
+      if (name === "conversation_read") return { messages: [root], has_more: false };
+      if (name === "task_show") return { ...task, state_history: [] };
+      throw new Error(`unexpected command ${name}`);
+    });
+    await waitFor(() =>
+      expect(readOnly.container.querySelector('[data-thread-task="task-1"]')).toBeTruthy(),
+    );
+    expect(readOnly.container.querySelector("textarea")).toBeNull();
+    await openThreadMenu(readOnly);
+    expect(taskMenuActionIds()).toEqual(["history"]);
+    expect(taskMenuSeparatorCount()).toBe(0);
+    expect(document.querySelector('[data-task-menu-action="complete"]')).toBeNull();
+    flush(() => fireEvent.click(taskMenuItem("history")));
+    await waitFor(() =>
+      expect(document.querySelector('[data-task-history-dialog="true"]')).toBeTruthy(),
+    );
+    cleanup();
+
+    const codingReadOnly = threadView({
+      account: reader,
+      group: readGroup,
+      tasks: [task],
+      messages: [root],
+      background: [],
+      processes: [runningCoding()],
+    });
+    await waitFor(() =>
+      expect(codingReadOnly.container.querySelector('[data-thread-task="task-1"]')).toBeTruthy(),
+    );
+    await openThreadMenu(codingReadOnly);
+    expect(taskMenuActionIds()).toEqual(["history", "coding"]);
+    expect(taskMenuSeparatorCount()).toBe(0);
+    expect(document.querySelector('[data-task-menu-action="stop"]')).toBeNull();
+    expect(document.querySelector('[data-thread-action="coding"]')).toBeTruthy();
+    cleanup();
+
+    const archived = threadView({
+      group: { ...group, archived: true },
+      tasks: [taskOf({ state: "completed" })],
+      messages: [root],
+      background: [],
+    });
+    await waitFor(() =>
+      expect(archived.container.querySelector('[data-thread-task="task-1"]')).toBeTruthy(),
+    );
+    expect(archived.container.querySelector("textarea")).toBeNull();
+    expect(archived.container.querySelector('[role="status"]')?.textContent).toContain("archived");
+    await openThreadMenu(archived);
+    expect(taskMenuActionIds()).toEqual(["history"]);
+    expect(taskMenuSeparatorCount()).toBe(0);
+  });
+
+  it("confirms Cancel always, keeps its error in the dialog, and refuses duplicate submits", async () => {
+    const onTaskChanged = vi.fn();
+    let cancelCalls = 0;
+    let rejectFirst: ((reason: unknown) => void) | undefined;
+    let resolveSecond: ((value: unknown) => void) | undefined;
+    const view = threadView({ tasks: [taskOf()], background: [], onTaskChanged });
+    view.command.mockImplementation(async (name: string) => {
+      if (name === "background_process_list") return { sessions: [] };
+      if (name === "conversation_read") return { messages: [root], has_more: false };
+      if (name === "task_cancel") {
+        cancelCalls += 1;
+        if (cancelCalls === 1) {
+          return await new Promise((_, reject) => {
+            rejectFirst = reject;
+          });
+        }
+        return await new Promise((resolve) => {
+          resolveSecond = resolve;
+        });
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-thread-task="task-1"]')).toBeTruthy(),
+    );
+    await openThreadMenu(view);
+    flush(() => fireEvent.click(taskMenuItem("cancel")));
+    let dialog = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[role="alertdialog"]');
+      if (!found) throw new Error("no cancel confirmation");
+      return found;
+    });
+    expect(dialog.textContent).toContain("Cancel Task");
+    expect(dialog.textContent).toContain("This can't be undone");
+    expect(document.activeElement).toBe(dialogFooterButton(dialog, "Cancel"));
+    const confirm = within(dialog).getByRole("button", { name: "Cancel Task" });
+    expect(confirm.className).toContain("btn--danger");
+    expect(cancelCalls).toBe(0);
+    flush(() => expect(closeShortcutLayer()).toBe(true));
+    await waitFor(() => expect(document.querySelector('[role="alertdialog"]')).toBeNull());
+    expect(cancelCalls).toBe(0);
+
+    await openThreadMenu(view);
+    flush(() => fireEvent.click(taskMenuItem("cancel")));
+    dialog = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[role="alertdialog"]');
+      if (!found) throw new Error("no cancel confirmation");
+      return found;
+    });
+    flush(() => fireEvent.click(dialogFooterButton(dialog, "Cancel Task")));
+    await waitFor(() => expect(cancelCalls).toBe(1));
+    flush(() => fireEvent.click(dialogFooterButton(dialog, "Cancel Task")));
+    expect(cancelCalls).toBe(1);
+    rejectFirst?.(new ProtocolError("unavailable", "cancel failed"));
+    await waitFor(() => {
+      const alert = within(dialog).queryByRole("alert");
+      if (!alert) throw new Error("no cancel error");
+      expect(alert.textContent).not.toBe("");
+    });
+    expect(dialogFooterButton(dialog, "Cancel Task").hasAttribute("disabled")).toBe(false);
+    flush(() => fireEvent.click(dialogFooterButton(dialog, "Cancel Task")));
+    await waitFor(() => expect(cancelCalls).toBe(2));
+    resolveSecond?.({ task: "task-1", state: "canceled" });
+    await waitFor(() => expect(document.querySelector('[role="alertdialog"]')).toBeNull());
+    expect(onTaskChanged).toHaveBeenCalledTimes(1);
+  });
+
+  it("refuses a duplicate complete confirmation while the first write is pending", async () => {
+    let completeCalls = 0;
+    let resolveComplete: ((value: unknown) => void) | undefined;
     const view = threadView({
-      tasks: [{ ...baseTask, state: "completed" }],
+      tasks: [taskOf({ state: "claimed", active_run: "run-1", claimed_by: "b1" })],
+      background: [],
+    });
+    view.command.mockImplementation(async (name: string) => {
+      if (name === "background_process_list") return { sessions: [] };
+      if (name === "conversation_read") return { messages: [root], has_more: false };
+      if (name === "task_complete") {
+        completeCalls += 1;
+        return await new Promise((resolve) => {
+          resolveComplete = resolve;
+        });
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-thread-task="task-1"]')).toBeTruthy(),
+    );
+    await openThreadMenu(view);
+    flush(() => fireEvent.click(taskMenuItem("complete")));
+    const dialog = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[role="alertdialog"]');
+      if (!found) throw new Error("no complete confirmation");
+      return found;
+    });
+    const confirm = within(dialog).getByRole("button", { name: "Mark complete" });
+    flush(() => fireEvent.click(confirm));
+    await waitFor(() => expect(completeCalls).toBe(1));
+    flush(() => fireEvent.click(confirm));
+    expect(completeCalls).toBe(1);
+    resolveComplete?.({ task: "task-1", state: "completed" });
+    await waitFor(() => expect(document.querySelector('[role="alertdialog"]')).toBeNull());
+  });
+
+  it("starts a Draft through planPlainGroupReady and refreshes partial success", async () => {
+    const twoBotGroup: Group = {
+      ...group,
+      members: [
+        { member: { kind: "user", id: "u1" }, role: "manage" },
+        { member: { kind: "bot", id: "b1" }, role: "post" },
+        { member: { kind: "bot", id: "b2" }, role: "post" },
+      ],
+    };
+    const onEditTask = vi.fn();
+    const multi = threadView({
+      group: twoBotGroup,
+      bots: [bot, { ...bot, id: "b2", name: "Quill" } as Bot],
+      tasks: [taskOf({ state: "draft", assignee: null })],
+      messages: [root],
+      background: [],
+      onEditTask,
+    });
+    const multiRow = await waitFor(() => {
+      const found = multi.container.querySelector<HTMLElement>("[data-kind]");
+      if (!found) throw new Error("no draft notice row");
+      return found;
+    });
+    flush(() => fireEvent.click(within(multiRow).getByRole("button", { name: "Start" })));
+    expect(onEditTask).toHaveBeenCalledWith(expect.objectContaining({ task: "task-1" }), {
+      thenSetReady: true,
+    });
+    expect(multi.command).not.toHaveBeenCalledWith("task_update", expect.anything());
+    expect(multi.command).not.toHaveBeenCalledWith("task_set_state", expect.anything());
+    cleanup();
+
+    const soleBotGroup: Group = {
+      ...group,
+      members: [
+        { member: { kind: "user", id: "u1" }, role: "manage" },
+        { member: { kind: "bot", id: "b1" }, role: "post" },
+      ],
+    };
+    const onTaskChanged = vi.fn();
+    let rejectState: ((reason: unknown) => void) | undefined;
+    const sole = threadView({
+      group: soleBotGroup,
+      tasks: [taskOf({ state: "draft", assignee: null })],
+      messages: [root],
+      background: [],
+      onTaskChanged,
+    });
+    sole.command.mockImplementation(async (name: string, args?: Record<string, unknown>) => {
+      if (name === "background_process_list") return { sessions: [] };
+      if (name === "conversation_read") return { messages: [root], has_more: false };
+      if (name === "task_update") return { task: args?.task };
+      if (name === "task_set_state") {
+        return await new Promise((_, reject) => {
+          rejectState = reject;
+        });
+      }
+      throw new Error(`unexpected command ${name}`);
+    });
+    const soleRow = await waitFor(() => {
+      const found = sole.container.querySelector<HTMLElement>("[data-kind]");
+      if (!found) throw new Error("no draft notice row");
+      return found;
+    });
+    flush(() => fireEvent.click(within(soleRow).getByRole("button", { name: "Start" })));
+    await waitFor(() =>
+      expect(sole.command).toHaveBeenCalledWith("task_update", {
+        task: "task-1",
+        assignee: "b1",
+      }),
+    );
+    await waitFor(() =>
+      expect(sole.command).toHaveBeenCalledWith("task_set_state", {
+        task: "task-1",
+        state: "ready",
+      }),
+    );
+    rejectState?.(new ProtocolError("unavailable", "ready failed"));
+    await waitFor(() => expect(onTaskChanged).toHaveBeenCalled());
+    await waitFor(() => {
+      const alert = sole.container.querySelector('[role="alert"]');
+      if (!alert) throw new Error("no start failure alert");
+      expect(alert.textContent).not.toBe("");
+    });
+    cleanup();
+
+    const noBotGroup: Group = {
+      ...group,
+      members: [{ member: { kind: "user", id: "u1" }, role: "manage" }],
+    };
+    const noBot = threadView({
+      group: noBotGroup,
+      bots: [],
+      tasks: [taskOf({ state: "draft", assignee: null })],
+      messages: [root],
+      background: [],
+    });
+    const noBotRow = await waitFor(() => {
+      const found = noBot.container.querySelector<HTMLElement>("[data-kind]");
+      if (!found) throw new Error("no draft notice row");
+      return found;
+    });
+    flush(() => fireEvent.click(within(noBotRow).getByRole("button", { name: "Start" })));
+    expect(noBot.command).not.toHaveBeenCalledWith("task_update", expect.anything());
+    expect(noBot.command).not.toHaveBeenCalledWith("task_set_state", expect.anything());
+    await waitFor(() =>
+      expect(noBot.container.querySelector('[role="alert"]')?.textContent).toContain("Bot"),
+    );
+  });
+
+  it("navigates the task menu from the keyboard, yields Tab from the trigger, and does not steal focus outside", async () => {
+    const view = threadView({
+      tasks: [taskOf({ state: "claimed", active_run: "run-1", claimed_by: "b1" })],
+      background: [],
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector('[data-thread-task="task-1"]')).toBeTruthy(),
+    );
+    const trigger = view.getByRole("button", { name: "More actions" });
+    expect(trigger.getAttribute("aria-haspopup")).toBe("menu");
+    expect(trigger.getAttribute("aria-expanded")).toBe("false");
+    expect(trigger.getAttribute("aria-controls")).toBeNull();
+    const menu = await openThreadMenu(view);
+    expect(trigger.getAttribute("aria-expanded")).toBe("true");
+    expect(trigger.getAttribute("aria-controls")).toBe(menu.id);
+    expect(menu.classList.contains("thread-task-menu")).toBe(true);
+    expect(taskMenuActionIds()).toEqual(["complete", "stop", "edit", "history", "cancel"]);
+    expect(taskMenuSeparatorCount()).toBe(2);
+    const items = [...menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')];
+    await waitFor(() => expect(document.activeElement).toBe(items[0]));
+    flush(() => fireEvent.keyDown(items[0]!, { key: "ArrowDown" }));
+    expect(document.activeElement).toBe(items[1]);
+    flush(() => fireEvent.keyDown(items[1]!, { key: "End" }));
+    expect(document.activeElement).toBe(items.at(-1));
+    flush(() => fireEvent.keyDown(items.at(-1)!, { key: "Home" }));
+    expect(document.activeElement).toBe(items[0]);
+    flush(() => fireEvent.keyDown(items[0]!, { key: "ArrowUp" }));
+    expect(document.activeElement).toBe(items.at(-1));
+    flush(() => expect(closeShortcutLayer()).toBe(true));
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
+    expect(document.activeElement).toBe(trigger);
+
+    flush(() => fireEvent.click(trigger));
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(document.querySelector("[role='menuitem']")),
+    );
+    flush(() => fireEvent.keyDown(document.activeElement!, { key: "Tab" }));
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole("button", { name: "Close Thread" })),
+    );
+
+    flush(() => fireEvent.click(trigger));
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(document.querySelector("[role='menuitem']")),
+    );
+    flush(() => fireEvent.keyDown(document.activeElement!, { key: "Tab", shiftKey: true }));
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole("button", { name: "Expand Thread" })),
+    );
+
+    flush(() => fireEvent.click(trigger));
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeTruthy());
+    flush(() =>
+      fireEvent.pointerDown(view.getByRole("heading", { level: 2, name: "Align rollout" })),
+    );
+    await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
+    expect(document.activeElement).not.toBe(trigger);
+  });
+
+  it("renders a completed Task state as a flat quiet check instead of a green badge", async () => {
+    const view = threadView({
+      tasks: [taskOf({ state: "completed" })],
       messages: [root],
     });
     const state = await waitFor(() => {
-      const found = view.container.querySelector<HTMLElement>('[data-task-state="completed"]');
+      const found = view.container.querySelector<HTMLElement>('[data-task-status="completed"]');
       if (!found) throw new Error("no completed task state");
       return found;
     });
     expect(state.className).not.toContain("badge");
+    expect(state.className).toContain("thread-task-status--quiet");
     expect(state.querySelector('[href="/sprite.svg#i-check"]')).toBeTruthy();
     expect(state.textContent).toContain("Completed");
   });

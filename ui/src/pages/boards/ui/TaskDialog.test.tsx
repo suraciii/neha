@@ -612,7 +612,8 @@ describe("TaskDialog", () => {
     const idleActions = [...document.querySelectorAll<HTMLButtonElement>("[data-task-action]")].map(
       (item) => item.dataset.taskAction,
     );
-    expect(idleActions.indexOf("complete")).toBe(idleActions.indexOf("edit") + 1);
+    expect(idleActions).toEqual(["complete", "open-source", "edit", "cancel"]);
+    expect(document.querySelectorAll('[role="menu"] [role="separator"]')).toHaveLength(2);
     flush(() => fireEvent.click(idleComplete));
     await waitFor(() => expect(called(idle.command, "task_complete")).toEqual([{ task: "t1" }]));
     expect(within(document.body).queryByRole("button", { name: t("task.complete") })).toBeNull();
@@ -633,8 +634,7 @@ describe("TaskDialog", () => {
     const runningActions = [
       ...document.querySelectorAll<HTMLButtonElement>("[data-task-action]"),
     ].map((item) => item.dataset.taskAction);
-    expect(runningActions.indexOf("complete")).toBe(runningActions.indexOf("edit") + 1);
-    expect(runningActions.indexOf("stop")).toBe(runningActions.indexOf("complete") + 1);
+    expect(runningActions).toEqual(["complete", "stop", "open-source", "edit", "cancel"]);
     flush(() => fireEvent.click(runningComplete));
     await waitFor(() =>
       expect(within(document.body).getByRole("button", { name: t("task.complete") })).toBeTruthy(),
@@ -679,6 +679,120 @@ describe("TaskDialog", () => {
       expect(document.querySelector('[data-task-action="complete"]')).toBeTruthy(),
     );
     cancelling.view.unmount();
+  });
+
+  it("derives every Task menu list from the shared order with no Move to Draft", async () => {
+    const cases: Array<{ task: TaskView; expected: string[]; separators: number }> = [
+      {
+        task: taskOf({ state: "ready" }),
+        expected: ["complete", "open-source", "edit", "cancel"],
+        separators: 2,
+      },
+      {
+        task: taskOf({ state: "claimed", active_run: "r1" }),
+        expected: ["complete", "stop", "open-source", "edit", "cancel"],
+        separators: 2,
+      },
+      {
+        task: taskOf({ state: "completed" }),
+        expected: ["reopen", "open-source", "edit"],
+        separators: 1,
+      },
+      {
+        task: taskOf({ state: "failed" }),
+        expected: ["complete", "retry", "open-source", "edit", "cancel"],
+        separators: 2,
+      },
+      {
+        task: taskOf({ state: "draft", assignee: null }),
+        expected: ["complete", "set-ready", "open-source", "edit", "cancel"],
+        separators: 2,
+      },
+      {
+        task: taskOf({ state: "canceled" }),
+        expected: ["open-source", "edit"],
+        separators: 0,
+      },
+    ];
+    for (const entry of cases) {
+      const fixture = renderDialog({ tasks: [entry.task] });
+      const dialog = await waitFor(() => {
+        const found = document.querySelector<HTMLElement>('[role="dialog"]');
+        if (!found) throw new Error("no task dialog");
+        return found;
+      });
+      flush(() =>
+        fireEvent.click(
+          within(dialog).getByRole<HTMLButtonElement>("button", { name: /More actions/ }),
+        ),
+      );
+      const menu = await waitFor(() => {
+        const found = document.querySelector<HTMLElement>('[role="menu"]');
+        if (!found) throw new Error("no task menu");
+        return found;
+      });
+      const actions = [...menu.querySelectorAll<HTMLButtonElement>("[data-task-action]")].map(
+        (item) => item.dataset.taskAction,
+      );
+      expect(actions).toEqual(entry.expected);
+      expect(menu.querySelectorAll('[role="separator"]')).toHaveLength(entry.separators);
+      expect(actions).not.toContain("set-draft");
+      fixture.view.unmount();
+      await waitFor(() => expect(document.querySelector('[role="menu"]')).toBeNull());
+    }
+  });
+
+  it("refuses a duplicate complete confirmation while the first write is pending", async () => {
+    const gate = deferred();
+    const fixture = renderDialog({
+      tasks: [taskOf({ state: "claimed", active_run: "r1" })],
+      waitOn: (name) => (name === "task_complete" ? gate.promise : undefined),
+    });
+    const dialog = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[role="dialog"]');
+      if (!found) throw new Error("no task dialog");
+      return found;
+    });
+    flush(() =>
+      fireEvent.click(
+        within(dialog).getByRole<HTMLButtonElement>("button", { name: /More actions/ }),
+      ),
+    );
+    const menu = await waitFor(() => {
+      const found = document.querySelector<HTMLElement>('[role="menu"]');
+      if (!found) throw new Error("no task menu");
+      return found;
+    });
+    flush(() =>
+      fireEvent.click(menu.querySelector<HTMLButtonElement>('[data-task-action="complete"]')!),
+    );
+    const confirm = await waitFor(() => {
+      const found = [...document.querySelectorAll<HTMLButtonElement>("button")].find(
+        (button) =>
+          !button.hidden &&
+          button.closest("[hidden]") === null &&
+          button.textContent?.trim() === t("task.complete") &&
+          button.closest('[role="menu"]') === null,
+      );
+      if (!found) throw new Error("no complete confirmation button");
+      return found;
+    });
+    flush(() => fireEvent.click(confirm));
+    await waitFor(() => expect(called(fixture.command, "task_complete")).toHaveLength(1));
+    flush(() => fireEvent.click(confirm));
+    expect(called(fixture.command, "task_complete")).toHaveLength(1);
+    gate.resolve();
+    await waitFor(() =>
+      expect(
+        [...document.querySelectorAll<HTMLButtonElement>("button")].some(
+          (button) =>
+            !button.hidden &&
+            button.closest("[hidden]") === null &&
+            button.textContent?.trim() === t("task.complete") &&
+            button.closest('[role="menu"]') === null,
+        ),
+      ).toBe(false),
+    );
   });
 
   it("keeps the same dialog DOM and structure on a phone viewport", async () => {

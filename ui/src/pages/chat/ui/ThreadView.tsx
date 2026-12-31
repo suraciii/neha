@@ -1,4 +1,14 @@
-import { createEffect, createMemo, createSignal, For, onCleanup, Show, untrack } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  For,
+  onCleanup,
+  onSettled,
+  Show,
+  untrack,
+} from "solid-js";
 import { FileLightbox, fileThumbUrl, isSafeRasterImage } from "@/entities/file";
 import type {
   AttentionEntry,
@@ -29,23 +39,20 @@ import {
   planPlainGroupReady,
   taskBotOwner,
   taskPermissions,
-  taskStateLabelKey,
-  taskStateTone,
 } from "@/shared/lib/domain";
 import { isAccessLost, messageFor } from "@/shared/lib/errors";
 import { plainPreview, timeOfDay } from "@/shared/lib/format";
 import { createMediaQuery } from "@/shared/lib/interaction";
 import { compareSeq } from "@/shared/lib/primitives";
-import Badge from "@/shared/ui/Badge";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
+import DialogShell from "@/shared/ui/DialogShell";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
-import InlineConfirm from "@/shared/ui/InlineConfirm";
 import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
 import { BackgroundProcessPill, CodingSummaryBar } from "@/widgets/background-processes";
 import { DeferredWakeBar } from "@/widgets/deferred-wake";
-import { TaskCardMenu, TaskStateHistory, taskMenuActionCount } from "@/widgets/task-lanes";
+import { TaskCardMenu, TaskStateHistoryBody, taskMenuActionCount } from "@/widgets/task-lanes";
 import { appContextKey } from "../model/appContext";
 import { attentionId } from "../model/attention";
 import { canManageGroup, canPostGroup } from "../model/groupAuthority";
@@ -82,6 +89,10 @@ import { createMessageTimeline } from "./chat/useMessageTimeline";
 import { WaitJumpButton, type WaitJumpSummary } from "./chat/WaitJump";
 import { createWaitCardVisibility } from "./chat/waitVisibility";
 import QuestionDock from "./QuestionDock";
+import ThreadTaskNotice from "./ThreadTaskNotice";
+import ThreadTaskStatus from "./ThreadTaskStatus";
+import { compensateStreamPosition, readStreamPosition, type StreamPosition } from "./threadScroll";
+import { threadTaskPresentation } from "./threadTaskPresentation";
 import "./ThreadView.css";
 
 type ThreadViewProps = {
@@ -166,8 +177,6 @@ export default function ThreadView(props: ThreadViewProps) {
   const [sendError, setSendError] = createSignal<string | null>(null);
   const [taskBusy, setTaskBusy] = createSignal(false);
   const [taskActionError, setTaskActionError] = createSignal<string | null>(null);
-  const [armedCancelTask, setArmedCancelTask] = createSignal(false);
-  const [armedCompleteTask, setArmedCompleteTask] = createSignal(false);
   const [historyOpen, setHistoryOpen] = createSignal(false);
   const [taskHistory, setTaskHistory] = createSignal<TaskStateTransition[] | null>(null);
   const [taskHistoryLoading, setTaskHistoryLoading] = createSignal(false);
@@ -185,6 +194,11 @@ export default function ThreadView(props: ThreadViewProps) {
   let reloadPending = false;
   let historyKey = "";
   let historyGeneration = 0;
+  let streamElement: HTMLElement | undefined;
+  let streamObserver: ResizeObserver | undefined;
+  let streamPosition: StreamPosition = { scrollTop: 0, clientHeight: 0, scrollHeight: 0 };
+  const [keyboardOpen, setKeyboardOpen] = createSignal(false);
+  const threadMenuId = createUniqueId();
   const identity = createChatIdentity({
     get account() {
       return view.workspace.account();
@@ -308,15 +322,6 @@ export default function ThreadView(props: ThreadViewProps) {
     props.group.archived !== true &&
     canPostGroup(props.group, view.workspace.account());
 
-  createEffect(
-    () =>
-      `${boundTask()?.task ?? ""}\0${boundTask()?.changed_seq ?? ""}\0${boundTaskPermissions()?.canCancel === true}\0${boundTaskPermissions()?.canComplete === true}`,
-    () => {
-      setArmedCancelTask(false);
-      setArmedCompleteTask(false);
-    },
-  );
-
   async function quickTrackThread() {
     if (!canQuickTrackThread() || taskBusy()) return;
     const currentVisit = visitGeneration;
@@ -349,13 +354,11 @@ export default function ThreadView(props: ThreadViewProps) {
     }
   }
 
-  async function changeBoundTaskState(state: "draft" | "ready") {
+  async function startBoundTask() {
     const task = boundTask();
-    if (!task || taskBusy()) return;
-    const plan =
-      state === "ready"
-        ? planPlainGroupReady(props.group, task, view.team.bots() ?? [])
-        : ({ kind: "ready" } as const);
+    const permissions = boundTaskPermissions();
+    if (!task || !permissions?.canSetState || task.state !== "draft" || taskBusy()) return;
+    const plan = planPlainGroupReady(props.group, task, view.team.bots() ?? []);
     if (plan.kind === "no_assignee") {
       setTaskActionError(t("task.create.noAssignee"));
       return;
@@ -377,7 +380,24 @@ export default function ThreadView(props: ThreadViewProps) {
         });
         updatedAssignee = true;
       }
-      await view.workspace.commands.command("task_set_state", { task: task.task, state });
+      // Re-check identity and permission before the state write; a Task that
+      // changed while assigning still refreshes the partial success.
+      const latest = boundTask();
+      const latestPermissions = boundTaskPermissions();
+      if (
+        latest?.task !== task.task ||
+        !latestPermissions?.canSetState ||
+        latest.state !== "draft"
+      ) {
+        if (updatedAssignee && !disposed && currentVisit === visitGeneration) {
+          props.onTaskChanged();
+        }
+        return;
+      }
+      await view.workspace.commands.command("task_set_state", {
+        task: task.task,
+        state: "ready",
+      });
       if (!disposed && currentVisit === visitGeneration) props.onTaskChanged();
     } catch (reason) {
       if (!disposed && currentVisit === visitGeneration) {
@@ -389,41 +409,16 @@ export default function ThreadView(props: ThreadViewProps) {
     }
   }
 
-  async function reopenBoundTask() {
+  async function retryBoundTask() {
     const task = boundTask();
-    if (!task || taskBusy()) return;
+    const permissions = boundTaskPermissions();
+    if (!task || !permissions?.canReopen || task.state !== "failed" || taskBusy()) return;
     const currentVisit = visitGeneration;
     setTaskBusy(true);
     setTaskActionError(null);
     try {
-      if (task.state === "failed") {
-        await view.workspace.commands.command("task_reopen", { task: task.task });
-      } else {
-        await view.workspace.commands.command("task_set_state", {
-          task: task.task,
-          state: "in_progress",
-        });
-      }
+      await view.workspace.commands.command("task_reopen", { task: task.task });
       if (!disposed && currentVisit === visitGeneration) props.onTaskChanged();
-    } catch (reason) {
-      if (!disposed && currentVisit === visitGeneration) setTaskActionError(messageFor(reason));
-    } finally {
-      if (!disposed && currentVisit === visitGeneration) setTaskBusy(false);
-    }
-  }
-
-  async function completeBoundTask() {
-    const task = boundTask();
-    if (!task || taskBusy()) return;
-    const currentVisit = visitGeneration;
-    setTaskBusy(true);
-    setTaskActionError(null);
-    try {
-      await view.workspace.commands.command("task_complete", { task: task.task });
-      if (!disposed && currentVisit === visitGeneration) {
-        setArmedCompleteTask(false);
-        props.onTaskChanged();
-      }
     } catch (reason) {
       if (!disposed && currentVisit === visitGeneration) setTaskActionError(messageFor(reason));
     } finally {
@@ -456,25 +451,6 @@ export default function ThreadView(props: ThreadViewProps) {
   function retryTaskHistory() {
     const task = boundTask();
     if (task !== null) void loadTaskHistory(task, true);
-  }
-
-  async function cancelBoundTask() {
-    const task = boundTask();
-    if (!task || taskBusy()) return;
-    const currentVisit = visitGeneration;
-    setTaskBusy(true);
-    setTaskActionError(null);
-    try {
-      await view.workspace.commands.command("task_cancel", { task: task.task });
-      if (!disposed && currentVisit === visitGeneration) {
-        setArmedCancelTask(false);
-        props.onTaskChanged();
-      }
-    } catch (reason) {
-      if (!disposed && currentVisit === visitGeneration) setTaskActionError(messageFor(reason));
-    } finally {
-      if (!disposed && currentVisit === visitGeneration) setTaskBusy(false);
-    }
   }
 
   const stripLeadingMentions = (raw: string): string =>
@@ -637,8 +613,7 @@ export default function ThreadView(props: ThreadViewProps) {
       setLoadingEarlier(false);
       setTaskBusy(false);
       setTaskActionError(null);
-      setArmedCancelTask(false);
-      setArmedCompleteTask(false);
+      setThreadMenuOpen(false);
       setHistoryOpen(false);
       setTaskHistory(null);
       setTaskHistoryLoading(false);
@@ -1347,6 +1322,49 @@ export default function ThreadView(props: ThreadViewProps) {
     if (state().tone === "attention") return null;
     return state().text;
   };
+  // Same-Thread work signal for the bound Task's activity word: its own live
+  // Run, the Thread's working status, or a coding conversation running in
+  // this Thread. Nothing from another Thread joins this decision.
+  const taskWorking = () => {
+    const task = boundTask();
+    if (task === null) return false;
+    return task.active_run !== null || effectiveThreadStatus() === "working";
+  };
+  const taskPresentation = createMemo(() =>
+    threadTaskPresentation({
+      task: boundTask(),
+      working: taskWorking(),
+      mobile: view.chrome.mobile() === true,
+      rootCollapsible: rootCollapsible(),
+      permissions: boundTaskPermissions(),
+    }),
+  );
+  const taskNotice = () => {
+    const presentation = taskPresentation();
+    return presentation !== null &&
+      (presentation.placement === "notice" || presentation.placement === "fallback")
+      ? presentation
+      : null;
+  };
+  const taskNoticeAction = () => {
+    const presentation = taskPresentation();
+    if (presentation === null || presentation.placement !== "notice") return undefined;
+    if (presentation.shortcut === "retry") {
+      return {
+        labelKey: "task.retry" as const,
+        onClick: () => void retryBoundTask(),
+        disabled: taskBusy(),
+      };
+    }
+    if (presentation.shortcut === "start") {
+      return {
+        labelKey: "task.setState.toReady" as const,
+        onClick: () => void startBoundTask(),
+        disabled: taskBusy(),
+      };
+    }
+    return undefined;
+  };
   const botPicture = (botId: string) =>
     view.team.bots()?.find((bot) => bot.id === botId)?.picture ?? null;
   const codingActionForThreadMessage = (message: Message) => {
@@ -1395,41 +1413,24 @@ export default function ThreadView(props: ThreadViewProps) {
       duration,
     };
   };
-  let threadCodingBarEl: HTMLDivElement | undefined;
-  let lastThreadCodingBarHeight = 0;
-  createEffect(
-    () => !groupPhone() && coding.hostDirectory().active.length > 0,
-    (visible, previous) => {
-      if (visible) {
-        queueMicrotask(() => {
-          const height = threadCodingBarEl?.offsetHeight ?? 0;
-          if (height > 0) lastThreadCodingBarHeight = height;
-          if (previous !== false || height <= 0) return;
-          const stream = threadRoot?.querySelector<HTMLElement>(".chat__stream");
-          if (stream && stream.scrollTop > 0) stream.scrollTop += height;
-        });
-        return;
-      }
-      if (previous !== true || lastThreadCodingBarHeight <= 0) return;
-      const height = lastThreadCodingBarHeight;
-      lastThreadCodingBarHeight = 0;
-      const stream = threadRoot?.querySelector<HTMLElement>(".chat__stream");
-      if (stream && stream.scrollTop > 0) {
-        stream.scrollTop = Math.max(0, stream.scrollTop - height);
-      }
-    },
-  );
   const [threadMenuOpen, setThreadMenuOpen] = createSignal(false);
   const [threadMenuTrigger, setThreadMenuTrigger] = createSignal<HTMLButtonElement>();
-  const taskMenuAvailable = () =>
-    boundTask() !== null &&
-    boundTaskPermissions() !== null &&
-    taskMenuActionCount({
-      permissions: boundTaskPermissions(),
-      canOpen: false,
-      canEdit: props.onEditTask !== undefined,
-      hasSource: false,
-    }) >= 1;
+  const taskMenuAvailable = () => {
+    const task = boundTask();
+    const permissions = boundTaskPermissions();
+    if (task === null || permissions === null) return false;
+    return (
+      taskMenuActionCount({
+        permissions,
+        state: task.state,
+        canOpen: false,
+        canEdit: props.onEditTask !== undefined,
+        hasSource: false,
+        canReadHistory: true,
+        hasCoding: coding.hostDirectory().entries.length > 0,
+      }) >= 1
+    );
+  };
   const threadMenuActions = () =>
     taskMenuAvailable() ||
     (compact() && canQuickTrackThread()) ||
@@ -1554,7 +1555,11 @@ export default function ThreadView(props: ThreadViewProps) {
       return view.chrome.mobile() === true && rootCollapsible();
     },
     get hideReply() {
-      return questionWait() || props.group.archived === true;
+      return (
+        questionWait() ||
+        props.group.archived === true ||
+        !canPostGroup(props.group, view.workspace.account())
+      );
     },
     get codingAction() {
       return codingActionForThreadMessage;
@@ -1594,6 +1599,114 @@ export default function ThreadView(props: ThreadViewProps) {
     onReply: composer.replyTo,
   };
 
+  const rootOriginExtra = (root: Message) => (
+    <div class="thread-root__extra" data-thread-root-extra="true">
+      <Show
+        when={
+          explicitTaskTitle() !== null &&
+          rootPreview() !== "" &&
+          rootPreview() !== explicitTaskTitle()
+        }
+      >
+        <p class="thread-root__body">
+          <GroupMentionText
+            text={rootPreview()}
+            bots={rootMentionBots(root)}
+            allBots={root.all_bots === true}
+          />
+        </p>
+      </Show>
+      <Show when={rootImageFiles().length > 0}>
+        <div class="thread-root__images">
+          <For each={rootImageFiles()}>
+            {(file, index) => (
+              <button
+                type="button"
+                class="thread-root__image"
+                aria-label={t("chat.file.view", { name: file.name })}
+                onClick={(event) =>
+                  setRootLightbox({ index: index(), trigger: event.currentTarget })
+                }
+              >
+                <img src={fileThumbUrl(file.id, "md")} alt={file.name} />
+              </button>
+            )}
+          </For>
+        </div>
+      </Show>
+    </div>
+  );
+  const hasRootExtra = () =>
+    (explicitTaskTitle() !== null &&
+      rootPreview() !== "" &&
+      rootPreview() !== explicitTaskTitle()) ||
+    rootImageFiles().length > 0;
+
+  // The expanded origin content lives under the title until the phone keyboard
+  // opens; then it moves to the stream's leading edge so it scrolls with the
+  // conversation instead of pinning the header. The stream observer keeps a
+  // reader's place when the space above it changes height.
+  createEffect(
+    () => view.chrome.mobile() === true,
+    (mobile) => {
+      if (!mobile) {
+        setKeyboardOpen(false);
+        return;
+      }
+      const viewport = window.visualViewport;
+      if (!viewport) {
+        setKeyboardOpen(false);
+        return;
+      }
+      const update = () =>
+        setKeyboardOpen(viewport.height > 0 && viewport.height + 120 < window.innerHeight);
+      update();
+      viewport.addEventListener("resize", update);
+      return () => viewport.removeEventListener("resize", update);
+    },
+  );
+
+  onSettled(() => {
+    const cleanups: Array<() => void> = [];
+    const stream = threadRoot?.querySelector<HTMLElement>(".chat__stream") ?? undefined;
+    streamElement = stream;
+    if (stream) {
+      streamPosition = readStreamPosition(stream);
+      const onScroll = () => {
+        if (streamElement) streamPosition = readStreamPosition(streamElement);
+      };
+      stream.addEventListener("scroll", onScroll, { passive: true });
+      cleanups.push(() => stream.removeEventListener("scroll", onScroll));
+      if (typeof ResizeObserver === "function") {
+        streamObserver = new ResizeObserver(() => {
+          if (!streamElement) return;
+          const next = readStreamPosition(streamElement);
+          if (next.clientHeight !== streamPosition.clientHeight) {
+            const target = compensateStreamPosition(
+              streamPosition,
+              next.clientHeight,
+              next.scrollHeight,
+            );
+            if (Math.abs(streamElement.scrollTop - target) > 0.5) {
+              streamElement.scrollTop = target;
+            }
+            streamPosition = { ...next, scrollTop: target };
+          } else {
+            streamPosition = next;
+          }
+        });
+        streamObserver.observe(stream);
+        cleanups.push(() => {
+          streamObserver?.disconnect();
+          streamObserver = undefined;
+        });
+      }
+    }
+    return () => {
+      for (const cleanup of cleanups) cleanup();
+    };
+  });
+
   return (
     <ChatViewProvider value={threadContext}>
       <section id="thread-pane" class="thread-view" aria-label={title()} ref={threadRoot}>
@@ -1620,126 +1733,96 @@ export default function ThreadView(props: ThreadViewProps) {
             when={view.chrome.mobile() && !(explicitTaskTitle() && !rootCollapsible())}
             fallback={<h2>{title()}</h2>}
           >
-            <span class="thread-view__group-name">{props.group.name}</span>
-            <Show when={summary()}>
-              <span class="thread-view__reply-count">
-                ·{" "}
-                {t(
-                  (summary()?.thread.reply_count ?? 0) === 1
-                    ? "group.threads.reply.one"
-                    : "group.threads.reply.other",
-                  { count: summary()?.thread.reply_count ?? 0 },
-                )}
-              </span>
-            </Show>
+            <span class="thread-view__group-name" data-thread-group-name="true">
+              {props.group.name}
+            </span>
           </Show>
-          <Show when={!view.chrome.mobile()}>
-            <Show when={threadWaitJump()}>
-              {(summary) => <WaitJumpButton summary={summary()} onJump={jumpThreadWait} />}
-            </Show>
-            <Show when={statusLabel()}>
-              {(label) => (
-                <span class={`thread-view__status thread-view__status--${statusTone()}`}>
-                  {label()}
-                </span>
-              )}
-            </Show>
-            {/* The Thread's own processes: the Group container plus this Thread, so
-              another Thread's command never shows in this head. */}
-            <BackgroundProcessPill
-              items={processList.running()}
-              commands={view.workspace.commands}
-              resetKey={`${props.group.id}/${props.thread}`}
-              onOpen={processList.refresh}
-              onChanged={processList.refresh}
-            />
+          <Show when={taskPresentation()?.placement === "head" ? taskPresentation() : null}>
+            {(presentation) => (
+              <ThreadTaskStatus presentation={presentation()} taskId={boundTask()?.task} />
+            )}
           </Show>
-          <Show when={!compact() && canQuickTrackThread()}>
-            <Button
-              variant="quiet"
-              size="sm"
-              icon="kanban"
-              class="thread-view__track"
-              disabled={taskBusy()}
-              onClick={() => void quickTrackThread()}
-            >
-              {t("task.trackOnBoard")}
-            </Button>
-          </Show>
-          {/* The overflow trigger exists only while at least one Thread menu
-            action is available, so it never opens an empty MenuPanel. */}
-          <Show when={threadMenuActions()}>
-            <div class="thread-view__menu-wrap">
-              <IconButton
-                icon="more"
-                label={t("chat.more")}
-                size="sm"
-                class="thread-view__more"
-                ariaHasPopup="menu"
-                ariaExpanded={threadMenuOpen()}
-                ref={(element) => setThreadMenuTrigger(element)}
-                onClick={() => setThreadMenuOpen((open) => !open)}
+          <div class="thread-view__head-actions">
+            <Show when={!view.chrome.mobile()}>
+              <Show when={threadWaitJump()}>
+                {(summary) => <WaitJumpButton summary={summary()} onJump={jumpThreadWait} />}
+              </Show>
+              <Show when={boundTask() === null}>
+                <Show when={statusLabel()}>
+                  {(label) => (
+                    <span
+                      class={`thread-view__status thread-view__status--${statusTone()}`}
+                      data-thread-status={statusTone()}
+                    >
+                      {label()}
+                    </span>
+                  )}
+                </Show>
+              </Show>
+              {/* The Thread's own processes: the Group container plus this Thread, so
+                another Thread's command never shows in this head. */}
+              <BackgroundProcessPill
+                items={processList.running()}
+                commands={view.workspace.commands}
+                resetKey={`${props.group.id}/${props.thread}`}
+                onOpen={processList.refresh}
+                onChanged={processList.refresh}
               />
-              <Show
-                when={taskMenuAvailable() ? boundTask() : null}
-                fallback={
-                  <MenuPanel
-                    anchor={threadMenuTrigger()}
-                    open={threadMenuOpen()}
-                    sheet={compact()}
-                    onClose={() => setThreadMenuOpen(false)}
-                    align="end"
-                    minWidth={160}
-                    maxWidth={240}
-                    label={t("chat.more")}
-                  >
-                    <Show when={compact() && canQuickTrackThread()}>
-                      <MenuItem
-                        icon="kanban"
-                        label={t("task.trackOnBoard")}
-                        disabled={taskBusy()}
-                        data-thread-action="track-on-board"
-                        onSelect={() => {
-                          setThreadMenuOpen(false);
-                          void quickTrackThread();
-                        }}
-                      />
-                    </Show>
-                    <Show when={coding.hostDirectory().entries.length > 0}>
-                      <MenuItem
-                        icon="coding"
-                        label={t("chat.coding.entry")}
-                        data-thread-action="coding"
-                        onSelect={() => {
-                          setThreadMenuOpen(false);
-                          coding.openHostDirectory();
-                        }}
-                      />
-                    </Show>
-                  </MenuPanel>
-                }
+            </Show>
+            <Show when={!compact() && canQuickTrackThread()}>
+              <Button
+                variant="quiet"
+                size="sm"
+                icon="kanban"
+                class="thread-view__track"
+                disabled={taskBusy()}
+                onClick={() => void quickTrackThread()}
               >
-                {(task) => (
-                  <TaskCardMenu
-                    open={threadMenuOpen()}
-                    anchor={threadMenuTrigger()}
-                    sheet={compact()}
-                    align="end"
-                    task={task()}
-                    title={title()}
-                    permissions={boundTaskPermissions()}
-                    commands={view.workspace.commands}
-                    onClose={() => setThreadMenuOpen(false)}
-                    onEdit={(next) => props.onEditTask(next)}
-                    onSetReady={(next) => {
-                      if (boundTask()?.task === next.task) void changeBoundTaskState("ready");
-                    }}
-                    onChanged={() => {
-                      setTaskActionError(null);
-                      props.onTaskChanged();
-                    }}
-                    onError={(message) => setTaskActionError(message)}
-                    extraItems={
+                {t("task.trackOnBoard")}
+              </Button>
+            </Show>
+            {/* The overflow trigger exists only while at least one Thread menu
+              action is available, so it never opens an empty MenuPanel. */}
+            <Show when={threadMenuActions()}>
+              <div class="thread-view__menu-wrap">
+                <IconButton
+                  icon="more"
+                  label={t("chat.more")}
+                  size="sm"
+                  class="thread-view__more"
+                  ariaHasPopup="menu"
+                  ariaExpanded={threadMenuOpen()}
+                  ariaControls={threadMenuOpen() ? threadMenuId : undefined}
+                  ref={(element) => setThreadMenuTrigger(element)}
+                  onClick={() => setThreadMenuOpen((open) => !open)}
+                />
+                <Show
+                  when={taskMenuAvailable() ? boundTask() : null}
+                  fallback={
+                    <MenuPanel
+                      anchor={threadMenuTrigger()}
+                      open={threadMenuOpen()}
+                      id={threadMenuId}
+                      sheet={compact()}
+                      onClose={() => setThreadMenuOpen(false)}
+                      align="end"
+                      minWidth={160}
+                      maxWidth={240}
+                      class="thread-task-menu"
+                      label={t("chat.more")}
+                    >
+                      <Show when={compact() && canQuickTrackThread()}>
+                        <MenuItem
+                          icon="kanban"
+                          label={t("task.trackOnBoard")}
+                          disabled={taskBusy()}
+                          data-thread-action="track-on-board"
+                          onSelect={() => {
+                            setThreadMenuOpen(false);
+                            void quickTrackThread();
+                          }}
+                        />
+                      </Show>
                       <Show when={coding.hostDirectory().entries.length > 0}>
                         <MenuItem
                           icon="coding"
@@ -1751,33 +1834,71 @@ export default function ThreadView(props: ThreadViewProps) {
                           }}
                         />
                       </Show>
-                    }
-                  />
-                )}
-              </Show>
-            </div>
-          </Show>
-          <Show when={!compact()}>
-            <IconButton
-              icon="x"
-              label={
-                props.openedFromBoard ? t("group.thread.backToBoard") : t("group.thread.close")
-              }
-              class="thread-view__close"
-              onClick={props.onClose}
-            />
-          </Show>
+                    </MenuPanel>
+                  }
+                >
+                  {(task) => (
+                    <TaskCardMenu
+                      open={threadMenuOpen()}
+                      anchor={threadMenuTrigger()}
+                      menuId={threadMenuId}
+                      menuClass="thread-task-menu"
+                      sheet={compact()}
+                      align="end"
+                      task={task()}
+                      title={title()}
+                      permissions={boundTaskPermissions()}
+                      commands={view.workspace.commands}
+                      busy={taskBusy()}
+                      onBusyChange={setTaskBusy}
+                      canReadHistory={true}
+                      onHistory={(next) => {
+                        if (boundTask()?.task !== next.task) return;
+                        setTaskActionError(null);
+                        setHistoryOpen(true);
+                      }}
+                      hasCoding={coding.hostDirectory().entries.length > 0}
+                      onCoding={() => coding.openHostDirectory()}
+                      onClose={() => setThreadMenuOpen(false)}
+                      onEdit={(next) => props.onEditTask(next)}
+                      onSetReady={(next) =>
+                        boundTask()?.task === next.task ? startBoundTask() : Promise.resolve()
+                      }
+                      onChanged={() => {
+                        setTaskActionError(null);
+                        props.onTaskChanged();
+                      }}
+                      onError={(message) => setTaskActionError(message)}
+                    />
+                  )}
+                </Show>
+              </div>
+            </Show>
+            <Show when={!compact()}>
+              <IconButton
+                icon="x"
+                label={
+                  props.openedFromBoard ? t("group.thread.backToBoard") : t("group.thread.close")
+                }
+                class="thread-view__close"
+                onClick={props.onClose}
+              />
+            </Show>
+          </div>
         </header>
         <Show when={view.chrome.mobile() && rootCollapsible() && threadRootMessage()}>
           {(root) => (
             <section
               class="thread-root"
               data-expanded={rootExpanded() ? "true" : "false"}
+              data-followed-by-notice={taskNotice()?.placement === "notice" ? "true" : undefined}
+              data-thread-root="true"
               aria-label={t("group.threads.label")}
             >
               <button
                 type="button"
                 class="thread-root__toggle"
+                data-thread-root-toggle="true"
                 aria-expanded={rootExpanded() ? "true" : "false"}
                 onClick={() => setRootExpanded((open) => !open)}
               >
@@ -1798,14 +1919,33 @@ export default function ThreadView(props: ThreadViewProps) {
                       {explicitTaskTitle()}
                     </Show>
                   </span>
-                  <span class="thread-root__meta">
-                    {root().author.kind === "bot"
-                      ? identity.botNameOf(root().author.id)
-                      : identity.userNameOf(root().author.id)}{" "}
-                    · {timeOfDay(root().at)}
+                  <span class="thread-root__meta" data-thread-root-meta="true">
+                    <Show
+                      when={
+                        taskPresentation()?.placement === "rootMeta" ? taskPresentation() : null
+                      }
+                    >
+                      {(presentation) => (
+                        <ThreadTaskStatus
+                          presentation={presentation()}
+                          taskId={boundTask()?.task}
+                        />
+                      )}
+                    </Show>
+                    <span class="thread-root__who" data-thread-root-who="true">
+                      <span class="thread-root__author">
+                        {root().author.kind === "bot"
+                          ? identity.botNameOf(root().author.id)
+                          : identity.userNameOf(root().author.id)}
+                      </span>
+                      <span class="sep" aria-hidden="true">
+                        ·
+                      </span>
+                      <time datetime={root().at}>{timeOfDay(root().at)}</time>
+                    </span>
                   </span>
                 </span>
-                <Show when={rootImageFiles()[0]}>
+                <Show when={!rootExpanded() ? rootImageFiles()[0] : undefined}>
                   {(file) => (
                     <span class="thread-root__thumb" aria-hidden="true">
                       <img src={fileThumbUrl(file().id, "sm")} alt="" />
@@ -1818,39 +1958,8 @@ export default function ThreadView(props: ThreadViewProps) {
                   class="thread-root__chev"
                 />
               </button>
-              <Show
-                when={
-                  rootExpanded() &&
-                  explicitTaskTitle() !== null &&
-                  rootPreview() !== "" &&
-                  rootPreview() !== explicitTaskTitle()
-                }
-              >
-                <p class="thread-root__body">
-                  <GroupMentionText
-                    text={rootPreview()}
-                    bots={rootMentionBots(root())}
-                    allBots={root().all_bots === true}
-                  />
-                </p>
-              </Show>
-              <Show when={rootExpanded() && rootImageFiles().length > 0}>
-                <div class="thread-root__images">
-                  <For each={rootImageFiles()}>
-                    {(file, index) => (
-                      <button
-                        type="button"
-                        class="thread-root__image"
-                        aria-label={t("chat.file.view", { name: file.name })}
-                        onClick={(event) =>
-                          setRootLightbox({ index: index(), trigger: event.currentTarget })
-                        }
-                      >
-                        <img src={fileThumbUrl(file.id, "md")} alt={file.name} />
-                      </button>
-                    )}
-                  </For>
-                </div>
+              <Show when={rootExpanded() && !keyboardOpen() && hasRootExtra()}>
+                {rootOriginExtra(root())}
               </Show>
               <Show when={rootLightbox()} keyed>
                 {(lightbox) => (
@@ -1868,153 +1977,40 @@ export default function ThreadView(props: ThreadViewProps) {
             </section>
           )}
         </Show>
-        <Show when={boundTask()}>
+        <Show when={taskNotice()}>
+          {(presentation) => (
+            <ThreadTaskNotice
+              presentation={presentation()}
+              taskId={boundTask()?.task}
+              kind={presentation().placement === "fallback" ? "fallback" : "notice"}
+              action={taskNoticeAction()}
+            />
+          )}
+        </Show>
+        <Show when={historyOpen() && boundTask()}>
           {(task) => (
-            <div class="thread-view__task-bar" data-thread-task={task().task}>
-              <div class="thread-view__task-status">
-                <Show
-                  when={task().state === "completed"}
-                  fallback={
-                    <Badge
-                      tone={taskStateTone(task().state)}
-                      class={`thread-view__task-state thread-view__task-state--${task().state}`}
-                    >
-                      {t(taskStateLabelKey(task().state))}
-                    </Badge>
-                  }
-                >
-                  <span
-                    class="thread-view__task-state thread-view__task-state--completed"
-                    data-task-state="completed"
-                  >
-                    <Icon name="check" size="sm" />
-                    <span>{t(taskStateLabelKey(task().state))}</span>
-                  </span>
-                </Show>
-                <Show when={task().state === "failed" || task().state === "blocked"}>
-                  <span class="thread-view__task-note">
-                    {task().state_reason?.trim() ||
-                      (task().state === "failed"
-                        ? t("boards.task.failed")
-                        : t("boards.task.blocked"))}
-                  </span>
-                </Show>
-              </div>
-              <TaskStateHistory
-                class="thread-view__task-history"
+            <DialogShell
+              title={t("task.history")}
+              size="sm"
+              closeLabel={t("common.close")}
+              data-task-history-dialog="true"
+              data-task={task().task}
+              onClose={() => setHistoryOpen(false)}
+            >
+              <TaskStateHistoryBody
                 history={taskHistory()}
-                loading={taskHistoryLoading()}
+                loading={
+                  taskHistoryLoading() || (taskHistory() === null && taskHistoryError() === null)
+                }
                 error={taskHistoryError()}
                 onRetry={retryTaskHistory}
                 bots={view.team.bots() ?? []}
                 users={view.workspace.users()}
                 deletedBots={props.group.deleted_bots}
                 accountId={view.workspace.account().id}
-                open={historyOpen()}
-                onToggle={(open) => setHistoryOpen(open)}
+                current={task()}
               />
-              <div class="thread-view__task-actions">
-                <Show
-                  when={boundTaskPermissions()?.canSetState === true && task().state === "draft"}
-                >
-                  <Button
-                    variant="quiet"
-                    size="sm"
-                    disabled={taskBusy()}
-                    onClick={() => void changeBoundTaskState("ready")}
-                  >
-                    {t("task.setState.toReady")}
-                  </Button>
-                </Show>
-                <Show
-                  when={
-                    boundTaskPermissions()?.canComplete === true &&
-                    (task().state === "claimed" ||
-                      task().state === "in_progress" ||
-                      task().state === "blocked")
-                  }
-                >
-                  <Show
-                    when={task().active_run !== null}
-                    fallback={
-                      <Button
-                        variant="quiet"
-                        size="sm"
-                        disabled={taskBusy()}
-                        onClick={() => void completeBoundTask()}
-                      >
-                        {t("task.complete")}
-                      </Button>
-                    }
-                  >
-                    <InlineConfirm
-                      armed={armedCompleteTask()}
-                      tone="neutral"
-                      actionVariant="quiet"
-                      actionSize="sm"
-                      label={t("task.complete")}
-                      confirmLabel={t("task.complete")}
-                      hint={t("task.complete.confirmHint")}
-                      disabled={taskBusy()}
-                      onArm={() => setArmedCompleteTask(true)}
-                      onCancel={() => setArmedCompleteTask(false)}
-                      onConfirm={completeBoundTask}
-                    />
-                  </Show>
-                </Show>
-                <Show when={boundTaskPermissions()?.canReopen === true}>
-                  <Button
-                    variant={task().state === "failed" ? "primary" : "quiet"}
-                    size="sm"
-                    disabled={taskBusy()}
-                    onClick={() => void reopenBoundTask()}
-                  >
-                    {task().state === "failed" ? t("task.retry") : t("task.reopen")}
-                  </Button>
-                </Show>
-                <Show
-                  when={
-                    boundTaskPermissions()?.canSetState === true &&
-                    (task().state === "claimed" ||
-                      task().state === "in_progress" ||
-                      task().state === "blocked")
-                  }
-                >
-                  <Button
-                    variant="quiet"
-                    size="sm"
-                    disabled={taskBusy()}
-                    onClick={() => void changeBoundTaskState("draft")}
-                  >
-                    {t("task.setState.toDraft")}
-                  </Button>
-                </Show>
-                <Show when={boundTaskPermissions()?.canManageTask === true}>
-                  <Button
-                    variant="quiet"
-                    size="sm"
-                    disabled={taskBusy()}
-                    onClick={() => props.onEditTask(task())}
-                  >
-                    {t("task.edit")}
-                  </Button>
-                </Show>
-                <Show when={boundTaskPermissions()?.canCancel === true}>
-                  <InlineConfirm
-                    armed={armedCancelTask()}
-                    actionVariant="danger"
-                    actionSize="sm"
-                    label={t("task.cancel")}
-                    confirmLabel={t("task.cancel")}
-                    hint={t("approval.caution.notUndoable")}
-                    disabled={taskBusy()}
-                    onArm={() => setArmedCancelTask(true)}
-                    onCancel={() => setArmedCancelTask(false)}
-                    onConfirm={cancelBoundTask}
-                  />
-                </Show>
-              </div>
-            </div>
+            </DialogShell>
           )}
         </Show>
         <Show when={taskActionError()}>
@@ -2049,12 +2045,7 @@ export default function ThreadView(props: ThreadViewProps) {
           </Banner>
         </Show>
         <Show when={!groupPhone() && coding.hostDirectory().active.length > 0}>
-          <div
-            class="chat__coding-bar"
-            ref={(element) => {
-              threadCodingBarEl = element;
-            }}
-          >
+          <div class="chat__coding-bar">
             <CodingSummaryBar
               entries={coding.hostDirectory().active}
               onOpen={() => coding.openHostDirectory()}
@@ -2083,8 +2074,23 @@ export default function ThreadView(props: ThreadViewProps) {
           status={status}
           view={timelineView}
           actions={timelineActions}
+          leading={() => {
+            const root =
+              view.chrome.mobile() === true &&
+              rootCollapsible() &&
+              keyboardOpen() &&
+              rootExpanded() &&
+              hasRootExtra()
+                ? threadRootMessage()
+                : null;
+            return root ? rootOriginExtra(root) : null;
+          }}
         />
-        <Show when={props.group.archived !== true}>
+        <Show
+          when={
+            props.group.archived !== true && canPostGroup(props.group, view.workspace.account())
+          }
+        >
           <div
             class={`thread-view__composer${questionWait() ? " thread-view__composer--hidden" : ""}`}
             inert={questionWait()}

@@ -93,17 +93,19 @@
   }
 
   .task-state-history__error {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--gap-cluster);
-    color: var(--danger);
-    font-size: var(--text-sm);
-    line-height: var(--lh-base);
+    margin: 0;
   }
 
-  .task-state-history__retry {
-    flex: none;
+  .task-state-history__current {
+    margin-top: var(--gap-cluster);
+    padding-top: var(--sp-2);
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .task-state-history__current:first-child {
+    margin-top: 0;
+    padding-top: 0;
+    border-top: 0;
   }
 
   @media (forced-colors: active) {
@@ -113,6 +115,10 @@
 
     .task-state-history__arrow {
       color: CanvasText;
+    }
+
+    .task-state-history__current {
+      border-color: CanvasText;
     }
   }
 }

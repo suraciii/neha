@@ -1270,6 +1270,7 @@ const core = {
   "task.activeRun": "Active run",
   "task.assignee": "Assignee",
   "task.cancel": "Cancel Task",
+  "task.cancel.confirmHint": "This can't be undone",
   "task.complete": "Mark complete",
   "task.complete.confirmHint":
     "This task is still in progress. Marking it complete will stop work on it.",
@@ -1406,7 +1407,6 @@ const core = {
   "task.trackOnBoard": "Track on Board",
   "task.promote.board": "Board",
   "task.ref.open": "Open Thread",
-  "task.setState.toDraft": "Move to Draft",
   "task.setState.toReady": "Start",
   "task.promote.empty": "No active Board you can post to yet.",
   "task.promote.emptyHint": "Create a Board first to promote this Message.",

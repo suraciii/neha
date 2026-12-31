@@ -1,5 +1,14 @@
 import type { JSX } from "@solidjs/web";
-import { createEffect, createMemo, createSignal, For, onCleanup, onSettled, Show } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  For,
+  onCleanup,
+  onSettled,
+  Show,
+} from "solid-js";
 import { BotAvatar } from "@/entities/bot";
 import type { Account, Bot, BotPicture, Commands, TaskView } from "@/shared/api";
 import { locale, type MessageKey, t } from "@/shared/i18n";
@@ -483,6 +492,7 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
     commands: Commands;
   } | null>(null);
   const [menuOpen, setMenuOpen] = createSignal(false);
+  const cardMenuId = createUniqueId();
   const [actionError, setActionError] = createSignal<string | null>(null);
   const narrowViewport = createNarrowViewport();
   const reducedMotion = useReducedMotion();
@@ -994,9 +1004,12 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
   function menuActionCount(task: TaskView): number {
     return taskMenuActionCount({
       permissions: permissionsFor(task),
+      state: task.state,
       canOpen: true,
       canEdit: props.onEdit !== undefined,
       hasSource: sourceMenuFor(task) !== null,
+      canReadHistory: false,
+      hasCoding: false,
     });
   }
 
@@ -1437,6 +1450,9 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
             data-task-menu={card.task.task}
             ariaHasPopup="menu"
             ariaExpanded={menuOpen() && menuTarget()?.taskId === card.task.task}
+            ariaControls={
+              menuOpen() && menuTarget()?.taskId === card.task.task ? cardMenuId : undefined
+            }
             onClick={(event) => {
               if (menuOpen() && menuTarget()?.taskId === card.task.task) {
                 setMenuOpen(false);
@@ -1790,6 +1806,7 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
             open={menuOpen()}
             anchor={menuTarget()?.anchor}
             point={menuTarget()?.point ?? null}
+            menuId={cardMenuId}
             task={task()}
             title={titleOf(task())}
             permissions={permissionsFor(task())}
