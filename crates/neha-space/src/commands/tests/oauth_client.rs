@@ -496,6 +496,7 @@ async fn a_post_client_that_skips_the_resource_indicator_carries_its_settings_in
         url: discovery.url.clone(),
         scope: neha::record::McpScope::Space,
         plan,
+        app_return: false,
     };
     let writes = super::super::SignInWrites {
         store: context.store(),
