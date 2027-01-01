@@ -298,6 +298,7 @@ export default function ChatView(props: ChatViewProps) {
   const phoneLayout = createMediaQuery("(max-width: 560px)");
   const [conversationEl, setConversationEl] = createSignal<HTMLDivElement>();
   const [dockEl, setDockEl] = createSignal<HTMLDivElement>();
+  const [digestCardEl, setDigestCardEl] = createSignal<HTMLElement | null>(null);
   const dmInteraction = createDmInteraction();
   let receiptEl: HTMLDivElement | undefined;
   let copyFailureEl: HTMLDivElement | undefined;
@@ -1287,12 +1288,27 @@ export default function ChatView(props: ChatViewProps) {
   });
   // A digest card lands at the end of the stream. Follow it only when the
   // reader is already at the foot; someone reading history keeps their place.
+  // The first evaluation is a hot mount, not an opening: an already-open card
+  // must not compete with a deep-linked Message, focus target, or return point.
   createEffect(
     () => (ports.chrome.digest() ?? null) !== null,
     (shown, previous) => {
-      if (shown && !previous && untrack(() => timeline.atFoot())) {
-        untrack(() => timeline.joinFoot());
-      }
+      if (previous === undefined) return;
+      if (shown && !previous) untrack(() => timeline.followFootGrowth());
+    },
+  );
+  // A card that grows after an expansion, a fold reopen, or a projection
+  // refresh follows the foot with a light scroll that keeps reading state and
+  // anchors intact; the timeline ignores history readers and focused targets.
+  createEffect(
+    () => digestCardEl(),
+    (card) => {
+      if (card === null || typeof ResizeObserver !== "function") return;
+      const observer = new ResizeObserver(() => {
+        untrack(() => timeline.followFootGrowth());
+      });
+      observer.observe(card, { box: "border-box" });
+      return () => observer.disconnect();
     },
   );
   createEffect(
@@ -2214,8 +2230,9 @@ export default function ChatView(props: ChatViewProps) {
                 digest={digest()}
                 onToggle={() => ports.chrome.onDigestToggle?.()}
                 onDismiss={() => ports.chrome.onDigestDismiss?.()}
-                onOpenWaiting={() => ports.chrome.onDigestOpenWaiting?.()}
+                onOpenWaiting={(target) => ports.chrome.onDigestOpenWaiting?.(target)}
                 onOpenOutcome={(outcome) => ports.chrome.onDigestOpenOutcome?.(outcome)}
+                onCardElement={(element) => setDigestCardEl(element)}
               />
             )}
           </Show>

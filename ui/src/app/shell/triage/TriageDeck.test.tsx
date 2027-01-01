@@ -9,6 +9,7 @@ import type {
   BoardTaskOutcome,
   Bot,
   Commands,
+  ComputerUpdateNotice,
   Message,
   NotificationScope,
   OutgoingDraft,
@@ -287,7 +288,10 @@ function renderDeck(
     groups?: never[];
     bots?: Bot[];
     computers?: never[];
+    computerUpdates?: ComputerUpdateNotice[];
     attentionItems?: AttentionItem[];
+    targetSection?: "waiting" | "retryable" | "progress" | "computers" | null;
+    onTargetConsumed?: () => void;
     offline?: boolean;
     notificationMuted?: (scope: NotificationScope) => boolean;
     commands?: Commands;
@@ -364,12 +368,15 @@ function renderDeck(
       users={[{ id: "u1", display_name: "Ada" } as never]}
       bots={props.bots ?? [BOT, BUILDER]}
       computers={props.computers ?? []}
+      computerUpdates={props.computerUpdates}
       offline={props.offline === true}
       notificationMuted={props.notificationMuted}
       account={account}
       commands={props.commands ?? makeCommands().commands}
       summons={props.summons ?? []}
       taskRequests={props.taskRequests ?? []}
+      targetSection={props.targetSection}
+      onTargetConsumed={props.onTargetConsumed}
       onOpen={onOpen}
       onOpenOutcome={onOpenOutcome}
       onOpenFullConversation={props.onOpenFullConversation}
@@ -745,6 +752,94 @@ describe("the triage deck", () => {
     expect(back).toBeTruthy();
     expect(screen.queryByRole("button", { name: t("triage.finish.ack") })).toBeNull();
     expect(failed.onMarkSeen).not.toHaveBeenCalled();
+  });
+
+  it("opens a digest retryable target on the finish card instead of the waiting card", async () => {
+    const world = makeCommands();
+    const consumed = vi.fn();
+    renderDeck({
+      entries: [questionEntry("q1", "h1")],
+      outcomes: [
+        outcome({
+          task: "t-retry",
+          title: "Deploy failed",
+          state: "failed",
+          seq: "11",
+        }),
+      ],
+      targetSection: "retryable",
+      onTargetConsumed: consumed,
+      commands: world.commands,
+    });
+    await waitFor(() => expect(document.querySelector("[data-triage-finish]")).toBeTruthy());
+    await waitFor(() =>
+      expect(document.activeElement?.getAttribute("data-outcome-group")).toBe("retryable"),
+    );
+    expect(document.querySelector('[data-triage-card="q1"]')).toBeNull();
+    expect(document.activeElement?.getAttribute("data-failed-outcome")).toBe("t-retry");
+    expect(consumed).toHaveBeenCalledTimes(1);
+    expect(
+      world.calls.some((call) =>
+        ["task_reopen", "approval_decide", "question_decide", "summon_dismiss"].includes(call.name),
+      ),
+    ).toBe(false);
+  });
+
+  it("focuses the progress and computer update sections named by the digest", async () => {
+    renderDeck({
+      entries: [questionEntry("q1", "h1")],
+      outcomes: [
+        outcome({
+          task: "t-read",
+          title: "Read only failure",
+          state: "failed",
+          seq: "12",
+          board: "bd-missing",
+          board_name: "Other Board",
+        }),
+      ],
+      targetSection: "progress",
+    });
+    await waitFor(() => expect(document.querySelector("[data-triage-finish]")).toBeTruthy());
+    await waitFor(() =>
+      expect(document.activeElement?.getAttribute("data-outcome-group")).toBe("progress"),
+    );
+    expect(document.activeElement?.getAttribute("data-failed-outcome")).toBe("t-read");
+    cleanup();
+    document.body.replaceChildren();
+    forgetShortcutLayers();
+
+    renderDeck({
+      entries: [questionEntry("q1", "h1")],
+      computerUpdates: [
+        {
+          computer_id: "p1",
+          name: "Workstation",
+          status: "update_required",
+          target_version: "2099.12.99",
+          target_build_id: "build-1",
+          missing_capabilities: ["computer_mcp"],
+        } as ComputerUpdateNotice,
+      ],
+      targetSection: "computers",
+    });
+    await waitFor(() => expect(document.querySelector("[data-triage-finish]")).toBeTruthy());
+    await waitFor(() =>
+      expect(document.activeElement?.getAttribute("data-triage-section")).toBe("computers"),
+    );
+  });
+
+  it("keeps a waiting target on the waiting card and leaves history readers alone", async () => {
+    renderDeck({
+      entries: [questionEntry("q1", "h1")],
+      outcomes: [outcome({ task: "t-retry", title: "Deploy failed", state: "failed", seq: "11" })],
+      targetSection: "waiting",
+    });
+    await waitFor(() => expect(document.querySelector('[data-triage-card="q1"]')).toBeTruthy());
+    await waitFor(() =>
+      expect(document.activeElement?.getAttribute("data-triage-card")).toBe("q1"),
+    );
+    expect(document.querySelector("[data-triage-finish]")).toBeNull();
   });
 
   it("localizes failure sentences in a failed outcome title and result hint", async () => {

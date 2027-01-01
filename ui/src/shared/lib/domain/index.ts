@@ -5,6 +5,7 @@ export {
   type AttentionGroupCounts,
   type AttentionGroups,
   type AttentionGroupsInput,
+  type AttentionSheetTarget,
   EMPTY_ATTENTION_GROUPS,
   type OutcomeDeliverable,
   outcomeDeliverables,

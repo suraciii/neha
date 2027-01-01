@@ -1184,7 +1184,7 @@ export default function ChatPage(props: ChatPageProps) {
               digest: () => (!group() && pane.id === primaryChat() ? digest.card() : null),
               onDigestToggle: digest.toggle,
               onDigestDismiss: digest.dismiss,
-              onDigestOpenWaiting: () => props.shell.navigate.onOpenAttentionSheet(),
+              onDigestOpenWaiting: (target) => props.shell.navigate.onOpenAttentionSheet(target),
               onDigestOpenOutcome: (outcome) => props.shell.navigate.onOpenOutcome?.(outcome),
               screenOpen: () => !leavingChat() && screenOpen(),
               onScreenPhaseChange: (state) => {

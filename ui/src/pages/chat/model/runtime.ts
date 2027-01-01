@@ -355,6 +355,9 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   // the record feed reach it through this holder.
   let digestRuntime: DigestRuntime | null = null;
   let digestSignature = "";
+  // Whether the current card has actually been rendered while attention was
+  // loaded; keep-last only preserves a card the User has already seen.
+  let digestShown = false;
 
   // The Space's authoritative identity for one request: calibration writes the
   // whole table, a record event adds the one request the Space just sent, and
@@ -2241,6 +2244,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     chatStates,
     chatStatus,
     computerUpdates,
+    digestWaiting,
+    digestWaitingPreviews,
     groupProgress,
     groupStates,
     queuedCancelTarget,
@@ -2414,55 +2419,78 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     chat: chatState,
     updateChat,
     accountId: () => account()?.id ?? null,
-    waitingCount: () => waitingRequests(),
+    waitingCount: () => digestWaiting(),
     retryableCount: () => digestRetryable(),
     activeConversation,
     refreshAttention: () => scheduler.queueAttentionRefresh(),
   });
-  // One card refreshes in place when the backlog it describes moves; a card
-  // whose backlog fell below two leaves the view and the roster with no trace.
-  // The composition signature catches a same-count swap (answering one request
-  // while one Task finishes, or a full page of new Tasks pushing old ones out)
-  // that a total alone would miss, and keeps an answer whose counts mismatch
-  // the page from looping a refresh on every answer.
+  // One card refreshes in place when the backlog it describes moves; an open
+  // card keeps only its last actionable waiting request or retryable failure
+  // below two, and leaves the view once only non-actionable results remain.
+  // The composition signature covers the unmuted waiting count, backlog,
+  // retryable eligibility, keep-last eligibility, and raw attention item
+  // identity so a count-only change or a permission/mute shift is never
+  // swallowed, while keeping an answer whose counts mismatch the page from
+  // looping a refresh on every answer.
   createEffect(
     () => {
       const current = chatState.digest;
       if (current === null || !chatState.attentionLoaded) return null;
       const entries = attentionEntries();
       const outcomes = chatState.recentOutcomes;
-      const waiting = waitingRequests();
+      const waiting = digestWaiting();
       const retryable = digestRetryable();
+      const backlog = waiting + outcomes.length;
+      const keep = waiting > 0 || retryable > 0;
       return {
         current,
-        backlog: waiting + outcomes.length,
+        backlog,
         shown: current.waiting + current.unreadOutcomes,
-        keepLast: waiting > 0 || retryable > 0,
-        signature:
-          entries.map(attentionId).join(",") +
-          "|" +
-          outcomes.map((outcome) => `${outcome.task}:${outcome.seq}`).join(",") +
-          "|" +
-          chatState.attentionSummons.map((summon) => `summon:${summon.summon}`).join(",") +
-          "|" +
+        keepLast: keep,
+        signature: [
+          `wait:${waiting}`,
+          `backlog:${backlog}`,
+          `retry:${retryable}`,
+          `keep:${keep ? 1 : 0}`,
+          entries.map(attentionId).join(","),
+          outcomes.map((outcome) => `${outcome.task}:${outcome.seq}`).join(","),
+          chatState.attentionSummons.map((summon) => `summon:${summon.summon}`).join(","),
           chatState.attentionTaskRequests.map((request) => `task:${request.task}`).join(","),
+          chatState.attentionItems
+            .map(
+              (item) =>
+                `${item.id}:${item.kind}:${item.conversation}:${item.created_at}:${
+                  item.expires_at ?? ""
+                }:${item.summary}`,
+            )
+            .join(","),
+        ].join("|"),
       };
     },
     (value) => {
       if (value === null) {
         digestSignature = "";
+        digestShown = false;
         return;
       }
-      if (value.signature === digestSignature) return;
+      const wasShown = digestShown;
       const first = digestSignature === "";
-      digestSignature = value.signature;
       if (value.backlog < 2) {
-        if (value.current !== null && value.keepLast) {
+        digestSignature = value.signature;
+        if (wasShown && value.keepLast) {
+          digestShown = true;
           return;
         }
+        digestShown = false;
         updateChat({ digest: null });
         return;
       }
+      if (!first && value.signature === digestSignature) {
+        digestShown = true;
+        return;
+      }
+      digestSignature = value.signature;
+      digestShown = true;
       // A freshly opened card already describes the snapshot its own counts
       // came from; only a disagreement with the page asks for a re-read.
       if (first && value.backlog === value.shown) return;
@@ -2505,6 +2533,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     presence.stop();
     digestRuntime?.stop();
     digestSignature = "";
+    digestShown = false;
     updateChat({
       digest: null,
       recentOutcomes: [],
@@ -2728,6 +2757,8 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     refreshAttention: () => scheduler.queueAttentionRefresh(),
     attentionEntries,
     computerUpdates,
+    digestWaiting,
+    digestWaitingPreviews,
     digestAck: () => digestRuntime?.ack() ?? Promise.resolve(),
     digestDismiss: () => digestRuntime?.dismiss(),
     digestRefresh: (trigger: DigestTrigger | "refresh" = "refresh") =>

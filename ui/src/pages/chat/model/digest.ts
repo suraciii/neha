@@ -80,7 +80,7 @@ export interface DigestDeps {
   updateChat: (patch: Partial<ChatState>) => void;
   // The signed-in User, so only their own Primary Bot Chat qualifies.
   accountId: () => string | null;
-  // How many requests wait for the User in the attention table.
+  // How many unmuted requests wait for the User in the attention table.
   waitingCount: () => number;
   // How many failed requests the User can retry in the current projection.
   retryableCount: () => number;
@@ -149,6 +149,10 @@ function writeLastActive(accountId: string | null, at: number): void {
 export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
   let inflight = false;
   let nextTrigger: DigestTrigger | "refresh" | null = null;
+  // Closing or marking the batch seen retires every read and queued trigger
+  // that belonged to the batch the User dismissed; a later trigger opens a
+  // fresh one.
+  let epoch = 0;
   let started = false;
   let hiddenAt: number | null = null;
   let lastActive = 0;
@@ -165,11 +169,29 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
     return current !== null && (deps.waitingCount() > 0 || deps.retryableCount() > 0);
   }
 
+  // Keep the open card for its last actionable item, but an explicit progress
+  // ask still renames the trigger to `asked` while keeping the old summary
+  // and fingerprint.
+  function keepCard(trigger: DigestTrigger | "refresh"): void {
+    const current = deps.chat.digest;
+    if (current === null) return;
+    if (trigger === "asked" && current.trigger !== "asked") {
+      deps.updateChat({ digest: { ...current, trigger: "asked" } });
+    }
+  }
+
+  // The local unmuted backlog the digest thresholds, keep-last, and signature
+  // share. A snapshot that only counts muted waits must not open a card.
+  function localBacklog(): number {
+    return deps.waitingCount() + deps.chat.recentOutcomes.length;
+  }
+
   async function runRefresh(trigger: DigestTrigger | "refresh"): Promise<void> {
     if (deps.commands.isConnected?.() === false) {
       if (trigger === "away") pendingAwayRefresh = true;
       return;
     }
+    const requestEpoch = epoch;
     let snapshot: DigestSnapshotResult;
     try {
       snapshot = await deps.commands.command(
@@ -180,20 +202,26 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
         { certainOnFrameError: true },
       );
     } catch {
+      if (requestEpoch !== epoch) return;
       // An older Space or a transient failure stays quiet: no card, no error.
       // An away return keeps its marker so a reconnect can try once more.
       if (trigger === "away") pendingAwayRefresh = true;
       return;
     }
+    if (requestEpoch !== epoch) return;
     if (trigger === "away") pendingAwayRefresh = false;
     if (
+      (deps.chat.attentionLoaded && localBacklog() < 2) ||
       snapshot.backlog < 2 ||
       snapshot.summary === null ||
       snapshot.summary === undefined ||
       snapshot.fingerprint === null ||
       snapshot.fingerprint === undefined
     ) {
-      if (keepLast(deps.chat.digest)) return;
+      if (keepLast(deps.chat.digest)) {
+        keepCard(trigger);
+        return;
+      }
       if (deps.chat.digest !== null) deps.updateChat({ digest: null });
       return;
     }
@@ -203,7 +231,7 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
       fingerprint: snapshot.fingerprint,
       summary: snapshot.summary,
       source: snapshot.summary_source === "model" ? "model" : "fallback",
-      waiting: snapshot.waiting,
+      waiting: deps.waitingCount(),
       unreadOutcomes: snapshot.unread_outcomes,
       backlog: snapshot.backlog,
       collapsed: current?.collapsed ?? false,
@@ -217,10 +245,13 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
     if (trigger === "away") {
       // A return with nothing to summarize and an attention table already read
       // needs no Model or command at all.
-      const backlog = deps.waitingCount() + deps.chat.recentOutcomes.length;
+      const backlog = localBacklog();
       if (deps.chat.attentionLoaded && backlog < 2) {
         pendingAwayRefresh = false;
-        if (keepLast(deps.chat.digest)) return;
+        if (keepLast(deps.chat.digest)) {
+          keepCard(trigger);
+          return;
+        }
         if (deps.chat.digest !== null) deps.updateChat({ digest: null });
         return;
       }
@@ -228,9 +259,12 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
     if (trigger === "refresh") {
       const current = deps.chat.digest;
       if (current === null) return;
-      const backlog = deps.waitingCount() + deps.chat.recentOutcomes.length;
+      const backlog = localBacklog();
       if (backlog < 2) {
-        if (keepLast(current)) return;
+        if (keepLast(current)) {
+          keepCard(trigger);
+          return;
+        }
         deps.updateChat({ digest: null });
         return;
       }
@@ -256,6 +290,9 @@ export function createDigestRuntime(deps: DigestDeps): DigestRuntime {
     // Mark only what the page actually showed. A Task that finished after the
     // snapshot keeps its newer seq and stays unread; with no shown outcome the
     // call advances nothing instead of swallowing new work.
+    epoch += 1;
+    nextTrigger = null;
+    pendingAwayRefresh = false;
     let upToSeq: string | null = null;
     for (const outcome of deps.chat.recentOutcomes) {
       if (upToSeq === null || compareSeq(outcome.seq, upToSeq) > 0) upToSeq = outcome.seq;

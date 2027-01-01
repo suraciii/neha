@@ -67,6 +67,7 @@ function setup(options: {
     return undefined;
   });
   const refreshAttention = vi.fn();
+  const patches: Array<Partial<ChatState>> = [];
   const commands = {
     command,
     isConnected: () => connected,
@@ -75,6 +76,7 @@ function setup(options: {
     commands,
     chat,
     updateChat: (patch) => {
+      patches.push(patch);
       Object.assign(chat, patch);
     },
     accountId: () => (options.accountId === undefined ? "u1" : options.accountId),
@@ -87,6 +89,7 @@ function setup(options: {
   return {
     chat,
     command,
+    patches,
     refreshAttention,
     runtime,
     setConnected: (next: boolean) => {
@@ -358,11 +361,220 @@ describe("keeping the last actionable item", () => {
     const { runtime, chat, command } = setup({
       reply: (name) =>
         name === "digest_snapshot"
-          ? snapshot({ backlog: 1, summary: null, fingerprint: null })
+          ? snapshot({
+              waiting: 1,
+              unread_outcomes: 0,
+              backlog: 1,
+              summary: "One item waits.",
+              fingerprint: "fp-low",
+            })
           : undefined,
     });
     await runtime.refresh("away");
     expect(command).toHaveBeenCalledTimes(1);
     expect(chat.digest).toBeNull();
+  });
+
+  it("keeps the open card on an away below-threshold answer", async () => {
+    const initial = state({
+      digest: { ...openCard },
+      recentOutcomes: [{ task: "t1", seq: "1" }] as ChatState["recentOutcomes"],
+      attentionLoaded: true,
+    });
+    const { runtime, chat, command } = setup({
+      chat: initial,
+      waitingCount: () => 1,
+      reply: (name) =>
+        name === "digest_snapshot"
+          ? snapshot({
+              waiting: 0,
+              unread_outcomes: 1,
+              backlog: 1,
+              summary: "Below threshold.",
+              fingerprint: "fp-low",
+            })
+          : undefined,
+    });
+    await runtime.refresh("away");
+    expect(command).toHaveBeenCalledTimes(1);
+    expect(chat.digest?.fingerprint).toBe("fp-open");
+    expect(chat.digest?.summary).toBe("Open card.");
+  });
+
+  it("keeps the old card when the snapshot has no summary or fingerprint", async () => {
+    const initial = state({
+      digest: { ...openCard },
+      recentOutcomes: [{ task: "t1", seq: "1" }] as ChatState["recentOutcomes"],
+      attentionLoaded: true,
+    });
+    const { runtime, chat, patches } = setup({
+      chat: initial,
+      waitingCount: () => 1,
+      reply: (name) =>
+        name === "digest_snapshot"
+          ? snapshot({
+              waiting: 1,
+              unread_outcomes: 0,
+              backlog: 1,
+              summary: null,
+              fingerprint: null,
+            })
+          : undefined,
+    });
+    await runtime.refresh("asked");
+    expect(chat.digest?.fingerprint).toBe("fp-open");
+    expect(chat.digest?.summary).toBe("Open card.");
+    expect(patches).toHaveLength(1);
+    expect(chat.digest?.trigger).toBe("asked");
+  });
+
+  it("updates an away card's trigger to asked while keeping its summary on a below-threshold answer", async () => {
+    for (const reply of [
+      snapshot({
+        waiting: 1,
+        unread_outcomes: 0,
+        backlog: 1,
+        summary: "Below threshold.",
+        fingerprint: "fp-low",
+      }),
+      snapshot({
+        waiting: 1,
+        unread_outcomes: 0,
+        backlog: 1,
+        summary: null,
+        fingerprint: null,
+      }),
+    ]) {
+      const chat = state({
+        digest: { ...openCard, trigger: "away" },
+        attentionLoaded: true,
+      });
+      const { runtime, chat: current } = setup({
+        chat,
+        waitingCount: () => 1,
+        reply: (name) => (name === "digest_snapshot" ? reply : undefined),
+      });
+      await runtime.refresh("asked");
+      expect(current.digest?.fingerprint).toBe("fp-open");
+      expect(current.digest?.summary).toBe("Open card.");
+      expect(current.digest?.trigger).toBe("asked");
+      expect(current.digest?.collapsed).toBe(false);
+      for (const runtimeToStop of runtimes) runtimeToStop.stop();
+    }
+  });
+
+  it("does not open or flash a card when muted waits leave the local backlog below two", async () => {
+    const local = () =>
+      state({
+        attentionLoaded: true,
+        recentOutcomes: [{ task: "t1", seq: "1" }] as ChatState["recentOutcomes"],
+      });
+    const answer = () =>
+      snapshot({
+        waiting: 2,
+        unread_outcomes: 1,
+        backlog: 3,
+        summary: "Muted waits plus one result.",
+        fingerprint: "fp-muted",
+      });
+
+    const awayChat = local();
+    const away = setup({
+      chat: awayChat,
+      waitingCount: () => 0,
+      reply: (name) => (name === "digest_snapshot" ? answer() : undefined),
+    });
+    await away.runtime.refresh("away");
+    expect(away.command).not.toHaveBeenCalled();
+    expect(awayChat.digest).toBeNull();
+    expect(away.patches).toEqual([]);
+
+    const askedChat = local();
+    const asked = setup({
+      chat: askedChat,
+      waitingCount: () => 0,
+      reply: (name) => (name === "digest_snapshot" ? answer() : undefined),
+    });
+    await asked.runtime.refresh("asked");
+    expect(asked.command).toHaveBeenCalledTimes(1);
+    expect(askedChat.digest).toBeNull();
+    expect(asked.patches).toEqual([]);
+  });
+
+  it("ignores a late snapshot after dismiss and still opens on a later trigger", async () => {
+    let release!: (value: DigestSnapshotResult) => void;
+    const delayed = new Promise<DigestSnapshotResult>((resolve) => {
+      release = resolve;
+    });
+    let calls = 0;
+    const chat = state({
+      digest: { ...openCard, collapsed: true },
+      attentionLoaded: true,
+    });
+    const {
+      runtime,
+      chat: current,
+      command,
+    } = setup({
+      chat,
+      waitingCount: () => 2,
+      reply: (name) => {
+        if (name !== "digest_snapshot") return undefined;
+        calls += 1;
+        return calls === 1
+          ? delayed
+          : snapshot({ waiting: 2, unread_outcomes: 0, backlog: 2, fingerprint: "fp-new" });
+      },
+    });
+    const first = runtime.refresh("refresh");
+    await Promise.resolve();
+    runtime.dismiss();
+    expect(current.digest).toBeNull();
+    release(
+      snapshot({
+        waiting: 2,
+        unread_outcomes: 0,
+        backlog: 2,
+        summary: "Late answer.",
+        fingerprint: "fp-late",
+      }),
+    );
+    await first;
+    await Promise.resolve();
+    expect(current.digest).toBeNull();
+    expect(command).toHaveBeenCalledTimes(1);
+
+    await runtime.refresh("asked");
+    expect(command).toHaveBeenCalledTimes(2);
+    expect(current.digest?.fingerprint).toBe("fp-new");
+  });
+
+  it("drops a queued refresh when the batch is dismissed", async () => {
+    let release!: (value: DigestSnapshotResult) => void;
+    const delayed = new Promise<DigestSnapshotResult>((resolve) => {
+      release = resolve;
+    });
+    const chat = state({
+      digest: { ...openCard },
+      attentionLoaded: true,
+    });
+    const {
+      runtime,
+      chat: current,
+      command,
+    } = setup({
+      chat,
+      waitingCount: () => 2,
+      reply: (name) => (name === "digest_snapshot" ? delayed : undefined),
+    });
+    const first = runtime.refresh("refresh");
+    await Promise.resolve();
+    void runtime.refresh("asked");
+    runtime.dismiss();
+    release(snapshot({ waiting: 2, unread_outcomes: 0, backlog: 2 }));
+    await first;
+    await Promise.resolve();
+    expect(command).toHaveBeenCalledTimes(1);
+    expect(current.digest).toBeNull();
   });
 });

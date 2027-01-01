@@ -37,6 +37,7 @@ import type {
 } from "@/shared/api";
 import {
   type AttentionGroups,
+  type AttentionSheetTarget,
   EMPTY_ATTENTION_GROUPS,
   projectAttentionGroups,
 } from "@/shared/lib/domain";
@@ -56,9 +57,13 @@ import type { ChatSetter, ChatState, DigestCardState } from "./store";
 // keeps the same object and the same counts everywhere.
 export interface DigestCardView extends DigestCardState {
   attention: AttentionGroups;
-  // The authoritative attention_list waiting count when the Space supplies it;
-  // older Spaces and manual test fixtures fall back to attention.counts.waiting.
-  waitingRequests?: number;
+  // The unmuted waiting count the digest uses for its threshold, keep-last,
+  // header, and preview cap; the Space's authoritative attention_list count
+  // when it supplies one, else the same local muted/deduplicated projection.
+  waitingRequests: number;
+  // Safe, localized preview lines for at most min(2, waitingRequests) unmuted
+  // waiting requests, never an Approval's command detail or path.
+  waitingPreviews: string[];
 }
 
 // The thread a Search result or a Board opens inside its Group.
@@ -183,8 +188,9 @@ export interface ChatShellPorts {
     // Opens Settings → Computers at one Computer's detail page.
     onOpenComputerSettings?: (computer: string) => void;
     // Opens the Space's on-demand waiting sheet from the Primary Bot's one
-    // digest card.
-    onOpenAttentionSheet: () => void;
+    // digest card, optionally bringing one target group forward for that
+    // opening only.
+    onOpenAttentionSheet: (target?: AttentionSheetTarget) => void;
     // Opens one completed or failed Task result from the digest card.
     onOpenOutcome?: (outcome: BoardTaskOutcome) => void;
     // Moves when the record reports an invitation or member change.
@@ -473,7 +479,7 @@ export function createChatPageSurface(deps: ChatPageDeps): ChatPageSurface {
     digest: {
       card: () => {
         const current = deps.chat.digest;
-        if (current === null) return null;
+        if (current === null || !deps.chat.attentionLoaded) return null;
         const account = deps.account?.() ?? null;
         const attention =
           deps.attentionGroups?.() ??
@@ -488,7 +494,23 @@ export function createChatPageSurface(deps: ChatPageDeps): ChatPageSurface {
                 groups: deps.chat.groups,
                 account,
               }));
-        return { ...current, attention, waitingRequests: runtime.waitingRequests() };
+        const waitingRequests = runtime.digestWaiting();
+        // An empty projection never paints a shell card; a blocking Computer
+        // update is only a row on a card another group already opened.
+        if (
+          waitingRequests === 0 &&
+          attention.retryable.length === 0 &&
+          attention.progress.length === 0 &&
+          attention.done.length === 0
+        ) {
+          return null;
+        }
+        return {
+          ...current,
+          attention,
+          waitingRequests,
+          waitingPreviews: runtime.digestWaitingPreviews(),
+        };
       },
       outcomes: () => deps.chat.recentOutcomes,
       toggle: () => runtime.digestToggleCollapsed(),

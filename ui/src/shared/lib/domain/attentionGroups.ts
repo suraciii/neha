@@ -41,6 +41,10 @@ export interface AttentionGroupCounts {
   readonly done: number;
 }
 
+// The group one digest entry asks the waiting sheet to bring forward for this
+// opening only. The sheet clears the target when that opening ends.
+export type AttentionSheetTarget = "waiting" | "retryable" | "progress" | "computers";
+
 export interface AttentionGroups {
   // Waiting requests are kept exactly as the Space ordered and filtered them.
   readonly waiting: readonly AttentionEntry[];

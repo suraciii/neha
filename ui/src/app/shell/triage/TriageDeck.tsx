@@ -9,8 +9,10 @@ import {
   createEffect,
   createMemo,
   createSignal,
+  createTrackedEffect,
   createUniqueId,
   For,
+  flush,
   Loading,
   onCleanup,
   Show,
@@ -62,6 +64,7 @@ import {
 } from "@/shared/lib/computers";
 import {
   type AttentionGroups,
+  type AttentionSheetTarget,
   attentionId,
   outcomeDeliverables,
   projectAttentionGroups,
@@ -136,6 +139,9 @@ export interface BoardRequestsSheetProps {
   threadCache?: ThreadCache;
   offline?: boolean;
   suspended?: boolean;
+  // A one-shot group the digest asked this opening to bring forward.
+  targetSection?: AttentionSheetTarget | null;
+  onTargetConsumed?: () => void;
   onTriageState?: (state: { remaining: number; currentHandled: boolean }) => void;
   onRegisterBack?: (handler: (() => boolean) | null) => void;
   onOpenApprovalsSettings?: () => void;
@@ -561,6 +567,58 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
       }
     },
   );
+
+  // A digest row opens the deck at the group it named: waiting shows the
+  // waiting card, while retryable, read-only progress, and Computer updates
+  // show the finish card at that section and move focus there. The target is
+  // one-shot and never retries, approves, or marks anything seen.
+  let appliedTarget: AttentionSheetTarget | null = null;
+  function focusTarget(element: Element | null | undefined): void {
+    if (!(element instanceof HTMLElement)) return;
+    if (typeof element.scrollIntoView === "function") {
+      element.scrollIntoView({ block: "start", inline: "nearest" });
+    }
+    if (!element.hasAttribute("tabindex")) element.setAttribute("tabindex", "-1");
+    element.focus({ preventScroll: true });
+  }
+  function applyTargetSection(target: AttentionSheetTarget): void {
+    if (target === "waiting") {
+      setFinishPreview(false);
+      flush();
+      focusTarget(panel?.querySelector<HTMLElement>("[data-triage-card]") ?? panel);
+      return;
+    }
+    setFinishPreview(true);
+    flush();
+    const finish = panel?.querySelector<HTMLElement>("[data-triage-finish]");
+    if (!finish) {
+      focusTarget(panel);
+      return;
+    }
+    if (target === "computers") {
+      focusTarget(finish.querySelector<HTMLElement>('[data-triage-section="computers"]') ?? finish);
+      return;
+    }
+    focusTarget(
+      finish.querySelector<HTMLElement>(`[data-outcome-group="${target}"]`) ??
+        finish.querySelector<HTMLElement>('[data-triage-section="failed"]') ??
+        finish,
+    );
+  }
+  createTrackedEffect(() => {
+    const target = props.targetSection ?? null;
+    if (target === null) {
+      appliedTarget = null;
+      return;
+    }
+    if (appliedTarget === target || props.suspended === true || !initialized()) return;
+    appliedTarget = target;
+    queueMicrotask(() => {
+      if (disposed) return;
+      applyTargetSection(target);
+      props.onTargetConsumed?.();
+    });
+  });
 
   createEffect(
     () => ({
@@ -1493,7 +1551,11 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
         )}
       </Show>
       <Show when={done().length > 0}>
-        <section class="triage__finish-section" aria-label={t("attention.section.done")}>
+        <section
+          class="triage__finish-section"
+          data-triage-section="done"
+          aria-label={t("attention.section.done")}
+        >
           <h3 class="triage__finish-heading">
             {t(
               done().length === 1
@@ -1600,7 +1662,11 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
         </section>
       </Show>
       <Show when={failedOutcomes().length > 0}>
-        <section class="triage__finish-section" aria-label={t("triage.finish.failedHeading")}>
+        <section
+          class="triage__finish-section"
+          data-triage-section="failed"
+          aria-label={t("triage.finish.failedHeading")}
+        >
           <h3 class="triage__finish-heading">
             {t("triage.finish.failedHeading")} · {failedOutcomes().length}
           </h3>
@@ -1616,7 +1682,11 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
                   outcome.result_hint ? localizedFailure(outcome.result_hint) : null,
                 );
                 return (
-                  <li class="triage__outcome" data-failed-outcome={outcome.task}>
+                  <li
+                    class="triage__outcome"
+                    data-failed-outcome={outcome.task}
+                    data-outcome-group={retryable() ? "retryable" : "progress"}
+                  >
                     <div class="triage__outcome-head">
                       <div class="triage__outcome-copy">
                         <strong>{title()}</strong>
@@ -1654,7 +1724,11 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
         </section>
       </Show>
       <Show when={(props.computerUpdates?.length ?? 0) > 0}>
-        <section class="triage__finish-section" aria-label={t("attention.section.computers")}>
+        <section
+          class="triage__finish-section"
+          data-triage-section="computers"
+          aria-label={t("attention.section.computers")}
+        >
           <h3 class="triage__finish-heading">
             {t("attention.section.computers")} · {props.computerUpdates?.length ?? 0}
           </h3>
@@ -1905,6 +1979,7 @@ export default function TriageDeck(props: BoardRequestsSheetProps) {
                           class={`triage__stage${
                             drag() !== null ? " triage__slide-host--dragging" : ""
                           }`}
+                          data-triage-section="waiting"
                           style={slideStyle()}
                         >
                           <Show when={currentKey()} keyed>

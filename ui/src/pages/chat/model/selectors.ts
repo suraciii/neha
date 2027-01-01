@@ -19,11 +19,18 @@ import {
   type RunActivity,
   type RunView,
   type RunWait,
+  type SummonAttentionItem,
+  type TaskRequestAttentionItem,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
 import { approvalConversation, isAudienceApproval, isWaitingApproval } from "@/shared/lib/chat";
-import { type GroupWaiting, groupWaitingForMe as waitingForGroup } from "@/shared/lib/domain";
-import { actionDetail } from "@/shared/lib/tools";
+import {
+  type GroupWaiting,
+  summonKindLabel,
+  groupWaitingForMe as waitingForGroup,
+  waitingKindActionLabel,
+} from "@/shared/lib/domain";
+import { actionDetail, isBuiltInTool, toolDisplayName } from "@/shared/lib/tools";
 import { attentionId } from "./attention";
 import { isRequestAnswered } from "./credentials";
 import { planProgress, type RunStep } from "./runs";
@@ -512,24 +519,22 @@ export function createChatSelectors({
     return waiting.size;
   });
 
-  // The unmuted, undismissed T1 request item count the window title and Dock
-  // badge show: every hard wait, soft summon, and blocked/failed Task request
-  // counts once; Computer updates stay out. The Space already applies
-  // visibility and dismissal, while mutes are filtered here from the same
-  // four-level scope table the push layer uses. Retryable failed Task outcomes
-  // are intentionally excluded: they appear in the Triage deck's Failed
-  // section with Retry, and never light the Roster Inbox, title, or Dock count.
-  const waitingRequests = createMemo(() => {
+  // The unmuted, undismissed T1 waiting items in display order: every hard
+  // wait, soft summon, and blocked/failed Task request once, after the same
+  // four-level mute table the push layer uses. The Space already applies
+  // visibility and dismissal. Retryable failed Task outcomes stay out.
+  const unmutedWaiting = createMemo<{
+    count: number;
+    entries: AttentionEntry[];
+    summons: SummonAttentionItem[];
+    taskRequests: TaskRequestAttentionItem[];
+  }>(() => {
     const isMuted = (scope: NotificationScope) => muted?.(scope) === true;
-    if (isMuted({ kind: "space" })) return 0;
-    // The Space's attention_list answer is the authority: it already applies
-    // visibility, dismissal, and mutes, and it counts summons and Task
-    // requests the page may not have hydrated yet. Older Spaces omit the field
-    // and fall back to the local projection below.
-    const authoritative = chatState.attentionWaitingRequests;
-    if (typeof authoritative === "number") return authoritative;
+    if (isMuted({ kind: "space" })) {
+      return { count: 0, entries: [], summons: [], taskRequests: [] };
+    }
     const seen = new Set<string>();
-    let count = 0;
+    const entries: AttentionEntry[] = [];
     for (const entry of attentionEntries()) {
       const id = attentionId(entry);
       if (seen.has(id)) continue;
@@ -542,8 +547,9 @@ export function createChatSelectors({
         if (!isGroup && !isChat && isMuted({ kind: "board", board: conversationId })) continue;
       }
       if (entry.bot !== null && isMuted({ kind: "bot", bot: entry.bot })) continue;
-      count += 1;
+      entries.push(entry);
     }
+    const summons: SummonAttentionItem[] = [];
     for (const item of chatState.attentionSummons) {
       const id = `summon:${item.summon}`;
       if (seen.has(id)) continue;
@@ -561,8 +567,9 @@ export function createChatSelectors({
         continue;
       }
       if (isMuted({ kind: "bot", bot: item.bot })) continue;
-      count += 1;
+      summons.push(item);
     }
+    const taskRequests: TaskRequestAttentionItem[] = [];
     for (const item of chatState.attentionTaskRequests) {
       const id = `task:${item.task}`;
       if (seen.has(id)) continue;
@@ -574,9 +581,73 @@ export function createChatSelectors({
         continue;
       }
       if (item.bot != null && isMuted({ kind: "bot", bot: item.bot })) continue;
-      count += 1;
+      taskRequests.push(item);
     }
-    return count;
+    return {
+      count: entries.length + summons.length + taskRequests.length,
+      entries,
+      summons,
+      taskRequests,
+    };
+  });
+
+  // The unmuted, undismissed T1 request item count the window title and Dock
+  // badge show: every hard wait, soft summon, and blocked/failed Task request
+  // counts once; Computer updates stay out. Retryable failed Task outcomes
+  // are intentionally excluded: they appear in the Triage deck's Failed
+  // section with Retry, and never light the Roster Inbox, title, or Dock count.
+  const waitingRequests = createMemo(() => {
+    const isMuted = (scope: NotificationScope) => muted?.(scope) === true;
+    if (isMuted({ kind: "space" })) return 0;
+    // The Space's attention_list answer is the authority: it already applies
+    // visibility, dismissal, and mutes, and it counts summons and Task
+    // requests the page may not have hydrated yet. Older Spaces omit the field
+    // and fall back to the local projection above.
+    const authoritative = chatState.attentionWaitingRequests;
+    if (typeof authoritative === "number") return authoritative;
+    return unmutedWaiting().count;
+  });
+
+  // The digest card uses the same unmuted count and the same filtered items
+  // for its threshold, keep-last, signature, previews, and dismissal. Its
+  // previews read only the safe field each request kind declares for the
+  // reader: never an Approval's command detail, path, or credential value.
+  const digestWaiting = waitingRequests;
+  const digestWaitingPreviews = createMemo(() => {
+    const limit = Math.min(2, digestWaiting());
+    if (limit <= 0) return [] as string[];
+    const previews: string[] = [];
+    const items = unmutedWaiting();
+    const push = (text: string | null | undefined) => {
+      const trimmed = text?.trim() ?? "";
+      if (trimmed !== "" && previews.length < limit) previews.push(trimmed);
+    };
+    for (const entry of items.entries) {
+      if (previews.length >= limit) break;
+      if (entry.kind === "question") {
+        push(entry.question.input.text || entry.detail);
+      } else if (entry.kind === "approval") {
+        const external = entry.approval.server != null;
+        push(
+          isBuiltInTool(entry.approval.tool) && !external
+            ? toolDisplayName(entry.approval.tool, false)
+            : waitingKindActionLabel("approval"),
+        );
+      } else if (entry.kind === "credential") {
+        push(waitingKindActionLabel("credential"));
+      } else {
+        push(waitingKindActionLabel("control_request"));
+      }
+    }
+    for (const summon of items.summons) {
+      if (previews.length >= limit) break;
+      push(summon.reason || summonKindLabel(summon.kind));
+    }
+    for (const request of items.taskRequests) {
+      if (previews.length >= limit) break;
+      push(request.title || request.board_name);
+    }
+    return previews;
   });
 
   const chatStatus = (): ChatStatus => {
@@ -745,6 +816,8 @@ export function createChatSelectors({
     shellWorkJobline,
     shownActivities,
     shownActivity,
+    digestWaiting,
+    digestWaitingPreviews,
     waitingBots,
     waitingRequests,
     waitingOf,

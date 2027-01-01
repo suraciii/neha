@@ -13,6 +13,7 @@
     background: var(--card-surface);
     box-shadow: var(--elev-card);
     overflow-wrap: anywhere;
+    font-variant-numeric: tabular-nums;
     --line: var(--card-line);
     --line-soft: var(--card-line);
     --line-strong: var(--control-line);
@@ -219,8 +220,8 @@
     font-weight: 400;
   }
 
-  .digest-card__status > .icon,
-  .digest-card__task > .icon {
+  .digest-card__status > .icon:last-child,
+  .digest-card__task > .icon:last-child {
     color: var(--ink-3);
   }
 
@@ -258,6 +259,10 @@
 
   .digest-card__icon--danger {
     color: var(--danger);
+  }
+
+  .digest-card__icon--neutral {
+    color: var(--ink-3);
   }
 
   .digest-card__rows {
@@ -346,6 +351,10 @@
   }
 
   @media (max-width: 360px) {
+    .digest-card__label {
+      column-gap: var(--sp-2);
+    }
+
     .digest-card__when {
       font-size: var(--text-sm);
     }
@@ -374,6 +383,10 @@
       grid-row: 2;
       grid-column: 2 / -1;
       margin: 0;
+    }
+
+    .digest-card__peek-line {
+      text-wrap: balance;
     }
 
     .digest-card__cta {

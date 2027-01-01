@@ -16,7 +16,16 @@ import type {
 } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
 import { pageOf, space } from "@/test/fakeSpace";
-import { element, mobile, openChat, renderApp, rosterRow, useView, type View } from "@/test/view";
+import {
+  drain,
+  element,
+  mobile,
+  openChat,
+  renderApp,
+  rosterRow,
+  useView,
+  type View,
+} from "@/test/view";
 
 vi.mock("@/shared/api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@/shared/api")>()),
@@ -213,7 +222,7 @@ describe("App triage coordination", () => {
     expect(inbox(view).querySelector("[data-attention-dot]")).toBeTruthy();
   });
 
-  it("opens the deck from the digest start button and acknowledges only from the finish card", async () => {
+  it("opens the deck from the digest waiting row and acknowledges only from the finish card", async () => {
     space.boards = [boardFixture()];
     space.questions = [question("q1", "h1")];
     space.recentOutcomes = [outcome()];
@@ -244,6 +253,73 @@ describe("App triage coordination", () => {
     expect(framesNamed("digest_ack")[0]?.args).toEqual({ up_to_seq: "10" });
     await waitFor(() => expect(queryDeckDialog()).toBeNull());
     await waitFor(() => expect(view.baseElement.querySelector("[data-digest-card]")).toBeNull());
+  });
+
+  it("opens each mixed digest row at its own group without acting", async () => {
+    space.boards = [boardFixture()];
+    space.questions = [question("q1", "h1")];
+    space.recentOutcomes = [
+      outcome({ task: "t-fail", title: "Deploy failed", state: "failed", seq: "11" }),
+    ];
+    away();
+    const view = await openChat();
+    await waitFor(() => expect(element(view, "[data-digest-card]")).toBeTruthy());
+    const waiting = element<HTMLButtonElement>(view, "[data-digest-waiting]");
+    const retryable = element<HTMLButtonElement>(view, '[data-digest-group="retryable"]');
+    expect(waiting.textContent).toContain("1 waiting for you");
+    expect(retryable.textContent).toContain("1 to retry");
+
+    flush(() => fireEvent.click(retryable));
+    await waitFor(() => expect(deckDialog()).toBeTruthy());
+    await waitFor(() =>
+      expect(document.activeElement?.getAttribute("data-outcome-group")).toBe("retryable"),
+    );
+    expect(document.querySelector('[data-triage-card="q1"]')).toBeNull();
+    expect(document.querySelector('[data-failed-outcome="t-fail"]')).toBeTruthy();
+    expect(space.asked).not.toContain("task_reopen");
+    expect(framesNamed("digest_ack")).toHaveLength(0);
+    flush(() => fireEvent.click(within(deckDialog()).getByRole("button", { name: "Close" })));
+    await waitFor(() => expect(queryDeckDialog()).toBeNull());
+
+    flush(() => fireEvent.click(waiting));
+    await waitFor(() => expect(deckDialog()).toBeTruthy());
+    await waitFor(() =>
+      expect(document.activeElement?.getAttribute("data-triage-card")).toBe("q1"),
+    );
+    expect(document.querySelector("[data-triage-finish]")).toBeNull();
+    expect(document.querySelector('[data-triage-card="q1"]')).toBeTruthy();
+    expect(framesNamed("digest_ack")).toHaveLength(0);
+  });
+
+  it("never opens the digest for muted waits even when the snapshot counts them", async () => {
+    space.boards = [boardFixture()];
+    space.questions = [question("q1", "h1")];
+    space.recentOutcomes = [outcome()];
+    space.storedNotificationMutes = [{ scope: { kind: "space" }, muted: true }];
+    away();
+    const seenCard: boolean[] = [];
+    const observer = new MutationObserver(() => {
+      if (document.querySelector("[data-digest-card]")) seenCard.push(true);
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    try {
+      const view = await openChat();
+      await waitFor(() => expect(space.asked).toContain("attention_list"));
+      await drain();
+      expect(view.baseElement.querySelector("[data-digest-card]")).toBeNull();
+
+      const textarea = element<HTMLTextAreaElement>(view, "textarea");
+      flush(() => fireEvent.input(textarea, { target: { value: "show me progress" } }));
+      const form = textarea.closest("form");
+      if (!form) throw new Error("missing composer form");
+      flush(() => fireEvent.submit(form));
+      await waitFor(() => expect(space.asked).toContain("digest_snapshot"));
+      await drain();
+      expect(view.baseElement.querySelector("[data-digest-card]")).toBeNull();
+      expect(seenCard).toEqual([]);
+    } finally {
+      observer.disconnect();
+    }
   });
 
   it("closes the deck without acknowledging when the reader closes it", async () => {
@@ -682,7 +758,7 @@ describe("App triage coordination", () => {
     flush(() =>
       fireEvent.click(
         within(element(view, "[data-digest-card]")).getByRole("button", {
-          name: "Collapse digest",
+          name: "Collapse digest · While you were away",
         }),
       ),
     );

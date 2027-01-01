@@ -139,6 +139,7 @@ import {
 import { computerUpdateBlocksConnection } from "@/shared/lib/computers";
 import {
   type AttentionGroups,
+  type AttentionSheetTarget,
   EMPTY_ATTENTION_GROUPS,
   isSoloOwnerBoard,
   isSoloOwnerContainer,
@@ -353,6 +354,9 @@ export default function App() {
     remaining: number;
     currentHandled: boolean;
   } | null>(null);
+  // A one-shot group the digest asked the waiting sheet to bring forward for
+  // this opening only; closing or consuming the deck clears it.
+  const [triageTarget, setTriageTarget] = createSignal<AttentionSheetTarget | null>(null);
   const [triageStatus, setTriageStatus] = createSignal<string | null>(null);
   let triageStatusTimer: number | undefined;
   let pendingTriageResume: BoundedHistoryBackHandle | null = null;
@@ -1012,7 +1016,8 @@ export default function App() {
     }
     flashTriageStatus(t("triage.shortcut.empty"));
   }
-  function showTriageDeck(): void {
+  function showTriageDeck(target?: AttentionSheetTarget): void {
+    setTriageTarget(target ?? null);
     if (triageSuspended()) {
       resumeTriage();
       return;
@@ -1228,6 +1233,7 @@ export default function App() {
         triageResumeHops = 0;
         setTriageSuspended(false);
         setTriageReturn(null);
+        setTriageTarget(null);
         clearTriageStatus();
       }
     },
@@ -2302,7 +2308,7 @@ export default function App() {
         onAutomations: () => chooseSettingsSection("automations"),
         onOpenComputers: openComputerPairing,
         onOpenComputerSettings: openComputerSettings,
-        onOpenAttentionSheet: () => showTriageDeck(),
+        onOpenAttentionSheet: (target) => showTriageDeck(target),
         onOpenOutcome: (outcome) => openAttentionOutcome(outcome, { replaceHistory: false }),
         peopleEvents,
         onOpenAction: openActionTarget,
@@ -2647,6 +2653,8 @@ export default function App() {
                                 threadCache={chatRuntime.threadCache}
                                 offline={offline()}
                                 suspended={triageSuspended()}
+                                targetSection={triageTarget()}
+                                onTargetConsumed={() => setTriageTarget(null)}
                                 onTriageState={(state) => setTriageReturn(state)}
                                 onRegisterBack={(handler) => {
                                   triageBackHandler = handler;

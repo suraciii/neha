@@ -86,11 +86,12 @@ export interface DigestCardState {
   summary: string;
   // Whether the shared Model wrote the summary or the Space's fallback did.
   source: "model" | "fallback";
-  // How many requests wait for the User when the snapshot was taken.
+  // How many unmuted requests wait for the User when the card opened.
   waiting: number;
   // How many recent Board Task results were unread when it was taken.
   unreadOutcomes: number;
-  // `waiting` plus `unreadOutcomes`: the batch the action button opens.
+  // The snapshot's reported backlog; the card's live threshold uses the local
+  // unmuted waiting count plus recent outcomes.
   backlog: number;
   // Whether the User folded the card to its header.
   collapsed: boolean;

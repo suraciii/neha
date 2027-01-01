@@ -46,6 +46,7 @@ import type {
   VaultEntry,
   VaultRequest,
 } from "@/shared/api";
+import type { AttentionSheetTarget } from "@/shared/lib/domain";
 import type { ActionTarget } from "@/shared/lib/navigation";
 import type { CredentialActionOutcome, CredentialSubmission } from "@/shared/lib/vault";
 import type {
@@ -557,7 +558,7 @@ export interface ChatChromePort {
   digest: Accessor<DigestCardView | null | undefined>;
   onDigestToggle?: () => void;
   onDigestDismiss?: () => void;
-  onDigestOpenWaiting?: () => void;
+  onDigestOpenWaiting?: (target?: AttentionSheetTarget) => void;
   onDigestOpenOutcome?: (outcome: BoardTaskOutcome) => void;
   // Whether the reader has the Bot's screen open beside the Messages.
   screenOpen: Accessor<boolean>;

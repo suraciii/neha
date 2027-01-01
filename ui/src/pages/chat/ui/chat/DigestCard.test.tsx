@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import type { DigestCardView } from "@/pages/chat/model/surface";
 import type { AttentionEntry, BoardTaskOutcome } from "@/shared/api";
 import { setLocale } from "@/shared/i18n";
+import type { AttentionSheetTarget } from "@/shared/lib/domain";
 import DigestCard from "./DigestCard";
 
 function outcome(overrides: Partial<BoardTaskOutcome> = {}): BoardTaskOutcome {
@@ -37,7 +38,7 @@ function questionEntry(text: string): AttentionEntry {
 function approvalEntry(detail: string): AttentionEntry {
   return {
     kind: "approval",
-    approval: {},
+    approval: { tool: "shell", server: null },
     conversation: null,
     bot: "b1",
     botName: "Neha",
@@ -74,6 +75,7 @@ function groups(
 }
 
 function makeDigest(overrides: Partial<DigestCardView> = {}): DigestCardView {
+  const attention = overrides.attention ?? groups();
   return {
     fingerprint: "fp-1",
     summary: "Summary text.",
@@ -84,7 +86,9 @@ function makeDigest(overrides: Partial<DigestCardView> = {}): DigestCardView {
     collapsed: false,
     trigger: "away",
     computerUpdates: [],
-    attention: groups(),
+    attention,
+    waitingRequests: attention.waiting.length,
+    waitingPreviews: [],
     ...overrides,
   };
 }
@@ -94,7 +98,7 @@ function renderCard(
   handlers: Partial<{
     onToggle: () => void;
     onDismiss: () => void;
-    onOpenWaiting: () => void;
+    onOpenWaiting: (target: AttentionSheetTarget) => void;
     onOpenOutcome: (outcome: BoardTaskOutcome) => void;
   }> = {},
 ) {
@@ -117,6 +121,7 @@ afterEach(() => {
 describe("DigestCard blocking update notices", () => {
   it("shows Space update copy for space_outdated without blaming the computer", () => {
     const digest = makeDigest({
+      attention: groups({ done: [outcome()] }),
       computerUpdates: [{ computer_id: "c1", name: "Desk Mac", status: "space_outdated" }],
     });
     const view = renderCard(digest);
@@ -135,6 +140,7 @@ describe("DigestCard blocking update notices", () => {
   it("shows combined copy when both space_outdated and update_required block connection", () => {
     const digest = makeDigest({
       collapsed: true,
+      attention: groups({ done: [outcome()] }),
       computerUpdates: [
         { computer_id: "c1", name: "Desk Mac", status: "space_outdated" },
         { computer_id: "c2", name: "Lab PC", status: "update_required" },
@@ -151,6 +157,57 @@ describe("DigestCard blocking update notices", () => {
       "Space 与电脑需要更新",
     );
   });
+
+  it("uses singular and plural copy for computer updates alone", () => {
+    const one = renderCard(
+      makeDigest({
+        attention: groups({ done: [outcome()] }),
+        computerUpdates: [{ computer_id: "c1", name: "Desk Mac", status: "update_required" }],
+      }),
+    );
+    flush();
+    expect(one.container.querySelector('[data-digest-group="computers"]')?.textContent).toBe(
+      "1 computer needs an update",
+    );
+    flush(() => setLocale("zh-CN"));
+    expect(one.container.querySelector('[data-digest-group="computers"]')?.textContent).toBe(
+      "1 台电脑需要更新",
+    );
+    cleanup();
+    flush(() => setLocale("en-US"));
+
+    const two = renderCard(
+      makeDigest({
+        attention: groups({ done: [outcome()] }),
+        computerUpdates: [
+          { computer_id: "c1", name: "Desk Mac", status: "update_required" },
+          { computer_id: "c2", name: "Lab PC", status: "update_required" },
+        ],
+      }),
+    );
+    flush();
+    expect(two.container.querySelector('[data-digest-group="computers"]')?.textContent).toBe(
+      "2 computers need an update",
+    );
+    flush(() => setLocale("zh-CN"));
+    expect(two.container.querySelector('[data-digest-group="computers"]')?.textContent).toBe(
+      "2 台电脑需要更新",
+    );
+  });
+
+  it("does not paint a card for a blocking update alone or an empty projection", () => {
+    const updateOnly = makeDigest({
+      computerUpdates: [{ computer_id: "c1", name: "Desk Mac", status: "space_outdated" }],
+    });
+    const view = renderCard(updateOnly);
+    flush();
+    expect(view.container.querySelector("[data-digest-card]")).toBeNull();
+    cleanup();
+
+    const empty = renderCard(makeDigest({ attention: groups() }));
+    flush();
+    expect(empty.container.querySelector("[data-digest-card]")).toBeNull();
+  });
 });
 
 describe("DigestCard actions and completed rows", () => {
@@ -162,7 +219,9 @@ describe("DigestCard actions and completed rows", () => {
       { onToggle, onDismiss },
     );
     flush();
-    flush(() => waitingOnly.getByRole("button", { name: "Collapse digest" }).click());
+    flush(() =>
+      waitingOnly.getByRole("button", { name: "Collapse digest · While you were away" }).click(),
+    );
     expect(onToggle).toHaveBeenCalledTimes(1);
     flush(() => waitingOnly.getByRole("button", { name: "Dismiss digest" }).click());
     expect(onDismiss).toHaveBeenCalledTimes(1);
@@ -239,7 +298,7 @@ describe("DigestCard actions and completed rows", () => {
     expect(view.container.querySelectorAll("[data-digest-outcome]")).toHaveLength(3);
   });
 
-  it("puts waiting first with two safe previews and folds completed Tasks until asked", () => {
+  it("puts waiting first with safe previews and routes each row to its group", () => {
     const done = [
       outcome({ task: "t1", title: "First task", seq: "1" }),
       outcome({ task: "t2", title: "Second task", seq: "2" }),
@@ -248,12 +307,19 @@ describe("DigestCard actions and completed rows", () => {
     const retryable = [
       outcome({ task: "t-retry", title: "Export weekly report", state: "failed", seq: "4" }),
     ];
+    const progress = [
+      outcome({ task: "t-fail", title: "Sync archived designs", state: "failed", seq: "5" }),
+    ];
     const digest = makeDigest({
       attention: groups({
-        waiting: [questionEntry("Which environment?"), approvalEntry("Allow sending preview?")],
+        waiting: [questionEntry("Which environment?"), approvalEntry("shell: printf 42")],
         retryable,
+        progress,
         done,
       }),
+      waitingRequests: 2,
+      waitingPreviews: ["Which environment?", "Shell command"],
+      computerUpdates: [{ computer_id: "c1", name: "Desk Mac", status: "update_required" }],
     });
     const onOpenWaiting = vi.fn();
     const view = renderCard(digest, { onOpenWaiting });
@@ -261,22 +327,37 @@ describe("DigestCard actions and completed rows", () => {
     const waiting = view.container.querySelector<HTMLButtonElement>("[data-digest-waiting]");
     expect(waiting?.textContent).toContain("2 waiting for you");
     expect(waiting?.textContent).toContain("Which environment?");
-    expect(waiting?.textContent).toContain("Allow sending preview?");
+    expect(waiting?.textContent).toContain("Shell command");
+    expect(waiting?.textContent).not.toContain("printf 42");
     expect(waiting?.textContent).toContain("View");
     const retryableRow = view.container.querySelector<HTMLButtonElement>(
       '[data-digest-group="retryable"]',
     );
     expect(retryableRow?.textContent).toContain("1 to retry");
     expect(retryableRow?.textContent).toContain("Export weekly report");
+    const progressRow = view.container.querySelector<HTMLButtonElement>(
+      '[data-digest-group="progress"]',
+    );
+    expect(progressRow?.textContent).toContain("1 failed");
+    const computersRow = view.container.querySelector<HTMLButtonElement>(
+      '[data-digest-group="computers"]',
+    );
+    expect(computersRow?.textContent).toContain("1 computer needs an update");
     expect(
       waiting &&
         retryableRow &&
         waiting.compareDocumentPosition(retryableRow) & Node.DOCUMENT_POSITION_FOLLOWING,
     ).toBeTruthy();
     flush(() => waiting?.click());
-    expect(onOpenWaiting).toHaveBeenCalledTimes(1);
     flush(() => retryableRow?.click());
-    expect(onOpenWaiting).toHaveBeenCalledTimes(2);
+    flush(() => progressRow?.click());
+    flush(() => computersRow?.click());
+    expect(onOpenWaiting.mock.calls.map(([target]) => target)).toEqual([
+      "waiting",
+      "retryable",
+      "progress",
+      "computers",
+    ]);
 
     const doneRow = view.container.querySelector<HTMLButtonElement>('[data-digest-group="done"]');
     expect(doneRow?.getAttribute("aria-expanded")).toBe("false");
@@ -305,7 +386,7 @@ describe("DigestCard actions and completed rows", () => {
     expect(row?.textContent).toContain("1 项失败");
   });
 
-  it("folds to the highest-priority real count and toggles aria-expanded", () => {
+  it("names the fold action with context and the highest-priority group", () => {
     const digest = makeDigest({
       collapsed: true,
       attention: groups({
@@ -316,6 +397,8 @@ describe("DigestCard actions and completed rows", () => {
           outcome({ task: "t3", title: "Third task", seq: "3" }),
         ],
       }),
+      waitingRequests: 2,
+      waitingPreviews: ["Which environment?", "Approval needed"],
     });
     const [current, setCurrent] = createSignal(digest);
     const view = render(() => (
@@ -328,7 +411,9 @@ describe("DigestCard actions and completed rows", () => {
       />
     ));
     flush();
-    const expand = view.getByRole("button", { name: "Expand digest" });
+    const expand = view.getByRole("button", {
+      name: "Expand digest · While you were away · 2 waiting for you",
+    });
     expect(expand.getAttribute("aria-expanded")).toBe("false");
     expect(view.container.querySelector("[data-digest-folded]")?.textContent).toBe(
       "2 waiting for you",
@@ -337,23 +422,111 @@ describe("DigestCard actions and completed rows", () => {
       "3 completed",
     );
     flush(() => expand.click());
-    const collapse = view.getByRole("button", { name: "Collapse digest" });
+    const collapse = view.getByRole("button", {
+      name: "Collapse digest · While you were away",
+    });
     expect(collapse.getAttribute("aria-expanded")).toBe("true");
     expect(view.container.querySelector("[data-digest-folded]")).toBeNull();
     expect(view.container.querySelector("[data-digest-waiting]")).toBeTruthy();
   });
 
-  it("labels a progress ask as the latest updates", () => {
-    const view = renderCard(
+  it("names the quiet expanded card and an asked card with their context", () => {
+    const done = [
+      outcome({ task: "t1", title: "First task", seq: "1" }),
+      outcome({ task: "t2", title: "Second task", seq: "2" }),
+      outcome({ task: "t3", title: "Third task", seq: "3" }),
+    ];
+    const quietView = renderCard(makeDigest({ attention: groups({ done }) }));
+    flush();
+    expect(
+      quietView.getByRole("button", {
+        name: "Collapse digest · While you were away · 3 completed",
+      }),
+    ).toBeTruthy();
+    cleanup();
+
+    const askedView = renderCard(
       makeDigest({
         trigger: "asked",
         attention: groups({ done: [outcome({ title: "Task one", seq: "1" })] }),
       }),
     );
     flush();
-    expect(view.container.textContent).toContain("Latest updates");
-    expect(view.container.textContent).not.toContain("While you were away");
+    expect(askedView.container.textContent).toContain("Latest updates");
+    expect(askedView.container.textContent).not.toContain("While you were away");
+    expect(
+      askedView.getByRole("button", {
+        name: "Collapse digest · Latest updates · 1 completed",
+      }),
+    ).toBeTruthy();
     flush(() => setLocale("zh-CN"));
-    expect(view.container.textContent).toContain("最新进展");
+    expect(askedView.container.textContent).toContain("最新进展");
+    expect(
+      askedView.getByRole("button", {
+        name: "收起简报 · 最新进展 · 1 项已完成",
+      }),
+    ).toBeTruthy();
+  });
+
+  it("resets show-all across quiet/mixed and collapse transitions and omits empty rows", () => {
+    const done = Array.from({ length: 5 }, (_, index) =>
+      outcome({ task: `t${index + 1}`, title: `Task ${index + 1}`, seq: String(index + 1) }),
+    );
+    const [current, setCurrent] = createSignal(makeDigest({ attention: groups({ done }) }));
+    const view = render(() => (
+      <DigestCard
+        digest={current()}
+        onToggle={() => setCurrent({ ...current(), collapsed: !current().collapsed })}
+        onDismiss={() => {}}
+        onOpenWaiting={() => {}}
+        onOpenOutcome={() => {}}
+      />
+    ));
+    flush();
+    const more = view.container.querySelector<HTMLButtonElement>("[data-digest-more]");
+    flush(() => more?.click());
+    expect(view.container.querySelectorAll("[data-digest-outcome]")).toHaveLength(5);
+
+    // quiet -> mixed: the leftover show-all resets, so opening done shows 3.
+    flush(() =>
+      setCurrent(
+        makeDigest({
+          attention: groups({ waiting: [questionEntry("Which environment?")], done }),
+          waitingRequests: 1,
+          waitingPreviews: ["Which environment?"],
+        }),
+      ),
+    );
+    const doneRow = view.container.querySelector<HTMLButtonElement>('[data-digest-group="done"]');
+    expect(doneRow?.getAttribute("aria-expanded")).toBe("false");
+    flush(() => doneRow?.click());
+    expect(view.container.querySelectorAll("[data-digest-outcome]")).toHaveLength(3);
+    const mixedMore = view.container.querySelector<HTMLButtonElement>("[data-digest-more]");
+    flush(() => mixedMore?.click());
+    expect(view.container.querySelectorAll("[data-digest-outcome]")).toHaveLength(5);
+
+    // Collapsing the whole card resets show-all too.
+    const fold = view.getByRole("button", {
+      name: "Collapse digest · While you were away",
+    });
+    flush(() => fold.click());
+    const expand = view.getByRole("button", {
+      name: "Expand digest · While you were away · 1 waiting for you",
+    });
+    flush(() => expand.click());
+    expect(view.container.querySelectorAll("[data-digest-outcome]")).toHaveLength(3);
+
+    // A done group that empties drops its rows container instead of a seam.
+    flush(() =>
+      setCurrent(
+        makeDigest({
+          attention: groups({ waiting: [questionEntry("Which environment?")] }),
+          waitingRequests: 1,
+          waitingPreviews: ["Which environment?"],
+        }),
+      ),
+    );
+    expect(view.container.querySelector('[data-digest-group="done"]')).toBeNull();
+    expect(view.container.querySelector("[data-digest-rows]")).toBeNull();
   });
 });
