@@ -490,6 +490,7 @@ where
         return Ok(());
     }
     state.remove_recovered_run(&data.run);
+    state.remove_startup_recovered_run(&data.run);
     state.remove_final_recovered_run(&data.run);
     // The commit observer purges this Run's process-local credentials and
     // prompt-consumption marker; Hot still clears the durable resume note.
@@ -1929,22 +1930,38 @@ impl State {
         self.recovered_runs.insert(run);
     }
 
+    /// Marks a run the current Space start recovered and whose pump must wait
+    /// for the startup reconnect grace and stagger.
+    pub fn mark_startup_recovered(&mut self, run: Id) {
+        self.recovered_runs.insert(run);
+        self.startup_recovered_runs.insert(run);
+    }
+
     /// Marks a recovered Run as taken over by its live pump. The marker protects
     /// only the restart-to-pump handoff; after this point a dead pump is stale.
     pub fn clear_recovered(&mut self, run: Id) {
         self.recovered_runs.remove(&run);
+        self.startup_recovered_runs.remove(&run);
     }
 
     /// Marks a recovered run that ends from its recorded final answer.
     pub fn mark_final_recovered(&mut self, run: Id) {
         self.recovered_runs.insert(run);
         self.final_recovered_runs.insert(run);
+        self.startup_recovered_runs.remove(&run);
     }
 
     /// Returns whether a recovered run needs no Computer to finish.
     #[must_use]
     pub fn is_final_recovered(&self, run: Id) -> bool {
         self.final_recovered_runs.contains(&run)
+    }
+
+    /// Returns whether this Space start marked the run for the startup
+    /// recovery wait.
+    #[must_use]
+    pub fn is_startup_recovered(&self, run: Id) -> bool {
+        self.startup_recovered_runs.contains(&run)
     }
 
     /// Classifies how a Run is ready to continue (or fail) on its Bot's pump.

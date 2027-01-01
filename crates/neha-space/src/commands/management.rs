@@ -4494,6 +4494,7 @@ mod tests {
                 last_activity: neha::time::Timestamp::UNIX_EPOCH,
                 activity: neha_record::state::LiveActivity::Idle,
                 waiting_kind: None,
+                viewer_activity: neha_record::state::LiveActivity::Idle,
                 running_processes: 0,
                 latest_author_kind: Some("bot"),
                 latest_preview: Some("Preview of the untitled task".to_owned()),

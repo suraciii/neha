@@ -125,6 +125,18 @@ pub struct TaskStatusEntryHydration {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub no_replies_yet: Option<bool>,
+    /// Whether the Task is archived; absent while active.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub archived: bool,
+    /// When the earliest pending deferred wake fires, when one is scheduled.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub next_wake_at: Option<Timestamp>,
+    /// Whether an unresolved soft summon (`ping_user`) targets the viewer for this Task or Thread.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    #[ts(as = "Option<bool>", optional)]
+    pub has_active_summon: bool,
 }
 
 /// An anchor to the highest-priority pending native wait Card in a Thread.

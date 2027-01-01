@@ -905,3 +905,1191 @@ async fn active_wait_hides_credential_and_control_from_other_members_and_keeps_p
         "Approval"
     );
 }
+
+async fn record_at(
+    space: &TestSpace,
+    label: &str,
+    at: Timestamp,
+    drafts: Vec<EventDraft>,
+) -> Vec<neha::record::Event> {
+    let appended = space
+        .plane
+        .store
+        .append(AppendRequest::new(Id::new(), label.to_owned(), drafts).with_at(at))
+        .await
+        .unwrap();
+    assert!(!appended.existing);
+    appended.events
+}
+
+struct FactsSpace {
+    space: TestSpace,
+    owner: crate::identity::Account,
+    member: crate::identity::Account,
+    group: Id,
+    card_archived: Id,
+    card_wake_future: Id,
+    card_wake_past: Id,
+    card_summon: Id,
+    card_dismissed: Id,
+    card_active: Id,
+    wake_future: Timestamp,
+}
+
+impl FactsSpace {
+    async fn open() -> Self {
+        let space = TestSpace::open().await;
+        let owner = crate::identity::Account {
+            id: Id::new(),
+            ..account(true)
+        };
+        let member = crate::identity::Account {
+            id: Id::new(),
+            ..account(false)
+        };
+        let computer = Id::new();
+        let bot = Id::new();
+        let group = Id::new();
+        let root_archived = Id::new();
+        let root_wake_future = Id::new();
+        let root_wake_past = Id::new();
+        let root_summon = Id::new();
+        let root_dismissed = Id::new();
+        let root_active = Id::new();
+        let task_archived = Id::new();
+        let task_wake_future = Id::new();
+        let task_wake_past = Id::new();
+        let task_summon = Id::new();
+        let task_dismissed = Id::new();
+        let task_active = Id::new();
+        let card_archived = Id::new();
+        let card_wake_future = Id::new();
+        let card_wake_past = Id::new();
+        let card_summon = Id::new();
+        let card_dismissed = Id::new();
+        let card_active = Id::new();
+        let by = Author::User(owner.id);
+        let mut drafts = vec![
+            EventDraft::new(
+                EventKind::UserJoined,
+                by,
+                json!({"display_name": "Ada", "is_admin": true}),
+            ),
+            EventDraft::new(
+                EventKind::UserJoined,
+                Author::User(member.id),
+                json!({"display_name": "Bob", "is_admin": false}),
+            ),
+            EventDraft::new(
+                EventKind::ComputerCreated,
+                by,
+                json!({"computer": computer, "owner": owner.id, "kind": "hosted",
+                       "workspace": "/tmp/workspace"}),
+            ),
+            EventDraft::new(
+                EventKind::BotCreated,
+                by,
+                json!({"bot": bot, "owner": owner.id, "name": "Scout", "computer": computer,
+                       "chat": Id::new()}),
+            ),
+            EventDraft::new(
+                EventKind::GroupCreated,
+                by,
+                json!({"group": group, "owner": owner.id, "name": "Launch"}),
+            ),
+            EventDraft::new(
+                EventKind::GroupMemberAdded,
+                by,
+                json!({"group": group, "member": {"kind": "user", "id": member.id},
+                       "added_by": owner.id}),
+            ),
+            EventDraft::new(
+                EventKind::GroupGrantSet,
+                by,
+                json!({"group": group, "principal": {"kind": "bot", "id": bot}, "role": "post"}),
+            ),
+        ];
+        for root in [
+            root_archived,
+            root_wake_future,
+            root_wake_past,
+            root_summon,
+            root_dismissed,
+            root_active,
+        ] {
+            drafts.push(EventDraft::new(
+                EventKind::MessageAdded,
+                by,
+                json!({"message": root, "chat": group, "text": "Thread root"}),
+            ));
+        }
+        for (task, root, title, state) in [
+            (task_archived, root_archived, "Archived task", "ready"),
+            (
+                task_wake_future,
+                root_wake_future,
+                "Future wake",
+                "in_progress",
+            ),
+            (task_wake_past, root_wake_past, "Past wake", "in_progress"),
+            (task_summon, root_summon, "Summoned task", "in_progress"),
+            (
+                task_dismissed,
+                root_dismissed,
+                "Dismissed task",
+                "in_progress",
+            ),
+            (task_active, root_active, "Active task", "in_progress"),
+        ] {
+            drafts.push(
+                EventDraft::new(
+                    EventKind::TaskCreated,
+                    by,
+                    json!({"task": task, "group": group, "root_message": root,
+                           "title": title, "owner": owner.id, "assignee": bot,
+                           "tags": [], "needs": [], "state": state}),
+                )
+                .at_version(2),
+            );
+        }
+        drafts.push(EventDraft::new(
+            EventKind::TaskStateChanged,
+            by,
+            json!({"task": task_archived, "state": "completed", "by": owner.id}),
+        ));
+        drafts.push(EventDraft::new(
+            EventKind::ThreadArchived,
+            by,
+            json!({"chat": group, "thread": root_archived, "archived": true, "source": "manual"}),
+        ));
+        for (card, task, root, title) in [
+            (card_archived, task_archived, root_archived, "Archived task"),
+            (
+                card_wake_future,
+                task_wake_future,
+                root_wake_future,
+                "Future wake",
+            ),
+            (card_wake_past, task_wake_past, root_wake_past, "Past wake"),
+            (card_summon, task_summon, root_summon, "Summoned task"),
+            (
+                card_dismissed,
+                task_dismissed,
+                root_dismissed,
+                "Dismissed task",
+            ),
+            (card_active, task_active, root_active, "Active task"),
+        ] {
+            drafts.push(EventDraft::new(
+                EventKind::MessageAdded,
+                by,
+                json!({"message": card, "chat": group, "text": "",
+                       "card": {"kind": "task_ref", "input": {
+                           "task": task, "group": group, "thread": root,
+                           "title": title, "state": "ready"}}}),
+            ));
+        }
+        space
+            .record(Id::new(), "task-status:facts", drafts, json!({}))
+            .await;
+        let now = space.plane.expiry.clock().now();
+        let wake_future =
+            Timestamp::from_microseconds(now.as_microseconds() + 3_600_000_000).unwrap();
+        let wake_past =
+            Timestamp::from_microseconds(now.as_microseconds() - 3_600_000_000).unwrap();
+        for (root, due_at) in [(root_wake_future, wake_future), (root_wake_past, wake_past)] {
+            space
+                .plane
+                .store
+                .deferred_wakes()
+                .upsert_deferred_wake(neha_record::store::deferred_wake::DeferredWakeRow {
+                    bot_id: bot,
+                    chat_id: group,
+                    thread_id: Some(root),
+                    acting_user_id: owner.id,
+                    origin_run_id: Id::new(),
+                    origin_message_id: root,
+                    origin_automation_id: None,
+                    origin_attended: true,
+                    externally_tainted: false,
+                    reason: "Check CI".to_owned(),
+                    due_at: Some(due_at),
+                    consecutive_wakes: 0,
+                    status: neha_record::store::deferred_wake::DeferredWakeStatus::Pending,
+                    created_at: now,
+                    updated_at: now,
+                })
+                .await
+                .unwrap();
+        }
+        let summon_active = Id::new();
+        let summon_dismissed = Id::new();
+        let summon = |summon: Id, thread: Id, reason: &str| {
+            EventDraft::new(
+                EventKind::SummonAdded,
+                Author::Bot(bot),
+                json!({
+                    "summon": summon,
+                    "message": Id::new(),
+                    "chat": group,
+                    "thread": thread,
+                    "bot": bot,
+                    "run": Id::new(),
+                    "acting": owner.id,
+                    "kind": "decision",
+                    "reason": reason,
+                    "users": [owner.id],
+                    "tasks": [],
+                }),
+            )
+            .acting(owner.id)
+        };
+        space
+            .record(
+                Id::new(),
+                "task-status:summons",
+                vec![
+                    summon(summon_active, root_summon, "Confirm launch"),
+                    summon(summon_dismissed, root_dismissed, "Should I ship?"),
+                    EventDraft::new(
+                        EventKind::SummonDismissed,
+                        by,
+                        json!({"summon": summon_dismissed, "user": owner.id, "chat": group}),
+                    ),
+                ],
+                json!({}),
+            )
+            .await;
+        Self {
+            space,
+            owner,
+            member,
+            group,
+            card_archived,
+            card_wake_future,
+            card_wake_past,
+            card_summon,
+            card_dismissed,
+            card_active,
+            wake_future,
+        }
+    }
+
+    fn hydration(messages: &[Value], card: Id) -> &Value {
+        &messages
+            .iter()
+            .find(|message| message["id"] == json!(card))
+            .expect("card message")["task_status"]["items"][0]
+    }
+}
+
+#[tokio::test]
+async fn hydration_reports_archived_pending_wake_and_active_summon_facts() {
+    let fixture = FactsSpace::open().await;
+    let owner_messages = chat_read(&fixture.space, &fixture.owner, fixture.group).await;
+
+    let archived = FactsSpace::hydration(&owner_messages, fixture.card_archived);
+    assert_eq!(archived["archived"], json!(true));
+    assert!(archived.get("next_wake_at").is_none());
+    assert!(archived.get("has_active_summon").is_none());
+
+    let active = FactsSpace::hydration(&owner_messages, fixture.card_active);
+    assert!(active.get("archived").is_none());
+    assert!(active.get("has_active_summon").is_none());
+
+    let wake_future = FactsSpace::hydration(&owner_messages, fixture.card_wake_future);
+    assert_eq!(
+        serde_json::from_value::<Timestamp>(wake_future["next_wake_at"].clone()).unwrap(),
+        fixture.wake_future
+    );
+    let wake_past = FactsSpace::hydration(&owner_messages, fixture.card_wake_past);
+    assert!(wake_past.get("next_wake_at").is_none());
+
+    let summoned = FactsSpace::hydration(&owner_messages, fixture.card_summon);
+    assert_eq!(summoned["activity"], json!("idle"));
+    assert_eq!(summoned["has_active_summon"], json!(true));
+    assert_eq!(summoned["state_reason"], json!("Confirm launch"));
+    assert!(
+        summoned.get("active_wait").is_none(),
+        "a soft summon is never hydrated as a native wait"
+    );
+
+    let dismissed = FactsSpace::hydration(&owner_messages, fixture.card_dismissed);
+    assert!(dismissed.get("has_active_summon").is_none());
+    assert!(dismissed.get("state_reason").is_none());
+
+    let member_messages = chat_read(&fixture.space, &fixture.member, fixture.group).await;
+    let member_summoned = FactsSpace::hydration(&member_messages, fixture.card_summon);
+    assert!(
+        member_summoned.get("has_active_summon").is_none(),
+        "a summon targeted at the owner must not leak to another member"
+    );
+    assert!(member_summoned.get("state_reason").is_none());
+    let member_archived = FactsSpace::hydration(&member_messages, fixture.card_archived);
+    assert_eq!(member_archived["archived"], json!(true));
+}
+
+struct TaskListSpace {
+    space: TestSpace,
+    owner: crate::identity::Account,
+    primary: Id,
+    specialist: Id,
+    group_a: Id,
+    group_b: Id,
+    board: Id,
+    private_group: Id,
+    archived_group: Id,
+    task_needs: Id,
+    task_running: Id,
+    task_not_running: Id,
+    task_completed_recent: Id,
+    task_completed_old: Id,
+    task_archived: Id,
+    task_canceled: Id,
+    task_board: Id,
+    task_private: Id,
+    task_archived_group: Id,
+}
+
+impl TaskListSpace {
+    async fn open() -> Self {
+        let space = TestSpace::open().await;
+        let owner = crate::identity::Account {
+            id: Id::new(),
+            ..account(true)
+        };
+        let member = crate::identity::Account {
+            id: Id::new(),
+            ..account(false)
+        };
+        let computer = Id::new();
+        let specialist_computer = Id::new();
+        let primary = Id::new();
+        let specialist = Id::new();
+        let group_a = Id::new();
+        let group_b = Id::new();
+        let board = Id::new();
+        let private_group = Id::new();
+        let archived_group = Id::new();
+        let by = Author::User(owner.id);
+        let member_by = Author::User(member.id);
+        let mut drafts = vec![
+            EventDraft::new(
+                EventKind::UserJoined,
+                by,
+                json!({"display_name": "Ada", "is_admin": true}),
+            ),
+            EventDraft::new(
+                EventKind::UserJoined,
+                member_by,
+                json!({"display_name": "Bob", "is_admin": false}),
+            ),
+            EventDraft::new(
+                EventKind::ComputerCreated,
+                by,
+                json!({"computer": computer, "owner": owner.id, "kind": "hosted",
+                       "workspace": "/tmp/workspace"}),
+            ),
+            EventDraft::new(
+                EventKind::ComputerCreated,
+                by,
+                json!({"computer": specialist_computer, "owner": owner.id, "kind": "hosted",
+                       "workspace": "/tmp/workspace"}),
+            ),
+            EventDraft::new(
+                EventKind::BotCreated,
+                by,
+                json!({"bot": primary, "owner": owner.id, "name": "Neha",
+                       "computer": computer, "chat": Id::new()}),
+            ),
+            EventDraft::new(
+                EventKind::BotCreated,
+                by,
+                json!({"bot": specialist, "owner": owner.id, "name": "Dev",
+                       "computer": specialist_computer, "chat": Id::new()}),
+            ),
+            EventDraft::new(
+                EventKind::UserPrimaryBotSet,
+                by,
+                json!({"user": owner.id, "bot": primary}),
+            ),
+            EventDraft::new(
+                EventKind::GroupCreated,
+                by,
+                json!({"group": group_a, "owner": owner.id, "name": "Launch"}),
+            ),
+            EventDraft::new(
+                EventKind::GroupGrantSet,
+                by,
+                json!({"group": group_a, "principal": {"kind": "bot", "id": specialist},
+                       "role": "post"}),
+            ),
+            EventDraft::new(
+                EventKind::GroupCreated,
+                by,
+                json!({"group": group_b, "owner": owner.id, "name": "Ops"}),
+            ),
+            EventDraft::new(
+                EventKind::GroupCreated,
+                by,
+                json!({"group": archived_group, "owner": owner.id, "name": "Old"}),
+            ),
+            EventDraft::new(
+                EventKind::GroupCreated,
+                member_by,
+                json!({"group": private_group, "owner": member.id, "name": "Private"}),
+            ),
+            EventDraft::new(
+                EventKind::BoardCreated,
+                by,
+                json!({"board": board, "owner": owner.id, "name": "Board",
+                       "claimants": [], "tags": [], "standalone": true}),
+            ),
+            EventDraft::new(
+                EventKind::BoardGrantSet,
+                by,
+                json!({"board": board, "principal": {"kind": "bot", "id": specialist},
+                       "role": "post"}),
+            ),
+        ];
+        let task_created = |task: Id,
+                            group: Id,
+                            root: Id,
+                            title: &str,
+                            state: &str,
+                            author: Author,
+                            task_owner: Id| {
+            EventDraft::new(
+                EventKind::TaskCreated,
+                author,
+                json!({"task": task, "group": group, "root_message": root, "title": title,
+                       "owner": task_owner, "assignee": specialist, "tags": [], "needs": [],
+                       "state": state}),
+            )
+            .at_version(2)
+        };
+        let message = |message: Id, chat: Id, text: &str, author: Author| {
+            EventDraft::new(
+                EventKind::MessageAdded,
+                author,
+                json!({"message": message, "chat": chat, "text": text}),
+            )
+        };
+        let state_changed = |task: Id, state: &str, reason: Option<&str>| {
+            let mut data = json!({"task": task, "state": state, "by": owner.id, "source": "user"});
+            if let Some(reason) = reason {
+                data["reason"] = json!(reason);
+            }
+            EventDraft::new(EventKind::TaskStateChanged, by, data)
+        };
+
+        let task_needs = Id::new();
+        let root_needs = Id::new();
+        let task_failed = Id::new();
+        let root_failed = Id::new();
+        let task_running = Id::new();
+        let root_running = Id::new();
+        let task_not_running = Id::new();
+        let root_not_running = Id::new();
+        let task_backlog = Id::new();
+        let root_backlog = Id::new();
+        let task_completed_recent = Id::new();
+        let root_completed_recent = Id::new();
+        let task_completed_old = Id::new();
+        let root_completed_old = Id::new();
+        let task_archived = Id::new();
+        let root_archived = Id::new();
+        let task_canceled = Id::new();
+        let root_canceled = Id::new();
+        let task_b_failed = Id::new();
+        let root_b_failed = Id::new();
+        let task_board = Id::new();
+        let root_board = Id::new();
+        let task_private = Id::new();
+        let root_private = Id::new();
+        let task_archived_group = Id::new();
+        let root_archived_group = Id::new();
+        let run_running = Id::new();
+
+        drafts.extend([
+            message(root_needs, group_a, "Needs you", by),
+            task_created(task_needs, group_a, root_needs, "Needs you", "ready", by, owner.id),
+            state_changed(task_needs, "blocked", Some("Needs input")),
+            message(root_failed, group_a, "Failed", by),
+            task_created(task_failed, group_a, root_failed, "Failed", "in_progress", by, owner.id),
+            state_changed(task_failed, "failed", None),
+            message(root_running, group_a, "Running", by),
+            task_created(task_running, group_a, root_running, "Running", "in_progress", by, owner.id),
+            EventDraft::new(
+                EventKind::RunQueued,
+                Author::Bot(specialist),
+                json!({"run": run_running, "chat": group_a, "bot": specialist,
+                       "command": run_running, "message": root_running, "origin": "user"}),
+            )
+            .acting(owner.id),
+            EventDraft::new(
+                EventKind::RunStarted,
+                Author::Bot(specialist),
+                json!({"run": run_running, "chat": group_a, "bot": specialist,
+                       "command": run_running, "message": root_running}),
+            )
+            .acting(owner.id),
+            message(root_backlog, group_a, "Backlog", by),
+            task_created(task_backlog, group_a, root_backlog, "Backlog", "ready", by, owner.id),
+            message(root_completed_recent, group_a, "Done", by),
+            task_created(task_completed_recent, group_a, root_completed_recent, "Done", "ready", by, owner.id),
+            state_changed(task_completed_recent, "completed", None),
+            message(root_archived, group_a, "Archived", by),
+            task_created(task_archived, group_a, root_archived, "Archived", "ready", by, owner.id),
+            state_changed(task_archived, "completed", None),
+            EventDraft::new(
+                EventKind::ThreadArchived,
+                by,
+                json!({"chat": group_a, "thread": root_archived, "archived": true, "source": "manual"}),
+            ),
+            message(root_canceled, group_a, "Canceled", by),
+            task_created(task_canceled, group_a, root_canceled, "Canceled", "ready", by, owner.id),
+            state_changed(task_canceled, "canceled", None),
+            message(root_b_failed, group_b, "Ops failed", by),
+            task_created(task_b_failed, group_b, root_b_failed, "Ops failed", "in_progress", by, owner.id),
+            state_changed(task_b_failed, "failed", None),
+            message(root_board, board, "Board task", by),
+            task_created(task_board, board, root_board, "Board task", "ready", by, owner.id),
+            message(root_private, private_group, "Private", member_by),
+            task_created(task_private, private_group, root_private, "Private", "ready", member_by, member.id),
+            message(root_archived_group, archived_group, "Old", by),
+            task_created(task_archived_group, archived_group, root_archived_group, "Old", "ready", by, owner.id),
+            EventDraft::new(
+                EventKind::GroupArchived,
+                by,
+                json!({"group": archived_group, "archived": true}),
+            ),
+        ]);
+        space
+            .record(Id::new(), "task-list:base", drafts, json!({}))
+            .await;
+
+        let now = space.plane.expiry.clock().now();
+        let old_at =
+            Timestamp::from_microseconds(now.as_microseconds() - 48 * 3_600 * 1_000_000).unwrap();
+        record_at(
+            &space,
+            "task-list:old",
+            old_at,
+            vec![
+                message(root_not_running, group_a, "Stalled", by),
+                task_created(
+                    task_not_running,
+                    group_a,
+                    root_not_running,
+                    "Stalled",
+                    "in_progress",
+                    by,
+                    owner.id,
+                ),
+                message(root_completed_old, group_a, "Old done", by),
+                task_created(
+                    task_completed_old,
+                    group_a,
+                    root_completed_old,
+                    "Old done",
+                    "ready",
+                    by,
+                    owner.id,
+                ),
+                state_changed(task_completed_old, "completed", None),
+            ],
+        )
+        .await;
+        Self {
+            space,
+            owner,
+            primary,
+            specialist,
+            group_a,
+            group_b,
+            board,
+            private_group,
+            archived_group,
+            task_needs,
+            task_running,
+            task_not_running,
+            task_completed_recent,
+            task_completed_old,
+            task_archived,
+            task_canceled,
+            task_board,
+            task_private,
+            task_archived_group,
+        }
+    }
+}
+
+#[tokio::test]
+async fn task_list_cross_container_isolates_permissions_filters_time_and_counts() {
+    let fixture = TaskListSpace::open().await;
+    let store = fixture.space.plane.store.as_ref();
+    let state = &fixture.space.plane.state;
+
+    let full = cross_list(
+        store,
+        state,
+        fixture.owner.id,
+        fixture.primary,
+        &[],
+        None,
+        20,
+    )
+    .await
+    .expect("cross-container list succeeds");
+    assert_eq!(full["total_count"], json!(10), "{full}");
+    assert_eq!(full["truncated"], json!(false));
+    assert_eq!(
+        full["counts_by_state"],
+        json!({
+            "needs_you": 1,
+            "failed": 2,
+            "running": 1,
+            "not_running": 1,
+            "backlog": 2,
+            "completed": 2,
+        }),
+        "{full}"
+    );
+    let rows = full["tasks"].as_array().unwrap();
+    assert_eq!(rows.len(), 10);
+    let find = |task: Id| rows.iter().find(|row| row["task"] == json!(task));
+    assert_eq!(
+        find(fixture.task_needs).unwrap()["group_name"],
+        json!("Launch")
+    );
+    assert_eq!(
+        find(fixture.task_board).unwrap()["group_name"],
+        json!("Board")
+    );
+    assert_eq!(
+        find(fixture.task_board).unwrap()["group"],
+        json!(fixture.board)
+    );
+    assert!(find(fixture.task_canceled).is_some());
+    assert_eq!(
+        find(fixture.task_running).unwrap()["activity"],
+        json!("running")
+    );
+    assert_eq!(
+        find(fixture.task_not_running).unwrap()["activity"],
+        json!("idle")
+    );
+    for excluded in [
+        fixture.task_archived,
+        fixture.task_private,
+        fixture.task_archived_group,
+    ] {
+        assert!(find(excluded).is_none(), "excluded task leaked: {excluded}");
+    }
+    assert!(
+        rows.iter()
+            .all(|row| row["group"] != json!(fixture.private_group)
+                && row["group"] != json!(fixture.archived_group)),
+        "unauthorized or archived containers must not leak"
+    );
+
+    let specialist = cross_list(
+        store,
+        state,
+        fixture.owner.id,
+        fixture.specialist,
+        &[],
+        None,
+        20,
+    )
+    .await
+    .expect("specialist list succeeds");
+    assert_eq!(specialist["total_count"], json!(9), "{specialist}");
+    assert_eq!(
+        specialist["counts_by_state"],
+        json!({
+            "needs_you": 1,
+            "failed": 1,
+            "running": 1,
+            "not_running": 1,
+            "backlog": 2,
+            "completed": 2,
+        })
+    );
+    let specialist_rows = specialist["tasks"].as_array().unwrap();
+    assert!(
+        specialist_rows
+            .iter()
+            .all(|row| row["group"] != json!(fixture.group_b))
+    );
+    assert!(
+        specialist_rows
+            .iter()
+            .all(|row| row["group"] != json!(fixture.private_group))
+    );
+
+    // The completion window is absolute and independent of the Digest watermark.
+    fixture
+        .space
+        .plane
+        .store
+        .set_digest_watermark(
+            fixture.owner.id,
+            Seq::from_i64(999_999).unwrap(),
+            Timestamp::now(),
+        )
+        .await
+        .unwrap();
+    let recent = cross_list(
+        store,
+        state,
+        fixture.owner.id,
+        fixture.primary,
+        &[],
+        Some(24),
+        20,
+    )
+    .await
+    .expect("recent list succeeds");
+    assert_eq!(recent["total_count"], json!(9), "{recent}");
+    assert_eq!(recent["counts_by_state"]["completed"], json!(1));
+    let recent_rows = recent["tasks"].as_array().unwrap();
+    assert!(
+        recent_rows
+            .iter()
+            .any(|row| row["task"] == json!(fixture.task_completed_recent))
+    );
+    assert!(
+        recent_rows
+            .iter()
+            .all(|row| row["task"] != json!(fixture.task_completed_old))
+    );
+
+    let completed = cross_list(
+        store,
+        state,
+        fixture.owner.id,
+        fixture.primary,
+        &[neha::record::TaskState::Completed],
+        Some(24),
+        20,
+    )
+    .await
+    .expect("completed list succeeds");
+    assert_eq!(completed["total_count"], json!(2), "{completed}");
+    assert_eq!(completed["counts_by_state"]["completed"], json!(2));
+    let completed_rows = completed["tasks"].as_array().unwrap();
+    assert!(
+        completed_rows
+            .iter()
+            .any(|row| row["task"] == json!(fixture.task_archived))
+    );
+    assert!(
+        completed_rows
+            .iter()
+            .any(|row| row["task"] == json!(fixture.task_completed_recent))
+    );
+    assert!(
+        completed_rows
+            .iter()
+            .all(|row| row["task"] != json!(fixture.task_completed_old))
+    );
+
+    let limited = cross_list(
+        store,
+        state,
+        fixture.owner.id,
+        fixture.primary,
+        &[],
+        None,
+        2,
+    )
+    .await
+    .expect("limited list succeeds");
+    assert_eq!(limited["tasks"].as_array().unwrap().len(), 2);
+    assert_eq!(limited["total_count"], json!(10));
+    assert_eq!(limited["truncated"], json!(true));
+    assert_eq!(
+        limited["counts_by_state"], full["counts_by_state"],
+        "counts summarize the filtered set before truncation"
+    );
+    // Truncation keeps the newest Tasks: the limited rows are the tail of the
+    // full ascending order, and the oldest Tasks are the ones a limit drops.
+    let ids = |rows: &[Value]| {
+        rows.iter()
+            .map(|row| row["task"].clone())
+            .collect::<Vec<_>>()
+    };
+    let full_rows = full["tasks"].as_array().unwrap();
+    let limited_rows = limited["tasks"].as_array().unwrap();
+    assert_eq!(
+        ids(limited_rows),
+        ids(&full_rows[full_rows.len() - 2..]),
+        "limit keeps the newest Tasks in ascending order"
+    );
+    assert!(
+        limited_rows.iter().all(|row| {
+            row["task"] != json!(fixture.task_completed_old)
+                && row["task"] != json!(fixture.task_not_running)
+        }),
+        "the oldest Tasks are dropped first: {limited_rows:?}"
+    );
+    let newest = cross_list(
+        store,
+        state,
+        fixture.owner.id,
+        fixture.primary,
+        &[],
+        None,
+        1,
+    )
+    .await
+    .expect("newest list succeeds");
+    assert_eq!(
+        ids(newest["tasks"].as_array().unwrap()),
+        ids(&full_rows[full_rows.len() - 1..]),
+        "limit 1 keeps exactly the newest Task"
+    );
+
+    let single = crate::commands::list_from_bot(
+        store,
+        state,
+        fixture.group_a,
+        fixture.owner.id,
+        fixture.primary,
+        None,
+        false,
+        &[],
+        Some(24),
+        20,
+    )
+    .await
+    .expect("single-container list succeeds");
+    assert_eq!(single["total_count"], json!(7), "{single}");
+    assert_eq!(single["counts_by_state"]["completed"], json!(1));
+    assert_eq!(single["tasks"][0]["group_name"], json!("Launch"));
+    let single_completed = crate::commands::list_from_bot(
+        store,
+        state,
+        fixture.group_a,
+        fixture.owner.id,
+        fixture.primary,
+        None,
+        false,
+        &[neha::record::TaskState::Completed],
+        Some(24),
+        20,
+    )
+    .await
+    .expect("single-container completed list succeeds");
+    assert_eq!(single_completed["total_count"], json!(2));
+    assert!(
+        single_completed["tasks"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| row["task"] == json!(fixture.task_archived))
+    );
+}
+
+async fn cross_list(
+    store: &neha_record_sql::store::ProjectedStore,
+    state: neha_record::state::StateRef<'_>,
+    acting: Id,
+    bot: Id,
+    states: &[neha::record::TaskState],
+    completed_since_hours: Option<u32>,
+    limit: u32,
+) -> Result<Value, crate::error::ApiError> {
+    crate::commands::list_from_bot_cross_container(
+        store,
+        state,
+        acting,
+        bot,
+        None,
+        false,
+        states,
+        completed_since_hours,
+        limit,
+    )
+    .await
+}
+
+/// A shared Group with three in-progress Tasks: one Thread waits on the
+/// owner's Vault request, one on another member's, and one carries a soft
+/// summon that asks the owner for a decision.
+struct NeedsYouSpace {
+    space: TestSpace,
+    owner: crate::identity::Account,
+    member: crate::identity::Account,
+    bot: Id,
+    group: Id,
+    task_vault_owner: Id,
+    task_vault_member: Id,
+    task_summoned: Id,
+}
+
+impl NeedsYouSpace {
+    async fn open() -> Self {
+        let space = TestSpace::open().await;
+        let owner = crate::identity::Account {
+            id: Id::new(),
+            ..account(true)
+        };
+        let member = crate::identity::Account {
+            id: Id::new(),
+            ..account(false)
+        };
+        let computer = Id::new();
+        let bot = Id::new();
+        let group = Id::new();
+        let root_vault_owner = Id::new();
+        let root_vault_member = Id::new();
+        let root_summoned = Id::new();
+        let task_vault_owner = Id::new();
+        let task_vault_member = Id::new();
+        let task_summoned = Id::new();
+        let by = Author::User(owner.id);
+        let mut drafts = vec![
+            EventDraft::new(
+                EventKind::UserJoined,
+                by,
+                json!({"display_name": "Ada", "is_admin": true}),
+            ),
+            EventDraft::new(
+                EventKind::UserJoined,
+                Author::User(member.id),
+                json!({"display_name": "Bob", "is_admin": false}),
+            ),
+            EventDraft::new(
+                EventKind::ComputerCreated,
+                by,
+                json!({"computer": computer, "owner": owner.id, "kind": "hosted",
+                        "workspace": "/tmp/workspace"}),
+            ),
+            EventDraft::new(
+                EventKind::BotCreated,
+                by,
+                json!({"bot": bot, "owner": owner.id, "name": "Scout", "computer": computer,
+                        "chat": Id::new()}),
+            ),
+            EventDraft::new(
+                EventKind::GroupCreated,
+                by,
+                json!({"group": group, "owner": owner.id, "name": "Launch"}),
+            ),
+            EventDraft::new(
+                EventKind::GroupMemberAdded,
+                by,
+                json!({"group": group, "member": {"kind": "user", "id": member.id},
+                        "added_by": owner.id}),
+            ),
+            EventDraft::new(
+                EventKind::GroupGrantSet,
+                by,
+                json!({"group": group, "principal": {"kind": "bot", "id": bot}, "role": "post"}),
+            ),
+        ];
+        let in_progress = |task: Id, root: Id, title: &str| {
+            EventDraft::new(
+                EventKind::TaskCreated,
+                by,
+                json!({"task": task, "group": group, "root_message": root, "title": title,
+                       "owner": owner.id, "assignee": bot, "tags": [], "needs": [],
+                       "state": "in_progress"}),
+            )
+            .at_version(2)
+        };
+        // A Run waiting on a Vault request, acting as the member whose
+        // request it is.
+        let vault_wait = |run: Id, root: Id, acting: Id| {
+            vec![
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({"run": run, "chat": group, "bot": bot, "command": run,
+                           "message": root, "settles_command": false, "origin": "board_task"}),
+                )
+                .acting(acting),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({"run": run, "chat": group, "bot": bot, "command": run,
+                           "message": root}),
+                )
+                .acting(acting),
+                EventDraft::new(
+                    EventKind::VaultRequested,
+                    Author::Bot(bot),
+                    json!({"request": Id::new(), "run": run, "chat": group, "bot": bot,
+                           "acting": acting, "step": 1, "index": 0, "call": "call-vault",
+                           "kind": "secret", "name": "site-api-key", "label": "API key",
+                           "purpose": "Call the site.", "replace": null}),
+                )
+                .acting(acting),
+            ]
+        };
+        for (root, title) in [
+            (root_vault_owner, "Owner vault"),
+            (root_vault_member, "Member vault"),
+            (root_summoned, "Summoned"),
+        ] {
+            drafts.push(EventDraft::new(
+                EventKind::MessageAdded,
+                by,
+                json!({"message": root, "chat": group, "text": title}),
+            ));
+        }
+        drafts.push(in_progress(
+            task_vault_owner,
+            root_vault_owner,
+            "Owner vault",
+        ));
+        drafts.extend(vault_wait(Id::new(), root_vault_owner, owner.id));
+        drafts.push(in_progress(
+            task_vault_member,
+            root_vault_member,
+            "Member vault",
+        ));
+        drafts.extend(vault_wait(Id::new(), root_vault_member, member.id));
+        drafts.push(in_progress(task_summoned, root_summoned, "Summoned"));
+        space
+            .record(Id::new(), "task-list:needs-you", drafts, json!({}))
+            .await;
+        // The soft summon asks only the owner, and nothing follows it in the
+        // Thread to answer it.
+        space
+            .record(
+                Id::new(),
+                "task-list:summon",
+                vec![
+                    EventDraft::new(
+                        EventKind::SummonAdded,
+                        Author::Bot(bot),
+                        json!({
+                            "summon": Id::new(),
+                            "message": Id::new(),
+                            "chat": group,
+                            "thread": root_summoned,
+                            "bot": bot,
+                            "run": Id::new(),
+                            "acting": owner.id,
+                            "kind": "decision",
+                            "reason": "Confirm launch",
+                            "users": [owner.id],
+                            "tasks": [],
+                        }),
+                    )
+                    .acting(owner.id),
+                ],
+                json!({}),
+            )
+            .await;
+        Self {
+            space,
+            owner,
+            member,
+            bot,
+            group,
+            task_vault_owner,
+            task_vault_member,
+            task_summoned,
+        }
+    }
+}
+
+/// Lists the Group through both `task_list` entry points and asserts they
+/// agree, since they share one bucket rule.
+async fn needs_you_list(
+    store: &neha_record_sql::store::ProjectedStore,
+    state: neha_record::state::StateRef<'_>,
+    group: Id,
+    acting: Id,
+    bot: Id,
+) -> Value {
+    let single = crate::commands::list_from_bot(
+        store,
+        state,
+        group,
+        acting,
+        bot,
+        None,
+        false,
+        &[],
+        None,
+        20,
+    )
+    .await
+    .expect("single-container list succeeds");
+    let cross = crate::commands::list_from_bot_cross_container(
+        store,
+        state,
+        acting,
+        bot,
+        None,
+        false,
+        &[],
+        None,
+        20,
+    )
+    .await
+    .expect("cross-container list succeeds");
+    assert_eq!(
+        single["counts_by_state"], cross["counts_by_state"],
+        "both entry points share one bucket rule"
+    );
+    single
+}
+
+#[tokio::test]
+async fn task_list_needs_you_counts_only_the_viewers_waits_and_soft_summons() {
+    let fixture = NeedsYouSpace::open().await;
+    let store = fixture.space.plane.store.as_ref();
+    let state = &fixture.space.plane.state;
+
+    let owner = needs_you_list(store, state, fixture.group, fixture.owner.id, fixture.bot).await;
+    assert_eq!(owner["total_count"], json!(3), "{owner}");
+    assert_eq!(
+        owner["counts_by_state"],
+        json!({
+            "needs_you": 2,
+            "failed": 0,
+            "running": 1,
+            "not_running": 0,
+            "backlog": 0,
+            "completed": 0,
+        }),
+        "the owner's own Vault request and the summon aimed at them need them"
+    );
+    let owner_rows = owner["tasks"].as_array().unwrap();
+    let row = |task: Id| {
+        owner_rows
+            .iter()
+            .find(|row| row["task"] == json!(task))
+            .expect("task row")
+    };
+    assert_eq!(row(fixture.task_vault_owner)["activity"], json!("waiting"));
+    // The row keeps its baseline live fields; only the bucket is scoped to
+    // the viewer.
+    assert_eq!(row(fixture.task_vault_member)["activity"], json!("waiting"));
+    assert_eq!(
+        row(fixture.task_vault_member)["waiting_kind"],
+        json!("credential")
+    );
+    assert_eq!(row(fixture.task_summoned)["activity"], json!("idle"));
+
+    let member = needs_you_list(store, state, fixture.group, fixture.member.id, fixture.bot).await;
+    assert_eq!(
+        member["counts_by_state"],
+        json!({
+            "needs_you": 1,
+            "failed": 0,
+            "running": 2,
+            "not_running": 0,
+            "backlog": 0,
+            "completed": 0,
+        }),
+        "another member's Vault request is theirs to answer, and the owner's summon is not"
+    );
+}

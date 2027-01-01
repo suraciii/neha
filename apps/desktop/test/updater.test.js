@@ -822,7 +822,7 @@ test("a cleanup timeout aborts installation and restores the quit flags", async 
   const answer = await installing;
   assert.equal(answer.ok, false);
   assert.equal(answer.reason, "cleanup-timeout");
-  assert.match(answer.error, /15 seconds/);
+  assert.match(answer.error, /40 seconds/);
   assert.equal(updater.getState().status, STATUS.READY);
   assert.deepEqual(h.flags, { quitting: false, cleanupDone: false });
   assert.deepEqual(h.clock.pending(), [FIRST_CHECK_MS]);

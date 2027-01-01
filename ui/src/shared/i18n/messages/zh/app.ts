@@ -1354,6 +1354,10 @@ const app: Record<AppKey, string> = {
     "服务刚刚重启，上一步操作的结果无法确认，已暂停处理。点「继续」让我检查状态后接着做，或直接发消息告诉我下一步。",
   "chat.failure.interrupted.continue": "继续",
   "chat.failure.interrupted.continuePrompt": "继续",
+  "chat.failure.interrupted.repeated":
+    "服务短时间内多次重启，已暂停自动继续。点「继续」让我检查状态后接着处理，或直接发消息告诉我下一步。",
+  "chat.failure.interrupted.stale":
+    "服务离线较久后恢复，已暂停自动继续。点「继续」让我检查状态后接着做，或直接发消息告诉我下一步。",
   "chat.activity.running": "进行中",
   "chat.activity.resumedAfterRestart": "服务重启后已自动接着处理",
   "chat.activity.app.activate": "切到前台",
@@ -5097,6 +5101,7 @@ const app: Record<AppKey, string> = {
   "settings.companion.shortcut.conflict": "这组按键已被其他应用占用，请换一组组合键。",
   "settings.companion.shortcut.invalid": "请至少包含一个控制键（如 Ctrl 或 Alt）。",
   "plugins.bots.noMatch": "没有匹配的 Bot",
+  "taskStatus.archived": "已归档",
   "taskStatus.aria.openTask": "打开任务：{title}",
   "taskStatus.aria.openThread": "打开话题：{title}",
   "taskStatus.aria.taskFallback": "任务",

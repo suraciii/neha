@@ -203,6 +203,7 @@ export interface ShellContext {
   COMPUTER_RESTART_MAX_MS: number;
   COMPUTER_CONNECT_TIMEOUT_MS: number;
   SPACE_STOP_TIMEOUT_MS: number;
+  SPACE_UPDATE_STOP_TIMEOUT_MS: number;
   READY_GRACE_MS: number;
   REMOTE_ACTION_ACTIVE_MS: number;
   appIdentity: import("./app-identity").AppIdentity;
@@ -354,7 +355,11 @@ export interface ShellContext {
 
   // --- Local Space child (local-space.js) ---------------------------------
   detectedMachineName: typeof import("./local-computer").detectedMachineName;
-  closeSpace: (child: SpaceChild | null | undefined) => Promise<void>;
+  closeSpace: (
+    child: SpaceChild | null | undefined,
+    timeoutMs?: number,
+    stop?: { arm?: (remainingMs: number) => void } | null,
+  ) => Promise<void>;
   computerEnv: () => NodeJS.ProcessEnv;
   discoverOrigin: (loopback: string) => Promise<string>;
   ensureLocalSession: (origin: unknown) => Promise<boolean>;
@@ -378,7 +383,7 @@ export interface ShellContext {
     browser: string | undefined;
     directSlug?: string;
   }>;
-  stopSpace: () => Promise<void>;
+  stopSpace: (stopTimeoutMs?: number) => Promise<void>;
   waitForChildClose: (child: SpaceChild | null | undefined) => Promise<void>;
   waitForLocalSpaceTransitions: () => Promise<void>;
 
@@ -657,13 +662,13 @@ export interface ShellContext {
   trayIconPath: () => string;
 
   // --- Process lifecycle (lifecycle.js) -----------------------------------
-  cleanup: () => Promise<void>;
+  cleanup: (stopTimeoutMs?: number) => Promise<void>;
   fail: (error: unknown) => void;
   hasLocalServices: () => boolean;
   invalidateCleanup: () => void;
   maybeCapture: () => void;
   markLocalServiceStarted: () => void;
-  quiesce: () => Promise<void>;
+  quiesce: (stopTimeoutMs?: number) => Promise<void>;
   updaterLocalState: () => {
     spaceRunning: boolean;
     computerRunning: boolean;
@@ -882,6 +887,6 @@ export interface DesktopShell {
   electronModule: typeof import("electron");
   lib: ShellLib;
   start: () => void;
-  cleanup: () => Promise<void>;
-  quiesce: () => Promise<void>;
+  cleanup: (stopTimeoutMs?: number) => Promise<void>;
+  quiesce: (stopTimeoutMs?: number) => Promise<void>;
 }

@@ -155,6 +155,35 @@ describe("TaskRefCard", () => {
     expect(view.container.textContent).not.toContain("Ada");
   });
 
+  it("shows the weak archived marker on an archived terminal Task", () => {
+    const view = render(() => (
+      <TaskRefCard
+        card={card("task_ref", {
+          task: TASK,
+          group: GROUP,
+          thread: THREAD,
+          title: "Ship login",
+          state: "completed",
+        })}
+        hydration={entry({ state: "completed", archived: true })}
+      />
+    ));
+    expect(view.container.textContent).toContain(`· ${t("taskStatus.archived")}`);
+    const active = render(() => (
+      <TaskRefCard
+        card={card("task_ref", {
+          task: TASK2,
+          group: GROUP,
+          thread: THREAD2,
+          title: "Ship logout",
+          state: "completed",
+        })}
+        hydration={entry({ task: TASK2, thread: THREAD2, state: "completed" })}
+      />
+    ));
+    expect(active.container.textContent).not.toContain(t("taskStatus.archived"));
+  });
+
   it("shows an in-place unavailable notice when opening fails", async () => {
     const onOpen = vi.fn(async () => {
       throw new Error("denied");
@@ -386,6 +415,51 @@ describe("TaskListCard", () => {
     flush(() => fireEvent.click(row));
     await waitFor(() => expect(onOpen).toHaveBeenCalledTimes(1));
     expect(onOpen.mock.calls[0]?.[1]).toEqual(wait);
+  });
+
+  it("sorts an active summon first and marks archived terminal rows", () => {
+    const view = render(() => (
+      <TaskListCard
+        card={listCard({
+          items: [
+            {
+              kind: "task",
+              task: TASK,
+              group: GROUP,
+              thread: THREAD,
+              title: "Ship login",
+              state: "completed",
+            },
+            {
+              kind: "task",
+              task: TASK2,
+              group: GROUP,
+              thread: THREAD2,
+              title: "Ship logout",
+              state: "in_progress",
+            },
+          ],
+        })}
+        hydration={{
+          hidden: false,
+          items: [
+            entry({ task: TASK, state: "completed", archived: true }),
+            entry({
+              task: TASK2,
+              thread: THREAD2,
+              title: "Ship logout",
+              state: "in_progress",
+              activity: "idle",
+              has_active_summon: true,
+            }),
+          ],
+        }}
+      />
+    ));
+    const rows = view.container.querySelectorAll("li button");
+    expect(rows[0]?.textContent).toContain("Ship logout");
+    expect(rows[0]?.textContent).toContain(t("taskStatus.state.needsYou"));
+    expect(rows[1]?.textContent).toContain(`· ${t("taskStatus.archived")}`);
   });
 });
 

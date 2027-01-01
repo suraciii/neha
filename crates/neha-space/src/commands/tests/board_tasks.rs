@@ -2219,11 +2219,14 @@ async fn revoking_board_bot_stops_active_run_releases_bound_task_and_blocks_bot_
         scope.scout,
         None,
         false,
+        &[],
+        None,
+        20,
     )
     .await
     .expect("cross-Board list_from_bot for owner still succeeds");
     assert!(
-        listed
+        listed["tasks"]
             .as_array()
             .is_some_and(|rows| rows.iter().any(|row| row["task"] == json!(task_id)))
     );

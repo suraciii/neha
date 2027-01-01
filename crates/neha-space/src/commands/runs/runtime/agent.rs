@@ -534,7 +534,66 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                             group,
                             activity,
                             mine_only,
+                            states,
+                            completed_since_hours,
+                            limit,
                         } => {
+                            let cross_container = {
+                                let state = match self.state.read() {
+                                    Ok(state) => state,
+                                    Err(_) => {
+                                        return Ok(ActionResult::failed("state lock".to_owned()));
+                                    }
+                                };
+                                let Some(run) = state.runs.get(&log.run) else {
+                                    return Ok(ActionResult::failed("the run is gone".to_owned()));
+                                };
+                                group.is_none()
+                                    && !state.is_threaded_container(run.chat)
+                                    && neha_record::state::cross_container_read_allowed(
+                                        &state, log.bot, log.acting, run.chat, run,
+                                    )
+                            };
+                            if cross_container {
+                                let value = match crate::commands::list_from_bot_cross_container(
+                                    log.store(),
+                                    self.state,
+                                    log.acting,
+                                    log.bot,
+                                    activity,
+                                    mine_only,
+                                    &states,
+                                    completed_since_hours,
+                                    limit,
+                                )
+                                .await
+                                {
+                                    Ok(value) => value,
+                                    Err(error) => {
+                                        return Ok(ActionResult::failed(error.to_string()));
+                                    }
+                                };
+                                let still = {
+                                    match self.state.read() {
+                                        Ok(state) => state.runs.get(&log.run).is_some_and(|run| {
+                                            !state.is_threaded_container(run.chat)
+                                                && neha_record::state::cross_container_read_allowed(
+                                                    &state, log.bot, log.acting, run.chat, run,
+                                                )
+                                        }),
+                                        Err(_) => false,
+                                    }
+                                };
+                                if !still {
+                                    return Ok(ActionResult::failed(
+                                        neha_record::state::NO_SUCH_READABLE_CONTAINER.to_owned(),
+                                    ));
+                                }
+                                return Ok(ActionResult::succeeded(ToolOutput::full(
+                                    serde_json::to_string(&value)
+                                        .unwrap_or_else(|_| "{}".to_owned()),
+                                )));
+                            }
                             let target = {
                                 let state = match self.state.read() {
                                     Ok(state) => state,
@@ -562,6 +621,9 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                                 log.bot,
                                 activity,
                                 mine_only,
+                                &states,
+                                completed_since_hours,
+                                limit,
                             )
                             .await
                             {
@@ -594,7 +656,7 @@ impl neha_loop::run::Runtime for RedactingRuntime<'_> {
                                     }
                                     Ok(ActionResult::succeeded(ToolOutput::full(
                                         serde_json::to_string(&value)
-                                            .unwrap_or_else(|_| "[]".to_owned()),
+                                            .unwrap_or_else(|_| "{}".to_owned()),
                                     )))
                                 }
                                 Err(error) => Ok(ActionResult::failed(error.to_string())),
