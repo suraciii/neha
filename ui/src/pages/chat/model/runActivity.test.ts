@@ -280,6 +280,29 @@ describe("screen intents in Run activity", () => {
       expect(serialized).not.toContain(forbidden);
     }
   });
+
+  it("never promotes a restart-closed unknown action on a replayed screen intent", () => {
+    const marker = "[Service restarted — action result unknown]";
+    const intent = { kind: "click" as const, point: { x: 1, y: 2 } };
+    const run = runtime();
+    run.setActivity(
+      emptyActivity({
+        actions: [
+          shellAction({
+            action: "a1",
+            tool: "screen_act",
+            status: "unknown",
+            error: marker,
+            screen: intent,
+          }),
+        ],
+      }),
+    );
+    flush();
+    run.startAction("r1", 1, "a1", "screen_act", null, "c1", intent);
+    flush();
+    expect(run.activity()?.actions[0]).toMatchObject({ status: "unknown", error: marker });
+  });
 });
 
 describe("live action evidence and Run state", () => {
@@ -723,5 +746,34 @@ describe("active time across waits", () => {
     vi.setSystemTime(new Date("2026-01-01T00:00:40.000Z"));
     run.noteWaiting("r2");
     expect(run.activeMsOf("r2")).toBe(30_000);
+  });
+});
+
+describe("restart-closed unknown actions", () => {
+  it("keeps the restart marker on live and stopped unknown finishes", () => {
+    const marker = "[Service restarted — action result unknown]";
+    const run = runtime();
+    run.setActivity(emptyActivity({ actions: [shellAction()] }));
+    run.setGroupActivities({ r1: emptyActivity({ actions: [shellAction()] }) });
+    run.finishAction("r1", 1, "a1", "unknown", marker, null);
+    flush();
+    expect(run.activity()?.actions[0]).toMatchObject({ status: "unknown", error: marker });
+    expect(run.groupActivities().r1?.actions[0]).toMatchObject({
+      status: "unknown",
+      error: marker,
+    });
+
+    run.setStoppedActivity(emptyActivity({ actions: [shellAction()] }));
+    run.finishStoppedAction("r1", 1, "a1", "unknown", marker, null);
+    flush();
+    expect(run.stoppedActivity()?.actions[0]).toMatchObject({
+      status: "unknown",
+      error: marker,
+    });
+
+    // Non-unknown finishes still clear any earlier error.
+    run.finishAction("r1", 1, "a1", "succeeded", marker, null);
+    flush();
+    expect(run.activity()?.actions[0]).toMatchObject({ status: "succeeded", error: null });
   });
 });

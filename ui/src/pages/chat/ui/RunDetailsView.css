@@ -407,6 +407,17 @@
     padding: var(--sp-2) 0;
   }
 
+  /* A restart-closed action keeps the ordinary row layout but grows for its
+     one neutral explanation line. It is not a failure and takes no danger
+     colour. */
+  .run-details__row--noted {
+    align-items: start;
+    height: auto;
+    min-height: var(--h-ctl-md);
+    max-height: calc(var(--h-ctl-lg) + var(--sp-3));
+    padding: var(--sp-2) 0;
+  }
+
   .run-details__mark {
     display: inline-flex;
     align-items: center;
@@ -503,6 +514,16 @@
     white-space: nowrap;
   }
 
+  .run-details__note-line {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--ink-3);
+    font-size: var(--text-sm);
+    line-height: 1.35;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .run-details__suffix {
     flex: none;
     color: var(--ink-4);
@@ -518,6 +539,10 @@
   }
 
   .run-details__row--error .run-details__go {
+    margin-top: var(--sp-1);
+  }
+
+  .run-details__row--noted .run-details__go {
     margin-top: var(--sp-1);
   }
 
@@ -744,6 +769,11 @@
     }
 
     .run-details__row--error {
+      height: auto;
+      min-height: var(--h-ctl-lg);
+    }
+
+    .run-details__row--noted {
       height: auto;
       min-height: var(--h-ctl-lg);
     }

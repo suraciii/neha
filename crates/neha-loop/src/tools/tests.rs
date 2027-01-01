@@ -14,31 +14,44 @@ use neha::seq::Seq;
 use neha::vault::{VaultFieldSpec, VaultKind, VaultSchema, VaultTemplate, VaultVariable};
 
 use super::{
-    APP_ACT, APP_NAMES, APP_OBSERVE, APP_WINDOWS, ASK_USER, AUTOMATION_CREATE, AUTOMATION_DELETE,
-    AUTOMATION_LIST, AUTOMATION_PAUSE, AUTOMATION_RUN, AUTOMATION_UPDATE, AutomationCall,
-    BOT_TEMPLATE_INSPECT, BOT_TEMPLATE_STAGE, BROWSER_ACT, BROWSER_NAMES, BROWSER_NAVIGATE,
-    BROWSER_SNAPSHOT, CANVAS_EDIT, CANVAS_READ, CREATE_BOARD, CREATE_GROUP, CREATE_TASK,
-    CREDENTIAL_NAMES, Call, CanvasEditCall, DEFAULT_GROUP_MESSAGES, DEFAULT_GROUP_THREADS,
-    DELETE_CREDENTIAL, GROUP_READ, GROUP_SEARCH, GroupReadCall, GroupSearchCall, HANDOFF_TO_BOT,
-    HistoryAuthor, LIST_COMPUTERS, LIST_CREDENTIALS, LIST_FILES, LIST_MY_GROUPS, LOAD_TOOLS,
-    ListedCredential, LoadToolsCall, MAX_BROWSER_ACTIONS, MAX_GROUP_CANVAS_BYTES,
-    MAX_GROUP_MATCHES, MAX_GROUP_MESSAGES, MAX_GROUP_THREADS, MAX_PROCESS_INPUT_BYTES,
-    MAX_PROCESS_LABEL_CHARS, MAX_PROCESS_WAIT_MS, MAX_PROCESS_WATCH_IDLE_SECS, MAX_WAIT_MS,
-    MIN_PROCESS_WATCH_IDLE_SECS, MemoryCall, NAMES, PROCESS_LIST, PROCESS_NAMES, PROCESS_READ,
-    PROCESS_START, PROCESS_STOP, PROCESS_WRITE, PlanCall, PlanEntry, PlanState, READ_FILE,
-    READ_HISTORY, RECORD_NAMES, REQUEST_CONTROL, REQUEST_CREDENTIAL, RUN_SKILL_SCRIPT,
-    ReadHistoryCall, SCHEDULE_WAKE, SCREEN_ACT, SCREEN_NAMES, SCREENSHOT, SEARCH_HISTORY, SHELL,
-    SKILL, SKILL_SAVE, ScreenBatch, SearchHistoryCall, SkillSaveCall, SkillSaveScript, SpaceCall,
-    TASK_ATTACH, TASK_COMPLETE, TASK_CREATE, TASK_FAIL, TASK_LIST, TASK_PLAN, TASK_RELEASE,
-    TASK_SET_STATE, TRANSFER_FILE, VaultCall, WRITE_FILE, action, automation_specs,
-    bot_template_specs, control_request_spec, granted_output, is_automation, is_bot_template,
-    is_builtin, is_call_mcp_tool, is_computer, is_control_request, is_credential, is_load_tools,
-    is_memory, is_plan, is_present_action, is_present_card, is_present_widget, is_question,
-    is_screen, is_self_container, is_skill_save, is_space_management, is_web, list_output,
-    load_tools_spec, multi_computer_specs, observes_screen, observes_screen_result, parse,
-    parse_skill_save, plan_output, present_action_spec, request_output, screen_specs,
+    APP_ACT, APP_NAMES, APP_OBSERVE, APP_TYPE_SECRET, APP_WINDOWS, ASK_USER, AUTOMATION_CREATE,
+    AUTOMATION_DELETE, AUTOMATION_LIST, AUTOMATION_PAUSE, AUTOMATION_RUN, AUTOMATION_UPDATE,
+    AutomationCall, BOT_TEMPLATE_INSPECT, BOT_TEMPLATE_STAGE, BROWSER_ACT, BROWSER_NAMES,
+    BROWSER_NAVIGATE, BROWSER_SNAPSHOT, CALL_MCP_TOOL, CANVAS_EDIT, CANVAS_READ, CREATE_BOARD,
+    CREATE_GROUP, CREATE_TASK, CREDENTIAL_NAMES, Call, CanvasEditCall, DEFAULT_GROUP_MESSAGES,
+    DEFAULT_GROUP_THREADS, DELETE_CREDENTIAL, DOCUMENT_CONVERT, DOCUMENT_RECALCULATE,
+    DOCUMENT_RENDER, EDIT_FILE, FORGET, GROUP_READ, GROUP_SEARCH, GroupReadCall, GroupSearchCall,
+    HANDOFF_TO_BOT, HistoryAuthor, LIBRARY_SEARCH, LIST_COMPUTERS, LIST_CREDENTIALS, LIST_FILES,
+    LIST_MEMORIES, LIST_MY_GROUPS, LOAD_TOOLS, ListedCredential, LoadToolsCall,
+    MAX_BROWSER_ACTIONS, MAX_GROUP_CANVAS_BYTES, MAX_GROUP_MATCHES, MAX_GROUP_MESSAGES,
+    MAX_GROUP_THREADS, MAX_PROCESS_INPUT_BYTES, MAX_PROCESS_LABEL_CHARS, MAX_PROCESS_WAIT_MS,
+    MAX_PROCESS_WATCH_IDLE_SECS, MAX_WAIT_MS, MIN_PROCESS_WATCH_IDLE_SECS, MemoryCall, NAMES,
+    PING_USER, PLAN, PRESENT_ACTION, PRESENT_CARD, PRESENT_TASK_STATUS, PRESENT_WIDGET,
+    PROCESS_LIST, PROCESS_NAMES, PROCESS_READ, PROCESS_START, PROCESS_STOP, PROCESS_WRITE,
+    PlanCall, PlanEntry, PlanState, READ_FILE, READ_HISTORY, RECORD_NAMES, REMEMBER,
+    REQUEST_CONTROL, REQUEST_CREDENTIAL, RUN_SKILL_SCRIPT, ReadHistoryCall, SCHEDULE_WAKE,
+    SCREEN_ACT, SCREEN_NAMES, SCREENSHOT, SEARCH_HISTORY, SHELL, SKILL, SKILL_SAVE,
+    SPACE_ADD_COMPUTER, SPACE_ADD_GROUP_MEMBER, SPACE_ADD_SSH_COMPUTER, SPACE_ATTENTION_SUMMARY,
+    SPACE_CREATE_BOARD, SPACE_CREATE_BOT, SPACE_CREATE_GROUP, SPACE_CREATE_INVITATION,
+    SPACE_DELETE_BOARD, SPACE_DELETE_BOT, SPACE_GRANT_COMPUTER, SPACE_INFO, SPACE_INSTALL_MCP_URL,
+    SPACE_LIST_BOARDS, SPACE_LIST_BOTS, SPACE_LIST_CAPABILITIES, SPACE_LIST_COMPUTERS,
+    SPACE_LIST_GROUPS, SPACE_LIST_MEMBERS, SPACE_MOVE_BOT, SPACE_READ_BOARD, SPACE_READ_CONTEXT,
+    SPACE_REMOVE_GROUP_MEMBER, SPACE_REVOKE_GROUP_GRANT, SPACE_ROUTE_TO_BOARD,
+    SPACE_SET_GROUP_GRANT, SPACE_SUBSCRIBE_GROUP_BOT, SPACE_UNGRANT_COMPUTER, SPACE_UPDATE_BOARD,
+    SPACE_UPDATE_BOT, SPACE_UPDATE_COMPUTER, SPACE_UPDATE_GROUP, SUBAGENT_LIST, SUBAGENT_NAMES,
+    SUBAGENT_SEND, SUBAGENT_SPAWN, SUBAGENT_STOP, ScreenBatch, SearchHistoryCall, SkillSaveCall,
+    SkillSaveScript, SpaceCall, TASK_ATTACH, TASK_COMPLETE, TASK_CREATE, TASK_FAIL, TASK_LIST,
+    TASK_PLAN, TASK_RELEASE, TASK_SET_STATE, TRANSFER_FILE, VaultCall, WEB_FETCH, WEB_SEARCH,
+    WRITE_FILE, action, automation_specs, bot_template_specs, control_request_spec, granted_output,
+    is_automation, is_bot_template, is_builtin, is_call_mcp_tool, is_computer, is_control_request,
+    is_credential, is_load_tools, is_memory, is_plan, is_present_action, is_present_card,
+    is_present_widget, is_question, is_screen, is_self_container, is_skill_save,
+    is_space_management, is_space_management_read, is_web, list_output, load_tools_spec,
+    multi_computer_specs, observes_screen, observes_screen_result, parse, parse_skill_save,
+    plan_output, present_action_spec, request_output, restart_safety, screen_specs,
     self_container_specs, skill_save_spec, space_management_specs, specs, vault,
 };
+use super::{LEGACY_APP_NAMES, RestartSafety};
 
 #[test]
 fn every_builtin_name_is_a_declared_tool() {
@@ -96,6 +109,223 @@ fn every_builtin_name_is_a_declared_tool() {
         "a server's tool is not built in"
     );
     assert!(!is_builtin(""), "an empty name is not a tool");
+}
+
+#[test]
+fn every_builtin_tool_declares_its_restart_safety() {
+    let all: Vec<&str> = NAMES
+        .into_iter()
+        .chain(SUBAGENT_NAMES.iter().copied())
+        .chain(LEGACY_APP_NAMES)
+        .chain([REQUEST_CONTROL, DELETE_CREDENTIAL])
+        .collect();
+    let mut record = std::collections::BTreeSet::new();
+    let mut read_only = std::collections::BTreeSet::new();
+    let mut mutating = std::collections::BTreeSet::new();
+    let mut high_risk = std::collections::BTreeSet::new();
+    for name in all {
+        match restart_safety(name) {
+            RestartSafety::RecordHandled => record.insert(name),
+            RestartSafety::ReadOnly => read_only.insert(name),
+            RestartSafety::InspectableMutating => mutating.insert(name),
+            RestartSafety::HighRiskPause => high_risk.insert(name),
+        };
+    }
+    let expected_record: std::collections::BTreeSet<&str> = [
+        REMEMBER,
+        FORGET,
+        LIST_MEMORIES,
+        SEARCH_HISTORY,
+        READ_HISTORY,
+        GROUP_READ,
+        GROUP_SEARCH,
+        CANVAS_READ,
+        CANVAS_EDIT,
+        LIBRARY_SEARCH,
+        PING_USER,
+        PLAN,
+        ASK_USER,
+        REQUEST_CREDENTIAL,
+        LIST_CREDENTIALS,
+        DELETE_CREDENTIAL,
+        SUBAGENT_SPAWN,
+        SUBAGENT_LIST,
+        SUBAGENT_STOP,
+        SUBAGENT_SEND,
+        LOAD_TOOLS,
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(record, expected_record, "record-handled tools");
+    let expected_read_only: std::collections::BTreeSet<&str> = [
+        READ_FILE,
+        LIST_FILES,
+        PROCESS_LIST,
+        PROCESS_READ,
+        WEB_SEARCH,
+        WEB_FETCH,
+        SCREENSHOT,
+        BROWSER_SNAPSHOT,
+        APP_WINDOWS,
+        APP_OBSERVE,
+        LIST_COMPUTERS,
+        SKILL,
+        BOT_TEMPLATE_INSPECT,
+        LIST_MY_GROUPS,
+        TASK_LIST,
+        AUTOMATION_LIST,
+        SPACE_LIST_BOTS,
+        SPACE_LIST_COMPUTERS,
+        SPACE_LIST_GROUPS,
+        SPACE_LIST_BOARDS,
+        SPACE_READ_BOARD,
+        SPACE_LIST_CAPABILITIES,
+        SPACE_READ_CONTEXT,
+        SPACE_INFO,
+        SPACE_ATTENTION_SUMMARY,
+        SPACE_LIST_MEMBERS,
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(read_only, expected_read_only, "read-only tools");
+    let expected_mutating: std::collections::BTreeSet<&str> = [
+        SHELL,
+        EDIT_FILE,
+        WRITE_FILE,
+        PROCESS_START,
+        PROCESS_WRITE,
+        PROCESS_STOP,
+        BROWSER_NAVIGATE,
+        DOCUMENT_RENDER,
+        DOCUMENT_CONVERT,
+        DOCUMENT_RECALCULATE,
+        TRANSFER_FILE,
+        RUN_SKILL_SCRIPT,
+        SCHEDULE_WAKE,
+        PRESENT_CARD,
+        PRESENT_TASK_STATUS,
+        PRESENT_WIDGET,
+        PRESENT_ACTION,
+        BOT_TEMPLATE_STAGE,
+        SKILL_SAVE,
+        TASK_CREATE,
+        TASK_ATTACH,
+        TASK_SET_STATE,
+        TASK_COMPLETE,
+        TASK_PLAN,
+        TASK_RELEASE,
+        TASK_FAIL,
+        CREATE_BOARD,
+        CREATE_GROUP,
+        CREATE_TASK,
+        AUTOMATION_CREATE,
+        AUTOMATION_UPDATE,
+        AUTOMATION_PAUSE,
+        SPACE_CREATE_BOT,
+        SPACE_UPDATE_BOT,
+        SPACE_CREATE_GROUP,
+        SPACE_UPDATE_GROUP,
+        SPACE_SUBSCRIBE_GROUP_BOT,
+        SPACE_CREATE_BOARD,
+        SPACE_UPDATE_BOARD,
+        SPACE_ROUTE_TO_BOARD,
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(mutating, expected_mutating, "inspectable mutating tools");
+    let expected_high_risk: std::collections::BTreeSet<&str> = [
+        CALL_MCP_TOOL,
+        HANDOFF_TO_BOT,
+        AUTOMATION_RUN,
+        AUTOMATION_DELETE,
+        REQUEST_CONTROL,
+        SCREEN_ACT,
+        APP_ACT,
+        BROWSER_ACT,
+        SPACE_DELETE_BOT,
+        SPACE_DELETE_BOARD,
+        SPACE_CREATE_INVITATION,
+        SPACE_INSTALL_MCP_URL,
+        SPACE_ADD_GROUP_MEMBER,
+        SPACE_REMOVE_GROUP_MEMBER,
+        SPACE_SET_GROUP_GRANT,
+        SPACE_REVOKE_GROUP_GRANT,
+        SPACE_GRANT_COMPUTER,
+        SPACE_UNGRANT_COMPUTER,
+        SPACE_ADD_COMPUTER,
+        SPACE_ADD_SSH_COMPUTER,
+        SPACE_MOVE_BOT,
+        SPACE_UPDATE_COMPUTER,
+        APP_TYPE_SECRET,
+        "app_snapshot",
+        "app_click",
+        "app_type",
+        "app_set_value",
+        "app_scroll",
+    ]
+    .into_iter()
+    .collect();
+    assert_eq!(high_risk, expected_high_risk, "high-risk tools");
+}
+
+#[test]
+fn unknown_tools_and_high_risk_tools_fail_closed_to_pause() {
+    for name in [
+        "not_a_builtin_tool",
+        "",
+        "mcp__server__tool",
+        super::CALL_MCP_TOOL,
+        super::HANDOFF_TO_BOT,
+        super::AUTOMATION_RUN,
+        super::AUTOMATION_DELETE,
+        REQUEST_CONTROL,
+        SCREEN_ACT,
+        super::APP_ACT,
+        super::BROWSER_ACT,
+        super::APP_TYPE_SECRET,
+        "app_click",
+        super::SPACE_DELETE_BOT,
+        super::SPACE_INSTALL_MCP_URL,
+    ] {
+        assert_eq!(
+            restart_safety(name),
+            RestartSafety::HighRiskPause,
+            "{name} pauses on restart"
+        );
+    }
+    assert_eq!(restart_safety(APP_WINDOWS), RestartSafety::ReadOnly);
+    assert_eq!(restart_safety(READ_FILE), RestartSafety::ReadOnly);
+    assert_eq!(restart_safety(SHELL), RestartSafety::InspectableMutating);
+    assert_eq!(
+        restart_safety(super::REMEMBER),
+        RestartSafety::RecordHandled
+    );
+    assert_eq!(
+        restart_safety(DELETE_CREDENTIAL),
+        RestartSafety::RecordHandled
+    );
+}
+
+#[test]
+fn every_space_management_read_is_read_only() {
+    for name in super::SPACE_MANAGEMENT_NAMES {
+        if is_space_management_read(name) {
+            assert_eq!(
+                restart_safety(name),
+                RestartSafety::ReadOnly,
+                "{name} is a read-only Space management tool"
+            );
+        }
+    }
+    let reads: Vec<&str> = super::SPACE_MANAGEMENT_NAMES
+        .into_iter()
+        .filter(|name| is_space_management_read(name))
+        .collect();
+    assert_eq!(
+        reads.len(),
+        10,
+        "all ten Space management reads are covered"
+    );
 }
 
 #[test]

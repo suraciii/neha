@@ -3561,3 +3561,155 @@ describe("own quote source reads", () => {
     expect(fixture.chatState.messages.map((row) => row.id)).not.toContain("m-other-chat");
   });
 });
+
+describe("the runtime's restart-closed actions", () => {
+  const marker = "[Service restarted — action result unknown]";
+
+  function activeChat(): Chat {
+    return {
+      id: "h1",
+      owner: "u1",
+      bot: "b1",
+      status: "working",
+      active_run: "r1",
+      plan: null,
+    } as unknown as Chat;
+  }
+
+  it("keeps the restart marker when a live action finishes unknown", async () => {
+    const chat = activeChat();
+    const fixture = runtime({
+      state: {
+        chats: [chat],
+        activeChat: chat,
+        runs: { h1: { active: {}, last: null } },
+      },
+    });
+    await fixture.value.selectChat(chat);
+    flush();
+    fixture
+      .record()
+      .handleRecordEvent(event("neha.run.started", { run: "r1", chat: "h1", bot: "b1" }, "5"));
+    flush();
+    fixture.record().handleRecordEvent(
+      event(
+        "neha.action.started",
+        {
+          run: "r1",
+          step: 1,
+          action: "a1",
+          tool: "shell",
+          arguments: { command: "sleep 10" },
+        },
+        "6",
+      ),
+    );
+    flush();
+    fixture.record().handleRecordEvent(
+      event(
+        "neha.action.finished",
+        {
+          run: "r1",
+          step: 1,
+          action: "a1",
+          tool: "shell",
+          status: "unknown",
+          output: "",
+          truncated: false,
+          omitted_bytes: 0,
+          error: marker,
+          image: null,
+        },
+        "7",
+      ),
+    );
+    flush();
+    expect(
+      fixture.value.shownActivity()?.actions.find((action) => action.action === "a1"),
+    ).toMatchObject({ status: "unknown", error: marker });
+  });
+
+  it("merges a restart-closed run_show snapshot over the live running action", async () => {
+    const chat = activeChat();
+    const options = {
+      state: {
+        chats: [chat],
+        activeChat: chat,
+        runs: { h1: { active: {}, last: null } },
+      },
+      runShow: undefined as RunView | undefined,
+    };
+    const fixture = runtime(options);
+    await fixture.value.selectChat(chat);
+    flush();
+    fixture
+      .record()
+      .handleRecordEvent(event("neha.run.started", { run: "r1", chat: "h1", bot: "b1" }, "5"));
+    flush();
+    fixture.record().handleRecordEvent(
+      event(
+        "neha.action.started",
+        {
+          run: "r1",
+          step: 1,
+          action: "a1",
+          tool: "shell",
+          arguments: { command: "sleep 10" },
+        },
+        "6",
+      ),
+    );
+    flush();
+    expect(
+      fixture.value.shownActivity()?.actions.find((action) => action.action === "a1")?.status,
+    ).toBe("running");
+
+    options.runShow = {
+      id: "r1",
+      chat: "h1",
+      bot: "b1",
+      acting: "u1",
+      command: "c1",
+      origin: "user",
+      quiet: false,
+      message: "m1",
+      delivered: true,
+      seq: "1",
+      status: "running",
+      reply: null,
+      usage: null,
+      usage_seq: "1",
+      error: null,
+      approval: null,
+      vault_request: null,
+      question: null,
+      cwd: null,
+      once_grant: null,
+      steps: [],
+      actions: [
+        {
+          id: "a1",
+          step: 1,
+          tool: "shell",
+          status: "unknown",
+          arguments: { command: "sleep 10" },
+          output: "",
+          truncated: false,
+          omitted_bytes: 0,
+          error: marker,
+          image: null,
+        },
+      ],
+      plan: [],
+    } as unknown as RunView;
+    await fixture.value.refreshConversation();
+    await vi.waitFor(() =>
+      expect(
+        fixture.value.shownActivity()?.actions.find((action) => action.action === "a1")?.status,
+      ).toBe("unknown"),
+    );
+    expect(
+      fixture.value.shownActivity()?.actions.find((action) => action.action === "a1")?.error,
+    ).toBe(marker);
+  });
+});

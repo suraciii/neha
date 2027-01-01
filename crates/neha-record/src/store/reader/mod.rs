@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use neha::id::Id;
 use neha::seq::Seq;
+use neha::time::Timestamp;
 
 use super::{
     DigestWatermark, EventPage, FileSearchMatch, LatestNonSelfMessage, PageLibraryRows,
@@ -22,6 +23,22 @@ pub struct StoreReader {
 }
 
 impl StoreReader {
+    /// Returns how many distinct startup restart-recovery boots closed at
+    /// least one action at or after `since`.
+    ///
+    /// The count reads the idempotency receipts of the startup closure
+    /// commands (`recover.restart:<boot_id>:...`), so one restart that closes
+    /// several Runs counts once and the number survives process restarts.
+    pub async fn recent_restart_recovery_boot_count(
+        &self,
+        since: Timestamp,
+    ) -> Result<u64, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::RecentRestartRecoveryBootCount { since })
+            .await?
+            .restart_recovery_boot_count()
+    }
+
     /// Reads a bounded page after a cursor.
     pub async fn events_from(&self, cursor: Seq, limit: usize) -> Result<EventPage, StoreError> {
         self.backend.events_from(cursor, limit).await
@@ -453,6 +470,28 @@ impl StoreReader {
             .projection_read(read::ReadRequest::LatestThreadRun { chat, thread })
             .await?
             .run()
+    }
+
+    /// Returns whether another top-level Run in the same Thread succeeded
+    /// after `run` was queued or after its last recorded activity.
+    pub async fn thread_has_newer_succeeded_run(
+        &self,
+        chat: Id,
+        thread: Id,
+        run: Id,
+        seq: Seq,
+        finished_at: Timestamp,
+    ) -> Result<bool, StoreError> {
+        self.backend
+            .projection_read(read::ReadRequest::ThreadHasNewerSucceededRun {
+                chat,
+                thread,
+                run,
+                seq,
+                finished_at,
+            })
+            .await?
+            .thread_has_newer_succeeded_run()
     }
 
     /// Reads only the identity, Thread anchor, and status used by Hot gates.

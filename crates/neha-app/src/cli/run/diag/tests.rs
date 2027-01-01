@@ -147,6 +147,34 @@ fn unfinished_action_flags_only_terminal_runs() {
     let done_action = trace_action("shell", ActionStatus::Succeeded);
     let done = trace_step(1, vec![done_action], None);
     assert!(unfinished_actions(&failed, &[done]).is_empty());
+
+    // Restart-closed Unknown actions are expected history on a succeeded Run,
+    // but an in-progress marker or an ordinary Unknown still flags.
+    let succeeded_run = run_item(RunStatus::Succeeded);
+    let mut tier1 = trace_action("read_file", ActionStatus::Unknown);
+    tier1.error = Some(RESTART_UNKNOWN_TIER1_MARKER.to_owned());
+    let mut tier2 = trace_action("shell", ActionStatus::Unknown);
+    tier2.error = Some(format!("{RESTART_UNKNOWN_TIER2_MARKER}\nprotocol"));
+    let closed = trace_step(1, vec![tier1, tier2], None);
+    assert!(unfinished_actions(&succeeded_run, &[closed]).is_empty());
+
+    let mut still_running = trace_action("shell", ActionStatus::Unknown);
+    still_running.in_progress = Some(true);
+    still_running.error = Some(RESTART_UNKNOWN_TIER2_MARKER.to_owned());
+    let mut ordinary = trace_action("shell", ActionStatus::Unknown);
+    ordinary.error = Some("the Computer went offline".to_owned());
+    let flagged = trace_step(1, vec![still_running, ordinary], None);
+    assert_eq!(unfinished_actions(&succeeded_run, &[flagged]).len(), 2);
+
+    // The marker on a server-bound tool is not a Space restart closure.
+    let mut server_marker = trace_action("mcp__server__tool", ActionStatus::Unknown);
+    server_marker.server = Some(Id::new());
+    server_marker.error = Some(RESTART_UNKNOWN_TIER2_MARKER.to_owned());
+    let server_flagged = trace_step(1, vec![server_marker], None);
+    assert_eq!(
+        unfinished_actions(&succeeded_run, &[server_flagged]).len(),
+        1
+    );
 }
 
 #[test]
@@ -246,6 +274,9 @@ fn repeated_tool_errors_count_consecutive_failures_per_tool() {
     let mut open = trace_action("shell", ActionStatus::Unknown);
     open.in_progress = Some(true);
     assert!(errors(vec![failed("shell"), open]).is_empty());
+    let mut closed = trace_action("shell", ActionStatus::Unknown);
+    closed.error = Some(RESTART_UNKNOWN_TIER2_MARKER.to_owned());
+    assert!(errors(vec![closed.clone(), closed.clone(), closed]).is_empty());
 }
 
 #[test]
