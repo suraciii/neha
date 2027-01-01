@@ -234,6 +234,24 @@ impl DeploymentRuntime {
                     .map_err(HostingError::from)
             })
             .await?;
+            background_step("stale cluster node cleanup", async {
+                let removed = self
+                    .cp
+                    .maintenance()
+                    .prune_stale_cluster_nodes()
+                    .await
+                    .map_err(HostingError::from)?;
+                if removed > 0 {
+                    tracing::info!(
+                        target: "neha::hosting",
+                        event = "hosting.cluster_nodes.pruned",
+                        removed,
+                        "removed stale Cluster membership rows"
+                    );
+                }
+                Ok(())
+            })
+            .await?;
             self.reconcile_drifted_space_directories().await;
             ran = true;
         }
