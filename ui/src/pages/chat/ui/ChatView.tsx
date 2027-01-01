@@ -319,7 +319,9 @@ export default function ChatView(props: ChatViewProps) {
     ({ group, retiring }) => {
       if (group || retiring) {
         releaseDmReadWidthLayout(dmLayoutToken);
-        if (group) clearDmReadWidthLayout();
+        // A retiring Group is only passing through during the handoff window:
+        // clearing here would wipe the token a private Chat just reclaimed.
+        if (group && !retiring) clearDmReadWidthLayout();
         return;
       }
       claimDmReadWidthLayout(dmLayoutToken);
@@ -2237,7 +2239,7 @@ export default function ChatView(props: ChatViewProps) {
         inlineReturns={!ports.chrome.mobile()}
         streamId={!ports.team.group() ? dmFlowId : undefined}
         onWidthMetrics={(metrics) => {
-          if (ports.team.group() || ports.chrome.retiring() === true) return;
+          if (ports.team.group() || untrack(() => ports.chrome.retiring()) === true) return;
           reportDmReadWidthLayout(metrics, dmLayoutToken);
         }}
       />

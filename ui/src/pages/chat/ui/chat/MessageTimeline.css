@@ -1300,10 +1300,9 @@
 
   /* -------------------------------------------------------- group stream --- */
 
-  /* The Group's main Stream reads a little wider than a one-to-one Chat, and
-     each Message names its real author beside a 32px portrait. A Thread keeps
-     its own 100% measure; the one-to-one Chat starts at 640px and follows the
-     private-chat reading column on desktop. */
+  /* The Group's main Stream uses its own reading column and names each
+     Message's real author beside a 32px portrait. A Thread keeps its own 100%
+     measure. */
 
   .chat.chat--group {
     --chat-read: 720px;
@@ -2880,10 +2879,10 @@
 @layer pages {
   /* ------------------------------------------------- one-to-one reading --- */
 
-  /* The one-to-one Chat starts at one 640px column; on desktop it follows the
-     private-chat reading column so the stream, its rows, and the composer
-     share the same edges. The compound selector keeps the override above the
-     base `.chat` tokens regardless of stylesheet load order. */
+  /* The one-to-one Chat starts at its 640px column and follows the desktop
+     reading column so the stream, its rows, and the composer share the same
+     edges. The compound selector keeps the override above the base `.chat`
+     tokens regardless of stylesheet load order. */
   .chat.chat--single {
     --chat-read: 640px;
   }

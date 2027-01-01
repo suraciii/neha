@@ -924,13 +924,15 @@ export default function MessageTimeline(props: MessageTimelineProps) {
       stream: streamElement(),
       thread: props.view.thread !== undefined,
       group: chat.team.group() != null,
+      retiring: chat.chrome.retiring() === true,
     }),
-    ({ stream, thread, group }) => {
+    ({ stream, thread, group, retiring }) => {
       if (!stream || thread || typeof ResizeObserver !== "function") return;
       // A Group keeps the existing flow-width measurement only; the private
       // stream also measures its conversation pane and reports both to the
-      // width controls.
-      const privateFlow = !group && typeof props.onWidthMetrics === "function";
+      // width controls. Re-run when a retiring private Chat becomes active
+      // again so it reports its unchanged geometry after reclaiming the token.
+      const privateFlow = !group && !retiring && typeof props.onWidthMetrics === "function";
       const conversation = privateFlow ? stream.closest<HTMLElement>(".chat__conversation") : null;
       let measuredPane =
         conversation && conversation.clientWidth > 0 ? conversation.clientWidth : 0;

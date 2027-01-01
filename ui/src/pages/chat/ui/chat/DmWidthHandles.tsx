@@ -41,6 +41,7 @@ type ActiveMode = "hover" | "drag" | "keyboard";
 interface DragState {
   pointerId: number;
   edge: Edge;
+  element: HTMLElement;
   direction: 1 | -1;
   startL: number;
   originX: number;
@@ -106,8 +107,10 @@ export default function DmWidthHandles(props: DmWidthHandlesProps) {
     narrow()
       ? Math.min(bounds().flowWidth, DM_READ_WIDTH_MIN)
       : resolveDmReadWidth(bounds(), customValue());
-  const handlesEnabled = () =>
+  const [blockedSurface, setBlockedSurface] = createSignal(false);
+  const renderHandles = () =>
     props.active() && dmWidthHandlesAvailable(bounds(), narrow(), finePointer());
+  const handlesEnabled = () => renderHandles() && !blockedSurface();
 
   const [hoverEdge, setHoverEdge] = createSignal<Edge | null>(null);
   const [focusMode, setFocusMode] = createSignal(false);
@@ -160,6 +163,7 @@ export default function DmWidthHandles(props: DmWidthHandlesProps) {
   let suppressFocusTimer: number | null = null;
   let suppressPointerSequence = false;
   let announcementToken = 0;
+  let recentHandlePresses: Array<{ edge: Edge; valid: boolean }> = [];
   const wheelBound = new WeakSet<HTMLElement>();
 
   function environment(includePreview: boolean): HandleEnvironment {
@@ -208,11 +212,27 @@ export default function DmWidthHandles(props: DmWidthHandlesProps) {
     else clearAnnouncement();
   }
 
-  function overlayOpen(): boolean {
+  function blockingSurfaceOpen(): boolean {
     return (
       typeof document !== "undefined" &&
-      document.querySelector(".popover:not(.tooltip-popover)") !== null
+      document.querySelector(
+        ".popover:not(.tooltip-popover), .app-card--fullscreen, .widget-card--expanded",
+      ) !== null
     );
+  }
+
+  function recordHandlePress(edge: Edge, valid: boolean): void {
+    recentHandlePresses.push({ edge, valid });
+    if (recentHandlePresses.length > 2) recentHandlePresses.shift();
+  }
+
+  function focusIsVisible(element: HTMLElement | undefined): boolean | null {
+    if (!element) return null;
+    try {
+      return typeof element.matches === "function" ? element.matches(":focus-visible") : null;
+    } catch {
+      return null;
+    }
   }
 
   function publishWidth(
@@ -495,17 +515,18 @@ export default function DmWidthHandles(props: DmWidthHandlesProps) {
       cancelFrame(current.frame);
       current.frame = null;
     }
+    const allowSave = save && event !== undefined && handlesEnabled() && !blockingSurfaceOpen();
     let finalValue: number | null = null;
-    if (save && event) {
+    if (allowSave && event) {
       current.latestX = event.clientX;
       current.latestY = localY(event);
       finalValue = advanceDragState(current) ?? current.startL;
     }
     const anchor = dragAnchor;
-    const edge = current.edge;
     const pointerId = current.pointerId;
     const moved = current.moved;
     const startL = current.startL;
+    const element = current.element;
     drag = null;
     setDragUi(null);
     setHoverEdge(null);
@@ -517,16 +538,15 @@ export default function DmWidthHandles(props: DmWidthHandlesProps) {
     suppressFocus = false;
     document.body.classList.remove("dm-width-dragging");
     attachDragScroll(null);
-    const el = edge === "left" ? leftEl : rightEl;
-    if (el) {
+    if (element) {
       try {
-        if (el.hasPointerCapture?.(pointerId)) el.releasePointerCapture(pointerId);
+        element.releasePointerCapture?.(pointerId);
       } catch {
         // The handle may already be gone.
       }
     }
     dragAnchor = null;
-    if (save && moved && finalValue !== null && finalValue !== startL) {
+    if (allowSave && moved && finalValue !== null && finalValue !== startL) {
       const result = commitDmReadWidth(finalValue);
       publishCommittedValue(finalValue, env);
       restoreAnchor(env.stream, anchor);
@@ -544,8 +564,13 @@ export default function DmWidthHandles(props: DmWidthHandlesProps) {
   }
 
   function onHandlePointerDown(edge: Edge, event: PointerEvent): void {
-    if (drag !== null || !handlesEnabled()) return;
-    if (overlayOpen() || suppressPointerSequence) {
+    if (drag !== null || !handlesEnabled()) {
+      recordHandlePress(edge, false);
+      if (blockingSurfaceOpen() || suppressPointerSequence) setHoverEdge(null);
+      return;
+    }
+    if (blockingSurfaceOpen() || suppressPointerSequence) {
+      recordHandlePress(edge, false);
       setHoverEdge(null);
       return;
     }
@@ -559,7 +584,10 @@ export default function DmWidthHandles(props: DmWidthHandlesProps) {
         suppressFocus = false;
       }, 0);
     }
-    if (event.button !== 0 || !event.isPrimary || event.pointerType === "touch") return;
+    if (event.button !== 0 || !event.isPrimary || event.pointerType === "touch") {
+      recordHandlePress(edge, false);
+      return;
+    }
     event.preventDefault();
     setFocusMode(false);
     clearAnnouncement();
@@ -568,6 +596,7 @@ export default function DmWidthHandles(props: DmWidthHandlesProps) {
       try {
         el.setPointerCapture(event.pointerId);
       } catch {
+        recordHandlePress(edge, false);
         return;
       }
     }
@@ -579,6 +608,7 @@ export default function DmWidthHandles(props: DmWidthHandlesProps) {
     drag = {
       pointerId: event.pointerId,
       edge,
+      element: el,
       direction: edge === "right" ? 1 : -1,
       startL: env.narrow
         ? Math.min(env.bounds.flowWidth, DM_READ_WIDTH_MIN)
@@ -590,6 +620,7 @@ export default function DmWidthHandles(props: DmWidthHandlesProps) {
       frame: null,
     };
     setDragUi({ edge, moved: false });
+    recordHandlePress(edge, true);
     document.body.classList.add("dm-width-dragging");
     setGripY(edge, y);
   }
@@ -597,6 +628,10 @@ export default function DmWidthHandles(props: DmWidthHandlesProps) {
   function onHandlePointerMove(edge: Edge, event: PointerEvent): void {
     if (drag !== null) {
       if (event.pointerId !== drag.pointerId) return;
+      if (!handlesEnabled() || blockingSurfaceOpen()) {
+        stopDrag(false, undefined, environment(true));
+        return;
+      }
       drag.latestX = event.clientX;
       drag.latestY = localY(event);
       if (drag.frame === null) drag.frame = requestFrame(advanceDrag);
@@ -605,12 +640,13 @@ export default function DmWidthHandles(props: DmWidthHandlesProps) {
     if (
       !handlesEnabled() ||
       focusMode() ||
-      overlayOpen() ||
+      blockingSurfaceOpen() ||
       suppressPointerSequence ||
       event.buttons !== 0 ||
       event.pointerType === "touch"
     ) {
-      if ((overlayOpen() || suppressPointerSequence) && hoverEdge() !== null) setHoverEdge(null);
+      if ((blockingSurfaceOpen() || suppressPointerSequence) && hoverEdge() !== null)
+        setHoverEdge(null);
       return;
     }
     const y = localY(event);
@@ -620,6 +656,10 @@ export default function DmWidthHandles(props: DmWidthHandlesProps) {
 
   function onHandlePointerUp(event: PointerEvent): void {
     if (!drag || event.pointerId !== drag.pointerId) return;
+    if (!handlesEnabled() || blockingSurfaceOpen()) {
+      stopDrag(false, event, environment(true));
+      return;
+    }
     stopDrag(true, event, environment(true));
   }
 
@@ -639,13 +679,25 @@ export default function DmWidthHandles(props: DmWidthHandlesProps) {
   }
 
   function onHandleDoubleClick(event: MouseEvent): void {
+    const edge: Edge = event.currentTarget === leftEl ? "left" : "right";
+    const presses = recentHandlePresses;
+    recentHandlePresses = [];
+    const last = presses.at(-1);
+    const previous = presses.at(-2);
+    const validDoubleClick =
+      last?.valid === true &&
+      previous?.valid === true &&
+      last.edge === edge &&
+      previous.edge === edge;
     const env = environment(true);
     if (
       event.button !== 0 ||
       drag !== null ||
-      overlayOpen() ||
+      !handlesEnabled() ||
+      blockingSurfaceOpen() ||
       suppressPointerSequence ||
-      env.pref === null
+      env.pref === null ||
+      !validDoubleClick
     )
       return;
     const anchor = rememberAnchor(env.stream);
@@ -657,7 +709,7 @@ export default function DmWidthHandles(props: DmWidthHandlesProps) {
 
   function onHandleWheel(event: WheelEvent): void {
     if (event.ctrlKey || event.metaKey || event.deltaY === 0) return;
-    if (overlayOpen() || suppressPointerSequence) return;
+    if (!handlesEnabled() || blockingSurfaceOpen() || suppressPointerSequence) return;
     const stream = props.stream();
     if (!stream) return;
     event.preventDefault();
@@ -678,8 +730,15 @@ export default function DmWidthHandles(props: DmWidthHandlesProps) {
   }
 
   function onHandleFocus(): void {
-    if (suppressFocus || suppressPointerSequence) {
+    if (
+      suppressFocus ||
+      suppressPointerSequence ||
+      blockingSurfaceOpen() ||
+      !handlesEnabled() ||
+      focusIsVisible(rightEl) === false
+    ) {
       suppressFocus = false;
+      setFocusMode(false);
       return;
     }
     if (drag) return;
@@ -695,7 +754,16 @@ export default function DmWidthHandles(props: DmWidthHandlesProps) {
   }
 
   function onHandleKeyDown(event: KeyboardEvent): void {
-    if (event.ctrlKey || event.metaKey || event.altKey || event.isComposing || drag !== null) {
+    if (
+      event.ctrlKey ||
+      event.metaKey ||
+      event.altKey ||
+      event.isComposing ||
+      drag !== null ||
+      !handlesEnabled() ||
+      blockingSurfaceOpen() ||
+      suppressPointerSequence
+    ) {
       return;
     }
     const env = environment(true);
@@ -749,26 +817,45 @@ export default function DmWidthHandles(props: DmWidthHandlesProps) {
 
   onSettled(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape" || drag === null) return;
+      if (event.key !== "Escape" || drag === null || blockingSurfaceOpen() || !handlesEnabled())
+        return;
       event.preventDefault();
       event.stopImmediatePropagation();
       cancelDrag(environment(true));
     };
-    const onBlur = () => cancelDrag(environment(true));
+    const onBlur = () => {
+      cancelDrag(environment(true));
+      suppressPointerSequence = false;
+    };
     const onDocumentPointerDown = () => {
-      if (!overlayOpen()) return;
+      if (!blockingSurfaceOpen()) {
+        suppressPointerSequence = false;
+        return;
+      }
       suppressPointerSequence = true;
       setHoverEdge(null);
     };
     const onDocumentPointerEnd = () => {
       suppressPointerSequence = false;
+      setBlockedSurface(blockingSurfaceOpen());
     };
     document.addEventListener("keydown", onKeyDown, true);
     document.addEventListener("pointerdown", onDocumentPointerDown, true);
     document.addEventListener("pointerup", onDocumentPointerEnd, true);
     document.addEventListener("pointercancel", onDocumentPointerEnd, true);
     window.addEventListener("blur", onBlur);
+    const syncBlockedSurface = () => setBlockedSurface(blockingSurfaceOpen());
+    syncBlockedSurface();
+    const observer =
+      typeof MutationObserver === "function" ? new MutationObserver(syncBlockedSurface) : null;
+    observer?.observe(document.documentElement, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ["class"],
+    });
     return () => {
+      observer?.disconnect();
       document.removeEventListener("keydown", onKeyDown, true);
       document.removeEventListener("pointerdown", onDocumentPointerDown, true);
       document.removeEventListener("pointerup", onDocumentPointerEnd, true);
@@ -778,12 +865,13 @@ export default function DmWidthHandles(props: DmWidthHandlesProps) {
   });
 
   onCleanup(() => {
+    announcementToken += 1;
     if (drag) {
       const current = drag;
       if (current.frame !== null) cancelFrame(current.frame);
-      const el = current.edge === "left" ? leftEl : rightEl;
+      const el = current.element;
       try {
-        if (el?.hasPointerCapture?.(current.pointerId)) el.releasePointerCapture(current.pointerId);
+        el.releasePointerCapture?.(current.pointerId);
       } catch {
         // The handle may already be gone.
       }
@@ -798,6 +886,7 @@ export default function DmWidthHandles(props: DmWidthHandlesProps) {
     }
     suppressFocus = false;
     suppressPointerSequence = false;
+    recentHandlePresses = [];
     if (leftEl) leftEl.removeEventListener("wheel", onHandleWheel);
     if (rightEl) rightEl.removeEventListener("wheel", onHandleWheel);
     if (lastView) {
@@ -814,7 +903,7 @@ export default function DmWidthHandles(props: DmWidthHandlesProps) {
 
   return (
     <>
-      <Show when={handlesEnabled()}>
+      <Show when={renderHandles()}>
         <div
           class="chat__width-handle"
           data-edge="left"

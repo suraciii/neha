@@ -3,7 +3,7 @@
 // The width belongs to this browser profile, not to a Bot, Account, or Space,
 // so it lives under its own localStorage key instead of the shell's pane-width
 // document (whose writers merge only their own whitelisted fields).
-import { createSignal } from "solid-js";
+import { createSignal, untrack } from "solid-js";
 
 export const DM_READ_WIDTH_STORAGE_KEY = "neha.dm-read-width.v1";
 export const DM_READ_WIDTH_MIN = 640;
@@ -272,7 +272,7 @@ export function reportDmReadWidthLayout(metrics: DmReadWidthLayout, token?: symb
     0,
     Math.floor(Number.isFinite(metrics.flowWidth) ? metrics.flowWidth : 0),
   );
-  const current = layoutSignal();
+  const current = untrack(layoutSignal);
   if (current.paneWidth === paneWidth && current.flowWidth === flowWidth) return;
   setLayoutSignal({ paneWidth, flowWidth });
 }

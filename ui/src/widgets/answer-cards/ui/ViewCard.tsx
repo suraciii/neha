@@ -353,11 +353,11 @@ function compactDetailValueFits(value: string): boolean {
   const trimmed = value.trim();
   if (trimmed === "" || trimmed.includes("\n")) return false;
   if (detailTextWeight(trimmed) > 22) return false;
-  // Money, percentages, counts, and other comparable numeric values keep the
-  // aligned value column instead of moving beside the label.
-  const numeric =
-    /^[+\-−±]?\s*[$€£¥￥]?\s*\d[\d,.\s]*(?:%|°[CF]?|(?:[A-Za-z]+(?:\s+[A-Za-z]+){0,2}))?(?:\s*\/\s*[+\-−±]?\s*[$€£¥￥]?\s*\d[\d,.\s]*(?:%|°[CF]?|(?:[A-Za-z]+(?:\s+[A-Za-z]+){0,2}))?)?$/u;
-  return !numeric.test(trimmed);
+  // Any value carrying a number or a currency/percent/measure symbol is a
+  // quantity, not a short label. Keep every script, full-width form, and
+  // compound unit (for example "4,200 元", "18.4％", "500 MB/s") in the
+  // aligned value column instead of trying to enumerate units.
+  return !/[\p{N}\p{Sc}%‰°℃℉]/u.test(trimmed);
 }
 
 function CardDetailRow(props: { node: Extract<ViewCardNode, { kind: "detail" }> }) {
