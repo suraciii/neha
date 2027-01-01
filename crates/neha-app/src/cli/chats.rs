@@ -2989,6 +2989,7 @@ mod tests {
         use neha::time::Timestamp;
 
         let message = MessageView {
+            task_status: None,
             id: Id::new(),
             chat: Id::new(),
             author: Author::Bot(Id::new()),
@@ -3045,6 +3046,7 @@ mod tests {
         use neha::time::Timestamp;
 
         neha_record::state::MessageView {
+            task_status: None,
             id: Id::new(),
             chat: Id::new(),
             author: Author::Bot(Id::new()),

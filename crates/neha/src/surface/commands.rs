@@ -25,8 +25,8 @@ use super::{
     ModelOverrideField, ModelSet, ModelSetEnabled, ProviderAdd, ProviderConnect, ProviderEdit,
     ProviderPreview, ProviderProtocol, ProviderTest, RunItemDetail, RunList, RunTrace, Search,
     SkillAdd, SkillDraftConfirm, SkillDraftDismiss, SkillDraftShow, SkillSaveUndo, SkillUpdate,
-    SpaceQuotaDefaultSet, SpaceQuotaMemberSet, StoredWebSearchConfig, UsageSummaryRequest,
-    VaultSecret, VaultSet, VaultSubmission, VaultUpdate,
+    SpaceQuotaDefaultSet, SpaceQuotaMemberSet, StoredWebSearchConfig, TaskStatusThreadTarget,
+    UsageSummaryRequest, VaultSecret, VaultSet, VaultSubmission, VaultUpdate,
 };
 
 /// Which archived Tasks or Threads a list read returns.
@@ -702,6 +702,17 @@ pub enum CommandCall {
     TaskShow {
         /// The Task.
         task: Id,
+    },
+    /// Reads live Task Status hydration for up to 40 Tasks and 40 Threads.
+    TaskStatusRefresh {
+        /// Task targets to hydrate.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        tasks: Option<Vec<Id>>,
+        /// Thread targets to hydrate.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[ts(optional)]
+        threads: Option<Vec<TaskStatusThreadTarget>>,
     },
     /// Cancels one Task.
     TaskCancel {

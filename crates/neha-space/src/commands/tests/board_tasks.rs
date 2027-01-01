@@ -222,8 +222,68 @@ impl TaskSpace {
         call: &str,
         tasks: Vec<PlannedTask>,
     ) -> Result<(Value, Vec<Id>), crate::error::ApiError> {
-        crate::commands::plan_from_bot(self.write(), self.board_run(run), self.group, call, tasks)
-            .await
+        let action = Id::from_deterministic(
+            0,
+            &[
+                b"task-plan-test-action:",
+                run.as_uuid().as_bytes(),
+                call.as_bytes(),
+            ],
+        );
+        crate::commands::plan_from_bot(
+            self.write(),
+            self.board_run(run),
+            self.group,
+            call,
+            action,
+            None,
+            tasks,
+        )
+        .await
+    }
+
+    async fn plan_titled(
+        &self,
+        run: Id,
+        call: &str,
+        title: Option<&str>,
+        tasks: Vec<PlannedTask>,
+    ) -> Result<(Value, Vec<Id>), crate::error::ApiError> {
+        let action = Id::from_deterministic(
+            0,
+            &[
+                b"task-plan-test-action:",
+                run.as_uuid().as_bytes(),
+                call.as_bytes(),
+            ],
+        );
+        crate::commands::plan_from_bot(
+            self.write(),
+            self.board_run(run),
+            self.group,
+            call,
+            action,
+            title.map(str::to_owned),
+            tasks,
+        )
+        .await
+    }
+
+    async fn messages(&self, container: Id) -> Vec<Value> {
+        self.user(CommandCall::ConversationRead {
+            conversation: container,
+            from: None,
+            thread: None,
+            before_seq: None,
+            limit: None,
+            roots_only: false,
+            message: None,
+        })
+        .await
+        .unwrap()["messages"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
     }
 
     async fn tasks(&self, container: Id) -> Vec<TaskView> {
@@ -5397,4 +5457,201 @@ mod honest_lifecycle {
             "complete_from_bot checks ownership before disclosing archive state"
         );
     }
+}
+
+#[tokio::test]
+async fn a_task_plan_posts_one_list_card_and_replay_does_not_duplicate_it() {
+    let scope = TaskSpace::open().await;
+    let run = scope.run_in(scope.group).await;
+    let helper = Some(scope.helper);
+    let tasks = vec![planned("a", &[], helper), planned("b", &["a"], helper)];
+    let (created, _) = scope
+        .plan_titled(run, "plan-card", Some("Launch plan"), tasks.clone())
+        .await
+        .unwrap();
+    assert_eq!(created["card_presented"], json!(true));
+    assert!(
+        created["note"]
+            .as_str()
+            .is_some_and(|note| note.contains("do not repeat"))
+    );
+
+    let cards = || async {
+        scope
+            .messages(scope.group)
+            .await
+            .into_iter()
+            .filter(|message| message["card"]["kind"] == json!("task_list"))
+            .collect::<Vec<_>>()
+    };
+    let posted = cards().await;
+    assert_eq!(posted.len(), 1);
+    assert_eq!(posted[0]["card"]["input"]["title"], json!("Launch plan"));
+    assert_eq!(posted[0]["card"]["input"]["preserve_order"], json!(true));
+    let items = posted[0]["card"]["input"]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0]["kind"], json!("task"));
+    assert_eq!(items[0]["title"], json!("Do a"));
+    assert_eq!(items[1]["title"], json!("Do b"));
+    let hydration = posted[0]["task_status"]["items"].as_array().unwrap();
+    assert_eq!(hydration.len(), 2);
+    assert_eq!(hydration[0]["title"], json!("Do a"));
+    assert_eq!(hydration[0]["group_name"], json!("Launch"));
+
+    let (replayed, _) = scope
+        .plan_titled(run, "plan-card", Some("Launch plan"), tasks)
+        .await
+        .unwrap();
+    assert_eq!(replayed, created);
+    assert_eq!(cards().await.len(), 1);
+}
+
+#[tokio::test]
+async fn a_task_plan_replay_with_a_new_action_keeps_one_list_card() {
+    let scope = TaskSpace::open().await;
+    let run = scope.run_in(scope.group).await;
+    let helper = Some(scope.helper);
+    let tasks = vec![planned("a", &[], helper), planned("b", &["a"], helper)];
+    let (first, _) = crate::commands::plan_from_bot(
+        scope.write(),
+        scope.board_run(run),
+        scope.group,
+        "plan-same-call",
+        Id::new(),
+        Some("Launch plan".to_owned()),
+        tasks.clone(),
+    )
+    .await
+    .unwrap();
+    let (second, _) = crate::commands::plan_from_bot(
+        scope.write(),
+        scope.board_run(run),
+        scope.group,
+        "plan-same-call",
+        Id::new(),
+        Some("Launch plan".to_owned()),
+        tasks,
+    )
+    .await
+    .unwrap();
+    assert_eq!(first, second);
+    let list_cards = scope
+        .messages(scope.group)
+        .await
+        .into_iter()
+        .filter(|message| message["card"]["kind"] == json!("task_list"))
+        .count();
+    assert_eq!(
+        list_cards, 1,
+        "a replay of the same (run, call) with a new action must not post a second list card"
+    );
+}
+
+#[tokio::test]
+async fn a_subagent_task_plan_creates_tasks_without_posting_a_list_card() {
+    let scope = TaskSpace::open().await;
+    let root = scope.root(scope.group, "Plan the launch").await;
+    let (parent, child, subagent) = (Id::new(), Id::new(), Id::new());
+    let bot = scope.scout;
+    let owner = scope.owner.id;
+    let group = scope.group;
+    scope
+        .space
+        .record(
+            Id::new(),
+            "subagent-plan-run",
+            vec![
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({"run": parent, "chat": group, "bot": bot, "command": parent,
+                           "message": root, "settles_command": false, "origin": "user"}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({"run": parent, "chat": group, "bot": bot, "command": parent,
+                           "message": root}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunQueued,
+                    Author::Bot(bot),
+                    json!({"run": child, "chat": group, "bot": bot, "command": child,
+                           "message": root, "settles_command": false, "origin": "subagent",
+                           "subagent_parent": parent, "subagent": subagent,
+                           "subagent_title": "Worker"}),
+                )
+                .acting(owner),
+                EventDraft::new(
+                    EventKind::RunStarted,
+                    Author::Bot(bot),
+                    json!({"run": child, "chat": group, "bot": bot, "command": child,
+                           "message": root, "subagent": subagent}),
+                )
+                .acting(owner),
+            ],
+            json!({}),
+        )
+        .await;
+    let helper = Some(scope.helper);
+    let tasks = vec![planned("a", &[], helper), planned("b", &["a"], helper)];
+    let (created, _) = scope
+        .plan_titled(child, "plan-subagent", None, tasks)
+        .await
+        .unwrap();
+    assert!(created.get("card_presented").is_none());
+    assert!(created.get("note").is_none());
+    let list_cards = scope
+        .messages(group)
+        .await
+        .into_iter()
+        .filter(|message| message["card"]["kind"] == json!("task_list"))
+        .count();
+    assert_eq!(list_cards, 0);
+}
+
+#[tokio::test]
+async fn a_task_plan_falls_back_to_a_bilingual_title_and_truncates_at_twenty() {
+    let scope = TaskSpace::open().await;
+    let run = scope.run_in(scope.group).await;
+    let helper = Some(scope.helper);
+    let many: Vec<PlannedTask> = (0..25)
+        .map(|index| planned(&format!("step-{index}"), &[], helper))
+        .collect();
+    let (created, _) = scope
+        .plan_titled(run, "plan-truncated", None, many)
+        .await
+        .unwrap();
+    assert_eq!(created["card_presented"], json!(true));
+    let messages = scope.messages(scope.group).await;
+    let card = messages
+        .iter()
+        .find(|message| message["card"]["kind"] == json!("task_list"))
+        .expect("plan list card");
+    assert_eq!(card["card"]["input"]["title"], json!("Created 25 Tasks"));
+    assert_eq!(card["card"]["input"]["items"].as_array().unwrap().len(), 20);
+    assert_eq!(card["card"]["input"]["total_count"], json!(25));
+    assert_eq!(card["task_status"]["items"].as_array().unwrap().len(), 20);
+
+    let single_run = scope.run_in(scope.group).await;
+    let (single, _) = scope
+        .plan_titled(
+            single_run,
+            "plan-single",
+            None,
+            vec![planned("only", &[], helper)],
+        )
+        .await
+        .unwrap();
+    assert!(single.get("card_presented").is_none());
+    assert!(single.get("note").is_none());
+    let list_cards = scope
+        .messages(scope.group)
+        .await
+        .into_iter()
+        .filter(|message| message["card"]["kind"] == json!("task_list"))
+        .count();
+    assert_eq!(list_cards, 1, "a one-Task plan does not post a list card");
 }

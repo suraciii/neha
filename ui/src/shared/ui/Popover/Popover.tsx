@@ -31,9 +31,10 @@ export interface PopoverProps {
   /**
    * The side the panel prefers to open on. Below is the menu default; the
    * composer's Model chooser asks for above so it sits over the draft rather
-   * than covering it.
+   * than covering it. A short hint can prefer above whenever it fits, even
+   * when there is more space below.
    */
-  placement?: "below" | "above";
+  placement?: "below" | "above" | "above-if-fits";
   /** Space between the anchor and the panel in pixels (default 6). */
   gap?: number;
   minWidth?: number;
@@ -207,7 +208,7 @@ export default function Popover(props: PopoverProps) {
     } else {
       const fitsBelow = height <= belowSpace;
       const fitsAbove = height <= aboveSpace;
-      if (fitsBelow) {
+      if (fitsBelow && !(placement === "above-if-fits" && fitsAbove)) {
         top = below;
       } else if (fitsAbove) {
         top = box.top - gap - height;

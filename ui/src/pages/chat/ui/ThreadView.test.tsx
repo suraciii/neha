@@ -205,6 +205,8 @@ function threadView(
     runStop?: (args?: Record<string, unknown>) => Promise<unknown> | unknown;
     activeWork?: ChatFlatProps["activeWork"];
     onOpenActiveWork?: ChatFlatProps["onOpenActiveWork"];
+    taskEvents?: number;
+    onTaskStatusRefresh?: (args?: Record<string, unknown>) => unknown;
   } = {},
 ) {
   const command = vi.fn(async (name: string, args?: Record<string, unknown>) => {
@@ -232,6 +234,9 @@ function threadView(
     }
     if (name === "deferred_wake_list") {
       return { wakes: (options.deferredWakes ?? []).map((wake) => ({ ...wake })) };
+    }
+    if (name === "task_status_refresh") {
+      return options.onTaskStatusRefresh?.(args) ?? { items: [] };
     }
     if (name === "task_promote") {
       return {
@@ -289,6 +294,7 @@ function threadView(
   const [liveGroup, setLiveGroup] = createSignal(options.group ?? group);
   const [threadBackground, setThreadBackground] = createSignal(options.background ?? background);
   const [groupMessageVersion, setGroupMessageVersion] = createSignal(0);
+  const [taskEvents, setTaskEvents] = createSignal(options.taskEvents ?? 0);
   const viewer = options.account ?? account;
   const decideQuestion = vi.fn(options.decideQuestion ?? (() => undefined));
   const base = {
@@ -368,6 +374,9 @@ function threadView(
     get groupMessageVersion() {
       return groupMessageVersion();
     },
+    get taskEvents() {
+      return taskEvents();
+    },
     get mobile() {
       return typeof options.mobile === "function" ? options.mobile() : options.mobile;
     },
@@ -409,6 +418,7 @@ function threadView(
     setGroup: setLiveGroup,
     setThreadBackground,
     setGroupMessageVersion,
+    setTaskEvents,
     decideQuestion,
   };
 }
@@ -4063,6 +4073,63 @@ describe("ThreadView detail task menu", () => {
     expect(document.activeElement).not.toBe(trigger);
   });
 
+  it("overlays live Task state on an embedded task_detail Card and shrinks it in place", async () => {
+    const detailTask = "0190a5b0-0000-7000-8000-000000000001";
+    const detailGroup = "0190a5b0-0000-7000-8000-000000000002";
+    const detailThread = "0190a5b0-0000-7000-8000-000000000003";
+    const detailMessage = {
+      ...root,
+      id: "m-detail",
+      seq: "t2",
+      thread_id: "t1",
+      reply_to: "t1",
+      author: { kind: "bot", id: "b1" },
+      text: "",
+      card: {
+        kind: "task_detail",
+        input: {
+          task: detailTask,
+          group: detailGroup,
+          thread: detailThread,
+          state: "in_progress",
+          completed: [{ text: "Wrote the migration" }, { text: "Updated the page" }],
+          next_steps: [
+            { owner: "user", text: "Approve the release" },
+            { owner: "bot", text: "Watch CI" },
+          ],
+        },
+      },
+    } as unknown as Message;
+    const bound = taskOf({
+      task: detailTask,
+      group: detailGroup,
+      thread: "t1",
+      root_message: "t1",
+    });
+    const view = threadView({
+      tasks: [{ ...bound, state: "blocked" }],
+      messages: [root, detailMessage],
+      background: [],
+    });
+    const card = () => view.container.querySelector('[data-message="m-detail"]') as HTMLElement;
+    await waitFor(() => expect(card()).toBeTruthy());
+    await waitFor(() =>
+      expect(within(card()).getByRole("heading", { level: 2 }).textContent).toBe("Needs you"),
+    );
+    expect(card().textContent).toContain("Approve the release");
+    expect(card().textContent).not.toContain("Watch CI");
+    expect(card().textContent).toContain("Wrote the migration");
+
+    flush(() => view.setTasks([{ ...bound, state: "completed" }]));
+    await waitFor(() =>
+      expect(within(card()).getByRole("heading", { level: 2 }).textContent).toBe("Completed"),
+    );
+    expect(card().textContent).not.toContain("Approve the release");
+    expect(card().textContent).not.toContain("Next steps");
+    expect(within(card()).getAllByRole("heading", { level: 2 })).toHaveLength(1);
+    expect(card().textContent).toContain("Wrote the migration");
+  });
+
   it("renders a completed Task state as a flat quiet check instead of a green badge", async () => {
     const view = threadView({
       tasks: [taskOf({ state: "completed" })],
@@ -4445,7 +4512,6 @@ describe("ThreadView queued Run at the bottom", () => {
     expect(onOpenActiveWork).toHaveBeenCalledWith(expect.any(HTMLElement), "b2");
   });
 });
-
 describe("ThreadView A5 phone chrome", () => {
   it("moves the ordinary working Stop into the phone composer and keeps Stop and Send independent", async () => {
     stubMatchMedia({ width: 390 });
@@ -4542,5 +4608,90 @@ describe("ThreadView A5 phone chrome", () => {
     await waitFor(() => expect(view.container.querySelector("[data-chat-return]")).toBeNull());
     expect(field.value).toBe("Keep this reply");
     expect(view.container.querySelector("[data-thread-source]")).toBeTruthy();
+  });
+});
+
+describe("ThreadView Task Status refresh", () => {
+  const GROUP_ID = "0190a5b0-0000-7000-8000-000000000111";
+  const THREAD_ID = "0190a5b0-0000-7000-8000-000000000112";
+  const taskEntry = (task: string, title: string) => ({
+    kind: "task",
+    task,
+    group: GROUP_ID,
+    thread: THREAD_ID,
+    title,
+    group_name: "Team",
+    group_bot_count: 1,
+    state: "in_progress",
+    activity: "idle",
+  });
+
+  it("refreshes embedded task_ref and task_list cards when taskEvents advances", async () => {
+    const taskA = "0190a5b0-0000-7000-8000-000000000101";
+    const taskB = "0190a5b0-0000-7000-8000-000000000102";
+    const refMessage = {
+      ...root,
+      id: "m-ref",
+      seq: "t2",
+      thread_id: "t1",
+      reply_to: "t1",
+      author: { kind: "bot", id: "b1" },
+      text: "",
+      card: {
+        kind: "task_ref",
+        input: {
+          task: taskA,
+          group: GROUP_ID,
+          thread: THREAD_ID,
+          title: "Ref snapshot",
+          state: "ready",
+        },
+      },
+      task_status: { hidden: false, items: [taskEntry(taskA, "Ref initial")] },
+    } as unknown as Message;
+    const listMessage = {
+      ...root,
+      id: "m-list",
+      seq: "t3",
+      thread_id: "t1",
+      reply_to: "t1",
+      author: { kind: "bot", id: "b1" },
+      text: "",
+      card: {
+        kind: "task_list",
+        input: {
+          title: "Plan",
+          items: [
+            {
+              kind: "task",
+              task: taskB,
+              group: GROUP_ID,
+              thread: THREAD_ID,
+              title: "B",
+              state: "in_progress",
+            },
+          ],
+          preserve_order: true,
+        },
+      },
+      task_status: { hidden: false, items: [taskEntry(taskB, "List initial")] },
+    } as unknown as Message;
+    const view = threadView({
+      messages: [root, refMessage, listMessage],
+      taskEvents: 0,
+      onTaskStatusRefresh: () => ({
+        items: [taskEntry(taskA, "Ref updated"), taskEntry(taskB, "List updated")],
+      }),
+    });
+    await waitFor(() => expect(view.getByText("Ref initial")).toBeTruthy());
+    expect(view.getByText("List initial")).toBeTruthy();
+    expect(view.command).not.toHaveBeenCalledWith("task_status_refresh", expect.anything());
+
+    flush(() => view.setTaskEvents(1));
+    await waitFor(() => expect(view.getByText("Ref updated")).toBeTruthy());
+    expect(view.getByText("List updated")).toBeTruthy();
+    expect(view.command).toHaveBeenCalledWith("task_status_refresh", {
+      tasks: expect.arrayContaining([taskA, taskB]),
+    });
   });
 });

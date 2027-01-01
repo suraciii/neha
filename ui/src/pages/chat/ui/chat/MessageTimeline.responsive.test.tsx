@@ -3,7 +3,17 @@
 import { cleanup, render, waitFor } from "@solidjs/testing-library";
 import { type Accessor, createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { Account, Bot, Chat, Commands, Group, Message, RunActivity, User } from "@/shared/api";
+import type {
+  Account,
+  Bot,
+  Chat,
+  Commands,
+  Group,
+  Message,
+  RunActivity,
+  ThreadSummary,
+  User,
+} from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
 import {
   type AudioPlaybackController,
@@ -15,6 +25,7 @@ import {
   chatPortsFromFlat,
   messageTimelineActionsFromFlat,
   messageTimelineViewFromFlat,
+  rootSummaries,
 } from "./chatPorts.testkit";
 import { ChatViewProvider } from "./context";
 import { createChatIdentity } from "./identity";
@@ -92,6 +103,7 @@ interface TimelineOptions {
   activity?: Accessor<RunActivity | null>;
   playback?: AudioPlaybackController;
   conversation?: Accessor<string>;
+  threadSummaries?: () => ThreadSummary[];
 }
 
 function renderTimeline(options: TimelineOptions) {
@@ -161,6 +173,9 @@ function renderTimeline(options: TimelineOptions) {
       group: grouped,
       bots: [bot],
       messages,
+      get threadSummaries() {
+        return options.threadSummaries?.();
+      },
       files: {},
       approvals: [],
       credentials: [],
@@ -458,7 +473,7 @@ describe("Message timeline responsiveness", () => {
     });
   });
 
-  it("watches only one end mark in a Group, never its rows or subtree mutations", async () => {
+  it("watches only one end mark and the stream width in a Group, never its rows or subtree mutations", async () => {
     const messages = Array.from({ length: 4 }, (_, index) =>
       botMessage(`m${index}`, `**note ${index}**`, `old-${index}`),
     );
@@ -472,13 +487,16 @@ describe("Message timeline responsiveness", () => {
     expect(end).not.toBeNull();
     expect(end).toBe(stream?.lastElementChild);
     expect(observerCounts()).toEqual({
-      resizeObservers: 0,
-      resizeObserved: 0,
+      resizeObservers: 1,
+      resizeObserved: 1,
       mutationObservers: 0,
       mutationSubtree: false,
       intersectionObservers: 1,
       intersectionObserved: 1,
     });
+    // The only resize observer measures the stream's own column for the
+    // narrow-column action fold; it never watches a row.
+    expect(CountingResizeObserver.instances[0]?.observed).toEqual([stream]);
     const observer = CountingIntersectionObserver.instances[0];
     expect(observer?.root).toBe(stream);
     expect(observer?.observed).toEqual([end]);
@@ -694,6 +712,76 @@ describe("Message timeline responsiveness", () => {
     layout.scrollHeight = 3200;
     flush(() => observer.report(false));
     expect(layout.scrollTop).toBe(2560);
+  });
+
+  it("keeps following when a late summary split grows the Group before the observer fires", async () => {
+    const messages = [1, 2].map((n) => ({
+      ...botMessage(`g${n}`, `Line ${n}.`, `old-${n}`),
+      chat: group.id,
+      thread_id: `g${n}`,
+      seq: String(n),
+      at: new Date(2026, 0, 1, 9, n - 1).toISOString(),
+    }));
+    const [threadSummaries, setSummaries] = createSignal(rootSummaries(messages));
+    const view = renderTimeline({ messages, group, threadSummaries });
+    await Promise.resolve();
+    await Promise.resolve();
+    flush();
+    const stream = view.container.querySelector<HTMLElement>("[data-chat-stream]");
+    if (!stream) throw new Error("no Group stream");
+    const observer = CountingIntersectionObserver.instances[0];
+    if (!observer) throw new Error("no sentinel observer");
+    const second = view.container.querySelector<HTMLElement>('article[data-message="g2"]');
+    if (!second) throw new Error("no second Group row");
+    const continuation = view.getByRole("button", { name: /Scout, 09:01, message actions/ });
+    expect(view.queryByRole("button", { name: /Open Thread: Line 2/ })).toBeNull();
+    const layout: StreamLayout = {
+      scrollTop: 600,
+      scrollHeight: 1000,
+      clientHeight: 400,
+      tops: { g1: 100, g2: 620 },
+    };
+    installStreamLayout(stream, layout);
+    // Model the browser clamping scrollTop to the stream's scrollable range.
+    Object.defineProperty(stream, "scrollTop", {
+      configurable: true,
+      get: () => layout.scrollTop,
+      set: (value: number) => {
+        layout.scrollTop = Math.max(0, Math.min(value, layout.scrollHeight - layout.clientHeight));
+      },
+    });
+    const bubble = view.getByText("Line 2.").closest<HTMLElement>('[tabindex="-1"]');
+    if (!bubble) throw new Error("no keyboard target for the second bubble");
+    bubble.getBoundingClientRect = second.getBoundingClientRect;
+    // The observer records the foot before the split.
+    flush(() => observer.report(true));
+    flush(() => stream.dispatchEvent(new Event("scroll")));
+
+    vi.useFakeTimers();
+    try {
+      // A late 0 -> 1 reply summary splits g2: +52px byline above its bubble
+      // and +36px topic row below it, growing the foot by 88px.
+      flush(() => setSummaries(rootSummaries(messages, "g2")));
+      expect(continuation.isConnected).toBe(false);
+      expect(view.getByRole("button", { name: /1 reply.*Open Thread: Line 2/ })).toBeTruthy();
+      layout.tops.g2 = 620 + 52;
+      layout.scrollHeight = 1000 + 52 + 36;
+
+      // The split's rAF anchor restore runs before the IntersectionObserver
+      // callback that reports the end mark pushed out of view.
+      vi.advanceTimersToNextFrame();
+      vi.advanceTimersToNextFrame();
+      expect(layout.scrollTop).toBe(600);
+      flush(() => observer.report(false));
+      expect(layout.scrollTop).toBe(layout.scrollHeight - layout.clientHeight);
+
+      // Following stayed on: the next growth also reaches the new foot.
+      layout.scrollHeight += 80;
+      flush(() => observer.report(false));
+      expect(layout.scrollTop).toBe(layout.scrollHeight - layout.clientHeight);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("resets the Group foot reference on a conversation switch and releases the mark on unmount", async () => {

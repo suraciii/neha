@@ -17,6 +17,27 @@ export function messageCodeText(root: Element | null): string | null {
   return pre.querySelector("code")?.textContent ?? pre.textContent ?? "";
 }
 
+export interface MessageCodeBlock {
+  text: string;
+  label?: string;
+}
+
+// Only ordinary rendered Markdown blocks belong in the Group Sheet. Other
+// `pre`s (for example a diagram's source view) have independent controls.
+// Snapshot each payload with the item it names, not the first pre on click.
+export function messageCodeBlocks(root: Element | null): MessageCodeBlock[] {
+  if (!root) return [];
+  const blocks: MessageCodeBlock[] = [];
+  for (const block of root.querySelectorAll(".md-code")) {
+    const text = messageCodeText(block);
+    if (!text?.trim()) continue;
+    const language = block.querySelector(".md-code__lang")?.textContent?.trim() ?? "";
+    blocks.push({ text, label: `${blocks.length + 1} ${language}`.trim() });
+  }
+  if (blocks.length === 1 && blocks[0]) return [{ text: blocks[0].text }];
+  return blocks;
+}
+
 // One plain-text line for a Sheet header or an accessible name. The CSS clips
 // the line itself; this keeps the underlying text single-line and bounded.
 export function messageExcerpt(text: string | null | undefined): string {

@@ -27,6 +27,7 @@ use neha_record::state::{AccessView, ActionView, RunStatus, StateCollections as 
 use neha_ssh::{SshRuntime, SshTarget};
 
 mod cross_container;
+mod present_task_status;
 mod screen;
 mod view_card;
 mod web_search;

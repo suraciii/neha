@@ -2056,6 +2056,10 @@ export default function TaskDialog(props: TaskDialogProps) {
                     onOpenComputers={props.onOpenComputers}
                     onOpenApprovalsSettings={props.onOpenApprovalsSettings}
                     onOpenAction={props.onOpenAction}
+                    onOpenAllTasks={props.onOpenAllTasks}
+                    onOpenGroupBoard={props.onOpenGroupBoard}
+                    focusWait={props.focusWait}
+                    liveActivity={taskLive()?.activity}
                     onOpenTaskRef={props.onOpenTaskRef}
                     groups={props.groups}
                     boards={props.boards}

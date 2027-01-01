@@ -166,6 +166,15 @@ macro_rules! common_process_methods {
         })
     }
 
+    fn background_processes_for_chats( &self, chats: &[Id], ) -> BoxFuture<'_, Result<Vec<background::BackgroundProcessRow>, StoreError>> {
+        let chats = chats.to_vec();
+        Box::pin(async move {
+            self.read_op(move |mut exec| Box::pin(async move { background::background_processes_for_chats(&mut exec, &chats).await }))
+                .await
+                .map_err(StoreError::from)
+        })
+    }
+
 
     fn background_processes_for_acting_user( &self, acting_user: Id, ) -> BoxFuture<'_, Result<Vec<background::BackgroundProcessRow>, StoreError>> {
         Box::pin(async move {

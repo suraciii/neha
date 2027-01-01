@@ -7252,6 +7252,7 @@ fn message_view(
     seq: i64,
 ) -> neha_record::state::MessageView {
     neha_record::state::MessageView {
+        task_status: None,
         id,
         chat,
         author,

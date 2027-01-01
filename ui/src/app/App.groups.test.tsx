@@ -133,8 +133,22 @@ function openThreadFromStream(view: View, message?: string): void {
   const opener =
     scope.querySelector<HTMLButtonElement>("button[data-thread-state]") ??
     within(scope).queryByRole<HTMLButtonElement>("button", { name: /^Reply to / });
-  if (!opener) throw new Error("no Thread opener in the Group stream");
-  flush(() => fireEvent.click(opener));
+  if (opener) {
+    flush(() => fireEvent.click(opener));
+    return;
+  }
+  const trigger = within(scope).queryByRole<HTMLButtonElement>("button", {
+    name: /message actions:/i,
+  });
+  if (trigger) {
+    flush(() => fireEvent.click(trigger));
+    const reply = document.querySelector<HTMLButtonElement>('[data-message-menu-action="reply"]');
+    if (reply) {
+      flush(() => fireEvent.click(reply));
+      return;
+    }
+  }
+  throw new Error("no Thread opener in the Group stream");
 }
 
 // The roster's plus opens the New menu; an item there starts a Bot or a Group.
@@ -892,12 +906,11 @@ describe("Thread back navigation across containers", () => {
     const openInThread = async (title: string) => {
       const buttonInThread = await waitFor(() => {
         const found = within(threadPane(view)).getByRole<HTMLButtonElement>("button", {
-          name: "Open Thread",
+          name: new RegExp(`^Open Task: ${title}`),
         });
         if (!found.closest(`[data-task-ref]`)) throw new Error("no task_ref in thread");
         return found;
       });
-      void title;
       flush(() => fireEvent.click(buttonInThread));
     };
     await waitFor(() => expect(threadPane(view).textContent).toContain("Go to two"));

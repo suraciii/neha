@@ -233,6 +233,8 @@ function mount(options: MountOptions = {}) {
     controller = createNextPromptController(deps);
     const flat = {
       account,
+      conversationId: options.thread ?? chat,
+      status: "idle",
       bot: baseBot,
       chat: baseChat,
       group,
@@ -413,6 +415,32 @@ describe("Composer next prompt", () => {
     flush(() => {});
     expect(view.ghost()).not.toBeNull();
     expect(view.input()?.placeholder).toBe("");
+  });
+
+  it("keeps the Group stream lesson out of Thread suggestions and clears it on focus", async () => {
+    const holdHint = "Long-press a message to copy or select text";
+    const stream = mount({ group: true, narrow: true, holdHint });
+    stream.trigger();
+    await stream.settle();
+    const input = stream.view.getByRole<HTMLTextAreaElement>("combobox");
+    expect(input.placeholder).toBe(holdHint);
+    expect(stream.command).not.toHaveBeenCalledWith("chat_next_prompt", expect.anything());
+    flush(() => input.focus());
+    expect(stream.controller().focused()).toBe(true);
+    expect(input.placeholder).toBe(input.getAttribute("aria-label"));
+    expect(stream.chip()).toBeNull();
+    stream.view.unmount();
+
+    const thread = mount({ group: true, thread: "thread-1", narrow: true, holdHint });
+    thread.trigger();
+    await thread.settle();
+    const reply = thread.view.getByRole<HTMLTextAreaElement>("combobox");
+    expect(reply.placeholder).not.toBe(holdHint);
+    expect(thread.chip()).not.toBeNull();
+    flush(() => reply.focus());
+    expect(thread.chip()).toBeNull();
+    flush(() => reply.blur());
+    expect(thread.chip()).not.toBeNull();
   });
 
   it("queues Tab during an in-flight request and clears it on blur", async () => {

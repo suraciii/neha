@@ -25,6 +25,8 @@ export interface IconButtonProps {
   title?: string;
   /** Show the built-in design-system tooltip on hover and keyboard focus (default true). */
   tooltip?: boolean;
+  /** Prefer placing the tooltip above the button when it fits (default below). */
+  preferAbove?: boolean;
   /** Optional compact numeric indicator (such as an active filter or running count). */
   badge?: JSX.Element;
   size?: IconButtonSize;
@@ -223,6 +225,7 @@ export default function IconButton(props: IconButtonProps) {
         open={tip.open()}
         tooltipId={tip.tooltipId}
         content={tooltipText()}
+        preferAbove={props.preferAbove}
         onClose={tip.hide}
       />
     </>

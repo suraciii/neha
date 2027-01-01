@@ -82,9 +82,10 @@ function HeaderScreenButton(props: {
   );
 }
 
-// The Group More sheet needs the full localized running count ("4 running")
-// beside the Coding chat entry. The shared MenuItem renders a numeric count
-// only, so keep the same menu row grammar here without changing that primitive.
+// The Group More menu — a sheet on phones — needs the full localized running
+// count ("4 running") beside the Coding chat entry. The shared MenuItem renders
+// a numeric count only, so keep the same menu row grammar here without changing
+// that primitive.
 function CodingMenuItem(props: { label: string; count: number | null; onSelect: () => void }) {
   const menu = useMenu();
   return (
@@ -142,7 +143,8 @@ interface ChatHeaderProps {
   headerAvatarCue?: BotAvatarChatCue | null;
   /** The Group's restore action from the header menu, when the page offers one. */
   onRestoreGroup?: () => Promise<string | null>;
-  /** The single Chat's shared picking, text-selection, and hint controller. */
+  /** Shared picking, text-selection, and hint controller for a single Chat and
+   * the Group main stream. */
   messageInteraction?: DmInteractionController;
 }
 
@@ -164,7 +166,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
   const phoneViewport = createMediaQuery("(max-width: 560px)");
   const groupPhone = createMediaQuery("(max-width: 900px)");
   const touchLayout = createMediaQuery("(max-width: 900px), (hover: none), (pointer: coarse)");
-  const dm = () => (view.team.group() ? undefined : props.messageInteraction);
+  const dm = () => props.messageInteraction;
   // A split desktop Chat can be narrower than a tablet. Give the secondary
   // controls the same menu as on phones, without hiding a lone Screen button.
   const compactActions = () =>
@@ -480,7 +482,13 @@ export default function ChatHeader(props: ChatHeaderProps) {
         label={menuLabel()}
         class="chat__group-menu"
       >
-        <Show when={!view.team.group() && props.messageInteraction && touchLayout()}>
+        <Show
+          when={
+            props.messageInteraction &&
+            touchLayout() &&
+            (!view.team.group() || (mainGroupView() === "stream" && !props.canvasOpen))
+          }
+        >
           <MenuItem
             icon="copy"
             label={t("chat.message.pickGuide")}
@@ -561,10 +569,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
           <CodingMenuItem
             label={t("chat.coding.entry")}
             count={
-              view.team.group() &&
-              groupPhone() &&
-              props.codingRunning !== undefined &&
-              props.codingRunning > 0
+              view.team.group() && props.codingRunning !== undefined && props.codingRunning > 0
                 ? props.codingRunning
                 : null
             }
@@ -661,10 +666,10 @@ export default function ChatHeader(props: ChatHeaderProps) {
     <header
       style={view.team.group() ? undefined : `--chat-head-side: ${sideWidth()}px`}
       class={`chat__head${view.team.group() ? " chat__head--group" : ""}${
-        !view.team.group() && dm()?.picking() ? " chat__head--picking" : ""
-      }${!view.team.group() && dm()?.selection.active() ? " chat__head--selecting" : ""}`}
+        dm()?.picking() ? " chat__head--picking" : ""
+      }${dm()?.selection.active() ? " chat__head--selecting" : ""}`}
     >
-      <Show when={!view.team.group() && dm()?.picking()}>
+      <Show when={dm()?.picking()}>
         <div class="chat__pick-head">
           <span class="chat__pick-title">{t("chat.message.pickingTitle")}</span>
           <span class="sr-only" role="status" aria-live="polite">
@@ -686,7 +691,7 @@ export default function ChatHeader(props: ChatHeaderProps) {
           </button>
         </div>
       </Show>
-      <Show when={!view.team.group() && dm()?.selection.active()}>
+      <Show when={dm()?.selection.active()}>
         <fieldset
           class="chat__selection-bar"
           data-selection-bar="true"

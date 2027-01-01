@@ -330,6 +330,7 @@ export interface Overrides {
   activity?: ChatViewProps["activity"] | Accessor<ChatViewProps["activity"]>;
   activities?: ChatViewProps["activities"];
   onOpenRun?: ChatViewProps["onOpenRun"];
+  onOpenGroupBoard?: (group: string) => Promise<string | null> | string | null;
   onRefreshConversation?: ChatViewProps["onRefreshConversation"];
   onBot?: () => void;
   onBotSettings?: () => void;
@@ -455,6 +456,7 @@ export function view(overrides: Overrides = {}) {
     activity: null,
     activities: overrides.activities,
     onOpenRun: overrides.onOpenRun,
+    onOpenGroupBoard: overrides.onOpenGroupBoard,
     onRefreshConversation: overrides.onRefreshConversation,
     stopped: null,
     focus: null,

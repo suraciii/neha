@@ -49,6 +49,11 @@ impl<'a> HostMaintenance<'a> {
         self.store().prune_expired_sessions(now).await
     }
 
+    /// Deletes Cluster membership rows whose heartbeat has been stale for an hour.
+    pub async fn prune_stale_cluster_nodes(&self) -> Result<u64, HostError> {
+        self.store().prune_stale_cluster_nodes().await
+    }
+
     /// Collects stale Push Relay channels and expired queued messages.
     pub async fn maintain_push_relay(&self, now: i64) -> Result<(usize, usize), HostError> {
         self.store().maintain_push_relay(now).await

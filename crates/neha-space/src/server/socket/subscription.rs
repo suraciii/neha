@@ -2339,6 +2339,7 @@ mod tests {
         };
         let thread = Id::new();
         fixture.state.cold_mut().push_message(MessageView {
+            task_status: None,
             id: run_message,
             chat: run_chat,
             author: Author::User(fixture.member),
