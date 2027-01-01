@@ -2338,4 +2338,106 @@ describe("ChatView Task Status refresh boundaries", () => {
       vi.useRealTimers();
     }
   });
+
+  it("filters a bare task_list row after a live refresh revokes every entry", async () => {
+    vi.useFakeTimers();
+    try {
+      const taskId = "0190a5b0-0000-7000-8000-000000000051";
+      let round = 0;
+      const command = vi.fn(async (name: string) => {
+        if (name !== "task_status_refresh") return {};
+        round += 1;
+        return round === 1
+          ? { items: [entry({ task: taskId, thread: THREAD, title: "Visible title" })] }
+          : { items: [] };
+      });
+      const list: Message = {
+        ...message("", "bot", AT, "m-bare-revoked"),
+        card: {
+          kind: "task_list",
+          input: {
+            title: "Plan",
+            items: [
+              {
+                kind: "task",
+                task: taskId,
+                group: GROUP,
+                thread: THREAD,
+                title: "Raw title",
+                state: "in_progress",
+              },
+            ],
+            preserve_order: true,
+          },
+        },
+      };
+      const [taskEvents, setTaskEvents] = createSignal(1);
+      const screen = view({
+        conversationId: "c1",
+        messages: [list],
+        commands: { command } as unknown as Commands,
+        taskEvents,
+      });
+      await vi.advanceTimersByTimeAsync(100);
+      await waitFor(() => expect(screen.getByText("Visible title")).toBeTruthy());
+      expect(screen.container.querySelector('article[data-message="m-bare-revoked"]')).toBeTruthy();
+
+      flush(() => setTaskEvents(2));
+      await vi.advanceTimersByTimeAsync(100);
+      await waitFor(() =>
+        expect(screen.container.querySelector('article[data-message="m-bare-revoked"]')).toBeNull(),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a hidden task_list row that still carries created Bot results", async () => {
+    vi.useFakeTimers();
+    try {
+      const createdBot = { ...bot, id: "b2", name: "Researcher" };
+      const withBot: Message = {
+        ...message("", "bot", AT, "m-hidden-with-bot"),
+        task_status: { hidden: true, items: [] },
+        run_summary: {
+          run: "r1",
+          action_count: 1,
+          has_reasoning: false,
+          has_details: true,
+          created_bots: [{ bot: "b2", instructions_failed: false }],
+        },
+        card: {
+          kind: "task_list",
+          input: {
+            title: "Hidden plan",
+            items: [
+              {
+                kind: "task",
+                task: "0190a5b0-0000-7000-8000-000000000052",
+                group: GROUP,
+                thread: THREAD,
+                title: "Raw item",
+                state: "ready",
+              },
+            ],
+            preserve_order: true,
+          },
+        },
+      };
+      const screen = view({
+        conversationId: "c1",
+        messages: [withBot],
+        bots: [bot, createdBot],
+        onCreatedBot: vi.fn(),
+        commands: { command: vi.fn(async () => ({})) } as unknown as Commands,
+      });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(
+        screen.container.querySelector('article[data-message="m-hidden-with-bot"]'),
+      ).toBeTruthy();
+      expect(screen.getByRole("button", { name: /Researcher/ })).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });

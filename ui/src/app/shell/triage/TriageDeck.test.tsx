@@ -1466,4 +1466,45 @@ describe("the triage deck", () => {
       }),
     );
   });
+
+  it("hands the triage tail's Task Status Cards their read-time hydration", async () => {
+    const taskId = "0190a5b0-0000-7000-8000-000000000071";
+    const threadId = "0190a5b0-0000-7000-8000-000000000072";
+    const hydrated: Message = {
+      ...botMessage("h2", "m-task-card"),
+      text: "",
+      card: {
+        kind: "task_ref",
+        input: {
+          task: taskId,
+          group: "g1",
+          thread: threadId,
+          title: "Snapshot title",
+          state: "ready",
+        },
+      },
+      task_status: {
+        hidden: false,
+        items: [
+          {
+            kind: "task",
+            task: taskId,
+            group: "g1",
+            thread: threadId,
+            title: "Hydrated title",
+            group_name: "Launch",
+            group_bot_count: 1,
+            state: "completed",
+            activity: "idle",
+          },
+        ],
+      },
+    };
+    const world = makeCommands({
+      chat_read: () => ({ messages: [hydrated], has_more: false }),
+    });
+    renderDeck({ entries: [questionEntry("q1", "h2")], commands: world.commands });
+    await waitFor(() => expect(screen.getByText("Hydrated title")).toBeTruthy());
+    expect(screen.queryByText("Snapshot title")).toBeNull();
+  });
 });
