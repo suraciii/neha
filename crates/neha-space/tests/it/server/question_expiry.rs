@@ -8,7 +8,7 @@ use neha::id::Id;
 use neha::record::{Event, EventKind, QuestionAnswer, QuestionDecision, QuestionFieldAnswer};
 use neha::seq::Seq;
 use neha::surface::{GroupCreate, MessageSend};
-use neha_space::test_support::expiry::ManualClock;
+use neha_space::test_support::expiry::{ManualClock, pause_watcher_cycle_for_test};
 use neha_space::test_support::server::start_with_clock;
 use serde_json::{Value, json};
 
@@ -61,16 +61,6 @@ impl Fixture {
         self.local.provider_task.abort();
         self.running.shutdown().await;
     }
-}
-
-async fn wait_for_sleepers(clock: &ManualClock) {
-    tokio::time::timeout(Duration::from_secs(5), async {
-        while clock.sleepers() == 0 {
-            tokio::task::yield_now().await;
-        }
-    })
-    .await
-    .expect("the expiry watcher arms its deadline");
 }
 
 async fn wait_for_requests(recorded: &Arc<Mutex<Vec<Value>>>, count: usize) {
@@ -1764,13 +1754,38 @@ async fn a_late_allow_is_refused_when_the_clock_passed_but_the_watcher_sleeps() 
         clock.clone(),
     )
     .await;
+    let space: Id = fixture
+        .running
+        .test_fields()
+        .store
+        .space_scope()
+        .parse()
+        .unwrap();
     let (_group, _target, run, requested) =
         unattended(&mut fixture, ("shell", json!({"command": "never-run"}))).await;
-    wait_for_sleepers(&clock).await;
     let approval: Id = serde_json::from_value(requested.data["approval"].clone()).unwrap();
+    // Park the watcher before it reads the advanced clock. `clock.pause()`
+    // only stops the clock from waking sleepers; record events already queued
+    // in the watcher's broadcast receiver can still wake it after `advance`,
+    // and then the watcher would record the expiry before the late Allow.
+    let watcher = pause_watcher_cycle_for_test(space);
+    command(
+        &mut fixture.local.socket,
+        Id::new(),
+        CommandCall::SpaceUpdate {
+            welcome_bot: None,
+            automations_paused: None,
+            allow_personal_providers: None,
+        },
+    )
+    .await;
+    tokio::time::timeout(Duration::from_secs(5), watcher.reached())
+        .await
+        .expect("the expiry watcher reaches its cycle gate");
     clock.advance(Duration::from_secs(31 * 60));
     let result = decide_approval(&mut fixture.local.socket, approval, true, false).await;
     assert_eq!(result["status"], "expired");
+    watcher.release();
     next_event(&mut fixture.events, EventKind::ApprovalExpired, Some(run)).await;
     let finished = next_event(&mut fixture.events, EventKind::RunFinished, Some(run)).await;
     assert_eq!(finished.data["status"], "succeeded");
