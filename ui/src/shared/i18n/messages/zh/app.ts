@@ -3134,6 +3134,7 @@ const app: Record<AppKey, string> = {
   "search.result.group": "群组",
   "search.results": "搜索结果",
   "search.retry": "重试",
+  "search.row.archived": "已归档",
   "search.scope": "范围",
   "search.scope.all": "全部范围",
   "search.scope.clear": "清空名称",

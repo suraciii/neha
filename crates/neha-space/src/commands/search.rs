@@ -5,6 +5,8 @@
 //! filtered by the same conversation and Bot access rules as the views the
 //! caller reads directly.
 
+use std::collections::HashSet;
+
 use neha::id::Id;
 use neha::record::Author;
 use neha::surface::{
@@ -135,6 +137,35 @@ pub(super) async fn search(
         )
         .await
         .map_err(store_error)?;
+    // The archived mark belongs to the Thread that holds each Message or File.
+    // One batched Thread read covers every candidate Thread in the answer.
+    let mut thread_ids: Vec<Id> = raw_messages
+        .iter()
+        .map(|message| message.thread_id.unwrap_or(message.id))
+        .chain(raw_files.iter().filter_map(|matched| {
+            matched
+                .carrier
+                .as_ref()
+                .map(|carrier| carrier.thread_id.unwrap_or(carrier.id))
+        }))
+        .collect();
+    thread_ids.sort_unstable();
+    thread_ids.dedup();
+    let archived_threads: HashSet<(Id, Id)> = if thread_ids.is_empty() {
+        HashSet::new()
+    } else {
+        context
+            .core
+            .store
+            .reader()
+            .threads_by_ids(&thread_ids)
+            .await
+            .map_err(store_error)?
+            .into_iter()
+            .filter(|snapshot| snapshot.thread.archived_at.is_some())
+            .map(|snapshot| (snapshot.thread.chat, snapshot.thread.id))
+            .collect()
+    };
     // A Page is matched by its title alone. Its access is independent of the
     // Conversation it came from, so the Page group never reads the Chat
     // list: a Space-shared or archived Page stays searchable after a reader
@@ -256,6 +287,9 @@ pub(super) async fn search(
                     author: Some(message.author),
                     acting: message.acting,
                     at: Some(message.at),
+                    archived: archived_threads
+                        .contains(&(message.chat, message.thread_id.unwrap_or(message.id)))
+                        .then_some(true),
                 },
                 SearchSeqCursor {
                     seq: message.seq,
@@ -298,6 +332,11 @@ pub(super) async fn search(
                     author: Some(file.author),
                     acting: file.acting,
                     at: Some(file.at),
+                    archived: carrier.and_then(|message| {
+                        archived_threads
+                            .contains(&(file.chat, message.thread_id.unwrap_or(message.id)))
+                            .then_some(true)
+                    }),
                 },
                 SearchSeqCursor {
                     seq: file.seq,
@@ -336,6 +375,7 @@ pub(super) async fn search(
                     author: Some(Author::Bot(page.bot)),
                     acting: None,
                     at: Some(page.updated),
+                    archived: None,
                 })
                 .collect();
             groups.push(SearchGroup {
@@ -388,6 +428,7 @@ pub(super) async fn search(
                     author: None,
                     acting: None,
                     at: Some(bot.created),
+                    archived: None,
                 })
                 .collect();
             groups.push(SearchGroup {
@@ -437,6 +478,7 @@ pub(super) async fn search(
                     author: None,
                     acting: None,
                     at: Some(group.created),
+                    archived: None,
                 })
                 .collect();
             groups.push(SearchGroup {
@@ -469,6 +511,7 @@ pub(super) async fn search(
                     author: None,
                     acting: None,
                     at: Some(board.created),
+                    archived: None,
                 });
             }
             if let Some(canvas) = &board.canvas
@@ -489,6 +532,7 @@ pub(super) async fn search(
                     author: Some(canvas.updated_by),
                     acting: None,
                     at: Some(canvas.updated_at),
+                    archived: None,
                 });
             }
         }
@@ -564,6 +608,7 @@ pub(super) async fn search(
                     author: Some(canvas.updated_by),
                     acting: None,
                     at: Some(canvas.updated_at),
+                    archived: None,
                 })
             })
             .collect::<Vec<_>>();

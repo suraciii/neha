@@ -242,6 +242,14 @@
     text-wrap: balance;
   }
 
+  .search__row-archived {
+    margin-inline-start: var(--sp-2);
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    font-weight: 400;
+    white-space: nowrap;
+  }
+
   .search__row-snippet {
     color: var(--ink-2);
     font-size: var(--text-md);

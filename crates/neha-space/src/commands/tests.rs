@@ -3,6 +3,7 @@
 mod admission;
 mod approval_exceptions;
 mod approvals;
+mod archive_loop;
 mod attention_digest;
 mod board_chain;
 mod board_tasks;

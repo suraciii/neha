@@ -158,6 +158,8 @@ neha group restore "$GROUP_ID"
 
 Archiving stops active Runs in the Group, pauses Task scheduling, and makes the Group read-only while keeping its Messages, Canvas, and Tasks readable and searchable. Archived Groups appear under the roster's Archived filter and can be restored by a Group manager.
 
+Completed and canceled Tasks in a Group archive automatically after seven quiet days, with no setting to change. Restore an archived Task from the Archived list or by replying in its Thread; Search and inline references mark archived items as archived.
+
 A non-owner member can leave from the Group header or with `neha group leave "$GROUP_ID"`. Leaving stops only that User's Runs and waiting requests in the Group.
 
 The Group Owner can delete the Group from its header or with `neha group delete "$GROUP_ID"`. Deletion asks for confirmation, ends every Run in the Group, and removes the Group and its Files from every current member's surface. The append-only record and File bytes remain for audit.

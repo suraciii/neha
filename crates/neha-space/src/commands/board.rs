@@ -35,7 +35,8 @@ mod tasks;
 // The surface this module offered before its split: `commands`, the Bot ports,
 // and the command tests reach these through `board`.
 pub(crate) use self::archive::{
-    require_thread_archive_writable, task_archive, task_archive_completed, thread_archive,
+    archive_blocker, require_thread_archive_writable, task_archive, task_archive_completed,
+    thread_archive,
 };
 pub(crate) use self::boards::{
     BoardCreateInput, board_archive, board_canvas_save, board_create, board_delete,
