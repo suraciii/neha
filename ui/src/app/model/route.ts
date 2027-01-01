@@ -221,6 +221,9 @@ export interface RouteDeps {
   // Dismisses global overlays that never wrote a history step of their own
   // when a wide window's Back/Forward moves the screen beneath them.
   dismissUnrecordedOverlays?: () => void;
+  // Opens the waiting triage deck from Cmd/Ctrl+J, or shows a quiet status
+  // hint when nothing waits.
+  openTriage?: () => void;
 }
 
 type ChatShortcutRow = { bot: Bot; chat?: never } | { bot?: never; chat: Chat };
@@ -1404,6 +1407,10 @@ export function createRoute(deps: RouteDeps) {
   function runShortcut(press: ShortcutMatch) {
     if (press.id === "search") {
       openSearch();
+      return;
+    }
+    if (press.id === "triage") {
+      deps.openTriage?.();
       return;
     }
     if (press.id === "new-bot") {

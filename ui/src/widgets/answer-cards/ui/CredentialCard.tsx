@@ -69,6 +69,9 @@ interface CredentialCardProps {
   // CredentialDialog outside split `<For>` lists so moving a waiting card
   // chronologically never unmounts an open modal mid-typing.
   onOpen?: (trigger: HTMLButtonElement | undefined) => void;
+  // Shows a quiet Decline beside Open for surfaces that answer without opening
+  // the dialog. Defaults off, so the chat stream keeps its single Open control.
+  showInlineDecline?: boolean;
 }
 
 export interface CredentialDialogProps {
@@ -283,7 +286,7 @@ export function CredentialDialog(props: CredentialDialogProps) {
 
   async function runCredentialAction(action: () => CredentialActionOutcome): Promise<void> {
     setSubmitError(null);
-    let outcome: string | null | void;
+    let outcome: unknown;
     try {
       outcome = await action();
     } catch (reason) {
@@ -362,7 +365,7 @@ export function CredentialDialog(props: CredentialDialogProps) {
   async function declineFromModal(): Promise<void> {
     if (props.pending || !waiting()) return;
     setSubmitError(null);
-    let outcome: string | null | void;
+    let outcome: unknown;
     try {
       outcome = await props.onDecline(props.request);
     } catch (reason) {
@@ -720,6 +723,8 @@ export function CredentialDialog(props: CredentialDialogProps) {
 export default function CredentialCard(props: CredentialCardProps) {
   const ephemeralOnly = () => props.request.ephemeral_only === true;
   const [open, setOpen] = createSignal(false);
+  const [declining, setDeclining] = createSignal(false);
+  const [declineError, setDeclineError] = createSignal<string | null>(null);
 
   let cardEl: HTMLElement | undefined;
   let openTrigger: HTMLButtonElement | undefined;
@@ -737,6 +742,24 @@ export default function CredentialCard(props: CredentialCardProps) {
       return;
     }
     setOpen(true);
+  }
+
+  async function declineInline(): Promise<void> {
+    if (props.pending || declining() || !waiting() || props.readOnly) return;
+    setDeclining(true);
+    setDeclineError(null);
+    let outcome: unknown;
+    try {
+      outcome = await props.onDecline(props.request);
+    } catch (reason) {
+      outcome = messageFor(reason);
+    }
+    if (!waiting()) {
+      setDeclining(false);
+      return;
+    }
+    setDeclineError(typeof outcome === "string" && outcome !== "" ? outcome : null);
+    setDeclining(false);
   }
 
   const cardSubtitle = () => {
@@ -823,10 +846,28 @@ export default function CredentialCard(props: CredentialCardProps) {
                 >
                   {t("chat.credential.open")}
                 </Button>
+                <Show when={props.showInlineDecline === true}>
+                  <Button
+                    variant="quiet"
+                    size="sm"
+                    disabled={props.pending || declining()}
+                    loading={declining()}
+                    onClick={() => void declineInline()}
+                  >
+                    {t("chat.credential.decline")}
+                  </Button>
+                </Show>
               </Show>
             </Show>
           </div>
         </div>
+        <Show when={declineError()}>
+          {(said) => (
+            <p class="credential__decline-error" role="alert">
+              {said()}
+            </p>
+          )}
+        </Show>
         {/* A revoked Chat cannot open the modal, so keep the Bot's purpose visible
             on the card itself. */}
         <Show when={waiting() && props.readOnly && props.request.purpose}>

@@ -221,4 +221,9 @@
       outline: 1px solid CanvasText;
     }
   }
+
+  .digest-card__primary {
+    width: 100%;
+    min-height: var(--h-composer);
+  }
 }

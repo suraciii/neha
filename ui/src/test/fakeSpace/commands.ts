@@ -532,6 +532,7 @@ export class FakeCommands {
       case "task_show":
       case "task_cancel":
       case "task_reopen":
+      case "task_complete":
       case "task_archive":
       case "task_archive_completed":
         return boardTaskCommand(
@@ -586,6 +587,17 @@ export class FakeCommands {
         return pagesCommand(ctx, name, args);
       case "question_decide":
         return messagesCommand(ctx, name, args);
+      case "summon_dismiss": {
+        const asked = args as { summon: string };
+        space.attentionSummons = space.attentionSummons.filter(
+          (item) =>
+            item.summon !== asked.summon && !(item.tasks ?? []).includes(asked.summon),
+        );
+        space.attentionTaskRequests = space.attentionTaskRequests.filter(
+          (item) => item.task !== asked.summon,
+        );
+        return { dismissed: asked.summon } satisfies CommandResultMap["summon_dismiss"];
+      }
       case "computer_list":
       case "computer_capabilities":
       case "computer_admin_inventory":

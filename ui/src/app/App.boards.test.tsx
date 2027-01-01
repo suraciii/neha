@@ -4,7 +4,7 @@
 // desktop notifications, and live Space push updates to shell chrome.
 // Slice-local Board behavior lives under `src/pages/boards/ui/*.slice.test.tsx`.
 
-import { fireEvent, waitFor, within } from "@solidjs/testing-library";
+import { fireEvent, screen, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type {
@@ -264,7 +264,7 @@ describe("standalone Board shell routing and coordination", () => {
         "Launch Board",
       ),
     );
-    expect(history.state?.view).toBe("board");
+    expect(history.state?.nehaTaskCard).toBe(true);
     expect(history.state?.board).toBe("board1");
     expect(view.getByRole("tab", { name: "Tasks" })).toBeTruthy();
     expect(view.getByRole("tab", { name: "Canvas" })).toBeTruthy();
@@ -935,7 +935,7 @@ describe("standalone Board shell routing and coordination", () => {
     );
   });
 
-  it("opens the Space-wide Board inbox and unwinds waiting and outcome cards through phone history", async () => {
+  it("opens the triage deck from the inbox, suspends for a Board Task, and opens outcomes through phone history", async () => {
     mobile();
     space.boards = [boardFixture()];
     space.groupMessages = [
@@ -955,56 +955,25 @@ describe("standalone Board shell routing and coordination", () => {
     ];
     space.recentOutcomes = [taskOutcome({ task: "t3", thread: "m3", title: "Finished report" })];
     const view = renderApp();
+    const deck = () => screen.queryByRole("dialog", { name: "Needs you" });
+    const returnBar = () => view.baseElement.querySelector<HTMLElement>("[data-triage-return]");
 
     const inboxTrigger = await waitFor(() => {
       const found = view.container.querySelector<HTMLElement>("[data-attention-inbox]");
       if (!found) throw new Error("no inbox trigger");
       return found;
     });
-    expect(inboxTrigger.getAttribute("aria-label")).toBe("Waiting on you");
+    expect(inboxTrigger.getAttribute("aria-label")).toBe("2 waiting for you");
 
-    // 1. Selecting a completed outcome card replaces the inbox step without mounting BoardView.
+    // 1. The deck opens as a phone history step over the Chat.
     flush(() => fireEvent.click(inboxTrigger));
-    const outcomeRow = await waitFor(() => {
-      const found = document.querySelector<HTMLElement>('[data-completed-task="t3"]');
-      if (!found) throw new Error("no completed outcome row");
-      return found;
-    });
+    await waitFor(() => expect(deck()).toBeTruthy());
+    await waitFor(() => expect(document.querySelector('[data-triage-card="q1"]')).toBeTruthy());
     expect(history.state?.nehaBoardInbox).toBe(true);
-    flush(() => fireEvent.click(within(outcomeRow).getByRole("button", { name: "Open task" })));
-    await waitFor(() => expect(taskDialog()).toBeTruthy());
-    expect(document.querySelector('[data-outside-filter="true"]')).toBeNull();
-    expect(history.state?.nehaTaskCard).toBe(true);
-    expect(history.state?.nehaBoardInbox).toBeUndefined();
-    expect(view.container.querySelector("[data-board-scope-trigger]")).toBeNull();
-    history.back();
-    await waitFor(() => expect(document.querySelector('[role="dialog"][data-task]')).toBeNull());
-    await waitFor(() => expect(history.state?.nehaTaskCard ?? null).toBeNull());
-    expect(history.state?.nehaBoardInbox ?? null).toBeNull();
 
-    // 2. Space-wide inbox opens as a phone history step and unwinds on Back.
-    const inboxForBack = await waitFor(() => {
-      const found = view.container.querySelector<HTMLElement>("[data-attention-inbox]");
-      if (!found) throw new Error("no inbox trigger");
-      return found;
-    });
-    flush(() => fireEvent.click(inboxForBack));
-    await waitFor(() => expect(document.querySelector('[data-board-request="q1"]')).toBeTruthy());
-    expect(history.state?.nehaDialog).toBe(true);
-    history.back();
-    await waitFor(() => expect(document.querySelector('[data-board-request="q1"]')).toBeNull());
-    await waitFor(() => expect(history.state?.nehaBoardInbox ?? null).toBeNull());
-
-    // 3. Selecting a waiting request from the inbox opens the Board + Task card and unwinds cleanly.
-    const inboxForWaiting = await waitFor(() => {
-      const found = view.container.querySelector<HTMLElement>("[data-attention-inbox]");
-      if (!found) throw new Error("no inbox trigger");
-      return found;
-    });
-    flush(() => fireEvent.click(inboxForWaiting));
-    await waitFor(() => expect(document.querySelector('[data-board-request="q1"]')).toBeTruthy());
+    // 2. Full conversation opens the Board Task while the deck waits behind the return bar.
     flush(() =>
-      fireEvent.click(document.querySelector<HTMLButtonElement>('[data-board-request="q1"]')!),
+      fireEvent.click(view.baseElement.querySelector<HTMLButtonElement>("[data-triage-full-top]")!),
     );
     await waitFor(() =>
       expect(within(taskDialog()).getByRole("heading", { level: 1 }).textContent).toBe(
@@ -1012,29 +981,40 @@ describe("standalone Board shell routing and coordination", () => {
       ),
     );
     expect(history.state?.nehaTaskCard).toBe(true);
-    expect(history.state?.view).toBe("board");
+    await waitFor(() => expect(returnBar()).toBeTruthy());
+    await waitFor(() => expect(deck()).toBeNull());
 
+    // The phone's Back returns to the same card in the suspended deck.
     history.back();
-    await waitFor(() => expect(document.querySelector('[role="dialog"][data-task]')).toBeNull());
-    expect(view.getByRole("tablist")).toBeTruthy();
+    await waitFor(() => expect(deck()).toBeTruthy());
+    await waitFor(() => expect(document.querySelector('[data-triage-card="q1"]')).toBeTruthy());
+    await waitFor(() => expect(returnBar()).toBeNull());
 
-    // 4. Board's own request queue also steps through phone history and is replaced by Task card.
-    const menu = await openBoardMore(view);
-    flush(() => fireEvent.click(within(menu).getByRole("menuitem", { name: /waiting on you/i })));
-    await waitFor(() => expect(document.querySelector('[data-board-request="q1"]')).toBeTruthy());
-    expect(history.state?.nehaDialog).toBe(true);
-    flush(() =>
-      fireEvent.click(document.querySelector<HTMLButtonElement>('[data-board-request="q1"]')!),
+    // 3. Answer both waiting questions to reach the finish card, then open the completed Task.
+    flush(() => fireEvent.click(within(deck()!).getByRole("button", { name: /Staging/ })));
+    await waitFor(() => expect(document.querySelector('[data-triage-card="q2"]')).toBeTruthy(), {
+      timeout: 2_000,
+    });
+    flush(() => fireEvent.click(within(deck()!).getByRole("button", { name: /Staging/ })));
+    const outcomeRow = await waitFor(
+      () => {
+        const found = document.querySelector<HTMLElement>('[data-completed-task="t3"]');
+        if (!found) throw new Error("no completed outcome row");
+        return found;
+      },
+      { timeout: 2_000 },
     );
+    flush(() => fireEvent.click(within(outcomeRow).getByRole("button", { name: "Open task" })));
     await waitFor(() => expect(taskDialog()).toBeTruthy());
+    expect(within(taskDialog()).getByRole("heading", { level: 1 }).textContent).toBe(
+      "Finished report",
+    );
     expect(history.state?.nehaTaskCard).toBe(true);
-    expect(history.state?.nehaBoardRequests).toBeUndefined();
+    expect(history.state?.nehaBoardInbox).toBeUndefined();
     history.back();
     await waitFor(() => expect(document.querySelector('[role="dialog"][data-task]')).toBeNull());
-    history.back();
-    await waitFor(() =>
-      expect(view.container.querySelector("[data-board-scope-trigger]")).toBeNull(),
-    );
+    await waitFor(() => expect(deck()).toBeNull());
+    expect(history.state?.nehaBoardInbox ?? null).toBeNull();
   });
 
   it("makes a Board Task card its own phone history step and keeps related Tasks inside the same card", async () => {

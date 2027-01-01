@@ -960,6 +960,7 @@ export function fakeWaitingCount(space: FakeSpace, botRegistry: Record<string, B
   return fakeAttentionItems(space, botRegistry, space.account.id).length;
 }
 
+
 export function requireGroupPost(space: FakeSpace, group: Group): void {
   if (!readsGroup(space, group)) throw refuseCommand("not_found", "no such Group");
   if (group.archived === true) throw refuseCommand("conflict", "the Group is archived");

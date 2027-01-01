@@ -1444,7 +1444,10 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
       await openBotChat(bot, { replace: true });
       // A failed read leaves the Chat selected and reports it in the shell
       // error; treat that as a failed handoff rather than claiming its screen.
-      opened = chatState.activeChat?.bot === bot.id && errorText() === null;
+      opened =
+        chatState.activeChat?.bot === bot.id &&
+        errorText() === null &&
+        chatState.conversationRefreshFailed !== true;
     } catch (reason) {
       await withdrawSheetControlRequest(run, request);
       throw reason instanceof Error ? reason : { key: "chat.controlRequest.unavailable" };
@@ -2749,6 +2752,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     providerWriting,
     recordHooks,
     threadCache,
+    conversationCache,
     setWorkspaceReadyHandler: (handler: () => Promise<void>) =>
       record().setWorkspaceReadyHandler(handler),
     shouldRestoreScreen: () => record().shouldRestoreScreen(),

@@ -4,6 +4,7 @@
 import type { StoreSetter } from "solid-js";
 import type {
   Approval,
+  AttentionItem,
   BoardTaskOutcome,
   Bot,
   Chat,
@@ -279,6 +280,12 @@ export interface ChatState {
   // PR 1 does not render dedicated rows for them yet.
   attentionSummons: SummonAttentionItem[];
   attentionTaskRequests: TaskRequestAttentionItem[];
+  // The raw authoritative attention items attention_list last named. The triage
+  // deck reads their creation/expiry metadata without re-deriving it.
+  attentionItems: AttentionItem[];
+  // The authoritative unmuted, undismissed T1 request count attention_list
+  // answered. Null when the Space predates the field or has not answered yet.
+  attentionWaitingRequests: number | null;
   // The recent unread Board Task outcomes the Space's attention_list last
   // named for this User. Empty when the User is caught up.
   recentOutcomes: BoardTaskOutcome[];
@@ -392,6 +399,8 @@ export function emptyChatState(): ChatState {
     attention: emptyAttentionIdentities(),
     attentionSummons: [],
     attentionTaskRequests: [],
+    attentionItems: [],
+    attentionWaitingRequests: null,
     recentOutcomes: [],
     computerUpdates: [],
     attentionLoaded: false,

@@ -291,22 +291,35 @@ export default function Roster(props: RosterPorts) {
       account: props.chrome.account(),
     }).counts;
   };
-  // The inbox entry appears only for work the reader can act on: waiting
-  // requests, retries, and a required Computer update. Completed outcomes and
-  // routine progress stay in the digest and the sheet, never the roster.
-  const attentionLabel = () => {
-    const counts = attentionCounts();
-    if (counts.waiting > 0) return t("attention.section.waiting");
-    if (counts.retryable > 0) return t("attention.section.retryable");
-    const blockingUpdates = (props.data.computerUpdates() ?? []).filter((notice) =>
+  // The authoritative waiting count from attention_list when the Space supplies
+  // it; an older Space falls back to the local attention projection.
+  const waitingCount = () => {
+    const provided = props.data.waitingRequests?.();
+    return typeof provided === "number" ? provided : attentionCounts().waiting;
+  };
+  const blockingUpdates = () =>
+    (props.data.computerUpdates() ?? []).filter((notice) =>
       computerUpdateBlocksConnection(notice.status),
     );
-    if (blockingUpdates.length === 0) return null;
-    const hasComputerUpdate = blockingUpdates.some((notice) => notice.status === "update_required");
-    const hasSpaceOutdated = blockingUpdates.some((notice) => notice.status === "space_outdated");
+  const inboxVisible = () => waitingCount() > 0 || blockingUpdates().length > 0;
+  // The inbox entry appears for the authoritative waiting count or a blocking
+  // Computer update. The numeric badge truncates at 99+, and a blocking update
+  // with zero waiting requests shows a quiet dot instead of a count.
+  const attentionLabel = () => {
+    const waiting = waitingCount();
+    if (waiting > 0) return t("attention.roster.waiting", { count: waiting });
+    const updates = blockingUpdates();
+    if (updates.length === 0) return null;
+    const hasComputerUpdate = updates.some((notice) => notice.status === "update_required");
+    const hasSpaceOutdated = updates.some((notice) => notice.status === "space_outdated");
     if (hasComputerUpdate && hasSpaceOutdated) return t("attention.roster.updatesNeeded");
     if (hasSpaceOutdated) return t("attention.roster.spaceUpdate");
     return t("attention.roster.computerUpdate");
+  };
+  const inboxCount = () => {
+    const waiting = waitingCount();
+    if (waiting <= 0) return null;
+    return waiting > 99 ? "99+" : String(waiting);
   };
   // The resident menus own their own open state, but the peek must wait while
   // any of them owns the keyboard. The count lets one menu close without
@@ -1100,20 +1113,30 @@ export default function Roster(props: RosterPorts) {
             />
           )}
         </Show>
-        <Show when={attentionLabel()}>
-          {(label) => (
-            <IconButton
-              icon="inbox"
-              label={label()}
-              size="sm"
-              shape="circle"
-              variant="quiet"
-              class="roster__inbox"
-              data-attention-inbox
-              ariaHasPopup="dialog"
-              onClick={() => props.nav.onOpenAttention?.()}
-            />
-          )}
+        <Show when={inboxVisible()}>
+          <IconButton
+            icon="inbox"
+            label={attentionLabel() ?? t("attention.section.waiting")}
+            badge={
+              <Show
+                when={inboxCount()}
+                fallback={<span class="roster__inbox-dot" data-attention-dot aria-hidden="true" />}
+              >
+                {(count) => (
+                  <span class="roster__inbox-count" data-attention-count>
+                    {count()}
+                  </span>
+                )}
+              </Show>
+            }
+            size="sm"
+            shape="circle"
+            variant="quiet"
+            class="roster__inbox"
+            data-attention-inbox
+            ariaHasPopup="dialog"
+            onClick={() => props.nav.onOpenAttention?.()}
+          />
         </Show>
         <IconButton
           class="roster__search"

@@ -404,6 +404,8 @@ export function createCalibrationRuntime(deps: CalibrationDeps) {
         // T1 request count; older Spaces omit both lists.
         draft.attentionSummons = attention.summons ?? [];
         draft.attentionTaskRequests = attention.task_requests ?? [];
+        draft.attentionItems = items;
+        draft.attentionWaitingRequests = attention.waiting_requests ?? null;
         // The Local Computers the Space says need attention, if any. An older
         // Space omits the field and the page treats it as none.
         draft.computerUpdates = attention.computer_updates ?? [];

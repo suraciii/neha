@@ -1,0 +1,1966 @@
+// The dual-surface triage deck: a phone full-screen single card flow and a
+// desktop centered overlay with the queue on the left and one card on the
+// right. The deck upgrades the existing BoardRequestsSheet entry and keeps
+// the queue suspended behind the shell's return bar while the reader visits a
+// full conversation.
+import type { JSX } from "@solidjs/web";
+import { Portal } from "@solidjs/web";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  createUniqueId,
+  For,
+  Loading,
+  onCleanup,
+  Show,
+  untrack,
+} from "solid-js";
+import { spaceEndpoints } from "@/generated/endpoints";
+import type { ConversationCache, ThreadCache } from "@/pages/chat";
+import type {
+  Account,
+  Approval,
+  AttentionEntry,
+  AttentionItem,
+  BoardTaskOutcome,
+  BoardView,
+  Bot,
+  Chat,
+  Commands,
+  Computer,
+  ComputerUpdateNotice,
+  ControlDecision,
+  Group,
+  GroupApproval,
+  OutgoingDraftValues,
+  QuestionDecision,
+  QuestionView,
+  SummonAttentionItem,
+  TaskRequestAttentionItem,
+  TaskView,
+  User,
+  VaultEntry,
+} from "@/shared/api";
+import {
+  openSpaceFileInDesktop,
+  localComputerId as readLocalComputerId,
+  saveSpaceFileAsInDesktop,
+  spacePageBridge,
+} from "@/shared/desktop";
+import { locale, t } from "@/shared/i18n";
+import {
+  isAudienceApproval,
+  isHighRiskApproval,
+  normalizeOutgoingDraftValues,
+} from "@/shared/lib/chat";
+import {
+  computerUpdateAvailableHint,
+  computerUpdateReason,
+  computerUpdateStatusLabel,
+} from "@/shared/lib/computers";
+import {
+  type AttentionGroups,
+  attentionId,
+  isSoloOwnerBoard,
+  isSoloOwnerContainer,
+  outcomeDeliverables,
+  projectAttentionGroups,
+} from "@/shared/lib/domain";
+import { messageFor } from "@/shared/lib/errors";
+import { timeOfDay } from "@/shared/lib/format";
+import {
+  createMediaQuery,
+  createNowTicker,
+  holdFocusIn,
+  openShortcutLayer,
+  shortcutLayerCount,
+  useReducedMotion,
+} from "@/shared/lib/interaction";
+import type { ActionTarget } from "@/shared/lib/navigation";
+import { type CredentialSubmission, submitCredentialAnswer } from "@/shared/lib/vault";
+import Button from "@/shared/ui/Button";
+import DialogShell from "@/shared/ui/DialogShell";
+import type { IconName } from "@/shared/ui/Icon";
+import Icon from "@/shared/ui/Icon";
+import IconButton from "@/shared/ui/IconButton";
+import type { TaskRefCardReference } from "@/widgets/answer-cards";
+import PageViewer from "@/widgets/page-viewer";
+import ConversationSlice, { type TriageConversationActions } from "./ConversationSlice";
+import {
+  buildTriageItems,
+  EXPIRY_SOON_MS,
+  evaluateVerticalSwipe,
+  moveKeyToEnd,
+  partitionQueue,
+  reconcileTriageOrder,
+  summarizeHandled,
+  type TriageConversationTarget,
+  type TriageItem,
+  triageProgress,
+} from "./triageQueue";
+import { createTriageSliceReader } from "./useTriageSlice";
+import "./TriageDeck.css";
+
+const ADVANCE_MS = 450;
+const MOTION_MS = 200;
+const NOTICE_MS = 4_000;
+const FLASH_MS = 3_000;
+const INTERACTIVE_SELECTOR =
+  "input, textarea, select, button, a, label, summary, [contenteditable]:not([contenteditable='false']), [role='button'], pre, code, .approval__steps, .approval__command, .question__option, .triage__reply";
+
+export interface BoardRequestsSheetProps {
+  entries: AttentionEntry[];
+  outcomes: BoardTaskOutcome[];
+  boards: BoardView[];
+  groups?: Group[];
+  chats?: Chat[];
+  attentionGroups?: AttentionGroups;
+  users?: User[];
+  bots?: Bot[];
+  computers?: Computer[];
+  computerUpdates?: ComputerUpdateNotice[];
+  account: Account;
+  commands: Commands;
+  vaultEntries?: VaultEntry[];
+  summons?: SummonAttentionItem[];
+  taskRequests?: TaskRequestAttentionItem[];
+  attentionItems?: AttentionItem[];
+  waitingRequests?: number;
+  tasks?: TaskView[];
+  pageEvents?: number;
+  soloLocal?: boolean;
+  publicPagesEnabled?: boolean;
+  conversationCache?: ConversationCache;
+  threadCache?: ThreadCache;
+  offline?: boolean;
+  suspended?: boolean;
+  onTriageState?: (state: { remaining: number; currentHandled: boolean }) => void;
+  onOpenApprovalsSettings?: () => void;
+  onOpen: (board: string, request: string) => void;
+  onOpenConversation?: (entry: AttentionEntry) => void;
+  onOpenFullConversation?: (target: TriageConversationTarget) => void;
+  onOpenOutcome: (outcome: BoardTaskOutcome) => void;
+  onOpenPage?: (page: string, outcome: BoardTaskOutcome) => void;
+  onOpenComputer?: (computer: string) => void;
+  onOpenTaskRef?: (reference: TaskRefCardReference) => Promise<string | null> | string | null;
+  onOpenAction?: (target: ActionTarget) => Promise<string | null> | string | null;
+  onChanged: () => void;
+  onMarkSeen?: () => void;
+  onControlRequest?: (
+    bot: string,
+    run: string,
+    request: string,
+    decision: ControlDecision,
+  ) => Promise<void> | void;
+  onClose: () => void;
+}
+
+function parseTime(value: string | null | undefined): number | null {
+  if (!value) return null;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function isTypingTarget(target: EventTarget | null): boolean {
+  if (!(target instanceof Element)) return false;
+  if (target instanceof HTMLElement && target.isContentEditable) return true;
+  return (
+    target.closest("input, textarea, select, [contenteditable]:not([contenteditable='false'])") !==
+    null
+  );
+}
+
+function kindIcon(kind: TriageItem["kind"]): IconName {
+  switch (kind) {
+    case "approval":
+      return "shield";
+    case "question":
+      return "message";
+    case "credential":
+      return "key";
+    case "control_request":
+      return "monitor";
+    case "review":
+      return "check";
+    case "blocked":
+    case "failed":
+      return "alert";
+    case "summon":
+      return "message";
+  }
+}
+
+export default function TriageDeck(props: BoardRequestsSheetProps) {
+  const titleId = createUniqueId();
+  const phone = createMediaQuery("(max-width: 900px)");
+  const reducedMotion = useReducedMotion();
+  const now = createNowTicker(30_000);
+
+  const items = createMemo(() =>
+    buildTriageItems({
+      entries: props.entries,
+      summons: props.summons,
+      taskRequests: props.taskRequests,
+      boards: props.boards,
+      groups: props.groups,
+      chats: props.chats,
+      bots: props.bots,
+      attentionItems: props.attentionItems,
+    }),
+  );
+  const itemsByKey = createMemo(() => new Map(items().map((item) => [item.key, item])));
+  const liveKeys = createMemo(() => items().map((item) => item.key));
+  const projection = createMemo<AttentionGroups>(() => {
+    if (props.attentionGroups !== undefined) return props.attentionGroups;
+    return projectAttentionGroups({
+      entries: props.entries,
+      outcomes: props.outcomes,
+      boards: props.boards,
+      groups: props.groups ?? [],
+      account: props.account,
+    });
+  });
+
+  const [order, setOrder] = createSignal<string[]>([]);
+  const [currentKey, setCurrentKey] = createSignal<string | null>(null);
+  const [handledKeys, setHandledKeys] = createSignal<Set<string>>(new Set());
+  const [handledCount, setHandledCount] = createSignal(0);
+  const [itemSnapshots, setItemSnapshots] = createSignal<Map<string, TriageItem>>(new Map());
+  const [initialized, setInitialized] = createSignal(false);
+  const [busyKey, setBusyKey] = createSignal<string | null>(null);
+  const [settling, setSettling] = createSignal<{ key: string; label: string } | null>(null);
+  const [error, setError] = createSignal<{ key: string; message: string } | null>(null);
+  const [failedKey, setFailedKey] = createSignal<string | null>(null);
+  const [removedNotice, setRemovedNotice] = createSignal<
+    { key: "triage.status.expired" | "triage.status.elsewhere" } | { text: string } | null
+  >(null);
+  const [plusFlash, setPlusFlash] = createSignal(0);
+  const [moved, setMoved] = createSignal<{ key: string; previousOrder: string[] } | null>(null);
+  const [motion, setMotion] = createSignal<{ outgoing: string; incoming: string } | null>(null);
+  const [moving, setMoving] = createSignal(false);
+  const [directoryOpen, setDirectoryOpen] = createSignal(false);
+  const [helpOpen, setHelpOpen] = createSignal(false);
+  const [finishPreview, setFinishPreview] = createSignal(false);
+  const [previewPage, setPreviewPage] = createSignal<string | null>(null);
+  const [replyFocusToken, setReplyFocusToken] = createSignal(0);
+  const [replyBusy, setReplyBusy] = createSignal(false);
+  const [replyFocused, setReplyFocused] = createSignal(false);
+  const [fileBusy, setFileBusy] = createSignal<string | null>(null);
+  const [fileNotice, setFileNotice] = createSignal<string | null>(null);
+  const [finishError, setFinishError] = createSignal<string | null>(null);
+  const [outcomeBusy, setOutcomeBusy] = createSignal<string | null>(null);
+  const [localComputer, setLocalComputer] = createSignal<string | null | undefined>(undefined);
+  const [loadedComputers, setLoadedComputers] = createSignal<Computer[] | undefined>(undefined);
+  const [otherSpacesWaiting, setOtherSpacesWaiting] = createSignal(0);
+  const [suspendedHandled, setSuspendedHandled] = createSignal(false);
+  const [drag, setDrag] = createSignal<{ dx: number; dy: number } | null>(null);
+
+  let panel: HTMLDivElement | undefined;
+  let advanceTimer: number | undefined;
+  let noticeTimer: number | undefined;
+  let flashTimer: number | undefined;
+  let motionTimer: number | undefined;
+  let suspendedKey: string | null = null;
+  let computersRequested = false;
+  let disposed = false;
+
+  const reader = createTriageSliceReader({
+    commands: props.commands,
+    conversationCache: props.conversationCache,
+    threadCache: props.threadCache,
+    chats: () => props.chats ?? [],
+    groups: () => props.groups ?? [],
+  });
+
+  const offline = () => props.offline === true;
+  const phoneOffline = () =>
+    offline() || (typeof navigator !== "undefined" && navigator.onLine === false);
+
+  const computers = () => {
+    const known = props.computers;
+    return known !== undefined && known.length > 0 ? known : loadedComputers();
+  };
+
+  createEffect(
+    () => (props.computers?.length ?? 0) > 0,
+    (shellHasComputers) => {
+      if (computersRequested || shellHasComputers) return;
+      computersRequested = true;
+      void props.commands.command("computer_list").then(
+        (list) => {
+          if (!disposed) setLoadedComputers(list);
+        },
+        () => {},
+      );
+    },
+  );
+
+  createEffect(
+    () => true,
+    () => {
+      void readLocalComputerId().then(
+        (id) => {
+          if (!disposed) setLocalComputer(id);
+        },
+        () => {
+          if (!disposed) setLocalComputer(null);
+        },
+      );
+    },
+  );
+
+  createEffect(
+    () => {
+      const bridge = spacePageBridge();
+      return bridge;
+    },
+    (bridge) => {
+      if (bridge === null) return;
+      return bridge.onSpaceAttention((attention) => setOtherSpacesWaiting(attention.waiting));
+    },
+  );
+
+  const orderedItems = createMemo(() => {
+    const map = itemsByKey();
+    const snapshots = itemSnapshots();
+    return order()
+      .map((key) => map.get(key) ?? snapshots.get(key))
+      .filter((item): item is TriageItem => item !== undefined);
+  });
+  const queueGroups = createMemo(() => partitionQueue(orderedItems()));
+  const currentItem = createMemo(() => {
+    const key = currentKey();
+    if (key === null) return null;
+    return itemsByKey().get(key) ?? itemSnapshots().get(key) ?? null;
+  });
+  const motionItems = createMemo(() => {
+    const state = motion();
+    if (state === null) return null;
+    const map = itemsByKey();
+    const snapshots = itemSnapshots();
+    return {
+      outgoing: map.get(state.outgoing) ?? snapshots.get(state.outgoing) ?? null,
+      incoming: map.get(state.incoming) ?? snapshots.get(state.incoming) ?? null,
+    };
+  });
+  const progress = createMemo(() => triageProgress(order(), currentKey(), handledCount()));
+  const showFinish = () => order().length === 0 || finishPreview();
+  const canMoveEnd = () => {
+    const list = order();
+    const key = currentKey();
+    return key !== null && list.length > 1 && list[list.length - 1] !== key;
+  };
+  const previousKey = () => {
+    const list = order();
+    const index = list.indexOf(currentKey() ?? "");
+    return index > 0 ? (list[index - 1] ?? null) : null;
+  };
+  const settledLabel = () => {
+    const state = settling();
+    const item = currentItem();
+    return state !== null && item !== null && state.key === item.key ? state.label : null;
+  };
+  const currentError = () => {
+    const state = error();
+    const item = currentItem();
+    return state !== null && item !== null && state.key === item.key ? state.message : null;
+  };
+  const pending = () => {
+    const key = currentKey();
+    return key !== null && (busyKey() === key || settling()?.key === key);
+  };
+
+  const done = () => projection().done;
+  const failedOutcomes = () => [...projection().retryable, ...projection().progress];
+  const canMarkSeen = () =>
+    done().length > 0 && projection().retryable.length === 0 && projection().progress.length === 0;
+  const hasResults = () =>
+    done().length > 0 || failedOutcomes().length > 0 || (props.computerUpdates?.length ?? 0) > 0;
+  const handledSummary = () => summarizeHandled(handledKeys(), itemSnapshots());
+
+  function clearAdvanceTimer() {
+    if (advanceTimer !== undefined) {
+      window.clearTimeout(advanceTimer);
+      advanceTimer = undefined;
+    }
+  }
+
+  function flashNotice(message: string | null) {
+    setRemovedNotice(message === null ? null : { text: message });
+    if (noticeTimer !== undefined) window.clearTimeout(noticeTimer);
+    if (message === null) return;
+    noticeTimer = window.setTimeout(() => {
+      noticeTimer = undefined;
+      setRemovedNotice(null);
+    }, NOTICE_MS);
+  }
+
+  const noticeText = createMemo(() => {
+    const current = removedNotice();
+    if (current === null) return null;
+    return "key" in current ? t(current.key) : current.text;
+  });
+
+  function fail(key: string, reason: unknown) {
+    setFailedKey(key);
+    setError({ key, message: messageFor(reason) });
+    setOrder((current) => (current.includes(key) ? current : [...current, key]));
+    setCurrentKey(key);
+  }
+
+  function settleSuccess(key: string, label: string) {
+    clearAdvanceTimer();
+    setSettling({ key, label });
+    setError(null);
+    setMoved(null);
+    advanceTimer = window.setTimeout(() => {
+      advanceTimer = undefined;
+      const currentOrder = untrack(order);
+      const index = currentOrder.indexOf(key);
+      const nextOrder = currentOrder.filter((known) => known !== key);
+      const active = untrack(currentKey);
+      let nextKey = active;
+      if (active === key || active === null || !nextOrder.includes(active)) {
+        nextKey =
+          index >= 0
+            ? (nextOrder[Math.min(index, nextOrder.length - 1)] ?? null)
+            : (nextOrder[0] ?? null);
+      }
+      setHandledKeys((known) => {
+        const next = new Set(known);
+        next.add(key);
+        return next;
+      });
+      setHandledCount((count) => count + 1);
+      setOrder(nextOrder);
+      setCurrentKey(nextKey);
+      if (untrack(() => props.suspended) === true && suspendedKey === key) {
+        setSuspendedHandled(true);
+      }
+      setSettling(null);
+      setBusyKey(null);
+      setFailedKey((current) => (current === key ? null : current));
+    }, ADVANCE_MS);
+  }
+
+  // The authoritative live set reconciles the session order: new T1 appends
+  // with a gentle +1, an item answered elsewhere or expired leaves the queue,
+  // and the current card moves to its nearest remaining neighbour.
+  createEffect(
+    () => ({ keys: liveKeys(), map: itemsByKey(), failed: failedKey() }),
+    ({ keys, map, failed }) => {
+      setItemSnapshots((current) => {
+        const next = new Map(current);
+        for (const [key, item] of map) next.set(key, item);
+        return next;
+      });
+      const wasInitialized = untrack(initialized);
+      const previousCurrent = untrack(currentKey);
+      const effectiveKeys =
+        failed !== null && failed === previousCurrent && !keys.includes(failed)
+          ? [...keys, failed]
+          : keys;
+      const result = reconcileTriageOrder({
+        previousOrder: untrack(order),
+        liveKeys: effectiveKeys,
+        currentKey: previousCurrent,
+        handledKeys: untrack(handledKeys),
+        settlingKey: untrack(settling)?.key ?? null,
+        initialized: wasInitialized,
+      });
+      setInitialized(result.initialized);
+      setOrder(result.order);
+      setCurrentKey(result.currentKey);
+      if (wasInitialized && result.added.length > 0) {
+        setPlusFlash(result.added.length);
+        setFinishPreview(false);
+        if (flashTimer !== undefined) window.clearTimeout(flashTimer);
+        flashTimer = window.setTimeout(() => {
+          flashTimer = undefined;
+          setPlusFlash(0);
+        }, FLASH_MS);
+      }
+      if (result.currentRemoved && previousCurrent !== null) {
+        const snapshot = untrack(itemSnapshots).get(previousCurrent) ?? map.get(previousCurrent);
+        const deadline = parseTime(snapshot?.expiresAt ?? null);
+        setRemovedNotice({
+          key:
+            deadline !== null && deadline <= Date.now()
+              ? "triage.status.expired"
+              : "triage.status.elsewhere",
+        });
+        if (noticeTimer !== undefined) window.clearTimeout(noticeTimer);
+        noticeTimer = window.setTimeout(() => {
+          noticeTimer = undefined;
+          setRemovedNotice(null);
+        }, NOTICE_MS);
+        if (untrack(() => props.suspended) === true && previousCurrent === suspendedKey) {
+          setSuspendedHandled(true);
+        }
+      }
+    },
+  );
+
+  createEffect(
+    () => props.suspended === true,
+    (suspended) => {
+      if (suspended) {
+        if (suspendedKey === null) {
+          suspendedKey = untrack(currentKey);
+          setSuspendedHandled(false);
+        }
+        setDirectoryOpen(false);
+        setHelpOpen(false);
+        setPreviewPage(null);
+      } else {
+        suspendedKey = null;
+        setSuspendedHandled(false);
+      }
+    },
+  );
+
+  createEffect(
+    () => ({
+      remaining: order().length,
+      currentHandled: suspendedHandled(),
+      suspended: props.suspended === true,
+      report: props.onTriageState,
+    }),
+    ({ remaining, currentHandled, report }) => {
+      report?.({ remaining, currentHandled });
+    },
+  );
+
+  // Prefetch the next two cards so moving to them paints from memory.
+  createEffect(
+    () => ({ list: order(), active: currentKey(), map: itemsByKey() }),
+    ({ list, active, map }) => {
+      if (active === null) return;
+      const index = list.indexOf(active);
+      if (index < 0) return;
+      const next = list
+        .slice(index + 1, index + 3)
+        .map((key) => map.get(key))
+        .filter((item): item is TriageItem => item !== undefined);
+      if (next.length > 0) reader.prefetch(next);
+    },
+  );
+
+  onCleanup(() => {
+    disposed = true;
+    clearAdvanceTimer();
+    if (noticeTimer !== undefined) window.clearTimeout(noticeTimer);
+    if (flashTimer !== undefined) window.clearTimeout(flashTimer);
+    if (motionTimer !== undefined) window.clearTimeout(motionTimer);
+  });
+
+  function guardWrite(key: string): boolean {
+    if (offline()) {
+      fail(key, t("triage.offline"));
+      return false;
+    }
+    if (busyKey() === key || settling() !== null || moving()) return false;
+    return true;
+  }
+
+  function boardFor(id: string): BoardView | null {
+    return props.boards.find((known) => known.board === id) ?? null;
+  }
+
+  function machineOwnerFirstUse(approval: Approval): boolean {
+    return (
+      (approval.reason === "first_use_local" ||
+        approval.reason === "app_access" ||
+        approval.reason === "app_foreground") &&
+      (computers() ?? []).some(
+        (computer) => computer.id === approval.computer && computer.owner === props.account.id,
+      )
+    );
+  }
+
+  function cardLasting(entry: AttentionEntry, approval: Approval): boolean {
+    if (entry.conversation === null) {
+      const board = entry.conversationId ? boardFor(entry.conversationId) : null;
+      return board !== null && isSoloOwnerBoard(board, props.account.id);
+    }
+    if ("members" in entry.conversation) {
+      return isSoloOwnerContainer(entry.conversation, props.account.id);
+    }
+    const bot = props.bots?.find((known) => known.id === approval.bot);
+    return bot === undefined || bot.owner === props.account.id;
+  }
+
+  async function decideApproval(
+    entry: AttentionEntry,
+    approval: GroupApproval,
+    allow: boolean,
+    lasting: boolean,
+    outgoingDraft?: OutgoingDraftValues,
+  ): Promise<void> {
+    const key = attentionId(entry);
+    if (!guardWrite(key)) return;
+    setBusyKey(key);
+    setError(null);
+    try {
+      const audience = isAudienceApproval(approval);
+      const carriesDraft =
+        approval.outgoing_draft !== undefined && approval.outgoing_draft !== null;
+      const sentLasting = audience
+        ? allow && approval.can_last === true && lasting
+        : !carriesDraft &&
+          allow &&
+          (cardLasting(entry, approval) || machineOwnerFirstUse(approval)) &&
+          lasting;
+      const values =
+        allow && carriesDraft && outgoingDraft !== undefined
+          ? normalizeOutgoingDraftValues(outgoingDraft)
+          : undefined;
+      const decision = await props.commands.command("approval_decide", {
+        approval: approval.approval,
+        allow,
+        lasting: sentLasting,
+        ...(values !== undefined ? { outgoing_draft: values } : {}),
+      });
+      if (decision.status === "expired") flashNotice(t("triage.status.expired"));
+      settleSuccess(key, allow ? t("triage.allowed") : t("triage.denied"));
+      props.onChanged();
+    } catch (reason) {
+      fail(key, reason);
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function decideQuestion(
+    entry: AttentionEntry,
+    question: QuestionView,
+    decision: QuestionDecision,
+  ): Promise<void> {
+    const key = attentionId(entry);
+    if (!guardWrite(key)) return;
+    setBusyKey(key);
+    setError(null);
+    try {
+      const result = await props.commands.command("question_decide", {
+        question: question.question,
+        decision,
+      });
+      if (result.status === "expired") flashNotice(t("triage.status.expired"));
+      settleSuccess(key, t("triage.answered"));
+      props.onChanged();
+    } catch (reason) {
+      fail(key, reason);
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function answerCredential(
+    entry: AttentionEntry,
+    run: () => Promise<void>,
+  ): Promise<string | null> {
+    const key = attentionId(entry);
+    if (offline()) return t("triage.offline");
+    if (busyKey() === key || settling()?.key === key) return null;
+    setBusyKey(key);
+    setError(null);
+    try {
+      await run();
+      settleSuccess(key, t("triage.submitted"));
+      props.onChanged();
+      return null;
+    } catch (reason) {
+      return messageFor(reason);
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function decideControl(
+    entry: AttentionEntry,
+    takeControl: boolean,
+    localAssistance = false,
+  ): Promise<void> {
+    if (entry.kind !== "control_request") return;
+    const key = attentionId(entry);
+    if (!guardWrite(key)) return;
+    const wait = entry.wait;
+    const request = wait.request ?? null;
+    const botId =
+      entry.bot ??
+      (entry.conversation !== null && !("members" in entry.conversation)
+        ? entry.conversation.bot
+        : null);
+    if (request === null || botId === null) {
+      fail(key, t("chat.controlRequest.stale"));
+      props.onChanged();
+      settleSuccess(key, t("triage.done"));
+      return;
+    }
+    setBusyKey(key);
+    setError(null);
+    try {
+      const decision = await props.commands.command("control_decide", {
+        run: entry.run,
+        request,
+        take_control: takeControl,
+        ...(localAssistance && takeControl ? { handled: true } : {}),
+      });
+      if (localAssistance && takeControl && decision.status !== "declined") {
+        const stale = decision.status === "stale_request" || decision.status === "already_resolved";
+        throw new Error(t(stale ? "chat.controlRequest.stale" : "chat.controlRequest.unavailable"));
+      }
+      if (takeControl && !localAssistance) {
+        if (!props.onControlRequest) throw new Error(t("chat.controlRequest.unavailable"));
+        await props.onControlRequest(botId, entry.run, request, decision);
+        props.onChanged();
+        settleSuccess(key, t("triage.done"));
+        return;
+      }
+      settleSuccess(key, takeControl ? t("triage.handled") : t("triage.denied"));
+      props.onChanged();
+    } catch (reason) {
+      fail(key, reason);
+      if (takeControl) props.onChanged();
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function ackSummon(item: TriageItem): Promise<void> {
+    if (item.summon === undefined) return;
+    if (!guardWrite(item.key)) return;
+    setBusyKey(item.key);
+    setError(null);
+    try {
+      await props.commands.command("summon_dismiss", { summon: item.summon.summon });
+      settleSuccess(item.key, t("triage.done"));
+      props.onChanged();
+    } catch (reason) {
+      fail(item.key, reason);
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function acceptReview(item: TriageItem): Promise<void> {
+    if (item.summon === undefined) return;
+    if (!guardWrite(item.key)) return;
+    setBusyKey(item.key);
+    setError(null);
+    try {
+      const tasks = item.summon.tasks ?? [];
+      if (tasks.length === 0) {
+        await props.commands.command("summon_dismiss", { summon: item.summon.summon });
+      } else {
+        for (const task of tasks) {
+          await props.commands.command("task_complete", { task });
+        }
+      }
+      settleSuccess(item.key, t("triage.accepted"));
+      props.onChanged();
+    } catch (reason) {
+      fail(item.key, reason);
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function dismissTask(item: TriageItem): Promise<void> {
+    if (item.taskRequest === undefined) return;
+    if (!guardWrite(item.key)) return;
+    setBusyKey(item.key);
+    setError(null);
+    try {
+      await props.commands.command("summon_dismiss", { summon: item.taskRequest.task });
+      settleSuccess(item.key, t("triage.done"));
+      props.onChanged();
+    } catch (reason) {
+      fail(item.key, reason);
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function continueTask(item: TriageItem): Promise<void> {
+    if (item.taskRequest === undefined) return;
+    if (!guardWrite(item.key)) return;
+    setBusyKey(item.key);
+    setError(null);
+    try {
+      if (item.botId !== null) {
+        await props.commands.command("message_send", {
+          chat: item.conversationId,
+          text: `@${item.botName} ${t("chat.activity.continuePrompt")}`,
+          mentions: [item.botId],
+          ...(item.threadId ? { reply_to: item.threadId } : {}),
+          locale: locale(),
+        });
+      } else {
+        await props.commands.command("task_reopen", { task: item.taskRequest.task });
+      }
+      settleSuccess(item.key, t("triage.handled"));
+      props.onChanged();
+    } catch (reason) {
+      fail(item.key, reason);
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  async function sendReply(item: TriageItem, text: string): Promise<void> {
+    if (offline()) throw new Error(t("triage.offline"));
+    await props.commands.command("message_send", {
+      chat: item.conversationId,
+      text,
+      ...(item.threadId ? { reply_to: item.threadId } : {}),
+      locale: locale(),
+    });
+    settleSuccess(item.key, t("triage.sent"));
+    props.onChanged();
+  }
+
+  function openFullConversationFor(item: TriageItem | null): void {
+    if (item === null) return;
+    if (props.onOpenFullConversation) {
+      props.onOpenFullConversation({
+        conversationId: item.conversationId,
+        conversationKind: item.conversationKind,
+        threadId: item.threadId,
+        messageId: item.focusMessageId,
+        requestId: item.entry ? attentionId(item.entry) : null,
+        taskId: item.taskRequest?.task ?? item.summon?.tasks?.[0] ?? null,
+      });
+      return;
+    }
+    if (item.entry && props.onOpenConversation) {
+      props.onOpenConversation(item.entry);
+      return;
+    }
+    if (item.conversationKind === "board") {
+      props.onOpen(item.conversationId, item.entry ? attentionId(item.entry) : "");
+    }
+  }
+
+  const actions: TriageConversationActions = {
+    decideApproval: (entry, approval, allow, lasting, outgoingDraft) =>
+      void decideApproval(entry, approval, allow, lasting, outgoingDraft),
+    decideQuestion: (entry, question, decision) => void decideQuestion(entry, question, decision),
+    saveCredential: (entry, request, submission: CredentialSubmission) =>
+      answerCredential(entry, () => submitCredentialAnswer(props.commands, request, submission)),
+    grantCredential: (entry, request, entryId, persistent) =>
+      answerCredential(entry, async () => {
+        await props.commands.command("vault_submit_scoped", {
+          request: request.request,
+          grant: { entry: entryId, persistent },
+          ephemeral: false,
+        });
+      }),
+    declineCredential: (entry, request) =>
+      answerCredential(entry, async () => {
+        await props.commands.command("vault_decline", { request: request.request });
+      }),
+    decideControl: (entry, takeControl, localAssistance) =>
+      void decideControl(entry, takeControl, localAssistance),
+    ackSummon: (item) => void ackSummon(item),
+    acceptReview: (item) => void acceptReview(item),
+    dismissTask: (item) => void dismissTask(item),
+    continueTask: (item) => void continueTask(item),
+    sendReply,
+    openFullConversation: () => openFullConversationFor(currentItem()),
+    openPage: (page) => setPreviewPage(page),
+    openTaskRef: props.onOpenTaskRef,
+    openAction: props.onOpenAction,
+    openApprovalsSettings: props.onOpenApprovalsSettings,
+  };
+
+  function selectKey(key: string | null): void {
+    if (key === null || key === currentKey()) return;
+    if (busyKey() !== null || settling() !== null || moving()) return;
+    setCurrentKey(key);
+    setError(null);
+    setFailedKey(null);
+    setFinishPreview(false);
+    setDirectoryOpen(false);
+  }
+
+  function goNext(): void {
+    const list = order();
+    const index = list.indexOf(currentKey() ?? "");
+    if (index >= 0 && index < list.length - 1) selectKey(list[index + 1] ?? null);
+  }
+
+  function goPrevious(): void {
+    const list = order();
+    const index = list.indexOf(currentKey() ?? "");
+    if (index > 0) selectKey(list[index - 1] ?? null);
+  }
+
+  function moveCurrentToEnd(): void {
+    const key = currentKey();
+    if (key === null || !canMoveEnd()) return;
+    if (moving() || busyKey() !== null || settling() !== null) return;
+    const currentOrder = order();
+    const nextOrder = moveKeyToEnd(currentOrder, key);
+    const index = currentOrder.indexOf(key);
+    const nextKey = nextOrder[Math.min(index, nextOrder.length - 1)] ?? nextOrder[0] ?? null;
+    setError(null);
+    setFailedKey(null);
+    setMoved(null);
+    if (reducedMotion() || nextKey === null) {
+      setOrder(nextOrder);
+      setCurrentKey(nextKey);
+      setMoved({ key, previousOrder: currentOrder });
+      return;
+    }
+    setMoving(true);
+    setMotion({ outgoing: key, incoming: nextKey });
+    if (motionTimer !== undefined) window.clearTimeout(motionTimer);
+    motionTimer = window.setTimeout(() => {
+      motionTimer = undefined;
+      setOrder(nextOrder);
+      setCurrentKey(nextKey);
+      setMoved({ key, previousOrder: currentOrder });
+      setMotion(null);
+      setMoving(false);
+    }, MOTION_MS);
+  }
+
+  function undoMove(): void {
+    const state = moved();
+    if (state === null) return;
+    const live = new Set(liveKeys());
+    const restored = state.previousOrder.filter((key) => live.has(key) || key === state.key);
+    setOrder(restored);
+    setCurrentKey(state.key);
+    setMoved(null);
+  }
+
+  function handleEscape(): void {
+    const active = document.activeElement;
+    if (
+      active instanceof HTMLElement &&
+      panel?.contains(active) &&
+      active.closest("textarea, input, select, [contenteditable]:not([contenteditable='false'])")
+    ) {
+      active.blur();
+      return;
+    }
+    props.onClose();
+  }
+
+  function routineApproval(): Approval | null {
+    const item = currentItem();
+    if (item?.kind !== "approval" || item.entry?.kind !== "approval") return null;
+    const approval = item.entry.approval;
+    if (isAudienceApproval(approval)) return null;
+    if (approval.expired === true || approval.decided === true || approval.decided === false) {
+      return null;
+    }
+    if (approval.outgoing_draft !== undefined && approval.outgoing_draft !== null) return null;
+    if (isHighRiskApproval(approval)) return null;
+    return approval;
+  }
+
+  function onDocumentKeyDown(event: KeyboardEvent): void {
+    if (props.suspended === true) return;
+    if (event.defaultPrevented) return;
+    if (shortcutLayerCount() > 1) return;
+    const target = event.target;
+    const typing = isTypingTarget(target);
+    const onControl =
+      target instanceof Element &&
+      target.closest("button, a, [role='button'], summary, input, textarea, select") !== null;
+    if (event.key === "Escape") return;
+    if (typing) return;
+    const key = event.key.toLowerCase();
+    const mod = event.metaKey || event.ctrlKey;
+    if (mod || event.altKey) return;
+    if (event.key === "?") {
+      event.preventDefault();
+      setHelpOpen(true);
+      return;
+    }
+    if (key === "j" || event.key === "ArrowDown") {
+      event.preventDefault();
+      goNext();
+      return;
+    }
+    if (key === "k" || event.key === "ArrowUp") {
+      event.preventDefault();
+      goPrevious();
+      return;
+    }
+    if (key === "s") {
+      event.preventDefault();
+      moveCurrentToEnd();
+      return;
+    }
+    if (key === "o") {
+      event.preventDefault();
+      openFullConversationFor(currentItem());
+      return;
+    }
+    if (key === "r") {
+      const item = currentItem();
+      if (
+        item !== null &&
+        (item.kind === "summon" ||
+          item.kind === "review" ||
+          item.kind === "blocked" ||
+          item.kind === "failed")
+      ) {
+        event.preventDefault();
+        setReplyFocusToken((token) => token + 1);
+      }
+      return;
+    }
+    if (event.key === "Enter") {
+      if (onControl) return;
+      if (showFinish()) {
+        event.preventDefault();
+        props.onClose();
+        return;
+      }
+      const approval = routineApproval();
+      if (approval !== null && !offline() && !pending()) {
+        event.preventDefault();
+        const item = currentItem();
+        if (item?.entry?.kind === "approval") {
+          void decideApproval(item.entry, approval, true, false);
+        }
+        return;
+      }
+      const item = currentItem();
+      if (item?.kind === "failed" && !offline() && !pending()) {
+        event.preventDefault();
+        void continueTask(item);
+      }
+    }
+  }
+
+  createEffect(
+    () => props.suspended === true,
+    (suspended) => {
+      if (suspended) {
+        if (panel?.contains(document.activeElement)) {
+          (document.activeElement as HTMLElement | null)?.blur();
+        }
+        return;
+      }
+      const releaseTrap = holdFocusIn({ panel: () => panel, fallback: () => panel });
+      const shortcutLayer = { id: "triage", close: handleEscape };
+      const releaseLayer = openShortcutLayer(shortcutLayer);
+      document.addEventListener("keydown", onDocumentKeyDown);
+      const focusPanel = () => {
+        if (!panel?.isConnected) return;
+        if (panel.contains(document.activeElement)) return;
+        panel.focus({ preventScroll: true });
+      };
+      queueMicrotask(focusPanel);
+      return () => {
+        document.removeEventListener("keydown", onDocumentKeyDown);
+        releaseLayer();
+        releaseTrap();
+      };
+    },
+  );
+
+  // Mobile vertical swipe: up puts the current card last; down returns to the
+  // previous card (or pulls a just-moved card back from the receipt).
+  let gesture: {
+    pointerId: number;
+    startX: number;
+    startY: number;
+    startedAt: number;
+    fromScrollable: boolean;
+    atTop: boolean;
+    atBottom: boolean;
+    fromReceipt: boolean;
+  } | null = null;
+
+  function onPointerDown(event: PointerEvent & { currentTarget: HTMLDivElement }): void {
+    if (!phone() || props.suspended === true || event.isPrimary === false) return;
+    if (showFinish() || moving() || settling() !== null || busyKey() !== null) return;
+    if (replyFocused() || replyBusy()) return;
+    if (document.activeElement?.closest(".triage__reply")) return;
+    if (shortcutLayerCount() > 1) return;
+    const target = event.target instanceof Element ? event.target : null;
+    if (target?.closest(INTERACTIVE_SELECTOR)) return;
+    const scrollable = target?.closest(".triage__slice, .triage__request") as
+      | HTMLElement
+      | null
+      | undefined;
+    const fromScrollable = scrollable !== null && scrollable !== undefined;
+    const atTop = fromScrollable ? scrollable.scrollTop <= 0 : true;
+    const atBottom = fromScrollable
+      ? scrollable.scrollTop + scrollable.clientHeight >= scrollable.scrollHeight - 1
+      : true;
+    const fromReceipt =
+      target?.closest(".triage__receipt, .triage__dock, .triage__footer") !== null &&
+      target?.closest(".triage__receipt, .triage__dock, .triage__footer") !== undefined;
+    gesture = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      startedAt: Date.now(),
+      fromScrollable,
+      atTop,
+      atBottom,
+      fromReceipt,
+    };
+  }
+
+  function onPointerMove(event: PointerEvent & { currentTarget: HTMLDivElement }): void {
+    const active = gesture;
+    if (active === null || event.pointerId !== active.pointerId) return;
+    const dx = event.clientX - active.startX;
+    const dy = event.clientY - active.startY;
+    if (drag() === null && Math.abs(dy) < 8) return;
+    if (drag() === null && Math.abs(dy) < Math.abs(dx)) return;
+    if (active.fromScrollable && ((dy < 0 && !active.atBottom) || (dy > 0 && !active.atTop))) {
+      if (Math.abs(dy) > 12) {
+        gesture = null;
+        setDrag(null);
+      }
+      return;
+    }
+    setDrag({ dx, dy });
+  }
+
+  function onPointerUp(event: PointerEvent): void {
+    const active = gesture;
+    if (active === null || event.pointerId !== active.pointerId) return;
+    gesture = null;
+    const offset = drag();
+    setDrag(null);
+    if (offset === null) return;
+    const action = evaluateVerticalSwipe({
+      dx: offset.dx,
+      dy: offset.dy,
+      elapsedMs: Date.now() - active.startedAt,
+      fromScrollable: active.fromScrollable,
+      atTop: active.atTop,
+      atBottom: active.atBottom,
+      interactive: false,
+      hasPrevious: previousKey() !== null,
+      canMoveEnd: canMoveEnd(),
+      receiptActive: moved() !== null,
+      fromReceipt: active.fromReceipt,
+    });
+    if (action === "move-end") moveCurrentToEnd();
+    else if (action === "previous") goPrevious();
+    else if (action === "restore-moved") undoMove();
+  }
+
+  function onPointerCancel(): void {
+    gesture = null;
+    setDrag(null);
+  }
+
+  const slideStyle = (): JSX.CSSProperties | undefined => {
+    const offset = drag();
+    if (offset === null) return undefined;
+    return { transform: `translateY(${offset.dy}px)` };
+  };
+
+  function jumpToQueue(key: string): void {
+    setFinishPreview(false);
+    selectKey(key);
+    setDirectoryOpen(false);
+  }
+
+  function openQueueDirectory(): void {
+    setDirectoryOpen(true);
+  }
+
+  function queueTime(item: TriageItem): string | null {
+    const current = now();
+    const deadline = parseTime(item.expiresAt);
+    if (deadline !== null && deadline - current <= EXPIRY_SOON_MS) {
+      if (deadline <= current) return t("triage.expired");
+      return t("triage.expiresIn", {
+        minutes: Math.max(1, Math.ceil((deadline - current) / 60_000)),
+      });
+    }
+    const at = parseTime(item.createdAt);
+    if (at === null) return null;
+    const minutes = Math.floor(Math.max(0, current - at) / 60_000);
+    if (minutes < 60) return t("triage.age.minutes", { count: minutes });
+    const hours = Math.floor(minutes / 60);
+    if (hours < 24) return t("triage.age.hours", { count: hours });
+    return t("triage.age.days", { count: Math.floor(hours / 24) });
+  }
+
+  const desktopFiles = () => {
+    const bridge = spacePageBridge();
+    return (
+      typeof bridge?.openSpaceFile === "function" && typeof bridge?.saveSpaceFileAs === "function"
+    );
+  };
+
+  async function openOutcomeFile(file: { id: string; name?: string | null }): Promise<void> {
+    if (fileBusy() !== null) return;
+    const label = file.name ?? t("digest.file");
+    setFileBusy(file.id);
+    setFileNotice(null);
+    try {
+      const answer = await openSpaceFileInDesktop(file.id, label);
+      if (answer.revealed) setFileNotice(t("file.revealed"));
+      else if (answer.ok === false) {
+        setFileNotice(
+          answer.error ? t("file.openFailed", { error: answer.error }) : t("file.unavailable"),
+        );
+      }
+    } finally {
+      setFileBusy(null);
+    }
+  }
+
+  async function saveOutcomeFile(file: { id: string; name?: string | null }): Promise<void> {
+    if (fileBusy() !== null) return;
+    const label = file.name ?? t("digest.file");
+    setFileBusy(file.id);
+    setFileNotice(null);
+    try {
+      const answer = await saveSpaceFileAsInDesktop(file.id, label);
+      if (answer.ok === false && !answer.canceled) {
+        setFileNotice(
+          answer.error ? t("file.saveFailed", { error: answer.error }) : t("file.unavailable"),
+        );
+      }
+    } finally {
+      setFileBusy(null);
+    }
+  }
+
+  async function retryOutcome(outcome: BoardTaskOutcome): Promise<void> {
+    if (outcomeBusy() !== null || offline()) return;
+    setOutcomeBusy(outcome.task);
+    setFinishError(null);
+    try {
+      await props.commands.command("task_reopen", { task: outcome.task });
+      props.onChanged();
+      setFileNotice(t("attention.retry.queued"));
+    } catch (reason) {
+      setFinishError(messageFor(reason));
+    } finally {
+      setOutcomeBusy(null);
+    }
+  }
+
+  function finishPrimary(): void {
+    if (canMarkSeen()) props.onMarkSeen?.();
+    props.onClose();
+  }
+
+  function computerNoticeReason(notice: ComputerUpdateNotice): string {
+    if (notice.status === "update_available") {
+      return computerUpdateAvailableHint(notice.missing_capabilities);
+    }
+    return computerUpdateReason(notice.status) ?? t("computer.update.reason.offline");
+  }
+
+  function computerNoticeLabel(notice: ComputerUpdateNotice): string {
+    return computerUpdateStatusLabel(notice.status) ?? t("chat.online");
+  }
+
+  function openSpacesFromFinish(event: MouseEvent & { currentTarget: HTMLButtonElement }): void {
+    const bridge = spacePageBridge();
+    if (bridge === null) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    bridge.openSpaces({ x: rect.x, y: rect.y, width: rect.width, height: rect.height }, locale());
+  }
+
+  const progressPercent = () => {
+    const state = progress();
+    if (state.total <= 0) return 0;
+    return Math.max(0, Math.min(100, (state.position / state.total) * 100));
+  };
+
+  const progressAria = () =>
+    t("triage.queue.open", {
+      position: progress().position,
+      total: progress().total,
+    });
+
+  const queueRow = (item: TriageItem): JSX.Element => {
+    const time = () => queueTime(item);
+    const expiring = () => {
+      const deadline = parseTime(item.expiresAt);
+      return deadline !== null && deadline - now() <= EXPIRY_SOON_MS;
+    };
+    return (
+      <button
+        type="button"
+        class={`triage__qitem${
+          item.key === currentKey() && !showFinish() ? " triage__qitem--active" : ""
+        }`}
+        data-triage-queue-item={item.key}
+        onClick={() => jumpToQueue(item.key)}
+      >
+        <Icon name={kindIcon(item.kind)} size="sm" />
+        <span class="triage__qcopy">
+          <span class="triage__qhead">
+            <b>{item.botName}</b>
+            <Show when={time()}>
+              {(label) => (
+                <time class={expiring() ? "triage__qtime--soon" : undefined}>{label()}</time>
+              )}
+            </Show>
+          </span>
+          <span class="triage__qsubject">{item.summary}</span>
+        </span>
+      </button>
+    );
+  };
+
+  const queuePanel = (includeWrapUp: boolean): JSX.Element => (
+    <div class="triage__queue-scroll">
+      <Show when={queueGroups().expiring.length > 0}>
+        <h3 class="triage__qgroup">
+          {t("triage.directory.expiring")} · {queueGroups().expiring.length}
+        </h3>
+        <For each={queueGroups().expiring}>{(item) => queueRow(item)}</For>
+      </Show>
+      <Show when={queueGroups().pending.length > 0}>
+        <h3 class="triage__qgroup">
+          {t("triage.directory.pending")} · {queueGroups().pending.length}
+        </h3>
+        <For each={queueGroups().pending}>{(item) => queueRow(item)}</For>
+      </Show>
+      <Show when={includeWrapUp && done().length > 0}>
+        <button
+          type="button"
+          class="triage__qwrap"
+          data-triage-wrap-up
+          onClick={() => {
+            setFinishPreview(true);
+            setDirectoryOpen(false);
+          }}
+        >
+          <Icon name="check" size="sm" />
+          <span>{t("triage.directory.wrapUp", { count: done().length })}</span>
+          <Icon name="chevron-right" size="sm" />
+        </button>
+      </Show>
+    </div>
+  );
+
+  const finishCard = (): JSX.Element => (
+    <section class="triage__finish" data-triage-finish>
+      <div class="triage__finish-mark" aria-hidden="true">
+        <Icon name="check" size="md" />
+      </div>
+      <h2 class="triage__finish-title">
+        {handledCount() > 0 && hasResults()
+          ? t("triage.finish.cleared", { count: handledCount() })
+          : t("triage.finish.allDone")}
+      </h2>
+      <Show when={!hasResults() && handledCount() > 0}>
+        <p class="triage__finish-receipt">
+          {t("triage.finish.receipt", {
+            count: handledSummary().handled,
+            bots: handledSummary().bots,
+          })}
+        </p>
+      </Show>
+      <Show when={finishError()}>
+        {(said) => (
+          <p class="triage__finish-error" role="alert">
+            {said()}
+          </p>
+        )}
+      </Show>
+      <Show when={fileNotice()}>
+        {(notice) => (
+          <p class="triage__finish-notice" role="status">
+            {notice()}
+          </p>
+        )}
+      </Show>
+      <Show when={done().length > 0}>
+        <section class="triage__finish-section" aria-label={t("attention.section.done")}>
+          <h3 class="triage__finish-heading">
+            {t(
+              done().length === 1
+                ? "triage.finish.doneHeading.one"
+                : "triage.finish.doneHeading.other",
+              { count: done().length },
+            )}
+          </h3>
+          <ul class="triage__outcomes">
+            <For each={done()}>
+              {(outcome) => {
+                const deliverables = () => outcomeDeliverables([outcome], 4);
+                return (
+                  <li class="triage__outcome" data-completed-task={outcome.task}>
+                    <div class="triage__outcome-head">
+                      <div class="triage__outcome-copy">
+                        <strong>{outcome.title ?? outcome.board_name}</strong>
+                        <span>
+                          {outcome.board_name}
+                          <Show when={outcome.at}>
+                            {" · "}
+                            {timeOfDay(outcome.at)}
+                          </Show>
+                        </span>
+                      </div>
+                      <Button
+                        variant="quiet"
+                        size="sm"
+                        data-open-outcome={outcome.task}
+                        onClick={() => props.onOpenOutcome(outcome)}
+                      >
+                        {t("attention.openTask")}
+                      </Button>
+                    </div>
+                    <Show when={deliverables().length > 0}>
+                      <div class="triage__outcome-links">
+                        <For each={outcome.pages ?? []}>
+                          {(page) => (
+                            <Button
+                              variant="quiet"
+                              size="sm"
+                              icon="presentation"
+                              data-outcome-page={page.id}
+                              onClick={() => setPreviewPage(page.id)}
+                            >
+                              {page.title ?? t("digest.page")}
+                            </Button>
+                          )}
+                        </For>
+                        <For each={outcome.files ?? []}>
+                          {(file) => {
+                            const name = () => file.name ?? t("digest.file");
+                            return (
+                              <Show
+                                when={desktopFiles()}
+                                fallback={
+                                  <Button
+                                    variant="quiet"
+                                    size="sm"
+                                    icon="download"
+                                    href={spaceEndpoints.filesById(file.id)}
+                                    download={name()}
+                                    ariaLabel={t("chat.file.download", { name: name() })}
+                                    data-outcome-file={file.id}
+                                  >
+                                    {name()}
+                                  </Button>
+                                }
+                              >
+                                <span class="triage__file-name">{name()}</span>
+                                <IconButton
+                                  variant="quiet"
+                                  size="sm"
+                                  icon="external"
+                                  label={t("file.openNamed", { name: name() })}
+                                  loading={fileBusy() === file.id}
+                                  disabled={fileBusy() !== null}
+                                  data-outcome-file={file.id}
+                                  onClick={() => void openOutcomeFile(file)}
+                                />
+                                <IconButton
+                                  variant="quiet"
+                                  size="sm"
+                                  icon="download"
+                                  label={t("file.saveAsNamed", { name: name() })}
+                                  disabled={fileBusy() !== null}
+                                  data-outcome-file-save={file.id}
+                                  onClick={() => void saveOutcomeFile(file)}
+                                />
+                              </Show>
+                            );
+                          }}
+                        </For>
+                      </div>
+                    </Show>
+                  </li>
+                );
+              }}
+            </For>
+          </ul>
+        </section>
+      </Show>
+      <Show when={failedOutcomes().length > 0}>
+        <section class="triage__finish-section" aria-label={t("triage.finish.failedHeading")}>
+          <h3 class="triage__finish-heading">
+            {t("triage.finish.failedHeading")} · {failedOutcomes().length}
+          </h3>
+          <ul class="triage__outcomes">
+            <For each={failedOutcomes()}>
+              {(outcome) => {
+                const retryable = () =>
+                  projection().retryable.some((known) => known.task === outcome.task);
+                return (
+                  <li class="triage__outcome" data-failed-outcome={outcome.task}>
+                    <div class="triage__outcome-head">
+                      <div class="triage__outcome-copy">
+                        <strong>{outcome.title ?? outcome.board_name}</strong>
+                        <span>{outcome.board_name}</span>
+                      </div>
+                      <Show when={retryable()}>
+                        <Button
+                          variant="primary"
+                          size="sm"
+                          loading={outcomeBusy() === outcome.task}
+                          disabled={outcomeBusy() !== null || offline()}
+                          data-retry-task={outcome.task}
+                          onClick={() => void retryOutcome(outcome)}
+                        >
+                          {t("task.retry")}
+                        </Button>
+                      </Show>
+                      <Button
+                        variant="quiet"
+                        size="sm"
+                        data-open-outcome={outcome.task}
+                        onClick={() => props.onOpenOutcome(outcome)}
+                      >
+                        {t("attention.openTask")}
+                      </Button>
+                    </div>
+                    <Show when={outcome.result_hint}>
+                      {(hint) => <p class="triage__outcome-hint">{hint()}</p>}
+                    </Show>
+                  </li>
+                );
+              }}
+            </For>
+          </ul>
+        </section>
+      </Show>
+      <Show when={(props.computerUpdates?.length ?? 0) > 0}>
+        <section class="triage__finish-section" aria-label={t("attention.section.computers")}>
+          <h3 class="triage__finish-heading">
+            {t("attention.section.computers")} · {props.computerUpdates?.length ?? 0}
+          </h3>
+          <ul class="triage__outcomes">
+            <For each={props.computerUpdates ?? []}>
+              {(notice) => (
+                <li
+                  class="triage__outcome"
+                  data-computer-update={notice.computer_id}
+                  data-update-status={notice.status}
+                >
+                  <div class="triage__outcome-head">
+                    <div class="triage__outcome-copy">
+                      <strong>{notice.name}</strong>
+                      <span>{computerNoticeReason(notice)}</span>
+                    </div>
+                    <span class="triage__outcome-label">{computerNoticeLabel(notice)}</span>
+                    <Show when={props.onOpenComputer}>
+                      <Button
+                        variant="quiet"
+                        size="sm"
+                        data-open-computer={notice.computer_id}
+                        onClick={() => props.onOpenComputer?.(notice.computer_id)}
+                      >
+                        {t("computer.update.open")}
+                      </Button>
+                    </Show>
+                  </div>
+                </li>
+              )}
+            </For>
+          </ul>
+        </section>
+      </Show>
+      <div class="triage__finish-actions">
+        <Button
+          variant="primary"
+          class="triage__finish-primary"
+          disabled={offline() && canMarkSeen()}
+          onClick={finishPrimary}
+        >
+          {canMarkSeen() ? t("triage.finish.ack") : t("triage.finish.backToChat")}
+        </Button>
+      </div>
+      <Show when={otherSpacesWaiting() > 0}>
+        <button type="button" class="triage__other-spaces" onClick={openSpacesFromFinish}>
+          <span>{t("triage.finish.otherSpaces", { count: otherSpacesWaiting() })}</span>
+          <span aria-hidden="true">→</span>
+        </button>
+      </Show>
+    </section>
+  );
+
+  const slideFor = (
+    item: TriageItem,
+    options: { pending?: boolean; active?: boolean; class?: string },
+  ): JSX.Element => (
+    <div class={`triage__slide-host${options.class ? ` ${options.class}` : ""}`}>
+      <ConversationSlice
+        item={item}
+        reader={reader}
+        commands={props.commands}
+        account={props.account}
+        users={props.users}
+        bots={props.bots}
+        computers={computers()}
+        groups={props.groups}
+        boards={props.boards}
+        vaultEntries={props.vaultEntries}
+        tasks={props.tasks}
+        pageEvents={props.pageEvents}
+        active={options.active !== false && props.suspended !== true}
+        pending={options.pending === true || pending()}
+        offline={offline()}
+        localComputer={localComputer()}
+        now={now()}
+        settledLabel={options.active !== false ? settledLabel() : null}
+        error={options.active !== false ? currentError() : null}
+        focusReplyToken={options.active !== false ? replyFocusToken() : 0}
+        onReplyBusyChange={(busy) => {
+          if (options.active !== false) setReplyBusy(busy);
+        }}
+        onReplyFocusChange={(focused) => {
+          if (options.active !== false) setReplyFocused(focused);
+        }}
+        actions={actions}
+      />
+    </div>
+  );
+
+  return (
+    <Portal>
+      <div
+        class="triage-layer"
+        hidden={props.suspended === true}
+        onPointerDown={onPointerDown}
+        onPointerMove={onPointerMove}
+        onPointerUp={onPointerUp}
+        onPointerCancel={onPointerCancel}
+      >
+        <div
+          class={`triage-panel${phone() ? " triage-panel--phone" : ""}`}
+          ref={panel}
+          role="dialog"
+          aria-modal="true"
+          aria-label={t("triage.title")}
+          tabindex={-1}
+          data-triage-deck
+        >
+          <Show
+            when={phone()}
+            fallback={
+              <header class="triage__top">
+                <div class="triage__top-lead">
+                  <h2 class="triage__heading" id={titleId}>
+                    {t("triage.title")}
+                  </h2>
+                  <Show when={!showFinish() || order().length > 0}>
+                    <button
+                      type="button"
+                      class="triage__progress"
+                      aria-label={progressAria()}
+                      onClick={openQueueDirectory}
+                    >
+                      <span>
+                        {progress().position} / {progress().total}
+                      </span>
+                      <Icon name="chevron-down" size="sm" />
+                    </button>
+                  </Show>
+                  <Show when={plusFlash() > 0}>
+                    <span class="triage__plus" role="status">
+                      +{plusFlash()}
+                    </span>
+                  </Show>
+                </div>
+                <div class="triage__top-actions">
+                  <button
+                    type="button"
+                    class="triage__help"
+                    aria-label={t("triage.keys.title")}
+                    onClick={() => setHelpOpen(true)}
+                  >
+                    <span>{t("triage.keys.title")}</span>
+                    <kbd>?</kbd>
+                  </button>
+                  <button
+                    type="button"
+                    class="triage__close"
+                    aria-label={t("common.close")}
+                    onClick={props.onClose}
+                  >
+                    <Icon name="x" size="md" />
+                    <kbd>Esc</kbd>
+                  </button>
+                </div>
+                <Show when={!showFinish() || order().length > 0}>
+                  <div class="triage__meter" aria-hidden="true">
+                    <i style={{ width: `${progressPercent()}%` }} />
+                  </div>
+                </Show>
+              </header>
+            }
+          >
+            <header class="triage__mtop">
+              <button
+                type="button"
+                class="triage__icon-btn"
+                aria-label={t("common.close")}
+                onClick={props.onClose}
+              >
+                <Icon name="x" size="md" />
+              </button>
+              <Show
+                when={!showFinish() || order().length > 0}
+                fallback={<span class="triage__mtop-title">{t("triage.title")}</span>}
+              >
+                <button
+                  type="button"
+                  class="triage__progress"
+                  aria-label={progressAria()}
+                  onClick={openQueueDirectory}
+                >
+                  <span>
+                    {progress().position} / {progress().total}
+                  </span>
+                  <Icon name="chevron-down" size="sm" />
+                </button>
+              </Show>
+              <Show when={plusFlash() > 0}>
+                <span class="triage__plus" role="status">
+                  +{plusFlash()}
+                </span>
+              </Show>
+              <button
+                type="button"
+                class="triage__full-link"
+                data-triage-full-top
+                disabled={showFinish() || currentItem() === null}
+                onClick={() => openFullConversationFor(currentItem())}
+              >
+                <Icon name="arrow-up-right" size="sm" />
+                <span>{t("triage.fullChat")}</span>
+              </button>
+              <Show when={!showFinish() || order().length > 0}>
+                <div class="triage__meter" aria-hidden="true">
+                  <i style={{ width: `${progressPercent()}%` }} />
+                </div>
+              </Show>
+            </header>
+          </Show>
+
+          <div class="triage__body">
+            <Show when={!phone() && order().length > 0 && !showFinish()}>
+              <aside class="triage__queue" aria-label={t("triage.queue.label")}>
+                {queuePanel(true)}
+              </aside>
+            </Show>
+            <div class="triage__focus">
+              <Show when={noticeText()}>
+                {(notice) => (
+                  <p class="triage__notice" role="status">
+                    {notice()}
+                  </p>
+                )}
+              </Show>
+              <Show when={phoneOffline()}>
+                <p class="triage__offline" role="status">
+                  {t("triage.offline")}
+                </p>
+              </Show>
+              <Show
+                when={showFinish()}
+                fallback={
+                  <div class="triage__deck">
+                    <Show
+                      when={motionItems()}
+                      keyed
+                      fallback={
+                        <div
+                          class={`triage__stage${
+                            drag() !== null ? " triage__slide-host--dragging" : ""
+                          }`}
+                          style={slideStyle()}
+                        >
+                          <Show when={currentItem()} keyed>
+                            {(item) => slideFor(item, {})}
+                          </Show>
+                        </div>
+                      }
+                    >
+                      {(pair) => (
+                        <>
+                          <Show when={pair.outgoing} keyed>
+                            {(item) =>
+                              slideFor(item, {
+                                active: false,
+                                pending: true,
+                                class: "triage__slide-host--outgoing",
+                              })
+                            }
+                          </Show>
+                          <Show when={pair.incoming} keyed>
+                            {(item) =>
+                              slideFor(item, {
+                                active: false,
+                                pending: true,
+                                class: "triage__slide-host--incoming",
+                              })
+                            }
+                          </Show>
+                        </>
+                      )}
+                    </Show>
+                    <footer class="triage__dock">
+                      <Show when={moved()}>
+                        {(state) => (
+                          <div
+                            class="triage__receipt"
+                            role="status"
+                            data-triage-moved={state().key}
+                          >
+                            <span>{t("triage.moved")}</span>
+                            <span aria-hidden="true">·</span>
+                            <button type="button" class="triage__link-button" onClick={undoMove}>
+                              {t("triage.undo")}
+                            </button>
+                          </div>
+                        )}
+                      </Show>
+                      <Show when={!phone()}>
+                        <div class="triage__dock-row">
+                          <button
+                            type="button"
+                            class="triage__later"
+                            disabled={!canMoveEnd() || pending()}
+                            onClick={moveCurrentToEnd}
+                          >
+                            <span>{t("triage.later")}</span>
+                            <kbd>S</kbd>
+                          </button>
+                          <span class="triage__hints">
+                            <span>
+                              <kbd>J/K</kbd> {t("triage.hints.switch")}
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span>
+                              <kbd>O</kbd> {t("triage.hints.full")}
+                            </span>
+                            <span aria-hidden="true">·</span>
+                            <span>
+                              <kbd>Esc</kbd> {t("triage.hints.exit")}
+                            </span>
+                          </span>
+                        </div>
+                      </Show>
+                      <Show when={phone() && moved() === null && !isReplyItem(currentItem())}>
+                        <Show when={canMoveEnd()}>
+                          <p class="triage__swipe-hint">{t("triage.swipeSkip")}</p>
+                        </Show>
+                      </Show>
+                    </footer>
+                  </div>
+                }
+              >
+                {finishCard()}
+              </Show>
+            </div>
+          </div>
+
+          <Show when={directoryOpen()}>
+            <DialogShell
+              title={t("triage.title")}
+              closeLabel={t("common.close")}
+              size="md"
+              onClose={() => setDirectoryOpen(false)}
+            >
+              <div class="triage__directory">{queuePanel(true)}</div>
+            </DialogShell>
+          </Show>
+
+          <Show when={helpOpen()}>
+            <DialogShell
+              title={t("triage.keys.title")}
+              closeLabel={t("common.close")}
+              size="sm"
+              onClose={() => setHelpOpen(false)}
+            >
+              <dl class="triage__keys">
+                <div class="triage__key-row">
+                  <dt>{t("triage.keys.queue")}</dt>
+                  <dd>
+                    <kbd>Ctrl / ⌘ + J</kbd>
+                  </dd>
+                </div>
+                <div class="triage__key-row">
+                  <dt>{t("triage.keys.nextPrev")}</dt>
+                  <dd>
+                    <kbd>J / K</kbd>
+                  </dd>
+                </div>
+                <div class="triage__key-row">
+                  <dt>{t("triage.keys.moveEnd")}</dt>
+                  <dd>
+                    <kbd>S</kbd>
+                  </dd>
+                </div>
+                <div class="triage__key-row">
+                  <dt>{t("triage.keys.full")}</dt>
+                  <dd>
+                    <kbd>O</kbd>
+                  </dd>
+                </div>
+                <div class="triage__key-row">
+                  <dt>{t("triage.keys.select")}</dt>
+                  <dd>
+                    <kbd>1–3 / A–C</kbd>
+                  </dd>
+                </div>
+                <div class="triage__key-row">
+                  <dt>{t("triage.keys.enter")}</dt>
+                  <dd>
+                    <kbd>Enter</kbd>
+                  </dd>
+                </div>
+                <div class="triage__key-row">
+                  <dt>{t("triage.keys.escape")}</dt>
+                  <dd>
+                    <kbd>Esc</kbd>
+                  </dd>
+                </div>
+              </dl>
+            </DialogShell>
+          </Show>
+
+          <Show when={previewPage()}>
+            {(page) => (
+              <Loading fallback={null}>
+                <PageViewer
+                  page={page()}
+                  commands={props.commands}
+                  account={props.account}
+                  users={props.users ?? []}
+                  groups={props.groups ?? []}
+                  boards={props.boards}
+                  soloLocal={props.soloLocal}
+                  publicPagesEnabled={props.publicPagesEnabled}
+                  pageEvents={props.pageEvents ?? 0}
+                  onClose={() => {
+                    setPreviewPage(null);
+                  }}
+                />
+              </Loading>
+            )}
+          </Show>
+        </div>
+      </div>
+    </Portal>
+  );
+}
+
+function isReplyItem(item: TriageItem | null): boolean {
+  if (item === null) return false;
+  return (
+    item.kind === "summon" ||
+    item.kind === "review" ||
+    item.kind === "blocked" ||
+    item.kind === "failed"
+  );
+}

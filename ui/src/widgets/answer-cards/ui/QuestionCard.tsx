@@ -65,6 +65,9 @@ interface QuestionCardProps {
   // the Card's draft state out of this component.
   onDraftChange?: (draft: QuestionDraft) => void;
   initialDraft?: Partial<QuestionDraft>;
+  // A Card the host keeps mounted while hidden (for example a suspended triage
+  // deck) yields the global answer keys without dropping its draft state.
+  inactive?: boolean;
 }
 
 const optionLetter = (index: number) => "ABCDEFGHIJKLMNOPQRSTUVWXYZ"[index] ?? String(index + 1);
@@ -334,6 +337,7 @@ export default function QuestionCard(props: QuestionCardProps) {
   };
 
   function onKeyDown(event: KeyboardEvent) {
+    if (props.inactive === true) return;
     if (!waiting() || !mine() || busy()) return;
     if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.repeat)
       return;
@@ -465,7 +469,7 @@ export default function QuestionCard(props: QuestionCardProps) {
   );
 
   createEffect(
-    () => waiting() && mine() && !busy(),
+    () => waiting() && mine() && !busy() && props.inactive !== true,
     (active) => {
       if (active) activeCards.add(token);
       else activeCards.delete(token);

@@ -1,0 +1,412 @@
+import { describe, expect, it } from "vitest";
+import type {
+  AttentionEntry,
+  AttentionItem,
+  BoardView,
+  Bot,
+  Chat,
+  Group,
+  SummonAttentionItem,
+  TaskRequestAttentionItem,
+} from "@/shared/api";
+import {
+  buildTriageItems,
+  evaluateVerticalSwipe,
+  EXPIRY_SOON_MS,
+  moveKeyToEnd,
+  partitionQueue,
+  reconcileTriageOrder,
+  sortTriageItems,
+  summarizeHandled,
+  triageBucket,
+  triageProgress,
+  uuidV7Time,
+  type TriageItem,
+} from "./triageQueue";
+
+const BASE = Date.UTC(2026, 0, 1, 9, 0, 0);
+
+function uuid7At(ms: number, tail = 1): string {
+  const hex = ms.toString(16).padStart(12, "0");
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-7000-8000-${tail.toString(16).padStart(12, "0")}`;
+}
+
+function bot(id: string, name: string): Bot {
+  return { id, name, owner: "u1" } as unknown as Bot;
+}
+
+function chat(id: string, botId = "b1"): Chat {
+  return { id, bot: botId, kind: "chat" } as unknown as Chat;
+}
+
+function group(id: string, name: string): Group {
+  return { id, name, members: [] } as unknown as Group;
+}
+
+function board(id: string, name: string): BoardView {
+  return { board: id, name, members: [] } as unknown as BoardView;
+}
+
+function approvalEntry(id: string, conversationId: string, overrides: Record<string, unknown> = {}) {
+  return {
+    kind: "approval",
+    approval: {
+      approval: id,
+      run: `r-${id}`,
+      bot: "b1",
+      chat: conversationId,
+      action: "act",
+      step: 1,
+      tool: "shell",
+      summary: "Run a command",
+      reason: "rule",
+      rule: null,
+      ...overrides,
+    },
+    conversation: chat(conversationId),
+    bot: "b1",
+    botName: "Scout",
+    detail: "Run a command",
+    waitingOn: "u1",
+  } as unknown as AttentionEntry;
+}
+
+function questionEntry(
+  id: string,
+  conversationId: string,
+  options: string[] = ["Staging", "Production"],
+) {
+  return {
+    kind: "question",
+    question: {
+      question: id,
+      answer: null,
+      message: `m-${id}`,
+      run: `r-${id}`,
+      chat: conversationId,
+      bot: "b1",
+      acting: "u1",
+      step: 1,
+      index: 0,
+      call: `call-${id}`,
+      input: { text: "Which environment?", options },
+      decision: null,
+      expired: false,
+      expires_at: null,
+      closed: false,
+      seq: "1",
+    },
+    conversation: chat(conversationId),
+    bot: "b1",
+    botName: "Scout",
+    detail: "Which environment?",
+    waitingOn: "u1",
+  } as unknown as AttentionEntry;
+}
+
+function summon(
+  id: string,
+  conversation: string,
+  overrides: Partial<SummonAttentionItem> = {},
+): SummonAttentionItem {
+  return {
+    summon: id,
+    message: `m-${id}`,
+    conversation,
+    conversation_kind: "group",
+    bot: "b1",
+    run: `r-${id}`,
+    kind: "decision",
+    reason: "Need a decision",
+    waiting_on: "u1",
+    created_at: new Date(BASE + 60_000).toISOString(),
+    seq: "2",
+    ...overrides,
+  };
+}
+
+function taskRequest(
+  task: string,
+  boardId: string,
+  overrides: Partial<TaskRequestAttentionItem> = {},
+): TaskRequestAttentionItem {
+  return {
+    task,
+    board: boardId,
+    conversation_kind: "board",
+    board_name: "Launch Board",
+    thread: `th-${task}`,
+    title: `Task ${task}`,
+    kind: "failed",
+    state: "in_progress",
+    bot: "b2",
+    waiting_on: "u1",
+    created_at: new Date(BASE + 120_000).toISOString(),
+    seq: "3",
+    ...overrides,
+  };
+}
+
+function item(overrides: Partial<TriageItem>): TriageItem {
+  return {
+    key: "k1",
+    source: "wait",
+    kind: "summon",
+    conversationId: "g1",
+    conversationKind: "group",
+    threadId: null,
+    focusMessageId: null,
+    botId: "b1",
+    botName: "Scout",
+    conversationName: "Launch",
+    title: "Launch",
+    summary: "Need a decision",
+    createdAt: new Date(BASE).toISOString(),
+    expiresAt: null,
+    containerKey: "g1\u0000",
+    quick: false,
+    bucket: 3,
+    ...overrides,
+  };
+}
+
+describe("the triage queue model", () => {
+  it("reads a UUIDv7 creation instant and ignores short fixtures", () => {
+    const id = uuid7At(BASE, 7);
+    expect(uuidV7Time(id)).toBe(new Date(BASE).toISOString());
+    expect(uuidV7Time("a1")).toBeNull();
+  });
+
+  it("builds hard waits, summons, and task requests with hard-wait and summon precedence", () => {
+    const entries = [
+      approvalEntry("a1", "h1", { expires_at: new Date(BASE + EXPIRY_SOON_MS / 2).toISOString() }),
+      questionEntry("q1", "h1"),
+      questionEntry("q2", "h2"),
+    ];
+    const items = buildTriageItems({
+      entries,
+      chats: [chat("h1"), chat("h2")],
+      groups: [group("g1", "Launch")],
+      boards: [board("bd1", "Launch Board")],
+      bots: [bot("b1", "Scout"), bot("b2", "Builder")],
+      summons: [
+        // Same container as the hard wait: suppressed for this round.
+        summon("s-suppressed", "h1", { conversation_kind: "chat", thread: undefined }),
+        summon("s1", "g1", { thread: "th1", tasks: ["t1"] }),
+      ],
+      taskRequests: [
+        // Covered by the summon's task list.
+        taskRequest("t1", "bd1"),
+        taskRequest("t2", "bd1"),
+      ],
+      attentionItems: [
+        {
+          id: "a1",
+          kind: "approval",
+          conversation: "h1",
+          conversation_kind: "chat",
+          bot: "b1",
+          run: "r-a1",
+          created_at: new Date(BASE - 30_000).toISOString(),
+          waiting_on: "u1",
+          summary: "Run a command",
+          expires_at: new Date(BASE + 10_000).toISOString(),
+        } as AttentionItem,
+      ],
+    });
+    const keys = items.map((known) => known.key);
+    expect(keys).toContain("a1");
+    expect(keys).toContain("q1");
+    expect(keys).toContain("q2");
+    expect(keys).toContain("summon:s1");
+    expect(keys).toContain("task:t2");
+    expect(keys).not.toContain("summon:s-suppressed");
+    expect(keys).not.toContain("task:t1");
+    const approval = items.find((known) => known.key === "a1");
+    expect(approval?.createdAt).toBe(new Date(BASE - 30_000).toISOString());
+    expect(approval?.expiresAt).toBe(new Date(BASE + 10_000).toISOString());
+    expect(approval?.bucket).toBe(0);
+    expect(items.find((known) => known.key === "task:t2")?.kind).toBe("failed");
+    expect(items.find((known) => known.key === "summon:s1")?.botName).toBe("Scout");
+  });
+
+  it("sorts expiring items first, then groups the rest by container", () => {
+    const items: TriageItem[] = [
+      item({
+        key: "later",
+        containerKey: "g2",
+        createdAt: new Date(BASE + 30_000).toISOString(),
+        expiresAt: new Date(BASE + 60_000).toISOString(),
+      }),
+      item({
+        key: "a-failed",
+        kind: "failed",
+        containerKey: "g1",
+        createdAt: new Date(BASE + 20_000).toISOString(),
+      }),
+      item({
+        key: "a-quick",
+        kind: "approval",
+        quick: true,
+        containerKey: "g1",
+        createdAt: new Date(BASE + 10_000).toISOString(),
+      }),
+      item({
+        key: "b-early",
+        containerKey: "g2",
+        createdAt: new Date(BASE).toISOString(),
+      }),
+    ];
+    const ordered = sortTriageItems(items, BASE);
+    expect(ordered.map((known) => known.key)).toEqual(["later", "b-early", "a-quick", "a-failed"]);
+    expect(ordered[0]?.bucket).toBe(0);
+    expect(triageBucket({ expiresAt: new Date(BASE + 5_000).toISOString(), quick: false, kind: "summon" }, BASE)).toBe(0);
+    expect(triageBucket({ expiresAt: null, quick: true, kind: "approval" }, BASE)).toBe(1);
+    expect(triageBucket({ expiresAt: null, quick: false, kind: "failed" }, BASE)).toBe(2);
+    expect(triageBucket({ expiresAt: null, quick: false, kind: "summon" }, BASE)).toBe(3);
+    const partition = partitionQueue(ordered);
+    expect(partition.expiring.map((known) => known.key)).toEqual(["later"]);
+    expect(partition.pending.map((known) => known.key)).toEqual([
+      "b-early",
+      "a-quick",
+      "a-failed",
+    ]);
+  });
+
+  it("counts progress against remaining plus handled", () => {
+    expect(triageProgress(["a", "b", "c"], "b", 2)).toEqual({ position: 4, total: 5 });
+    expect(triageProgress(["a", "b"], null, 0)).toEqual({ position: 1, total: 2 });
+    expect(triageProgress([], "a", 3)).toEqual({ position: 3, total: 3 });
+  });
+
+  it("reconciles new, removed, settling, and handled keys without reordering the round", () => {
+    const initial = reconcileTriageOrder({
+      previousOrder: [],
+      liveKeys: ["a", "b"],
+      currentKey: null,
+      handledKeys: new Set(),
+      initialized: false,
+    });
+    expect(initial).toMatchObject({
+      order: ["a", "b"],
+      added: [],
+      removed: [],
+      currentKey: "a",
+      currentRemoved: false,
+      initialized: true,
+    });
+    const appended = reconcileTriageOrder({
+      previousOrder: ["a", "b"],
+      liveKeys: ["a", "b", "c"],
+      currentKey: "b",
+      handledKeys: new Set(),
+      initialized: true,
+    });
+    expect(appended).toMatchObject({
+      order: ["a", "b", "c"],
+      added: ["c"],
+      currentKey: "b",
+      currentRemoved: false,
+    });
+    const currentRemoved = reconcileTriageOrder({
+      previousOrder: ["a", "b", "c"],
+      liveKeys: ["a", "c"],
+      currentKey: "b",
+      handledKeys: new Set(),
+      initialized: true,
+    });
+    expect(currentRemoved).toMatchObject({
+      order: ["a", "c"],
+      removed: ["b"],
+      currentKey: "c",
+      currentRemoved: true,
+    });
+    const lastRemoved = reconcileTriageOrder({
+      previousOrder: ["a", "b", "c"],
+      liveKeys: ["a", "b"],
+      currentKey: "c",
+      handledKeys: new Set(),
+      initialized: true,
+    });
+    expect(lastRemoved.currentKey).toBe("b");
+    const settling = reconcileTriageOrder({
+      previousOrder: ["a", "b"],
+      liveKeys: ["a"],
+      currentKey: "b",
+      handledKeys: new Set(),
+      settlingKey: "b",
+      initialized: true,
+    });
+    expect(settling).toMatchObject({
+      order: ["a", "b"],
+      currentKey: "b",
+      currentRemoved: false,
+    });
+    const handled = reconcileTriageOrder({
+      previousOrder: ["a"],
+      liveKeys: ["a", "b"],
+      currentKey: "a",
+      handledKeys: new Set(["b"]),
+      initialized: true,
+    });
+    expect(handled.added).toEqual([]);
+    expect(handled.order).toEqual(["a"]);
+  });
+
+  it("moves a key to the end and evaluates only deliberate vertical swipes", () => {
+    expect(moveKeyToEnd(["a", "b", "c"], "b")).toEqual(["a", "c", "b"]);
+    expect(moveKeyToEnd(["a"], "missing")).toEqual(["a"]);
+    const base = {
+      dx: 0,
+      dy: -80,
+      elapsedMs: 200,
+      fromScrollable: true,
+      atTop: false,
+      atBottom: true,
+      interactive: false,
+      hasPrevious: true,
+      canMoveEnd: true,
+      receiptActive: false,
+      fromReceipt: false,
+    };
+    expect(evaluateVerticalSwipe(base)).toBe("move-end");
+    expect(evaluateVerticalSwipe({ ...base, interactive: true })).toBeNull();
+    expect(evaluateVerticalSwipe({ ...base, atBottom: false })).toBeNull();
+    expect(evaluateVerticalSwipe({ ...base, canMoveEnd: false })).toBeNull();
+    expect(evaluateVerticalSwipe({ ...base, dy: -50 })).toBeNull();
+    expect(evaluateVerticalSwipe({ ...base, dy: -80, dx: 60 })).toBeNull();
+    expect(evaluateVerticalSwipe({ ...base, elapsedMs: 1_000 })).toBeNull();
+    expect(
+      evaluateVerticalSwipe({ ...base, dy: 80, dx: 0, fromScrollable: false, atTop: true }),
+    ).toBe("previous");
+    expect(
+      evaluateVerticalSwipe({ ...base, dy: 80, dx: 0, fromScrollable: true, atTop: false }),
+    ).toBeNull();
+    expect(
+      evaluateVerticalSwipe({
+        ...base,
+        dy: 80,
+        dx: 0,
+        fromScrollable: false,
+        receiptActive: true,
+        fromReceipt: true,
+      }),
+    ).toBe("restore-moved");
+    expect(
+      evaluateVerticalSwipe({ ...base, dy: 80, dx: 0, hasPrevious: false, fromScrollable: false }),
+    ).toBeNull();
+  });
+
+  it("summarizes handled items by distinct Bot", () => {
+    const items = new Map<string, TriageItem>([
+      ["a", item({ key: "a", botId: "b1" })],
+      ["b", item({ key: "b", botId: "b2" })],
+      ["c", item({ key: "c", botId: "b1" })],
+      ["d", item({ key: "d", botId: null })],
+    ]);
+    expect(summarizeHandled(new Set(["a", "b", "c", "d"]), items)).toEqual({
+      handled: 4,
+      bots: 2,
+    });
+  });
+});

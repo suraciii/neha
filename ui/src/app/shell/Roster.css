@@ -40,6 +40,25 @@
     margin-inline-start: 0;
   }
 
+  .roster__inbox-count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: var(--ink);
+    font-size: var(--text-sm);
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+  }
+
+  .roster__inbox-dot {
+    display: block;
+    width: 6px;
+    height: 6px;
+    border-radius: 50%;
+    background: var(--ink);
+  }
+
   .roster__search[aria-expanded="true"],
   .roster__new[aria-expanded="true"],
   :is(.roster__search, .roster__new, .roster__inbox)[data-touch-press] {

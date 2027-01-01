@@ -55,6 +55,9 @@ import type { ChatSetter, ChatState, DigestCardState } from "./store";
 // keeps the same object and the same counts everywhere.
 export interface DigestCardView extends DigestCardState {
   attention: AttentionGroups;
+  // The authoritative attention_list waiting count when the Space supplies it;
+  // older Spaces and manual test fixtures fall back to attention.counts.waiting.
+  waitingRequests?: number;
 }
 
 // The thread a Search result or a Board opens inside its Group.
@@ -471,7 +474,7 @@ export function createChatPageSurface(deps: ChatPageDeps): ChatPageSurface {
                 groups: deps.chat.groups,
                 account,
               }));
-        return { ...current, attention };
+        return { ...current, attention, waitingRequests: runtime.waitingRequests() };
       },
       outcomes: () => deps.chat.recentOutcomes,
       toggle: () => runtime.digestToggleCollapsed(),

@@ -1,4 +1,4 @@
-import { Show } from "solid-js";
+import { createMemo, Show } from "solid-js";
 import { BotAvatar } from "@/entities/bot";
 import type { BotPicture } from "@/shared/api";
 import { t } from "@/shared/i18n";
@@ -38,6 +38,13 @@ interface ControlRequestCardProps {
 // the requested step directly and say they finished. Not now lets the Bot
 // continue without them. The Card stays until the Space answers.
 export default function ControlRequestCard(props: ControlRequestCardProps) {
+  const acceptedNote = createMemo(() => t("chat.controlRequest.accepted"));
+  const unavailableNote = createMemo(() => t("chat.controlRequest.unavailable"));
+  const unavailableReason = createMemo(() => t("roster.noLongerAvailable"));
+  const takeLabel = createMemo(() =>
+    t(props.localAssistance ? "chat.controlRequest.handled" : "chat.controlRequest.take"),
+  );
+  const notNowLabel = createMemo(() => t("chat.controlRequest.notNow"));
   return (
     <article
       class="approval control-request"
@@ -69,18 +76,18 @@ export default function ControlRequestCard(props: ControlRequestCardProps) {
           t(props.localAssistance ? "chat.controlRequest.localText" : "chat.controlRequest.text")}
       </p>
       <Show when={!props.localAssistance && props.accepted && !props.readOnly}>
-        <p class="control-request__note">{t("chat.controlRequest.accepted")}</p>
+        <p class="control-request__note">{acceptedNote()}</p>
       </Show>
       <Show when={!props.localAssistance && !props.canControl && !props.readOnly}>
         <p class="control-request__note" role="status">
-          {t("chat.controlRequest.unavailable")}
+          {unavailableNote()}
         </p>
       </Show>
       <Show
         when={!props.readOnly}
         fallback={
           <p class="approval__reason" role="status">
-            {t("roster.noLongerAvailable")}
+            {unavailableReason()}
           </p>
         }
       >
@@ -90,10 +97,10 @@ export default function ControlRequestCard(props: ControlRequestCardProps) {
             disabled={props.pending || (!props.localAssistance && !props.canControl)}
             onClick={() => props.onDecide(true, props.localAssistance)}
           >
-            {t(props.localAssistance ? "chat.controlRequest.handled" : "chat.controlRequest.take")}
+            {takeLabel()}
           </Button>
           <Button disabled={props.pending} onClick={() => props.onDecide(false)}>
-            {t("chat.controlRequest.notNow")}
+            {notNowLabel()}
           </Button>
         </div>
       </Show>

@@ -18,7 +18,6 @@ export interface BoardDialogsDeps {
   closeBoard: () => void;
   allBoards: () => BoardView[];
   isMobile: () => boolean;
-  digestAck: () => unknown;
 }
 
 export function createBoardDialogs(deps: BoardDialogsDeps) {
@@ -137,9 +136,6 @@ export function createBoardDialogs(deps: BoardDialogsDeps) {
   const boardInbox = createHistoryDialog({
     isMobile: deps.isMobile,
     key: "BoardInbox",
-    onClose: () => {
-      void deps.digestAck();
-    },
   });
 
   return {
