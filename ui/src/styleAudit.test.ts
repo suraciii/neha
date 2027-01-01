@@ -110,7 +110,9 @@ describe("the static style audit", () => {
     }
     expect(unparsed).toEqual([]);
     expect([...pictureGrid]).toEqual([8 * 44]);
-    expect([...groupThreadRow].sort((left, right) => left - right)).toEqual([350, 430, 580, 690]);
+    expect([...groupThreadRow].sort((left, right) => left - right)).toEqual([
+      350, 430, 580, 640, 690,
+    ]);
     expect([...groupThreadStalled]).toEqual([367]);
     expect([...quotaBanner]).toEqual([350]);
     // The Thread origin bar drops its thumbnail from 48 to 44 at 359px.

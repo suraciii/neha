@@ -99,7 +99,7 @@ pub(super) async fn keepalive_tick(
     server: &Arc<SpaceServer>,
     reminded: &Arc<std::sync::Mutex<HashMap<Id, i64>>>,
     now: i64,
-    deliveries: &mut tokio::task::JoinSet<()>,
+    deliveries: &mut DeliveryPool,
 ) {
     if server.channels.ensure_loaded().await.is_err() {
         return;
@@ -169,56 +169,60 @@ pub(super) async fn keepalive_tick(
             last,
             sent: false,
         };
-        deliveries.spawn(async move {
-            let Some(current) = current_connection(&server, &connection).await else {
-                return;
-            };
-            let still_due = {
-                let Ok(state) = server.state.read() else {
+        deliveries
+            .spawn(async move {
+                let Some(current) = current_connection(&server, &connection).await else {
                     return;
                 };
-                let bot = current.target_bot(&state);
-                let muted = match bot {
-                    Some(bot) => state.notification_muted(
-                        current.user_id,
-                        NotificationScope::Bot { bot },
-                        Some(bot),
-                    ),
-                    None => {
-                        state.notification_muted(current.user_id, NotificationScope::Space, None)
-                    }
+                let still_due = {
+                    let Ok(state) = server.state.read() else {
+                        return;
+                    };
+                    let bot = current.target_bot(&state);
+                    let muted = match bot {
+                        Some(bot) => state.notification_muted(
+                            current.user_id,
+                            NotificationScope::Bot { bot },
+                            Some(bot),
+                        ),
+                        None => state.notification_muted(
+                            current.user_id,
+                            NotificationScope::Space,
+                            None,
+                        ),
+                    };
+                    current.user_id == connection.user_id
+                        && current.status == ChannelStatus::Active
+                        && current.sync_mode == SyncMode::Smart
+                        && !current.last_context_token.trim().is_empty()
+                        && keepalive_window_due(now_micros(), current.last_inbound_at)
+                        && !muted
+                        && keepalive_has_work(&state, current.user_id, now_micros())
                 };
-                current.user_id == connection.user_id
-                    && current.status == ChannelStatus::Active
-                    && current.sync_mode == SyncMode::Smart
-                    && !current.last_context_token.trim().is_empty()
-                    && keepalive_window_due(now_micros(), current.last_inbound_at)
-                    && !muted
-                    && keepalive_has_work(&state, current.user_id, now_micros())
-            };
-            if !still_due {
-                return;
-            }
-            let locale = server.channels.resolve_locale(&current, None).await;
-            match send_text(&server, &current, copy::keepalive_text(locale)).await {
-                Ok(()) => {
-                    reminder_guard.mark_sent();
-                    tracing::debug!(
-                        target: "neha::channel",
-                        event = "channel.keepalive_sent",
-                        "a nearly expired WeChat window reminder reached the phone"
-                    );
+                if !still_due {
+                    return;
                 }
-                Err(error) => {
-                    tracing::warn!(
-                        target: "neha::channel",
-                        event = "channel.keepalive_failed",
-                        error = %error,
-                        "a 24-hour window reminder could not be sent"
-                    );
+                let locale = server.channels.resolve_locale(&current, None).await;
+                match send_text(&server, &current, copy::keepalive_text(locale)).await {
+                    Ok(()) => {
+                        reminder_guard.mark_sent();
+                        tracing::debug!(
+                            target: "neha::channel",
+                            event = "channel.keepalive_sent",
+                            "a nearly expired WeChat window reminder reached the phone"
+                        );
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            target: "neha::channel",
+                            event = "channel.keepalive_failed",
+                            error = %error,
+                            "a 24-hour window reminder could not be sent"
+                        );
+                    }
                 }
-            }
-        });
+            })
+            .await;
     }
 }
 
@@ -287,34 +291,74 @@ pub(crate) fn typing_ready(connection: &ChannelConnection) -> bool {
 /// Reports the typing indicator once, in the background, after an inbound
 /// message started work.
 pub(crate) fn trigger_typing(server: &Arc<SpaceServer>, connection: &ChannelConnection) {
-    if !typing_ready(connection) {
+    if !typing_ready(connection) || server.is_closed() {
         return;
     }
+    let mut stopping = server.subscribe_channel_stopping();
+    let Some(flight) = TypingFlightGuard::acquire(connection.id) else {
+        return;
+    };
     let server = Arc::clone(server);
     let connection = connection.clone();
     tokio::spawn(async move {
-        match connection.kind {
-            ChannelKind::Weixin => {
-                let Some(ticket) = server.channels.typing_ticket(&connection).await else {
-                    return;
-                };
-                let Ok(client) = server.channels.client(&connection) else {
-                    return;
-                };
-                let _ = client
-                    .set_typing(&connection.external_user_id, &ticket, true)
-                    .await;
+        let _flight = flight;
+        let report = async {
+            match connection.kind {
+                ChannelKind::Weixin => {
+                    let Some(ticket) = server.channels.typing_ticket(&connection).await else {
+                        return;
+                    };
+                    let Ok(client) = server.channels.client(&connection) else {
+                        return;
+                    };
+                    let _ = client
+                        .set_typing(&connection.external_user_id, &ticket, true)
+                        .await;
+                }
+                ChannelKind::Telegram => {
+                    let Ok(client) = server.channels.telegram_client(&connection) else {
+                        return;
+                    };
+                    let _ = client
+                        .send_chat_action(&connection.external_user_id, "typing")
+                        .await;
+                }
             }
-            ChannelKind::Telegram => {
-                let Ok(client) = server.channels.telegram_client(&connection) else {
-                    return;
-                };
-                let _ = client
-                    .send_chat_action(&connection.external_user_id, "typing")
-                    .await;
-            }
+        };
+        tokio::select! {
+            biased;
+            _ = stopping.recv() => {}
+            _ = report => {}
         }
     });
+}
+
+/// One connection's in-flight typing request, keyed by connection id.
+static TYPING_FLIGHTS: std::sync::LazyLock<std::sync::Mutex<HashSet<Id>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(HashSet::new()));
+
+/// Clears a connection's typing single-flight when its task ends or aborts.
+pub(super) struct TypingFlightGuard(Id);
+
+impl TypingFlightGuard {
+    pub(super) fn acquire(connection: Id) -> Option<Self> {
+        let inserted = {
+            let mut flights = TYPING_FLIGHTS
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            flights.insert(connection)
+        };
+        inserted.then_some(Self(connection))
+    }
+}
+
+impl Drop for TypingFlightGuard {
+    fn drop(&mut self) {
+        let mut flights = TYPING_FLIGHTS
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        flights.remove(&self.0);
+    }
 }
 
 /// Reports the typing indicator for the active Runs this channel started.

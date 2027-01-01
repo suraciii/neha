@@ -96,6 +96,11 @@ interface ComposerProps {
   // a Group Thread passes its own busy-submitting value.
   submitting: boolean;
   placeholder?: string;
+  // A one-time quiet hint shown in the empty field's placeholder; cleared on
+  // focus or when the reader opens the guide / Sheet.
+  holdHint?: string;
+  onHoldHintShown?: () => void;
+  onHoldHintDismiss?: () => void;
   // When set, the Bot has no usable Model yet: the composer stays visible in
   // place but locked with this calm placeholder until a Model is ready.
   modelBlockedPlaceholder?: string;
@@ -1153,6 +1158,17 @@ export default function Composer(props: ComposerProps) {
     const id = bots[0].member.id;
     return view.team.bots()?.find((bot) => bot.id === id)?.name ?? null;
   };
+  const shownPlaceholder = () =>
+    view.session.draft() === "" && props.holdHint && idlePrompt() ? props.holdHint : fieldLabel();
+  createEffect(
+    () =>
+      view.session.draft() === "" && props.holdHint && shownPlaceholder() === props.holdHint
+        ? props.holdHint
+        : null,
+    (shown) => {
+      if (shown !== null) props.onHoldHintShown?.();
+    },
+  );
   const fieldLabel = () => {
     if (props.modelBlockedPlaceholder) return props.modelBlockedPlaceholder;
     if (props.placeholder) return props.placeholder;
@@ -1822,7 +1838,7 @@ export default function Composer(props: ComposerProps) {
                       class="composer__input"
                       name="message"
                       rows={1}
-                      placeholder={fieldLabel()}
+                      placeholder={shownPlaceholder()}
                       aria-label={fieldLabel()}
                       value={view.session.draft()}
                       disabled={!view.team.bot() || !canPost()}
@@ -1830,6 +1846,7 @@ export default function Composer(props: ComposerProps) {
                       aria-describedby={describedBy()}
                       onFocus={() => {
                         inputTouched = true;
+                        props.onHoldHintDismiss?.();
                       }}
                       onCompositionStart={() => {
                         composing = true;
@@ -1856,7 +1873,7 @@ export default function Composer(props: ComposerProps) {
                     class="composer__input"
                     name="message"
                     rows={1}
-                    placeholder={fieldLabel()}
+                    placeholder={shownPlaceholder()}
                     aria-label={fieldLabel()}
                     value={view.session.draft()}
                     disabled={!canPost()}
@@ -1869,6 +1886,7 @@ export default function Composer(props: ComposerProps) {
                     aria-activedescendant={composer.activeMentionOptionId()}
                     onFocus={() => {
                       inputTouched = true;
+                      props.onHoldHintDismiss?.();
                     }}
                     onCompositionStart={() => {
                       composing = true;

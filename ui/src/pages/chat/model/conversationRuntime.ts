@@ -53,6 +53,7 @@ import {
 
 export interface ConversationDeps {
   commands: Commands;
+  accountId: () => string;
   epochs: RuntimeEpochs;
   chat: ChatState;
   setChatState: StoreSetter<ChatState>;
@@ -1520,10 +1521,12 @@ export function createConversationRuntime(deps: ConversationDeps) {
       if (!deps.isCurrentChat(chat, generation) || deps.chat.activeChat?.bot_usable === false)
         return;
       const found = unpackMessagePage(raw).messages.find((item) => item.id === message);
+      if (!found) return;
+      const fromBot = found.author.kind === "bot" && found.author.id === chat.bot;
+      const fromSelf = found.author.kind === "user" && found.author.id === deps.accountId();
       if (
-        found?.chat !== chatId ||
-        found.author.kind !== "bot" ||
-        found.author.id !== chat.bot ||
+        found.chat !== chatId ||
+        (!fromBot && !fromSelf) ||
         found.card ||
         !found.text ||
         deps.chat.messages.some((item) => item.id === message)

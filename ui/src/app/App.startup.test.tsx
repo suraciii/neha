@@ -3,7 +3,7 @@
 // frame whose args shape the real decoder would refuse, so a call site that
 // names the wrong shape cannot reach its first Chat.
 
-import { fireEvent, render, waitFor } from "@solidjs/testing-library";
+import { fireEvent, render, screen, waitFor } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import App from "@/app/App";
@@ -1256,7 +1256,10 @@ describe("App fault isolation", () => {
     space.runTraces.r1 = runTraceResult(runListItem());
     const view = await openChat();
     try {
-      flush(() => fireEvent.click(element(view, ".chat__run-action")));
+      const trigger = await view.findByRole("button", { name: "Message actions" });
+      flush(() => fireEvent.click(trigger));
+      const process = await screen.findByRole("menuitem", { name: /View process/ });
+      flush(() => fireEvent.click(process));
       await waitFor(() =>
         expect(view.container.textContent).toContain("This part could not be shown"),
       );

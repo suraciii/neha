@@ -466,7 +466,12 @@ async fn fail_stale_runs(server: &CommandPlane, deps: &RunDeps, halt: Option<&St
         .await
         .map_err(|error| error.to_string());
         match result {
-            Ok(_) => {
+            Ok(events) => {
+                crate::commands::cleanup::release_ended_executions(
+                    &server.runs,
+                    &server.screens,
+                    &events,
+                );
                 server.screens.release_run_lease(current.id);
                 server.runs.clear_active_run(
                     current.bot,
@@ -1071,6 +1076,222 @@ mod tests {
         assert!(
             space.plane.screens.run_lease_holder(key).is_none(),
             "fail_stale_runs explicitly clears the failed Run's screen lease"
+        );
+    }
+
+    #[tokio::test]
+    async fn fail_stale_runs_releases_resources_of_cascade_cancelled_subagents() {
+        let clock = Arc::new(ManualClock::default());
+        let space = crate::commands::fixtures::TestSpace::builder()
+            .clock(clock.clone())
+            .open()
+            .await;
+
+        let owner = Id::new();
+        let computer = Id::new();
+        let bot = Id::new();
+        let group = Id::new();
+        let root = Id::new();
+        let task = Id::new();
+        let parent = Id::new();
+        let child = Id::new();
+        let subagent = Id::new();
+        let started_at = clock.now();
+        space
+            .plane
+            .store
+            .append(
+                AppendRequest::new(
+                    Id::new(),
+                    format!("test.stale.cascade:{parent}"),
+                    vec![
+                        EventDraft::new(
+                            EventKind::UserJoined,
+                            Author::User(owner),
+                            serde_json::json!({
+                                "display_name": "Owner",
+                                "is_admin": true,
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::ComputerCreated,
+                            Author::User(owner),
+                            serde_json::json!({
+                                "computer": computer,
+                                "owner": owner,
+                                "kind": "hosted",
+                                "workspace": "/tmp/workspace",
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::BotCreated,
+                            Author::User(owner),
+                            serde_json::json!({
+                                "bot": bot,
+                                "owner": owner,
+                                "name": "Worker",
+                                "computer": computer,
+                                "chat": group,
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::GroupCreated,
+                            Author::User(owner),
+                            serde_json::json!({
+                                "group": group,
+                                "owner": owner,
+                                "name": "Ops",
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::GroupGrantSet,
+                            Author::User(owner),
+                            serde_json::json!({
+                                "group": group,
+                                "principal": {"kind": "bot", "id": bot},
+                                "role": "post",
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::MessageAdded,
+                            Author::User(owner),
+                            serde_json::json!({
+                                "message": root,
+                                "chat": group,
+                                "text": "stale task",
+                                "mentions": [],
+                                "all_bots": false,
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::TaskCreated,
+                            Author::User(owner),
+                            serde_json::json!({
+                                "task": task,
+                                "group": group,
+                                "root_message": root,
+                                "owner": owner,
+                                "state": "ready",
+                                "tags": [],
+                                "needs": [],
+                            }),
+                        ),
+                        EventDraft::new(
+                            EventKind::TaskStateChanged,
+                            Author::Bot(bot),
+                            serde_json::json!({
+                                "task": task,
+                                "state": "claimed",
+                                "run": parent,
+                                "bot": bot,
+                                "by": owner,
+                            }),
+                        )
+                        .acting(owner),
+                        EventDraft::new(
+                            EventKind::RunQueued,
+                            Author::Bot(bot),
+                            serde_json::json!({
+                                "run": parent,
+                                "chat": group,
+                                "bot": bot,
+                                "message": root,
+                                "command": Id::new(),
+                                "settles_command": false,
+                                "origin": "board_task",
+                            }),
+                        )
+                        .acting(owner),
+                        EventDraft::new(
+                            EventKind::RunStarted,
+                            Author::Bot(bot),
+                            serde_json::json!({
+                                "run": parent,
+                                "chat": group,
+                                "bot": bot,
+                                "command": Id::new(),
+                                "message": root,
+                            }),
+                        )
+                        .acting(owner),
+                    ],
+                )
+                .with_at(started_at),
+            )
+            .await
+            .unwrap();
+
+        // Advance the ManualClock past RUN_STALE_AFTER (10m) so the parent is
+        // stale, then start the Subagent at the new time so it is not itself a
+        // stale candidate: only the parent's cascade can cancel it.
+        clock.advance(Duration::from_secs(11 * 60));
+        space
+            .plane
+            .store
+            .append(
+                AppendRequest::new(
+                    Id::new(),
+                    format!("test.stale.cascade.child:{child}"),
+                    vec![
+                        EventDraft::new(
+                            EventKind::RunQueued,
+                            Author::Bot(bot),
+                            serde_json::json!({
+                                "run": child,
+                                "chat": group,
+                                "bot": bot,
+                                "message": root,
+                                "command": Id::new(),
+                                "settles_command": false,
+                                "origin": "subagent",
+                                "subagent": subagent,
+                                "subagent_title": "Worker",
+                                "subagent_parent": parent,
+                                "input": "dig",
+                            }),
+                        )
+                        .acting(owner),
+                        EventDraft::new(
+                            EventKind::RunStarted,
+                            Author::Bot(bot),
+                            serde_json::json!({
+                                "run": child,
+                                "chat": group,
+                                "bot": bot,
+                                "command": Id::new(),
+                                "message": root,
+                                "subagent": subagent,
+                            }),
+                        )
+                        .acting(owner),
+                    ],
+                )
+                .with_at(clock.now()),
+            )
+            .await
+            .unwrap();
+
+        let key = space
+            .plane
+            .screens
+            .acquire_run_lease(computer, bot, child, group, owner)
+            .expect("the Subagent acquires its screen lease");
+
+        fail_stale_runs(&space.plane, space.deps(), None).await;
+
+        let reader = space.plane.store.reader();
+        assert_eq!(
+            reader.run_by_id(parent).await.unwrap().unwrap().status,
+            RunStatus::Failed
+        );
+        assert_eq!(
+            reader.run_by_id(child).await.unwrap().unwrap().status,
+            RunStatus::Cancelled,
+            "the Board reactor cancels the stale Task's active Subagent"
+        );
+        assert!(
+            space.plane.screens.run_lease_holder(key).is_none(),
+            "fail_stale_runs releases the cascaded Subagent's screen lease"
         );
     }
 }

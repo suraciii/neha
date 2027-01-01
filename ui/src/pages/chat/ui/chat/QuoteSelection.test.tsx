@@ -270,6 +270,24 @@ describe("QuoteSelection", () => {
     expect(onQuote).not.toHaveBeenCalled();
   });
 
+  it("stays silent while suppressed and leaves the selection in place", () => {
+    const onQuote = vi.fn();
+    render(() => (
+      <QuoteSelection root={() => root} conversationId="c1" onQuote={onQuote} suppress />
+    ));
+    const strong = required(first.querySelector("strong"));
+    const range = rangeOf(textNode(strong), 0, textNode(strong), 6);
+
+    flush(() => fireEvent.pointerDown(strong, { button: 0 }));
+    select(range);
+    flush(() => fireEvent.pointerUp(document));
+
+    expect(screen.queryByRole("button", { name: "Quote selection" })).toBeNull();
+    expect(document.getSelection()?.isCollapsed).toBe(false);
+    expect(document.getSelection()?.toString()).toBe("quoted");
+    expect(onQuote).not.toHaveBeenCalled();
+  });
+
   it("removes the action and its selection on unmount", () => {
     const { view } = mount();
     const strong = required(first.querySelector("strong"));

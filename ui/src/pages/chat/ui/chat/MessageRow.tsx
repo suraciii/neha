@@ -1,5 +1,15 @@
 import type { Accessor } from "solid-js";
-import { createMemo, createSignal, For, Match, Show, Switch } from "solid-js";
+import {
+  createEffect,
+  createMemo,
+  createSignal,
+  For,
+  Match,
+  onCleanup,
+  Show,
+  Switch,
+  untrack,
+} from "solid-js";
 import { BotAvatar } from "@/entities/bot";
 import { createDiagramLightbox } from "@/entities/file";
 import { canReadRun } from "@/pages/chat/model/runAccess";
@@ -17,8 +27,13 @@ import {
   quotaFailureKey,
   quotaFailureOf,
 } from "@/shared/lib/errors";
-import { dayLabel, escapeControls, isToday, timeOfDay } from "@/shared/lib/format";
-import { isContextMenuKey, shouldYieldToNativeContextMenu } from "@/shared/lib/interaction";
+import { dateTimeLabel, dayLabel, escapeControls, isToday, timeOfDay } from "@/shared/lib/format";
+import {
+  isContextMenuKey,
+  shouldYieldLongPress,
+  shouldYieldToNativeContextMenu,
+} from "@/shared/lib/interaction";
+import Avatar from "@/shared/ui/Avatar";
 import Button from "@/shared/ui/Button";
 import Icon from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
@@ -39,7 +54,7 @@ import BotTemplateCard from "./BotTemplateCard";
 import CreatedBotCard from "./CreatedBotCard";
 import GroupMentionText from "./GroupMentionText";
 import { GroupAvatarFace, GroupThreadRootBar } from "./GroupThreadRootBar";
-import MessageBubbleMenu from "./MessageBubbleMenu";
+import MessageBubbleMenu, { type MessageSheetModel } from "./MessageBubbleMenu";
 import MessageCardSlot from "./MessageCardSlot";
 import type {
   MessageRowStream,
@@ -48,11 +63,13 @@ import type {
 } from "./MessageTimeline";
 import {
   createMessageActionsController,
+  MessageActionStatus,
   MessageActions,
   messageBubbleMenuItems,
 } from "./messageActions";
+import { messageCodeText, messageExcerpt } from "./messageText";
 import type { ChatRow } from "./rows";
-import { startsAuthorRun, startsDay, startsTimeGroup } from "./rows";
+import { dmTimeDivider, startsAuthorRun, startsDay, startsTimeGroup } from "./rows";
 import SkillSaveCard from "./SkillSaveCard";
 import { CompactionMarker, TimelineTooltipButton } from "./TimelineBits";
 
@@ -82,9 +99,10 @@ export default function MessageRow(props: {
     cardsBefore,
     chat,
     compactActions,
+    dm,
+    dmNarrow,
     docContinuation,
     documentGroups,
-    expandedActivityRun,
     firstUnreadMessageId,
     foldController,
     groupAvatar,
@@ -102,10 +120,10 @@ export default function MessageRow(props: {
     setBubbleMenu,
     setOpenCredentialId,
     setRetryingRun,
-    singleChat,
     skillSaveCards,
     status,
     summaries,
+    articleSheetOpeners,
     templateCardState,
     templateLinkStateFor,
     timeline,
@@ -140,9 +158,17 @@ export default function MessageRow(props: {
     return !before || startsTimeGroup(before, message);
   };
   const isBot = () => message.author.kind === "bot";
+  // One-to-one redesign features (long press, Sheet, date dividers, zero-height
+  // toolbar) stay private-only; a Group Thread shares the jobline semantics
+  // through singleChat but keeps its group row layout.
+  const privateChat = () => !chat.team.group();
   const anchorsHeld = () => heldAnchorId() === message.id;
   const createdBots = () =>
-    isBot() && chat.team.onCreatedBot ? message.run_summary?.created_bots : undefined;
+    isBot() && chat.team.onCreatedBot
+      ? (message.run_summary?.created_bots ?? []).filter(
+          (result) => identity.botOf(result.bot) !== undefined,
+        )
+      : [];
   const isRoot = () => !message.thread_id || message.thread_id === message.id;
   // A Question Card carries the Message's own words, so the stream
   // draws the Card as that Message instead of repeating the text in a
@@ -156,17 +182,16 @@ export default function MessageRow(props: {
   const runActivity = createMemo(() =>
     message.run === null ? undefined : activityIndex().get(message.run),
   );
-  // When the auto-expanded failed ActivityCard for this 1:1 Run sits
-  // directly below a failure-only Bot Message (final row, expanded,
-  // no kept prose, files, cards, or created Bots), avoid repeating
-  // the exact same failure sentence in a gray bubble directly above
-  // it. Group chats keep the bubble because non-acting observers do
-  // not see the card's error details and newer messages can interleave.
+  // When a failed ActivityCard for this 1:1 Run sits directly below a
+  // failure-only Bot Message (final row, no kept prose, files, cards, or
+  // created Bots), avoid repeating the exact same failure sentence in a gray
+  // bubble directly above it. Group chats keep the bubble because non-acting
+  // observers do not see the card's error details and newer messages can
+  // interleave.
   const failedActivityCarriesError = createMemo(() => {
     if (chat.team.group() || !isBot() || message.run === null) return false;
     if (position() !== timeline.rows().length - 1) return false;
     if (!status.failed()) return false;
-    if (expandedActivityRun() !== message.run) return false;
     const activity = runActivity();
     if (!activity?.failed || activity.error === null) return false;
     if (message.text !== activity.error) {
@@ -181,6 +206,9 @@ export default function MessageRow(props: {
   });
   const hasBubble = () =>
     !!message.text && !questionCard() && !skillSaveCard() && !failedActivityCarriesError();
+  // A failure-only Bot Message deduplicated into its ActivityCard has text in
+  // the record but no delivered bubble in this row.
+  const bubbleVisible = () => !failedActivityCarriesError() && hasBubble();
   // A Bot Message that records a failure keeps its raw text in the
   // record and for copying; the bubble explains it in the reader's
   // language. A truncated reply keeps its generated prose as the
@@ -243,6 +271,20 @@ export default function MessageRow(props: {
   // action right below the bubble: Retry when no tool step ran, or
   // Continue so the Space's interrupted-run handoff carries forward
   // the completed steps.
+  const bubbleReportsFailure = createMemo(() => {
+    if (!isBot() || message.run === null) return false;
+    const activity = runActivity();
+    if (activity && !activity.failed) return false;
+    if (activity?.failed && activity.error !== null) {
+      return message.text === activity.error;
+    }
+    return (
+      failureCodeOf(undefined, message.text) !== null ||
+      failureLooksLikeQueueExhausted(message.text) ||
+      failureLooksLikeWakeTimeout(message.text) ||
+      failureLooksLikeLostComputer(message.text)
+    );
+  });
   const transientRetry = createMemo(() => {
     if (!isBot() || message.run === null) return null;
     if (failedActivityCarriesError()) return null;
@@ -373,18 +415,21 @@ export default function MessageRow(props: {
   };
   const sourceChannelIcon = () =>
     sourceChannel() === "weixin" ? "channel-weixin" : "channel-telegram";
-  const source = createMemo(
-    () =>
-      singleChat() &&
-      message.chat === chat.session.conversationId() &&
-      message.author.kind === "bot" &&
-      message.author.id === chat.team.chat()?.bot &&
-      !message.card &&
-      hasBubble() &&
-      shownText() === message.text,
-  );
+  const source = createMemo(() => {
+    if (
+      !privateChat() ||
+      message.chat !== chat.session.conversationId() ||
+      message.card ||
+      !bubbleVisible() ||
+      shownText() !== message.text
+    ) {
+      return false;
+    }
+    if (message.author.kind === "bot") return message.author.id === chat.team.chat()?.bot;
+    return isOwnUser();
+  });
   const quoted = createMemo(() =>
-    singleChat() && isOwnUser() ? readChatQuote(message.text, message.reply_to) : null,
+    privateChat() && isOwnUser() ? readChatQuote(message.text, message.reply_to) : null,
   );
   const screenContext = createMemo(() =>
     !isBot() && !quoted() ? parseScreenContextMessage(message.text) : null,
@@ -395,63 +440,126 @@ export default function MessageRow(props: {
   // quote state; the hover controls and the bubble context menu both
   // read it, so a copy or a reading is never registered twice.
   let bubbleEl: HTMLDivElement | undefined;
-  const actions = createMessageActionsController({
-    get text() {
-      if (isBot()) {
-        return hasBubble()
-          ? shownText() !== message.text
-            ? shownText()
-            : message.text
-          : cardPlainText(message.card);
+  let articleEl: HTMLElement | undefined;
+  const actions = createMessageActionsController(
+    {
+      get text() {
+        if (isBot()) {
+          return hasBubble()
+            ? shownText() !== message.text
+              ? shownText()
+              : message.text
+            : cardPlainText(message.card);
+        }
+        if (!hasBubble()) return undefined;
+        const parsed = screenContext();
+        return parsed && parsed.body !== "" ? parsed.body : message.text;
+      },
+      get onQuote() {
+        const canQuote = source() || (privateChat() && isOwnUser() && bubbleVisible());
+        return canQuote &&
+          props.actions.onQuoteSelection &&
+          !chat.session.submitting() &&
+          !chat.chrome.retiring() &&
+          !props.view.voiceActive
+          ? () => {
+              const text = isOwnUser()
+                ? (screenContext()?.body ?? quoted()?.body ?? message.text).trim()
+                : markdownToClipboard(message.text).plain.trim();
+              props.actions.onQuoteSelection?.({ messageId: message.id, text });
+            }
+          : undefined;
+      },
+      get codeText() {
+        return bubbleVisible() && bubbleEl ? messageCodeText(bubbleEl) : null;
+      },
+      get summary() {
+        return summary();
+      },
+      get onOpenRun() {
+        return chat.actions.onOpenRun;
+      },
+      get commands() {
+        return chat.workspace.commands;
+      },
+      get onOpenModelsSettings() {
+        return chat.actions.onOpenModelsSettings;
+      },
+      get playback() {
+        return props.view.playback;
+      },
+      get botId() {
+        return isBot() ? message.author.id : undefined;
+      },
+      get botName() {
+        return author();
+      },
+      get messageId() {
+        return message.id;
+      },
+      get conversationId() {
+        return chat.session.conversationId();
+      },
+      get plainCopy() {
+        return !isBot();
+      },
+      get playbackElement() {
+        return () => articleEl ?? bubbleEl;
+      },
+      get onCopyReceipt() {
+        return (kind: "copy" | "copyMarkdown" | "copyCode") => {
+          if (!privateChat()) return;
+          dm.showReceipt(
+            kind === "copyCode"
+              ? t("chat.message.copiedCode")
+              : kind === "copyMarkdown"
+                ? t("chat.message.copiedMarkdown")
+                : t("chat.message.copied"),
+          );
+        };
+      },
+    },
+    {
+      persistentCopyFailure: untrack(() => privateChat()),
+      readableContextFallback: untrack(() => privateChat()),
+    },
+  );
+  // Keep the current-position retry entry in step with this Message's
+  // persistent copy failure. The row-end error and its alert remain the
+  // single announcement.
+  createEffect(
+    () => ({
+      state: privateChat() ? actions.copyState() : "idle",
+      id: message.id,
+    }),
+    ({ state, id }, previous) => {
+      if (state === previous?.state) return;
+      if (state === "failed") {
+        dm.showCopyFailure(id, actions.retryCopy);
+      } else if (state === "working" || state === "copied") {
+        // A new copy attempt or success on any Message takes over the
+        // current-position slot; another row's inline failure stays
+        // recoverable at its own row.
+        dm.clearCopyFailure();
+      } else {
+        dm.clearCopyFailure(id);
       }
-      if (!hasBubble()) return undefined;
-      const parsed = screenContext();
-      return parsed && parsed.body !== "" ? parsed.body : message.text;
     },
-    get onQuote() {
-      return source() &&
-        props.actions.onQuoteSelection &&
-        !chat.session.submitting() &&
-        !chat.chrome.retiring() &&
-        !props.view.voiceActive
-        ? () =>
-            props.actions.onQuoteSelection?.({
-              messageId: message.id,
-              text: markdownToClipboard(message.text).plain.trim(),
-            })
-        : undefined;
-    },
-    get summary() {
-      return summary();
-    },
-    get onOpenRun() {
-      return chat.actions.onOpenRun;
-    },
-    get commands() {
-      return chat.workspace.commands;
-    },
-    get onOpenModelsSettings() {
-      return chat.actions.onOpenModelsSettings;
-    },
-    get playback() {
-      return props.view.playback;
-    },
-    get botId() {
-      return isBot() ? message.author.id : undefined;
-    },
-    get botName() {
-      return author();
-    },
-    get messageId() {
-      return message.id;
-    },
-    get conversationId() {
-      return chat.session.conversationId();
-    },
-    get plainCopy() {
-      return !isBot();
-    },
-  });
+  );
+  onCleanup(() => dm.clearCopyFailure(untrack(() => message.id)));
+  // The real control a Run dialog should return focus to for this row: the
+  // bubble's own trigger when there is a bubble, otherwise the delivery
+  // block's trigger or menu control rather than the tabindex=-1 article.
+  const runReturnTrigger = (): HTMLElement | undefined => {
+    if (bubbleEl) return messageMenuAnchor(bubbleEl);
+    const article = articleEl;
+    if (!article) return undefined;
+    return (
+      article.querySelector<HTMLElement>(".chat__message-trigger, .chat__bubble-sheet-trigger") ??
+      article.querySelector<HTMLElement>(".chat__message-menu, .chat__copy, .chat__turn-copy") ??
+      article
+    );
+  };
   const bubbleMenuItems = () =>
     messageBubbleMenuItems(
       {
@@ -467,18 +575,95 @@ export default function MessageRow(props: {
         author: author(),
         reply: () => props.actions.onReply(message),
         promote: () => props.actions.onPromoteTask?.(message),
-        runTrigger: () => (bubbleEl ? messageMenuAnchor(bubbleEl) : undefined),
+        runTrigger: runReturnTrigger,
       },
       actions,
     );
+  const dmTextRoot = () => bubbleEl?.querySelector<HTMLElement>(".chat__text") ?? null;
+  const dmHasBody = () => bubbleVisible() && Boolean(dmTextRoot()?.textContent?.trim() ?? "");
+  const fileNames = () =>
+    messageFiles(message)
+      .map((id) => chat.session.files()[id]?.name ?? "")
+      .filter((name) => name !== "")
+      .join(locale() === "zh-CN" ? "、" : ", ");
+  const sheetBodyText = () => {
+    if (isBot()) {
+      return bubbleVisible() ? shownText() : (cardPlainText(message.card) ?? "");
+    }
+    if (bubbleVisible()) {
+      const parsed = screenContext();
+      if (parsed && parsed.body !== "") return parsed.body;
+      return quoted()?.body ?? message.text;
+    }
+    return cardPlainText(message.card) ?? "";
+  };
+  const sheetExcerpt = () =>
+    messageExcerpt(sheetBodyText()) || messageExcerpt(fileNames()) || t("chat.attachments.label");
+  let lastSheetParagraph: Element | null = null;
+  const sheetQuick = () => actions.sheetQuickItems();
+  const sheetMore = () => (isBot() ? actions.sheetMoreItems(runReturnTrigger) : []);
+  const dmSheetAvailable = () => sheetQuick().length > 0 || sheetMore().length > 0 || dmHasBody();
+  const dmRowActionable = () => lastDeliveryBlock() !== null && dmSheetAvailable();
+  // The last visible delivery block of this Message, in DOM order:
+  // Card, standalone Files, created-Bot results, then its bubble.
+  const standaloneFiles = () =>
+    !bubbleVisible() && messageFiles(message).length > 0 && !docContinuation(message.id);
+  const lastDeliveryBlock = (): "card" | "files" | "created" | "bubble" | null => {
+    if (message.card) return "card";
+    if (standaloneFiles()) return "files";
+    if (createdBots().length > 0) return "created";
+    if (bubbleVisible()) return "bubble";
+    return null;
+  };
+  const startSheetSelection = () => {
+    const article = articleEl ?? bubbleEl?.closest<HTMLElement>("article[data-message]") ?? null;
+    const textRoot = dmTextRoot();
+    if (!article || !textRoot) return;
+    const paragraph = lastSheetParagraph;
+    lastSheetParagraph = null;
+    // Entering selection takes over the current-position slot from an earlier
+    // Message's copy failure; that row keeps its own inline error and Retry,
+    // and the old entry never returns.
+    dm.clearCopyFailure();
+    dm.selection.begin({
+      messageId: message.id,
+      root: article,
+      textRoot,
+      paragraph,
+      restoreFocus: () => (bubbleEl ? messageMenuAnchor(bubbleEl) : (articleEl ?? undefined)),
+    });
+  };
+  const dmSheetModel = (): MessageSheetModel => ({
+    author: isOwnUser() ? t("chat.message.selfAuthor") : author(),
+    avatar: isBot() ? (
+      <BotAvatar name={author()} picture={identity.botOf(message.author.id)?.picture} size="sm" />
+    ) : (
+      <Avatar name={author()} />
+    ),
+    time: timeOfDay(message.at),
+    timeAt: message.at,
+    excerpt: sheetExcerpt(),
+    quick: sheetQuick(),
+    selectText: dmHasBody() ? startSheetSelection : undefined,
+    more: sheetMore(),
+  });
   const openBubbleMenu = (
     bubble: HTMLElement,
     point: { x: number; y: number } | null,
     sheet = false,
+    paragraph: Element | null = null,
   ): boolean => {
-    if (!bubbleMenuable()) return false;
-    const minItems = sheet ? 1 : 2;
-    if (bubbleMenuItems().length < minItems) return false;
+    if (sheet && privateChat()) {
+      if (!dmSheetAvailable()) return false;
+      lastSheetParagraph = paragraph;
+      dm.cancelPicking();
+      dm.dismissHint();
+      dm.markOpenedSheet();
+    } else {
+      if (!bubbleMenuable()) return false;
+      const minItems = sheet ? 1 : 2;
+      if (bubbleMenuItems().length < minItems) return false;
+    }
     setBubbleMenu({
       messageId: message.id,
       anchor: messageMenuAnchor(bubble),
@@ -494,6 +679,7 @@ export default function MessageRow(props: {
     isBot() || Boolean(chat.team.group()) || props.view.canTrackFromChat === true;
   const onBubbleContextMenu = (event: MouseEvent & { currentTarget: HTMLDivElement }) => {
     if (!bubbleMenuable()) return;
+    if (event.defaultPrevented) return;
     if (phoneBubbleSheet()) return;
     if (shouldYieldToNativeContextMenu(event)) return;
     // Files and quoted cards embedded in a bubble keep their own
@@ -523,18 +709,24 @@ export default function MessageRow(props: {
     event.preventDefault();
   };
   const onBubbleClick = (event: MouseEvent & { currentTarget: HTMLDivElement }) => {
-    if (!phoneBubbleSheet()) return;
-    if (!bubbleMenuable()) return;
-    const target = event.target instanceof Element ? event.target : null;
-    if (
-      target?.closest(
-        "a[href], button, .message-files, .chat__sent-quote, .chat__screen-context, pre, code",
-      )
-    ) {
+    if (phoneBubbleSheet()) {
+      if (!bubbleMenuable()) return;
+      const target = event.target instanceof Element ? event.target : null;
+      if (
+        target?.closest(
+          "a[href], button, .message-files, .chat__sent-quote, .chat__screen-context, pre, code",
+        )
+      ) {
+        return;
+      }
+      const selection = window.getSelection?.();
+      if (selection && selection.toString().trim() !== "") return;
+      if (!openBubbleMenu(event.currentTarget, null, true)) return;
       return;
     }
-    const selection = window.getSelection?.();
-    if (selection && selection.toString().trim() !== "") return;
+    if (!privateChat() || !dm.picking()) return;
+    if (event.defaultPrevented) return;
+    if (shouldYieldLongPress(event, event.currentTarget)) return;
     if (!openBubbleMenu(event.currentTarget, null, true)) return;
   };
   const handoffSource = () =>
@@ -561,16 +753,40 @@ export default function MessageRow(props: {
   // way: the page keeps the frame alive until the app answers.
   const hidden = () => chat.chrome.retiring() === true || timeline.retiringRow(row);
   const codingEntry = () => props.view.codingAction?.(message) ?? null;
+  const dmDivider = createMemo(() =>
+    privateChat() ? dmTimeDivider(previous(), message, locale()) : null,
+  );
+  const unreadHere = () => firstUnreadMessageId() === message.id;
+  const triggerLabel = () => {
+    const time = timeOfDay(message.at);
+    const excerpt = sheetExcerpt();
+    return time
+      ? t("chat.message.triggerLabel", {
+          author: isOwnUser() ? t("chat.message.selfAuthor") : author(),
+          time,
+          excerpt,
+        })
+      : t("chat.message.triggerLabelNoTime", {
+          author: isOwnUser() ? t("chat.message.selfAuthor") : author(),
+          excerpt,
+        });
+  };
   // Card rows need more space than consecutive text bubbles.
   const rowClass = () => {
     const parts = ["chat-row", isBot() || !isOwnUser() ? "chat-row--bot" : "chat-row--user"];
-    if (message.card || messageFiles(message).length > 0 || rootTask() || createdBots()?.length)
+    if (message.card || messageFiles(message).length > 0 || rootTask() || createdBots().length)
       parts.push("chat-row--card");
     if (chat.team.group() && startsRun()) parts.push("chat-row--author-change");
     if (chat.team.group() && summaries().has(message.id)) parts.push("chat-row--root");
     if (chat.team.group() && props.view.activeThread === message.id)
       parts.push("chat-row--thread-active");
     if (docContinuation(message.id)) parts.push("chat-row--doc-continuation");
+    if (privateChat() && (dmDivider() !== null || unreadHere())) {
+      parts.push("chat-row--after-divider");
+    }
+    if (privateChat() && lastDeliveryBlock() === null && dmDivider() === null && !unreadHere()) {
+      parts.push("chat-row--empty");
+    }
     if (hidden()) parts.push("chat-row--closing");
     return parts.join(" ");
   };
@@ -590,40 +806,106 @@ export default function MessageRow(props: {
           />
         )}
       </For>
-      <Show when={firstUnreadMessageId() === message.id}>
+      <Show when={!privateChat() && unreadHere()}>
         <div class="chat__unread-divider" role="note" data-unread-divider="true">
           <span>{t("chat.unread.divider")}</span>
         </div>
       </Show>
+      <Show when={privateChat() && anchorsHeld() && (dmDivider() !== null || unreadHere())}>
+        <div
+          class={`chat-row chat-row--divider${previous() === undefined ? " chat-row--first" : ""}`}
+        >
+          <div class={`chat__divider${previous() === undefined ? " chat__divider--first" : ""}`}>
+            <Show when={dmDivider()}>
+              {(divider) => (
+                <div class={divider().kind === "day" ? "chat__day" : "chat__time"}>
+                  {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: the date divider keeps its full localized day and time as the accessible name beside the visible shortened label. */}
+                  <time datetime={message.at} aria-label={dateTimeLabel(message.at, locale())}>
+                    <Show when={divider().date}>
+                      {(date) => (
+                        <>
+                          <span class="chat__day-date">{date()}</span>{" "}
+                        </>
+                      )}
+                    </Show>
+                    <span class="chat__day-time">{divider().time}</span>
+                  </time>
+                </div>
+              )}
+            </Show>
+            <Show when={unreadHere()}>
+              <div class="chat__unread-divider" role="note" data-unread-divider="true">
+                <span>{t("chat.message.unreadDivider")}</span>
+              </div>
+            </Show>
+          </div>
+        </div>
+      </Show>
       <Show when={anchorsHeld() ? anchoredHeld() : null}>{(held) => activityRow(held)}</Show>
       <div class={rowClass()} aria-hidden={hidden() ? "true" : undefined}>
-        <Show when={newDay()}>
-          <div class="chat__day">
-            {groupStream() ? (
-              <span class="chat__day-label">
-                <Icon name="calendar" size="sm" class="chat__day-calendar" />
-                <time datetime={message.at}>{dayLabel(message.at, locale())}</time>
-              </span>
-            ) : (
-              <time datetime={message.at}>
-                <Show when={previous() || !isToday(new Date(message.at))}>
-                  {dayLabel(message.at, locale())}
-                  {" · "}
-                </Show>
-                {timeOfDay(message.at)}
-              </time>
-            )}
-          </div>
+        <Show when={privateChat()}>
+          <Show when={!anchorsHeld() && (dmDivider() !== null || unreadHere())}>
+            <div class={`chat__divider${previous() === undefined ? " chat__divider--first" : ""}`}>
+              <Show when={dmDivider()}>
+                {(divider) => (
+                  <div class={divider().kind === "day" ? "chat__day" : "chat__time"}>
+                    {/* biome-ignore lint/a11y/useAriaPropsSupportedByRole: the date divider keeps its full localized day and time as the accessible name beside the visible shortened label. */}
+                    <time datetime={message.at} aria-label={dateTimeLabel(message.at, locale())}>
+                      <Show when={divider().date}>
+                        {(date) => (
+                          <>
+                            <span class="chat__day-date">{date()}</span>{" "}
+                          </>
+                        )}
+                      </Show>
+                      <span class="chat__day-time">{divider().time}</span>
+                    </time>
+                  </div>
+                )}
+              </Show>
+              <Show when={unreadHere() && !anchorsHeld()}>
+                <div class="chat__unread-divider" role="note" data-unread-divider="true">
+                  <span>{t("chat.message.unreadDivider")}</span>
+                </div>
+              </Show>
+            </div>
+          </Show>
         </Show>
-        <Show when={!groupStream() && !newDay() && newGroup()}>
-          <div class="chat__time">
-            <time datetime={message.at}>{timeOfDay(message.at)}</time>
-          </div>
+        <Show when={!privateChat()}>
+          <Show when={newDay()}>
+            <div class="chat__day">
+              {groupStream() ? (
+                <span class="chat__day-label">
+                  <Icon name="calendar" size="sm" class="chat__day-calendar" />
+                  <time datetime={message.at}>{dayLabel(message.at, locale())}</time>
+                </span>
+              ) : (
+                <time datetime={message.at}>
+                  <Show when={previous() || !isToday(new Date(message.at))}>
+                    {dayLabel(message.at, locale())}
+                    {" · "}
+                  </Show>
+                  {timeOfDay(message.at)}
+                </time>
+              )}
+            </div>
+          </Show>
+          <Show when={!groupStream() && !newDay() && newGroup()}>
+            <div class="chat__time">
+              <time datetime={message.at}>{timeOfDay(message.at)}</time>
+            </div>
+          </Show>
         </Show>
         <article
           class={`chat__turn ${isBot() || !isOwnUser() ? "chat__turn--bot" : "chat__turn--user"}`}
           data-message={message.id}
           tabindex={-1}
+          ref={(element) => {
+            articleEl = element;
+            articleSheetOpeners.set(element, (paragraph) =>
+              openBubbleMenu(bubbleEl ?? element, null, true, paragraph),
+            );
+          }}
         >
           <span class="sr-only">{author()}</span>
           <Show when={chat.team.group()}>
@@ -673,7 +955,12 @@ export default function MessageRow(props: {
 
               {/* Keep the actions on the inner side of the author, so
                           revealing them never shifts the author or time. */}
-              <div class="chat__turn-actions">
+              <div
+                class="chat__turn-actions"
+                ref={(element) => {
+                  if (!isBot() && hasBubble()) actions.setRoot(element);
+                }}
+              >
                 <Show when={!props.view.hideReply}>
                   <IconButton
                     class="chat__reply"
@@ -738,6 +1025,22 @@ export default function MessageRow(props: {
               </span>
             )}
           </Show>
+          <Show when={privateChat() && compactActions() && dmRowActionable()}>
+            <button
+              type="button"
+              class="chat__message-trigger"
+              aria-label={triggerLabel()}
+              aria-haspopup="menu"
+              aria-expanded={bubbleMenu()?.messageId === message.id ? "true" : "false"}
+              onClick={(event) => {
+                if (bubbleMenu()?.messageId === message.id) {
+                  setBubbleMenu(null);
+                  return;
+                }
+                openBubbleMenu(event.currentTarget, null, true);
+              }}
+            />
+          </Show>
           <div class="chat__body">
             <Show when={isBot() ? message.automation : null}>
               {(automation) => (
@@ -756,13 +1059,32 @@ export default function MessageRow(props: {
             </Show>
             <Show
               when={
-                !failedActivityCarriesError() &&
-                (hasBubble() || summary() || (isBot() && Boolean(cardPlainText(message.card))))
+                privateChat()
+                  ? bubbleVisible()
+                  : !failedActivityCarriesError() &&
+                    (hasBubble() || summary() || (isBot() && Boolean(cardPlainText(message.card))))
               }
             >
-              <div class={`chat__bubble-row${hasBubble() ? "" : " chat__bubble-row--card-only"}`}>
-                <Show when={!chat.team.group() && !isBot() && hasBubble()}>
-                  <div class="chat__user-actions" data-state={actions.copyState()}>
+              <div
+                class={
+                  privateChat() && isBot() && !message.card
+                    ? lastDeliveryBlock() === "bubble"
+                      ? "chat__last-block"
+                      : "chat__bubble-row"
+                    : `chat__bubble-row${hasBubble() ? "" : " chat__bubble-row--card-only"}`
+                }
+                data-dm-last-block={
+                  privateChat() && isBot() && !message.card && lastDeliveryBlock() === "bubble"
+                    ? "bubble"
+                    : undefined
+                }
+              >
+                <Show when={!chat.team.group() && !isBot() && hasBubble() && !compactActions()}>
+                  <div
+                    class="chat__user-actions"
+                    data-state={actions.copyState()}
+                    ref={(element) => actions.setRoot(element)}
+                  >
                     <TimelineTooltipButton
                       class="chat__copy"
                       label={actions.copyLabel()}
@@ -771,7 +1093,9 @@ export default function MessageRow(props: {
                       <Icon name={actions.copyIcon()} size="sm" />
                     </TimelineTooltipButton>
                     <span class="sr-only" role="status" aria-live="polite">
-                      {actions.copyFeedback()?.label ?? ""}
+                      {actions.copyState() === "copied"
+                        ? (actions.copyFeedback()?.label ?? "")
+                        : ""}
                     </span>
                   </div>
                 </Show>
@@ -889,7 +1213,16 @@ export default function MessageRow(props: {
                         </Show>
                       }
                     >
-                      <Markdown text={shownText()} onExpandDiagram={diagramLightbox.open} />
+                      <Show
+                        when={bubbleReportsFailure()}
+                        fallback={
+                          <Markdown text={shownText()} onExpandDiagram={diagramLightbox.open} />
+                        }
+                      >
+                        <div role="alert">
+                          <Markdown text={shownText()} onExpandDiagram={diagramLightbox.open} />
+                        </div>
+                      </Show>
                     </Show>
                     {/* A Message sent with text and Files is one
                                   bubble: the Files follow the prose inside it
@@ -909,7 +1242,30 @@ export default function MessageRow(props: {
                   </div>
                 </Show>
                 <Show when={isBot()}>
-                  <MessageActions controller={actions} compact={compactActions()} />
+                  <Show
+                    when={privateChat()}
+                    fallback={
+                      <MessageActions
+                        controller={actions}
+                        variant="group"
+                        compact={compactActions()}
+                      />
+                    }
+                  >
+                    <Show
+                      when={!message.card && !compactActions() && lastDeliveryBlock() === "bubble"}
+                    >
+                      <MessageActions
+                        controller={actions}
+                        variant="dm"
+                        narrow={dmNarrow()}
+                        showStatus={false}
+                        sheetOpen={
+                          bubbleMenu()?.messageId === message.id && bubbleMenu()?.sheet === true
+                        }
+                      />
+                    </Show>
+                  </Show>
                 </Show>
               </div>
             </Show>
@@ -947,56 +1303,124 @@ export default function MessageRow(props: {
               )}
             </Show>
             <For each={createdBots()}>
-              {(result) => (
+              {(result, index) => (
                 <Show when={identity.botOf(result.bot)}>
-                  {(bot) => (
-                    <CreatedBotCard
-                      bot={bot()}
-                      instructionsFailed={result.instructions_failed && !bot().instructions}
-                      onOpen={(destination) => chat.team.onCreatedBot?.(bot(), destination)}
-                    />
-                  )}
+                  {(bot) => {
+                    const card = () => (
+                      <CreatedBotCard
+                        bot={bot()}
+                        instructionsFailed={result.instructions_failed && !bot().instructions}
+                        onOpen={(destination) => chat.team.onCreatedBot?.(bot(), destination)}
+                      />
+                    );
+                    return (
+                      <Show
+                        when={
+                          privateChat() &&
+                          lastDeliveryBlock() === "created" &&
+                          index() === createdBots().length - 1 &&
+                          !compactActions() &&
+                          actions.hasDesktopActions(dmNarrow())
+                        }
+                        fallback={card()}
+                      >
+                        <div class="chat__last-block" data-dm-last-block="created">
+                          {card()}
+                          <Show when={isBot() && !compactActions()}>
+                            <MessageActions
+                              controller={actions}
+                              variant="dm"
+                              narrow={dmNarrow()}
+                              showStatus={false}
+                              sheetOpen={
+                                bubbleMenu()?.messageId === message.id &&
+                                bubbleMenu()?.sheet === true
+                              }
+                            />
+                          </Show>
+                        </div>
+                      </Show>
+                    );
+                  }}
                 </Show>
               )}
             </For>
             <Show when={!hasBubble() && messageFiles(message).length > 0}>
-              <Show
-                when={sourceChannel()}
-                fallback={
-                  <MessageFiles
-                    ids={messageFiles(message)}
-                    files={chat.session.files()}
-                    enhanced={!chat.team.group()}
-                    messageId={message.id}
-                    chatId={chat.session.conversationId()}
-                    fold={foldController()}
-                    documentGroups={documentGroups().byMessage.get(message.id)}
-                    playback={props.view.playback}
-                  />
-                }
-              >
-                <div class="chat__files-row">
-                  <Tooltip
-                    content={sourceChannelLabel() ?? ""}
-                    describe={false}
-                    class="chat__source-channel-anchor"
+              {(() => {
+                const files = (
+                  <Show
+                    when={sourceChannel()}
+                    fallback={
+                      <MessageFiles
+                        ids={messageFiles(message)}
+                        files={chat.session.files()}
+                        enhanced={!chat.team.group()}
+                        messageId={message.id}
+                        chatId={chat.session.conversationId()}
+                        fold={foldController()}
+                        documentGroups={documentGroups().byMessage.get(message.id)}
+                        playback={props.view.playback}
+                      />
+                    }
                   >
-                    <span class="chat__source-channel" role="img" aria-label={sourceChannelLabel()}>
-                      <Icon name={sourceChannelIcon()} size="sm" />
-                    </span>
-                  </Tooltip>
-                  <MessageFiles
-                    ids={messageFiles(message)}
-                    files={chat.session.files()}
-                    enhanced={!chat.team.group()}
-                    messageId={message.id}
-                    chatId={chat.session.conversationId()}
-                    fold={foldController()}
-                    documentGroups={documentGroups().byMessage.get(message.id)}
-                    playback={props.view.playback}
-                  />
-                </div>
-              </Show>
+                    <div class="chat__files-row">
+                      <Tooltip
+                        content={sourceChannelLabel() ?? ""}
+                        describe={false}
+                        class="chat__source-channel-anchor"
+                      >
+                        <span
+                          class="chat__source-channel"
+                          role="img"
+                          aria-label={sourceChannelLabel()}
+                        >
+                          <Icon name={sourceChannelIcon()} size="sm" />
+                        </span>
+                      </Tooltip>
+                      <MessageFiles
+                        ids={messageFiles(message)}
+                        files={chat.session.files()}
+                        enhanced={!chat.team.group()}
+                        messageId={message.id}
+                        chatId={chat.session.conversationId()}
+                        fold={foldController()}
+                        documentGroups={documentGroups().byMessage.get(message.id)}
+                        playback={props.view.playback}
+                      />
+                    </div>
+                  </Show>
+                );
+                return (
+                  <Show
+                    when={
+                      privateChat() &&
+                      isBot() &&
+                      lastDeliveryBlock() === "files" &&
+                      !compactActions() &&
+                      actions.hasDesktopActions(dmNarrow())
+                    }
+                    fallback={files}
+                  >
+                    <div
+                      class="chat__last-block chat__last-block--files"
+                      data-dm-last-block="files"
+                    >
+                      {files}
+                      <Show when={!compactActions()}>
+                        <MessageActions
+                          controller={actions}
+                          variant="dm"
+                          narrow={dmNarrow()}
+                          showStatus={false}
+                          sheetOpen={
+                            bubbleMenu()?.messageId === message.id && bubbleMenu()?.sheet === true
+                          }
+                        />
+                      </Show>
+                    </div>
+                  </Show>
+                );
+              })()}
             </Show>
             {/* A Message shows its Card beside its text; neither is
                         nested in the other. A Question Card is the exception:
@@ -1004,121 +1428,146 @@ export default function MessageRow(props: {
                         repeats them. */}
             <Show when={message.card}>
               {(card) => (
-                <Switch
-                  fallback={
-                    <MessageCardRenderer
-                      card={card()}
-                      messageId={message.id}
-                      files={chat.session.files()}
-                      tasks={props.view.tasks}
-                      groups={chat.workspace.groups()}
-                      boards={chat.workspace.boards()}
-                      onOpenTaskRef={chat.actions.onOpenTaskRef}
-                      onOpenPage={props.actions.onOpenPage}
-                      onOpenAction={chat.actions.onOpenAction}
-                      peopleEvents={chat.workspace.peopleEvents()}
-                      liveTaskOf={props.view.liveTaskOf}
-                      canPromote={canPostCard()}
-                      onSend={canSendCard() ? (text) => sendFromCard(message, text) : undefined}
-                      onPrompt={
-                        canSendCard() && !(chat.team.group() && props.view.activeThread)
-                          ? (props.actions.onPrompt ?? props.actions.onSuggest)
-                          : undefined
-                      }
-                    />
+                <div
+                  class={
+                    privateChat() ? "chat__last-block chat__last-block--card" : "chat__card-host"
                   }
+                  data-dm-last-block={privateChat() ? "card" : undefined}
                 >
-                  <Match when={card().kind === "app"}>
-                    <AppCard
-                      card={card()}
-                      file={cardFile(chat.session.files(), card().file)}
-                      message={message.id}
-                      conversation={cardConversation(message)}
-                      commands={chat.workspace.commands}
-                      onSend={(text) => sendFromCard(message, text)}
-                      onOpenPlugins={chat.actions.onOpenPlugins}
-                      closing={hidden()}
-                      onClosed={() => timeline.removeRow(row)}
-                    />
-                  </Match>
-                  <Match when={card().kind === "page"}>
-                    <PageCard
-                      card={card()}
-                      commands={chat.workspace.commands}
-                      pageEvents={chat.workspace.pageEvents()}
-                      onOpen={props.actions.onOpenPage}
-                    />
-                  </Match>
-                  <Match when={card().kind === BOT_TEMPLATE_CARD_KIND}>
-                    <BotTemplateCard
-                      card={card()}
-                      status={templateCardState(message, card()).status}
-                      action={templateCardState(message, card()).action}
-                      templateLink={templateLinkStateFor(message).link}
-                      onViewDetails={(reference) =>
-                        chat.team.onOpenTemplateCard?.(
-                          reference,
-                          message.author.kind === "bot"
-                            ? message.author.id
-                            : (chat.team.bot()?.id ?? ""),
-                          templateCardState(message, card()).status,
-                        )
+                  <Switch
+                    fallback={
+                      <MessageCardRenderer
+                        card={card()}
+                        messageId={message.id}
+                        files={chat.session.files()}
+                        tasks={props.view.tasks}
+                        groups={chat.workspace.groups()}
+                        boards={chat.workspace.boards()}
+                        onOpenTaskRef={chat.actions.onOpenTaskRef}
+                        onOpenPage={props.actions.onOpenPage}
+                        onOpenAction={chat.actions.onOpenAction}
+                        peopleEvents={chat.workspace.peopleEvents()}
+                        liveTaskOf={props.view.liveTaskOf}
+                        canPromote={canPostCard()}
+                        onSend={canSendCard() ? (text) => sendFromCard(message, text) : undefined}
+                        onPrompt={
+                          canSendCard() && !(chat.team.group() && props.view.activeThread)
+                            ? (props.actions.onPrompt ?? props.actions.onSuggest)
+                            : undefined
+                        }
+                      />
+                    }
+                  >
+                    <Match when={card().kind === "app"}>
+                      <AppCard
+                        card={card()}
+                        file={cardFile(chat.session.files(), card().file)}
+                        message={message.id}
+                        conversation={cardConversation(message)}
+                        commands={chat.workspace.commands}
+                        onSend={(text) => sendFromCard(message, text)}
+                        onOpenPlugins={chat.actions.onOpenPlugins}
+                        closing={hidden()}
+                        onClosed={() => timeline.removeRow(row)}
+                      />
+                    </Match>
+                    <Match when={card().kind === "page"}>
+                      <PageCard
+                        card={card()}
+                        commands={chat.workspace.commands}
+                        pageEvents={chat.workspace.pageEvents()}
+                        onOpen={props.actions.onOpenPage}
+                      />
+                    </Match>
+                    <Match when={card().kind === BOT_TEMPLATE_CARD_KIND}>
+                      <BotTemplateCard
+                        card={card()}
+                        status={templateCardState(message, card()).status}
+                        action={templateCardState(message, card()).action}
+                        templateLink={templateLinkStateFor(message).link}
+                        onViewDetails={(reference) =>
+                          chat.team.onOpenTemplateCard?.(
+                            reference,
+                            message.author.kind === "bot"
+                              ? message.author.id
+                              : (chat.team.bot()?.id ?? ""),
+                            templateCardState(message, card()).status,
+                          )
+                        }
+                      />
+                    </Match>
+                    <Match when={card().kind === SKILL_SAVE_CARD_KIND}>
+                      <SkillSaveCard
+                        card={card()}
+                        view={skillSave()}
+                        commands={chat.workspace.commands}
+                        onRefreshConversation={chat.session.onRefreshConversation}
+                      />
+                    </Match>
+                    <Match when={card().kind === "question" ? (card().question ?? null) : null}>
+                      {(id) => {
+                        const question = () =>
+                          chat.session.questions()[id()] ?? {
+                            question: id(),
+                            answer: null,
+                            message: message.id,
+                            run: message.run ?? "",
+                            chat: message.chat,
+                            bot: message.author.kind === "bot" ? message.author.id : "",
+                            acting: message.acting ?? "",
+                            step: 0,
+                            index: 0,
+                            call: "",
+                            input: (card().input ?? {
+                              text: message.text,
+                            }) as QuestionView["input"],
+                            decision: null,
+                            expired: false,
+                            expires_at: null,
+                            closed: false,
+                            seq: message.seq,
+                          };
+                        return (
+                          <QuestionCard
+                            question={question()}
+                            text={message.text}
+                            viewer={chat.workspace.account().id}
+                            // A one-to-one Chat decides a plain choice
+                            // from the row the reader presses. A Group
+                            // stream keeps Send: its answer speaks for
+                            // the reader to everyone in the Group.
+                            direct={!chat.team.group()}
+                            canAnswer={canAnswerQuestion(question())}
+                            actingName={identity.userNameOf(question().acting)}
+                            pending={chat.session.decidingQuestion() === question().question}
+                            closed={question().closed === true}
+                            readOnly={unavailable()}
+                            onDecide={chat.session.onDecideQuestion}
+                          />
+                        );
+                      }}
+                    </Match>
+                  </Switch>
+                  <Show when={privateChat() && isBot() && !compactActions()}>
+                    <MessageActions
+                      controller={actions}
+                      variant="dm"
+                      narrow={dmNarrow()}
+                      showStatus={false}
+                      sheetOpen={
+                        bubbleMenu()?.messageId === message.id && bubbleMenu()?.sheet === true
                       }
                     />
-                  </Match>
-                  <Match when={card().kind === SKILL_SAVE_CARD_KIND}>
-                    <SkillSaveCard
-                      card={card()}
-                      view={skillSave()}
-                      commands={chat.workspace.commands}
-                      onRefreshConversation={chat.session.onRefreshConversation}
-                    />
-                  </Match>
-                  <Match when={card().kind === "question" ? (card().question ?? null) : null}>
-                    {(id) => {
-                      const question = () =>
-                        chat.session.questions()[id()] ?? {
-                          question: id(),
-                          answer: null,
-                          message: message.id,
-                          run: message.run ?? "",
-                          chat: message.chat,
-                          bot: message.author.kind === "bot" ? message.author.id : "",
-                          acting: message.acting ?? "",
-                          step: 0,
-                          index: 0,
-                          call: "",
-                          input: (card().input ?? {
-                            text: message.text,
-                          }) as QuestionView["input"],
-                          decision: null,
-                          expired: false,
-                          expires_at: null,
-                          closed: false,
-                          seq: message.seq,
-                        };
-                      return (
-                        <QuestionCard
-                          question={question()}
-                          text={message.text}
-                          viewer={chat.workspace.account().id}
-                          // A one-to-one Chat decides a plain choice
-                          // from the row the reader presses. A Group
-                          // stream keeps Send: its answer speaks for
-                          // the reader to everyone in the Group.
-                          direct={!chat.team.group()}
-                          canAnswer={canAnswerQuestion(question())}
-                          actingName={identity.userNameOf(question().acting)}
-                          pending={chat.session.decidingQuestion() === question().question}
-                          closed={question().closed === true}
-                          readOnly={unavailable()}
-                          onDecide={chat.session.onDecideQuestion}
-                        />
-                      );
-                    }}
-                  </Match>
-                </Switch>
+                  </Show>
+                </div>
               )}
+            </Show>
+            <Show when={privateChat() && (bubbleVisible() || Boolean(message.card))}>
+              <MessageActionStatus
+                controller={actions}
+                messageId={message.id}
+                announce={isBot() || compactActions()}
+              />
             </Show>
           </div>
           <Show
@@ -1218,7 +1667,7 @@ export default function MessageRow(props: {
             />
           </Show>
         </article>
-        <Show when={bubbleMenuable()}>
+        <Show when={bubbleMenuable() || privateChat()}>
           <MessageBubbleMenu
             messageId={message.id}
             sheet={bubbleMenu()?.messageId === message.id && bubbleMenu()?.sheet === true}
@@ -1226,7 +1675,22 @@ export default function MessageRow(props: {
             anchor={bubbleMenu()?.messageId === message.id ? bubbleMenu()?.anchor : undefined}
             point={bubbleMenu()?.messageId === message.id ? (bubbleMenu()?.point ?? null) : null}
             items={bubbleMenuItems()}
-            onClose={() => setBubbleMenu(null)}
+            sheetModel={
+              privateChat() &&
+              bubbleMenu()?.messageId === message.id &&
+              bubbleMenu()?.sheet === true
+                ? dmSheetModel()
+                : undefined
+            }
+            onClose={(reason) => {
+              const current = bubbleMenu();
+              const anchor = current?.messageId === message.id ? current.anchor : undefined;
+              const wasSheet = current?.messageId === message.id && current.sheet === true;
+              setBubbleMenu(null);
+              if (wasSheet && reason === "outside" && anchor?.isConnected) {
+                queueMicrotask(() => anchor.focus({ preventScroll: true }));
+              }
+            }}
           />
         </Show>
         {/* The boundary the Chat's compaction left. The stream

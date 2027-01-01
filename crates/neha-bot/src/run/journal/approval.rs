@@ -1508,6 +1508,9 @@ fn plan_approval_bound_with_taint(
                     false,
                 ));
             }
+            if transfer_source_first_use.is_some() {
+                return Ok(local_card(ApprovalReason::Rule, None, false, false));
+            }
             if approval_mode == neha::record::ApprovalMode::Auto {
                 // The read-only proof skips only the taint card (a read-only
                 // shell pipeline here). The machine's own `AskEvery` policy

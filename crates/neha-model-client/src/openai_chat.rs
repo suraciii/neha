@@ -130,8 +130,7 @@ pub(super) async fn chat_completions(
                 let rejected_cache_key =
                     include_cache_key && rejects_named_field(&error, "prompt_cache_key");
                 let rejected_tools = include_disabled_tools && rejects_tool_choice(&error);
-                let rejected_native =
-                    include_native && web::rejects_native_fields(client, &error, request);
+                let rejected_native = include_native && web::rejects_native_fields(&error, request);
                 if rejected_cache_key || rejected_tools || rejected_native {
                     include_cache_key &= !rejected_cache_key;
                     include_disabled_tools &= !rejected_tools;

@@ -285,9 +285,9 @@ fn max_tool_calls_refusal_is_isolated_from_native_search_refusal() {
         })
         .to_string(),
     };
-    assert!(rejects_max_tool_calls(&client, &max_calls_error, &request));
+    assert!(rejects_max_tool_calls(&max_calls_error, &request));
     assert!(
-        !rejects_native_fields(&client, &max_calls_error, &request),
+        !rejects_native_fields(&max_calls_error, &request),
         "rejecting max_tool_calls must not disable web_search itself"
     );
 
@@ -302,8 +302,55 @@ fn max_tool_calls_refusal_is_isolated_from_native_search_refusal() {
         })
         .to_string(),
     };
-    assert!(!rejects_max_tool_calls(&client, &search_error, &request));
-    assert!(rejects_native_fields(&client, &search_error, &request));
+    assert!(!rejects_max_tool_calls(&search_error, &request));
+    assert!(rejects_native_fields(&search_error, &request));
+}
+
+#[test]
+fn a_concurrent_native_refusal_never_skips_another_requests_400_fallback() {
+    let client = ModelClient::new(neha_net::net::SecurityPolicy::default()).unwrap();
+    let request = native_request(
+        "openai",
+        "https://llm.us.surac.cloud/v1",
+        ProviderProtocol::OpenAiResponses,
+        "gpt-6.2-sol",
+    );
+    let max_calls_error = ModelError::Request {
+        status: 400,
+        detail: "Unknown parameter: max_tool_calls".to_owned(),
+        body: json!({
+            "error": {
+                "message": "Unknown parameter: 'max_tool_calls'",
+                "param": "max_tool_calls",
+                "code": "unknown_parameter"
+            }
+        })
+        .to_string(),
+    };
+    let search_error = ModelError::Request {
+        status: 422,
+        detail: "Tool type web_search is not supported".to_owned(),
+        body: json!({
+            "error": {
+                "message": "Tool type 'web_search' is not supported",
+                "code": "invalid_request_error"
+            }
+        })
+        .to_string(),
+    };
+
+    // Request 1 already wrote the shared native-refusal cache while request 2
+    // is in flight; request 2 still sent the native fields and must degrade.
+    remember_native_refusal(&client, &request);
+    assert!(client.native_search_is_blocked(
+        "openai",
+        "https://llm.us.surac.cloud/v1",
+        "gpt-6.2-sol"
+    ));
+    assert!(rejects_max_tool_calls(&max_calls_error, &request));
+    assert!(!rejects_native_fields(&max_calls_error, &request));
+    assert!(!rejects_max_tool_calls(&search_error, &request));
+    assert!(rejects_native_fields(&search_error, &request));
 }
 
 #[test]
@@ -363,8 +410,8 @@ fn a_native_refusal_is_remembered_per_provider_base_and_model() {
         })
         .to_string(),
     };
-    assert!(rejects_native_fields(&client, &error, &request));
-    assert!(!rejects_native_fields(&client, &error, &{
+    assert!(rejects_native_fields(&error, &request));
+    assert!(!rejects_native_fields(&error, &{
         let mut unrelated = native_request(
             "zhipuai",
             "https://open.bigmodel.cn/api/paas/v4",
@@ -450,9 +497,8 @@ fn serde_enum_refusals_strip_native_tools_and_are_remembered() {
         detail: body.to_owned(),
         body: body.to_owned(),
     };
-    assert!(rejects_native_fields(&client, &error, &request));
+    assert!(rejects_native_fields(&error, &request));
     assert!(!rejects_native_fields(
-        &client,
         &ModelError::Request {
             status: 400,
             detail: "unknown variant 'other', expected 'function'".to_owned(),

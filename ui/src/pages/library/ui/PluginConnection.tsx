@@ -44,6 +44,9 @@ export interface PluginConnectionProps {
     sendResource: boolean,
   ) => Promise<boolean>;
   onOAuthClientClear: (server: string) => Promise<boolean>;
+  /** Receives the latest silent OAuth probe result per server, when the parent
+   * shares it with another section on the page. */
+  onOAuthProbe?: (server: string, info: ServerOAuthInfo | null) => void;
 }
 
 function run(action: () => Promise<void>) {
@@ -65,6 +68,24 @@ const BUILTIN_TOKEN_GUIDANCE: Readonly<
     url: "https://github.com/settings/personal-access-tokens/new",
   },
 };
+
+const GITHUB_OAUTH_APP_URL = "https://github.com/settings/developers";
+const GITHUB_OAUTH_SCOPES = "repo read:user";
+const GITHUB_OAUTH_OFFLINE_SCOPE = "offline_access";
+
+/** Whether OAuth discovery says a server needs a preconfigured client, so an
+ * access token is the working way to connect until one is configured. */
+export function oauthTokenPreferred(server: McpServer, info: ServerOAuthInfo | undefined): boolean {
+  if (
+    server.connected ||
+    server.reason !== "auth_required" ||
+    server.transport === "stdio" ||
+    server.url === null
+  ) {
+    return false;
+  }
+  return info !== undefined && !info.sign_in_ready && info.reason === "client_required";
+}
 
 // A package's MCP connections. Every signed-in member may attach their own
 // credential; only an Admin in a multi-member Space chooses Space access, and a
@@ -116,11 +137,14 @@ export default function PluginConnection(props: PluginConnectionProps) {
   const http = (server: McpServer) => server.transport !== "stdio" && server.url !== null;
   const oauthSettings = (server: McpServer) =>
     (props.isAdmin || (server.scope === "user" && server.by === props.accountId)) && http(server);
-  const tokenPreferred = (server: McpServer) => {
-    if (server.connected || server.reason !== "auth_required" || !http(server)) return false;
-    const info = probedOAuth()[server.server];
-    return info !== undefined && !info.sign_in_ready && info.reason === "client_required";
+  const tokenPreferred = (server: McpServer) =>
+    oauthTokenPreferred(server, probedOAuth()[server.server]);
+  const rememberProbedOAuth = (server: string, info: ServerOAuthInfo) => {
+    setProbedOAuth((existing) => ({ ...existing, [server]: info }));
+    props.onOAuthProbe?.(server, info);
   };
+  const builtinGithub = () =>
+    props.packageSource === "builtin://official" && props.packageName === "github";
   const tokenGuide = () =>
     props.packageSource === "builtin://official" && props.packageName !== undefined
       ? (BUILTIN_TOKEN_GUIDANCE[props.packageName] ?? null)
@@ -184,9 +208,10 @@ export default function PluginConnection(props: PluginConnectionProps) {
             .then((info) => {
               if (disposed || probeSeq.get(server.server) !== seq) return;
               if (info !== null) {
-                setProbedOAuth((existing) => ({ ...existing, [server.server]: info }));
+                rememberProbedOAuth(server.server, info);
               } else {
                 lastProbedKey.delete(server.server);
+                props.onOAuthProbe?.(server.server, null);
               }
             })
             .catch(() => {
@@ -270,7 +295,7 @@ export default function PluginConnection(props: PluginConnectionProps) {
       const info = await props.onOAuthInfo(server, refresh, false);
       if (disposed) return;
       if (info !== null && probeSeq.get(server) === seq) {
-        setProbedOAuth((existing) => ({ ...existing, [server]: info }));
+        rememberProbedOAuth(server, info);
       }
       if (panelSeq === oauthLoadSeq && oauthOpen() === server) setOAuthInfo(info);
     } catch {
@@ -634,6 +659,28 @@ export default function PluginConnection(props: PluginConnectionProps) {
                     </Show>
                   </Show>
                 </div>
+                <Show when={builtinGithub()}>
+                  <div class="plugin-connections__oauth-guide" data-oauth-guide="github">
+                    <p class="field__hint">
+                      {t("plugins.connection.oauth.githubGuide")}{" "}
+                      <a
+                        class="plugin-connections__token-link"
+                        href={GITHUB_OAUTH_APP_URL}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        {t("plugins.connection.oauth.githubGuideLink")}
+                        <Icon name="external" size="sm" />
+                      </a>
+                    </p>
+                    <p class="field__hint">
+                      {t("plugins.connection.oauth.githubGuideScopes", {
+                        scopes: GITHUB_OAUTH_SCOPES,
+                        offlineAccess: GITHUB_OAUTH_OFFLINE_SCOPE,
+                      })}
+                    </p>
+                  </div>
+                </Show>
                 <form
                   class="plugin-connections__oauth-form"
                   data-form={`oauth-client-${server.server}`}

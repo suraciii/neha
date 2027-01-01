@@ -72,10 +72,10 @@ pub(super) async fn openai_responses(
                     include_cache_key && rejects_named_field(&error, "prompt_cache_key");
                 let rejected_tools = include_disabled_tools && rejects_tool_choice(&error);
                 let rejected_max_tool_calls =
-                    include_max_tool_calls && web::rejects_max_tool_calls(client, &error, request);
+                    include_max_tool_calls && web::rejects_max_tool_calls(&error, request);
                 let rejected_native = include_native
                     && !rejected_max_tool_calls
-                    && web::rejects_native_fields(client, &error, request);
+                    && web::rejects_native_fields(&error, request);
                 if rejected_summary
                     || rejected_cache_key
                     || rejected_tools

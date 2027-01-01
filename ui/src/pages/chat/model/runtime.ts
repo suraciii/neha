@@ -1290,6 +1290,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
 
   const conversation = createConversationRuntime({
     commands,
+    accountId: () => account()?.id ?? "",
     epochs,
     chat: chatState,
     setChatState,

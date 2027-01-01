@@ -554,11 +554,10 @@ pub(super) fn native_max_tool_calls(request: &super::ChatRequest<'_>) -> Option<
 /// Whether a 400/422 response rejects the OpenAI Responses `max_tool_calls`
 /// cap without rejecting the native `web_search` tool itself.
 pub(super) fn rejects_max_tool_calls(
-    client: &ModelClient,
     error: &super::ModelError,
     request: &super::ChatRequest<'_>,
 ) -> bool {
-    if !native_fields_enabled(client, request)
+    if !native_fields_configured(request)
         || native_max_tool_calls(request).is_none()
         || !super::refuses_parameter(error.http_status().unwrap_or(0))
     {
@@ -576,11 +575,10 @@ pub(super) fn rejects_max_tool_calls(
 
 /// Whether a 400/422 response rejects the native fields this request sent.
 pub(super) fn rejects_native_fields(
-    client: &ModelClient,
     error: &super::ModelError,
     request: &super::ChatRequest<'_>,
 ) -> bool {
-    if !native_fields_enabled(client, request)
+    if !native_fields_configured(request)
         || !super::refuses_parameter(error.http_status().unwrap_or(0))
     {
         return false;

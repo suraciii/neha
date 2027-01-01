@@ -1,7 +1,7 @@
 // The shell's cold pages load on first open, never with the Space entry: the
 // route gates each lazy page, so a surface that has not been asked for has not
 // imported its chunk yet.
-import { fireEvent, waitFor, within } from "@solidjs/testing-library";
+import { fireEvent, screen, waitFor, within } from "@solidjs/testing-library";
 import { flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type { Message } from "@/shared/api";
@@ -151,7 +151,8 @@ describe("cold pages", () => {
     space.runTraces.r1 = runTraceResult(runListItem());
     const view = renderApp();
     await waitFor(() => expect(element(view, ".roster__account")).toBeTruthy());
-    await waitFor(() => expect(element(view, ".chat__run-action")).toBeTruthy());
+    const trigger = await view.findByRole("button", { name: "Message actions" });
+    expect(trigger).toBeTruthy();
     const none = {
       settings: false,
       vault: false,
@@ -173,8 +174,10 @@ describe("cold pages", () => {
     };
     expect(loaded).toEqual(none);
 
-    // The Run reader opens from the reply's entry and closes back to the Chat.
-    flush(() => fireEvent.click(element(view, ".chat__run-action")));
+    // The Run reader opens from the reply's menu and closes back to the Chat.
+    flush(() => fireEvent.click(trigger));
+    const process = await screen.findByRole("menuitem", { name: /View process/ });
+    flush(() => fireEvent.click(process));
     await waitFor(() => expect(element(view, ".run-details")).toBeTruthy());
     expect(loaded).toEqual({ ...none, runDetails: true });
     flush(() => fireEvent.click(element(view, ".run-details__close")));
