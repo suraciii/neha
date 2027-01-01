@@ -2623,6 +2623,17 @@ pub const LOCAL_APP_CONTROL_REFUSAL: &str =
 /// net for a call that reaches dispatch before the grant lands.
 pub const APP_PERMISSION_REFUSAL: &str = "the system permission for app control is not granted yet; open the Computer's permission settings, then try again";
 
+/// Whether a Computer's channel is a Windows desktop, including an older
+/// daemon that declares only the Windows path style and omits `os`.
+#[must_use]
+pub fn is_windows_platform(
+    platform_os: Option<&str>,
+    path_style: crate::folder::PathStyle,
+) -> bool {
+    platform_os == Some("windows")
+        || (platform_os.is_none() && path_style == crate::folder::PathStyle::Windows)
+}
+
 /// Why a Windows Local Computer cannot view or operate desktop apps right now:
 /// there is no active, unlocked interactive desktop session.
 ///

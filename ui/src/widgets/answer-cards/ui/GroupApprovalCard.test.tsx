@@ -142,6 +142,53 @@ describe("GroupApprovalCard", () => {
     settled.unmount();
   });
 
+  it("hides the permission guide button for Linux AT-SPI", () => {
+    const linuxPc: Computer = {
+      id: "linux-desk",
+      owner: "u1",
+      kind: "local",
+      online: true,
+      working_dir: "/home/ada",
+      name: "Desk Linux",
+      sharing: "exclusive",
+      space: false,
+      screen: true,
+      app_control: false,
+      permissions: [{ kind: "atspi", state: "denied" }],
+      asleep: false,
+      starting: false,
+      supports_grants: true,
+      supports_full_access: false,
+      supports_cwd: true,
+      path_style: "posix",
+    };
+    const permission: ApprovalAudienceView = {
+      ...review,
+      approval: "a-linux-perm",
+      action: "act-linux-perm",
+      tool: "app_act",
+      summary: "app_act: click",
+      reason: "computer_permission",
+      computer: "linux-desk",
+      arguments: {},
+      cautions: [],
+      review_reason: undefined,
+    };
+    const view = render(() => (
+      <GroupApprovalCard
+        approval={permission}
+        botName="Scout"
+        waitingName="Ada"
+        canAnswer
+        computers={[linuxPc]}
+      />
+    ));
+    expect(view.container.querySelector("[data-permission]")?.textContent).toBe(
+      "Accessibility: Not enabled",
+    );
+    expect(view.queryByRole("button", { name: "Open system permission guide" })).toBeNull();
+  });
+
   it("names the app on access and foreground cards without exposing the raw tool summary", () => {
     for (const reason of ["app_access", "app_foreground"] as const) {
       const app: ApprovalAudienceView = {

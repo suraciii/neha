@@ -215,6 +215,29 @@ async fn dispatch_refuses_a_locked_windows_desktop_with_the_lock_sentence() {
         Some(neha::computer::windows_desktop_locked_refusal(&name))
     );
 
+    // An older Windows daemon that omits `os` is recognized by path style.
+    let (frames, _outgoing) = tokio::sync::mpsc::channel(8);
+    let _legacy_windows = space.plane.links.connect_with_version(
+        computer,
+        frames,
+        AccessCapabilities {
+            path_style: neha::folder::PathStyle::Windows,
+            ..AccessCapabilities::SUPPORTED
+        },
+        None,
+        None,
+        ScreenDeclaration {
+            has_app_driver: true,
+            ..ScreenDeclaration::default()
+        },
+        neha_computer::channel::CHANNEL_VERSION,
+        None,
+    );
+    assert_eq!(
+        runtime.app_control_denial(&action, computer),
+        Some(neha::computer::windows_desktop_locked_refusal(&name))
+    );
+
     // macOS and Linux keep the permission-settings dispatch fallback.
     let (frames, _outgoing) = tokio::sync::mpsc::channel(8);
     let _macos = space.plane.links.connect_with_version(

@@ -717,7 +717,7 @@ After an app is allowed, its observations and actions follow the machine’s exe
 | `STALE_APP` | The helper restarted or the application handle expired. Call `app_windows` again. |
 | `INPUT_CLEANUP_UNCONFIRMED` | The helper did not confirm releasing held input. Inspect the desktop for stuck keys or buttons, then restart the Local Computer daemon. |
 | `PROTECTED_APP` | The target is a password manager, a system credential app, or one of Neha’s own processes. Choose another application; Neha never reads or operates the protected application. |
-| `PERMISSION_DENIED` / `WINDOW_ON_OTHER_SPACE` | Grant the operating-system permission and restart the Local Computer daemon, or ask the User to switch Spaces. |
+| `PERMISSION_DENIED` / `WINDOW_ON_OTHER_SPACE` | On macOS and Linux, grant the operating-system permission and restart the Local Computer daemon, or ask the User to switch Spaces. On Windows, a locked desktop reports `desktop_locked`; unlock and sign in instead. |
 
 ### Real-machine checks
 

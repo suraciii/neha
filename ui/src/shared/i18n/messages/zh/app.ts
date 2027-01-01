@@ -98,7 +98,7 @@ const app: Record<AppKey, string> = {
   "approval.outcome.firstUseOnce": "已允许这一次",
   "approval.outcome.firstUseThisBot": "已允许 · {name} 可使用该电脑",
   "approval.outcome.firstUseThisBotNamed": "已允许 · {name} 可使用 {computer}",
-  "approval.permission.accessibility": "辅助功能权限",
+  "approval.permission.accessibility": "辅助功能",
   "approval.permission.body.accessibility":
     "请先在这台电脑开启「辅助功能权限」，开启后再继续操作桌面应用。",
   "approval.permission.body.accessibilityNamed":
@@ -123,7 +123,7 @@ const app: Record<AppKey, string> = {
   "approval.permission.guideUnavailable": "无法从这里打开系统授权引导，请在电脑设置中开启权限。",
   "approval.permission.notGranted": "未开启",
   "approval.permission.notNow": "暂不开启",
-  "approval.permission.screenRecording": "屏幕录制权限",
+  "approval.permission.screenRecording": "屏幕录制",
   "approval.permission.separator": "：",
   "approval.permission.status": "权限状态",
   "approval.permission.title": "需要开启系统权限",

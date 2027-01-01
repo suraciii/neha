@@ -100,7 +100,7 @@ const app = {
   "approval.outcome.firstUseOnce": "Allowed once",
   "approval.outcome.firstUseThisBot": "Allowed · {name} can use this computer",
   "approval.outcome.firstUseThisBotNamed": "Allowed · {name} can use {computer}",
-  "approval.permission.accessibility": "Accessibility permission",
+  "approval.permission.accessibility": "Accessibility",
   "approval.permission.body.accessibility":
     "Enable Accessibility permission on this computer to continue controlling desktop apps.",
   "approval.permission.body.accessibilityNamed":
@@ -128,7 +128,7 @@ const app = {
     "Permission guidance cannot be opened from here. Open this Computer's settings to enable it.",
   "approval.permission.notGranted": "Not enabled",
   "approval.permission.notNow": "Not now",
-  "approval.permission.screenRecording": "Screen recording permission",
+  "approval.permission.screenRecording": "Screen Recording",
   "approval.permission.separator": ": ",
   "approval.permission.status": "Permission status",
   "approval.permission.title": "System permission needed",

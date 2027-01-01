@@ -342,13 +342,15 @@ impl RedactingRuntime<'_> {
         let screen_recording_granted =
             links.permission_granted(target, "screen_recording") == Some(true);
         let platform_os = links.platform_os(target);
-        if platform_os == Some("windows") && !accessibility_granted {
+        let is_windows = neha::computer::is_windows_platform(platform_os, links.path_style(target));
+        if is_windows && !accessibility_granted {
             let computer_name = self
                 .state
                 .read()
                 .ok()
                 .and_then(|state| state.computers.get(&target).map(|view| view.name.clone()))
-                .unwrap_or_default();
+                .filter(|name| !name.trim().is_empty())
+                .unwrap_or_else(|| "This computer".to_owned());
             return Some(neha::computer::windows_desktop_locked_refusal(
                 &computer_name,
             ));

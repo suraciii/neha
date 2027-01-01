@@ -2951,12 +2951,16 @@ async fn read(
                 .read()
                 .map_err(|_| ApiError::internal("state lock"))?;
             check_authority_state(&state, log)?;
+            let run = state
+                .runs
+                .get(&log.run)
+                .ok_or_else(|| ApiError::internal("the run is gone"))?;
             Ok(json!({
                 "computers": list_computers(
                     &state,
                     plane,
                     log.acting,
-                    state.runs.get(&log.run),
+                    run,
                 )
             }))
         }
@@ -3936,7 +3940,7 @@ fn list_computers(
     state: &State,
     plane: &CommandPlane,
     acting: Id,
-    run: Option<&neha_record::state::RunView>,
+    run: &neha_record::state::RunView,
 ) -> Vec<Value> {
     let mut computers = state
         .computers
@@ -3956,19 +3960,21 @@ fn list_computers(
                 plane.compute_meter.as_ref(),
             );
             let online = view.online;
+            let is_local = view.kind == "local";
             let platform_os = plane.links.platform_os(computer.id);
             let is_windows = platform_os == Some(neha_computer::channel::PlatformOs::Windows)
                 || (platform_os.is_none()
                     && plane.links.path_style(computer.id) == neha::folder::PathStyle::Windows);
-            let app_control = run
-                .is_some_and(|run| neha_bot::computer_access::run_allows_app_control(state, run))
+            let has_driver = plane.links.has_app_driver(computer.id, &computer.kind);
+            let link_reason = plane.links.app_control_unavailable_reason(computer.id);
+            let app_control = neha_bot::computer_access::run_allows_app_control(state, run)
                 && plane.offers_apps(state, &view, acting)
                 && plane.permission_granted(computer.id, "accessibility") == Some(true);
-            let app_control_reason = if view.kind == "local" && !app_control {
+            let app_control_reason = if is_local && !app_control {
                 let flag = neha::flags::FeatureFlag::LocalAppControl;
-                Some(if run.is_some_and(|run| run.subagent.is_some()) {
+                Some(if run.subagent.is_some() {
                     "subagent"
-                } else if run.is_some_and(|run| !state.attended_for_management(run)) {
+                } else if !state.attended_for_management(run) {
                     "unattended"
                 } else if view.owner != acting {
                     "owner_only"
@@ -3980,7 +3986,7 @@ fn list_computers(
                 } else if !online {
                     "offline"
                 } else {
-                    plane.links.app_control_unavailable_reason(computer.id)
+                    link_reason
                 })
             } else {
                 None
@@ -3989,9 +3995,11 @@ fn list_computers(
             let Some(object) = json.as_object_mut() else {
                 return json;
             };
-            if computer.kind == "local" && is_windows && online {
-                let locked =
-                    plane.links.app_control_unavailable_reason(computer.id) == "desktop_locked";
+            if is_local {
+                object.insert("app_control".to_owned(), json!(app_control));
+            }
+            if computer.kind == "local" && is_windows && online && has_driver {
+                let locked = link_reason == "desktop_locked";
                 object.insert(
                     "permissions".to_owned(),
                     json!([{
@@ -4710,9 +4718,11 @@ mod tests {
             27,
             None,
         );
+        let mut run = crate::commands::fixtures::run_view(None);
+        run.acting = owner;
         let listed = {
             let state = space.plane.state.read().unwrap();
-            list_computers(&state, &space.plane, owner, None)
+            list_computers(&state, &space.plane, owner, &run)
         };
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0]["name"], json!("Listed"));
@@ -4728,6 +4738,8 @@ mod tests {
     }
     #[tokio::test]
     async fn management_windows_computer_lists_desktop_session_and_app_control_reason() {
+        use neha_computer::channel::{PlatformOs, PlatformPermission};
+
         let space = crate::commands::fixtures::TestSpace::open().await;
         let owner = Id::new();
         let computer = Id::new();
@@ -4750,8 +4762,17 @@ mod tests {
                 json!({}),
             )
             .await;
+        let mut attended = crate::commands::fixtures::run_view(None);
+        attended.acting = owner;
+        let mut unattended = attended.clone();
+        unattended.id = Id::new();
+        unattended.origin = neha::record::RunOrigin::Automation;
+        let mut subagent = attended.clone();
+        subagent.id = Id::new();
+        subagent.subagent = Some(Id::new());
         {
             let mut state = space.plane.state.write().unwrap();
+            state.insert_attended_run(attended.id);
             state.insert_labs_override(
                 (
                     neha::flags::LabsScope::User,
@@ -4776,8 +4797,8 @@ mod tests {
             None,
             crate::computer_link::ScreenDeclaration {
                 has_app_driver: true,
-                os: Some(neha_computer::channel::PlatformOs::Windows),
-                permissions: vec![neha_computer::channel::PlatformPermission {
+                os: Some(PlatformOs::Windows),
+                permissions: vec![PlatformPermission {
                     kind: "accessibility".to_owned(),
                     state: "denied".to_owned(),
                 }],
@@ -4788,7 +4809,7 @@ mod tests {
         );
         let listed = {
             let state = space.plane.state.read().unwrap();
-            list_computers(&state, &space.plane, owner, None)
+            list_computers(&state, &space.plane, owner, &attended)
         };
         assert_eq!(
             listed[0]["permissions"],
@@ -4797,15 +4818,112 @@ mod tests {
         assert_eq!(listed[0]["app_control"], json!(false));
         assert_eq!(listed[0]["app_control_reason"], json!("desktop_locked"));
 
+        // Unlocking restores app control on the same connection, and the
+        // capability and its reason never contradict each other.
+        space.plane.links.update_permissions(
+            &link,
+            vec![PlatformPermission {
+                kind: "accessibility".to_owned(),
+                state: "granted".to_owned(),
+            }],
+        );
+        let listed = {
+            let state = space.plane.state.read().unwrap();
+            list_computers(&state, &space.plane, owner, &attended)
+        };
+        assert_eq!(
+            listed[0]["permissions"],
+            json!([{"kind": "desktop_session", "state": "unlocked"}])
+        );
+        assert_eq!(listed[0]["app_control"], json!(true));
+        assert!(listed[0].get("app_control_reason").is_none());
+
+        // The Labs flag gates app control even while the desktop is unlocked.
+        {
+            let mut state = space.plane.state.write().unwrap();
+            state.remove_labs_override(&(
+                neha::flags::LabsScope::User,
+                Some(owner),
+                "local_app_control".to_owned(),
+            ));
+        }
+        let listed = {
+            let state = space.plane.state.read().unwrap();
+            list_computers(&state, &space.plane, owner, &attended)
+        };
+        assert_eq!(listed[0]["app_control"], json!(false));
+        assert_eq!(listed[0]["app_control_reason"], json!("feature_disabled"));
+        assert_eq!(
+            listed[0]["permissions"],
+            json!([{"kind": "desktop_session", "state": "unlocked"}])
+        );
+        {
+            let mut state = space.plane.state.write().unwrap();
+            state.insert_labs_override(
+                (
+                    neha::flags::LabsScope::User,
+                    Some(owner),
+                    "local_app_control".to_owned(),
+                ),
+                neha_record::state::LabsOverrideRecord {
+                    enabled: true,
+                    updated_seq: 2,
+                },
+            );
+        }
+
+        // Unattended and subagent Runs never receive app control.
+        let listed = {
+            let state = space.plane.state.read().unwrap();
+            list_computers(&state, &space.plane, owner, &unattended)
+        };
+        assert_eq!(listed[0]["app_control"], json!(false));
+        assert_eq!(listed[0]["app_control_reason"], json!("unattended"));
+        let listed = {
+            let state = space.plane.state.read().unwrap();
+            list_computers(&state, &space.plane, owner, &subagent)
+        };
+        assert_eq!(listed[0]["app_control"], json!(false));
+        assert_eq!(listed[0]["app_control_reason"], json!("subagent"));
+
         // An offline Windows Computer keeps its raw observation and reports
         // offline instead of inventing a lock state.
         space.plane.links.disconnect(&link);
         let listed = {
             let state = space.plane.state.read().unwrap();
-            list_computers(&state, &space.plane, owner, None)
+            list_computers(&state, &space.plane, owner, &attended)
         };
         assert_eq!(listed[0]["permissions"], json!([]));
+        assert_eq!(listed[0]["app_control"], json!(false));
         assert_eq!(listed[0]["app_control_reason"], json!("offline"));
+
+        // A Windows Computer without an app driver is unsupported, not
+        // unlocked: its raw permissions stay untouched.
+        let (frames, _incoming) = tokio::sync::mpsc::channel(8);
+        let _no_driver = space.plane.links.connect_with_version(
+            computer,
+            frames,
+            crate::computer_link::AccessCapabilities {
+                path_style: neha::folder::PathStyle::Windows,
+                ..crate::computer_link::AccessCapabilities::SUPPORTED
+            },
+            None,
+            None,
+            crate::computer_link::ScreenDeclaration {
+                has_app_driver: false,
+                os: Some(PlatformOs::Windows),
+                ..crate::computer_link::ScreenDeclaration::default()
+            },
+            27,
+            None,
+        );
+        let listed = {
+            let state = space.plane.state.read().unwrap();
+            list_computers(&state, &space.plane, owner, &attended)
+        };
+        assert_eq!(listed[0]["permissions"], json!([]));
+        assert_eq!(listed[0]["app_control"], json!(false));
+        assert_eq!(listed[0]["app_control_reason"], json!("unsupported"));
     }
 
     #[test]

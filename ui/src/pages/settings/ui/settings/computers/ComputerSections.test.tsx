@@ -180,6 +180,7 @@ describe("Computer detail sections", () => {
       <ComputerPermissionSection
         computer={makeComputer({
           path_style: "windows",
+          sandboxed: false,
           permissions: [{ kind: "accessibility", state: "denied" }],
         })}
         openDevice={() => "c1"}
@@ -192,9 +193,13 @@ describe("Computer detail sections", () => {
     const trigger = within(locked.container).getByRole("button", { name: /Device permissions/ });
     expect(trigger.textContent).toContain("Desktop session · Locked");
     expect(trigger.textContent).not.toContain("Some permissions denied");
+    expect(trigger.textContent).not.toContain("Runs as your user");
     expect(locked.container.textContent).toContain("Desktop session · Locked");
     expect(locked.container.textContent).toContain(
       "The desktop is locked or inactive; commands and files still work.",
+    );
+    expect(locked.container.textContent).toContain(
+      "This Computer runs Bots as your own user, so a Bot can read what you can read.",
     );
     expect(
       within(locked.container).queryByRole("button", { name: "Request permission" }),

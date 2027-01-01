@@ -157,18 +157,32 @@ pub const COMPUTER_PERMISSION_STILL_MISSING_LINUX: &str = "Desktop accessibility
     still not enabled on this Linux computer, so the action did not run. Ask the user to enable \
     AT-SPI in desktop settings (and restart the daemon if needed), then try again.";
 
+/// The refusal a resumed `ComputerPermission` answer gets when replanning
+/// cannot identify the Computer's operating system.
+pub const COMPUTER_PERMISSION_STILL_MISSING_UNKNOWN: &str = "The required operating-system \
+    permission for app control is still not granted, so the action did not run. Ask the user to \
+    grant it on the computer, then try again.";
+
 /// Returns the refusal a resumed `ComputerPermission` answer gets when
 /// replanning still finds the required access missing on this platform.
 ///
 /// Windows has no permission switch for app control: a missing accessibility
 /// observation means the interactive desktop is locked, so it shares the
-/// locked-desktop refusal.
+/// locked-desktop refusal. An unknown platform gets a neutral refusal that
+/// names no operating-system settings page.
 #[must_use]
-pub fn computer_permission_still_missing(platform_os: Option<&str>, computer_name: &str) -> String {
+pub fn computer_permission_still_missing(
+    platform_os: Option<&str>,
+    is_windows: bool,
+    computer_name: &str,
+) -> String {
+    if is_windows || platform_os == Some("windows") {
+        return neha::computer::windows_desktop_locked_refusal(computer_name);
+    }
     match platform_os {
-        Some("windows") => neha::computer::windows_desktop_locked_refusal(computer_name),
+        Some("macos") => COMPUTER_PERMISSION_STILL_MISSING_MACOS.to_owned(),
         Some("linux") => COMPUTER_PERMISSION_STILL_MISSING_LINUX.to_owned(),
-        _ => COMPUTER_PERMISSION_STILL_MISSING_MACOS.to_owned(),
+        _ => COMPUTER_PERMISSION_STILL_MISSING_UNKNOWN.to_owned(),
     }
 }
 
@@ -1214,9 +1228,13 @@ fn plan_approval_bound_with_taint(
         // A Windows desktop that is locked cannot be operated by an app call:
         // refuse outright with the shared lock sentence instead of a
         // permission-guide card the User could never satisfy.
+        let links = log.links();
         if app_tool
-            && log.links().platform_os(computer) == Some("windows")
-            && log.links().permission_granted(computer, "accessibility") != Some(true)
+            && neha::computer::is_windows_platform(
+                links.platform_os(computer),
+                links.path_style(computer),
+            )
+            && links.permission_granted(computer, "accessibility") != Some(true)
         {
             return Ok(ApprovalPlan::Refuse(
                 neha::computer::windows_desktop_locked_refusal(&computer_view.name),

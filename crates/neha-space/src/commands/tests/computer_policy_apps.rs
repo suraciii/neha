@@ -495,6 +495,37 @@ async fn a_locked_windows_desktop_refuses_without_a_permission_card() {
 }
 
 #[tokio::test]
+async fn a_legacy_windows_desktop_without_os_refuses_without_a_permission_card() {
+    let panel = Panel::new().await;
+    panel.allow_first_use();
+    let (frames, _incoming) = tokio::sync::mpsc::channel(1);
+    let _link = panel.space.plane.links.connect_with_version(
+        panel.computer,
+        frames,
+        AccessCapabilities {
+            path_style: neha::folder::PathStyle::Windows,
+            ..AccessCapabilities::SUPPORTED
+        },
+        None,
+        None,
+        ScreenDeclaration {
+            apps: true,
+            has_app_driver: true,
+            ..ScreenDeclaration::default()
+        },
+        CHANNEL_VERSION,
+        None,
+    );
+    let ApprovalPlan::Refuse(reason) = panel.plan("app_windows", json!({})).await else {
+        panic!("a legacy Windows desktop must refuse instead of showing a permission card");
+    };
+    assert_eq!(
+        reason,
+        neha::computer::windows_desktop_locked_refusal("Laptop")
+    );
+}
+
+#[tokio::test]
 async fn the_synchronous_compatibility_planner_keeps_the_old_gate_behavior() {
     let panel = Panel::new().await;
     panel.allow_first_use();

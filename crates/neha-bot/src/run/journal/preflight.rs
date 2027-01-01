@@ -314,6 +314,7 @@ pub(super) fn app_permission_sentence(
     let accessibility = links.permission_granted(computer, "accessibility") == Some(true)
         || links.permission_granted(computer, "atspi") == Some(true);
     let platform_os = links.platform_os(computer);
+    let is_windows = neha::computer::is_windows_platform(platform_os, links.path_style(computer));
     let screenshot = call.tool == neha::tool::APP_OBSERVE
         && call.arguments.get("screenshot").and_then(Value::as_bool) == Some(true);
     let screen_recording = !(screenshot && platform_os == Some("macos"))
@@ -321,7 +322,7 @@ pub(super) fn app_permission_sentence(
     if accessibility && screen_recording {
         return None;
     }
-    if platform_os == Some("windows") {
+    if is_windows {
         if accessibility {
             return None;
         }
@@ -418,6 +419,7 @@ mod tests {
         status: Option<neha::computer::ComputerUpdateStatus>,
         permissions: HashMap<&'static str, bool>,
         platform_os: Option<&'static str>,
+        path_style: PathStyle,
         revocations: Arc<tokio::sync::Mutex<()>>,
     }
 
@@ -430,6 +432,7 @@ mod tests {
                 status: None,
                 permissions: HashMap::new(),
                 platform_os: None,
+                path_style: PathStyle::Posix,
                 revocations: Arc::new(tokio::sync::Mutex::new(())),
             }
         }
@@ -443,6 +446,11 @@ mod tests {
             self.platform_os = Some(platform_os);
             self
         }
+
+        fn with_path_style(mut self, path_style: PathStyle) -> Self {
+            self.path_style = path_style;
+            self
+        }
     }
 
     impl BotLinksPort for StubLinks {
@@ -451,7 +459,7 @@ mod tests {
         }
 
         fn path_style(&self, _computer: Id) -> PathStyle {
-            PathStyle::Posix
+            self.path_style
         }
 
         fn hosted_workers(&self) -> bool {
@@ -1508,6 +1516,16 @@ mod tests {
         assert_eq!(
             app_permission_sentence(&windows_ready, computer, name, &screenshot_observe),
             None
+        );
+        // An older Windows daemon that omits `os` is still recognized by its
+        // Windows path style.
+        let legacy_windows = StubLinks::new(true, Some(neha::computer::CHANNEL_VERSION), true)
+            .with_path_style(PathStyle::Windows);
+        assert_eq!(
+            app_permission_sentence(&legacy_windows, computer, name, &app_windows).as_deref(),
+            Some(
+                "Unlock and sign in to \"Desk Mac\" to view and control desktop apps. Commands and files still work while it is locked."
+            )
         );
 
         // Linux grants accessibility through atspi; an unknown OS keeps the

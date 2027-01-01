@@ -2961,10 +2961,10 @@ mod wire_tests {
     #[test]
     fn a_driven_windows_greeting_with_empty_permissions_keeps_polling() {
         let windows_locked = screen_declaration(
-            Some(true),
+            Some(false),
             true,
             true,
-            true,
+            false,
             true,
             false,
             false,

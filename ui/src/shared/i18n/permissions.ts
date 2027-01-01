@@ -28,13 +28,11 @@ export function permissionKind(kind: string, isWindows = false): string {
 // Only the states the client understands become words. An unfamiliar state is
 // unknown, never granted: the Computer has not told this client it may proceed.
 export function permissionState(state: string, isWindows = false): string {
+  if (state === "unlocked") return t("computer.permission.desktopActive");
+  if (state === "locked") return t("computer.permission.desktopLocked");
   if (isWindows) {
-    if (state === "granted" || state === "unlocked") {
-      return t("computer.permission.desktopActive");
-    }
-    if (state === "denied" || state === "locked") {
-      return t("computer.permission.desktopLocked");
-    }
+    if (state === "granted") return t("computer.permission.desktopActive");
+    if (state === "denied") return t("computer.permission.desktopLocked");
     return t("computer.permission.unknown");
   }
   if (state === "granted") return t("computer.permission.granted");
@@ -51,7 +49,8 @@ export function hasLockedDesktopSession(
   return (permissions ?? []).some(
     (permission) =>
       (permission.kind === "accessibility" && permission.state === "denied") ||
-      (permission.kind === "desktop_session" && permission.state === "locked"),
+      (permission.kind === "desktop_session" &&
+        (permission.state === "locked" || permission.state === "denied")),
   );
 }
 

@@ -2315,8 +2315,8 @@ describe("ApprovalCard", () => {
       "accessibility",
       "screen_recording",
     ]);
-    expect(rows[0]?.textContent).toBe("Accessibility permission: Not enabled");
-    expect(rows[1]?.textContent).toBe("Screen recording permission: Not enabled");
+    expect(rows[0]?.textContent).toBe("Accessibility: Not enabled");
+    expect(rows[1]?.textContent).toBe("Screen Recording: Not enabled");
     const actionButtons = buttons(view.container);
     expect(actionButtons.map((item) => item.textContent)).toEqual([
       "Open system permission guide",
@@ -2326,6 +2326,24 @@ describe("ApprovalCard", () => {
     expect(actionButtons[0]?.classList).toContain("btn--primary");
     expect(actionButtons[2]?.classList).toContain("btn--quiet");
     expect(view.container.querySelectorAll("[title]")).toHaveLength(0);
+  });
+
+  it("hides the permission guide button for Linux AT-SPI", () => {
+    const linuxPc: Computer = {
+      ...macBook,
+      id: "linux-desk",
+      name: "Desk Linux",
+      path_style: "posix",
+      permissions: [{ kind: "atspi", state: "denied" }],
+    };
+    const view = permissionCard(
+      { ...computerPermission, computer: "linux-desk" },
+      { computers: [linuxPc], onPermissionGuide: async () => null },
+    );
+    expect(view.container.querySelector("[data-permission]")?.textContent).toBe(
+      "Accessibility: Not enabled",
+    );
+    expect(view.queryByRole("button", { name: "Open system permission guide" })).toBeNull();
   });
 
   it("sends one-time allow and deny decisions from the permission card", () => {
@@ -2527,7 +2545,7 @@ describe("ApprovalCard", () => {
     ));
     flush();
     expect(view.container.querySelector('[data-permission="accessibility"]')?.textContent).toBe(
-      "Accessibility permission: Not enabled",
+      "Accessibility: Not enabled",
     );
     expect(view.container.querySelectorAll("[data-permission]")).toHaveLength(1);
 
@@ -2546,8 +2564,8 @@ describe("ApprovalCard", () => {
       "accessibility",
       "screen_recording",
     ]);
-    expect(rows[0]?.textContent).toBe("Accessibility permission: Enabled");
-    expect(rows[1]?.textContent).toBe("Screen recording permission: Not enabled");
+    expect(rows[0]?.textContent).toBe("Accessibility: Enabled");
+    expect(rows[1]?.textContent).toBe("Screen Recording: Not enabled");
   });
 
   it("localizes the system-permission card in Chinese", () => {
@@ -2568,7 +2586,7 @@ describe("ApprovalCard", () => {
       view.getByText("请先在「My MacBook」开启「辅助功能权限」，开启后再继续操作桌面应用。"),
     ).toBeTruthy();
     expect(view.container.querySelector("[data-permission]")?.textContent).toBe(
-      "辅助功能权限：未开启",
+      "辅助功能：未开启",
     );
     expect(buttons(view.container).map((item) => item.textContent)).toEqual([
       "打开系统授权引导",

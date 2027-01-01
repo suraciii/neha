@@ -1627,6 +1627,31 @@ fn windows_without_accessibility_reports_desktop_locked() {
         links.app_control_unavailable_reason(macos),
         "permission_required"
     );
+
+    let linux = Id::new();
+    let (frames, _outgoing) = mpsc::channel(FRAME_QUEUE);
+    let _linux = links.connect_with_version(
+        linux,
+        frames,
+        AccessCapabilities::SUPPORTED,
+        None,
+        None,
+        ScreenDeclaration {
+            has_app_driver: true,
+            os: Some(PlatformOs::Linux),
+            permissions: vec![PlatformPermission {
+                kind: "atspi".to_owned(),
+                state: "denied".to_owned(),
+            }],
+            ..ScreenDeclaration::default()
+        },
+        24,
+        None,
+    );
+    assert_eq!(
+        links.app_control_unavailable_reason(linux),
+        "permission_required"
+    );
 }
 
 #[test]
