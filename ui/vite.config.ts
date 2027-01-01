@@ -229,6 +229,9 @@ export default defineConfig({
   test: {
     environment: "jsdom",
     pool: "vmForks",
+    // The host also runs the production Space; cap workers so a full UI run
+    // does not fan out across every core and starve the host.
+    maxWorkers: 4,
     // First-open cold pages evaluate a code chunk inside the test; under a
     // loaded parallel test run that can outlast Vitest's shorter default while
     // a waitFor is still polling for the surface to paint.

@@ -958,6 +958,26 @@ impl HostStore {
         Ok(None)
     }
 
+    /// Deletes Cluster membership rows whose heartbeat has been stale for an hour.
+    #[cfg(feature = "postgres")]
+    pub async fn prune_stale_cluster_nodes(&self) -> Result<u64, HostError> {
+        let StorePool::Postgres { pool, .. } = &self.pool else {
+            return Ok(0);
+        };
+        let deleted = sqlx::query(
+            "DELETE FROM cluster_nodes WHERE last_heartbeat < now() - interval '1 hour'",
+        )
+        .execute(pool)
+        .await?;
+        Ok(deleted.rows_affected())
+    }
+
+    /// A SQLite/Local backend has no Cluster membership table.
+    #[cfg(not(feature = "postgres"))]
+    pub async fn prune_stale_cluster_nodes(&self) -> Result<u64, HostError> {
+        Ok(0)
+    }
+
     /// Marks a reserved Space active.
     pub async fn activate_space(&self, id: Id) -> Result<(), HostError> {
         let mut tx = self.begin_write().await?;
@@ -1230,5 +1250,98 @@ mod touch_creating_tests {
             after_activate.created_at, refreshed_at,
             "touch_creating_space must not mutate an active Space's created_at"
         );
+    }
+}
+
+#[cfg(test)]
+mod cluster_node_prune_tests {
+    use crate::store::HostStore;
+
+    #[tokio::test]
+    async fn prune_stale_cluster_nodes_is_a_noop_on_sqlite() {
+        let directory = tempfile::tempdir().unwrap();
+        let store = HostStore::open(directory.path()).await.unwrap();
+        assert_eq!(store.prune_stale_cluster_nodes().await.unwrap(), 0);
+    }
+
+    #[cfg(all(feature = "postgres", feature = "test-support"))]
+    #[tokio::test]
+    async fn prune_stale_cluster_nodes_removes_only_rows_older_than_an_hour() {
+        use sqlx::Connection as _;
+
+        let Some(url) = neha_sql::postgres::test_database_url() else {
+            return;
+        };
+        let (pool, schema) = neha_sql::postgres::test_pool_with(&url, &[], &[], |connection| {
+            Box::pin(async move {
+                sqlx::raw_sql(sqlx::AssertSqlSafe(
+                    crate::store::schema::postgres::FRESH_HOST_BASELINE_SQL.as_str(),
+                ))
+                .execute(&mut *connection)
+                .await?;
+                sqlx::raw_sql(
+                    "CREATE TABLE cluster_nodes (\
+                         pod_id UUID PRIMARY KEY, \
+                         pod_addr TEXT NOT NULL DEFAULT '', \
+                         last_heartbeat TIMESTAMPTZ NOT NULL, \
+                         draining BOOLEAN NOT NULL DEFAULT false, \
+                         app_version TEXT, \
+                         compute_pool TEXT NOT NULL DEFAULT 'default')",
+                )
+                .execute(&mut *connection)
+                .await?;
+                Ok::<(), neha_sql::postgres::PgError>(())
+            })
+        })
+        .await
+        .unwrap();
+        let control = neha_sql::postgres::control_pool_from(&pool).await.unwrap();
+        let store = HostStore::open_postgres_with_control((*pool).clone(), control.clone())
+            .await
+            .unwrap();
+        let fresh: String = sqlx::query_scalar(
+            "INSERT INTO cluster_nodes (pod_id, pod_addr, last_heartbeat, draining) \
+             VALUES (gen_random_uuid(), '127.0.0.1:7337', now(), false) \
+             RETURNING pod_id::text",
+        )
+        .fetch_one(&*pool)
+        .await
+        .unwrap();
+        for (addr, draining) in [("127.0.0.1:7338", false), ("127.0.0.1:7339", true)] {
+            sqlx::query(
+                "INSERT INTO cluster_nodes (pod_id, pod_addr, last_heartbeat, draining) \
+                 VALUES (gen_random_uuid(), $1, now() - interval '2 hours', $2)",
+            )
+            .bind(addr)
+            .bind(draining)
+            .execute(&*pool)
+            .await
+            .unwrap();
+        }
+
+        assert_eq!(store.prune_stale_cluster_nodes().await.unwrap(), 2);
+        let remaining: Vec<String> = sqlx::query_scalar("SELECT pod_id::text FROM cluster_nodes")
+            .fetch_all(&*pool)
+            .await
+            .unwrap();
+        assert_eq!(remaining, [fresh]);
+
+        store.close().await;
+        control.close().await;
+        pool.close().await;
+        let options = url
+            .parse::<sqlx::postgres::PgConnectOptions>()
+            .unwrap()
+            .statement_cache_capacity(0);
+        let mut admin = sqlx::postgres::PgConnection::connect_with(&options)
+            .await
+            .unwrap();
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DROP SCHEMA IF EXISTS {schema} CASCADE"
+        )))
+        .execute(&mut admin)
+        .await
+        .unwrap();
+        admin.close().await.unwrap();
     }
 }
