@@ -65,6 +65,7 @@ import { appContextKey } from "../model/appContext";
 import { attentionId } from "../model/attention";
 import { canManageGroup, canPostGroup } from "../model/groupAuthority";
 import { mergeRefreshedMessages, messageFiles, prependEarlierMessages } from "../model/messages";
+import { createNextPromptController } from "../model/nextPrompt";
 import { maxSeq } from "../model/readState";
 import { runAlreadySettled } from "../model/runRuntime";
 import { stopSubagent } from "../model/runtime";
@@ -1496,6 +1497,29 @@ export default function ThreadView(props: ThreadViewProps) {
     },
   );
 
+  const nextPrompt = createNextPromptController({
+    commands: view.workspace.commands,
+    accountId: () => view.workspace.account().id,
+    chatId: () => props.group.id,
+    thread: () => props.thread,
+    messages: () => messages(),
+    group: () => props.group,
+    archived: () => props.group.archived === true || isArchived(),
+    busy: () =>
+      busySubmitting() ||
+      threadStatus() === "working" ||
+      threadStatus() === "waiting" ||
+      threadQueue() !== null ||
+      threadActiveMainRuns().length > 0,
+    approvals: () => threadApprovals(),
+    credentials: () => threadCredentials(),
+    questions: () => threadQuestions(),
+    controlPending: () => status.controlRequest() !== null,
+    draft: () => draft(),
+    attachmentsCount: () => composer.attachments().length,
+    mentionOpen: () => composer.mentionOpen(),
+  });
+
   createEffect(
     () =>
       composer.uploading() ||
@@ -2557,6 +2581,7 @@ export default function ThreadView(props: ThreadViewProps) {
                 )}
                 allowPersonalProviders={view.workspace.allowPersonalProviders()}
                 onComposerStopChange={(active) => setComposerStop(active)}
+                nextPrompt={nextPrompt}
               />
             </div>
           </Show>

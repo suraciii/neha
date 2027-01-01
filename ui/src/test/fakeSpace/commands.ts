@@ -235,6 +235,10 @@ export class FakeCommands {
     return this.runtime.space.outdatedRelease === null;
   }
 
+  supportsChatNextPrompt(): boolean {
+    return this.runtime.space.outdatedRelease === null;
+  }
+
   supportsMessageFiles(): boolean {
     return this.runtime.space.messageFilesSupported;
   }
@@ -1613,6 +1617,8 @@ export class FakeCommands {
           | "group_canvas_save"
           | "space_info"
           | "chat_suggestions"
+          | "chat_next_prompt"
+          | "chat_next_prompt_cancel"
           | "computer_grant_add"
           | "computer_grant_remove"
           | "computer_permission_request"

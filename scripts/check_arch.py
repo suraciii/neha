@@ -357,6 +357,7 @@ COMMAND_DOMAIN_MODULES: dict[str, str] = {
     "plugins": "plugins",
     "attention": "attention",
     "suggestions": "attention",
+    "next_prompt": "attention",
     "runs": "runs",
     "subagents": "runs",
     "automation": "automation",

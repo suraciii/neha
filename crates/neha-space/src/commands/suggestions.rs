@@ -1239,7 +1239,7 @@ fn validate_suggestions(output: &str, rules: &ValidationRules) -> Option<Vec<Str
 ///
 /// Models routinely wrap a JSON array in ```` ```json ... ``` ```` even when
 /// told not to; the fence is presentation, not a different answer.
-fn strip_code_fence(output: &str) -> &str {
+pub(crate) fn strip_code_fence(output: &str) -> &str {
     let trimmed = output.trim();
     let Some(rest) = trimmed.strip_prefix("```") else {
         return trimmed;
@@ -1368,7 +1368,7 @@ fn mentions_enabled_name(suggestion: &str, rules: &ValidationRules) -> bool {
 }
 
 /// Whether one suggestion carries an emoji or pictograph scalar.
-fn contains_emoji(suggestion: &str) -> bool {
+pub(crate) fn contains_emoji(suggestion: &str) -> bool {
     suggestion.chars().any(|ch| {
         matches!(
             ch as u32,
@@ -1391,7 +1391,7 @@ fn contains_emoji(suggestion: &str) -> bool {
 }
 
 /// Whether one suggestion has a sentence break before its final punctuation.
-fn has_multiple_sentences(suggestion: &str) -> bool {
+pub(crate) fn has_multiple_sentences(suggestion: &str) -> bool {
     let trimmed = suggestion
         .trim()
         .trim_end_matches(['.', '。', '!', '！', '?', '？']);
@@ -2032,7 +2032,7 @@ fn ascii_words(text: &str) -> Vec<String> {
 }
 
 /// Whether one suggestion uses product-internal vocabulary.
-fn contains_jargon(suggestion: &str) -> bool {
+pub(crate) fn contains_jargon(suggestion: &str) -> bool {
     const JARGON_WORDS: &[&str] = &[
         "workspace",
         "workspaces",
@@ -2401,7 +2401,7 @@ fn mentions_computer(suggestion: &str) -> bool {
 }
 
 /// Whether a scalar is a Han ideograph.
-fn is_cjk(ch: char) -> bool {
+pub(crate) fn is_cjk(ch: char) -> bool {
     matches!(
         ch as u32,
         0x3400..=0x4DBF | 0x4E00..=0x9FFF | 0xF900..=0xFAFF

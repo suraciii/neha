@@ -28,6 +28,7 @@ import {
   t,
 } from "@/shared/i18n";
 import { resetAndReloadApp } from "@/shared/lib/browser";
+import { nextPromptEnabled, setNextPromptEnabled } from "@/shared/lib/chat";
 import { setTheme, type ThemePreference, themePreference } from "@/shared/lib/interaction";
 import Banner from "@/shared/ui/Banner";
 import Button from "@/shared/ui/Button";
@@ -426,6 +427,20 @@ export default function PreferencesSection(props: PreferencesSectionProps) {
     );
   }
 
+  function nextPromptRow() {
+    return (
+      <SwitchRow
+        class="settings__next-prompt"
+        label={t("settings.preferences.nextPrompt")}
+        note={t("settings.preferences.nextPrompt.note")}
+        name="next_prompt"
+        checked={nextPromptEnabled()}
+        status=""
+        onChange={(enabled) => setNextPromptEnabled(enabled)}
+      />
+    );
+  }
+
   function syncedGroup() {
     return (
       <div class="settings-group">
@@ -617,6 +632,7 @@ export default function PreferencesSection(props: PreferencesSectionProps) {
             {appearanceRow()}
             {languageRow()}
             {timeZoneRow()}
+            {nextPromptRow()}
           </div>
         </div>
         {notificationsGroup()}
@@ -637,6 +653,7 @@ export default function PreferencesSection(props: PreferencesSectionProps) {
           <div class="rows">
             {languageRow()}
             {timeZoneRow()}
+            {nextPromptRow()}
           </div>
         </div>
 
