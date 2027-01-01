@@ -528,6 +528,34 @@ describe("ViewCard images", () => {
     expect(view.container.querySelectorAll(".view-card__image-btn")).toHaveLength(1);
   });
 
+  it("uses the compact list measure only for a flat list of short details", () => {
+    const field = { kind: "detail", label: "色彩空间", value: "sRGB" };
+    const details = [field, { kind: "divider" }, { kind: "detail", label: "Copies", value: "12" }];
+    const [body, setBody] = createSignal<unknown[]>(details);
+    render(() => <ViewCard card={cardOf({ title: "Delivery", body: body() })} />);
+    const compact = () =>
+      screen.getByRole("region", { name: "Delivery" }).hasAttribute("data-detail-list");
+    expect(compact()).toBe(true);
+    for (const extra of [
+      { ...field, value: "Convert to a different profile before printing" },
+      { kind: "image", file_id: FIRST_IMAGE },
+      { kind: "row", items: [field, { kind: "metric", label: "Cost", value: "$16" }] },
+      { kind: "meter", label: "Ink", value: 30, max: 100 },
+      { kind: "fold", title: "More", body: [field] },
+      {
+        kind: "tabs",
+        items: [
+          { label: "Print", body: [field] },
+          { label: "Web", body: [field] },
+        ],
+      },
+      { kind: "text", text: "| Year | Cost |\n| --- | --- |\n| 2026 | $16 |" },
+    ]) {
+      flush(() => setBody([...details, extra]));
+      expect(compact(), extra.kind).toBe(false);
+    }
+  });
+
   it("marks only short plain detail rows inline for narrow containers", () => {
     const view = render(() => (
       <ViewCard

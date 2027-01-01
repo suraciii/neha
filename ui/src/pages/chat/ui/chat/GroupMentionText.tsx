@@ -2,7 +2,12 @@ import { For } from "solid-js";
 import { BotAvatar } from "@/entities/bot";
 import type { BotPicture } from "@/shared/api";
 import Icon from "@/shared/ui/Icon";
-import { isMentionBoundaryAfter, isMentionBoundaryBefore } from "./groupMentions";
+import {
+  isMentionBoundaryAfter,
+  isMentionBoundaryBefore,
+  isUserMentionBoundaryAfter,
+  isUserMentionBoundaryBefore,
+} from "./groupMentions";
 import "./GroupMentionText.css";
 
 // A display name the wire verified for a Group Message's addressed Bot
@@ -13,9 +18,16 @@ export interface GroupMentionBot {
   picture?: BotPicture | null;
 }
 
+// A person the wire verified in `message.mentions`; their chip stays neutral
+// ink so a human address never borrows the summon orange.
+export interface GroupMentionUser {
+  name: string;
+}
+
 export interface GroupMentionTextProps {
   text: string;
   bots: readonly GroupMentionBot[];
+  users?: readonly GroupMentionUser[];
   // Only when the wire recorded `all_bots`, so a literal `@all` never becomes
   // a chip merely because the reader wrote it.
   allBots?: boolean;
@@ -24,11 +36,13 @@ export interface GroupMentionTextProps {
 type MentionPart =
   | { kind: "text"; value: string }
   | { kind: "bot"; token: string; name: string; picture?: BotPicture | null }
+  | { kind: "user"; token: string }
   | { kind: "all"; token: string };
 
 interface Candidate {
   token: string;
   bot?: GroupMentionBot;
+  user?: boolean;
 }
 
 // The Message's literal text split around the exact `@name` tokens the wire
@@ -37,6 +51,7 @@ interface Candidate {
 function mentionParts(
   text: string,
   bots: readonly GroupMentionBot[],
+  users: readonly GroupMentionUser[],
   allBots: boolean,
 ): MentionPart[] {
   const candidates: Candidate[] = [];
@@ -45,6 +60,11 @@ function mentionParts(
     if (bot.name === "" || names.has(bot.name)) continue;
     names.add(bot.name);
     candidates.push({ token: `@${bot.name}`, bot });
+  }
+  for (const user of users) {
+    if (user.name === "" || user.name === "all" || names.has(user.name)) continue;
+    names.add(user.name);
+    candidates.push({ token: `@${user.name}`, user: true });
   }
   if (allBots && !names.has("all")) candidates.push({ token: "@all" });
   if (candidates.length === 0) return [{ kind: "text", value: text }];
@@ -56,13 +76,14 @@ function mentionParts(
   while (search < text.length) {
     const at = text.indexOf("@", search);
     if (at < 0) break;
-    const match = isMentionBoundaryBefore(text, at)
-      ? candidates.find(
-          (candidate) =>
-            text.startsWith(candidate.token, at) &&
-            isMentionBoundaryAfter(text, at + candidate.token.length),
-        )
-      : undefined;
+    const match = candidates.find((candidate) => {
+      if (!text.startsWith(candidate.token, at)) return false;
+      const end = at + candidate.token.length;
+      if (candidate.user === true) {
+        return isUserMentionBoundaryBefore(text, at) && isUserMentionBoundaryAfter(text, end);
+      }
+      return isMentionBoundaryBefore(text, at) && isMentionBoundaryAfter(text, end);
+    });
     if (match === undefined) {
       search = at + 1;
       continue;
@@ -70,7 +91,9 @@ function mentionParts(
     if (at > cursor) parts.push({ kind: "text", value: text.slice(cursor, at) });
     parts.push(
       match.bot === undefined
-        ? { kind: "all", token: match.token }
+        ? match.user === true
+          ? { kind: "user", token: match.token }
+          : { kind: "all", token: match.token }
         : {
             kind: "bot",
             token: match.token,
@@ -89,21 +112,29 @@ function mentionParts(
 // inline chips. Every chip carries the literal `@name` it replaces, so the
 // text stays whole for selection, copying, and reading by assistive tech.
 export default function GroupMentionText(props: GroupMentionTextProps) {
-  const parts = () => mentionParts(props.text, props.bots, props.allBots === true);
+  const parts = () =>
+    mentionParts(props.text, props.bots, props.users ?? [], props.allBots === true);
   return (
     <For each={parts()}>
       {(part) => {
         if (part.kind === "text") return part.value;
         if (part.kind === "all") {
           return (
-            <span class="group-mention-chip group-mention-chip--all">
+            <span class="group-mention-chip group-mention-chip--all" data-mention-kind="all">
               <Icon name="at" size="sm" />
               <span class="group-mention-chip__name">{part.token}</span>
             </span>
           );
         }
+        if (part.kind === "user") {
+          return (
+            <span class="group-mention-chip group-mention-chip--user" data-mention-kind="user">
+              <span class="group-mention-chip__name">{part.token}</span>
+            </span>
+          );
+        }
         return (
-          <span class="group-mention-chip">
+          <span class="group-mention-chip" data-mention-kind="bot">
             <BotAvatar name={part.name} picture={part.picture} size="sm" />
             <span class="group-mention-chip__name">{part.token}</span>
           </span>

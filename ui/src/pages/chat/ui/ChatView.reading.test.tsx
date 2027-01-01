@@ -40,6 +40,7 @@ import {
   message,
   modelChoices,
   modelProviders,
+  testGroup,
   useChatViewHooks,
   view,
 } from "./ChatView.testkit";
@@ -2786,7 +2787,7 @@ describe("ChatView offline send", () => {
   });
 });
 
-describe("ChatView one-to-one reading layout, dates, and touch actions", () => {
+describe("ChatView reading layout, dates, and touch actions", () => {
   const phoneChat = { id: "h1", bot: "b1", bot_usable: true } as Chat;
   const phoneTime = "2026-01-02T09:42:00.000Z";
 
@@ -2963,6 +2964,60 @@ describe("ChatView one-to-one reading layout, dates, and touch actions", () => {
       const order = times[0] && unread ? times[0].compareDocumentPosition(unread) : 0;
       expect(order & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
       expect(row.querySelectorAll('[role="note"]')).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("teaches a Group reader once, only after 48px of eligible touch scrolling", () => {
+    stubMatchMedia({ width: 390 });
+    const group = testGroup();
+    const [status, setStatus] = createSignal<ChatStatus>("waiting");
+    const screen = view({
+      group,
+      conversationId: group.id,
+      mobile: true,
+      bots: [bot],
+      chat: null,
+      status,
+      messages: [{ ...message("An earlier reply", "bot", phoneTime, "m1"), chat: group.id }],
+    });
+    const stream = element<HTMLElement>(screen.container, "[data-chat-stream]");
+    const input = screen.getByRole<HTMLTextAreaElement>("combobox");
+    const label = input.getAttribute("aria-label");
+    const baseline = input.placeholder;
+    const scroll = (distance: number) => {
+      flush(() => stream.dispatchEvent(phonePointer("pointerdown")));
+      flush(() => stream.dispatchEvent(phonePointer("pointermove", { clientY: 20 + distance })));
+      stream.scrollTop += distance;
+      flush(() => stream.dispatchEvent(new Event("scroll")));
+      flush(() => stream.dispatchEvent(phonePointer("pointerup")));
+    };
+    scroll(48);
+    flush(() => setStatus("idle"));
+    expect(input.placeholder).toBe(baseline);
+    flush(() => input.focus());
+    scroll(48);
+    flush(() => fireEvent.input(input, { target: { value: "Draft" } }));
+    flush(() => input.blur());
+    scroll(48);
+    flush(() => fireEvent.input(input, { target: { value: "" } }));
+    scroll(47);
+    expect(input.placeholder).toBe(baseline);
+    expect(localStorage.getItem("neha.chat.hold-lesson")).toBeNull();
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      scroll(48);
+      expect(input.placeholder).toBe(t("chat.message.holdHint"));
+      expect(input.getAttribute("aria-label")).toBe(label);
+      expect(localStorage.getItem("neha.chat.hold-lesson")).toBe("1");
+      flush(() => vi.advanceTimersByTime(4_999));
+      expect(input.placeholder).toBe(t("chat.message.holdHint"));
+      flush(() => vi.advanceTimersByTime(1));
+      expect(input.placeholder).toBe(baseline);
+      scroll(48);
+      expect(input.placeholder).toBe(baseline);
     } finally {
       vi.useRealTimers();
     }
@@ -3924,6 +3979,76 @@ describe("ChatView one-to-one reading layout, dates, and touch actions", () => {
       expect(screen.container.querySelector("[data-copy-failure-banner]")).toBeNull(),
     );
     await waitFor(() => expect(document.activeElement).toBe(readableRetry));
+  });
+
+  it("returns keyboard dismissal focus to a visible continuation control instead of the stream", async () => {
+    stubMatchMedia({ width: 1440 });
+    const writeText = vi.fn().mockRejectedValue(new Error("denied"));
+    stubClipboard({ writeText });
+    const group = testGroup();
+    const screen = view({
+      group,
+      chat: null,
+      conversationId: group.id,
+      bots: [bot],
+      messages: [
+        {
+          ...message("First line.", "bot", phoneTime, "g1"),
+          chat: group.id,
+          thread_id: "g1",
+          seq: "1",
+        },
+        {
+          ...message("Second line.", "bot", "2026-01-02T09:43:00.000Z", "g2"),
+          chat: group.id,
+          thread_id: "g2",
+          seq: "2",
+        },
+      ],
+    });
+    const continued = await waitFor(() => {
+      const found = screen.container.querySelector<HTMLButtonElement>(
+        'article[data-message="g2"] .chat__continued-menu',
+      );
+      if (!found) throw new Error("no continuation control");
+      return found;
+    });
+    const stream = element<HTMLElement>(screen.container, "[data-chat-stream]");
+    stream.getBoundingClientRect = () => domRect(0, 700, 600);
+    continued.getBoundingClientRect = () => domRect(120, 44, 44);
+    flush(() => fireEvent.click(continued));
+    const copy = await waitFor(() => {
+      const found = document.querySelector<HTMLButtonElement>('[data-message-menu-action="copy"]');
+      if (!found) throw new Error("no copy item");
+      return found;
+    });
+    flush(() => fireEvent.click(copy));
+    // Leave focus outside the conversation so dismissal must resolve the
+    // visible source control from the failed Message itself.
+    (document.activeElement as HTMLElement | null)?.blur();
+    const banner = await waitFor(() => {
+      const found = screen.container.querySelector<HTMLElement>("[data-copy-failure-banner]");
+      if (!found) throw new Error("no failure banner");
+      return found;
+    });
+    const inlineAlert = element<HTMLElement>(screen.container, '[data-copy-failure-inline="g2"]');
+    const retry = within(inlineAlert).getByRole("button", { name: t("chat.message.retry") });
+    retry.getBoundingClientRect = () => domRect(900, 44, 44);
+    document.dispatchEvent(new Event("scroll"));
+    await waitFor(() =>
+      expect(screen.container.querySelector("[data-copy-failure-banner]")).toBeTruthy(),
+    );
+    const dismiss = within(banner).getByRole("button", {
+      name: t("chat.message.dismissCopyFailure"),
+    });
+    dismiss.focus();
+    flush(() => fireEvent.click(dismiss, { detail: 0 }));
+    await waitFor(() =>
+      expect(screen.container.querySelector("[data-copy-failure-banner]")).toBeNull(),
+    );
+    expect(document.activeElement).toBe(continued);
+    expect(document.activeElement).not.toBe(stream);
+    expect(stream.scrollTop).toBe(0);
   });
 
   it("separates multiple file names in the trigger label by locale", async () => {

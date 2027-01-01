@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import type { Account, AttentionEntry, BoardTaskOutcome, BoardView, Group } from "@/shared/api";
+import type {
+  Account,
+  AttentionEntry,
+  BoardTaskOutcome,
+  BoardView,
+  Group,
+  SummonAttentionItem,
+  TaskRequestAttentionItem,
+} from "@/shared/api";
 import {
   EMPTY_ATTENTION_GROUPS,
   outcomeDeliverables,
@@ -115,6 +123,51 @@ describe("the shared attention projection", () => {
     expect(view.counts).toEqual({ waiting: 2, retryable: 1, progress: 0, done: 1 });
     expect(view.retryable.map((row) => row.task)).toEqual(["t-fail"]);
     expect(view.done.map((row) => row.task)).toEqual(["t-done"]);
+  });
+
+  it("snapshots summons and Task requests and counts all three in waiting", () => {
+    const summon: SummonAttentionItem = {
+      summon: "s1",
+      message: "m1",
+      conversation: "g1",
+      conversation_kind: "group",
+      thread: "t1",
+      bot: "b1",
+      run: "r1",
+      kind: "decision",
+      reason: "Pick a rollout",
+      users: [],
+      tasks: [],
+      waiting_on: "u1",
+      created_at: "2026-01-01T09:00:00.000Z",
+      seq: "1",
+    };
+    const taskRequest: TaskRequestAttentionItem = {
+      task: "tk1",
+      board: "board1",
+      conversation_kind: "board",
+      board_name: "Launch",
+      thread: "t2",
+      title: "Sync files",
+      kind: "failed",
+      state: "in_progress",
+      reason: "Network down",
+      bot: "b1",
+      waiting_on: "u1",
+      created_at: "2026-01-01T09:00:00.000Z",
+      seq: "2",
+    };
+    const view = project({
+      entries: [entry("q1")],
+      summons: [summon],
+      taskRequests: [taskRequest],
+    });
+    expect(view.counts.waiting).toBe(3);
+    expect(view.waiting).toHaveLength(1);
+    expect(view.summons).toEqual([summon]);
+    expect(view.taskRequests).toEqual([taskRequest]);
+    expect(EMPTY_ATTENTION_GROUPS.summons).toEqual([]);
+    expect(EMPTY_ATTENTION_GROUPS.taskRequests).toEqual([]);
   });
 
   it("counts one completed Task once however many Files and Pages it delivered", () => {

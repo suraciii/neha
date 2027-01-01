@@ -3701,6 +3701,9 @@ async fn recover_interrupted(plane: &CommandPlane) -> Result<(), StoreError> {
             .collect()
     };
     interrupted.sort_by_key(|run| run.seq);
+    let mut resumed = 0u64;
+    let mut failed = 0u64;
+    let mut quiet = 0u64;
     for run in interrupted {
         // A cascade from an earlier item may have ended this Run since the
         // snapshot above. Processing the stale copy again would write a second
@@ -3733,6 +3736,7 @@ async fn recover_interrupted(plane: &CommandPlane) -> Result<(), StoreError> {
                 .write()
                 .map_err(|_| StoreError::Corrupt("the Space state is locked".to_owned()))?
                 .mark_recovered(run.id);
+            quiet += 1;
             continue;
         }
         // A management write records its own command before the loop records
@@ -3786,11 +3790,24 @@ async fn recover_interrupted(plane: &CommandPlane) -> Result<(), StoreError> {
                 } else if resume.is_none() {
                     state.mark_recovered(run.id);
                 }
+                resumed += 1;
             }
             Err(reason) => {
                 fail_interrupted(store, state, &run, &reason).await?;
+                failed += 1;
             }
         }
+    }
+
+    if resumed > 0 || failed > 0 {
+        tracing::warn!(
+            target: "neha::runs",
+            event = "run.recovery_summary",
+            resumed,
+            interrupted = failed,
+            quiet,
+            "the Space recovered runs left working by the previous start"
+        );
     }
 
     Ok(())
@@ -3881,6 +3898,13 @@ async fn fail_interrupted(
     ));
     let request = AppendRequest::new(Id::new(), format!("recover:{}", run.id), drafts);
     store.append(request).await?;
+    tracing::warn!(
+        target: "neha::runs",
+        event = "run.interrupted",
+        run_id = %run.id,
+        reason = %reason,
+        "a run could not continue after the interruption"
+    );
 
     Ok(())
 }

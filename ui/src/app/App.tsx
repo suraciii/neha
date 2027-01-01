@@ -1161,7 +1161,11 @@ export default function App() {
             task: target.taskId,
             thread: target.threadId ?? "",
           },
-          { origin: "sheet", replaceHistory: false },
+          {
+            origin: "sheet",
+            replaceHistory: false,
+            focusMessage: target.messageId ?? null,
+          },
           snapshot,
         );
       } else if (target.requestId) {
@@ -1185,7 +1189,18 @@ export default function App() {
           openBoardRequest(target.conversationId, target.requestId, { replace: false });
         }
       } else {
-        openBoardRequest(target.conversationId, null, { replace: false });
+        if (target.messageId || target.threadId) {
+          openBoard(target.conversationId, {
+            replace: false,
+            focus: {
+              tab: "tasks",
+              ...(target.threadId ? { task: target.threadId } : {}),
+              ...(target.messageId ? { message: target.messageId } : {}),
+            },
+          });
+        } else {
+          openBoardRequest(target.conversationId, null, { replace: false });
+        }
       }
       return;
     }
@@ -1284,6 +1299,8 @@ export default function App() {
     if (account === null) return EMPTY_ATTENTION_GROUPS;
     return projectAttentionGroups({
       entries: attentionEntries(),
+      summons: chatState.attentionSummons,
+      taskRequests: chatState.attentionTaskRequests,
       outcomes: chatState.recentOutcomes,
       boards: allBoards(),
       groups: chatState.groups,
@@ -2396,6 +2413,8 @@ export default function App() {
                             mentionUnread: () => chatState.mentionUnread,
                             relevantPreviews: () => chatState.relevantPreviews,
                             attention: attentionEntries,
+                            attentionSummons: () => chatState.attentionSummons,
+                            attentionTaskRequests: () => chatState.attentionTaskRequests,
                             waitingRequests: () => chatRuntime.waitingRequests(),
                             computerUpdates,
                             attentionGroups,
@@ -2572,6 +2591,8 @@ export default function App() {
                             <Loading fallback={null}>
                               <BoardRequestsSheet
                                 entries={attentionEntries()}
+                                summons={chatState.attentionSummons}
+                                taskRequests={chatState.attentionTaskRequests}
                                 outcomes={chatState.recentOutcomes}
                                 boards={allBoards()}
                                 groups={chatState.groups}
@@ -2584,8 +2605,6 @@ export default function App() {
                                 account={account()}
                                 commands={commands}
                                 vaultEntries={settingsState.vault}
-                                summons={chatState.attentionSummons}
-                                taskRequests={chatState.attentionTaskRequests}
                                 attentionItems={chatState.attentionItems}
                                 notificationMuted={notificationMuted}
                                 tasks={boards.tasks()}
@@ -3233,6 +3252,7 @@ export default function App() {
                                 target={card.target}
                                 initialTask={card.initialTask}
                                 initialTitle={card.initialTitle}
+                                focusMessage={card.options.focusMessage ?? null}
                                 threadCache={chatRuntime.threadCache}
                                 connectionUncertain={chatRuntime.connectionUncertain()}
                                 account={account()}

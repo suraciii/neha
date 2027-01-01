@@ -105,6 +105,7 @@ const CHANNELS = Object.freeze({
   updaterCheck: "updater:check",
   updaterDownload: "updater:download",
   updaterSetReceiveBeta: "updater:receive-beta",
+  updaterSetAutoInstall: "updater:set-auto-install",
   updaterInstall: "updater:install",
   updaterDismiss: "updater:dismiss",
   updaterReleaseNotes: "updater:release-notes",

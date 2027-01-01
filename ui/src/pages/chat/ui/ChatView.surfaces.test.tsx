@@ -790,15 +790,20 @@ describe("ChatView coding conversations", () => {
       messages: [root, otherRoot],
       commands,
     });
-    const summary = await waitFor(() =>
-      element<HTMLButtonElement>(screen.container, ".coding-summary"),
+    expect(screen.container.querySelector(".coding-summary")).toBeNull();
+    const more = await waitFor(() =>
+      screen.getByRole("button", { name: "More actions for Launch" }),
     );
-    expect(summary.textContent).toContain("3 running");
+    flush(() => fireEvent.click(more));
+    const codingEntry = await waitFor(() =>
+      element<HTMLButtonElement>(screen.baseElement, '[data-phone-action="coding"]'),
+    );
+    expect(codingEntry.textContent).toContain("3 running");
     expect(screen.container.querySelectorAll(".coding-entry--message")).toHaveLength(0);
     const rootRow = await waitFor(() => screen.getByRole("button", { name: /Plan the release/ }));
     expect(rootRow.textContent).toContain("×2");
     expect(rootRow.querySelector('use[href="/sprite.svg#i-coding"]')).toBeTruthy();
-    flush(() => fireEvent.click(summary));
+    flush(() => fireEvent.click(codingEntry));
 
     const directory = await waitFor(() => element<HTMLElement>(document.body, ".coding-dir"));
     expect(element<HTMLElement>(directory, ".dialog__title").textContent).toBe("Coding chats");
@@ -1217,9 +1222,17 @@ describe("ChatView coding conversations", () => {
     expect(screen.getByRole("button", { name: /Topic two/ }).textContent).toContain("×1");
     expect(screen.container.querySelectorAll(".coding-entry--message")).toHaveLength(0);
 
-    // Open directory from summary bar -> select row -> Back (←) returns to the directory,
+    // Open directory from the Group options -> select row -> Back (←) returns to the directory,
     // then select again -> Close (×) closes BOTH reader and directory.
-    fireEvent.click(screen.getByRole("button", { name: /2 running/ }));
+    const more = await waitFor(() =>
+      screen.getByRole("button", { name: "More actions for Launch" }),
+    );
+    flush(() => fireEvent.click(more));
+    const codingEntry = await waitFor(() =>
+      element<HTMLButtonElement>(screen.baseElement, '[data-phone-action="coding"]'),
+    );
+    expect(codingEntry.textContent).toContain("2 running");
+    fireEvent.click(codingEntry);
     const dir = await waitFor(() => {
       const found = document.body.querySelector<HTMLElement>('[role="dialog"]');
       if (!found) throw new Error("expected directory dialog");
@@ -1303,11 +1316,10 @@ describe("ChatView coding conversations", () => {
       messages: [root1],
       commands,
     });
-    const summaryBtn = await waitFor(() => {
-      const summary = screen.container.querySelector<HTMLButtonElement>(".coding-summary");
-      if (!summary) throw new Error("expected the running coding summary");
-      return summary;
-    });
+    expect(screen.container.querySelector(".coding-summary")).toBeNull();
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "More actions for Launch" })).toBeTruthy(),
+    );
 
     // Switch Group to Board view via More menu.
     flush(() => fireEvent.click(screen.getByRole("button", { name: "More actions for Launch" })));
@@ -1317,8 +1329,13 @@ describe("ChatView coding conversations", () => {
     flush(() => fireEvent.click(boardAction));
     await waitFor(() => expect(screen.container.querySelector("#group-board-panel")).toBeTruthy());
 
-    // Open directory from summary bar while in Board view -> open Checkout fix.
-    fireEvent.click(summaryBtn);
+    // Open directory from the Group options while in Board view -> open Checkout fix.
+    flush(() => fireEvent.click(screen.getByRole("button", { name: "More actions for Launch" })));
+    const codingEntry = await waitFor(() =>
+      element<HTMLButtonElement>(screen.baseElement, '[data-phone-action="coding"]'),
+    );
+    expect(codingEntry.textContent).toContain("2 running");
+    fireEvent.click(codingEntry);
     const dir = await waitFor(() => {
       const found = document.body.querySelector<HTMLElement>('[role="dialog"]');
       if (!found) throw new Error("expected directory dialog");
@@ -2334,6 +2351,108 @@ describe("ChatView Task Status refresh boundaries", () => {
       expect(screen.queryByText("Hidden plan")).toBeNull();
       expect(screen.queryByText("Raw item")).toBeNull();
       expect(screen.container.querySelector('article[data-message="m-bare-hidden"]')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("filters a bare task_list row after a live refresh revokes every entry", async () => {
+    vi.useFakeTimers();
+    try {
+      const taskId = "0190a5b0-0000-7000-8000-000000000051";
+      let round = 0;
+      const command = vi.fn(async (name: string) => {
+        if (name !== "task_status_refresh") return {};
+        round += 1;
+        return round === 1
+          ? { items: [entry({ task: taskId, thread: THREAD, title: "Visible title" })] }
+          : { items: [] };
+      });
+      const list: Message = {
+        ...message("", "bot", AT, "m-bare-revoked"),
+        card: {
+          kind: "task_list",
+          input: {
+            title: "Plan",
+            items: [
+              {
+                kind: "task",
+                task: taskId,
+                group: GROUP,
+                thread: THREAD,
+                title: "Raw title",
+                state: "in_progress",
+              },
+            ],
+            preserve_order: true,
+          },
+        },
+      };
+      const [taskEvents, setTaskEvents] = createSignal(1);
+      const screen = view({
+        conversationId: "c1",
+        messages: [list],
+        commands: { command } as unknown as Commands,
+        taskEvents,
+      });
+      await vi.advanceTimersByTimeAsync(100);
+      await waitFor(() => expect(screen.getByText("Visible title")).toBeTruthy());
+      expect(screen.container.querySelector('article[data-message="m-bare-revoked"]')).toBeTruthy();
+
+      flush(() => setTaskEvents(2));
+      await vi.advanceTimersByTimeAsync(100);
+      await waitFor(() =>
+        expect(screen.container.querySelector('article[data-message="m-bare-revoked"]')).toBeNull(),
+      );
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("keeps a hidden task_list row that still carries created Bot results", async () => {
+    vi.useFakeTimers();
+    try {
+      const createdBot = { ...bot, id: "b2", name: "Researcher" };
+      const withBot: Message = {
+        ...message("", "bot", AT, "m-hidden-with-bot"),
+        task_status: { hidden: true, items: [] },
+        run_summary: {
+          run: "r1",
+          action_count: 1,
+          has_reasoning: false,
+          has_details: true,
+          created_bots: [{ bot: "b2", instructions_failed: false }],
+        },
+        card: {
+          kind: "task_list",
+          input: {
+            title: "Hidden plan",
+            items: [
+              {
+                kind: "task",
+                task: "0190a5b0-0000-7000-8000-000000000052",
+                group: GROUP,
+                thread: THREAD,
+                title: "Raw item",
+                state: "ready",
+              },
+            ],
+            preserve_order: true,
+          },
+        },
+      };
+      const screen = view({
+        conversationId: "c1",
+        messages: [withBot],
+        bots: [bot, createdBot],
+        onCreatedBot: vi.fn(),
+        commands: { command: vi.fn(async () => ({})) } as unknown as Commands,
+      });
+      await vi.advanceTimersByTimeAsync(100);
+      expect(
+        screen.container.querySelector('article[data-message="m-hidden-with-bot"]'),
+      ).toBeTruthy();
+      expect(screen.getByRole("button", { name: /Researcher/ })).toBeTruthy();
     } finally {
       vi.useRealTimers();
     }

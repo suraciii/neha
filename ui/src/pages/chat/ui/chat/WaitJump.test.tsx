@@ -17,28 +17,31 @@ describe("WaitJumpButton", () => {
     ["question", "Question for you", "message"],
     ["credential", "Credential needed", "key"],
     ["control_request", "Take control requested", "monitor"],
-  ] as const)("names one off-screen %s with its semantic icon", (kind, label, icon) => {
-    expect(waitJumpLabel(summary(kind))).toBe(label);
-    expect(waitJumpIcon(summary(kind))).toBe(icon);
-    const onJump = vi.fn();
-    const view = render(() => <WaitJumpButton summary={summary(kind)} onJump={onJump} />);
-    const button = view.getByRole("button", { name: label });
-    expect(button.getAttribute("aria-label")).toBeNull();
-    expect(button.querySelector("use")?.getAttribute("href")).toBe(`/sprite.svg#i-${icon}`);
-    expect(button.getAttribute("title")).toBeNull();
-    fireEvent.click(button);
-    expect(onJump).toHaveBeenCalledTimes(1);
-  });
+  ] as const)(
+    "names one off-screen %s with its semantic icon name and bar chevron",
+    (kind, label, icon) => {
+      expect(waitJumpLabel(summary(kind))).toBe(label);
+      expect(waitJumpIcon(summary(kind))).toBe(icon);
+      const onJump = vi.fn();
+      const view = render(() => <WaitJumpButton summary={summary(kind)} onJump={onJump} />);
+      const button = view.getByRole("button", { name: "1 more pending" });
+      expect(button.getAttribute("aria-label")).toBeNull();
+      expect(button.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-chevron-right");
+      expect(button.getAttribute("title")).toBeNull();
+      fireEvent.click(button);
+      expect(onJump).toHaveBeenCalledTimes(1);
+    },
+  );
 
-  it("names all-off-screen and partial counts without a trailing arrow on desktop", () => {
-    expect(waitJumpLabel(summary("approval", 3, 3))).toBe("3 waiting for you");
-    expect(waitJumpLabel(summary("approval", 2, 1))).toBe("1 more waiting for you");
+  it("names all-off-screen and partial counts with the shared chevron", () => {
+    expect(waitJumpLabel(summary("approval", 3, 3))).toBe("3 pending");
+    expect(waitJumpLabel(summary("approval", 2, 1))).toBe("1 more pending");
     expect(waitJumpIcon(summary("approval", 3, 3))).toBe("inbox");
     const view = render(() => (
       <WaitJumpButton summary={summary("approval", 2, 1)} onJump={() => {}} />
     ));
-    const button = view.getByRole("button", { name: "1 more waiting for you" });
-    expect(button.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-inbox");
+    const button = view.getByRole("button", { name: "1 more pending" });
+    expect(button.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-chevron-right");
     expect(button.textContent).not.toContain("View");
   });
 
@@ -50,18 +53,19 @@ describe("WaitJumpButton", () => {
     expect(button.getAttribute("aria-label")).toBe("Credential needed");
     expect(button.getAttribute("title")).toBeNull();
     expect(button.textContent).toBe("Credential needed");
+    expect(button.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-key");
     fireEvent.focus(button);
     flush();
     expect(document.querySelector('[role="tooltip"]')?.textContent).toBe("Credential needed");
   });
 
-  it("renders the phone bar as one button with the View action", () => {
+  it("renders the phone bar as one frameless link with the remaining count", () => {
     const view = render(() => (
       <WaitJumpButton summary={summary("approval")} bar onJump={() => {}} />
     ));
-    const button = view.getByRole("button", { name: "Approval needed View" });
-    expect(button.textContent).toContain("Approval needed");
-    expect(button.textContent).toContain("View");
+    const button = view.getByRole("button", { name: "1 more pending" });
+    expect(button.textContent).toContain("1 more pending");
+    expect(button.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-chevron-right");
     expect(button.querySelectorAll("button")).toHaveLength(0);
   });
 });

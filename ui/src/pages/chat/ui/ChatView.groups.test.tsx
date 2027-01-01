@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, waitFor } from "@solidjs/testing-library";
+import { cleanup, fireEvent, waitFor, within } from "@solidjs/testing-library";
 import { createSignal, flush } from "solid-js";
 import { describe, expect, it, vi } from "vitest";
 import type {
@@ -15,6 +15,7 @@ import type {
   User,
 } from "@/shared/api";
 import { setLocale, t } from "@/shared/i18n";
+import { shortcutLayerCount } from "@/shared/lib/interaction";
 import { stubMatchMedia } from "@/test/browserEnv";
 import { mockScrollIntoView } from "@/test/readingLayout";
 import { requestGroupView } from "../model/groupView";
@@ -1312,7 +1313,7 @@ describe("ChatView waiting jump capsule", () => {
         attentionEntries: [approvalEntry(approval, testGroup())],
         onDecide,
       });
-      const jump = await waitFor(() => screen.getByRole("button", { name: "Approval needed" }));
+      const jump = await waitFor(() => screen.getByRole("button", { name: "1 more pending" }));
       flush(() => fireEvent.click(jump));
       await waitFor(() => expect(screen.container.querySelector(".thread-view")).toBeTruthy());
       await waitFor(() =>
@@ -1381,7 +1382,7 @@ describe("ChatView waiting jump capsule", () => {
       await waitFor(() =>
         expect(screen.getByRole("button", { name: /Open Thread: Kickoff notes/ })).toBeTruthy(),
       );
-      const jump = await waitFor(() => screen.getByRole("button", { name: "Approval needed" }));
+      const jump = await waitFor(() => screen.getByRole("button", { name: "1 more pending" }));
       flush(() => fireEvent.click(jump));
       await waitFor(() => expect(screen.container.querySelector("#thread-pane")).toBeTruthy());
       await waitFor(() =>
@@ -1412,7 +1413,7 @@ describe("ChatView waiting jump capsule", () => {
       await waitFor(() =>
         expect(screen.container.querySelector('[data-wait-card="a2"]')).toBeTruthy(),
       );
-      const jump = await waitFor(() => screen.getByRole("button", { name: "2 waiting for you" }));
+      const jump = await waitFor(() => screen.getByRole("button", { name: "2 pending" }));
       flush(() => fireEvent.click(jump));
       await waitFor(() =>
         expect(document.activeElement?.getAttribute("data-wait-card")).toBe("a1"),
@@ -1461,7 +1462,7 @@ describe("ChatView waiting jump capsule", () => {
       screen.container.querySelectorAll("[data-offscreen-wait], [data-offscreen-unread-threads]"),
     ).toHaveLength(1);
     expect(screen.container.querySelector('[data-offscreen-wait="true"]')?.textContent).toContain(
-      "Approval needed",
+      "1 more pending",
     );
     const card = screen.container.querySelector<HTMLElement>('[data-wait-card="a1"]')!;
     const observer = TestIntersectionObserver.all.find((known) => known.elements.has(card));
@@ -2071,6 +2072,50 @@ describe("Group Board reading surface", () => {
     await waitFor(() => expect(threadListCount()).toBe(2));
   });
 
+  it.each(["threads", "board"])(
+    "clears picking and hides the guide in the %s view",
+    async (target) => {
+      stubMatchMedia({ width: 390 });
+      const group = testGroup();
+      const root = {
+        ...message("Kickoff notes", "user", "2026-01-01T09:00:00.000Z", "m1"),
+        chat: group.id,
+      };
+      const screen = view({
+        conversationId: group.id,
+        group,
+        messages: [root],
+        commands: groupBoardCommands(
+          [threadSummary("m1", root.text, root)],
+          [boardTask("m1")],
+          [root],
+        ),
+      });
+      const tab = await waitFor(() =>
+        element<HTMLButtonElement>(screen.container, `[data-group-views] [data-value="${target}"]`),
+      );
+      const header = element<HTMLElement>(screen.container, "header");
+      const more = within(header).getByRole("button", {
+        name: t("group.more", { name: group.name }),
+      });
+      flush(() => fireEvent.click(more));
+      const guide = await waitFor(() =>
+        element<HTMLElement>(document.body, '[data-phone-action="pick-message"]'),
+      );
+      flush(() => fireEvent.click(guide));
+      await waitFor(() => expect(header.classList.contains("chat__head--picking")).toBe(true));
+      flush(() => fireEvent.click(tab));
+      await waitFor(() => expect(header.classList.contains("chat__head--picking")).toBe(false));
+      expect(shortcutLayerCount()).toBe(0);
+      expect(screen.container.querySelector("[data-chat-stream]")).toBeNull();
+      flush(() => fireEvent.click(more));
+      await waitFor(() =>
+        expect(document.querySelector('[data-group-action="mute"]')).toBeTruthy(),
+      );
+      expect(document.querySelector('[data-phone-action="pick-message"]')).toBeNull();
+    },
+  );
+
   it("portals the mobile filter into the view band and keeps arrow keys on the view tabs", async () => {
     stubMatchMedia({ width: 390 });
     const group = testGroup();
@@ -2488,5 +2533,134 @@ describe("Group Board reading surface", () => {
       group: "g1",
       archived: "only",
     });
+  });
+});
+
+describe("ChatView Group message interaction cleanup", () => {
+  function rootMessage(): Message {
+    return {
+      ...message(
+        "First paragraph to copy.\n\nSecond paragraph stays.",
+        "bot",
+        "2026-01-02T09:00:00.000Z",
+        "m1",
+      ),
+      chat: "g1",
+    };
+  }
+
+  function touchPointer(type: string, clientY: number): MouseEvent {
+    const event = new MouseEvent(type, {
+      bubbles: true,
+      cancelable: true,
+      button: 0,
+      clientX: 20,
+      clientY,
+    });
+    Object.defineProperties(event, {
+      pointerType: { value: "touch" },
+      pointerId: { value: 1 },
+      isPrimary: { value: true },
+    });
+    return event;
+  }
+
+  async function openSelection(screen: ReturnType<typeof view>) {
+    const article = await waitFor(() =>
+      element<HTMLElement>(screen.container, 'article[data-message="m1"]'),
+    );
+    const trigger = within(article).getByRole("button", { name: /message actions:/i });
+    flush(() => fireEvent.click(trigger));
+    const select = await waitFor(() =>
+      element<HTMLButtonElement>(document.body, '[data-message-menu-action="selectText"]'),
+    );
+    flush(() => fireEvent.click(select));
+    await waitFor(() =>
+      expect(screen.container.querySelector("[data-selection-bar]")).toBeTruthy(),
+    );
+    return article;
+  }
+
+  it("keeps the Group live region mounted when native copy ends selection", async () => {
+    stubMatchMedia({ width: 390 });
+    const group = testGroup();
+    const screen = view({
+      conversationId: group.id,
+      group,
+      messages: [rootMessage()],
+      commands: threadCommands(),
+    });
+    const initial = [...screen.container.querySelectorAll('[aria-live="polite"]')];
+    const article = await openSelection(screen);
+    const live = screen.getByText(t("chat.selection.entered"));
+    expect(initial).toContain(live);
+    expect(live.getAttribute("role")).toBe("status");
+    flush(() => document.dispatchEvent(new Event("copy", { bubbles: true })));
+    await waitFor(() => expect(live.textContent).toBe(t("chat.selection.copied")));
+    expect(live.isConnected).toBe(true);
+    expect(screen.container.querySelector("[data-selection-bar]")).toBeNull();
+    expect(article.hasAttribute("data-selecting-text")).toBe(false);
+  });
+
+  it("clears Group text selection when a Thread opens without moving focus", async () => {
+    stubMatchMedia({ width: 390 });
+    const group = testGroup();
+    const [threadRequest, setThreadRequest] = createSignal<{
+      group: string;
+      thread: string;
+      request: number;
+    } | null>(null);
+    const screen = view({
+      conversationId: group.id,
+      group,
+      messages: [rootMessage()],
+      commands: threadCommands(),
+      threadRequest,
+      onClearThreadRequest: () => setThreadRequest(null),
+    });
+    const article = await openSelection(screen);
+    expect(article.getAttribute("data-selecting-text")).toBe("true");
+    const back = screen.getByRole<HTMLButtonElement>("button", { name: t("chat.back") });
+    back.focus();
+    expect(document.activeElement).toBe(back);
+
+    flush(() => setThreadRequest({ group: group.id, thread: "m1", request: 1 }));
+    await waitFor(() => expect(screen.container.querySelector("#thread-pane")).toBeTruthy());
+    await waitFor(() => expect(screen.container.querySelector("[data-selection-bar]")).toBeNull());
+    expect(article.hasAttribute("data-selecting-text")).toBe(false);
+    expect(document.activeElement).toBe(back);
+    expect(window.getSelection()?.toString() ?? "").toBe("");
+  });
+
+  it("clears the Group hold hint when Canvas opens", async () => {
+    stubMatchMedia({ width: 1200 });
+    const group = testGroup();
+    const screen = view({
+      conversationId: group.id,
+      group,
+      messages: [rootMessage()],
+      commands: canvasCommands(
+        () => ({}),
+        () => group,
+      ),
+    });
+    await waitFor(() =>
+      expect(screen.container.querySelector('article[data-message="m1"]')).toBeTruthy(),
+    );
+    const stream = element<HTMLElement>(screen.container, "[data-chat-stream]");
+    Object.defineProperty(stream, "scrollTop", { configurable: true, writable: true, value: 0 });
+    const input = element<HTMLTextAreaElement>(screen.container, "textarea");
+    const baseline = input.placeholder;
+    flush(() => stream.dispatchEvent(touchPointer("pointerdown", 20)));
+    flush(() => stream.dispatchEvent(touchPointer("pointermove", 40)));
+    stream.scrollTop = 80;
+    flush(() => stream.dispatchEvent(new Event("scroll")));
+    await waitFor(() => expect(input.placeholder).toBe(t("chat.message.holdHint")));
+
+    flush(() =>
+      fireEvent.click(element<HTMLButtonElement>(screen.container, "#group-view-canvas")),
+    );
+    await waitFor(() => expect(input.placeholder).toBe(baseline));
+    expect(input.placeholder).not.toBe(t("chat.message.holdHint"));
   });
 });

@@ -241,6 +241,7 @@ async fn a_computer_owner_sees_resource_lines_but_never_another_terminal() {
             capabilities: vec![neha::computer::MAX_BACKGROUND_PROCESSES_CAPABILITY.to_owned()],
             max_background_processes: Some(20),
             max_background_processes_pinned: Some(false),
+            desktop_auto_install: None,
             ..Default::default()
         },
     );

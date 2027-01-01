@@ -1213,9 +1213,20 @@ export default function ThreadView(props: ThreadViewProps) {
   // non-image/unloaded attachment stays in the reply stream so its interactive
   // Card and downloadable files remain reachable; the compact origin bar
   // belongs to plain text and raster-image starters.
+  const rootHasActiveSummon = () => {
+    const root = threadRootMessage();
+    if (root === null || connectionUncertain()) return false;
+    const handled = view.workspace.handledSummons?.() ?? {};
+    return (view.workspace.attentionSummons?.() ?? []).some(
+      (item) =>
+        item.conversation === props.group.id &&
+        item.message === root.id &&
+        handled[item.message] !== true,
+    );
+  };
   const rootCollapsible = () => {
     const root = threadRootMessage();
-    if (root === null || root.card) return false;
+    if (root === null || root.card || rootHasActiveSummon()) return false;
     return messageFiles(root).every((id) => {
       const file = view.session.files()[id];
       return file !== undefined && isSafeRasterImage(file.media_type);
@@ -1229,6 +1240,14 @@ export default function ThreadView(props: ThreadViewProps) {
     (root.mentions ?? []).flatMap((id) => {
       const bot = identity.botOf(id);
       return bot ? [{ name: bot.name, picture: bot.picture }] : [];
+    });
+  const rootMentionUsers = (root: Message) =>
+    (root.mentions ?? []).flatMap((id) => {
+      if (id === view.workspace.account().id) {
+        return [{ name: view.workspace.account().display_name }];
+      }
+      const user = view.workspace.users().find((known) => known.id === id);
+      return user ? [{ name: user.display_name }] : [];
     });
   const [rootExpanded, setRootExpanded] = createSignal(false);
   const [rootLightbox, setRootLightbox] = createSignal<{
@@ -1439,7 +1458,20 @@ export default function ThreadView(props: ThreadViewProps) {
       })
       .sort(compareWaitingEntries);
   });
-  const threadWaitIds = createMemo(() => threadWaitingEntries().map((entry) => attentionId(entry)));
+  const threadSummons = createMemo(() => {
+    if (connectionUncertain()) return [];
+    const handled = view.workspace.handledSummons?.() ?? {};
+    return (view.workspace.attentionSummons?.() ?? []).filter(
+      (item) =>
+        item.conversation === props.group.id &&
+        (item.thread === props.thread || item.message === props.thread) &&
+        handled[item.message] !== true,
+    );
+  });
+  const threadWaitIds = createMemo(() => [
+    ...threadWaitingEntries().map((entry) => attentionId(entry)),
+    ...threadSummons().map((item) => `summon:${item.summon}`),
+  ]);
   // Keep the local live projection aligned with the server hydrator: strip
   // control/bidi characters, bound lengths, and pick the same wait priority
   // (Approval > Credential > Question > Control).
@@ -1468,30 +1500,49 @@ export default function ThreadView(props: ThreadViewProps) {
     ids: threadWaitIds,
     active: () => view.chrome.retiring() !== true && !loading(),
     revision: () =>
-      `${visibleMessages().length}|${messages().length}|${threadApprovals().length}|${pendingQuestionList().length}|${threadCredentials().length}|${loading() ? 1 : 0}|${summary()?.status ?? ""}`,
+      `${visibleMessages().length}|${messages().length}|${threadApprovals().length}|${pendingQuestionList().length}|${threadCredentials().length}|${threadSummons().length}|${loading() ? 1 : 0}|${summary()?.status ?? ""}`,
   });
-  const threadOffscreenWaits = createMemo(() => {
+  const threadOffscreenHard = createMemo(() => {
     const visible = threadVisibleWaits();
     return threadWaitingEntries().filter((entry) => !visible.has(attentionId(entry)));
   });
+  const threadOffscreenSummons = createMemo(() => {
+    const visible = threadVisibleWaits();
+    return threadSummons().filter((item) => !visible.has(`summon:${item.summon}`));
+  });
   const threadWaitJump = createMemo<WaitJumpSummary | null>(() => {
     const entries = threadWaitingEntries();
-    const offscreen = threadOffscreenWaits();
-    if (entries.length === 0 || offscreen.length === 0) return null;
+    const summons = threadSummons();
+    const offscreenHard = threadOffscreenHard();
+    const offscreenSummons = threadOffscreenSummons();
+    const total = entries.length + summons.length;
+    const offscreen = offscreenHard.length + offscreenSummons.length;
+    if (total === 0 || offscreen === 0) return null;
     return {
-      total: entries.length,
-      offscreen: offscreen.length,
-      kind: offscreen[0]?.kind ?? entries[0]?.kind ?? "question",
+      total,
+      offscreen,
+      kind: offscreenHard[0]?.kind ?? entries[0]?.kind ?? "question",
     };
   });
   function jumpThreadWait() {
-    const target = threadOffscreenWaits()[0] ?? threadWaitingEntries()[0];
-    if (!target) return;
-    const id = attentionId(target);
-    if (target.kind === "approval") {
+    const hard = threadOffscreenHard()[0] ?? threadWaitingEntries()[0] ?? null;
+    const summon = threadOffscreenSummons()[0] ?? threadSummons()[0] ?? null;
+    const offscreenHard = threadOffscreenHard()[0] ?? null;
+    const offscreenSummon = threadOffscreenSummons()[0] ?? null;
+    const targetEntry = offscreenHard ?? (offscreenSummon === null ? hard : null);
+    const targetSummon =
+      offscreenSummon ?? (offscreenHard === null && targetEntry === null ? summon : null);
+    const id =
+      targetEntry !== null
+        ? attentionId(targetEntry)
+        : targetSummon !== null
+          ? `summon:${targetSummon.summon}`
+          : null;
+    if (id === null) return;
+    if (targetEntry?.kind === "approval") {
       const index = status
         .waiting()
-        .findIndex((card) => card.approval === target.approval.approval);
+        .findIndex((card) => card.approval === targetEntry.approval.approval);
       if (index !== -1) timeline.show(index);
     }
     const find = () => {
@@ -2321,6 +2372,7 @@ export default function ThreadView(props: ThreadViewProps) {
           <GroupMentionText
             text={rootPreview()}
             bots={rootMentionBots(root)}
+            users={rootMentionUsers(root)}
             allBots={root.all_bots === true}
           />
         </p>
@@ -2388,6 +2440,7 @@ export default function ThreadView(props: ThreadViewProps) {
         <GroupMentionText
           text={title()}
           bots={rootMentionBots(root)}
+          users={rootMentionUsers(root)}
           allBots={root.all_bots === true}
         />
       </h2>
@@ -2915,6 +2968,13 @@ export default function ThreadView(props: ThreadViewProps) {
               threadId={props.thread}
               commands={view.workspace.commands}
             />
+          </Show>
+          <Show when={mobile() && threadWaitJump()}>
+            {(summary) => (
+              <div class="chat__offscreen-threads wait-slot" data-offscreen-wait="true">
+                <WaitJumpButton summary={summary()} bar onJump={jumpThreadWait} />
+              </div>
+            )}
           </Show>
           <Show
             when={

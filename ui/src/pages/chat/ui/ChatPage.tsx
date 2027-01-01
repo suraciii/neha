@@ -1059,6 +1059,16 @@ export default function ChatPage(props: ChatPageProps) {
               pageEvents,
               taskEvents,
               attentionEntries,
+              attentionSummons: () => chat.attentionSummons,
+              attentionTaskRequests: () => chat.attentionTaskRequests,
+              handledSummons: () => chat.handledSummons,
+              onSummonDismissed: (messageId) => {
+                if (retiring()) return;
+                setChat((draft) => {
+                  draft.handledSummons[messageId] = true;
+                });
+              },
+              onRefreshAttention: refreshQuestions,
               peopleEvents,
               allowPersonalProviders: () => chat.spacePolicy.allowPersonalProviders ?? undefined,
               spaceSettings: () => props.shell.workspace.spaceSettings?.(),

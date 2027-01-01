@@ -588,6 +588,7 @@ async fn group_fixture_with_presence(
                 capabilities: Vec::new(),
                 max_background_processes: None,
                 max_background_processes_pinned: None,
+                desktop_auto_install: None,
             })
             .unwrap()
             .into(),

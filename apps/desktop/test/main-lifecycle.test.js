@@ -1326,3 +1326,114 @@ test("second-instance and a tray click reveal a window started hidden after a re
   assert.equal(windows[0].showCalls, 2);
   assert.equal(windows[0].focusCalls, 2);
 });
+
+test("startup consumes one pending marker and shares it with the hidden-restore check and updater", async (t) => {
+  let ready;
+  let updaterOptions;
+  const main = createLifecycleShell(t, {
+    platform: "darwin",
+    onReady: (callback) => {
+      ready = callback;
+    },
+    lib: {
+      updater: {
+        PENDING_UPDATE_FILE: "desktop-update-pending.json",
+        PENDING_UPDATE_TTL_MS: 5 * 60 * 1000,
+        createDesktopUpdater: (options) => {
+          updaterOptions = options;
+          return {
+            getState: () => ({ autoInstall: false }),
+            subscribe() {},
+            start() {},
+            stop() {},
+          };
+        },
+      },
+    },
+  });
+  const pending = pendingUpdate({ source: "auto" });
+  const pendingFile = writePendingUpdate(main, pending);
+  main.ctx.installUiProtocol = () => {};
+  main.ctx.installTray = () => {};
+  let createdOptions = null;
+  main.ctx.createWindow = (options = {}) => {
+    createdOptions = options;
+  };
+  main.ctx.registerIpc = () => {};
+  main.ctx.installMenu = () => {};
+  main.ctx.openSavedSpace = async () => {};
+  main.ctx.startSavedComputerControllers = () => {};
+  main.ctx.markDesktopLinkReady = () => {};
+  main.ctx.handleDeepLinkArgv = () => {};
+  main.ctx.syncCompanion = () => {};
+  main.ctx.spaceMonitor = null;
+
+  await ready();
+  assert.equal(fs.existsSync(pendingFile), false, "the marker is consumed once");
+  assert.equal(createdOptions.show, false, "a fresh marker still restores the hidden tray state");
+  assert.deepEqual(
+    updaterOptions.initialPending,
+    pending,
+    "the updater receives the same parsed marker the hidden-restore check used",
+  );
+});
+
+test("toggling automatic updates restarts live computer daemons to refresh their greeting", async (t) => {
+  let ready;
+  let subscriber;
+  const state = { autoInstall: false };
+  const main = createLifecycleShell(t, {
+    onReady: (callback) => {
+      ready = callback;
+    },
+    lib: {
+      updater: {
+        createDesktopUpdater: () => ({
+          getState: () => ({ ...state }),
+          subscribe: (callback) => {
+            subscriber = callback;
+            return () => {};
+          },
+          start() {},
+          stop() {},
+        }),
+      },
+    },
+  });
+  main.ctx.installUiProtocol = () => {};
+  main.ctx.installTray = () => {};
+  main.ctx.createWindow = () => {};
+  main.ctx.registerIpc = () => {};
+  main.ctx.installMenu = () => {};
+  main.ctx.openSavedSpace = async () => {};
+  main.ctx.startSavedComputerControllers = () => {};
+  main.ctx.markDesktopLinkReady = () => {};
+  main.ctx.handleDeepLinkArgv = () => {};
+  main.ctx.syncCompanion = () => {};
+  main.ctx.spaceMonitor = null;
+  const restarted = [];
+  const live = { key: "acme", daemon: {} };
+  const offline = { key: "studio", daemon: undefined };
+  main.ctx.computerControllers.set("acme", live);
+  main.ctx.computerControllers.set("studio", offline);
+  main.ctx.controllerDaemonLive = (controller) => Boolean(controller.daemon);
+  main.ctx.restartControllerDaemon = (controller, options) => {
+    restarted.push([controller.key, options]);
+  };
+
+  await ready();
+  assert.equal(typeof subscriber, "function");
+  subscriber();
+  assert.deepEqual(restarted, [], "unrelated updater state changes leave daemons alone");
+
+  state.autoInstall = true;
+  subscriber();
+  assert.deepEqual(restarted, [["acme", { deferIfBusy: true }]]);
+  subscriber();
+  assert.equal(restarted.length, 1, "the same switch value never restarts twice");
+
+  state.autoInstall = false;
+  subscriber();
+  assert.deepEqual(restarted.at(-1), ["acme", { deferIfBusy: true }]);
+  assert.equal(restarted.length, 2);
+});

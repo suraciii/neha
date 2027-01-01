@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { resetTooltipModality } from "@/shared/ui/Tooltip";
 import { stubClipboard } from "@/test/browserEnv";
+import { domRect } from "@/test/readingLayout";
 import CopyButton from "./CopyButton";
 
 afterEach(() => {
@@ -70,5 +71,26 @@ describe("CopyButton", () => {
     expect(onResult).toHaveBeenCalledWith("failed");
     expect(document.activeElement).toBe(fallback);
     expect(window.getSelection()?.toString()).toBe("neha login");
+  });
+
+  it("keeps ordinary copy tooltips below the trigger by default", async () => {
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(domRect(0, 40));
+    const view = render(() => (
+      <CopyButton
+        value="neha login"
+        label="Copy command"
+        copiedLabel="Copied"
+        failedLabel="Copy failed"
+      />
+    ));
+    const button = view.getByRole("button", { name: "Copy command" });
+    button.getBoundingClientRect = () => domRect(160, 28);
+    fireEvent.keyDown(document, { key: "Tab" });
+    button.focus();
+    flush();
+    await waitFor(() => {
+      const panel = document.querySelector('[role="tooltip"]')?.parentElement;
+      expect(panel?.style.top).toBe("194px");
+    });
   });
 });

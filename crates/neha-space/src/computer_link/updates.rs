@@ -34,6 +34,8 @@ pub(crate) struct HelloMetadata {
     pub max_background_processes: Option<usize>,
     /// Whether the limit is pinned by the Computer's launch option.
     pub max_background_processes_pinned: Option<bool>,
+    /// Whether a Desktop installs updates automatically when idle.
+    pub desktop_auto_install: Option<bool>,
 }
 
 /// The update state one Local Computer's channel implies for its owner.
@@ -432,6 +434,7 @@ pub(super) fn rejection_update_info(rejection: &ComputerRejection) -> ComputerUp
                     capabilities: Vec::new(),
                     max_background_processes: None,
                     max_background_processes_pinned: None,
+                    desktop_auto_install: None,
                 },
                 &capabilities,
             )

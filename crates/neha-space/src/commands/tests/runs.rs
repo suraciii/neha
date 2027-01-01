@@ -2007,6 +2007,7 @@ fn screen_tools_need_a_worker_and_a_model_that_reads_images() {
         update_progress: None,
         max_background_processes: None,
         max_background_processes_pinned: None,
+        desktop_auto_install: None,
     };
 
     let workers = ComputerLinks::with_hosted_workers();

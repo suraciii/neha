@@ -5,7 +5,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { describe, expect, it } from "vitest";
 
-import { findRules, layerOf, readAllSheets } from "@/test/cssAudit";
+import { declValue, findRules, layerOf, readAllSheets } from "@/test/cssAudit";
 import { type JsxAttribute, jsxElements, readProduction } from "@/test/tsxAudit";
 
 const all = readAllSheets();
@@ -537,5 +537,173 @@ describe("weak-network chat styles", () => {
     expect(normalized(/max-width:\s*560px/)).toContain(
       "calc(var(--h-head-page) + var(--sp-3) + var(--reconnect-pill-height) + var(--sp-4) - var(--h-ctl-lg) - 2 * var(--sp-2))",
     );
+  });
+});
+
+describe("group message reading redesign styles", () => {
+  const path = "pages/chat/ui/chat/MessageTimeline.css";
+  const values = (selector: string | RegExp, prop: string, media?: RegExp): string[] =>
+    findRules(selector, { path, ...(media ? { media } : {}) }, all).flatMap((rule) =>
+      (rule.nodes ?? [])
+        .filter((node) => node.type === "decl" && node.prop === prop)
+        .map((node) => (node.type === "decl" ? node.value.trim() : "")),
+    );
+
+  it("keeps the group reading column, bubble, and author-line geometry", () => {
+    expect(values(/^\.chat\.chat--group$/, "--chat-read", /max-width:\s*900px/)).toEqual(["600px"]);
+    expect(values(/^\.chat\.chat--group$/, "--chat-read")).toContain("720px");
+    expect(values(".chat.chat--group", "--chat-gutter")).not.toContain("14px");
+    expect(values(".chat--group .chat__stream--group", "padding-inline-end")).toEqual([
+      "calc(var(--chat-gutter) - 2 * var(--chat-stream-shift, 0px))",
+    ]);
+    expect(values(/^\.chat__stream--group \.chat__bubble$/, "max-width")).toContain(
+      "min(100%, 560px)",
+    );
+    expect(
+      values(/^\.chat__stream--group \.chat__bubble$/, "max-width", /max-width:\s*900px/),
+    ).toEqual(["min(100%, 560px)"]);
+    expect(values(/^\.chat__stream--group \.chat__bubble$/, "padding-block")).toContain(
+      "var(--sp-2)",
+    );
+    expect(values(/^\.chat__stream--group \.chat__author-line$/, "min-height")).toContain(
+      "var(--h-pill-bar)",
+    );
+    expect(
+      values(/^\.chat__stream--group \.chat__author-line$/, "min-height", /max-width:\s*900px/),
+    ).toEqual(["0"]);
+  });
+
+  it("keeps continuation corners on the avatar side of the seam", () => {
+    expect(values(/^\.chat__stream--group \.chat-row\.chat-row$/, "margin-top")).toContain(
+      "var(--gap-section)",
+    );
+    expect(values(/^\.chat__stream--group \.chat-row\.chat-row--continued$/, "margin-top")).toEqual(
+      ["var(--gap-detail)"],
+    );
+    for (const [kind, edge] of [
+      ["bot", "left"],
+      ["user", "right"],
+    ]) {
+      const previous = `.chat__stream--group .chat-row--${kind}:has(+ .chat-row--continued) .chat__bubble`;
+      const current = `.chat__stream--group .chat-row--continued.chat-row--${kind} .chat__bubble`;
+      expect(values(previous, `border-bottom-${edge}-radius`)).toEqual(["var(--r-sm)"]);
+      expect(values(current, `border-top-${edge}-radius`)).toEqual(["var(--r-sm)"]);
+    }
+    expect(
+      values(".chat__stream--group .chat-row--continued .chat__bubble", "border-top-left-radius"),
+    ).toEqual([]);
+  });
+
+  it("mirrors the reader's byline and excludes touch times from every reveal state", () => {
+    const own = ".chat__stream--group .chat__turn--user";
+    expect(values(`${own} .chat__author-time`, "order")).toEqual(["-1"]);
+    expect(values(`${own} .chat__turn-actions`, "order")).toEqual(["-2"]);
+    expect(values(`${own} .chat__turn-actions`, "margin-inline-start")).toEqual(["0"]);
+    expect(values(`${own} .chat__turn-actions`, "margin-inline-end")).toEqual([
+      "var(--gap-cluster)",
+    ]);
+    expect(values(/^\.chat__stream--group \.chat__author-time$/, "opacity")).toEqual(["0"]);
+    expect(values(/^\.chat__stream--group \.chat__turn-actions$/, "opacity")).toEqual(["0"]);
+    const revealed = findRules(/\.chat__author-time\b/, { path }, all).filter(
+      (rule) => declValue(rule, "opacity") === "1",
+    );
+    expect(revealed.map((rule) => rule.selector)).toEqual([
+      '.chat__stream--group .chat__turn:not(.chat__turn--touch):is(:hover, :focus-within, [data-hold="true"]) :is(.chat__author-time, .chat__turn-actions)',
+    ]);
+    expect(revealed.map((rule) => declValue(rule, "pointer-events"))).toEqual(["auto"]);
+    const touchTime = ".chat__stream--group .chat__turn--touch .chat__author-time";
+    expect(values(touchTime, "clip-path")).toEqual(["inset(50%)"]);
+    expect(values(touchTime, "overflow")).toEqual(["hidden"]);
+  });
+
+  it("shares one divider gap and a single pair of rules when a new day starts unread", () => {
+    const combined = ".chat__stream--group > .chat__day--with-unread";
+    expect(values(combined, "margin")).toEqual(["var(--gap-section) 0 var(--gap-detail)"]);
+    expect(values(`${combined} + .chat__unread-divider`, "margin-top")).toEqual(["0"]);
+    expect(values(".chat__stream--group .chat-row.chat-row--after-divider", "margin-top")).toEqual([
+      "0",
+    ]);
+    for (const side of ["before", "after"]) {
+      const day = ".chat__stream--group .chat__day";
+      expect(values(`${day}:not(.chat__day--with-unread)::${side}`, "height")).toEqual(["1px"]);
+      expect(values(`${day}::${side}`, "content")).toEqual([]);
+    }
+    expect(values(/^\.chat__stream--group \.msg-links$/, "margin-top")).toContain("0");
+    expect(values(/^\.chat__stream--group > \.chat__unread-divider$/, "margin")).toEqual([
+      "var(--gap-section) auto var(--gap-item)",
+    ]);
+  });
+
+  it("keeps the group complex-content gap at 8 and the short file list at 400", () => {
+    const files = ".chat__stream--group .chat__bubble > .message-files";
+    expect(values(".chat__bubble > .message-files", "margin-top")).toEqual(["10px"]);
+    expect(values(files, "margin-top")).toEqual(["var(--gap-cluster)"]);
+    expect(
+      values(
+        `${files} > .message-images[data-layout="two"][data-foldable="false"] > .message-images__fold`,
+        "width",
+      ),
+    ).toEqual(["100%"]);
+    expect(values(".chat__body", "gap")).toEqual(["var(--gap-cluster)"]);
+    expect(values(".chat__stream--group .chat__body", "gap")).not.toContain("var(--gap-detail)");
+    expect(values(".chat__turn", "gap")).toEqual(["var(--gap-detail)"]);
+    expect(values(".chat__stream--group .view-card[data-detail-list]", "width")).toEqual([
+      "min(100%, 400px)",
+    ]);
+    expect(values(".chat__stream--group .view-card", "width")).toEqual([]);
+  });
+
+  it("colors only the active copy icon and keeps recovery controls reachable on touch", () => {
+    for (const [state, color] of [
+      ["copied", "success"],
+      ["failed", "danger"],
+    ]) {
+      for (const button of [
+        ".chat__turn-actions :is(.chat__copy, .chat__turn-copy, .chat__message-menu)",
+        ".chat__continued-menu",
+      ]) {
+        expect(
+          values(`.chat__stream--group ${button}[data-state="${state}"] .icon`, "color"),
+        ).toEqual([`var(--${color})`]);
+      }
+    }
+    for (const selector of [
+      ".chat__stream--group .chat__copy-failure .btn",
+      ".chat--group .chat__copy-failure-banner .btn",
+      ".chat--group .chat__copy-failure-dismiss",
+    ]) {
+      expect(values(selector, "--h-ctl-lg", /pointer:\s*coarse/)).toEqual(["44px"]);
+      expect(values(selector, "min-height", /pointer:\s*coarse/)).toEqual(["var(--h-ctl-lg)"]);
+      expect(values(selector, "min-width", /pointer:\s*coarse/)).toEqual(["var(--h-ctl-lg)"]);
+    }
+  });
+
+  it("keeps the group touch trigger, continuation key, and wide-touch topic hit area", () => {
+    expect(values(/^\.chat__stream--group \.chat__message-trigger$/, "--h-ctl-lg")).toEqual([
+      "44px",
+    ]);
+    expect(values(/^\.chat__stream--group \.chat__message-trigger$/, "width")).toEqual([
+      "var(--h-ctl-lg)",
+    ]);
+    expect(values(/^\.chat__stream--group \.chat__message-trigger$/, "height")).toEqual([
+      "var(--h-ctl-lg)",
+    ]);
+    expect(values(/^\.chat__stream--group \.chat__continued-menu$/, "width")).toEqual([
+      "var(--h-pill-bar)",
+    ]);
+    expect(values(/^\.chat__stream--group \.chat__continued-menu$/, "opacity")).toEqual(["0"]);
+    expect(
+      values(
+        /^\.chat__stream--group \.msg-links--root > \.group-thread-root::after$/,
+        "inset",
+        /hover:\s*none/,
+      ),
+    ).toEqual(["0 0 -8px"]);
+    expect(
+      values(/^\.chat__stream--group \.msg-links--root > \.group-thread-root$/, "block-size"),
+    ).toContain("var(--h-ctl-md)");
+    expect(
+      values(/^\.chat__stream--group \.group-thread-root$/, "min-height", /max-width:\s*900px/),
+    ).toEqual(["var(--h-ctl-lg)"]);
   });
 });

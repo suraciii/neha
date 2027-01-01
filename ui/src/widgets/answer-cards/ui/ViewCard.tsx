@@ -174,7 +174,12 @@ export default function ViewCard(props: ViewCardProps) {
               (action) => action.kind !== "prompt" || props.onPrompt !== undefined,
             );
           return (
-            <section class="view-card" data-view-card="" aria-labelledby={titleId}>
+            <section
+              class="view-card"
+              data-view-card=""
+              data-detail-list={isCompactDetailList(view().body) ? "" : undefined}
+              aria-labelledby={titleId}
+            >
               <header class="view-card__head">
                 <h3 class="view-card__title" id={titleId}>
                   {view().title}
@@ -316,31 +321,39 @@ function detailTextWeight(text: string): number {
   return weight;
 }
 
-function compactDetailFits(label: string, value: string): boolean {
+function compactDetailFits({
+  label,
+  value,
+  note,
+  url,
+}: Extract<ViewCardNode, { kind: "detail" }>): boolean {
+  if (typeof value !== "string" || note || url) return false;
   if (label.includes("\n") || value.includes("\n")) return false;
   const labelWeight = detailTextWeight(label.trim());
   const valueWeight = detailTextWeight(value.trim());
   return labelWeight <= 14 && valueWeight <= 22 && labelWeight + valueWeight <= 30;
 }
 
+// A short field list can share the narrow delivery measure without stacking
+// values. Other Cards keep room for their full layout, even inside a Group.
+function isCompactDetailList(body: readonly ViewCardNode[]): boolean {
+  return (
+    body.some((node) => node.kind === "detail") &&
+    body.every(
+      (node) => node.kind === "divider" || (node.kind === "detail" && compactDetailFits(node)),
+    )
+  );
+}
+
 function CardDetailRow(props: { node: Extract<ViewCardNode, { kind: "detail" }> }) {
   const node = () => props.node;
   const link = () => node().url ?? undefined;
-  const inlineOnNarrow = () => {
-    const detail = node();
-    return (
-      typeof detail.value === "string" &&
-      !detail.note &&
-      !link() &&
-      compactDetailFits(detail.label, detail.value)
-    );
-  };
   const classes = () =>
     [
       "view-card__detail",
       link() ? "view-card__detail--link" : "",
       node().value === undefined ? "view-card__detail--novalue" : "",
-      inlineOnNarrow() ? "view-card__detail--inline" : "",
+      compactDetailFits(node()) ? "view-card__detail--inline" : "",
       node().value !== undefined && node().tone ? `view-card__detail--${node().tone}` : "",
     ]
       .filter(Boolean)

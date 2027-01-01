@@ -36,6 +36,8 @@ import type {
   SendOptions,
   SendOutcome,
   SpaceSettings,
+  SummonAttentionItem,
+  TaskRequestAttentionItem,
   ThinkingLevel,
   ThreadSummary,
   UnreadThreadSummary,
@@ -377,6 +379,17 @@ export interface ChatWorkspacePort {
   // Moves when a Task or Board changes.
   taskEvents: Accessor<number | undefined>;
   attentionEntries: Accessor<readonly AttentionEntry[] | undefined>;
+  // Soft summons and blocked/failed Task requests the Space's attention answer
+  // named for this reader. Absent on older pages and tests that only exercise
+  // hard waits.
+  attentionSummons?: Accessor<readonly SummonAttentionItem[]>;
+  attentionTaskRequests?: Accessor<readonly TaskRequestAttentionItem[]>;
+  // Messages whose soft summon was dismissed without replying in this session.
+  handledSummons?: Accessor<Readonly<Record<string, true>>>;
+  // Marks one Message's soft summon handled after `summon_dismiss` succeeds.
+  onSummonDismissed?: (messageId: string) => void;
+  // Asks the page to reread the authoritative attention list.
+  onRefreshAttention?: () => void;
   // Moves when the record reports an invitation or member change, so an
   // Invitation Card rereads its live status.
   peopleEvents: Accessor<number | undefined>;

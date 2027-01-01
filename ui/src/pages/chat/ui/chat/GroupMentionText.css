@@ -20,6 +20,11 @@
     --bav-size: 18px;
   }
 
+  .group-mention-chip--user {
+    background: var(--accent-soft);
+    color: var(--ink);
+  }
+
   .group-mention-chip__name {
     min-width: 0;
     overflow: hidden;

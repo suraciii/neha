@@ -663,31 +663,33 @@
 }
 
 @layer primitives {
-  /* Code copy is an on-demand control only inside a one-to-one Message's
-     ordinary code block, where the touch Sheet's More page carries the same
-     action. Group, Thread, other pages, and VisualFrame keep their original
-     always-available copy entry; a fine pointer or keyboard focus reveals the
-     one-to-one button in place. */
-  .chat--single .chat__bubble .md-code .md-code__copy {
+  /* Only ordinary code in the main streams reveals Copy per block. Its
+     focusable pre also exposes the key on a tap without capturing selection
+     or scrolling. Threads and VisualFrame keep their independent controls. */
+  .chat--single .chat__bubble .md-code .md-code__copy,
+  .chat__stream--group .chat__bubble .md-code .md-code__copy {
     opacity: 0;
     pointer-events: none;
     transition: opacity var(--dur-fast) var(--ease-soft);
   }
 
-  .chat--single .chat__bubble .md-code:focus-within .md-code__copy {
+  .chat--single .chat__bubble .md-code:focus-within .md-code__copy,
+  .chat__stream--group .chat__bubble .md-code:focus-within .md-code__copy {
     opacity: 1;
     pointer-events: auto;
   }
 
   @media (hover: hover) and (pointer: fine) {
-    .chat--single .chat__bubble .md-code:hover .md-code__copy {
+    .chat--single .chat__bubble .md-code:hover .md-code__copy,
+    .chat__stream--group .chat__bubble .md-code:hover .md-code__copy {
       opacity: 1;
       pointer-events: auto;
     }
   }
 
   @media (prefers-reduced-motion: reduce) {
-    .chat--single .chat__bubble .md-code .md-code__copy {
+    .chat--single .chat__bubble .md-code .md-code__copy,
+    .chat__stream--group .chat__bubble .md-code .md-code__copy {
       transition: none;
     }
   }

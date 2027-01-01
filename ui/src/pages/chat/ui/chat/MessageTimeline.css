@@ -719,7 +719,7 @@
   }
 
   /* A handoff stays part of its ordinary Group Message. The marker names the
-   source, target, hop, and full Bot chain without becoming another Card. */
+   source, target and hop, adding the chain only for intermediate Bots. */
 
   .chat__handoff {
     display: flex;
@@ -978,8 +978,7 @@
     color: var(--danger);
   }
 
-  /* The Group author line's copy control joins reply and promote and reads
-     the same feedback colour as the Message copy button. */
+  /* The Thread author line retains its separate copy control. */
 
   .chat__turn-copy[data-state="copied"] {
     color: var(--success);
@@ -1268,8 +1267,8 @@
     overflow-wrap: anywhere;
   }
 
-  /* Text and Files sent together share one bubble; the Files sit 10px under
-     the prose and may take the bubble's full width. */
+  /* Text and Files sent together share one bubble. Threads keep their own
+     caption spacing; both main streams tighten it to the cluster gap. */
 
   .chat__bubble > .message-files {
     margin-top: 10px;
@@ -1303,10 +1302,10 @@
 
   /* The Group's main Stream reads a little wider than a one-to-one Chat, and
      each Message names its real author beside a 32px portrait. A Thread keeps
-     its own 100% measure and the one-to-one Chat keeps its 768px column. */
+     its own 100% measure and the one-to-one Chat keeps its 640px column. */
 
-  .chat--group {
-    --chat-read: 832px;
+  .chat.chat--group {
+    --chat-read: 720px;
   }
 
   .chat__stream--group {
@@ -1315,11 +1314,19 @@
     --group-edge: calc(var(--group-avatar) + var(--group-gap));
   }
 
-  @media (max-width: 560px) {
-    .chat--group {
-      --chat-gutter: 14px;
-    }
+  /* A classic scrollbar occupies part of the end gutter. Give the rest to
+     padding so even a narrow stream shares both edges with its Composer. */
+  .chat--group .chat__stream--group {
+    padding-inline-end: calc(var(--chat-gutter) - 2 * var(--chat-stream-shift, 0px));
+  }
 
+  @media (max-width: 900px) {
+    .chat.chat--group {
+      --chat-read: 600px;
+    }
+  }
+
+  @media (max-width: 560px) {
     .chat__stream--group {
       --group-avatar: 28px;
       --group-gap: 7px;
@@ -1367,26 +1374,240 @@
 
   .chat__stream--group .chat__author-line {
     flex-wrap: nowrap;
+    min-height: var(--h-pill-bar);
     padding-inline: var(--group-edge);
+  }
+
+  .chat__stream--group .chat__author {
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    font-weight: 600;
+    line-height: 20px;
   }
 
   .chat__stream--group .chat__author-time {
     flex: none;
     color: var(--ink-time);
     font-size: var(--text-sm);
+    font-weight: 400;
+    line-height: 20px;
     font-variant-numeric: tabular-nums;
     white-space: nowrap;
+    opacity: 0;
+    pointer-events: none;
+    isolation: isolate;
+    transition: opacity var(--dur-fast) var(--ease-soft);
+  }
+
+  .chat__stream--group .chat__turn--user .chat__author-time {
+    order: -1;
   }
 
   .chat__stream--group .chat__turn--user .chat__turn-actions {
-    order: -1;
-    margin-inline-end: auto;
+    order: -2;
+    margin-inline-start: 0;
+    margin-inline-end: var(--gap-cluster);
   }
 
   .chat__stream--group .chat__turn-actions {
     flex: none;
+    flex-wrap: nowrap;
+    gap: var(--gap-detail);
+    margin-inline-start: var(--gap-cluster);
+    padding: 0;
     border: 0;
+    border-radius: 0;
     background: transparent;
+    color: var(--ink-4);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--dur-fast) var(--ease-soft);
+  }
+
+  .chat__stream--group .chat__turn-actions .icon {
+    width: 16px;
+    height: 16px;
+  }
+
+  .chat__stream--group
+    .chat__turn-actions
+    :is(.chat__copy, .chat__turn-copy, .chat__message-menu)[data-state="copied"]
+    .icon,
+  .chat__stream--group .chat__continued-menu[data-state="copied"] .icon {
+    color: var(--success);
+  }
+
+  .chat__stream--group
+    .chat__turn-actions
+    :is(.chat__copy, .chat__turn-copy, .chat__message-menu)[data-state="failed"]
+    .icon,
+  .chat__stream--group .chat__continued-menu[data-state="failed"] .icon {
+    color: var(--danger);
+  }
+
+  @media (width > 900px) {
+    .chat__stream--group .chat__turn-actions button {
+      width: var(--h-pill-bar);
+      height: var(--h-pill-bar);
+      min-width: var(--h-pill-bar);
+      min-height: var(--h-pill-bar);
+      padding: 0;
+      border: 0;
+      border-radius: var(--r-sm);
+      background: transparent;
+      color: var(--ink-4);
+    }
+
+    .chat__stream--group .chat__turn-actions button:hover:not(:disabled),
+    .chat__stream--group .chat__turn-actions .chat__message-menu[aria-expanded="true"] {
+      background: var(--ink-hover-soft);
+      color: var(--ink);
+    }
+  }
+
+  .chat__stream--group .chat__turn-actions button:focus-visible,
+  .chat__stream--group .chat__continued-menu:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+    box-shadow: none;
+  }
+
+  .chat__stream--group
+    .chat__turn:not(.chat__turn--touch):is(:hover, :focus-within, [data-hold="true"])
+    :is(.chat__author-time, .chat__turn-actions) {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .chat__stream--group
+    .chat__turn:has(.msg-links--root:is(:hover, :focus-within)):not([data-hold="true"]):not(
+      :has(.chat__turn-actions:focus-within)
+    )
+    :is(.chat__author-time, .chat__turn-actions) {
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .chat__stream--group .chat__turn--touch .chat__author-time {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .chat__stream--group .chat-row.chat-row {
+    margin-top: var(--gap-section);
+  }
+
+  .chat__stream--group > .chat-row:first-child {
+    margin-top: 0;
+  }
+
+  .chat__stream--group .chat-row.chat-row--continued {
+    margin-top: var(--gap-detail);
+  }
+
+  .chat__stream--group .chat-row.chat-row--after-divider {
+    margin-top: 0;
+  }
+
+  .chat__stream--group > .chat__unread-divider {
+    width: min(100%, var(--chat-read));
+    margin: var(--gap-section) auto var(--gap-item);
+  }
+
+  .chat__stream--group > .chat__day--with-unread:first-child,
+  .chat__stream--group > .chat__day--with-unread + .chat__unread-divider,
+  .chat__stream--group > .chat__unread-divider:first-child {
+    margin-top: 0;
+  }
+
+  .chat__stream--group .chat-row--bot:has(+ .chat-row--continued) .chat__bubble {
+    border-bottom-left-radius: var(--r-sm);
+  }
+
+  .chat__stream--group .chat-row--continued.chat-row--bot .chat__bubble {
+    border-top-left-radius: var(--r-sm);
+  }
+
+  .chat__stream--group .chat-row--user:has(+ .chat-row--continued) .chat__bubble {
+    border-bottom-right-radius: var(--r-sm);
+  }
+
+  .chat__stream--group .chat-row--continued.chat-row--user .chat__bubble {
+    border-top-right-radius: var(--r-sm);
+  }
+
+  .chat__stream--group .chat__continued-menu {
+    position: absolute;
+    top: 7px;
+    inset-inline-start: 2px;
+    z-index: 1;
+    width: var(--h-pill-bar);
+    height: var(--h-pill-bar);
+    min-width: var(--h-pill-bar);
+    min-height: var(--h-pill-bar);
+    padding: 0;
+    border: 0;
+    border-radius: var(--r-sm);
+    background: transparent;
+    color: var(--ink-4);
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--dur-fast) var(--ease-soft);
+  }
+
+  .chat__stream--group .chat__continued-menu .icon {
+    width: 16px;
+    height: 16px;
+  }
+
+  .chat__stream--group .chat__turn--user .chat__continued-menu {
+    inset-inline-start: auto;
+    inset-inline-end: 2px;
+  }
+
+  .chat__stream--group
+    .chat__turn--continued:is(:hover, :focus-within, [data-hold="true"])
+    .chat__continued-menu,
+  .chat__stream--group .chat__continued-menu[aria-expanded="true"] {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .chat__stream--group .chat__turn--continued:is(:hover, :focus-within) .chat__continued-menu {
+    background: var(--ink-hover-soft);
+  }
+
+  .chat__stream--group .chat__continued-menu:hover {
+    background: var(--ink-hover);
+    color: var(--ink);
+  }
+
+  .chat__menu-context {
+    flex-direction: row;
+    align-items: baseline;
+    gap: var(--gap-cluster);
+  }
+
+  .chat__menu-context b {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--ink);
+    font-size: var(--text-sm);
+    font-weight: 600;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .chat__menu-context time {
+    flex: none;
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    font-variant-numeric: tabular-nums;
   }
 
   .chat__stream--group .chat__day {
@@ -1396,8 +1617,13 @@
     margin-block-end: var(--gap-item);
   }
 
-  .chat__stream--group .chat__day::before,
-  .chat__stream--group .chat__day::after {
+  /* When both boundaries coincide, the unread label owns the only rule. */
+  .chat__stream--group > .chat__day--with-unread {
+    margin: var(--gap-section) 0 var(--gap-detail);
+  }
+
+  .chat__stream--group .chat__day:not(.chat__day--with-unread)::before,
+  .chat__stream--group .chat__day:not(.chat__day--with-unread)::after {
     flex: 1 1 auto;
     height: 1px;
     background: var(--line);
@@ -1436,13 +1662,9 @@
     }
   }
 
-  .chat__stream--group .chat-row:not(:first-child):has(.chat__day) {
-    margin-top: var(--gap-section);
-  }
-
   .chat__stream--group .chat__bubble {
-    max-width: min(100%, var(--measure-read));
-    padding-block: var(--sp-3);
+    max-width: min(100%, 560px);
+    padding-block: var(--sp-2);
     border-radius: var(--r-card-phone);
     background: var(--sidebar);
     color: var(--ink);
@@ -1464,6 +1686,109 @@
 
   .chat__stream--group .chat__handoff {
     padding-inline: var(--group-edge);
+  }
+
+  .chat__stream--group .msg-links {
+    margin-top: 0;
+  }
+
+  .chat__stream--group .chat__bubble > .message-files {
+    margin-top: var(--gap-cluster);
+  }
+
+  /* Two prints fill the caption's measure. Single images and foldable
+     galleries retain their own sizing and aspect ratios. */
+  .chat__stream--group
+    .chat__bubble
+    > .message-files
+    > .message-images[data-layout="two"][data-foldable="false"]
+    > .message-images__fold {
+    width: 100%;
+  }
+
+  /* Only a compact detail list takes the narrow measure. Wider layouts,
+     including rows, charts, images and tabs, keep the Card's own measure. */
+  .chat__stream--group .view-card[data-detail-list] {
+    width: min(100%, 400px);
+  }
+
+  /* The Group main stream's touch keyboard/AT entry. It is the same 44px
+     transparent control as the one-to-one stream, direct under the article
+     and before the body; its focus ring outlines the bubble it belongs to. */
+  .chat__stream--group .chat__message-trigger {
+    --h-ctl-lg: 44px;
+    position: absolute;
+    inset-block-start: 0;
+    inset-inline-start: 0;
+    width: var(--h-ctl-lg);
+    height: var(--h-ctl-lg);
+    min-width: var(--h-ctl-lg);
+    min-height: var(--h-ctl-lg);
+    padding: 0;
+    border: 0;
+    background: transparent;
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .chat__stream--group .chat__turn--user .chat__message-trigger {
+    inset-inline-start: auto;
+    inset-inline-end: 0;
+  }
+
+  @media (max-width: 900px) {
+    .chat__stream--group .chat__turn--user .chat__message-trigger {
+      inset-inline-start: 0;
+      inset-inline-end: auto;
+    }
+  }
+
+  .chat__stream--group .chat__turn:has(.chat__message-trigger:focus-visible) .chat__bubble,
+  .chat__stream--group
+    .chat__turn:has(.chat__message-trigger:focus-visible)
+    .chat__body
+    > .message-files,
+  .chat__stream--group
+    .chat__turn:has(.chat__message-trigger:focus-visible)
+    .chat__body
+    > .chat__files-row,
+  .chat__stream--group
+    .chat__turn:has(.chat__message-trigger:focus-visible)
+    .chat__body
+    > .created-bot,
+  .chat__stream--group .chat__turn:has(.chat__message-trigger:focus-visible) .chat__card-host > * {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+
+  .chat__stream--group .chat__bubble[data-hold-lock] {
+    user-select: none;
+    -webkit-user-select: none;
+    -webkit-touch-callout: none;
+  }
+
+  .chat__stream--group .chat__bubble[data-holding] {
+    box-shadow: inset 0 0 0 9999px var(--ink-hover);
+    outline: 1px solid var(--line-strong);
+    outline-offset: -1px;
+  }
+
+  .chat__stream--group .chat__turn[data-selecting-text] .chat__bubble {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+
+  .chat__stream--group .chat__turn[data-selecting-text] .chat__text,
+  .chat__stream--group .chat__turn[data-selecting-text] .chat__text * {
+    user-select: text;
+    -webkit-user-select: text;
+    -webkit-touch-callout: default;
+  }
+
+  .chat__stream--group .chat__turn[data-selecting-text] .chat__text::selection,
+  .chat__stream--group .chat__turn[data-selecting-text] .chat__text *::selection {
+    background: color-mix(in srgb, var(--focus) 35%, var(--bg));
+    color: var(--ink);
   }
 
   /* The Thread summary sits directly under its bubble, inset from the
@@ -1598,6 +1923,16 @@
     .chat__stream--group .msg-links--root > .group-thread-root:focus-visible {
       box-shadow: var(--focus-ring);
       color: var(--ink);
+    }
+
+    /* A wide touch layout keeps the 36px visual row but extends its hit area
+       eight pixels into the gap below to reach the 44px touch floor. */
+    @media (hover: none), (pointer: coarse) {
+      .chat__stream--group .msg-links--root > .group-thread-root::after {
+        position: absolute;
+        inset: 0 0 -8px;
+        content: "";
+      }
     }
 
     .chat__stream--group
@@ -1869,8 +2204,8 @@
       padding-block: var(--sp-2);
     }
 
-    /* A touch screen has no hover: the author-line bar stays visible and keeps
-     a finger's target, so no Group action opens a line of its own. */
+    /* Keep inline controls usable on surfaces that still render them. Group
+       main streams use the long-press Sheet instead of an author-line bar. */
     .chat__turn-actions,
     .chat__user-actions {
       padding: 0;
@@ -1912,6 +2247,109 @@
       height: var(--h-ctl-md);
       min-height: var(--h-ctl-md);
     }
+  }
+}
+
+@layer pages {
+  /* A soft summon keeps the same neutral paper bubble as every other Bot
+     message: only the 3px leading bar, one short header and the weak dismiss
+     action carry the summon. A dismissed Message leaves one quiet check under
+     its text; replying restores the plain bubble. */
+  .chat__bubble.chat__bubble--bot.chat__bubble--summon,
+  .chat--single .chat__bubble--bot.chat__bubble--summon,
+  .chat__stream--group .chat__bubble.chat__bubble--summon {
+    position: relative;
+    padding-top: 0;
+    background: var(--sidebar);
+    color: var(--ink);
+  }
+
+  .chat__summon-bar {
+    position: absolute;
+    inset-block: var(--sp-3);
+    inset-inline-start: 0;
+    width: 3px;
+    border-radius: var(--r-sm);
+    background: var(--warning-bar);
+    pointer-events: none;
+  }
+
+  .chat__summon-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2);
+    min-height: var(--h-composer);
+  }
+
+  .chat__summon-label {
+    min-width: 0;
+    overflow: hidden;
+    color: var(--warning);
+    font-size: var(--text-sm);
+    font-weight: 600;
+    line-height: var(--lh-base);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .chat__summon-dismiss {
+    display: inline-flex;
+    flex: none;
+    align-items: center;
+    justify-content: center;
+    min-width: var(--h-composer);
+    height: var(--h-composer);
+    padding: 0 var(--sp-1);
+    border: 0;
+    background: transparent;
+    color: var(--ink-3);
+    font: inherit;
+    font-size: var(--text-sm);
+    font-weight: 500;
+    line-height: var(--lh-base);
+    white-space: nowrap;
+    cursor: pointer;
+    transition: color var(--dur-fast) var(--ease-soft);
+  }
+
+  .chat__summon-dismiss:hover:not(:disabled),
+  .chat__summon-dismiss:focus-visible {
+    color: var(--ink);
+  }
+
+  .chat__summon-dismiss:focus-visible {
+    outline: 2px solid var(--focus);
+    outline-offset: -2px;
+  }
+
+  .chat__summon-dismiss:disabled {
+    cursor: default;
+    color: var(--ink-4);
+  }
+
+  .chat__summon-error {
+    margin: 0 0 var(--sp-1);
+    color: var(--danger);
+    font-size: var(--text-sm);
+    line-height: var(--lh-base);
+    overflow-wrap: anywhere;
+  }
+
+  .chat__summon-handled {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: var(--sp-1);
+    margin-top: var(--sp-1);
+    color: var(--ink-4);
+    font-size: var(--text-sm);
+    line-height: var(--lh-base);
+  }
+
+  .chat__summon-handled .icon {
+    width: var(--sp-4);
+    height: var(--sp-4);
   }
 }
 
@@ -2018,7 +2456,7 @@
   @media (max-width: 900px) {
     /* ---- Stream: 16px gutters, 12/16/8 padding, 24px topic gap ---- */
     .chat--group .chat__stream--group {
-      padding: var(--sp-3) var(--gutter-page) var(--sp-2);
+      padding-block: var(--sp-3) var(--sp-2);
     }
 
     .chat__stream--group .chat-row {
@@ -2030,11 +2468,6 @@
     }
 
     /* A date divider appears only when the day changes, with no calendar. */
-    .chat__stream--group .chat__day {
-      gap: var(--sp-3);
-      margin-block-end: var(--gap-item);
-    }
-
     .chat__stream--group .chat__day-calendar {
       display: none;
     }
@@ -2086,10 +2519,6 @@
       display: none;
     }
 
-    .chat__stream--group .chat__body {
-      gap: var(--gap-detail);
-    }
-
     .chat__stream--group .chat__day + .chat__turn {
       margin-top: 0;
     }
@@ -2106,9 +2535,8 @@
       width: 100%;
     }
 
-    /* A phone Group reads topics and Thread replies by tapping the bubble or
-       row; the hover/disclosure action bar never sits in the reading column,
-       while the sibling keyboard/AT sheet trigger stays focus-reachable. */
+    /* The Group main stream opens actions on long press. A Thread retains its
+       tap action and focusable disclosure trigger. */
     .chat--group .chat__turn {
       position: relative;
     }
@@ -2135,7 +2563,7 @@
     }
 
     .chat__stream--group .chat__bubble {
-      max-width: min(100%, var(--measure-read));
+      max-width: min(100%, 560px);
       padding: var(--sp-2) var(--sp-4);
       border-radius: var(--r-card-phone);
       background: var(--sunken);
@@ -2160,10 +2588,6 @@
       min-width: 0;
       max-width: 100%;
       justify-content: flex-start;
-    }
-
-    .chat__stream--group .chat__bubble-row--card-only {
-      max-width: 100%;
     }
 
     .chat__stream--group .chat__author-line--own {
@@ -2354,7 +2778,6 @@
        standalone attachment keeps its own alignment. */
     .chat__stream--group .chat__bubble > .message-files {
       align-items: flex-start;
-      margin-top: var(--sp-3);
     }
 
     .chat__stream--group .chat__bubble > .message-files .message-images {
@@ -2457,9 +2880,8 @@
   /* ------------------------------------------------- one-to-one reading --- */
 
   /* The one-to-one Chat reads one 640px column: the stream, its rows, and the
-     composer share the same edges. The Group stream keeps its own 832px
-     column until PR 2. The compound selector keeps the override above the
-     base `.chat` tokens in ChatView.css regardless of stylesheet load order. */
+     composer share the same edges. The compound selector keeps the override
+     above the base `.chat` tokens regardless of stylesheet load order. */
   .chat.chat--single {
     --chat-read: 640px;
   }
@@ -3184,7 +3606,10 @@
 
     .chat--single .chat__copy-failure .btn,
     .chat--single .chat__copy-failure-banner .btn,
-    .chat--single .chat__copy-failure-dismiss {
+    .chat--single .chat__copy-failure-dismiss,
+    .chat__stream--group .chat__copy-failure .btn,
+    .chat--group .chat__copy-failure-banner .btn,
+    .chat--group .chat__copy-failure-dismiss {
       --h-ctl-lg: 44px;
       min-width: var(--h-ctl-lg);
       min-height: var(--h-ctl-lg);
@@ -3208,6 +3633,11 @@
   }
 
   @media (forced-colors: active) {
+    .chat__summon-bar {
+      background: Highlight;
+      forced-color-adjust: none;
+    }
+
     .chat__stream:focus-visible {
       outline: 2px solid Highlight;
     }
@@ -3234,6 +3664,37 @@
     .chat--single .chat__turn[data-selecting-text] .chat__text *::selection {
       background: Highlight;
       color: HighlightText;
+    }
+
+    .chat__stream--group .chat__turn:has(.chat__message-trigger:focus-visible) .chat__bubble,
+    .chat__stream--group
+      .chat__turn:has(.chat__message-trigger:focus-visible)
+      .chat__body
+      > .message-files,
+    .chat__stream--group
+      .chat__turn:has(.chat__message-trigger:focus-visible)
+      .chat__body
+      > .chat__files-row,
+    .chat__stream--group
+      .chat__turn:has(.chat__message-trigger:focus-visible)
+      .chat__body
+      > .created-bot,
+    .chat__stream--group .chat__turn:has(.chat__message-trigger:focus-visible) .chat__card-host > *,
+    .chat__stream--group .chat__turn[data-selecting-text] .chat__bubble,
+    .chat__stream--group .chat__bubble[data-holding] {
+      outline: 2px solid Highlight;
+    }
+
+    .chat__stream--group .chat__turn[data-selecting-text] .chat__text::selection,
+    .chat__stream--group .chat__turn[data-selecting-text] .chat__text *::selection {
+      background: Highlight;
+      color: HighlightText;
+    }
+
+    .chat__stream--group .chat__turn-actions button:focus-visible,
+    .chat__stream--group .chat__continued-menu:focus-visible {
+      outline: 2px solid Highlight;
+      box-shadow: none;
     }
 
     .chat--single .chat__bot-actions--dm .chat__copy:focus-visible,

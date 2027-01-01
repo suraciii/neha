@@ -21,7 +21,7 @@ import type {
   VaultRequest,
 } from "@/shared/api";
 import { t } from "@/shared/i18n";
-import { timeOfDay } from "@/shared/lib/format";
+import { dateTimeLabel, timeOfDay } from "@/shared/lib/format";
 import { closeShortcutLayer } from "@/shared/lib/interaction";
 import type { VoiceSessionCallbacks } from "@/shared/voice";
 import { installStreamLayout, mockScrollIntoView } from "@/test/readingLayout";
@@ -2164,6 +2164,43 @@ describe("ChatView", () => {
     ).toBeNull();
   });
 
+  it("labels Group day boundaries once, before the unread line and never after just a lull", () => {
+    const lastYear = new Date(2025, 11, 30, 9).toISOString();
+    const yesterday = new Date(2025, 11, 31, 9).toISOString();
+    const today = new Date(2026, 0, 1, 9).toISOString();
+    const later = new Date(2026, 0, 1, 9, 7).toISOString();
+    vi.useFakeTimers({ toFake: ["Date"], now: new Date(today) });
+    try {
+      const screen = view({
+        conversationId: "g1",
+        group: testGroup(),
+        bots: [bot],
+        openReadSeq: "2",
+        messages: [
+          message("Last year", "user", lastYear, "1"),
+          message("Yesterday's update", "user", yesterday, "2"),
+          message("New this morning", "bot", today, "3"),
+          message("Still today", "bot", later, "4"),
+        ],
+      });
+      const days = [...screen.container.querySelectorAll("time[datetime][aria-label]")];
+      expect(days.map((day) => day.textContent)).toEqual(["Dec 30, 2025", "Yesterday", "Today"]);
+      expect(days.map((day) => day.getAttribute("datetime"))).toEqual([lastYear, yesterday, today]);
+      expect(days.map((day) => day.getAttribute("aria-label"))).toEqual(
+        [lastYear, yesterday, today].map((at) => dateTimeLabel(at, "en-US")),
+      );
+      expect(
+        days.every((day) => day.previousElementSibling?.classList.contains("chat__day-calendar")),
+      ).toBe(true);
+      const unread = screen.getByRole("note");
+      expect(unread.textContent).toBe(t("chat.unread.divider"));
+      expect(unread.previousElementSibling?.querySelector("time")).toBe(days[2]);
+      expect(screen.container.querySelectorAll("time[datetime]")).toHaveLength(7);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("shows one same-side Group summary with a known latest author and reply total", async () => {
     const root = message("Root", "user", "2026-01-01T09:00:00.000Z", "root");
     const ghost = message("Second root", "user", "2026-01-01T09:00:01.000Z", "ghost");
@@ -2259,7 +2296,7 @@ describe("ChatView", () => {
     await waitFor(() => expect(screen.container.querySelector(".thread-view")).toBeTruthy());
   });
 
-  it("keeps Group mention chips in the main Stream and literal inside a Thread", async () => {
+  it("keeps Group mention chips in the main Stream and renders verified chips inside a Thread", async () => {
     const root: Message = {
       ...message("@Scout and @Ghost", "user", "2026-01-01T09:00:00.000Z", "root"),
       mentions: ["b1", "u-missing"],
@@ -2298,7 +2335,7 @@ describe("ChatView", () => {
       screen.container,
       '.thread-view [data-message="reply"] .chat__text',
     );
-    expect(threadText.querySelector(".group-mention-chip")).toBeNull();
+    expect(threadText.querySelector(".group-mention-chip")?.textContent).toBe("@Scout");
     expect(threadText.textContent).toBe("@Scout in Thread");
   });
 

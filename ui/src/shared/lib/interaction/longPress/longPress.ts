@@ -3,7 +3,7 @@
 // A finger claims one body target on `pointerdown`, waits for the short
 // feedback beat, and opens the action sheet at the hold threshold while the
 // finger is still down. The recognizer owns only timing, drift, cancellation,
-// the brief selection lock, and the trailing synthetic click guard; what a
+// the brief selection lock, and the trailing compatibility events; what a
 // long press means (which message, which sheet) belongs to the caller.
 
 export const LONG_PRESS_FEEDBACK_MS = 180;
@@ -370,13 +370,16 @@ export function attachLongPress(options: LongPressOptions): LongPressController 
     }
   }
 
-  function onContextMenu(event: MouseEvent): void {
-    const time = now();
-    if (
+  function matchesConsumedTouch(event: MouseEvent): boolean {
+    return (
       consumed !== null &&
-      time < consumed.until &&
+      now() < consumed.until &&
       Math.hypot(event.clientX - consumed.x, event.clientY - consumed.y) < trailingRadius
-    ) {
+    );
+  }
+
+  function onContextMenu(event: MouseEvent): void {
+    if (matchesConsumedTouch(event)) {
       event.preventDefault();
       return;
     }
@@ -388,12 +391,19 @@ export function attachLongPress(options: LongPressOptions): LongPressController 
     event.preventDefault();
   }
 
+  function onMouseDown(event: MouseEvent): void {
+    // Touch release can synthesize mousedown on the newly opened scrim.
+    // Its default action blurs the Sheet before click. A real new press
+    // already cleared `consumed` on pointerdown, even at the same point.
+    if (event.button === 0 && Number.isFinite(consumed?.until) && matchesConsumedTouch(event)) {
+      event.preventDefault();
+    }
+  }
+
   function onClick(event: MouseEvent): void {
-    if (consumed === null || now() >= consumed.until) return;
     // A keyboard activation has no pointer coordinates; a pointer release does.
     if (event.detail === 0 && event.clientX === 0 && event.clientY === 0) return;
-    if (Math.hypot(event.clientX - consumed.x, event.clientY - consumed.y) >= trailingRadius)
-      return;
+    if (!matchesConsumedTouch(event)) return;
     event.preventDefault();
     event.stopImmediatePropagation();
   }
@@ -432,6 +442,7 @@ export function attachLongPress(options: LongPressOptions): LongPressController 
   document.addEventListener("pointercancel", onPointerCancel, capture);
   document.addEventListener("lostpointercapture", onPointerCancel, capture);
   document.addEventListener("contextmenu", onContextMenu, capture);
+  document.addEventListener("mousedown", onMouseDown, capture);
   document.addEventListener("click", onClick, capture);
   document.addEventListener("scroll", onScroll, capturePassive);
   document.addEventListener("keydown", onKeyDown, capture);
@@ -453,6 +464,7 @@ export function attachLongPress(options: LongPressOptions): LongPressController 
       document.removeEventListener("pointercancel", onPointerCancel, capture);
       document.removeEventListener("lostpointercapture", onPointerCancel, capture);
       document.removeEventListener("contextmenu", onContextMenu, capture);
+      document.removeEventListener("mousedown", onMouseDown, capture);
       document.removeEventListener("click", onClick, capture);
       document.removeEventListener("scroll", onScroll, capturePassive);
       document.removeEventListener("keydown", onKeyDown, capture);

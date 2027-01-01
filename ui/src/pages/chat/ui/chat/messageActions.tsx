@@ -22,6 +22,7 @@ import {
   stopSpeak,
   stopVoiceSession,
 } from "@/shared/voice";
+import type { MessageCodeBlock } from "./messageText";
 import { isInReadableViewport } from "./readableViewport";
 
 export type MessageActionKey =
@@ -88,7 +89,7 @@ export interface MessageActionsController {
   summary: () => RunSummary | null | undefined;
   copyItem: (origin?: CopyActionOrigin) => MessageActionItem | null;
   markdownItem: (origin?: CopyActionOrigin) => MessageActionItem | null;
-  codeItem: (origin?: CopyActionOrigin) => MessageActionItem | null;
+  codeItem: (origin?: CopyActionOrigin, block?: MessageCodeBlock) => MessageActionItem | null;
   quoteItem: () => MessageActionItem | null;
   speechItem: () => MessageActionItem | null;
   processItem: (trigger: () => HTMLElement | undefined) => MessageActionItem | null;
@@ -99,7 +100,7 @@ export interface MessageActionsController {
   // The mobile Sheet's quick row and secondary page.
   sheetQuickItems: () => MessageActionItem[];
   sheetMoreItems: (trigger: () => HTMLElement | undefined) => MessageActionItem[];
-  // Group/Thread menus keep their pre-PR2 collections until PR 2.
+  // The compact and wide Group Thread toolbar menus.
   compactItems: (trigger: () => HTMLElement | undefined) => ActionMenuItem[];
   groupTextItems: (trigger?: () => HTMLElement | undefined) => ActionMenuItem[];
   speechVisible: () => boolean;
@@ -116,12 +117,9 @@ export interface MessageActionsController {
 }
 
 export interface MessageActionsControllerOptions {
-  // A one-to-one Chat keeps a failed copy until Retry or the next action; the
-  // Group keeps its previous transient feedback until PR 2.
-  persistentCopyFailure?: boolean;
-  // The one-to-one Chat maps a context-menu copy onto a readable key or one
-  // quiet receipt; Group/Thread keep their pre-PR2 key feedback mapping.
-  readableContextFallback?: boolean;
+  // The main streams keep a failed copy until Retry or the next action. A
+  // Thread keeps its own transient toolbar feedback, without floating notices.
+  surface?: "dm" | "group" | "thread";
 }
 
 /**
@@ -137,17 +135,20 @@ export function createMessageActionsController(
   const entityResolver = useEntityRefResolver();
   const [root, setRootElement] = createSignal<HTMLElement | undefined>();
   const copyFeedback = createCopyFeedback({
-    resetOnFail: !(options.persistentCopyFailure ?? true),
+    resetOnFail: options.surface === "thread",
+    onResult: (outcome) => {
+      if (!lastCopy) return;
+      const target = feedbackTargetFor(lastCopy.origin, lastCopy.kind);
+      setFeedbackTarget(target);
+      if (outcome === "copied" && target === "receipt") props.onCopyReceipt?.(lastCopy.kind);
+    },
   });
   const [copyKind, setCopyKind] = createSignal<CopyActionKind>("copy");
-  const [copyOrigin, setCopyOrigin] = createSignal<CopyActionOrigin>("button");
-  // A context-menu copy normally shows its result on the key that owns the
-  // same action. Only a key the reader can actually see in the reading
-  // viewport carries that in-place check; otherwise one quiet receipt carries
-  // the visible result while the existing status stays the single live line.
-  const [contextFeedbackTarget, setContextFeedbackTarget] = createSignal<
-    "button" | "menu" | "receipt"
-  >("receipt");
+  // One key or one receipt owns the result. Resolve at settlement, including
+  // on Retry: the reader may have scrolled or the byline may have folded.
+  const [feedbackTarget, setFeedbackTarget] = createSignal<"button" | "menu" | "receipt">(
+    "receipt",
+  );
   const feedback = createMemo<CopyFeedbackState | null>(() => {
     if (copyFeedback.state() === "copied") {
       const label =
@@ -162,16 +163,8 @@ export function createMessageActionsController(
       return { icon: "alert", label: t("chat.message.copyFailed") };
     return null;
   });
-  // A context-menu copy maps to the key that owns the same action: Copy shows
-  // on the Copy key (or the narrow column's menu key, decided by the layout),
-  // while Copy Markdown shows on the menu key.
-  const contextButtonTarget = () =>
-    copyOrigin() === "context" && contextFeedbackTarget() === "button";
-  const contextMenuTarget = () => copyOrigin() === "context" && contextFeedbackTarget() === "menu";
-  const buttonCopyFeedback = () =>
-    copyOrigin() === "button" || contextButtonTarget() ? feedback() : null;
-  const menuCopyFeedback = () =>
-    copyOrigin() === "menu" || contextMenuTarget() ? feedback() : null;
+  const buttonCopyFeedback = () => (feedbackTarget() === "button" ? feedback() : null);
+  const menuCopyFeedback = () => (feedbackTarget() === "menu" ? feedback() : null);
   const copyLabel = () => buttonCopyFeedback()?.label ?? t("chat.message.copy");
   const copyIcon = (): IconName => buttonCopyFeedback()?.icon ?? "copy";
 
@@ -181,39 +174,23 @@ export function createMessageActionsController(
     run: () => Promise<"copied" | "failed" | "cancelled">;
   } | null = null;
 
-  function contextTarget(kind: CopyActionKind): HTMLElement | null {
+  function feedbackTargetFor(
+    origin: CopyActionOrigin,
+    kind: CopyActionKind,
+  ): "button" | "menu" | "receipt" {
+    if (origin === "sheet") return "receipt";
+    if (origin !== "context" && options.surface !== "group") return origin;
     const host = root();
-    if (!host) return null;
     const find = (selector: string) =>
-      host.matches(selector) ? host : host.querySelector<HTMLElement>(selector);
-    if (kind === "copy") {
-      return find(".chat__copy, .chat__message-menu, .chat__turn-copy");
-    }
-    if (kind === "copyMarkdown") {
-      return find(".chat__message-menu");
-    }
-    return null;
-  }
-
-  function resolveContextFeedback(kind: CopyActionKind): "button" | "menu" | "receipt" {
-    const key = contextTarget(kind);
-    if ((options.readableContextFallback ?? true) && !isInReadableViewport(key)) return "receipt";
-    if (kind === "copyMarkdown") return "menu";
-    return key?.classList.contains("chat__copy") || key?.classList.contains("chat__turn-copy")
-      ? "button"
-      : "menu";
-  }
-
-  function report(origin: CopyActionOrigin, kind: CopyActionKind, outcome: string): void {
-    if (origin === "sheet") {
-      if (outcome === "copied") props.onCopyReceipt?.(kind);
-      return;
-    }
-    if (origin === "context") {
-      const target = resolveContextFeedback(kind);
-      setContextFeedbackTarget(target);
-      if (outcome === "copied" && target === "receipt") props.onCopyReceipt?.(kind);
-    }
+      host?.matches(selector) ? host : host?.querySelector<HTMLElement>(selector);
+    // A Group's direct Copy key owns both plain text and Markdown. A folded
+    // byline or continuation only has More; a one-to-one Markdown action
+    // stays on More even when Copy is present.
+    const copyKey =
+      kind === "copy" || options.surface === "group" ? find(".chat__copy, .chat__turn-copy") : null;
+    const key = copyKey ?? find(".chat__message-menu, .chat__continued-menu");
+    if (options.surface !== "thread" && !isInReadableViewport(key)) return "receipt";
+    return copyKey ? "button" : "menu";
   }
 
   function invokeCopy(
@@ -221,28 +198,20 @@ export function createMessageActionsController(
     kind: CopyActionKind,
     run: () => Promise<"copied" | "failed" | "cancelled">,
   ): void {
-    setCopyOrigin(origin);
     setCopyKind(kind);
     lastCopy = { origin, kind, run };
-    void run().then((outcome) => report(origin, kind, outcome));
+    void run();
   }
 
   function retryCopy(): void {
-    const action = lastCopy;
-    if (!action) return;
-    void action.run().then((outcome) => report(action.origin, action.kind, outcome));
+    void lastCopy?.run();
   }
 
   function copyWithOrigin(origin: CopyActionOrigin): void {
-    const kind: CopyActionKind = "copy";
     const text = props.text;
     if (!text) return;
-    setCopyOrigin(origin);
-    setCopyKind(kind);
     if (props.plainCopy === true) {
-      const write = () => copyFeedback.copy(text);
-      lastCopy = { origin, kind, run: write };
-      void write().then((outcome) => report(origin, kind, outcome));
+      invokeCopy(origin, "copy", () => copyFeedback.copy(text));
       return;
     }
     const resolveEntity = (kind: EntityRefKind, id: string): string | undefined => {
@@ -258,9 +227,7 @@ export function createMessageActionsController(
         : undefined;
     };
     const markdown = markdownToClipboard(text, resolveEntity, resolveBare);
-    const write = () => copyFeedback.copyRich(markdown.html, markdown.plain);
-    lastCopy = { origin, kind, run: write };
-    void write().then((outcome) => report(origin, kind, outcome));
+    invokeCopy(origin, "copy", () => copyFeedback.copyRich(markdown.html, markdown.plain));
   }
   const copy = () => copyWithOrigin("button");
   const copyMarkdownWithOrigin = (origin: CopyActionOrigin) => {
@@ -271,8 +238,7 @@ export function createMessageActionsController(
   };
   const copyMarkdown = () => copyMarkdownWithOrigin("menu");
   const codeText = () => props.codeText ?? null;
-  const copyCodeWithOrigin = (origin: CopyActionOrigin) => {
-    const code = codeText();
+  const copyCodeWithOrigin = (origin: CopyActionOrigin, code = codeText()) => {
     if (code === null) return;
     const write = () => copyFeedback.copy(code);
     invokeCopy(origin, "copyCode", write);
@@ -402,14 +368,19 @@ export function createMessageActionsController(
           onSelect: () => copyMarkdownWithOrigin(origin),
         }
       : null;
-  const codeItem = (origin: CopyActionOrigin = "menu"): MessageActionItem | null => {
-    const code = codeText();
+  const codeItem = (
+    origin: CopyActionOrigin = "menu",
+    block?: MessageCodeBlock,
+  ): MessageActionItem | null => {
+    const code = block?.text ?? codeText();
     return code !== null
       ? {
           action: "copyCode",
-          label: t("chat.markdown.copyCode"),
+          label: block?.label
+            ? `${t("chat.markdown.copyCode")} · ${block.label}`
+            : t("chat.markdown.copyCode"),
           icon: "copy",
-          onSelect: () => copyCodeWithOrigin(origin),
+          onSelect: () => copyCodeWithOrigin(origin, code),
         }
       : null;
   };
@@ -560,8 +531,8 @@ export function createMessageActionsController(
 }
 
 export interface MessageActionsProps extends MessageActionsSource {
-  // Group/Thread surfaces keep their pre-PR2 controls; one-to-one Chats use
-  // the quiet末块 anchor. Defaults to the one-to-one surface.
+  // Group Threads use the inline toolbar. The Group main stream instead
+  // renders GroupBylineActions. One-to-one Chats use the last delivery anchor.
   variant?: "dm" | "group";
   // Legacy callers used `compact` for the group's touch menu; the DM surface
   // maps it to the narrow column when `narrow` is absent.
@@ -582,12 +553,16 @@ export interface MessageActionsProps extends MessageActionsSource {
 function MessageActionButton(props: {
   class: string;
   label: string;
+  icon?: IconName;
   "data-state"?: string;
   ariaBusy?: boolean;
-  ariaHasPopup?: "dialog";
+  ariaHasPopup?: "dialog" | "menu";
+  ariaExpanded?: boolean;
   disabled?: boolean;
+  preferAbove?: boolean;
+  triggerRef?: (element: HTMLButtonElement) => void;
   onClick: (event: MouseEvent & { currentTarget: HTMLButtonElement }) => void;
-  children: JSX.Element;
+  children?: JSX.Element;
 }) {
   const [anchor, setAnchor] = createSignal<HTMLButtonElement>();
   const tip = useTooltip({
@@ -601,13 +576,19 @@ function MessageActionButton(props: {
   return (
     <>
       <button
-        ref={setAnchor}
+        ref={(element) => {
+          setAnchor(element);
+          props.triggerRef?.(element);
+        }}
         class={props.class}
         type="button"
         data-state={props["data-state"]}
         aria-label={props.label}
         aria-busy={props.ariaBusy ? "true" : undefined}
         aria-haspopup={props.ariaHasPopup}
+        aria-expanded={
+          props.ariaExpanded === undefined ? undefined : props.ariaExpanded ? "true" : "false"
+        }
         disabled={props.disabled}
         onMouseEnter={tip.onMouseEnter}
         onMouseLeave={tip.onMouseLeave}
@@ -616,13 +597,14 @@ function MessageActionButton(props: {
         onBlur={tip.onFocusOut}
         onClick={props.onClick}
       >
-        {props.children}
+        {props.children ?? (props.icon === undefined ? null : <Icon name={props.icon} size="sm" />)}
       </button>
       <TooltipPopover
         anchor={anchor()}
         open={tip.open()}
         tooltipId={tip.tooltipId}
         content={props.label}
+        preferAbove={props.preferAbove}
         onClose={tip.hide}
       />
     </>
@@ -634,16 +616,15 @@ export function MessageActionStatus(props: {
   class?: string;
   announce?: boolean;
   messageId?: string;
-  // The Group keeps its pre-PR2 toolbar: speech failure and a polite status,
-  // never the one-to-one persistent copy failure row.
-  variant?: "dm" | "group";
+  // A Thread reports a transient failure through its toolbar's live status.
+  // In either main stream only the persistent inline alert announces failure.
+  thread?: boolean;
 }) {
   const actions = () => props.controller;
   const speechFailure = () => actions().speechFailure();
-  const group = () => props.variant === "group";
   return (
     <div class={["chat__action-status", props.class ?? ""].filter(Boolean).join(" ")}>
-      <Show when={!group() && actions().copyState() === "failed"}>
+      <Show when={!props.thread && actions().copyState() === "failed"}>
         <div class="chat__copy-failure" role="alert" data-copy-failure-inline={props.messageId}>
           <Icon name="alert" size="sm" />
           <span>{t("chat.message.copyFailedDetail")}</span>
@@ -673,7 +654,7 @@ export function MessageActionStatus(props: {
       </Show>
       <Show when={props.announce !== false}>
         <span class="sr-only" role="status" aria-live="polite">
-          {group()
+          {props.thread
             ? (actions().copyFeedback()?.label ??
               (actions().speechStatus() === "loading" ? t("chatActions.speech.loading") : ""))
             : actions().copyState() === "copied"
@@ -824,7 +805,7 @@ function GroupMessageActions(props: {
           items={actions.compactItems(() => menuTrigger)}
         />
       </Show>
-      <MessageActionStatus controller={actions} variant="group" />
+      <MessageActionStatus controller={actions} thread />
     </div>
   );
 }
@@ -833,7 +814,7 @@ export function MessageActions(props: MessageActionsProps) {
   const actions =
     props.controller ??
     createMessageActionsController(props, {
-      persistentCopyFailure: props.variant !== "group",
+      surface: props.variant === "group" ? "thread" : "dm",
     });
   return (
     <Show
@@ -842,6 +823,294 @@ export function MessageActions(props: MessageActionsProps) {
     >
       <GroupMessageActions source={props} actions={actions} />
     </Show>
+  );
+}
+
+export interface GroupActionFacts {
+  author: string;
+  bot: boolean;
+  root: boolean;
+  hasTask: boolean;
+  canPost: boolean;
+  hideReply: boolean;
+  reply: () => void;
+  promote: () => void;
+}
+
+function groupReplyItem(facts: GroupActionFacts): MessageActionItem | null {
+  if (facts.hideReply) return null;
+  return {
+    action: "reply",
+    label: t("group.reply.to", { name: facts.author }),
+    icon: "message",
+    onSelect: facts.reply,
+  };
+}
+
+function groupPromoteItem(facts: GroupActionFacts): MessageActionItem | null {
+  if (!facts.root || facts.hasTask || !facts.canPost) return null;
+  return {
+    action: "promote",
+    label: t("task.promote"),
+    icon: "kanban",
+    onSelect: facts.promote,
+  };
+}
+
+/**
+ * The desktop Group author-line More menu. A wide column keeps only the
+ * actions that are not already direct keys (Bot: track, Markdown, process;
+ * a member has no More key); a column under 470 folds everything except
+ * Reply into this menu.
+ */
+export function groupBylineMenuItems(
+  facts: GroupActionFacts,
+  actions: MessageActionsController,
+  narrow: boolean,
+  trigger: () => HTMLElement | undefined,
+): MessageActionItem[] {
+  if (!narrow) {
+    if (!facts.bot) return [];
+    return [
+      groupPromoteItem(facts),
+      actions.markdownItem("menu"),
+      actions.processItem(trigger),
+    ].filter((item): item is MessageActionItem => item !== null);
+  }
+  const items: (MessageActionItem | null)[] = [groupPromoteItem(facts), actions.copyItem("menu")];
+  if (facts.bot) {
+    items.push(actions.markdownItem("menu"), actions.speechItem(), actions.processItem(trigger));
+  }
+  return items.filter((item): item is MessageActionItem => item !== null);
+}
+
+/** The Group touch Sheet's quick row: Reply, Copy, and a Bot's read-aloud. */
+export function groupSheetQuickItems(
+  facts: GroupActionFacts,
+  actions: MessageActionsController,
+): MessageActionItem[] {
+  const items: MessageActionItem[] = [];
+  const reply = groupReplyItem(facts);
+  if (reply) items.push({ ...reply, label: t("group.reply.short") });
+  const copy = actions.copyItem("sheet");
+  if (copy) items.push({ ...copy, label: t("chat.message.copyShort") });
+  if (facts.bot) {
+    const speech = actions.speechItem();
+    if (speech) {
+      items.push({
+        ...speech,
+        label:
+          actions.speechStatus() === "playing" ? t("chatActions.speech.stopShort") : speech.label,
+      });
+    }
+  }
+  return items;
+}
+
+/** The Group touch Sheet's secondary page, including each ordinary code block. */
+export function groupSheetMoreItems(
+  facts: GroupActionFacts,
+  actions: MessageActionsController,
+  trigger: () => HTMLElement | undefined,
+  blocks: readonly MessageCodeBlock[] = [],
+): MessageActionItem[] {
+  const items: (MessageActionItem | null)[] = [groupPromoteItem(facts)];
+  if (facts.bot) {
+    for (const block of blocks) items.push(actions.codeItem("sheet", block));
+    items.push(actions.markdownItem("sheet"), actions.processItem(trigger));
+  }
+  return items.filter((item): item is MessageActionItem => item !== null);
+}
+
+export interface GroupBylineFacts extends GroupActionFacts {
+  narrow: boolean;
+  hasText: boolean;
+  menuOpen: boolean;
+  onOpenMenu: (trigger: HTMLButtonElement) => void;
+  onTrigger?: (trigger: HTMLButtonElement | undefined) => void;
+}
+
+// Folded tools have no separate speech key. Indicate loading or playback on
+// More without turning it into a Stop button: the menu still owns that action.
+function groupMenuFeedback(actions: MessageActionsController, folded: boolean) {
+  const copy = actions.menuCopyFeedback();
+  if (copy) return { icon: copy.icon, state: actions.copyState() };
+  const speech = actions.speechStatus();
+  if (!folded || (speech !== "loading" && speech !== "playing")) return null;
+  return {
+    icon: speech === "loading" ? ("clock" as const) : ("volume" as const),
+    state: speech,
+    speechLabel: actions.speechLabel(),
+  };
+}
+
+/** The desktop Group author-line tools; the row owns their open menu. */
+export function GroupBylineActions(props: {
+  controller: MessageActionsController;
+  facts: GroupBylineFacts;
+  items: MessageActionItem[];
+}) {
+  const actions = () => props.controller;
+  const facts = () => props.facts;
+  // Only a structural change may remount the keys; copy and speech updates
+  // refresh the items array without changing its shape.
+  const hasMore = createMemo(() => props.items.length > 0);
+  const singleAction = createMemo(() => {
+    const items = props.items;
+    return items.length === 1 ? (items[0]?.action ?? null) : null;
+  });
+  const moreFeedback = createMemo(() => groupMenuFeedback(actions(), facts().narrow));
+
+  const copyButton = () => (
+    <MessageActionButton
+      class={facts().bot ? "chat__copy" : "chat__turn-copy"}
+      preferAbove
+      icon={actions().copyIcon()}
+      label={actions().copyLabel()}
+      data-state={actions().buttonCopyFeedback() ? actions().copyState() : undefined}
+      onClick={actions().copy}
+    />
+  );
+  const replyButton = () => {
+    if (facts().hideReply) return null;
+    return (
+      <MessageActionButton
+        class="chat__reply"
+        preferAbove
+        icon="message"
+        label={t("group.reply.to", { name: facts().author })}
+        onClick={() => facts().reply()}
+      />
+    );
+  };
+  const promoteButton = () =>
+    facts().root && !facts().hasTask && facts().canPost ? (
+      <MessageActionButton
+        class="chat__turn-promote"
+        preferAbove
+        icon="kanban"
+        label={t("task.promote")}
+        onClick={() => facts().promote()}
+      />
+    ) : null;
+  const speechButton = () =>
+    actions().speechVisible() ? (
+      <MessageActionButton
+        class="chat__speak"
+        preferAbove
+        icon={actions().speechIcon()}
+        label={actions().speechLabel()}
+        data-state={actions().speechStatus()}
+        ariaBusy={actions().speechStatus() === "loading"}
+        disabled={actions().speechStatus() === "loading"}
+        onClick={actions().toggleSpeech}
+      />
+    ) : null;
+  const moreButton = () => {
+    if (!hasMore()) return null;
+    const label = () => t("chat.message.actions");
+    return (
+      <MessageActionButton
+        class="chat__message-menu"
+        preferAbove
+        icon={moreFeedback()?.icon ?? "more"}
+        label={
+          moreFeedback()?.speechLabel ? `${label()} · ${moreFeedback()?.speechLabel}` : label()
+        }
+        ariaBusy={moreFeedback()?.state === "loading"}
+        ariaHasPopup="menu"
+        ariaExpanded={facts().menuOpen}
+        data-state={moreFeedback()?.state}
+        triggerRef={(element) => facts().onTrigger?.(element)}
+        onClick={(event) => facts().onOpenMenu(event.currentTarget)}
+      />
+    );
+  };
+  const renderSingle = (action: MessageActionKey) => {
+    if (action === "copy") return copyButton();
+    if (action === "speech") return speechButton();
+    if (action === "promote") return promoteButton();
+    // Even alone, View process belongs in More. Its registered button stays
+    // mounted as the return target after the Run dialog closes.
+    return moreButton();
+  };
+  const canPromote = () => facts().root && !facts().hasTask && facts().canPost;
+
+  return (
+    <>
+      {(() => {
+        const single = singleAction();
+        if (facts().narrow) {
+          if (!facts().hideReply) {
+            return (
+              <>
+                {replyButton()}
+                {moreButton()}
+              </>
+            );
+          }
+          if (single !== null) return renderSingle(single);
+          return moreButton();
+        }
+        if (facts().bot) {
+          const hasDirect = !facts().hideReply || facts().hasText || actions().speechVisible();
+          if (!hasDirect && single !== null) return renderSingle(single);
+          return (
+            <>
+              {hasDirect ? (
+                <>
+                  {replyButton()}
+                  {facts().hasText ? copyButton() : null}
+                  {speechButton()}
+                </>
+              ) : null}
+              {moreButton()}
+            </>
+          );
+        }
+        const hasDirect = !facts().hideReply || canPromote() || facts().hasText;
+        if (!hasDirect && single !== null) return renderSingle(single);
+        return (
+          <>
+            {hasDirect ? (
+              <>
+                {replyButton()}
+                {promoteButton()}
+                {facts().hasText ? copyButton() : null}
+              </>
+            ) : null}
+            {moreButton()}
+          </>
+        );
+      })()}
+    </>
+  );
+}
+
+/** The continuation row's one ⋯ key in the empty avatar track. */
+export function GroupContinuedActions(props: {
+  controller: MessageActionsController;
+  label: string;
+  open: boolean;
+  onOpen: (trigger: HTMLButtonElement) => void;
+  onTrigger?: (trigger: HTMLButtonElement | undefined) => void;
+}) {
+  const feedback = createMemo(() => groupMenuFeedback(props.controller, true));
+  return (
+    <MessageActionButton
+      class="chat__continued-menu"
+      icon={feedback()?.icon ?? "more"}
+      label={feedback()?.speechLabel ? `${props.label} · ${feedback()?.speechLabel}` : props.label}
+      ariaBusy={feedback()?.state === "loading"}
+      ariaHasPopup="menu"
+      ariaExpanded={props.open}
+      data-state={feedback()?.state}
+      triggerRef={(element) => {
+        props.controller.setRoot(element);
+        props.onTrigger?.(element);
+      }}
+      onClick={(event) => props.onOpen(event.currentTarget)}
+    />
   );
 }
 
@@ -872,6 +1141,7 @@ export interface MessageBubbleMenuFacts {
 export function messageBubbleMenuItems(
   facts: MessageBubbleMenuFacts,
   actions: MessageActionsController,
+  origin: CopyActionOrigin = "context",
 ): MessageActionItem[] {
   if (!facts.grouped && !facts.bot && !facts.canTrackFromChat) return [];
   const items: MessageActionItem[] = [];
@@ -900,9 +1170,9 @@ export function messageBubbleMenuItems(
       onSelect: facts.promote,
     });
   }
-  pushItem(items, actions.copyItem("context"));
+  pushItem(items, actions.copyItem(origin));
   if (facts.bot) {
-    pushItem(items, actions.markdownItem("context"));
+    pushItem(items, actions.markdownItem(origin));
     if (!facts.grouped) pushItem(items, actions.quoteItem());
     pushItem(items, actions.speechItem());
     pushItem(items, actions.processItem(facts.runTrigger));
