@@ -1456,6 +1456,7 @@ function createCompanionShell({ ctx, electron, lib }) {
   }
 
   return {
+    activeVoiceCallState,
     broadcastCompanionPreferences,
     broadcastCompanionSettings,
     broadcastCompanionState,

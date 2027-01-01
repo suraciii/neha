@@ -827,6 +827,14 @@ pub enum HostFrame {
         /// Desktop shell, which is the only party that reads this field.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         desktop_feed_ticket: Option<String>,
+        /// Whether the Desktop shell may install this update as soon as it is
+        /// ready instead of stopping at `READY` and waiting for the owner.
+        ///
+        /// Only a Desktop-managed Computer that reported
+        /// `desktop_remote_install` receives `true`; older daemons never see
+        /// the key because `false` is omitted on the wire.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        install_when_ready: bool,
     },
     /// Keeps the connection alive.
     Ping,
@@ -3169,6 +3177,7 @@ mod tests {
                     manifest_path: "/api/computer/update/manifest".to_owned(),
                     expected_sha256: None,
                     desktop_feed_ticket: None,
+                    install_when_ready: false,
                 },
                 json!({
                     "type": "apply_update",
@@ -3185,6 +3194,7 @@ mod tests {
                     manifest_path: "/api/computer/update/manifest".to_owned(),
                     expected_sha256: Some("ab".repeat(32)),
                     desktop_feed_ticket: Some("ticket-1".to_owned()),
+                    install_when_ready: false,
                 },
                 json!({
                     "type": "apply_update",
@@ -4806,6 +4816,7 @@ mod working_dir_fallback_tests {
                     manifest_path: "/api/computer/update/manifest".to_owned(),
                     expected_sha256: None,
                     desktop_feed_ticket: None,
+                    install_when_ready: false,
                 },
             ),
             (
@@ -4817,6 +4828,7 @@ mod working_dir_fallback_tests {
                     manifest_path: "/api/computer/update/manifest".to_owned(),
                     expected_sha256: Some("ab".repeat(32)),
                     desktop_feed_ticket: Some("ticket-1".to_owned()),
+                    install_when_ready: false,
                 },
             ),
         ] {
@@ -4909,6 +4921,42 @@ mod working_dir_fallback_tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn apply_update_install_when_ready_defaults_false_and_is_omitted_when_false() {
+        let old_wire = json!({
+            "type": "apply_update",
+            "request_id": "update-1",
+            "target_version": "2027.1.1",
+            "manifest_path": "/api/computer/update/manifest",
+        });
+        let decoded = serde_json::from_value::<HostFrame>(old_wire.clone()).unwrap();
+        let HostFrame::ApplyUpdate {
+            install_when_ready, ..
+        } = &decoded
+        else {
+            panic!("expected ApplyUpdate");
+        };
+        assert!(!install_when_ready, "an absent flag defaults to false");
+        assert_eq!(
+            serde_json::to_value(&decoded).unwrap(),
+            old_wire,
+            "false omits the key so an older daemon sees the same wire bytes"
+        );
+
+        let enabled = HostFrame::ApplyUpdate {
+            request_id: "update-2".to_owned(),
+            target_version: "2027.1.1".to_owned(),
+            target_build_id: None,
+            manifest_path: "/api/computer/update/manifest".to_owned(),
+            expected_sha256: None,
+            desktop_feed_ticket: None,
+            install_when_ready: true,
+        };
+        let wire = serde_json::to_value(&enabled).unwrap();
+        assert_eq!(wire["install_when_ready"], true);
+        assert_eq!(serde_json::from_value::<HostFrame>(wire).unwrap(), enabled);
     }
 
     #[test]

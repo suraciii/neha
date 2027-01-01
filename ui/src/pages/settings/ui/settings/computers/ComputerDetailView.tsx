@@ -8,6 +8,7 @@ import { localSpacePage } from "@/shared/desktop";
 import { t } from "@/shared/i18n";
 import {
   canEditComputerUpdatePolicy,
+  computerUpdateHandedOff,
   createComputerUpdateFollow,
   followedComputerUpdateView,
   missingCapabilityExplanation,
@@ -579,10 +580,9 @@ export default function ComputerDetailView(props: {
     if (status === "update_available") return t("computer.update.reason.updateAvailable");
     return null;
   };
-  // How this machine can receive the update. The Desktop app owns its own
-  // update check; a Space page has no bridge to call it, so a Desktop-managed
-  // machine names the menu where the User checks instead of inventing a
-  // control that cannot work from this page.
+  // How this machine can receive the update. A recent Desktop build installs
+  // an update started here automatically; an older build or a restricted
+  // install folder needs the owner to choose Restart to Update locally.
   const updateGuidance = (): string | null => {
     const status = updateStatus();
     const parts: string[] = [];
@@ -609,13 +609,9 @@ export default function ComputerDetailView(props: {
   // page before any update waits; the update itself shows while one does.
   const policyEditable = () =>
     canEditComputerUpdatePolicy(shownComputer(), sectionProps.account.id);
-  // The Space clears a Desktop update's in-flight state after its reporting
-  // budget, but keeps the last Installing progress. The normal Computer state
-  // is authoritative again; this is a Desktop handoff, not a completed install.
-  const desktopHandedOff = () =>
-    shownComputer().update_capability?.kind === "desktop_app" &&
-    shownComputer().update_progress?.stage === "installing" &&
-    shownComputer().update_status !== "updating";
+  // A legacy Desktop shell stops at Installing; the Space settles it as
+  // handed off while restoring the Computer's normal state.
+  const desktopHandedOff = () => computerUpdateHandedOff(shownComputer());
   const updateSectionVisible = () => {
     const shown = shownComputer();
     const result = updateFollow.result();

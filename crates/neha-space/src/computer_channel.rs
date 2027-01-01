@@ -31,7 +31,6 @@ pub(crate) const PERMISSION_REQUEST_TIMEOUT: Duration = Duration::from_secs(35);
 pub(crate) struct ComputerChannel<'a> {
     links: &'a ComputerLinks,
     link: Arc<ComputerLink>,
-    computer: Id,
 }
 
 /// What an `apply_update` asks the Computer to install.
@@ -54,11 +53,31 @@ impl ComputerLinks {
     /// The channel to one online Computer, when its link is up.
     pub(crate) fn channel(&self, computer: Id) -> Option<ComputerChannel<'_>> {
         let link = self.link(computer)?;
-        Some(ComputerChannel {
-            link,
-            links: self,
+        Some(ComputerChannel { link, links: self })
+    }
+
+    /// Hands one Computer an update on its working or maintenance channel.
+    ///
+    /// The `HostFrame` is assembled here so every caller sends the same frame;
+    /// the distributor decides which live channel carries it and sets the
+    /// install-when-ready flag from the Computer's reported capabilities.
+    pub(crate) fn apply_update(
+        &self,
+        computer: Id,
+        request: UpdateRequest,
+    ) -> Result<(), UpdateDispatchRefusal> {
+        self.dispatch_update(
             computer,
-        })
+            HostFrame::ApplyUpdate {
+                request_id: request.request_id,
+                target_version: request.target_version,
+                target_build_id: request.target_build_id,
+                manifest_path: crate::computer_updates::MANIFEST_PATH.to_owned(),
+                expected_sha256: request.expected_sha256,
+                desktop_feed_ticket: request.desktop_feed_ticket,
+                install_when_ready: false,
+            },
+        )
     }
 }
 
@@ -230,24 +249,5 @@ impl ComputerChannel<'_> {
         )
         .await
         .ok()
-    }
-
-    /// Hands the Computer an update to install.
-    ///
-    /// The manifest path is the Space's own; the capability check, the
-    /// in-flight reservation, and the refusal reasons are the update
-    /// distributor's.
-    pub(crate) fn apply_update(&self, request: UpdateRequest) -> Result<(), UpdateDispatchRefusal> {
-        self.links.dispatch_update(
-            self.computer,
-            HostFrame::ApplyUpdate {
-                request_id: request.request_id,
-                target_version: request.target_version,
-                target_build_id: request.target_build_id,
-                manifest_path: crate::computer_updates::MANIFEST_PATH.to_owned(),
-                expected_sha256: request.expected_sha256,
-                desktop_feed_ticket: request.desktop_feed_ticket,
-            },
-        )
     }
 }
