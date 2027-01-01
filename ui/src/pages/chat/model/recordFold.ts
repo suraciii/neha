@@ -18,6 +18,7 @@ import { readCard } from "./cards";
 import { vaultRequested } from "./credentials";
 import { applyGroupBoardEvent } from "./groupEvents";
 import { previewableCard, readAutomation, readHandoff } from "./messages";
+import { notifyNextPromptRunFinished } from "./nextPrompt";
 import { isPageEvent } from "./pages";
 import { questionDecision, questionRequested } from "./questions";
 import {
@@ -1479,6 +1480,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
     if (host.run.isFollowing(run)) {
       host.run.finishFollowing(run, outcome, usage);
       host.scheduler.queueRefresh();
+      notifyNextPromptRunFinished(host, event, run);
       return;
     }
     // A stop's answer may settle a predecessor before the record's end event
@@ -1502,6 +1504,7 @@ export function handleRecordEvent(host: RecordHost, event: RecordEvent): void {
       )
     )
       host.scheduler.queueRefresh();
+    notifyNextPromptRunFinished(host, event, run);
     return;
   }
   if (event.kind === "neha.question.requested") {

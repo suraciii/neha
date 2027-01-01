@@ -534,6 +534,12 @@ describe("i18n", () => {
       "desktop.remoteAccess.tokenSaveFailed",
     ]);
     for (const key of diskSpaceKeys) expect(english[key], key).toMatch(/disk space/i);
+    // The next-message preference note names the small Model allowance it
+    // spends; the ratified product copy uses 额度 for that allowance.
+    const modelAllowanceKeys = new Set(["settings.preferences.nextPrompt.note"]);
+    expect(chinese["settings.preferences.nextPrompt.note"]).toBe(
+      "回复完成后在输入框给出轻量下一步建议，会消耗少量模型额度。",
+    );
     expect(chinese["settings.approvals.source.space"]).toBe("当前默认");
     expect(english["settings.approvals.source.space"]).toBe("Current default");
     // The Group is 群组; 群聊 is only how a messaging channel names the outside
@@ -556,7 +562,8 @@ describe("i18n", () => {
       // External coding agents are 智能体 rather than 该代理 (which collides with HTTP 代理).
       expect(value, key).not.toContain("该代理");
       // Guard retired Chinese translations so splits cannot creep back in.
-      expect(value, key).not.toMatch(
+      const guarded = modelAllowanceKeys.has(key) ? value.replaceAll("额度", "") : value;
+      expect(guarded, key).not.toMatch(
         /主电脑|本机 MCP|本机命令型|远程 Space|Space 电脑|Space 上限|云端托管算力|云端容器|例外规则|每次都问我|可自动通过|工具权限|讨论串|成果库|接力|单聊|单人对话|关闭通知|动态码|极轻|极深|推理等级|思考强度|思考参数|自动任务|拥有者|机主|账户|并行会话|工具与权限|轻度|深度|超高|极高|总是允许|额度|语音通话|听写|添加例外|移除例外|添加用户|提及用户|单人看板|允许规则|云端托管|跨 Space 云端|部署云端|MCP 服务(?![器端])/,
       );
     }

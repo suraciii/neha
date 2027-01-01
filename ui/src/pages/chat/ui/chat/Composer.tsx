@@ -42,12 +42,13 @@ import {
 } from "@/shared/lib/browser";
 import { modelFieldSource } from "@/shared/lib/domain";
 import { isFeatureEnabled } from "@/shared/lib/flags";
-import { createMediaQuery, useComposerFit } from "@/shared/lib/interaction";
+import { createMediaQuery, createNarrowViewport, useComposerFit } from "@/shared/lib/interaction";
 import { isVoiceOnlyModel } from "@/shared/lib/models";
 import Avatar from "@/shared/ui/Avatar";
 import Button from "@/shared/ui/Button";
 import Icon, { type IconName } from "@/shared/ui/Icon";
 import IconButton from "@/shared/ui/IconButton";
+import Kbd from "@/shared/ui/Kbd";
 import { MenuItem, MenuPanel } from "@/shared/ui/Menu";
 import Spinner from "@/shared/ui/Spinner";
 import { TooltipPopover, useTooltip } from "@/shared/ui/Tooltip";
@@ -72,6 +73,7 @@ import {
 } from "@/shared/voice";
 import type { ChatQuote } from "../../model/chatQuote";
 import { canPostGroup } from "../../model/groupAuthority";
+import type { NextPromptController } from "../../model/nextPrompt";
 import ActiveQueueRow from "../active/ActiveQueueRow";
 import type { ModelPickerHandle } from "../BotModelPicker";
 import ChatModelValue from "../ChatModelValue";
@@ -142,6 +144,8 @@ interface ComposerProps {
   onComposerStopChange?: (active: boolean) => void;
   /** Reports IME composition state so empty-chat motion waits for committed text. */
   onComposingChange?: (composing: boolean) => void;
+  /** The after-reply next-message suggestion controller for this Conversation. */
+  nextPrompt?: NextPromptController;
 }
 
 interface DictationRestore {
@@ -236,8 +240,14 @@ export default function Composer(props: ComposerProps) {
   const view = useChatView();
   const uploadLabelId = createUniqueId();
   const sendNoteId = createUniqueId();
-  const describedBy = () =>
-    composer.sendNote() ? `${composer.hintId} ${sendNoteId}` : composer.hintId;
+  const nextPromptHintId = createUniqueId();
+  const narrow = createNarrowViewport();
+  function describedBy(): string {
+    const ids = [composer.hintId];
+    if (nextPromptHintVisible()) ids.push(nextPromptHintId);
+    if (composer.sendNote()) ids.push(sendNoteId);
+    return ids.join(" ");
+  }
   const [modelError, setModelError] = createSignal<string | null>(null);
   const modelBlocked = () => Boolean(props.modelBlockedPlaceholder);
   const canPost = () =>
@@ -276,10 +286,10 @@ export default function Composer(props: ComposerProps) {
   let inputEl: HTMLTextAreaElement | undefined;
   let inputTouched = false;
   let pendingSelection: { start: number; end: number } | undefined;
-  let composing = false;
+  const [composing, setComposing] = createSignal(false, { ownedWrite: true });
   onCleanup(() => {
-    if (composing) {
-      composing = false;
+    if (composing()) {
+      setComposing(false);
       queueMicrotask(() => props.onComposingChange?.(false));
     }
   });
@@ -889,10 +899,47 @@ export default function Composer(props: ComposerProps) {
     }
   }
 
+  function fillNextPrompt(text: string) {
+    setRestore(null);
+    composer.edit(text);
+    const input = composer.inputElement();
+    input?.focus();
+    queueMicrotask(() => {
+      if (!gone() && composer.inputElement() === input) composer.focus(true);
+    });
+  }
+
   function onInputKeyDown(event: KeyboardEvent & { currentTarget: HTMLTextAreaElement }) {
     if (event.isComposing || event.keyCode === 229) {
       composer.onKeyDown(event);
       return;
+    }
+    if (
+      props.nextPrompt &&
+      (event.key === "Tab" || event.key === "ArrowRight") &&
+      !event.metaKey &&
+      !event.ctrlKey &&
+      !event.altKey &&
+      !event.shiftKey &&
+      !event.repeat &&
+      view.session.draft() === "" &&
+      !composer.mentionOpen() &&
+      !dictating() &&
+      !voiceOpen() &&
+      (nextGhostText() !== null || nextPromptQueuedVisible())
+    ) {
+      const accepted = props.nextPrompt.accept();
+      if (accepted.handled) {
+        event.preventDefault();
+        if (accepted.text !== null) {
+          props.nextPrompt.clearAccepted();
+          fillNextPrompt(accepted.text);
+        }
+        return;
+      }
+    }
+    if (event.key === "Enter" && !event.shiftKey && !composer.mentionOpen() && composer.canSend()) {
+      props.nextPrompt?.onSend();
     }
     const mod = event.metaKey || event.ctrlKey;
     if (mod && !event.shiftKey && !event.altKey) {
@@ -921,11 +968,17 @@ export default function Composer(props: ComposerProps) {
   }
 
   function onFormKeyDown(event: KeyboardEvent) {
-    if (event.key === "Escape" && dictating()) {
+    if (event.key !== "Escape" || event.defaultPrevented) return;
+    if (dictating()) {
       event.preventDefault();
       dictationHold = false;
       clearPress();
       void dictation.cancel();
+      return;
+    }
+    if (props.nextPrompt && (nextGhostText() !== null || nextChipText() !== null)) {
+      event.preventDefault();
+      props.nextPrompt.dismiss();
     }
   }
 
@@ -1063,6 +1116,7 @@ export default function Composer(props: ComposerProps) {
     // state; the session's callbacks see the disposed owner and stand down.
     const session = voiceSession();
     if (session !== null) session.hangUp();
+    props.nextPrompt?.cancel();
   });
   // The Chat's Model value sits inside the composer, beside the field it
   // affects. Its one stable pair of inputs lets the element below mount once:
@@ -1174,14 +1228,14 @@ export default function Composer(props: ComposerProps) {
     },
   );
   function rememberPress(pointer: boolean) {
-    pressed = { action: composing ? "composing" : showStop() ? "stop" : "send", pointer };
+    pressed = { action: composing() ? "composing" : showStop() ? "stop" : "send", pointer };
   }
   function onStopClick(event: MouseEvent) {
     event.preventDefault();
     const pointerClick = event.detail > 0;
     const pressedStop = stopPressed;
     stopPressed = false;
-    if (composing || event.detail > 1 || (pointerClick && !pressedStop)) return;
+    if (composing() || event.detail > 1 || (pointerClick && !pressedStop)) return;
     if (stoppingNow() || props.submitting) return;
     stopNow();
   }
@@ -1193,7 +1247,7 @@ export default function Composer(props: ComposerProps) {
     pressed = null;
     // Never reinterpret a held press or the second half of a double click as
     // Stop. A new click or keyboard activation works immediately after Send.
-    if (changed || composing || event.detail > 1) {
+    if (changed || composing() || event.detail > 1) {
       event.preventDefault();
       return;
     }
@@ -1249,6 +1303,49 @@ export default function Composer(props: ComposerProps) {
       name: bot.name,
     });
   };
+  const nextPromptVisible = () => {
+    const controller = props.nextPrompt;
+    if (!controller) return false;
+    if (view.session.draft() !== "") return false;
+    if (composer.attachments().length !== 0) return false;
+    if (composer.mentionOpen() || composing() || dictating() || voiceOpen()) return false;
+    if (!canPost()) return false;
+    if (!view.team.group() && !view.team.bot()) return false;
+    if (shownPlaceholder() !== fieldLabel()) return false;
+    return controller.suggestion() !== null;
+  };
+  const nextPromptQueuedVisible = () =>
+    !narrow() &&
+    props.nextPrompt?.pending() === true &&
+    props.nextPrompt.focused() &&
+    view.session.draft() === "" &&
+    composer.attachments().length === 0 &&
+    !composer.mentionOpen() &&
+    !composing() &&
+    !dictating() &&
+    !voiceOpen() &&
+    canPost() &&
+    shownPlaceholder() === fieldLabel() &&
+    (view.team.group() !== null || view.team.bot() !== null);
+  const nextGhostText = () =>
+    nextPromptVisible() && !narrow() ? (props.nextPrompt?.suggestion() ?? null) : null;
+  const nextChipText = () =>
+    nextPromptVisible() && narrow() && !(props.nextPrompt?.focused() ?? false)
+      ? (props.nextPrompt?.suggestion() ?? null)
+      : null;
+  function nextPromptHintVisible(): boolean {
+    return nextGhostText() !== null;
+  }
+  const inputPlaceholder = () => (nextGhostText() !== null ? "" : shownPlaceholder());
+  createEffect(
+    () => props.nextPrompt?.acceptedText() ?? null,
+    (text) =>
+      untrack(() => {
+        if (text === null) return;
+        props.nextPrompt?.clearAccepted();
+        fillNextPrompt(text);
+      }),
+  );
   // A Group's header names the wait and its Question wording names the Group,
   // not the Bot, so the Chat-only notice stays out of a Group composer.
   // Only the ordinary ask/message prompt may clip to one line on a phone;
@@ -1463,12 +1560,13 @@ export default function Composer(props: ComposerProps) {
           pressed = null;
       }}
       onSubmit={(event) => {
-        if (dictating() || voiceOpen() || composing || composer.uploading()) {
+        if (dictating() || voiceOpen() || composing() || composer.uploading()) {
           event.preventDefault();
           return;
         }
         setRestore(null);
         if (dictation.failure() !== null) dictation.dismiss();
+        if (composer.canSend()) props.nextPrompt?.onSend();
         void composer.send(event);
       }}
       onKeyDown={onFormKeyDown}
@@ -1780,6 +1878,25 @@ export default function Composer(props: ComposerProps) {
           </div>
         )}
       </Show>
+      <Show when={nextChipText()}>
+        {(text) => (
+          <button
+            type="button"
+            class="composer__next-suggestion"
+            aria-label={t("chat.nextPrompt.chipAria", { text: text() })}
+            onClick={() => {
+              const accepted = props.nextPrompt?.accept();
+              if (accepted?.handled && accepted.text !== null) {
+                props.nextPrompt?.clearAccepted();
+                fillNextPrompt(accepted.text);
+              }
+            }}
+          >
+            <span class="composer__next-suggestion-text">{text()}</span>
+            <span class="composer__next-suggestion-action">{t("chat.nextPrompt.insert")}</span>
+          </button>
+        )}
+      </Show>
       <div
         class="composer__pill"
         data-drop={t("chat.attachments.dropHere")}
@@ -1910,88 +2027,124 @@ export default function Composer(props: ComposerProps) {
               draws them; the wide composer keeps the same one pill, so the
               wrapper generates no box there. */}
               <div class="composer__field">
-                <Show
-                  when={view.team.group()}
-                  fallback={
+                <div class="composer__draft-layer">
+                  <Show
+                    when={view.team.group()}
+                    fallback={
+                      <textarea
+                        ref={setInput}
+                        class="composer__input"
+                        name="message"
+                        rows={1}
+                        placeholder={inputPlaceholder()}
+                        aria-label={fieldLabel()}
+                        value={view.session.draft()}
+                        disabled={!view.team.bot() || !canPost()}
+                        readonly={composer.uploading()}
+                        aria-describedby={describedBy()}
+                        onFocus={() => {
+                          inputTouched = true;
+                          props.onHoldHintDismiss?.();
+                          props.nextPrompt?.focus();
+                        }}
+                        onBlur={() => props.nextPrompt?.blur()}
+                        onCompositionStart={() => {
+                          setComposing(true);
+                          props.onComposingChange?.(true);
+                          props.nextPrompt?.onCompositionStart();
+                        }}
+                        onCompositionEnd={() => {
+                          setComposing(false);
+                          props.onComposingChange?.(false);
+                          props.nextPrompt?.onCompositionEnd();
+                        }}
+                        onInput={(event) => {
+                          inputTouched = true;
+                          setRestore(null);
+                          props.nextPrompt?.onInput();
+                          composer.edit(event.currentTarget.value);
+                        }}
+                        onKeyDown={onInputKeyDown}
+                        onPaste={(event) => {
+                          if (canPost()) composer.onPaste(event);
+                          if ((event.clipboardData?.files?.length ?? 0) > 0) {
+                            props.nextPrompt?.onPasteAttachment();
+                          }
+                        }}
+                      />
+                    }
+                  >
                     <textarea
                       ref={setInput}
                       class="composer__input"
                       name="message"
                       rows={1}
-                      placeholder={shownPlaceholder()}
+                      placeholder={inputPlaceholder()}
                       aria-label={fieldLabel()}
                       value={view.session.draft()}
-                      disabled={!view.team.bot() || !canPost()}
+                      disabled={!canPost()}
                       readonly={composer.uploading()}
                       aria-describedby={describedBy()}
+                      role="combobox"
+                      aria-autocomplete="list"
+                      aria-expanded={composer.mentionOpen() ? "true" : "false"}
+                      aria-controls={composer.mentionOpen() ? composer.mentionId : undefined}
+                      aria-activedescendant={composer.activeMentionOptionId()}
                       onFocus={() => {
                         inputTouched = true;
                         props.onHoldHintDismiss?.();
+                        props.nextPrompt?.focus();
                       }}
+                      onBlur={() => props.nextPrompt?.blur()}
                       onCompositionStart={() => {
-                        composing = true;
+                        setComposing(true);
                         props.onComposingChange?.(true);
+                        props.nextPrompt?.onCompositionStart();
                       }}
                       onCompositionEnd={() => {
-                        composing = false;
+                        setComposing(false);
                         props.onComposingChange?.(false);
+                        props.nextPrompt?.onCompositionEnd();
                       }}
                       onInput={(event) => {
                         inputTouched = true;
                         setRestore(null);
+                        props.nextPrompt?.onInput();
                         composer.edit(event.currentTarget.value);
                       }}
                       onKeyDown={onInputKeyDown}
                       onPaste={(event) => {
                         if (canPost()) composer.onPaste(event);
+                        if ((event.clipboardData?.files?.length ?? 0) > 0) {
+                          props.nextPrompt?.onPasteAttachment();
+                        }
                       }}
                     />
-                  }
-                >
-                  <textarea
-                    ref={setInput}
-                    class="composer__input"
-                    name="message"
-                    rows={1}
-                    placeholder={shownPlaceholder()}
-                    aria-label={fieldLabel()}
-                    value={view.session.draft()}
-                    disabled={!canPost()}
-                    readonly={composer.uploading()}
-                    aria-describedby={describedBy()}
-                    role="combobox"
-                    aria-autocomplete="list"
-                    aria-expanded={composer.mentionOpen() ? "true" : "false"}
-                    aria-controls={composer.mentionOpen() ? composer.mentionId : undefined}
-                    aria-activedescendant={composer.activeMentionOptionId()}
-                    onFocus={() => {
-                      inputTouched = true;
-                      props.onHoldHintDismiss?.();
-                    }}
-                    onCompositionStart={() => {
-                      composing = true;
-                      props.onComposingChange?.(true);
-                    }}
-                    onCompositionEnd={() => {
-                      composing = false;
-                      props.onComposingChange?.(false);
-                    }}
-                    onInput={(event) => {
-                      inputTouched = true;
-                      setRestore(null);
-                      composer.edit(event.currentTarget.value);
-                    }}
-                    onKeyDown={onInputKeyDown}
-                    onPaste={(event) => {
-                      if (canPost()) composer.onPaste(event);
-                    }}
-                  />
-                </Show>
+                  </Show>
+                  <Show when={nextGhostText()}>
+                    {(text) => (
+                      <div class="composer__ghost" data-next-prompt="ghost" aria-hidden="true">
+                        <span class="composer__ghost-text">{text()}</span>
+                        <span class="composer__ghost-hint">
+                          <Kbd size="sm" ariaHidden>
+                            {t("chat.nextPrompt.hintKey")}
+                          </Kbd>
+                          <span>{t("chat.nextPrompt.insert")}</span>
+                        </span>
+                      </div>
+                    )}
+                  </Show>
+                </div>
                 {/* The hint is for assistive tech only: the pill shows the field
                 and its controls, as the reference does. */}
                 <span class="composer__hint sr-only" id={composer.hintId}>
                   {t("chat.hint")}
                 </span>
+                <Show when={nextPromptHintVisible()}>
+                  <span class="composer__hint sr-only" id={nextPromptHintId}>
+                    {t("chat.nextPrompt.srHint")}
+                  </span>
+                </Show>
                 <Show when={modelValue()}>
                   {(value) => (
                     <ChatModelValue

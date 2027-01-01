@@ -701,6 +701,15 @@ fn every_command_variant_has_a_declared_result() {
                 result_type("chat_suggestions").expect("the map answers chat_suggestions");
                 "chat_suggestions"
             }
+            CommandCall::ChatNextPrompt(..) => {
+                result_type("chat_next_prompt").expect("the map answers chat_next_prompt");
+                "chat_next_prompt"
+            }
+            CommandCall::ChatNextPromptCancel(..) => {
+                result_type("chat_next_prompt_cancel")
+                    .expect("the map answers chat_next_prompt_cancel");
+                "chat_next_prompt_cancel"
+            }
             CommandCall::DigestSnapshot { .. } => {
                 result_type("digest_snapshot").expect("the map answers digest_snapshot");
                 "digest_snapshot"
@@ -1615,7 +1624,7 @@ fn a_bot_template_result_reads_its_recorded_wire_shape() {
 fn result_map_pins_the_command_variant_count() {
     assert_eq!(
         commands().len(),
-        238,
+        240,
         "the result map and the CommandCall variants disagree; update this pin with the next variant"
     );
 }
