@@ -1084,7 +1084,7 @@
     box-shadow: none;
   }
 
-  .chat--single .chat__head--picking .chat__pick-cancel:focus-visible {
+  .chat__head--picking .chat__pick-cancel:focus-visible {
     box-shadow: var(--focus-ring);
   }
 

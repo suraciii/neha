@@ -37,6 +37,27 @@ function rect(width: number, height: number, top: number, left: number): DOMRect
 }
 
 describe("Popover", () => {
+  it.each([
+    [160, 114],
+    [12, 50],
+  ])("places a hint above at y=%i only if it fits", async (top, expected) => {
+    const anchor = document.createElement("button");
+    document.body.append(anchor);
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      return this === anchor ? rect(40, 32, top, 100) : rect(100, 40, 0, 0);
+    });
+    render(() => (
+      <Popover anchor={anchor} placement="above-if-fits" open onClose={() => undefined}>
+        <span>Hint</span>
+      </Popover>
+    ));
+    await waitFor(() =>
+      expect(screen.getByText("Hint").parentElement?.style.top).toBe(`${expected}px`),
+    );
+  });
+
   it("flips above the anchor when the space below is tight", async () => {
     Object.defineProperty(window, "innerHeight", { configurable: true, value: 800 });
     Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 });

@@ -333,9 +333,16 @@ export default function ChatView(props: ChatViewProps) {
     );
   };
   const activeCopyFailure = () => {
-    if (ports.team.group()) return null;
     const failure = dmInteraction.copyFailure();
     if (failure === null) return null;
+    if (
+      ports.team.group() &&
+      (groupView() !== "stream" ||
+        canvasOpen() ||
+        (threadId() !== null && (compactThread() || threadWide())))
+    ) {
+      return null;
+    }
     const visibility = inlineFailureVisibility();
     return visibility?.messageId === failure.messageId && visibility.visible ? null : failure;
   };
@@ -445,6 +452,20 @@ export default function ChatView(props: ChatViewProps) {
     ({ retiring, visible, report }) => {
       if (retiring) return;
       report?.(visible);
+    },
+  );
+  // Leaving the Group main stream, opening Canvas, or opening a Thread clears
+  // Message interaction modes without moving focus.
+  createEffect(
+    () => {
+      if (!ports.team.group()) return false;
+      return groupView() !== "stream" || canvasOpen() || threadId() !== null;
+    },
+    (leftStream) => {
+      if (!leftStream) return;
+      dmInteraction.cancelPicking();
+      dmInteraction.selection.end({ restoreFocus: false });
+      dmInteraction.dismissHint();
     },
   );
   const [openedThreadFromBoard, setOpenedThreadFromBoard] = createSignal(false);
@@ -1802,11 +1823,11 @@ export default function ChatView(props: ChatViewProps) {
   };
 
   // The single Chat keeps its running-coding summary above the stream; a
-  // Group shows the same fact in its header count and each topic's live row.
+  // Group folds the count into its options menu and each topic's live row.
   let codingBarEl: HTMLDivElement | undefined;
   let lastCodingBarHeight = 0;
   createEffect(
-    () => (!ports.team.group() || !groupPhone()) && coding.hostDirectory().active.length > 0,
+    () => !ports.team.group() && coding.hostDirectory().active.length > 0,
     (visible, previous) => {
       if (visible) {
         queueMicrotask(() => {
@@ -2652,11 +2673,17 @@ export default function ChatView(props: ChatViewProps) {
             exportBusy={exportBusy()}
             messageInteraction={dmInteraction}
           />
-          <Show when={!ports.team.group()}>
-            <span class="sr-only" role="status" aria-live="polite">
-              {dmInteraction.selection.announcement()}
-            </span>
-          </Show>
+          {/* Native Copy ends selection in the same tick. Keep the live node
+              mounted before and after that change, even without a receipt. */}
+          <span
+            class="sr-only"
+            role={
+              !ports.team.group() || dmInteraction.selection.announcement() ? "status" : undefined
+            }
+            aria-live="polite"
+          >
+            {dmInteraction.selection.announcement()}
+          </span>
           <Show when={dmInteraction.receipt() || dmInteraction.selection.receipt()}>
             {(text) => (
               // The visible receipt is the visual half of one announcement: the
@@ -2688,11 +2715,7 @@ export default function ChatView(props: ChatViewProps) {
               />
             </div>
           </Show>
-          <Show
-            when={
-              (!ports.team.group() || !groupPhone()) && coding.hostDirectory().active.length > 0
-            }
-          >
+          <Show when={!ports.team.group() && coding.hostDirectory().active.length > 0}>
             <div
               class="chat__coding-bar"
               ref={(element) => {

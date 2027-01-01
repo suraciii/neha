@@ -296,6 +296,48 @@ describe("attachLongPress", () => {
     expect(after.defaultPrevented).toBe(false);
   });
 
+  it("prevents only the consumed release's compatibility mousedown from moving Sheet focus", () => {
+    install();
+    const scrim = document.createElement("div");
+    document.body.append(scrim);
+    const mouseDown = (clientX = 20, button = 0) =>
+      scrim.dispatchEvent(
+        new MouseEvent("mousedown", {
+          bubbles: true,
+          cancelable: true,
+          clientX,
+          clientY: 20,
+          button,
+        }),
+      );
+
+    down();
+    advance(450);
+    expect(mouseDown()).toBe(true); // The finger is still down.
+    up();
+    expect(mouseDown(80)).toBe(true);
+    expect(mouseDown(20, 2)).toBe(true);
+    expect(mouseDown(21)).toBe(false);
+    expect(scrim.dispatchEvent(clickEvent({ detail: 0, clientX: 0, clientY: 0 }))).toBe(true);
+    expect(scrim.dispatchEvent(clickEvent())).toBe(false);
+
+    // A fresh touch or physical mouse press starts a separate interaction,
+    // even at the same point and within the trailing event window.
+    down({ pointerId: 2 });
+    up({ pointerId: 2 });
+    expect(mouseDown()).toBe(true);
+    down();
+    advance(450);
+    up();
+    down({ pointerType: "mouse" });
+    expect(mouseDown()).toBe(true);
+    down();
+    advance(450);
+    up();
+    advance(650);
+    expect(mouseDown()).toBe(true);
+  });
+
   it("prevents the claimed context menu and only intercepts the release's trailing click", () => {
     install();
     down({ clientX: 30, clientY: 30 });

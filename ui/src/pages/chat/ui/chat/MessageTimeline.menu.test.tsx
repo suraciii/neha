@@ -1,5 +1,5 @@
 import { cleanup, fireEvent, render, waitFor, within } from "@solidjs/testing-library";
-import { createRoot, flush } from "solid-js";
+import { createRoot, createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type {
   Account,
@@ -23,12 +23,13 @@ import { closeShortcutLayer } from "@/shared/lib/interaction";
 import { speakText, stopSpeak, stopVoiceSession } from "@/shared/voice";
 import { stubClipboard, stubMatchMedia } from "@/test/browserEnv";
 import { accountOf, botOf, chatOf, commandsOf, fileOf, messageOf, pageOf } from "@/test/builders";
-import { domRect } from "@/test/readingLayout";
+import { domRect, installStreamLayout } from "@/test/readingLayout";
 import {
   type ChatFlatProps,
   chatPortsFromFlat,
   messageTimelineActionsFromFlat,
   messageTimelineViewFromFlat,
+  rootSummaries,
 } from "./chatPorts.testkit";
 import { ChatViewProvider } from "./context";
 import { createDmInteraction, type DmInteractionController } from "./dmInteraction";
@@ -74,6 +75,25 @@ function botMessage(id: string, text: string, overrides: Partial<Message> = {}):
   return messageOf({ id, author: { kind: "bot", id: "b1" }, text, seq: id, ...overrides });
 }
 
+function threadTask(thread: string, title: string): TaskView {
+  return {
+    task: `tk-${thread}`,
+    group: "g1",
+    root_message: thread,
+    thread,
+    title,
+    owner: "u1",
+    assignee: "b1",
+    tags: [],
+    needs: [],
+    state: "in_progress",
+    active_run: null,
+    claimed_by: "b1",
+    created: "2026-01-01T09:00:00.000Z",
+    changed_seq: "1",
+  };
+}
+
 function failedActivity(run: string, error: string, errorCode: string | null = null): RunActivity {
   return {
     run,
@@ -106,6 +126,7 @@ interface TimelineOptions {
   mobile?: boolean;
   hideReply?: boolean;
   account?: Account;
+  bots?: ReturnType<typeof botOf>[];
   commands?: Commands;
   files?: Record<string, FileSummary>;
   tasks?: TaskView[];
@@ -113,9 +134,13 @@ interface TimelineOptions {
   onReply?: (message: Message) => void;
   onPromoteTask?: (message: Message) => void;
   onOpenRun?: ChatFlatProps["onOpenRun"];
+  onCreatedBot?: ChatFlatProps["onCreatedBot"];
   onOpenThread?: MessageTimelineActions["onOpenThread"];
   onSend?: ChatFlatProps["onSend"];
   unreadThreads?: ChatFlatProps["unreadThreads"];
+  threadDrafts?: ChatFlatProps["threadDrafts"];
+  activeThread?: MessageTimelineView["activeThread"];
+  waitingThreadIds?: MessageTimelineView["waitingThreadIds"];
   busy?: boolean;
   background?: ChatFlatProps["background"];
   connectionUncertain?: boolean;
@@ -132,7 +157,8 @@ interface TimelineOptions {
   credentials?: VaultRequest[];
   approvalSeqs?: Record<string, string>;
   credentialSeqs?: Record<string, string>;
-  threadSummaries?: ThreadSummary[];
+  threadSummaries?: ThreadSummary[] | (() => ThreadSummary[]);
+  codingAction?: MessageTimelineView["codingAction"];
   codingThread?: MessageTimelineView["codingThread"];
   questions?: Record<string, QuestionView>;
   groupApprovals?: ChatFlatProps["groupApprovals"];
@@ -155,10 +181,9 @@ function renderTimeline(options: TimelineOptions) {
       : options.primary === undefined
         ? bot
         : { ...bot, primary: options.primary };
-    const bots = [bot];
+    const bots = options.bots ?? [bot];
     const users = [{ id: "u1", display_name: "Ada" }] as unknown as User[];
     const commands = options.commands ?? commandsWith();
-    const messages = options.messages;
     const approvals = options.approvals ?? [];
     const credentials = options.credentials ?? [];
     const approvalSeqs = options.approvalSeqs ?? {};
@@ -199,7 +224,9 @@ function renderTimeline(options: TimelineOptions) {
         conversationId,
         conversationLoaded,
         group: grouped,
-        messages,
+        get messages() {
+          return options.messages;
+        },
         status: options.status ?? ("idle" as const),
         focus: null,
         focusMessage: null,
@@ -223,7 +250,9 @@ function renderTimeline(options: TimelineOptions) {
       chat: chatValue,
       group: grouped,
       bots,
-      messages,
+      get messages() {
+        return options.messages;
+      },
       files: options.files ?? {},
       approvals,
       approvalSeqs,
@@ -276,10 +305,19 @@ function renderTimeline(options: TimelineOptions) {
       onReply: options.onReply ?? (() => {}),
       onPromoteTask: options.onPromoteTask,
       onOpenRun: options.onOpenRun,
+      onCreatedBot: options.onCreatedBot,
       mobile: options.mobile,
       onOpenThread: options.onOpenThread,
-      threadSummaries: options.threadSummaries,
+      get threadSummaries() {
+        return typeof options.threadSummaries === "function"
+          ? options.threadSummaries()
+          : options.threadSummaries;
+      },
       unreadThreads: options.unreadThreads,
+      threadDrafts: options.threadDrafts,
+      activeThread: options.activeThread,
+      waitingThreadIds: options.waitingThreadIds,
+      codingAction: options.codingAction,
       codingThread: options.codingThread,
       onOpenChannels: options.onOpenChannels,
       onSuggest: options.onSuggest,
@@ -782,6 +820,9 @@ describe("Message bubble context menu", () => {
         'article[data-message="g-u1"]',
       );
       const turnCopy = within(groupArticle).getByRole("button", { name: "Copy message" });
+      element<HTMLElement>(groupView.container, "[data-chat-stream]").getBoundingClientRect = () =>
+        domRect(0, 700, 600);
+      turnCopy.getBoundingClientRect = () => domRect(200, 28, 28);
       rightClick(bubble(groupView.container, "g-u1"));
       await waitFor(() => expect(menuFor("g-u1")).toBeTruthy());
       expect(menuLabels()).toEqual(["Reply to Ada", "Track as Task", "Copy message"]);
@@ -862,6 +903,9 @@ describe("Message bubble context menu", () => {
         'article[data-message="g-bot"]',
       );
       const groupCopy = within(groupArticle).getByRole("button", { name: "Copy message" });
+      element<HTMLElement>(groupView.container, "[data-chat-stream]").getBoundingClientRect = () =>
+        domRect(0, 700, 600);
+      groupCopy.getBoundingClientRect = () => domRect(200, 28, 28);
       rightClick(bubble(groupView.container, "g-bot"));
       await waitFor(() => expect(menuFor("g-bot")).toBeTruthy());
       expect(menuLabels()).toContain("Copy Markdown");
@@ -1043,7 +1087,7 @@ describe("Message bubble context menu", () => {
     await waitFor(() => expect(menuFor("r-user")).toBeNull());
   });
 
-  it("opens the bottom action sheet on a phone Group main-stream tap", async () => {
+  it("opens the Group Sheet on a phone long press and keeps a light tap inert", async () => {
     stubMatchMedia({ width: 390 });
     const onReply = vi.fn();
     const onPromoteTask = vi.fn();
@@ -1061,20 +1105,42 @@ describe("Message bubble context menu", () => {
     expect(document.querySelector("[data-message-menu]")).toBeNull();
 
     flush(() => fireEvent.click(target));
+    expect(document.querySelector("[data-message-menu]")).toBeNull();
+
+    vi.useFakeTimers();
+    const paragraph = target.querySelector<HTMLElement>("p")!;
+    pointTouch(paragraph, "pointerdown");
+    vi.advanceTimersByTime(449);
+    flush();
+    expect(menuFor("t-fresh")).toBeNull();
+    vi.advanceTimersByTime(1);
+    flush();
+    vi.useRealTimers();
     const sheet = await waitFor(() => {
       const found = menuFor("t-fresh");
-      if (!found) throw new Error("no phone bubble action sheet");
+      if (!found) throw new Error("no phone Group action sheet");
       return found;
     });
-    expect(sheet.className).toContain("message-sheet");
-    expect(menuLabels()).toEqual(["Reply to Ada", "Track as Task", "Copy message"]);
+    expect(sheet.className).toContain("message-sheet--dm");
+    expect(sheet.querySelector("b")?.textContent).toBe("You");
+    expect(sheet.querySelector("time")?.textContent).toMatch(/\d{2}:\d{2}/);
+    expect(within(sheet).getByText("Fresh topic")).toBeTruthy();
+    expect(menuLabels()).toEqual(["Reply", "Copy", "Select text"]);
 
     flush(() => fireEvent.click(document.querySelector('[data-message-menu-action="reply"]')!));
     expect(onReply).toHaveBeenCalledWith(expect.objectContaining({ id: "t-fresh" }));
     await waitFor(() => expect(menuFor("t-fresh")).toBeNull());
 
-    flush(() => fireEvent.click(target));
+    vi.useFakeTimers();
+    pointTouch(paragraph, "pointerdown");
+    vi.advanceTimersByTime(450);
+    flush();
+    vi.useRealTimers();
     await waitFor(() => expect(menuFor("t-fresh")).toBeTruthy());
+    flush(() => fireEvent.click(document.querySelector('[data-message-menu-submenu="more"]')!));
+    await waitFor(() =>
+      expect(document.querySelector('[data-message-menu-action="promote"]')).toBeTruthy(),
+    );
     flush(() => fireEvent.click(document.querySelector('[data-message-menu-action="promote"]')!));
     expect(onPromoteTask).toHaveBeenCalledWith(expect.objectContaining({ id: "t-fresh" }));
   });
@@ -2831,25 +2897,6 @@ describe("Group main-stream approval Thread attribution", () => {
     };
   }
 
-  function threadTask(thread: string, title: string): TaskView {
-    return {
-      task: `tk-${thread}`,
-      group: "g1",
-      root_message: thread,
-      thread,
-      title,
-      owner: "u1",
-      assignee: "b1",
-      tags: [],
-      needs: [],
-      state: "in_progress",
-      active_run: null,
-      claimed_by: "b1",
-      created: "2026-01-01T09:00:00.000Z",
-      changed_seq: "1",
-    };
-  }
-
   it("names a bound Task on the Group stream card and opens that Thread focused", async () => {
     const onOpenThread = vi.fn();
     const card = groupApproval({ approval: "a-thread", thread: "t1" });
@@ -3925,6 +3972,850 @@ describe("One-to-one reading actions, long press, and the Sheet", () => {
   });
 });
 
+describe("Group reading, byline actions, continuation, and touch Sheet", () => {
+  const runSummary = {
+    run: "r1",
+    action_count: 2,
+    has_details: true,
+  } as unknown as RunSummary;
+
+  function at(hour: number, minute: number, second = 0): string {
+    return new Date(2026, 0, 1, hour, minute, second).toISOString();
+  }
+
+  function shortTurn(n: number, overrides: Partial<Message> = {}): Message {
+    return botMessage(`g${n}`, `Line ${n}.`, {
+      chat: group.id,
+      thread_id: `g${n}`,
+      seq: String(n),
+      at: at(9, n - 1),
+      ...overrides,
+    });
+  }
+
+  it("continues same-author short turns, keeps independent actions, and moves process into More", async () => {
+    const writeText = clipboard();
+    const onReply = vi.fn();
+    const onOpenRun = vi.fn();
+    const messages = [
+      shortTurn(1, { text: "First short line." }),
+      shortTurn(2, { text: "Second short line." }),
+      shortTurn(3, { run: "r1", run_summary: runSummary }),
+      userMessage("g4", "Ada says hi.", { chat: "g1", thread_id: "g4", seq: "4", at: at(9, 3) }),
+    ];
+    const [summaries, setSummaries] = createSignal<ThreadSummary[]>([]);
+    const view = renderTimeline({
+      group,
+      commands: commandsWith(true),
+      onReply,
+      onOpenRun,
+      messages,
+      threadSummaries: summaries,
+    });
+    await waitFor(() =>
+      expect(view.container.querySelectorAll("article[data-message]")).toHaveLength(4),
+    );
+    const first = element<HTMLElement>(view.container, 'article[data-message="g1"]');
+    const second = element<HTMLElement>(view.container, 'article[data-message="g2"]');
+    const third = element<HTMLElement>(view.container, 'article[data-message="g3"]');
+    const fourth = element<HTMLElement>(view.container, 'article[data-message="g4"]');
+
+    // The first turn owns the byline; the continuation puts one ⋯ in the empty
+    // avatar track and keeps its own content.
+    expect(within(first).getByText("Scout", { selector: "span[aria-hidden='true']" })).toBeTruthy();
+    expect(
+      within(second).queryByText("Scout", { selector: "span[aria-hidden='true']" }),
+    ).toBeNull();
+    expect(second.parentElement?.classList.contains("chat-row--continued")).toBe(true);
+    expect(second.textContent).toContain("Second short line.");
+    const continued = within(second).getByRole("button", {
+      name: /Scout, 09:01, message actions/,
+    });
+    expect(continued.getAttribute("aria-haspopup")).toBe("menu");
+    flush(() => setSummaries(rootSummaries(messages)));
+    expect(within(second).getByRole("button", { name: /Scout, 09:01, message actions/ })).toBe(
+      continued,
+    );
+    expect(within(second).queryByRole("button", { name: "Reply to Scout" })).toBeNull();
+    expect(view.queryByRole("button", { name: /Open Thread:/ })).toBeNull();
+
+    // The continuation menu names its author and send time and exposes the
+    // message's complete action set; Copy and Reply act on the continuation,
+    // not on the first turn.
+    flush(() => fireEvent.click(continued));
+    await waitFor(() => expect(menuFor("g2")).toBeTruthy());
+    expect(
+      menuFor("g2")?.querySelector('[data-message-menu-context="true"]')?.textContent,
+    ).toContain("Scout");
+    expect(menuFor("g2")?.querySelector("time")?.textContent).toBe("09:01");
+    expect(menuLabels()).toEqual([
+      "Reply to Scout",
+      "Track as Task",
+      "Copy message",
+      "Copy Markdown",
+      "Read aloud",
+    ]);
+    flush(() => fireEvent.click(document.querySelector('[data-message-menu-action="copy"]')!));
+    await waitFor(() => expect(writeText).toHaveBeenLastCalledWith("Second short line."));
+    await waitFor(() => expect(menuFor("g2")).toBeNull());
+    flush(() => fireEvent.click(continued));
+    await waitFor(() => expect(menuFor("g2")).toBeTruthy());
+    flush(() => fireEvent.click(document.querySelector('[data-message-menu-action="reply"]')!));
+    expect(onReply).toHaveBeenCalledWith(expect.objectContaining({ id: "g2" }));
+    await waitFor(() => expect(menuFor("g2")).toBeNull());
+
+    // A message with a process summary has reply, copy, read-aloud, and More;
+    // View process is a More item, never a standalone byline text key.
+    const byline = within(third).getByRole("button", { name: "Reply to Scout" })
+      .parentElement as HTMLElement;
+    expect(within(byline).getByRole("button", { name: "Reply to Scout" })).toBeTruthy();
+    expect(within(byline).getByRole("button", { name: "Copy message" })).toBeTruthy();
+    expect(within(byline).getByRole("button", { name: "Read aloud" })).toBeTruthy();
+    expect(within(byline).queryByRole("button", { name: /View process/ })).toBeNull();
+    const more = within(byline).getByRole("button", { name: "Message actions" });
+    flush(() => fireEvent.click(more));
+    await waitFor(() => expect(menuFor("g3")).toBeTruthy());
+    expect(menuLabels()).toEqual(["Track as Task", "Copy Markdown", "View process · 2 actions"]);
+    expect(third.getAttribute("data-hold")).toBe("true");
+    flush(() => fireEvent.click(document.querySelector('[data-message-menu-action="process"]')!));
+    expect(onOpenRun).toHaveBeenCalledTimes(1);
+    expect(onOpenRun.mock.calls[0]?.[0]).toBe("r1");
+    expect(onOpenRun.mock.calls[0]?.[1]).toBe(more);
+
+    // A human turn keeps Reply, Track, and Copy direct and has no More key.
+    const humanByline = within(fourth).getByRole("button", { name: "Reply to Ada" })
+      .parentElement as HTMLElement;
+    expect(within(humanByline).getByRole("button", { name: "Reply to Ada" })).toBeTruthy();
+    expect(within(humanByline).getByRole("button", { name: "Track as Task" })).toBeTruthy();
+    expect(within(humanByline).getByRole("button", { name: "Copy message" })).toBeTruthy();
+    expect(within(humanByline).queryByRole("button", { name: "Message actions" })).toBeNull();
+  });
+
+  it("reopens a run on author, time, length, block Markdown and cards", async () => {
+    const long = "好".repeat(121);
+    const view = renderTimeline({
+      group,
+      messages: [
+        botMessage("b1", "短句一", { chat: "g1", seq: "1", at: at(9, 0) }),
+        botMessage("b2", "短句二", { chat: "g1", seq: "2", at: at(9, 1) }),
+        botMessage("b3", "五分钟后。", { chat: "g1", seq: "3", at: at(9, 6) }),
+        botMessage("b4", long, { chat: "g1", seq: "4", at: at(9, 7) }),
+        botMessage("b5", "- 列表项", { chat: "g1", seq: "5", at: at(9, 8) }),
+        userMessage("u1", "Ada 接话。", { chat: "g1", seq: "6", at: at(9, 9) }),
+        userMessage("u2", "Ada 续句。", { chat: "g1", seq: "7", at: at(9, 10) }),
+        userMessage("u3", "带卡。", {
+          chat: "g1",
+          seq: "8",
+          at: at(9, 11),
+          card: { kind: "view", title: "Card" } as unknown as Message["card"],
+        }),
+      ],
+    });
+    await waitFor(() =>
+      expect(view.container.querySelectorAll("article[data-message]")).toHaveLength(8),
+    );
+    const continued = (id: string) => {
+      const article = view.container.querySelector<HTMLElement>(`article[data-message="${id}"]`);
+      return article?.parentElement?.classList.contains("chat-row--continued") === true;
+    };
+    expect(continued("b2")).toBe(true);
+    expect(continued("b3")).toBe(false);
+    expect(continued("b4")).toBe(false);
+    expect(continued("b5")).toBe(false);
+    expect(continued("u1")).toBe(false);
+    expect(continued("u2")).toBe(true);
+    expect(continued("u3")).toBe(false);
+  });
+
+  const boundaries: {
+    fact: string;
+    options?: Partial<TimelineOptions>;
+    status?: ChatStatus;
+    topic: boolean;
+  }[] = [
+    { fact: "running", status: "working", topic: true },
+    { fact: "failed", status: "failed", topic: true },
+    { fact: "waiting", options: { waitingThreadIds: new Set(["g2"]) }, topic: true },
+    { fact: "draft", options: { threadDrafts: { g2: "Unsent reply" } }, topic: true },
+    { fact: "open", options: { activeThread: "g2" }, topic: false },
+    { fact: "bound Task", options: { tasks: [threadTask("g2", "Ship it")] }, topic: false },
+    {
+      fact: "live coding",
+      options: { codingThread: (id) => (id === "g2" ? { running: 1, bot: bot.id } : null) },
+      topic: true,
+    },
+    {
+      fact: "unread reply ahead of the list refresh",
+      options: {
+        unreadThreads: {
+          g2: {
+            thread: "g2",
+            root_preview: "Line 2.",
+            reply_count: 1,
+            read_seq: "2",
+            latest_seq: "5",
+            latest_at: at(9, 5),
+            latest_author: { kind: "user", id: "u1" },
+            latest_preview: "New reply",
+            latest_file: false,
+            latest_card: false,
+            has_mention: false,
+          },
+        },
+      },
+      topic: true,
+    },
+  ];
+
+  it.each(boundaries)(
+    "opens both seams around a $fact root, not the next idle root",
+    ({ options, status, topic }) => {
+      const messages = [shortTurn(1), shortTurn(2), shortTurn(3), shortTurn(4)];
+      const threadSummaries = rootSummaries(messages).map((summary) =>
+        status && summary.thread.id === "g2" ? { ...summary, status } : summary,
+      );
+      const view = renderTimeline({ group, messages, threadSummaries, ...options });
+      const second = within(element<HTMLElement>(view.container, 'article[data-message="g2"]'));
+      const third = within(element<HTMLElement>(view.container, 'article[data-message="g3"]'));
+      expect(second.getByRole("button", { name: "Reply to Scout" })).toBeTruthy();
+      expect(Boolean(second.queryByRole("button", { name: /Open Thread: Line 2/ }))).toBe(topic);
+      expect(third.getByRole("button", { name: "Reply to Scout" })).toBeTruthy();
+      expect(view.getByRole("button", { name: /Scout, 09:03, message actions/ })).toBeTruthy();
+    },
+  );
+
+  it("keeps a created Bot result independent even without readable process details", () => {
+    const messages = [
+      shortTurn(1),
+      shortTurn(2, {
+        run: "r1",
+        run_summary: {
+          ...runSummary,
+          has_details: false,
+          created_bots: [{ bot: "b2", instructions_failed: false }],
+        },
+      }),
+      shortTurn(3),
+    ];
+    const view = renderTimeline({
+      group,
+      messages,
+      bots: [bot, botOf({ id: "b2", name: "Researcher", chat: "h2" })],
+      onCreatedBot: vi.fn(),
+      onOpenRun: vi.fn(),
+    });
+    expect(view.getByRole("button", { name: /Researcher/ })).toBeTruthy();
+    expect(view.getAllByRole("button", { name: "Reply to Scout" })).toHaveLength(3);
+  });
+
+  it("keeps a truncated Bot reply with its own prose and recovery action independent", () => {
+    const raw = "I could not answer: the Provider cut the reply at its output limit";
+    const view = renderTimeline({
+      group,
+      messages: [shortTurn(1), shortTurn(2, { run: "r1", text: "Kept prose" })],
+      activities: [failedActivity("r1", raw, "truncated")],
+    });
+    const second = within(element<HTMLElement>(view.container, 'article[data-message="g2"]'));
+    expect(second.getByText("Kept prose")).toBeTruthy();
+    expect(second.getByRole("button", { name: t("chat.failure.continue") })).toBeTruthy();
+    expect(second.getByRole("button", { name: "Reply to Scout" })).toBeTruthy();
+  });
+
+  it("only breaks after the compacted turn and ignores ended coding conversations", () => {
+    const view = renderTimeline({
+      group,
+      messages: [shortTurn(1), shortTurn(2, { compacted: true }), shortTurn(3), shortTurn(4)],
+      codingThread: (id) => (id === "g4" ? { running: 0, bot: bot.id } : null),
+      codingAction: (message) =>
+        message.id === "g4"
+          ? { ariaLabel: "Open coding conversation", onSelect: () => {}, status: "ended" }
+          : null,
+    });
+    expect(view.getByRole("button", { name: /Scout, 09:01, message actions/ })).toBeTruthy();
+    const third = within(element<HTMLElement>(view.container, 'article[data-message="g3"]'));
+    expect(third.getByRole("button", { name: "Reply to Scout" })).toBeTruthy();
+    expect(view.getByRole("button", { name: /Scout, 09:03, message actions/ })).toBeTruthy();
+  });
+
+  it("closes a byline menu and returns focus to the same turn's continuation control when a run merges", async () => {
+    const messages = [shortTurn(1), shortTurn(2)];
+    const [summaries, setSummaries] = createSignal(rootSummaries(messages, "g2"));
+    const view = renderTimeline({ group, messages, threadSummaries: summaries });
+    const second = element<HTMLElement>(view.container, 'article[data-message="g2"]');
+    expect(second.parentElement?.classList.contains("chat-row--continued")).toBe(false);
+    const more = within(second).getByRole("button", { name: "Message actions" });
+    more.focus();
+    // Native Enter activation delivers a click with no pointer detail.
+    flush(() => fireEvent.click(more, { detail: 0 }));
+    const item = await within(document.body).findByRole("menuitem", { name: "Track as Task" });
+    await waitFor(() => expect(document.activeElement).toBe(item));
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
+    try {
+      flush(() => setSummaries(rootSummaries(messages)));
+      await waitFor(() => expect(menuFor("g2")).toBeNull());
+      expect(element(view.container, 'article[data-message="g2"]')).toBe(second);
+      expect(second.parentElement?.classList.contains("chat-row--continued")).toBe(true);
+      const continued = within(second).getByRole("button", {
+        name: /Scout, 09:01, message actions/,
+      });
+      await waitFor(() => expect(document.activeElement).toBe(continued));
+      expect(focus.mock.calls[focus.mock.contexts.lastIndexOf(continued)]?.[0]?.preventScroll).toBe(
+        true,
+      );
+      flush(() => fireEvent.keyDown(continued, { key: "Escape" }));
+      expect(document.activeElement).toBe(continued);
+    } finally {
+      focus.mockRestore();
+    }
+  });
+
+  it("keeps a fine-pointer touch Sheet open and re-anchors it to the same turn when a run splits", async () => {
+    const messages = [shortTurn(1), shortTurn(2)];
+    const [summaries, setSummaries] = createSignal(rootSummaries(messages));
+    const view = renderTimeline({ group, messages, threadSummaries: summaries });
+    const second = element<HTMLElement>(view.container, 'article[data-message="g2"]');
+    const oldTrigger = within(second).getByRole("button", {
+      name: /Scout, 09:01, message actions/,
+    });
+    const paragraph = element<HTMLElement>(bubble(view.container, "g2"), "p");
+    vi.useFakeTimers();
+    pointTouch(paragraph, "pointerdown");
+    vi.advanceTimersByTime(450);
+    flush();
+    vi.useRealTimers();
+    const sheet = await waitFor(() => {
+      const found = menuFor("g2");
+      if (!found) throw new Error("no continuation Sheet");
+      return found;
+    });
+    expect(sheet.classList.contains("message-sheet--dm")).toBe(true);
+    await waitFor(() => expect(document.activeElement?.getAttribute("role")).toBe("menuitem"));
+    const copy = within(sheet).getByRole("menuitem", { name: "Copy" });
+    copy.focus();
+    expect(document.activeElement).toBe(copy);
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
+    try {
+      flush(() => setSummaries(rootSummaries(messages, "g2")));
+      await waitFor(() =>
+        expect(within(second).getByRole("button", { name: "Reply to Scout" })).toBeTruthy(),
+      );
+      await Promise.resolve();
+      expect(oldTrigger.isConnected).toBe(false);
+      expect(menuFor("g2")).toBe(sheet);
+      expect(document.activeElement).toBe(copy);
+      expect(focus).not.toHaveBeenCalled();
+      const nextTrigger = within(second).getByRole("button", { name: "Message actions" });
+      expect(closeShortcutLayer()).toBe(true);
+      await waitFor(() => expect(menuFor("g2")).toBeNull());
+      await waitFor(() => expect(document.activeElement).toBe(nextTrigger));
+    } finally {
+      focus.mockRestore();
+    }
+  });
+
+  it("closes a keyboard-opened continuation menu and returns focus to the same turn when a reply arrives", async () => {
+    const messages = [shortTurn(1), shortTurn(2)];
+    const [summaries, setSummaries] = createSignal(rootSummaries(messages));
+    const view = renderTimeline({ group, messages, threadSummaries: summaries });
+    const second = element<HTMLElement>(view.container, 'article[data-message="g2"]');
+    const trigger = within(second).getByRole("button", { name: /Scout, 09:01, message actions/ });
+    trigger.focus();
+    // Native Enter activation delivers a click with no pointer detail.
+    flush(() => fireEvent.click(trigger, { detail: 0 }));
+    const item = await within(document.body).findByRole("menuitem", { name: "Reply to Scout" });
+    await waitFor(() => expect(document.activeElement).toBe(item));
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
+    try {
+      flush(() => setSummaries(rootSummaries(messages, "g2")));
+      await waitFor(() => expect(menuFor("g2")).toBeNull());
+      expect(element(view.container, 'article[data-message="g2"]')).toBe(second);
+      expect(
+        within(second).getByText("Scout", { selector: "span[aria-hidden='true']" }),
+      ).toBeTruthy();
+      expect(trigger.isConnected).toBe(false);
+      expect(
+        within(second).getByRole("button", { name: /1 reply.*Open Thread: Line 2/ }),
+      ).toBeTruthy();
+      const reply = within(second).getByRole("button", { name: "Reply to Scout" });
+      await waitFor(() => expect(document.activeElement).toBe(reply));
+      expect(focus.mock.calls[focus.mock.contexts.lastIndexOf(reply)]?.[0]?.preventScroll).toBe(
+        true,
+      );
+      flush(() => fireEvent.keyDown(reply, { key: "Escape" }));
+      expect(document.activeElement).toBe(reply);
+    } finally {
+      focus.mockRestore();
+    }
+  });
+
+  it("anchors two staggered splits after async page loads without a reader scroll", async () => {
+    vi.useFakeTimers();
+    const [messages, setMessages] = createSignal<Message[]>([]);
+    const [replied, setReplied] = createSignal<string[]>([]);
+    const view = renderTimeline({
+      group,
+      get messages() {
+        return messages();
+      },
+      threadSummaries: () => rootSummaries(messages(), ...replied()),
+    });
+    const stream = element<HTMLElement>(view.container, "[data-chat-stream]");
+    await Promise.resolve();
+    flush(() => setMessages([shortTurn(3), shortTurn(4)]));
+    await Promise.resolve();
+    const third = element<HTMLElement>(stream, 'article[data-message="g3"]');
+    flush(() => setMessages((page) => [shortTurn(1), shortTurn(2), ...page]));
+    expect(within(third).getByRole("button", { name: "Reply to Scout" })).toBeTruthy();
+    expect(view.getByRole("button", { name: /Scout, 09:01, message actions/ })).toBeTruthy();
+    expect(view.getByRole("button", { name: /Scout, 09:03, message actions/ })).toBeTruthy();
+
+    // jsdom has no layout. Model the visible bubbles before the next paint,
+    // then let the rest of the history extend below the viewport.
+    const layout = {
+      scrollTop: 0,
+      scrollHeight: 0,
+      clientHeight: 420,
+      tops: { g1: 40, g2: 84, g3: 180, g4: 224 },
+    };
+    installStreamLayout(stream, layout);
+    for (const id of Object.keys(layout.tops)) {
+      const article = element<HTMLElement>(stream, `article[data-message="${id}"]`);
+      bubble(stream, id).getBoundingClientRect = article.getBoundingClientRect;
+    }
+    await Promise.resolve();
+    layout.scrollHeight = 1200;
+    const top = (id: string) => bubble(stream, id).getBoundingClientRect().top;
+    const before = top("g2");
+    flush(() => setReplied(["g2"]));
+    // New byline + seam adds 52 above the bubble; the new topic adds
+    // another 40 below it, moving the second page relative to the first.
+    layout.tops.g2 += 52;
+    layout.tops.g3 += 92;
+    layout.tops.g4 += 92;
+    vi.advanceTimersToNextFrame();
+    vi.advanceTimersToNextFrame();
+    expect(top("g2")).toBe(before);
+    const next = top("g4");
+    expect(next).toBe(264);
+
+    // The second split must use the newly settled top, not the old 224.
+    flush(() => setReplied(["g2", "g4"]));
+    layout.tops.g4 += 52;
+    vi.advanceTimersToNextFrame();
+    vi.advanceTimersToNextFrame();
+    expect(top("g4")).toBe(next);
+    expect(view.getAllByRole("button", { name: /1 reply.*Open Thread:/ })).toHaveLength(2);
+  });
+
+  it("folds a reading column under 470px to Reply and More, with the remaining actions in the menu", async () => {
+    let resizeCallback: ResizeObserverCallback | undefined;
+    const original = globalThis.ResizeObserver;
+    class TestResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        resizeCallback = callback;
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    }
+    vi.stubGlobal("ResizeObserver", TestResizeObserver);
+    try {
+      const view = renderTimeline({
+        group,
+        commands: commandsWith(true),
+        onOpenRun: vi.fn(),
+        messages: [
+          botMessage("g1", "Narrow column Bot.", {
+            chat: "g1",
+            seq: "1",
+            at: at(9, 0),
+            run: "r1",
+            run_summary: runSummary,
+          }),
+          userMessage("g2", "Narrow column human.", { chat: "g1", seq: "2", at: at(9, 1) }),
+        ],
+      });
+      await waitFor(() =>
+        expect(view.container.querySelectorAll("article[data-message]")).toHaveLength(2),
+      );
+      await waitFor(() => expect(resizeCallback).toBeTruthy());
+      const stream = element<HTMLElement>(view.container, "[data-chat-stream]");
+      flush(() =>
+        resizeCallback?.(
+          [
+            {
+              contentRect: { width: 460 } as DOMRectReadOnly,
+              target: stream,
+            } as unknown as ResizeObserverEntry,
+          ],
+          {} as ResizeObserver,
+        ),
+      );
+      await waitFor(() =>
+        expect(view.container.querySelector('[data-narrow="true"]')).toBeTruthy(),
+      );
+      const botByline = element<HTMLElement>(
+        element<HTMLElement>(view.container, 'article[data-message="g1"]'),
+        "[data-narrow]",
+      );
+      expect(
+        within(botByline)
+          .getAllByRole("button")
+          .map((button) => button.getAttribute("aria-label")),
+      ).toEqual(["Reply to Scout", "Message actions"]);
+      const botMore = within(botByline).getByRole("button", { name: "Message actions" });
+      flush(() => fireEvent.click(botMore));
+      await waitFor(() => expect(menuFor("g1")).toBeTruthy());
+      expect(menuLabels()).toEqual([
+        "Track as Task",
+        "Copy message",
+        "Copy Markdown",
+        "Read aloud",
+        "View process · 2 actions",
+      ]);
+      expect(closeShortcutLayer()).toBe(true);
+      await waitFor(() => expect(menuFor("g1")).toBeNull());
+
+      const humanByline = element<HTMLElement>(
+        element<HTMLElement>(view.container, 'article[data-message="g2"]'),
+        "[data-narrow]",
+      );
+      expect(
+        within(humanByline)
+          .getAllByRole("button")
+          .map((button) => button.getAttribute("aria-label")),
+      ).toEqual(["Reply to Ada", "Message actions"]);
+      const humanMore = within(humanByline).getByRole("button", { name: "Message actions" });
+      flush(() => fireEvent.click(humanMore));
+      await waitFor(() => expect(menuFor("g2")).toBeTruthy());
+      expect(menuLabels()).toEqual(["Track as Task", "Copy message"]);
+      expect(closeShortcutLayer()).toBe(true);
+    } finally {
+      if (original === undefined) Reflect.deleteProperty(globalThis, "ResizeObserver");
+      else vi.stubGlobal("ResizeObserver", original);
+    }
+  });
+
+  it("opens the same Group Sheet from a phone long press, with the Bot's full quick and More sets", async () => {
+    stubMatchMedia({ width: 390 });
+    const onOpenRun = vi.fn();
+    const view = renderTimeline({
+      group,
+      commands: commandsWith(true),
+      onOpenRun,
+      messages: [
+        botMessage("g1", "Press and hold this paragraph.", {
+          chat: "g1",
+          seq: "1",
+          at: at(9, 22),
+          run: "r1",
+          run_summary: runSummary,
+        }),
+      ],
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector('article[data-message="g1"] p')).toBeTruthy(),
+    );
+    const article = element<HTMLElement>(view.container, 'article[data-message="g1"]');
+    const bubbleEl = bubble(view.container, "g1");
+    // Old phone group chrome is gone; the article keeps one 44px keyboard/AT
+    // trigger named with author, time, and excerpt.
+    expect(within(article).queryByRole("button", { name: "Reply to Scout" })).toBeNull();
+    expect(within(article).getAllByRole("button", { name: /message actions:/i })).toHaveLength(1);
+    const trigger = within(article).getByRole("button", {
+      name: "Scout, 09:22, message actions: Press and hold this paragraph.",
+    });
+    expect(trigger.classList.contains("chat__message-trigger")).toBe(true);
+    expect(trigger.getAttribute("aria-haspopup")).toBe("menu");
+
+    const paragraph = element<HTMLElement>(article, "p");
+    vi.useFakeTimers();
+    // A fast tap does not open the old tap sheet.
+    pointTouch(paragraph, "pointerdown");
+    vi.advanceTimersByTime(100);
+    pointTouch(paragraph, "pointerup");
+    flush();
+    expect(menuFor("g1")).toBeNull();
+    // Drift exactly 8px still opens; 9px cancels even if the finger returns.
+    pointTouch(paragraph, "pointerdown", { clientX: 20, clientY: 20 });
+    pointTouch(paragraph, "pointermove", { clientX: 28, clientY: 20 });
+    vi.advanceTimersByTime(450);
+    flush();
+    expect(menuFor("g1")).toBeTruthy();
+    expect(bubbleEl.hasAttribute("data-holding")).toBe(false);
+    expect(closeShortcutLayer()).toBe(true);
+    flush();
+    expect(menuFor("g1")).toBeNull();
+    expect(document.activeElement).toBe(trigger);
+
+    pointTouch(paragraph, "pointerdown", { clientX: 20, clientY: 20 });
+    pointTouch(paragraph, "pointermove", { clientX: 29, clientY: 20 });
+    pointTouch(paragraph, "pointermove", { clientX: 20, clientY: 20 });
+    vi.advanceTimersByTime(500);
+    flush();
+    expect(menuFor("g1")).toBeNull();
+    vi.useRealTimers();
+
+    // A full 450ms hold opens the rich Sheet; Esc steps back from More and
+    // then closes to the trigger.
+    vi.useFakeTimers();
+    pointTouch(paragraph, "pointerdown");
+    vi.advanceTimersByTime(449);
+    flush();
+    expect(menuFor("g1")).toBeNull();
+    vi.advanceTimersByTime(1);
+    flush();
+    vi.useRealTimers();
+    const sheet = await waitFor(() => {
+      const found = menuFor("g1");
+      if (!found) throw new Error("no Group Sheet");
+      return found;
+    });
+    expect(sheet.classList.contains("message-sheet--dm")).toBe(true);
+    expect(sheet.querySelector("b")?.textContent).toBe("Scout");
+    expect(sheet.querySelector("time")?.textContent).toBe("09:22");
+    expect(within(sheet).getByText("Press and hold this paragraph.")).toBeTruthy();
+    expect(menuLabels()).toEqual(["Reply", "Copy", "Read aloud", "Select text"]);
+    flush(() => fireEvent.click(sheet.querySelector('[data-message-menu-submenu="more"]')!));
+    await waitFor(() =>
+      expect(document.querySelector('[data-message-menu-action="process"]')).toBeTruthy(),
+    );
+    expect(menuLabels()).toEqual(["Track as Task", "Copy Markdown", "View process · 2 actions"]);
+    // Esc steps back to the main page, then a second Esc closes to the trigger.
+    flush(() => fireEvent.keyDown(sheet, { key: "Escape" }));
+    await waitFor(() => expect(menuFor("g1")).toBeTruthy());
+    await waitFor(() =>
+      expect(document.activeElement?.getAttribute("data-message-menu-submenu")).toBe("more"),
+    );
+    expect(document.querySelector('[data-message-menu-submenu="more"]')).toBeTruthy();
+    expect(closeShortcutLayer()).toBe(true);
+    flush();
+    await waitFor(() => expect(menuFor("g1")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+    flush(() => fireEvent.click(trigger));
+    await waitFor(() => expect(menuFor("g1")).toBeTruthy());
+    flush(() =>
+      fireEvent.click(menuFor("g1")!.querySelector('[data-message-menu-submenu="more"]')!),
+    );
+    await waitFor(() =>
+      expect(document.querySelector('[data-message-menu-action="process"]')).toBeTruthy(),
+    );
+    flush(() => fireEvent.click(document.querySelector('[data-message-menu-action="process"]')!));
+    expect(onOpenRun).toHaveBeenCalledTimes(1);
+    expect(onOpenRun.mock.calls[0]?.[1]).toBe(trigger);
+    await waitFor(() => expect(menuFor("g1")).toBeNull());
+    expect(document.activeElement).toBe(trigger);
+  });
+
+  it("yields Group phone touches on links, images, code, tables, topic entries, selection, and input focus", async () => {
+    const files = {
+      f1: fileOf({ id: "f1", chat: "g1", name: "shot.png", media_type: "image/png" }),
+    };
+    const view = renderTimeline({
+      group,
+      files,
+      threadSummaries: rootSummaries([shortTurn(1)], "g1"),
+      messages: [
+        botMessage(
+          "g1",
+          "Read [docs](https://example.com) and `code`.\n\n| A | B |\n| - | - |\n| 1 | 2 |\n\n```ts\nconst x = 1;\n```",
+          { chat: "g1", seq: "1", at: at(9, 0), file: "f1", files: ["f1"] },
+        ),
+      ],
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector('article[data-message="g1"]')).toBeTruthy(),
+    );
+    const article = element<HTMLElement>(view.container, 'article[data-message="g1"]');
+    const bubbleEl = bubble(view.container, "g1");
+    vi.useFakeTimers();
+    const targets = [
+      element<HTMLElement>(bubbleEl, "a"),
+      element<HTMLElement>(bubbleEl, "code"),
+      element<HTMLElement>(bubbleEl, "pre"),
+      element<HTMLElement>(bubbleEl, "td"),
+      element<HTMLElement>(bubbleEl, "img").closest("button") as HTMLElement,
+      element<HTMLElement>(article, "button[data-thread-state]"),
+    ];
+    for (const target of targets) {
+      pointTouch(target, "pointerdown");
+      expect(bubbleEl.hasAttribute("data-hold-lock")).toBe(false);
+      vi.advanceTimersByTime(500);
+      flush();
+      expect(menuFor("g1")).toBeNull();
+      pointTouch(target, "pointerup");
+    }
+    const paragraph = element<HTMLElement>(bubbleEl, "p");
+    const range = document.createRange();
+    range.setStart(paragraph.firstChild!, 0);
+    range.setEnd(paragraph.firstChild!, 4);
+    const selection = window.getSelection();
+    selection?.removeAllRanges();
+    selection?.addRange(range);
+    pointTouch(paragraph, "pointerdown");
+    expect(bubbleEl.hasAttribute("data-hold-lock")).toBe(false);
+    vi.advanceTimersByTime(500);
+    flush();
+    expect(menuFor("g1")).toBeNull();
+    selection?.removeAllRanges();
+
+    const input = document.createElement("input");
+    document.body.append(input);
+    input.focus();
+    pointTouch(paragraph, "pointerdown");
+    expect(bubbleEl.hasAttribute("data-hold-lock")).toBe(false);
+    vi.advanceTimersByTime(500);
+    flush();
+    expect(menuFor("g1")).toBeNull();
+    input.blur();
+    input.remove();
+  });
+
+  it("blocks the near release click after a Group hold and keeps member/self Sheet sets", async () => {
+    stubMatchMedia({ width: 390 });
+    const writeText = clipboard();
+    const onPromoteTask = vi.fn();
+    const view = renderTimeline({
+      group,
+      onPromoteTask,
+      messages: [userMessage("g1", "My own short note.", { chat: "g1", seq: "1", at: at(9, 30) })],
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector('article[data-message="g1"] p')).toBeTruthy(),
+    );
+    const article = element<HTMLElement>(view.container, 'article[data-message="g1"]');
+    expect(within(article).getByText("Ada", { selector: "span[aria-hidden='true']" })).toBeTruthy();
+    const trigger = within(article).getByRole("button", {
+      name: "You, 09:30, message actions: My own short note.",
+    });
+    const paragraph = element<HTMLElement>(article, "p");
+    vi.useFakeTimers();
+    pointTouch(paragraph, "pointerdown", { clientX: 30, clientY: 30 });
+    vi.advanceTimersByTime(450);
+    flush();
+    const sheet = menuFor("g1");
+    expect(sheet).toBeTruthy();
+    expect(sheet?.querySelector("b")?.textContent).toBe("You");
+    expect(menuLabels()).toEqual(["Reply", "Copy", "Select text"]);
+    pointTouch(paragraph, "pointerup", { clientX: 30, clientY: 30 });
+    const quickCopy = sheet!.querySelector<HTMLButtonElement>('[data-message-menu-action="copy"]')!;
+    const blocked = clickAt(quickCopy, 30, 30);
+    expect(blocked.defaultPrevented).toBe(true);
+    expect(writeText).not.toHaveBeenCalled();
+    expect(menuFor("g1")).toBeTruthy();
+    pointTouch(quickCopy, "pointerdown", { pointerType: "mouse", clientX: 100, clientY: 200 });
+    pointTouch(quickCopy, "pointerup", { pointerType: "mouse", clientX: 100, clientY: 200 });
+    clickAt(quickCopy, 100, 200);
+    vi.useRealTimers();
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith("My own short note."));
+
+    // Reopen and check the member/self secondary page only offers Track as Task.
+    flush(() => fireEvent.click(trigger));
+    await waitFor(() => expect(menuFor("g1")).toBeTruthy());
+    flush(() => fireEvent.click(document.querySelector('[data-message-menu-submenu="more"]')!));
+    await waitFor(() =>
+      expect(document.querySelector('[data-message-menu-action="promote"]')).toBeTruthy(),
+    );
+    expect(menuLabels()).toEqual(["Track as Task"]);
+    flush(() => fireEvent.click(document.querySelector('[data-message-menu-action="promote"]')!));
+    expect(onPromoteTask).toHaveBeenCalledWith(expect.objectContaining({ id: "g1" }));
+  });
+
+  it("keeps wide touch on the desktop layout without continuation or rails, and opens the Sheet on long press", async () => {
+    stubMatchMedia({
+      width: 1024,
+      queries: { "(max-width: 900px), (hover: none), (pointer: coarse)": true },
+    });
+    const view = renderTimeline({
+      group,
+      messages: [
+        botMessage("g1", "First touch line.", { chat: "g1", seq: "1", at: at(9, 0) }),
+        botMessage("g2", "Second touch line.", { chat: "g1", seq: "2", at: at(9, 1) }),
+      ],
+    });
+    await waitFor(() =>
+      expect(view.container.querySelectorAll("article[data-message]")).toHaveLength(2),
+    );
+    for (const id of ["g1", "g2"]) {
+      const article = element<HTMLElement>(view.container, `article[data-message="${id}"]`);
+      expect(
+        within(article).getByText("Scout", { selector: "span[aria-hidden='true']" }),
+      ).toBeTruthy();
+      expect(within(article).getByText("09:0" + (id === "g1" ? "0" : "1"))).toBeTruthy();
+      expect(within(article).queryByRole("button", { name: "Reply to Scout" })).toBeNull();
+      expect(article.classList.contains("chat__turn--touch")).toBe(true);
+      expect(article.parentElement?.classList.contains("chat-row--continued")).toBe(false);
+      expect(within(article).getByRole("button", { name: /message actions:/ })).toBeTruthy();
+    }
+    const paragraph = element<HTMLElement>(view.container, 'article[data-message="g2"] p');
+    vi.useFakeTimers();
+    pointTouch(paragraph, "pointerdown");
+    vi.advanceTimersByTime(450);
+    flush();
+    vi.useRealTimers();
+    await waitFor(() => expect(menuFor("g2")).toBeTruthy());
+    expect(menuFor("g2")?.classList.contains("message-sheet--dm")).toBe(true);
+    expect(menuLabels()).toEqual(["Reply", "Copy", "Select text"]);
+  });
+
+  it("opens the Group Sheet from a finger on a fine-pointer desktop without adding a trigger", async () => {
+    const view = renderTimeline({
+      group,
+      messages: [botMessage("g1", "Desktop touch line.", { chat: "g1", seq: "1", at: at(9, 0) })],
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector('article[data-message="g1"] p')).toBeTruthy(),
+    );
+    const article = element<HTMLElement>(view.container, 'article[data-message="g1"]');
+    expect(within(article).queryByRole("button", { name: /message actions:/i })).toBeNull();
+    const paragraph = element<HTMLElement>(article, "p");
+    vi.useFakeTimers();
+    pointTouch(paragraph, "pointerdown");
+    vi.advanceTimersByTime(450);
+    flush();
+    vi.useRealTimers();
+    await waitFor(() => expect(menuFor("g1")).toBeTruthy());
+    expect(menuFor("g1")?.classList.contains("message-sheet--dm")).toBe(true);
+    expect(menuLabels()).toEqual(["Reply", "Copy", "Select text"]);
+    expect(closeShortcutLayer()).toBe(true);
+    await waitFor(() => expect(menuFor("g1")).toBeNull());
+  });
+
+  it("enters Group text selection from the Sheet with the pressed paragraph preselected", async () => {
+    stubMatchMedia({ width: 390 });
+    const view = renderTimeline({
+      group,
+      messages: [
+        botMessage("g1", "First paragraph to copy.\n\nSecond paragraph stays.", {
+          chat: "g1",
+          seq: "1",
+          at: at(9, 40),
+        }),
+      ],
+    });
+    await waitFor(() =>
+      expect(view.container.querySelector('article[data-message="g1"]')).toBeTruthy(),
+    );
+    const article = element<HTMLElement>(view.container, 'article[data-message="g1"]');
+    const trigger = within(article).getByRole("button", { name: /message actions:/i });
+    flush(() => fireEvent.click(trigger));
+    await waitFor(() => expect(menuFor("g1")).toBeTruthy());
+    const select = menuFor("g1")!.querySelector<HTMLButtonElement>(
+      '[data-message-menu-action="selectText"]',
+    );
+    expect(select).toBeTruthy();
+    flush(() => fireEvent.click(select!));
+    await waitFor(() => expect(menuFor("g1")).toBeNull());
+    expect(article.getAttribute("data-selecting-text")).toBe("true");
+    expect(window.getSelection()?.toString()).toContain("First paragraph to copy.");
+    expect(window.getSelection()?.toString()).not.toContain("Second paragraph stays.");
+    flush(() => fireEvent.keyDown(document, { key: "Escape" }));
+    expect(article.hasAttribute("data-selecting-text")).toBe(false);
+    expect(window.getSelection()?.toString()).toBe("");
+    await waitFor(() => expect(document.activeElement).toBe(trigger));
+  });
+});
+
 function hasAncestorClass(element: Element, className: string): boolean {
   let current: Element | null = element;
   while (current !== null) {
@@ -3952,3 +4843,134 @@ function screenRole(role: string, name: string): HTMLElement {
   if (!match) throw new Error(`no ${role} named ${name}`);
   return match;
 }
+
+describe("Group action feedback and recovery", () => {
+  it.each([390, 1024])("keeps a rejected Sheet code copy retryable at %i px", async (width) => {
+    stubMatchMedia({
+      width,
+      queries: { "(max-width: 900px), (hover: none), (pointer: coarse)": true },
+    });
+    const write = clipboard().mockRejectedValueOnce(new Error("denied"));
+    const diff = "-old value\n+new value";
+    const text = `Two blocks:\n\n\`\`\`ts\nconst x = 1;\n\`\`\`\n\n\`\`\`diff\n${diff}\n\`\`\``;
+    let dm!: DmInteractionController;
+    const dispose = createRoot((done) => {
+      dm = createDmInteraction();
+      return done;
+    });
+    try {
+      const view = renderTimeline({
+        group,
+        messages: [botMessage("code", text, { chat: group.id })],
+        messageInteraction: dm,
+      });
+      const trigger = await view.findByRole("button", { name: /message actions:/i });
+      flush(() => fireEvent.click(trigger));
+      const more = await within(document.body).findByRole("menuitem", { name: "More actions" });
+      flush(() => fireEvent.click(more));
+      const choices = within(document.body).getAllByRole("menuitem", { name: /Copy code/ });
+      expect(choices.map((item) => item.textContent)).toEqual([
+        "Copy code · 1 ts",
+        "Copy code · 2 diff",
+      ]);
+      vi.useFakeTimers();
+      flush(() => fireEvent.click(choices[1]!));
+      await vi.advanceTimersByTimeAsync(2000);
+      flush();
+      vi.useRealTimers();
+      expect(write.mock.calls).toEqual([[diff]]);
+      const alert = view.getByRole("alert");
+      expect(alert.textContent).toContain("Check clipboard access");
+      expect(dm.copyFailure()?.messageId).toBe("code");
+      expect(view.getAllByRole("status").filter((el) => el.textContent)).toHaveLength(0);
+      const retry = within(alert).getByRole("button", { name: "Retry" });
+      if (width === 390) flush(() => fireEvent.click(retry));
+      else flush(() => dm.copyFailure()?.retry());
+      await waitFor(() => expect(dm.receipt()).toBe("Code copied"));
+      expect(write.mock.calls).toEqual([[diff], [diff]]);
+      expect(dm.copyFailure()).toBeNull();
+      expect(view.queryByRole("alert")).toBeNull();
+      expect(
+        view.getAllByRole("status").filter((el) => el.textContent === "Code copied"),
+      ).toHaveLength(1);
+    } finally {
+      dispose();
+    }
+  });
+
+  it("reveals a pure code block's own copy key on tap without opening a Sheet", async () => {
+    stubMatchMedia({ width: 390 });
+    const write = clipboard();
+    const view = renderTimeline({
+      group,
+      messages: [botMessage("code", "```sh\nprintf test\n```", { chat: group.id })],
+    });
+    const block = await view.findByText("printf test", { selector: "code" });
+    expect(clickAt(block).defaultPrevented).toBe(false);
+    expect(document.activeElement).toBe(block.closest("pre"));
+    expect(menuFor("code")).toBeNull();
+    flush(() => fireEvent.click(view.getByRole("button", { name: "Copy code" })));
+    await waitFor(() => expect(write).toHaveBeenCalledWith("printf test"));
+  });
+
+  it.each(["More", "right-click"])(
+    "shows Markdown feedback on just Copy after %s",
+    async (path) => {
+      const write = clipboard().mockRejectedValueOnce(new Error("denied"));
+      const text = "**Keep this Markdown**";
+      const view = renderTimeline({
+        group,
+        messages: [botMessage("copy", text, { chat: group.id })],
+      });
+      const copy = await view.findByRole("button", { name: "Copy message" });
+      const more = view.getByRole("button", { name: "Message actions" });
+      const stream = element<HTMLElement>(view.container, "[data-chat-stream]");
+      stream.getBoundingClientRect = () => domRect(0, 700, 600);
+      copy.getBoundingClientRect = () => domRect(200, 28, 28);
+      more.getBoundingClientRect = copy.getBoundingClientRect;
+      for (const state of ["failed", "copied"]) {
+        if (path === "More") flush(() => fireEvent.click(more));
+        else rightClick(bubble(view.container, "copy"));
+        const choice = await within(document.body).findByRole("menuitem", {
+          name: "Copy Markdown",
+        });
+        flush(() => fireEvent.click(choice));
+        await waitFor(() => expect(copy.getAttribute("data-state")).toBe(state));
+        expect(more.hasAttribute("data-state")).toBe(false);
+        expect(more.querySelector('use[href*="#i-more"]')).toBeTruthy();
+        expect(view.queryByRole("alert") !== null).toBe(state === "failed");
+      }
+      expect(write.mock.calls).toEqual([[text], [text]]);
+    },
+  );
+
+  it("opens a sole process action from More and returns to the actual trigger", async () => {
+    const onOpenRun = vi.fn();
+    const view = renderTimeline({
+      group: { ...group, archived: true },
+      hideReply: true,
+      onOpenRun,
+      files: { file: fileOf({ id: "file", name: "notes.txt" }) },
+      messages: [
+        botMessage("only", "", {
+          chat: group.id,
+          file: "file",
+          thread_id: "only",
+          run: "r1",
+          run_summary: { run: "r1", action_count: 2, has_details: true } as RunSummary,
+        }),
+      ],
+    });
+    const trigger = await view.findByRole("button", { name: "Message actions" });
+    expect(view.queryByRole("button", { name: /View process/ })).toBeNull();
+    flush(() => fireEvent.click(trigger));
+    const process = await within(document.body).findByRole("menuitem", { name: /View process/ });
+    expect(menuLabels()).toEqual(["View process · 2 actions"]);
+    expect(process.getAttribute("aria-haspopup")).toBe("dialog");
+    flush(() => fireEvent.click(process));
+    expect(onOpenRun).toHaveBeenCalledWith("r1", trigger);
+    expect(trigger.isConnected).toBe(true);
+    trigger.focus({ preventScroll: true });
+    expect(document.activeElement).toBe(trigger);
+  });
+});

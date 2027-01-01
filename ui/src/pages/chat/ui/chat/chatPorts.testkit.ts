@@ -790,6 +790,36 @@ const TIMELINE_VIEW_FIELDS = [
   "emptyAvatarCue",
 ] as const;
 
+// group_threads_list returns each root, even before its first reply.
+export function rootSummaries(messages: Message[], ...replied: string[]): ThreadSummary[] {
+  return messages.map(({ id, chat, author, text, at: created, seq }) => {
+    const latest = replied.includes(id)
+      ? {
+          author,
+          preview: "Latest reply",
+          at: new Date(2026, 0, 1, 9, 15).toISOString(),
+          seq: `reply-${id}`,
+        }
+      : null;
+    return {
+      thread: {
+        id,
+        chat,
+        author,
+        preview: text,
+        created,
+        created_seq: seq,
+        reply_count: latest ? 1 : 0,
+        latest,
+        participants: [author],
+        last_activity: latest?.at ?? created,
+        last_activity_seq: latest?.seq ?? seq,
+      },
+      status: "idle",
+    };
+  });
+}
+
 export function messageTimelineViewFromFlat(
   flat: Record<string, unknown>,
 ): import("./MessageTimeline").MessageTimelineView {

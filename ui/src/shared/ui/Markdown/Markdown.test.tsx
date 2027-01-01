@@ -3,6 +3,7 @@ import { createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setTheme } from "@/shared/lib/interaction";
 import { resetTooltipModality } from "@/shared/ui/Tooltip";
+import { domRect } from "@/test/readingLayout";
 import Markdown from "./Markdown";
 import { MARKDOWN_TEXT_LIMIT } from "./parse";
 
@@ -219,6 +220,26 @@ echo hi
     await waitFor(() => expect(button.getAttribute("aria-label")).toBe("Copied"));
     expect(button.querySelector("use")?.getAttribute("href")).toBe("/sprite.svg#i-check");
     Reflect.deleteProperty(navigator, "clipboard");
+  });
+
+  it("places the code block copy tooltip above the code when it fits", async () => {
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, "getBoundingClientRect")
+      .mockReturnValue(domRect(0, 40));
+    try {
+      const screen = view("```js\nconsole.log(1)\n```");
+      const button = screen.getByRole("button", { name: "Copy code" });
+      button.getBoundingClientRect = () => domRect(160, 28);
+      fireEvent.keyDown(document, { key: "Tab" });
+      button.focus();
+      flush();
+      await waitFor(() => {
+        const panel = document.querySelector('[role="tooltip"]')?.parentElement;
+        expect(panel?.style.top).toBe("114px");
+      });
+    } finally {
+      rectSpy.mockRestore();
+    }
   });
 
   it("reports a refused clipboard and leaves the code selectable", async () => {

@@ -24,9 +24,12 @@ export interface MessageBubbleMenuProps {
   point: { x: number; y: number } | null;
   items: MessageActionItem[];
   sheet?: boolean;
-  // A one-to-one Chat's rich bottom Sheet (context header, quick row, select
-  // text, and the secondary "More actions" page). Group sheets keep `items`.
+  // The one-to-one and Group main streams share the rich Sheet. A Thread's
+  // tap Sheet still uses the flat `items` list.
   sheetModel?: MessageSheetModel;
+  // A continuation row's desktop menu names its author and send time above
+  // the full action set; the Sheet carries the same facts in its own header.
+  menuContext?: { author: string; time: string; timeAt?: string };
   onClose: (reason: MenuCloseReason) => void;
 }
 
@@ -110,6 +113,16 @@ export default function MessageBubbleMenu(props: MessageBubbleMenuProps) {
       maxWidth={280}
       class={
         props.sheet ? (model() ? "message-sheet message-sheet--dm" : "message-sheet") : undefined
+      }
+      header={
+        !model() && props.menuContext !== undefined ? (
+          <div class="action-menu__head chat__menu-context" data-message-menu-context="true">
+            <b>{props.menuContext.author}</b>
+            <Show when={props.menuContext.time}>
+              <time datetime={props.menuContext.timeAt}>{props.menuContext.time}</time>
+            </Show>
+          </div>
+        ) : undefined
       }
       panelRef={(element) => {
         panelEl = element;
