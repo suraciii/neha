@@ -48,6 +48,11 @@ use super::client::Authed;
 /// and promoted Pages.
 pub(crate) const NEHA_WIDGET_BASE_CSS: &str = include_str!("widget_assets/neha-widget-base.css");
 
+/// Thin scrollbar only for `theme = "isolated"` standalone Pages so custom
+/// colors are preserved; mirrors `ISOLATED_WIDGET_SCROLLBAR_CSS` in
+/// `ui/src/widgets/answer-cards/model/widgetAssets.ts`.
+pub(crate) const ISOLATED_WIDGET_SCROLLBAR_CSS: &str = "* { scrollbar-width: thin; }";
+
 /// Strict zero-network Content Security Policy applied to BOTH the outer
 /// `/api/widgets/sandbox` proxy response header and the inner opaque `srcdoc`
 /// widget document.
@@ -1081,11 +1086,13 @@ pub(crate) fn assemble_standalone_widget_html(
         "<meta http-equiv=\"Content-Security-Policy\" content=\"{WIDGET_INNER_META_CSP}\">\n"
     ));
     head.push_str(&format!("<title>{}</title>\n", escape_html(&input.title)));
-    if input.theme == WidgetTheme::App {
-        head.push_str("<style>\n");
-        head.push_str(&escape_style_tag(NEHA_WIDGET_BASE_CSS));
-        head.push_str("\n</style>\n");
-    }
+    let base_css = match input.theme {
+        WidgetTheme::App => NEHA_WIDGET_BASE_CSS,
+        WidgetTheme::Isolated => ISOLATED_WIDGET_SCROLLBAR_CSS,
+    };
+    head.push_str("<style>\n");
+    head.push_str(&escape_style_tag(base_css));
+    head.push_str("\n</style>\n");
     for css in lib_styles {
         if !css.is_empty() {
             head.push_str("<style>\n");
@@ -1248,6 +1255,7 @@ mod tests {
         assert!(doc.starts_with("<!doctype html>"));
         assert!(doc.contains("<title>ROI &lt;Calc&gt;</title>"));
         assert!(doc.contains("--ground: #ffffff;"));
+        assert!(doc.contains("scrollbar-width: thin;"));
         assert!(doc.contains("window.Chart=1;/*<\\/script>*/"));
         assert!(doc.contains("body{color:red}<\\/style>"));
         assert!(doc.contains("proposeMessage: function () {}"));
@@ -1264,6 +1272,7 @@ mod tests {
             &[],
         );
         assert!(!isolated_doc.contains("--ground: #ffffff;"));
+        assert!(isolated_doc.contains("scrollbar-width: thin;"));
         assert!(isolated_doc.contains("<body>ok</body>"));
 
         // Tricky HTML edge cases: missing <html>/<head>, comment-shadowed <head>,
@@ -1385,6 +1394,11 @@ mod tests {
         assert!(NEHA_WIDGET_BASE_CSS.contains("text-decoration-thickness: 1px;"));
         assert!(NEHA_WIDGET_BASE_CSS.contains("text-underline-offset: 2px;"));
         assert!(NEHA_WIDGET_BASE_CSS.contains("a[href]:focus-visible"));
+        assert!(NEHA_WIDGET_BASE_CSS.contains("scrollbar-width: thin;"));
+        assert!(NEHA_WIDGET_BASE_CSS.contains("scrollbar-color: var(--line-strong) transparent;"));
+        assert!(NEHA_WIDGET_BASE_CSS.contains("::-webkit-scrollbar {"));
+        assert!(NEHA_WIDGET_BASE_CSS.contains("::-webkit-scrollbar-thumb {"));
+        assert!(NEHA_WIDGET_BASE_CSS.contains("background-clip: padding-box;"));
 
         for selector in [".panel", ".seg", ".callout", ".badge", ".bench-track"] {
             assert!(

@@ -5,6 +5,7 @@ export { safeWidgetExternalUrl } from "@/shared/lib/domain";
 export const WIDGET_CARD_KIND = "widget";
 export const MIN_WIDGET_HEIGHT = 120;
 export const MAX_WIDGET_HEIGHT = 560;
+export const MAX_WIDGET_DISPLAY_HEIGHT = 640;
 export const DEFAULT_WIDGET_HEIGHT = 320;
 export const MAX_WIDGET_DOWNLOAD_BYTES = 2 * 1024 * 1024;
 export const MAX_WIDGET_COPY_CHARS = 100_000;
@@ -75,9 +76,12 @@ export function widgetCardReference(card: Card | null | undefined): WidgetCardRe
   };
 }
 
-export function clampWidgetHeight(height: number | null | undefined): number {
+export function clampWidgetHeight(
+  height: number | null | undefined,
+  max = MAX_WIDGET_HEIGHT,
+): number {
   if (typeof height !== "number" || !Number.isFinite(height)) return DEFAULT_WIDGET_HEIGHT;
-  return Math.max(MIN_WIDGET_HEIGHT, Math.min(MAX_WIDGET_HEIGHT, Math.ceil(height)));
+  return Math.max(MIN_WIDGET_HEIGHT, Math.min(max, Math.ceil(height)));
 }
 
 export interface SafeDownloadMeta {
