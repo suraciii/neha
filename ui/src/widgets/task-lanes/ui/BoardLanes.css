@@ -2004,7 +2004,7 @@
   }
 
   .board-lanes--group-reading .board-lanes__archived-head {
-    padding-inline: var(--gutter-page);
+    padding: var(--sp-2) var(--gutter-page) 0;
   }
 
   .board-lanes__archived-head h2 {

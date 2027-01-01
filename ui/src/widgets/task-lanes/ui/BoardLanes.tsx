@@ -1045,7 +1045,9 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
     }
     const after = target.getBoundingClientRect();
     const bounds = host.getBoundingClientRect();
-    if (after.top < bounds.top + margin) {
+    if (tall) {
+      host.scrollTop += after.top - (bounds.top + margin);
+    } else if (after.top < bounds.top + margin) {
       host.scrollTop -= bounds.top + margin - after.top;
     } else if (after.bottom > bounds.bottom - margin) {
       host.scrollTop += after.bottom - (bounds.bottom - margin);
@@ -1318,11 +1320,11 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
       if (keepFocus) {
         queueMicrotask(() => {
           if (!root?.isConnected || !showArchived()) return;
+          const active = document.activeElement;
+          if (active !== null && active !== document.body && active.isConnected) return;
           if (scrollHost?.isConnected && previousScrollTop !== null) {
             scrollHost.scrollTop = previousScrollTop;
           }
-          const active = document.activeElement;
-          if (active !== null && active !== document.body && active.isConnected) return;
           const rows = [...root.querySelectorAll<HTMLButtonElement>(".board-lanes__archived-open")];
           const next = rows[Math.min(Math.max(restoredIndex, 0), rows.length - 1)];
           if (next !== undefined) {
@@ -2346,7 +2348,7 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
 
   return (
     <section
-      class={`board-lanes${sparse() ? " board-lanes--sparse" : ""}${groupReading() ? " board-lanes--group-reading" : ""}${blankBoard() ? " board-lanes--empty" : ""}`}
+      class={`board-lanes${sparse() ? " board-lanes--sparse" : ""}${groupReading() ? " board-lanes--group-reading" : ""}${blankBoard() && !showArchived() ? " board-lanes--empty" : ""}`}
       ref={root}
       tabindex="-1"
       aria-label={t("boards.tab.tasks")}
@@ -2716,7 +2718,8 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
                   onToggle={(open) => setCanceledOpen(open)}
                   summary={
                     <>
-                      <span>{t("boards.lane.canceled")}</span>{" "}
+                      <span>{t("boards.lane.canceled")}</span>
+                      {groupReading() ? " " : null}
                       <span class="board-lanes__count">{canceled().length}</span>
                     </>
                   }
