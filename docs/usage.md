@@ -52,7 +52,7 @@ Open **Usage & runs** in the Bot's settings for the Bot's Activity page. It has 
 
 Open **Usage** at the end of Work details; **Model and usage** shows the Run's five token counters, cache hit rate, and **Current context**. **Current context** shows the percentage of the Model's context window in use; expand it to see `{used} of {limit} used` and four parts: **Fixed instructions and tools**, **Memory**, **Conversation and files**, and **Action results**. The percentage compares the latest Step that reported input usage with the Model's context limit, and the four parts are estimates scaled to that measured total. When a complete breakdown is not available, the section is hidden.
 
-`neha run context <run-id>` prints the same percentage, used and limit, the Step, and the four part counts; add `--json` for a script. When the Space cannot determine the breakdown, it prints `context unavailable`. The CLI labels the third part `Conversation and attachments`. `neha diag run <run-id>` also reports the four parts in a diagnostics report ([Diagnose a Run or Chat](diagnostics.md#diagnose-a-run-or-chat)).
+`neha run context <run-id>` prints the same percentage, used and limit, the Step, and the four part counts; add `--json` for a script. When the Space cannot determine the breakdown, it prints `context unavailable`. The CLI labels the third part `Conversation and attachments`. `neha run diag <run-id>` also reports the four parts ([Diagnose a Run or Chat](diagnostics.md#diagnose-a-run-or-chat)).
 
 ## Space Member quotas
 

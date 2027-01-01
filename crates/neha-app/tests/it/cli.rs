@@ -30,9 +30,9 @@ mod local_stop;
 
 mod automation;
 mod chats;
-mod diag;
 mod processes;
 mod questions;
+mod run_diag;
 mod space_export;
 mod spaces;
 mod subagents;

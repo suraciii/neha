@@ -140,32 +140,19 @@ name private targets, so its text is not echoed. It never contains message text,
 display names, paths, prompts, tool arguments, credentials, or raw error
 strings. The Admin only can fetch it; a Member receives 403.
 
-This report summarizes the running Space; it is not a Run trace. `neha diag run`
-and `neha diag chat` below read recorded Runs and can include shortened action
-summaries and text fields after masking.
-
 ## Diagnose a Run or Chat
 
-`neha diag run <run-id>` reads one Run's recorded trace and context composition
+`neha run diag <run-id>` reads one Run's recorded trace and context composition
 through the Space and prints an overview, its context usage, one line per step
 with prompt tokens and cache hit rate, and the anomalies it finds.
-`neha diag chat <chat-id>` diagnoses the most recent Runs in a Chat or Group;
-`--limit N` sets how many Runs it reads, from 1 to 50, with 10 as the default.
+`neha run diag --chat <chat-id>` diagnoses the most recent Runs in a Chat or
+Group; `--limit N` sets how many Runs it reads, from 1 to 50, with 10 as the
+default.
 
-Unlike `neha diagnostics`, these commands read the recorded Run trace and
-context composition; the output includes action summaries and shortened text
-fields from the Run after credential masking.
+Add `--json` to print the same diagnostic data as a structured document.
 
-Add `--out report.html` to write a single-file, read-only HTML report. The
-report embeds its own styles, loads nothing from the network, and shows the
-overview, the four context parts, each step's input and cache hit rate, the
-anomaly list, and action summaries. Add `--json` to print the same diagnostic
-data as a structured document.
-
-Before any terminal, JSON, or HTML output, the command masks credentials in
-action arguments, outputs, errors, and headers, masks sensitive URL query
-values and long encoded values, and shortens each text field. Review the result
-before sharing it.
+The output contains only identifiers, statuses, counts, and percentages. It
+never contains message text, prompts, tool arguments, or tool outputs.
 
 ## A failed start
 
