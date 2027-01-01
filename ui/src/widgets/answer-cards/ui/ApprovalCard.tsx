@@ -15,7 +15,13 @@ import type {
   Computer,
   OutgoingDraftValues,
 } from "@/shared/api";
-import { type MessageKey, t } from "@/shared/i18n";
+import {
+  hasActiveDesktopSession,
+  type MessageKey,
+  permissionKind,
+  permissionState,
+  t,
+} from "@/shared/i18n";
 import {
   approvalFactLine,
   approvalIntent,
@@ -188,9 +194,16 @@ function isReadOnlyFirstUse(approval: Approval): boolean {
 // The sentence the card opens with when no model-authored intent serves as
 // headline. A tool a server owns is named by the server's identity, whatever
 // the tool is called; the built-in tools are judged by their own names.
-function headlineOf(approval: Approval, namedTarget: boolean): MessageKey {
+function headlineOf(approval: Approval, namedTarget: boolean, windows = false): MessageKey {
   if (approval.server) return "approval.headline.callTool";
-  if (approval.reason === "computer_permission") return "approval.permission.title";
+  if (approval.reason === "computer_permission") {
+    if (windows) {
+      return namedTarget
+        ? "approval.permission.windowsLockedTitle"
+        : "approval.permission.windowsLockedTitleUnnamed";
+    }
+    return "approval.permission.title";
+  }
   if (approval.reason === "app_access" && approval.app) return "approval.headline.appAccess";
   if (approval.reason === "app_foreground" && approval.app) {
     return "approval.headline.appForeground";
@@ -404,7 +417,15 @@ export default function ApprovalCard(props: ApprovalCardProps) {
     (targetComputer()?.permissions ?? []).some(
       (permission) => kinds.includes(permission.kind) && permission.state === "granted",
     );
-  const accessibilityGranted = () => permissionGranted(["accessibility", "atspi"]);
+  const targetIsWindows = () => {
+    const known = targetComputer();
+    return known !== null && isWindowsComputer(known);
+  };
+  const targetUsesAtspi = () =>
+    (targetComputer()?.permissions ?? []).some((permission) => permission.kind === "atspi");
+  const accessibilityGranted = () =>
+    permissionGranted(["accessibility", "atspi"]) ||
+    (targetIsWindows() && hasActiveDesktopSession(targetComputer()?.permissions));
   const needsScreenRecording = () =>
     props.approval.tool === "app_observe" &&
     props.approval.arguments?.screenshot === true &&
@@ -414,11 +435,17 @@ export default function ApprovalCard(props: ApprovalCardProps) {
   const permissionKeys = (): readonly PermissionRowKey[] =>
     needsScreenRecording() ? PERMISSION_KEYS_WITH_SCREEN_RECORDING : PERMISSION_KEYS_ACCESSIBILITY;
   const permissionRowLabel = (key: PermissionRowKey) =>
-    t(
-      key === "screen_recording"
-        ? "approval.permission.screenRecording"
-        : "approval.permission.accessibility",
-    );
+    targetIsWindows()
+      ? permissionKind(key, true)
+      : t(
+          key === "screen_recording"
+            ? "approval.permission.screenRecording"
+            : "approval.permission.accessibility",
+        );
+  const permissionRowState = (granted: boolean) =>
+    targetIsWindows()
+      ? permissionState(granted ? "granted" : "denied", true)
+      : t(granted ? "approval.permission.granted" : "approval.permission.notGranted");
   const permissionRowGranted = (key: PermissionRowKey) =>
     key === "screen_recording" ? permissionGranted(["screen_recording"]) : accessibilityGranted();
   const requiredPermission = (): string | null => {
@@ -428,11 +455,15 @@ export default function ApprovalCard(props: ApprovalCardProps) {
     }
     return null;
   };
-  const targetIsWindows = () => {
-    const known = targetComputer();
-    return known !== null && isWindowsComputer(known);
+  const showPermissionGuideButton = () =>
+    !targetIsWindows() && !targetUsesAtspi() && requiredPermission() !== null;
+  const permissionTitle = () => {
+    if (!targetIsWindows()) return t("approval.permission.title");
+    const computer = targetName();
+    return computer
+      ? t("approval.permission.windowsLockedTitle", { computer })
+      : t("approval.permission.windowsLockedTitleUnnamed");
   };
-  const showPermissionGuideButton = () => !targetIsWindows() && requiredPermission() !== null;
   // A calm inline note when the guide cannot open from this surface.
   const permissionGuideNote = (): string | null => {
     if (props.readOnly || !showPermissionGuideButton()) return null;
@@ -443,13 +474,18 @@ export default function ApprovalCard(props: ApprovalCardProps) {
   // state rather than displaying the server's English fallback sentence verbatim.
   const permissionBody = () => {
     const computer = targetName();
+    if (targetIsWindows()) {
+      if (requiredPermission() !== null) {
+        return computer
+          ? t("approval.permission.body.windowsNamed", { computer })
+          : t("approval.permission.body.windows");
+      }
+      return computer
+        ? t("approval.permission.body.windowsUnlockedNamed", { computer })
+        : t("approval.permission.body.windowsUnlocked");
+    }
     const missing = requiredPermission();
     if (missing === null) return t("approval.permission.body.ready");
-    if (targetIsWindows()) {
-      return computer
-        ? t("approval.permission.body.windowsNamed", { computer })
-        : t("approval.permission.body.windows");
-    }
     if (missing === "screen_recording") {
       return computer
         ? t("approval.permission.body.screenRecordingNamed", { computer })
@@ -494,7 +530,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
   const pivot = () => props.approval.reason === "cross_computer_pivot";
 
   const fallbackHeadline = () =>
-    t(headlineOf(props.approval, targetName() !== null), {
+    t(headlineOf(props.approval, targetName() !== null, targetIsWindows()), {
       name: props.botName,
       tool: tool(),
       computer: targetName() ?? "",
@@ -765,6 +801,9 @@ export default function ApprovalCard(props: ApprovalCardProps) {
   const outcome = () => {
     if (props.approval.expired) return t("approval.outcome.expired");
     if (props.approval.decided === true) {
+      if (computerPermission() && targetIsWindows()) {
+        return t("approval.permission.windowsContinued");
+      }
       if (appAccess()) {
         return props.approval.decidedLasting === true
           ? t("approval.appAccess.allowed")
@@ -800,7 +839,12 @@ export default function ApprovalCard(props: ApprovalCardProps) {
       }
       return t("approval.outcome.allowed");
     }
-    if (props.approval.decided === false) return t("approval.outcome.denied");
+    if (props.approval.decided === false) {
+      if (computerPermission() && targetIsWindows()) {
+        return t("approval.permission.windowsCanceled");
+      }
+      return t("approval.outcome.denied");
+    }
     return null;
   };
 
@@ -824,7 +868,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
   };
 
   const settledTitle = () =>
-    (computerPermission() ? t("approval.permission.title") : null) ??
+    (computerPermission() ? permissionTitle() : null) ??
     (appApproval() ? fallbackHeadline() : null) ??
     intent() ??
     (hasReadableApprovalFact(props.approval) ? factLine() : null) ??
@@ -1024,7 +1068,7 @@ export default function ApprovalCard(props: ApprovalCardProps) {
                   granted() ? " approval__permission-state--granted" : ""
                 }`}
               >
-                {t(granted() ? "approval.permission.granted" : "approval.permission.notGranted")}
+                {permissionRowState(granted())}
               </span>
             </li>
           );
@@ -1435,7 +1479,9 @@ export default function ApprovalCard(props: ApprovalCardProps) {
                           }
                           onClick={() => props.onDecide(props.approval, true, false)}
                         >
-                          {t("approval.permission.continue")}
+                          {targetIsWindows()
+                            ? t("approval.permission.windowsContinue")
+                            : t("approval.permission.continue")}
                         </Button>
                         <Show when={showPermissionGuideButton()}>
                           <Button
@@ -1470,7 +1516,9 @@ export default function ApprovalCard(props: ApprovalCardProps) {
                       }
                       onClick={() => props.onDecide(props.approval, true, false)}
                     >
-                      {t("approval.permission.continue")}
+                      {targetIsWindows()
+                        ? t("approval.permission.windowsContinue")
+                        : t("approval.permission.continue")}
                     </Button>
                   </Show>
                   <Button
@@ -1481,7 +1529,9 @@ export default function ApprovalCard(props: ApprovalCardProps) {
                     }
                     onClick={() => props.onDecide(props.approval, false, false)}
                   >
-                    {t("approval.permission.notNow")}
+                    {targetIsWindows()
+                      ? t("approval.permission.windowsNotNow")
+                      : t("approval.permission.notNow")}
                   </Button>
                 </Show>
               </div>

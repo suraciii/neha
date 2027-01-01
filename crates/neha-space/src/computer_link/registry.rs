@@ -588,8 +588,8 @@ impl ComputerLinks {
     }
 
     /// Why a Local Computer does not currently offer application control
-    /// (`"offline"`, `"unsupported"`, `"permission_required"`, or `"disabled"`
-    /// when the channel itself is ready).
+    /// (`"offline"`, `"unsupported"`, `"permission_required"`,
+    /// `"desktop_locked"`, or `"disabled"` when the channel itself is ready).
     #[must_use]
     pub(crate) fn app_control_unavailable_reason(&self, computer: Id) -> &'static str {
         self.app_control_state(computer).err().unwrap_or("disabled")
