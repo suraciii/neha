@@ -19,13 +19,21 @@ struct Fixture {
     message: Id,
 }
 
-async fn append(space: &TestSpace, drafts: Vec<EventDraft>, metadata: Option<RunMetadataWrite>) {
+async fn append_events(
+    space: &TestSpace,
+    drafts: Vec<EventDraft>,
+    metadata: Option<RunMetadataWrite>,
+) -> Vec<Event> {
     let mut request = AppendRequest::new(Id::new(), "run-context-fixture".to_owned(), drafts)
         .with_result(json!({}));
     if let Some(metadata) = metadata {
         request = request.with_run_metadata(metadata);
     }
-    space.plane.store.append(request).await.unwrap();
+    space.plane.store.append(request).await.unwrap().events
+}
+
+async fn append(space: &TestSpace, drafts: Vec<EventDraft>, metadata: Option<RunMetadataWrite>) {
+    append_events(space, drafts, metadata).await;
 }
 
 async fn open_fixture(space: TestSpace) -> Fixture {
@@ -100,6 +108,18 @@ impl Fixture {
     }
 
     async fn start_run_with(&self, model_name: Option<&str>, subagent: Option<(Id, &str)>) -> Id {
+        self.start_run_full(model_name, self.message, subagent, None, None)
+            .await
+    }
+
+    async fn start_run_full(
+        &self,
+        model_name: Option<&str>,
+        message: Id,
+        subagent: Option<(Id, &str)>,
+        origin: Option<&str>,
+        cwd: Option<&str>,
+    ) -> Id {
         let run = Id::new();
         let command = Id::new();
         let mut queued = json!({
@@ -107,15 +127,8 @@ impl Fixture {
             "chat": self.chat,
             "bot": self.bot,
             "command": command,
-            "message": self.message,
+            "message": message,
             "settles_command": false,
-        });
-        let mut started = json!({
-            "run": run,
-            "chat": self.chat,
-            "bot": self.bot,
-            "command": command,
-            "message": self.message,
         });
         if let Some((subagent, input)) = subagent {
             queued["origin"] = json!("subagent");
@@ -123,16 +136,47 @@ impl Fixture {
             queued["subagent_title"] = json!("Research");
             queued["subagent_parent"] = json!(Id::new());
             queued["input"] = json!(input);
+        }
+        if let Some(origin) = origin {
+            queued["origin"] = json!(origin);
+        }
+        let mut drafts = vec![
+            EventDraft::new(EventKind::RunQueued, Author::Bot(self.bot), queued)
+                .acting(self.owner.id),
+        ];
+        if let Some(cwd) = cwd {
+            drafts.push(
+                EventDraft::new(
+                    EventKind::RunContext,
+                    Author::Bot(self.bot),
+                    json!({
+                        "run": run,
+                        "working_dir": cwd,
+                        "writable": false,
+                        "configured": true,
+                    }),
+                )
+                .acting(self.owner.id)
+                .at_version(2),
+            );
+        }
+        let mut started = json!({
+            "run": run,
+            "chat": self.chat,
+            "bot": self.bot,
+            "command": command,
+            "message": message,
+        });
+        if let Some((subagent, _)) = subagent {
             started["subagent"] = json!(subagent);
         }
+        drafts.push(
+            EventDraft::new(EventKind::RunStarted, Author::Bot(self.bot), started)
+                .acting(self.owner.id),
+        );
         append(
             &self.space,
-            vec![
-                EventDraft::new(EventKind::RunQueued, Author::Bot(self.bot), queued)
-                    .acting(self.owner.id),
-                EventDraft::new(EventKind::RunStarted, Author::Bot(self.bot), started)
-                    .acting(self.owner.id),
-            ],
+            drafts,
             model_name.map(|name| self.model_metadata(run, name)),
         )
         .await;
@@ -168,7 +212,30 @@ impl Fixture {
     }
 
     async fn add_action(&self, run: Id, step: u32, tool: &str, output: &str) {
+        self.add_action_with_image(run, step, tool, output, None)
+            .await;
+    }
+
+    async fn add_action_with_image(
+        &self,
+        run: Id,
+        step: u32,
+        tool: &str,
+        output: &str,
+        image: Option<&str>,
+    ) {
         let action = Id::new();
+        let mut finished = json!({
+            "run": run,
+            "step": step,
+            "action": action,
+            "tool": tool,
+            "status": "succeeded",
+            "output": output,
+        });
+        if let Some(image) = image {
+            finished["image"] = json!(image);
+        }
         append(
             &self.space,
             vec![
@@ -184,16 +251,44 @@ impl Fixture {
                     }),
                 )
                 .acting(self.owner.id),
+                EventDraft::new(EventKind::ActionFinished, Author::Bot(self.bot), finished)
+                    .acting(self.owner.id),
+            ],
+            None,
+        )
+        .await;
+    }
+
+    async fn add_plan(&self, run: Id, step: u32, entries: serde_json::Value) {
+        let call = "plan-1";
+        append(
+            &self.space,
+            vec![
                 EventDraft::new(
-                    EventKind::ActionFinished,
+                    EventKind::RunReply,
                     Author::Bot(self.bot),
                     json!({
                         "run": run,
                         "step": step,
-                        "action": action,
-                        "tool": tool,
-                        "status": "succeeded",
-                        "output": output,
+                        "content": null,
+                        "calls": [{
+                            "call": call,
+                            "tool": "plan",
+                            "arguments": {"entries": entries.clone()},
+                            "refused": null,
+                        }],
+                        "usage": null,
+                    }),
+                )
+                .acting(self.owner.id),
+                EventDraft::new(
+                    EventKind::RunPlanned,
+                    Author::Bot(self.bot),
+                    json!({
+                        "run": run,
+                        "step": step,
+                        "call": call,
+                        "entries": entries,
                     }),
                 )
                 .acting(self.owner.id),
@@ -226,6 +321,10 @@ impl Fixture {
     }
 
     fn install_model(&self, name: &str, limit: u32) -> Id {
+        self.install_model_with(name, limit, false)
+    }
+
+    fn install_model_with(&self, name: &str, limit: u32, reads_images: bool) -> Id {
         let provider_id = Id::new();
         let model_id = Id::new();
         let provider: ProviderView = serde_json::from_value(json!({
@@ -242,7 +341,7 @@ impl Fixture {
             "name": name,
             "context_limit": limit,
             "max_output": 100,
-            "reads_images": false,
+            "reads_images": reads_images,
             "thinks": false,
             "tools": true,
             "scope": "space",
@@ -253,6 +352,98 @@ impl Fixture {
         state.providers.insert(provider_id, provider);
         state.models.insert(model_id, model);
         model_id
+    }
+
+    async fn add_message(&self, text: &str, file: Option<Id>) -> (Id, Seq) {
+        let message = Id::new();
+        let events = append_events(
+            &self.space,
+            vec![EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(self.owner.id),
+                json!({
+                    "message": message,
+                    "chat": self.chat,
+                    "text": text,
+                    "file": file,
+                }),
+            )],
+            None,
+        )
+        .await;
+        (message, events[0].seq)
+    }
+
+    async fn add_image(&self, media_type: &str) -> Id {
+        let file = Id::new();
+        append(
+            &self.space,
+            vec![EventDraft::new(
+                EventKind::FileAdded,
+                Author::User(self.owner.id),
+                json!({
+                    "file": file,
+                    "chat": self.chat,
+                    "name": "picture.png",
+                    "media_type": media_type,
+                    "size": 16,
+                    "sha256": "a".repeat(64),
+                }),
+            )],
+            None,
+        )
+        .await;
+        file
+    }
+
+    async fn add_compaction(&self, up_to_seq: Seq) {
+        append(
+            &self.space,
+            vec![
+                EventDraft::new(
+                    EventKind::ChatCompacted,
+                    Author::Bot(self.bot),
+                    json!({
+                        "chat": self.chat,
+                        "bot": self.bot,
+                        "up_to_seq": up_to_seq,
+                        "summary": "summary",
+                    }),
+                )
+                .acting(self.owner.id),
+            ],
+            None,
+        )
+        .await;
+    }
+
+    async fn add_memory(&self, text: &str) -> Seq {
+        let events = append_events(
+            &self.space,
+            vec![
+                EventDraft::new(
+                    EventKind::MemoryAdded,
+                    Author::Bot(self.bot),
+                    json!({
+                        "memory": Id::new(),
+                        "bot": self.bot,
+                        "kind": MemoryKind::Note,
+                        "scope": MemoryScope::Owner,
+                        "author": self.bot,
+                        "author_bot": true,
+                        "acting": self.owner.id,
+                        "source": Id::new(),
+                        "source_kind": MemorySourceKind::Run,
+                        "text": text,
+                        "replaces": [],
+                    }),
+                )
+                .acting(self.owner.id),
+            ],
+            None,
+        )
+        .await;
+        events[0].seq
     }
 
     async fn call(&self, caller: &Account, run: Id) -> Result<serde_json::Value, ApiError> {
@@ -634,4 +825,563 @@ async fn a_queued_run_and_an_unknown_run_hide_the_context() {
 
     let missing = fixture.call(&fixture.owner, Id::new()).await.unwrap_err();
     assert_eq!(missing.code(), ErrorCode::NotFound);
+}
+
+async fn open_local_fixture() -> Fixture {
+    let space = TestSpace::open().await;
+    let owner = account(true);
+    let bot = Id::new();
+    let chat = Id::new();
+    let message = Id::new();
+    let computer = Id::new();
+    let other_bot = Id::new();
+    let other_chat = Id::new();
+    append(
+        &space,
+        vec![
+            EventDraft::new(
+                EventKind::UserJoined,
+                Author::User(owner.id),
+                json!({"display_name": owner.display_name, "is_admin": true}),
+            ),
+            EventDraft::new(
+                EventKind::ComputerCreated,
+                Author::User(owner.id),
+                json!({
+                    "computer": computer,
+                    "owner": owner.id,
+                    "kind": "local",
+                    "workspace": "",
+                    "name": "This computer",
+                }),
+            ),
+            EventDraft::new(
+                EventKind::BotCreated,
+                Author::User(owner.id),
+                json!({
+                    "bot": bot,
+                    "owner": owner.id,
+                    "name": "Scout",
+                    "computer": computer,
+                    "chat": chat,
+                }),
+            ),
+            EventDraft::new(
+                EventKind::BotCreated,
+                Author::User(owner.id),
+                json!({
+                    "bot": other_bot,
+                    "owner": owner.id,
+                    "name": "Other",
+                    "computer": computer,
+                    "chat": other_chat,
+                }),
+            ),
+            EventDraft::new(
+                EventKind::ChatCreated,
+                Author::User(owner.id),
+                json!({"chat": chat, "owner": owner.id, "bot": bot}),
+            ),
+            EventDraft::new(
+                EventKind::ChatCreated,
+                Author::User(owner.id),
+                json!({"chat": other_chat, "owner": owner.id, "bot": other_bot}),
+            ),
+            EventDraft::new(
+                EventKind::MessageAdded,
+                Author::User(owner.id),
+                json!({"message": message, "chat": chat, "text": "hello"}),
+            ),
+        ],
+        None,
+    )
+    .await;
+    Fixture {
+        space,
+        owner,
+        bot,
+        chat,
+        message,
+    }
+}
+
+#[tokio::test]
+async fn a_compaction_reaching_the_run_cutoff_hides_context_without_reading_history() {
+    use neha_record_sql::store::read::{
+        HistorySnapshotHook, clear_history_snapshot_hook_for_test,
+        set_history_snapshot_hook_for_test,
+    };
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct CountingHook(Arc<AtomicUsize>);
+    impl HistorySnapshotHook for CountingHook {
+        fn after_messages(&self) -> futures_util::future::BoxFuture<'static, ()> {
+            self.0.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async {})
+        }
+    }
+
+    let fixture = open_fixture(TestSpace::open().await).await;
+    fixture.install_model("test-model", 64_000);
+    let run = fixture.start_run(Some("test-model")).await;
+    fixture
+        .add_step(run, 1, input_usage(100, 0, 0), 0, Some("test-model"))
+        .await;
+    // A Message written after the Run started lets a later compaction advance
+    // the single `compactions` row to or past the Run's cutoff.
+    let (_, message_seq) = fixture.add_message("later message", None).await;
+    fixture.add_compaction(message_seq).await;
+
+    let reads = Arc::new(AtomicUsize::new(0));
+    set_history_snapshot_hook_for_test(run, Arc::new(CountingHook(Arc::clone(&reads))));
+    let shown = fixture.call(&fixture.owner, run).await.unwrap();
+    clear_history_snapshot_hook_for_test(run);
+    assert!(context_of(&shown).is_none(), "{shown}");
+    assert_eq!(
+        reads.load(Ordering::SeqCst),
+        0,
+        "the full history snapshot must not be read"
+    );
+}
+
+#[tokio::test]
+async fn a_terminal_run_keeps_its_prompt_computer_and_plan_context() {
+    let fixture = open_local_fixture().await;
+    let model = fixture.install_model("test-model", 128_000);
+    fixture
+        .space
+        .plane
+        .state
+        .write()
+        .unwrap()
+        .bots
+        .get_mut(&fixture.bot)
+        .unwrap()
+        .model = Some(model);
+    let run = fixture
+        .start_run_full(
+            Some("test-model"),
+            fixture.message,
+            None,
+            Some("process_event"),
+            Some("C:\\work"),
+        )
+        .await;
+    fixture
+        .add_plan(
+            run,
+            1,
+            json!([
+                {"title": "Inspect the report", "state": "done"},
+                {"title": "Summarize findings", "state": "doing"},
+            ]),
+        )
+        .await;
+    fixture
+        .add_step(run, 1, input_usage(10_000, 0, 0), 1, Some("test-model"))
+        .await;
+    let active = fixture.call(&fixture.owner, run).await.unwrap();
+    let active_context = context_of(&active)
+        .expect("the active Run reports context")
+        .clone();
+
+    fixture.finish(run, "succeeded").await;
+    assert!(
+        !fixture
+            .space
+            .plane
+            .state
+            .read()
+            .unwrap()
+            .runs
+            .contains_key(&run),
+        "a finished Run leaves Hot state"
+    );
+    let terminal = fixture.call(&fixture.owner, run).await.unwrap();
+    let terminal_context = context_of(&terminal).expect("the terminal Run reports context");
+    assert_eq!(terminal_context, &active_context);
+}
+
+#[tokio::test]
+async fn a_terminal_subagent_run_keeps_its_subagent_prompt_and_plan() {
+    let fixture = open_local_fixture().await;
+    fixture.install_model("test-model", 128_000);
+    let subagent = Id::new();
+    let run = fixture
+        .start_run_full(
+            Some("test-model"),
+            fixture.message,
+            Some((subagent, "Find the receipt")),
+            None,
+            None,
+        )
+        .await;
+    fixture
+        .add_plan(
+            run,
+            1,
+            json!([{"title": "Search the archive", "state": "doing"}]),
+        )
+        .await;
+    fixture
+        .add_step(run, 1, input_usage(10_000, 0, 0), 0, Some("test-model"))
+        .await;
+    let active = fixture.call(&fixture.owner, run).await.unwrap();
+    let active_context = context_of(&active)
+        .expect("the active Subagent reports context")
+        .clone();
+
+    fixture.finish(run, "succeeded").await;
+    assert!(
+        !fixture
+            .space
+            .plane
+            .state
+            .read()
+            .unwrap()
+            .runs
+            .contains_key(&run),
+        "a finished Subagent leaves Hot state"
+    );
+    let terminal = fixture.call(&fixture.owner, run).await.unwrap();
+    let terminal_context = context_of(&terminal).expect("the terminal Subagent reports context");
+    assert_eq!(terminal_context, &active_context);
+}
+
+#[tokio::test]
+async fn a_continued_subagent_counts_earlier_rounds_and_the_first_user_anchor() {
+    let fixture = open_fixture(TestSpace::open().await).await;
+    fixture.install_model("test-model", 128_000);
+    let long_anchor_text =
+        "Please investigate the quarterly receipts and list every discrepancy. ".repeat(20);
+    let (long_anchor, _) = fixture.add_message(&long_anchor_text, None).await;
+    let (short_anchor, _) = fixture.add_message("hi", None).await;
+
+    let subagent = Id::new();
+    let prior = fixture
+        .start_run_full(
+            Some("test-model"),
+            long_anchor,
+            Some((subagent, "First task")),
+            None,
+            None,
+        )
+        .await;
+    append(
+        &fixture.space,
+        vec![
+            EventDraft::new(
+                EventKind::RunReply,
+                Author::Bot(fixture.bot),
+                json!({
+                    "run": prior,
+                    "step": 1,
+                    "content": "Earlier result: ".repeat(200),
+                    "calls": [],
+                    "usage": null,
+                }),
+            )
+            .acting(fixture.owner.id),
+        ],
+        None,
+    )
+    .await;
+    fixture.finish(prior, "succeeded").await;
+
+    let long_run = fixture
+        .start_run_full(
+            Some("test-model"),
+            long_anchor,
+            Some((Id::new(), "Do the task.")),
+            None,
+            None,
+        )
+        .await;
+    fixture
+        .add_step(
+            long_run,
+            1,
+            input_usage(100_000, 0, 0),
+            0,
+            Some("test-model"),
+        )
+        .await;
+    let long_shown = fixture.call(&fixture.owner, long_run).await.unwrap();
+    let long_conversation = context_of(&long_shown).unwrap()["conversation"]
+        .as_u64()
+        .unwrap();
+
+    let short_run = fixture
+        .start_run_full(
+            Some("test-model"),
+            short_anchor,
+            Some((Id::new(), "Do the task.")),
+            None,
+            None,
+        )
+        .await;
+    fixture
+        .add_step(
+            short_run,
+            1,
+            input_usage(100_000, 0, 0),
+            0,
+            Some("test-model"),
+        )
+        .await;
+    let short_shown = fixture.call(&fixture.owner, short_run).await.unwrap();
+    let short_conversation = context_of(&short_shown).unwrap()["conversation"]
+        .as_u64()
+        .unwrap();
+
+    let continued_run = fixture
+        .start_run_full(
+            Some("test-model"),
+            short_anchor,
+            Some((subagent, "Do the task.")),
+            None,
+            None,
+        )
+        .await;
+    fixture
+        .add_step(
+            continued_run,
+            1,
+            input_usage(100_000, 0, 0),
+            0,
+            Some("test-model"),
+        )
+        .await;
+    let continued_shown = fixture.call(&fixture.owner, continued_run).await.unwrap();
+    let continued_conversation = context_of(&continued_shown).unwrap()["conversation"]
+        .as_u64()
+        .unwrap();
+
+    assert!(
+        long_conversation > short_conversation,
+        "the first turn carries the User anchor: {long_conversation} vs {short_conversation}"
+    );
+    assert!(
+        continued_conversation > short_conversation,
+        "a continuation carries its earlier rounds: {continued_conversation} vs {short_conversation}"
+    );
+}
+
+#[tokio::test]
+async fn pictures_are_counted_only_for_vision_models_and_uncompacted_anchors() {
+    let fixture = open_fixture(TestSpace::open().await).await;
+    let text_model = fixture.install_model_with("vision-model", 128_000, false);
+    let vision_model = fixture.install_model_with("vision-model", 128_000, true);
+    let file = fixture.add_image("image/png").await;
+    let (message, _) = fixture.add_message("look at this", Some(file)).await;
+    let run = fixture
+        .start_run_full(Some("vision-model"), message, None, None, None)
+        .await;
+    fixture
+        .add_action_with_image(run, 1, "screenshot", "screen output", Some("sha"))
+        .await;
+    fixture
+        .add_step(run, 2, input_usage(100_000, 0, 0), 0, Some("vision-model"))
+        .await;
+
+    fixture
+        .space
+        .plane
+        .state
+        .write()
+        .unwrap()
+        .bots
+        .get_mut(&fixture.bot)
+        .unwrap()
+        .model = Some(text_model);
+    let text_shown = fixture.call(&fixture.owner, run).await.unwrap();
+    let text_context = context_of(&text_shown)
+        .expect("the text-only Model reports context")
+        .clone();
+
+    fixture
+        .space
+        .plane
+        .state
+        .write()
+        .unwrap()
+        .bots
+        .get_mut(&fixture.bot)
+        .unwrap()
+        .model = Some(vision_model);
+    let vision_shown = fixture.call(&fixture.owner, run).await.unwrap();
+    let vision_context = context_of(&vision_shown).expect("the vision Model reports context");
+    assert_eq!(vision_context["limit"], text_context["limit"]);
+    assert!(
+        vision_context["conversation"].as_u64().unwrap()
+            > text_context["conversation"].as_u64().unwrap(),
+        "the vision Model counts the anchor picture"
+    );
+    assert!(
+        vision_context["actions"].as_u64().unwrap() > text_context["actions"].as_u64().unwrap(),
+        "the vision Model counts the action picture"
+    );
+
+    // A compaction that ends at the anchor Message hides its picture while
+    // leaving the Run's breakdown available.
+    let compacted_fixture = open_fixture(TestSpace::open().await).await;
+    compacted_fixture.install_model_with("vision-model", 128_000, true);
+    let compacted_file = compacted_fixture.add_image("image/png").await;
+    let (compacted_message, compacted_seq) = compacted_fixture
+        .add_message("look at this", Some(compacted_file))
+        .await;
+    compacted_fixture.add_compaction(compacted_seq).await;
+    let compacted_run = compacted_fixture
+        .start_run_full(Some("vision-model"), compacted_message, None, None, None)
+        .await;
+    compacted_fixture
+        .add_step(
+            compacted_run,
+            1,
+            input_usage(100_000, 0, 0),
+            0,
+            Some("vision-model"),
+        )
+        .await;
+    let compacted_shown = compacted_fixture
+        .call(&compacted_fixture.owner, compacted_run)
+        .await
+        .unwrap();
+    let compacted_context =
+        context_of(&compacted_shown).expect("a compaction before the cutoff keeps the breakdown");
+
+    let plain_fixture = open_fixture(TestSpace::open().await).await;
+    plain_fixture.install_model_with("vision-model", 128_000, true);
+    let plain_file = plain_fixture.add_image("image/png").await;
+    let (plain_message, _) = plain_fixture
+        .add_message("look at this", Some(plain_file))
+        .await;
+    let plain_run = plain_fixture
+        .start_run_full(Some("vision-model"), plain_message, None, None, None)
+        .await;
+    plain_fixture
+        .add_step(
+            plain_run,
+            1,
+            input_usage(100_000, 0, 0),
+            0,
+            Some("vision-model"),
+        )
+        .await;
+    let plain_shown = plain_fixture
+        .call(&plain_fixture.owner, plain_run)
+        .await
+        .unwrap();
+    let plain_conversation = context_of(&plain_shown).unwrap()["conversation"]
+        .as_u64()
+        .unwrap();
+    let compacted_conversation = compacted_context["conversation"].as_u64().unwrap();
+    assert!(
+        compacted_conversation * 5 < plain_conversation,
+        "the compacted anchor picture is not counted: {compacted_conversation} vs {plain_conversation}"
+    );
+}
+
+#[tokio::test]
+async fn a_historical_run_counts_only_memories_recorded_by_its_cutoff() {
+    let fixture = open_fixture(TestSpace::open().await).await;
+    fixture.install_model("test-model", 64_000);
+    let run = fixture.start_run(Some("test-model")).await;
+    fixture
+        .add_step(run, 1, input_usage(100_000, 0, 0), 0, Some("test-model"))
+        .await;
+    fixture.finish(run, "succeeded").await;
+    fixture
+        .add_memory(&"Remember this later. ".repeat(100))
+        .await;
+
+    let historical = fixture.call(&fixture.owner, run).await.unwrap();
+    let historical_context = context_of(&historical).expect("the historical Run reports context");
+    assert_eq!(
+        historical_context["memory"],
+        json!(0),
+        "{historical_context}"
+    );
+
+    let later = fixture.start_run(Some("test-model")).await;
+    fixture
+        .add_step(later, 1, input_usage(100_000, 0, 0), 0, Some("test-model"))
+        .await;
+    let later_shown = fixture.call(&fixture.owner, later).await.unwrap();
+    let later_context = context_of(&later_shown).expect("the later Run reports context");
+    assert!(
+        later_context["memory"].as_u64().unwrap() > 0,
+        "{later_context}"
+    );
+}
+
+struct RevokingStub {
+    revoke: Arc<std::sync::Mutex<Option<(neha_record::state::SharedState, Id)>>>,
+}
+
+impl DelegatedModels for RevokingStub {
+    fn catalog(
+        &self,
+        _space_id: Id,
+        _subject: Option<String>,
+    ) -> BoxFuture<'_, Result<DeploymentModelCatalog, String>> {
+        let target = self.revoke.lock().unwrap().clone();
+        Box::pin(async move {
+            if let Some((state, chat)) = target {
+                state.write().unwrap().chats.get_mut(&chat).unwrap().owner = Id::new();
+            }
+            Ok(DeploymentModelCatalog {
+                providers: Vec::new(),
+                models: Vec::new(),
+                default_model_id: None,
+                funded: false,
+                ever_funded: false,
+                web_search: Default::default(),
+            })
+        })
+    }
+
+    fn resolve_runtime(
+        &self,
+        _space_id: Id,
+        _model_id: Id,
+    ) -> BoxFuture<'_, Result<Option<DeploymentModelRuntime>, String>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn account_credit(
+        &self,
+        _space_id: Id,
+        _subject: Option<String>,
+    ) -> BoxFuture<'_, Result<Option<neha::surface::AccountCreditSummary>, String>> {
+        Box::pin(async { Ok(None) })
+    }
+
+    fn record_debit(
+        &self,
+        _debit: crate::seam::DeploymentUsageDebit,
+    ) -> BoxFuture<'_, Result<(), String>> {
+        Box::pin(async { Ok(()) })
+    }
+}
+
+#[tokio::test]
+async fn revoking_read_access_during_the_awaits_refuses_the_result() {
+    let revoke = Arc::new(std::sync::Mutex::new(None));
+    let space = TestSpace::builder()
+        .delegated_models(Arc::new(RevokingStub {
+            revoke: Arc::clone(&revoke),
+        }))
+        .open()
+        .await;
+    let fixture = open_fixture(space).await;
+    fixture.install_model("test-model", 64_000);
+    let run = fixture.start_run(Some("test-model")).await;
+    fixture
+        .add_step(run, 1, input_usage(100, 0, 0), 0, Some("test-model"))
+        .await;
+    *revoke.lock().unwrap() = Some((fixture.space.state.clone(), fixture.chat));
+
+    let refused = fixture.call(&fixture.owner, run).await.unwrap_err();
+    assert_eq!(refused.code(), ErrorCode::NotFound);
 }

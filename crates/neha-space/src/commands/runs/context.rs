@@ -8,7 +8,7 @@ use crate::commands::{Outcome, RunsEnv, store_error};
 use crate::error::ApiError;
 use crate::identity::Account;
 
-use super::read::resolve_run;
+use super::read::{ensure_resolved_readable, resolve_run};
 
 /// Reads one Run's current context composition.
 ///
@@ -50,6 +50,7 @@ pub(crate) async fn run_context(
         &deployment_models,
     )
     .await;
+    ensure_resolved_readable(context.core.state, account.id, &resolved)?;
     let result = RunContextResult {
         run,
         context: breakdown.map(|breakdown| RunContextBreakdown {

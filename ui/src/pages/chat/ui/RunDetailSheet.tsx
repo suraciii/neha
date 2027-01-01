@@ -303,6 +303,7 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
   let generation = 0;
   let contextGeneration = 0;
   let contextFor: string | null = null;
+  let contextSignature: string | null = null;
   let inflight: Promise<boolean> | null = null;
   let panel: HTMLDivElement | undefined;
   let backButton: HTMLButtonElement | undefined;
@@ -459,6 +460,13 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
     const usage = usageRecord();
     if (usage) {
       return usage.uncached_input + usage.cache_read + usage.cache_write + usage.output;
+    }
+    return runInfo().total_tokens;
+  };
+  const contextInputTokens = (): number => {
+    const usage = usageRecord();
+    if (usage) {
+      return usage.uncached_input + usage.cache_read + usage.cache_write;
     }
     return runInfo().total_tokens;
   };
@@ -814,16 +822,26 @@ export default function RunDetailSheet(props: RunDetailSheetProps) {
     }
   }
 
-  // Lazy context read: only the usage target asks the Space, once per Run.
+  // Lazy context read: only the usage target asks the Space, once per Run and
+  // again when the Run's progress or input usage advances. Switching Runs
+  // resets the breakdown and its fold; a later Step of the same Run keeps the
+  // open state and refreshes silently.
   createEffect(
-    () => props.run,
-    (run) => {
+    () => ({
+      run: props.run,
+      signature: `${props.trace.step_count ?? 0}:${contextInputTokens()}`,
+    }),
+    (current) => {
       if (!usageTarget) return;
-      if (contextFor === run) return;
-      contextFor = run;
-      setContext(undefined);
-      setContextOpen(false);
-      void loadContext(run);
+      const runChanged = contextFor !== current.run;
+      if (!runChanged && contextSignature === current.signature) return;
+      contextFor = current.run;
+      contextSignature = current.signature;
+      if (runChanged) {
+        setContext(undefined);
+        setContextOpen(false);
+      }
+      void loadContext(current.run);
     },
   );
   onCleanup(() => {

@@ -685,7 +685,7 @@ fn ensure_projected_readable(state: &State, account: Id, run: &RunView) -> Resul
     Ok(())
 }
 
-fn ensure_resolved_readable(
+pub(super) fn ensure_resolved_readable(
     state: neha_record::state::StateRef<'_>,
     account: Id,
     run: &ResolvedRun,
