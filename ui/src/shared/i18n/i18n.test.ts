@@ -370,6 +370,7 @@ describe("i18n", () => {
       "Alt",
       "Cmd",
       "ms",
+      "m",
       "s",
       "KB",
       "MB",
