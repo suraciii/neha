@@ -296,6 +296,16 @@ fn ordered_steps(steps: &[TraceStep]) -> Vec<&TraceStep> {
     ordered
 }
 
+fn is_restart_recovered_unknown_action(action: &TraceAction) -> bool {
+    action.status == ActionStatus::Unknown
+        && action.server.is_none()
+        && action.in_progress != Some(true)
+        && action.error.as_deref().is_some_and(|error| {
+            error.starts_with(RESTART_UNKNOWN_TIER1_MARKER)
+                || error.starts_with(RESTART_UNKNOWN_TIER2_MARKER)
+        })
+}
+
 fn unfinished_actions(run: &RunListItem, steps: &[TraceStep]) -> Vec<Anomaly> {
     if !run.status.is_terminal() {
         return Vec::new();
@@ -304,13 +314,9 @@ fn unfinished_actions(run: &RunListItem, steps: &[TraceStep]) -> Vec<Anomaly> {
     for step in ordered_steps(steps) {
         for action in &step.actions {
             let in_progress = action.in_progress == Some(true);
-            let restart_closed_unknown = action.status == ActionStatus::Unknown
-                && !in_progress
-                && action.error.as_deref().is_some_and(|error| {
-                    error.starts_with(RESTART_UNKNOWN_TIER1_MARKER)
-                        || error.starts_with(RESTART_UNKNOWN_TIER2_MARKER)
-                });
-            if (action.status == ActionStatus::Unknown || in_progress) && !restart_closed_unknown {
+            if (action.status == ActionStatus::Unknown || in_progress)
+                && !is_restart_recovered_unknown_action(action)
+            {
                 let state = if in_progress {
                     "in_progress"
                 } else {
@@ -391,7 +397,9 @@ fn context_pressure_high(
 }
 
 fn action_failed(action: &TraceAction) -> bool {
-    matches!(action.status, ActionStatus::Failed | ActionStatus::TimedOut) || action.error.is_some()
+    !is_restart_recovered_unknown_action(action)
+        && (matches!(action.status, ActionStatus::Failed | ActionStatus::TimedOut)
+            || action.error.is_some())
 }
 
 fn repeated_tool_errors(run: &RunListItem, steps: &[TraceStep]) -> Vec<Anomaly> {

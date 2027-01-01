@@ -1,7 +1,5 @@
 use std::collections::{BTreeSet, HashMap, HashSet};
-#[cfg(any(test, feature = "test-support"))]
-use std::sync::atomic::Ordering;
-use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -145,9 +143,11 @@ pub struct RunQueue {
     pub(super) delivery_batch_window: Mutex<Duration>,
     /// The monotonic deadline shared by this Space's startup reconnect grace.
     pub(super) startup_reconnect_deadline: Mutex<Instant>,
-    /// Recovered Runs that already drew a stagger slot, so a parked or
-    /// re-entered Run never draws a second delay.
-    pub(super) recovered_resumes: Mutex<HashSet<Id>>,
+    /// Whether the first startup-recovered Run has taken its immediate slot.
+    pub(super) startup_jitter_first_admitted: AtomicBool,
+    /// Startup-recovered Runs that already drew a stagger slot, so a parked
+    /// or re-entered Run never draws a second delay.
+    pub(super) startup_jitter_seen: Mutex<HashSet<Id>>,
     /// The largest stagger delay for recovered Run resumes.
     pub(super) recovery_jitter: Mutex<Duration>,
     /// Instance-scoped Subagent child-pump iteration counter for tests.
@@ -325,7 +325,8 @@ impl RunQueue {
             retry_delays: Mutex::new(retry_delays),
             delivery_batch_window: Mutex::new(DEFAULT_DELIVERY_BATCH_WINDOW),
             startup_reconnect_deadline: Mutex::new(startup_reconnect_deadline),
-            recovered_resumes: Mutex::new(HashSet::new()),
+            startup_jitter_first_admitted: AtomicBool::new(false),
+            startup_jitter_seen: Mutex::new(HashSet::new()),
             recovery_jitter: Mutex::new(DEFAULT_RECOVERY_JITTER),
             #[cfg(any(test, feature = "test-support"))]
             child_iterations: AtomicU64::new(0),
@@ -376,7 +377,7 @@ impl RunQueue {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Returns the stagger delay for one recovered Run resume.
+    /// Returns the stagger delay for one startup-recovered Run resume.
     ///
     /// Quiet Runs and a Run already given a slot start immediately. The first
     /// non-quiet recovered Run also starts immediately; each later distinct Run
@@ -394,14 +395,28 @@ impl RunQueue {
             return Duration::ZERO;
         }
         let mut seen = self
-            .recovered_resumes
+            .startup_jitter_seen
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if !seen.insert(run.id) || seen.len() == 1 {
+        if !seen.insert(run.id) {
+            return Duration::ZERO;
+        }
+        if !self
+            .startup_jitter_first_admitted
+            .swap(true, Ordering::SeqCst)
+        {
             return Duration::ZERO;
         }
         let max_ms = u64::try_from(max.as_millis()).unwrap_or(u64::MAX);
         Duration::from_millis(rand::random_range(0..=max_ms))
+    }
+
+    /// Forgets one Run's startup stagger slot after its recovery wait ends.
+    pub(super) fn forget_recovery_jitter(&self, run: Id) {
+        self.startup_jitter_seen
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&run);
     }
 
     /// Overrides the recovered-resume stagger window on this queue instance.

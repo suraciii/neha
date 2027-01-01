@@ -550,6 +550,391 @@ async fn restart_recovery_boot_count_dedupes_boots_and_window<F: ContractFixture
     );
 }
 
+async fn append_thread_identity(
+    fixture: &ContractStores,
+    owner: Id,
+    computer: Id,
+    bot: Id,
+    chat: Id,
+    at: Timestamp,
+) {
+    fixture
+        .store
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                format!("contract:thread-identity:{bot}"),
+                vec![
+                    EventDraft::new(
+                        EventKind::UserJoined,
+                        Author::User(owner),
+                        json!({"display_name": "Ada", "is_admin": true}),
+                    ),
+                    EventDraft::new(
+                        EventKind::ComputerCreated,
+                        Author::User(owner),
+                        json!({
+                            "computer": computer,
+                            "owner": owner,
+                            "kind": "hosted",
+                            "workspace": "/tmp/ws",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::BotCreated,
+                        Author::User(owner),
+                        json!({
+                            "bot": bot,
+                            "owner": owner,
+                            "name": "Scout",
+                            "computer": computer,
+                            "chat": chat,
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::ChatCreated,
+                        Author::User(owner),
+                        json!({"chat": chat, "owner": owner, "bot": bot}),
+                    ),
+                ],
+            )
+            .with_at(at),
+        )
+        .await
+        .unwrap();
+}
+
+async fn append_thread_group(
+    fixture: &ContractStores,
+    owner: Id,
+    bot: Id,
+    group: Id,
+    root: Id,
+    other_root: Id,
+    at: Timestamp,
+) {
+    fixture
+        .store
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                format!("contract:thread-group:{group}"),
+                vec![
+                    EventDraft::new(
+                        EventKind::GroupCreated,
+                        Author::User(owner),
+                        json!({"group": group, "owner": owner, "name": "Ops"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::GroupGrantSet,
+                        Author::User(owner),
+                        json!({
+                            "group": group,
+                            "principal": {"kind": "bot", "id": bot},
+                            "role": "post",
+                        }),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({"message": root, "chat": group, "text": "root"}),
+                    ),
+                    EventDraft::new(
+                        EventKind::MessageAdded,
+                        Author::User(owner),
+                        json!({"message": other_root, "chat": group, "text": "other root"}),
+                    ),
+                ],
+            )
+            .with_at(at),
+        )
+        .await
+        .unwrap();
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn append_thread_run(
+    fixture: &ContractStores,
+    owner: Id,
+    bot: Id,
+    chat: Id,
+    message: Id,
+    run: Id,
+    at: Timestamp,
+    subagent: Option<(Id, Id)>,
+) -> Seq {
+    let command = Id::new();
+    let mut queued = json!({
+        "run": run,
+        "chat": chat,
+        "bot": bot,
+        "command": command,
+        "message": message,
+    });
+    let mut started = json!({
+        "run": run,
+        "chat": chat,
+        "bot": bot,
+        "command": command,
+        "message": message,
+    });
+    if let Some((subagent, parent)) = subagent {
+        queued["origin"] = json!("subagent");
+        queued["subagent"] = json!(subagent);
+        queued["subagent_title"] = json!("Helper");
+        queued["subagent_parent"] = json!(parent);
+        queued["input"] = json!("check");
+        started["subagent"] = json!(subagent);
+    }
+    let appended = fixture
+        .store
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                format!("contract:thread-run:start:{run}"),
+                vec![
+                    EventDraft::new(EventKind::RunQueued, Author::Bot(bot), queued).acting(owner),
+                    EventDraft::new(EventKind::RunStarted, Author::Bot(bot), started).acting(owner),
+                ],
+            )
+            .with_at(at),
+        )
+        .await
+        .unwrap();
+    appended.events[0].seq
+}
+
+async fn finish_thread_run(
+    fixture: &ContractStores,
+    owner: Id,
+    bot: Id,
+    run: Id,
+    status: &str,
+    at: Timestamp,
+) {
+    fixture
+        .store
+        .append(
+            AppendRequest::new(
+                Id::new(),
+                format!("contract:thread-run:finish:{run}:{status}"),
+                vec![
+                    EventDraft::new(
+                        EventKind::RunFinished,
+                        Author::Bot(bot),
+                        json!({
+                            "run": run,
+                            "status": status,
+                            "reply": null,
+                            "usage": null,
+                            "error": null,
+                        }),
+                    )
+                    .acting(owner),
+                ],
+            )
+            .with_at(at),
+        )
+        .await
+        .unwrap();
+}
+
+async fn thread_has_newer_succeeded_run_matches_thread_rules<F: ContractFixture>() {
+    let (first, second) = F::open_pair().await;
+    let owner = Id::new();
+    let computer = Id::new();
+    let bot = Id::new();
+    let chat = Id::new();
+    append_thread_identity(&first, owner, computer, bot, chat, history_at(10)).await;
+
+    // Thread 1: a middle succeeded Run, a later failed Run, a Subagent Run, and
+    // a succeeded Run in another Thread of the same Group.
+    let group = Id::new();
+    let root = Id::new();
+    let other_root = Id::new();
+    append_thread_group(&first, owner, bot, group, root, other_root, history_at(11)).await;
+    let self_run = Id::new();
+    let self_seq = append_thread_run(
+        &first,
+        owner,
+        bot,
+        group,
+        root,
+        self_run,
+        history_at(20),
+        None,
+    )
+    .await;
+    finish_thread_run(&first, owner, bot, self_run, "failed", history_at(21)).await;
+    let middle_run = Id::new();
+    append_thread_run(
+        &first,
+        owner,
+        bot,
+        group,
+        root,
+        middle_run,
+        history_at(22),
+        None,
+    )
+    .await;
+    finish_thread_run(&first, owner, bot, middle_run, "succeeded", history_at(23)).await;
+    let late_failed = Id::new();
+    let late_seq = append_thread_run(
+        &first,
+        owner,
+        bot,
+        group,
+        root,
+        late_failed,
+        history_at(24),
+        None,
+    )
+    .await;
+    finish_thread_run(&first, owner, bot, late_failed, "failed", history_at(25)).await;
+    let subagent_run = Id::new();
+    append_thread_run(
+        &first,
+        owner,
+        bot,
+        group,
+        root,
+        subagent_run,
+        history_at(26),
+        Some((Id::new(), late_failed)),
+    )
+    .await;
+    finish_thread_run(
+        &first,
+        owner,
+        bot,
+        subagent_run,
+        "succeeded",
+        history_at(27),
+    )
+    .await;
+    let other_thread_run = Id::new();
+    append_thread_run(
+        &first,
+        owner,
+        bot,
+        group,
+        other_root,
+        other_thread_run,
+        history_at(28),
+        None,
+    )
+    .await;
+    finish_thread_run(
+        &first,
+        owner,
+        bot,
+        other_thread_run,
+        "succeeded",
+        history_at(29),
+    )
+    .await;
+
+    // Thread 2: an earlier-queued Run that finishes after the target Run.
+    let group2 = Id::new();
+    let root2 = Id::new();
+    let other2 = Id::new();
+    append_thread_group(&first, owner, bot, group2, root2, other2, history_at(30)).await;
+    let early_run = Id::new();
+    append_thread_run(
+        &first,
+        owner,
+        bot,
+        group2,
+        root2,
+        early_run,
+        history_at(31),
+        None,
+    )
+    .await;
+    let target = Id::new();
+    let target_seq = append_thread_run(
+        &first,
+        owner,
+        bot,
+        group2,
+        root2,
+        target,
+        history_at(32),
+        None,
+    )
+    .await;
+    finish_thread_run(&first, owner, bot, target, "failed", history_at(33)).await;
+    finish_thread_run(&first, owner, bot, early_run, "succeeded", history_at(34)).await;
+
+    // Thread 3: only the queried Run succeeded, to prove self-exclusion.
+    let group3 = Id::new();
+    let root3 = Id::new();
+    let other3 = Id::new();
+    append_thread_group(&first, owner, bot, group3, root3, other3, history_at(35)).await;
+    let self_only = Id::new();
+    append_thread_run(
+        &first,
+        owner,
+        bot,
+        group3,
+        root3,
+        self_only,
+        history_at(36),
+        None,
+    )
+    .await;
+    finish_thread_run(&first, owner, bot, self_only, "succeeded", history_at(37)).await;
+
+    first.rebuild_projections().await;
+    let reader = first.store.reader();
+
+    assert!(
+        !reader
+            .thread_has_newer_succeeded_run(group3, root3, self_only, Seq::ZERO, history_at(0))
+            .await
+            .unwrap(),
+        "the queried Run itself is excluded"
+    );
+    assert!(
+        reader
+            .thread_has_newer_succeeded_run(group, root, self_run, self_seq, history_at(21))
+            .await
+            .unwrap(),
+        "a middle succeeded Run blocks even after a later failed Run"
+    );
+    assert!(
+        !reader
+            .thread_has_newer_succeeded_run(group, root, late_failed, late_seq, history_at(25))
+            .await
+            .unwrap(),
+        "subagent Runs and other Threads of the same Group are excluded"
+    );
+    assert!(
+        reader
+            .thread_has_newer_succeeded_run(group2, root2, target, target_seq, history_at(33))
+            .await
+            .unwrap(),
+        "an earlier-queued Run that finished after the target counts by finished_at"
+    );
+    assert!(
+        !reader
+            .thread_has_newer_succeeded_run(group2, root2, target, target_seq, history_at(34))
+            .await
+            .unwrap(),
+        "finished_at must be strictly greater than the target"
+    );
+    assert!(
+        !second
+            .store
+            .reader()
+            .thread_has_newer_succeeded_run(group, root, self_run, self_seq, history_at(21))
+            .await
+            .unwrap(),
+        "the query is scoped to its own Space"
+    );
+}
+
 /// A command's receipt names the User who ran it; a system append names no
 /// one, and confirming another command's result never changes its actor.
 async fn command_receipts_keep_their_actor_across_confirmations<F: ContractFixture>() {
@@ -16746,6 +17131,7 @@ macro_rules! contract_tests {
 
             contract_case!(claimed_commands_settle_once);
             contract_case!(restart_recovery_boot_count_dedupes_boots_and_window);
+            contract_case!(thread_has_newer_succeeded_run_matches_thread_rules);
             contract_case!(command_receipts_keep_their_actor_across_confirmations);
 
             contract_case!(sequence_allocation_is_monotonic_and_unique);

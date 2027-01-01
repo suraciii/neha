@@ -13,6 +13,7 @@ import type {
   WindowPreviewView,
 } from "@/shared/api";
 import { normalizeWindowPreviews } from "@/shared/api";
+import { isRestartRecoveredError } from "@/shared/lib/errors";
 
 interface RunActivityDeps {
   activeId: Accessor<string | null>;
@@ -40,7 +41,8 @@ function withScreenIntent(
   const next = actions.map((entry) => {
     if (entry.action !== action) return entry;
     const current = entry.screen;
-    const promote = !!screen && started && entry.status === "unknown";
+    const promote =
+      !!screen && started && entry.status === "unknown" && !isRestartRecoveredError(entry.error);
     const screenChanged =
       !!screen &&
       (!current ||

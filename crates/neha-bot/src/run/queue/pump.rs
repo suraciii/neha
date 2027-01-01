@@ -795,10 +795,13 @@ impl RunQueue {
     /// already recorded the terminal end, so its next start sees the record and
     /// never runs.
     pub fn cancel_run(&self, run: Id) {
-        let cancels = self.cancels.lock().expect("run cancel lock");
-        if let Some(entry) = cancels.get(&run) {
-            entry.sender.send_replace(true);
+        {
+            let cancels = self.cancels.lock().expect("run cancel lock");
+            if let Some(entry) = cancels.get(&run) {
+                entry.sender.send_replace(true);
+            }
         }
+        self.forget_recovery_jitter(run);
     }
 
     pub(super) fn release_cancel(&self, run: Id) {
@@ -2436,21 +2439,21 @@ impl PumpTurn<'_> {
             .state
             .read()
             .ok()
-            .is_some_and(|state| state.is_recovering(&run) && !state.is_final_recovered(run.id))
+            .is_some_and(|state| needs_startup_recovery_wait(&state, &run))
         {
             let (_cancel_hold, mut cancel) = deps.plane.runs.hold_cancel(run.id);
-            let targets = deps
-                .plane
-                .state
-                .read()
-                .ok()
-                .map(|state| {
-                    state.runs.get(&run.id).map_or_else(
-                        || restart_grace_targets(&state, &run),
-                        |current| restart_grace_targets(&state, current),
-                    )
-                })
-                .unwrap_or_default();
+            let targets = {
+                let Ok(state) = deps.plane.state.read() else {
+                    return PumpFlow::Continue;
+                };
+                let Some(current) = state.runs.get(&run.id) else {
+                    return PumpFlow::Continue;
+                };
+                if !needs_startup_recovery_wait(&state, current) {
+                    return PumpFlow::Continue;
+                }
+                restart_grace_targets(&state, current)
+            };
             for target in targets {
                 if deps.plane.links.online(target) {
                     continue;
@@ -2617,6 +2620,9 @@ impl PumpTurn<'_> {
             let active_run = deps.plane.runs.set_active_guarded(bot, lane, run.id);
             if recovering && let Ok(mut state) = deps.plane.state.write() {
                 state.clear_recovered(run.id);
+            }
+            if recovering {
+                deps.plane.runs.forget_recovery_jitter(run.id);
             }
             (active_run, cancel_hold, cancel)
         };
@@ -3477,6 +3483,20 @@ pub(super) fn next_resumable(
         })
         .min_by_key(|run| run.seq)
         .cloned()
+}
+
+/// Returns whether one Run needs the startup reconnect grace and stagger.
+///
+/// A runtime `RunResumed` (such as a screen hand-back) marks the Run recovered
+/// and leaves a resume note; it resumes immediately instead of waiting for
+/// startup-only grace or drawing a startup stagger slot.
+pub(super) fn needs_startup_recovery_wait(
+    state: &neha_record::state::State,
+    run: &RunView,
+) -> bool {
+    state.is_recovering(run)
+        && !state.is_final_recovered(run.id)
+        && state.resume_note(run.id).is_none()
 }
 
 /// Returns the Local Computers one recovering Run may wait for: the Computer

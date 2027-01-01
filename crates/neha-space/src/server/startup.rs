@@ -3474,7 +3474,7 @@ async fn classify_restart_closure(
             .read()
             .map_err(|_| StoreError::Corrupt("the Space state is locked".to_owned()))?;
         match run.origin {
-            neha::record::RunOrigin::User => run.origin_attended,
+            neha::record::RunOrigin::User => state.attended(run) || run.origin_attended,
             neha::record::RunOrigin::BoardTask => true,
             neha::record::RunOrigin::Subagent | neha::record::RunOrigin::SubagentDelivery => {
                 run.origin_attended || neha_record::state::clean_owner_schedule(&state, run)
@@ -6134,6 +6134,18 @@ mod restart_recovery_tests {
         );
         assert_eq!(fixture.run(full_run).await.status, RunStatus::Failed);
         assert_eq!(fixture.action(full_run, full_action).await.error, None);
+    }
+
+    #[test]
+    fn restart_downtime_minutes_rounds_and_requires_more_than_a_minute() {
+        let base = Timestamp::from_microseconds(1_700_000_000_000_000).unwrap();
+        let at = |seconds: i64| {
+            Timestamp::from_microseconds(base.as_microseconds() + seconds * 1_000_000).unwrap()
+        };
+        assert_eq!(restart_downtime_minutes(at(60), base), None);
+        assert_eq!(restart_downtime_minutes(at(61), base), Some(1));
+        assert_eq!(restart_downtime_minutes(at(89), base), Some(1));
+        assert_eq!(restart_downtime_minutes(at(90), base), Some(2));
     }
 
     #[tokio::test]

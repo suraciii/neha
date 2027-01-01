@@ -1782,11 +1782,11 @@ async fn local_reconnect_grace_wakes_on_a_lagged_broadcast() {
         }
     });
     clock.wait_for_sleepers(1).await;
-    // Overflow the receiver's buffer, then connect: the receiver observes
-    // Lagged and must re-check `links.online(computer)` instead of waiting
-    // for the ten-second deadline.
-    links.send_noise(20);
+    // Connect first, then overflow the receiver's buffer so the online event
+    // itself is displaced: the receiver observes Lagged and must re-check
+    // `links.online(computer)` instead of waiting for the ten-second deadline.
     links.connect(computer);
+    links.send_noise(20);
     tokio::time::timeout(Duration::from_secs(1), waiter)
         .await
         .expect("a lagged online broadcast wakes the wait")
@@ -1897,24 +1897,66 @@ fn recovery_jitter_is_per_run_deduped_skips_quiet_and_can_be_nonzero() {
         Duration::ZERO,
         "a parked or re-entered Run never draws a second delay"
     );
-    let mut saw_nonzero = false;
+    let mut nonzero_run = None;
     for _ in 0..100 {
         let run = run_view();
         let jitter = queue.next_recovery_jitter(&run);
         assert!(jitter <= Duration::from_millis(10));
         if !jitter.is_zero() {
-            saw_nonzero = true;
+            nonzero_run = Some(run);
             break;
         }
     }
+    let nonzero_run =
+        nonzero_run.expect("later distinct recovered Runs can draw a non-zero stagger");
+    assert_eq!(
+        queue.next_recovery_jitter(&nonzero_run),
+        Duration::ZERO,
+        "a Run that drew a non-zero stagger never draws a second delay"
+    );
     assert!(
-        saw_nonzero,
-        "later distinct recovered Runs can draw a non-zero stagger"
+        queue
+            .startup_jitter_seen
+            .lock()
+            .unwrap()
+            .contains(&nonzero_run.id)
+    );
+    queue.forget_recovery_jitter(nonzero_run.id);
+    assert!(
+        !queue
+            .startup_jitter_seen
+            .lock()
+            .unwrap()
+            .contains(&nonzero_run.id)
     );
     queue.set_recovery_jitter_for_test(Duration::ZERO);
     assert_eq!(
         queue.next_recovery_jitter(&run_view()),
         Duration::ZERO,
         "the test override can disable the stagger"
+    );
+}
+
+#[test]
+fn a_run_resumed_note_skips_startup_recovery_grace_and_jitter() {
+    let mut state = neha_record::state::State::default();
+    let mut run = run_view();
+    run.status = RunStatus::Running;
+    state.runs.insert(run.id, run.clone());
+    assert!(!super::pump::needs_startup_recovery_wait(&state, &run));
+    state.mark_recovered(run.id);
+    assert!(super::pump::needs_startup_recovery_wait(&state, &run));
+    state
+        .resume_notes
+        .insert(run.id, "the User handed the screen back".to_owned());
+    assert!(
+        !super::pump::needs_startup_recovery_wait(&state, &run),
+        "a runtime RunResumed note skips startup grace and jitter"
+    );
+    state.resume_notes.clear();
+    state.mark_final_recovered(run.id);
+    assert!(
+        !super::pump::needs_startup_recovery_wait(&state, &run),
+        "a final-recovered Run skips the startup wait"
     );
 }

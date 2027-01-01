@@ -459,6 +459,7 @@ pub fn restart_safety(name: &str) -> RestartSafety {
         | RUN_SKILL_SCRIPT
         | SCHEDULE_WAKE
         | PRESENT_CARD
+        | PRESENT_TASK_STATUS
         | PRESENT_WIDGET
         | PRESENT_ACTION
         | BOT_TEMPLATE_STAGE

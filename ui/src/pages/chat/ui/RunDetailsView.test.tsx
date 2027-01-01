@@ -638,14 +638,17 @@ describe("RunDetailsView", () => {
               status: "unknown",
               summary: "check state",
               error: marker,
+              output: text(undefined, false),
             }),
           ],
         }),
       ],
     });
+    let detailCalls = 0;
     const h = setup(initial, (name) => {
       if (name === "run_trace") return initial;
       if (name !== "run_item_detail") throw new Error(`unexpected ${name}`);
+      detailCalls += 1;
       return {
         run: "r1",
         action: {
@@ -665,8 +668,11 @@ describe("RunDetailsView", () => {
     const row = element<HTMLElement>(h.view.baseElement, '[data-action="a1"]');
     fireEvent.click(within(row).getByRole("button"));
     const sheet = await waitFor(() => screen.getByRole("dialog", { name: /Shell command/ }));
+    await waitFor(() => expect(detailCalls).toBe(1));
+    await waitFor(() =>
+      expect(sheet.textContent).toContain("Service restarted before this step returned"),
+    );
     expect(sheet.getElementsByClassName("run-detail-sheet__error-line").length).toBe(0);
-    expect(sheet.textContent).toContain("Service restarted before this step returned");
     expect(sheet.textContent).not.toContain(marker);
     expect(sheet.querySelector('[role="note"]')?.textContent).toBe(
       "Service restarted before this step returned",

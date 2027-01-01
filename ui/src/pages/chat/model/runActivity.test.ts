@@ -280,6 +280,29 @@ describe("screen intents in Run activity", () => {
       expect(serialized).not.toContain(forbidden);
     }
   });
+
+  it("never promotes a restart-closed unknown action on a replayed screen intent", () => {
+    const marker = "[Service restarted — action result unknown]";
+    const intent = { kind: "click" as const, point: { x: 1, y: 2 } };
+    const run = runtime();
+    run.setActivity(
+      emptyActivity({
+        actions: [
+          shellAction({
+            action: "a1",
+            tool: "screen_act",
+            status: "unknown",
+            error: marker,
+            screen: intent,
+          }),
+        ],
+      }),
+    );
+    flush();
+    run.startAction("r1", 1, "a1", "screen_act", null, "c1", intent);
+    flush();
+    expect(run.activity()?.actions[0]).toMatchObject({ status: "unknown", error: marker });
+  });
 });
 
 describe("live action evidence and Run state", () => {

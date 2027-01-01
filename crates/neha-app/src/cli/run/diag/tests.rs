@@ -165,6 +165,16 @@ fn unfinished_action_flags_only_terminal_runs() {
     ordinary.error = Some("the Computer went offline".to_owned());
     let flagged = trace_step(1, vec![still_running, ordinary], None);
     assert_eq!(unfinished_actions(&succeeded_run, &[flagged]).len(), 2);
+
+    // The marker on a server-bound tool is not a Space restart closure.
+    let mut server_marker = trace_action("mcp__server__tool", ActionStatus::Unknown);
+    server_marker.server = Some(Id::new());
+    server_marker.error = Some(RESTART_UNKNOWN_TIER2_MARKER.to_owned());
+    let server_flagged = trace_step(1, vec![server_marker], None);
+    assert_eq!(
+        unfinished_actions(&succeeded_run, &[server_flagged]).len(),
+        1
+    );
 }
 
 #[test]
@@ -264,6 +274,9 @@ fn repeated_tool_errors_count_consecutive_failures_per_tool() {
     let mut open = trace_action("shell", ActionStatus::Unknown);
     open.in_progress = Some(true);
     assert!(errors(vec![failed("shell"), open]).is_empty());
+    let mut closed = trace_action("shell", ActionStatus::Unknown);
+    closed.error = Some(RESTART_UNKNOWN_TIER2_MARKER.to_owned());
+    assert!(errors(vec![closed.clone(), closed.clone(), closed]).is_empty());
 }
 
 #[test]
