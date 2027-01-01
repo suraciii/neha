@@ -11,7 +11,7 @@ use neha::surface::{
     RunTraceResult, TraceAction, TraceStep,
 };
 use neha::usage::Usage;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 use super::{TraceAnswer, collect_trace, duration_text};
 use crate::cli::visible_text;
@@ -62,14 +62,14 @@ struct RunDocument {
     #[serde(flatten)]
     report: RunReport,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize)]
 struct RunReport {
     overview: RunOverview,
     context: Option<RunContextBreakdown>,
     steps: Vec<StepView>,
     anomalies: Vec<Anomaly>,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize)]
 struct RunOverview {
     run: Id,
     chat: Id,
@@ -82,7 +82,7 @@ struct RunOverview {
     action_count: u32,
     step_count: u32,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize)]
 struct StepView {
     step: u32,
     usage_missing: bool,
@@ -94,7 +94,7 @@ struct StepView {
     cache_hit_percent: Option<f64>,
     action_count: u32,
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize)]
 struct Anomaly {
     rule: String,
     run: Id,
@@ -102,7 +102,7 @@ struct Anomaly {
     action: Option<Id>,
     summary: String,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize)]
 struct ChatOverview {
     chat: Id,
     limit: u32,
@@ -135,29 +135,42 @@ async fn collect_run_report(credential: &Credential, run: Id) -> Result<RunRepor
         client::command_typed::<RunContextResult>(credential, CommandCall::RunContext { run })
             .await?
             .context;
-    let mut anomalies = unfinished_actions(&trace.run, &trace.steps);
-    anomalies.extend(cache_hit_drops(&trace.run, &trace.steps));
-    anomalies.extend(context_pressure_high(&trace.run, context.as_ref()));
-    anomalies.extend(repeated_tool_errors(&trace.run, &trace.steps));
-    anomalies.extend(empty_finish(&trace.run, trace.step_count, &trace.steps));
-    let overview = RunOverview {
-        run: trace.run.run,
-        chat: trace.run.chat,
-        bot: trace.run.bot,
-        status: trace.run.status,
-        origin: trace.run.origin,
-        model: trace.run.model.clone(),
-        duration_ms: trace.run.duration_ms,
-        total_tokens: trace.run.total_tokens,
-        action_count: trace.run.action_count,
-        step_count: trace.step_count,
-    };
-    Ok(RunReport {
-        overview,
+    Ok(build_run_report(
+        &trace.run,
+        trace.step_count,
+        &trace.steps,
         context,
-        steps: trace.steps.iter().map(step_view).collect(),
+    ))
+}
+
+fn build_run_report(
+    run: &RunListItem,
+    step_count: u32,
+    steps: &[TraceStep],
+    context: Option<RunContextBreakdown>,
+) -> RunReport {
+    let mut anomalies = unfinished_actions(run, steps);
+    anomalies.extend(cache_hit_drops(run, steps));
+    anomalies.extend(context_pressure_high(run, context.as_ref()));
+    anomalies.extend(repeated_tool_errors(run, steps));
+    anomalies.extend(empty_finish(run, step_count, steps));
+    RunReport {
+        overview: RunOverview {
+            run: run.run,
+            chat: run.chat,
+            bot: run.bot,
+            status: run.status,
+            origin: run.origin,
+            model: run.model.clone(),
+            duration_ms: run.duration_ms,
+            total_tokens: run.total_tokens,
+            action_count: run.action_count,
+            step_count,
+        },
+        context,
+        steps: steps.iter().map(step_view).collect(),
         anomalies,
-    })
+    }
 }
 
 async fn collect_chat_document(
@@ -177,19 +190,24 @@ async fn collect_chat_document(
     )
     .await?;
     let mut runs = Vec::with_capacity(listed.runs.len());
+    for item in listed.runs {
+        runs.push(collect_run_report(credential, item.run).await?);
+    }
+    Ok(build_chat_document(chat, limit, runs))
+}
+
+fn build_chat_document(chat: Id, limit: u32, runs: Vec<RunReport>) -> ChatDocument {
     let mut anomalies = Vec::new();
     let mut anomaly_counts = BTreeMap::new();
     let mut failed_count = 0;
-    for item in listed.runs {
-        let report = collect_run_report(credential, item.run).await?;
+    for report in &runs {
         failed_count += usize::from(report.overview.status == RunStatus::Failed);
         for anomaly in &report.anomalies {
             *anomaly_counts.entry(anomaly.rule.clone()).or_insert(0) += 1;
         }
         anomalies.extend(report.anomalies.clone());
-        runs.push(report);
     }
-    Ok(ChatDocument {
+    ChatDocument {
         schema: DIAG_SCHEMA,
         kind: "chat",
         overview: ChatOverview {
@@ -201,7 +219,7 @@ async fn collect_chat_document(
         },
         runs,
         anomalies,
-    })
+    }
 }
 
 fn step_view(step: &TraceStep) -> StepView {
@@ -235,10 +253,20 @@ fn percent_text(numerator: u64, denominator: u64) -> String {
     format!("{}.{}%", tenths / 10, tenths % 10)
 }
 fn percent_tenths(numerator: u64, denominator: u64) -> u64 {
+    if denominator == 0 {
+        return 0;
+    }
     u64::try_from(
         (u128::from(numerator) * 1_000 + u128::from(denominator) / 2) / u128::from(denominator),
     )
     .unwrap_or(u64::MAX)
+}
+
+fn share_percent_text(part: u64, total: u64) -> String {
+    if total == 0 {
+        return "0.0%".to_owned();
+    }
+    percent_text(part, total)
 }
 
 fn anomaly(
@@ -264,10 +292,7 @@ fn ordered_steps(steps: &[TraceStep]) -> Vec<&TraceStep> {
 }
 
 fn unfinished_actions(run: &RunListItem, steps: &[TraceStep]) -> Vec<Anomaly> {
-    if !matches!(
-        run.status,
-        RunStatus::Succeeded | RunStatus::Failed | RunStatus::Cancelled
-    ) {
+    if !run.status.is_terminal() {
         return Vec::new();
     }
     let mut found = Vec::new();
@@ -275,7 +300,11 @@ fn unfinished_actions(run: &RunListItem, steps: &[TraceStep]) -> Vec<Anomaly> {
         for action in &step.actions {
             let in_progress = action.in_progress == Some(true);
             if action.status == ActionStatus::Unknown || in_progress {
-                let state = ["in_progress", action.status.as_str()][usize::from(!in_progress)];
+                let state = if in_progress {
+                    "in_progress"
+                } else {
+                    action.status.as_str()
+                };
                 found.push(anomaly(
                     "unfinished_action",
                     run,
@@ -309,7 +338,8 @@ fn cache_hit_drops(run: &RunListItem, steps: &[TraceStep]) -> Vec<Anomaly> {
         let drop_scaled = (u128::from(prev_usage.cache_read) * u128::from(curr_prompt))
             .saturating_sub(u128::from(curr_usage.cache_read) * u128::from(prev_prompt))
             .saturating_mul(5);
-        if drop_scaled < u128::from(prev_prompt) * u128::from(curr_prompt) * 2 {
+        let total_scaled = u128::from(prev_prompt) * u128::from(curr_prompt);
+        if drop_scaled < total_scaled.saturating_mul(2) {
             continue;
         }
         let prev_percent = percent_text(prev_usage.cache_read, prev_prompt);
@@ -354,40 +384,51 @@ fn action_failed(action: &TraceAction) -> bool {
 }
 
 fn repeated_tool_errors(run: &RunListItem, steps: &[TraceStep]) -> Vec<Anomaly> {
-    let mut active: BTreeMap<String, (u32, u32, u32, Id)> = BTreeMap::new();
+    struct Streak {
+        count: u32,
+        first_step: u32,
+        last_step: u32,
+        last_action: Id,
+    }
+
+    fn report(run: &RunListItem, tool: &str, streak: &Streak) -> Anomaly {
+        anomaly(
+            "repeated_tool_error",
+            run,
+            Some(streak.last_step),
+            Some(streak.last_action),
+            format!(
+                "tool {tool} failed {} times in a row (steps {}..{})",
+                streak.count, streak.first_step, streak.last_step
+            ),
+        )
+    }
+
+    let mut active: BTreeMap<String, Streak> = BTreeMap::new();
     let mut found = Vec::new();
-    let push = |found: &mut Vec<Anomaly>,
-                tool: &str,
-                (count, first, last, action): (u32, u32, u32, Id)| {
-        if count >= 2 {
-            found.push(anomaly(
-                "repeated_tool_error",
-                run,
-                Some(last),
-                Some(action),
-                format!("tool {tool} failed {count} times in a row (steps {first}..{last})"),
-            ));
-        }
-    };
     for step in ordered_steps(steps) {
         for action in &step.actions {
             if action_failed(action) {
-                let streak = active.entry(action.tool.clone()).or_insert((
-                    0,
-                    step.step,
-                    step.step,
-                    action.action,
-                ));
-                streak.0 = streak.0.saturating_add(1);
-                streak.2 = step.step;
-                streak.3 = action.action;
-            } else if let Some(streak) = active.remove(&action.tool) {
-                push(&mut found, &action.tool, streak);
+                let streak = active.entry(action.tool.clone()).or_insert_with(|| Streak {
+                    count: 0,
+                    first_step: step.step,
+                    last_step: step.step,
+                    last_action: action.action,
+                });
+                streak.count = streak.count.saturating_add(1);
+                streak.last_step = step.step;
+                streak.last_action = action.action;
+            } else if let Some(streak) = active.remove(&action.tool)
+                && streak.count >= 2
+            {
+                found.push(report(run, &action.tool, &streak));
             }
         }
     }
     for (tool, streak) in active {
-        push(&mut found, &tool, streak);
+        if streak.count >= 2 {
+            found.push(report(run, &tool, &streak));
+        }
     }
     found
 }
@@ -441,7 +482,7 @@ fn write_run_report(out: &mut impl Write, report: &RunReport) -> Result<()> {
                 ("Conversation and attachments", context.conversation),
                 ("Action results", context.actions),
             ] {
-                let share = percent_text(value, context.used.max(1));
+                let share = share_percent_text(value, context.used);
                 writeln!(out, "    {label}: {value} ({share})")?;
             }
         }
@@ -494,7 +535,7 @@ fn write_chat_report(out: &mut impl Write, document: &ChatDocument) -> Result<()
         let counts = overview
             .anomaly_counts
             .iter()
-            .map(|(rule, count)| format!("{rule}={count}"))
+            .map(|(rule, count)| format!("{}={count}", visible_text(rule)))
             .collect::<Vec<_>>()
             .join(", ");
         writeln!(out, "  anomalies: {total} ({counts})")?;
@@ -507,191 +548,4 @@ fn write_chat_report(out: &mut impl Write, document: &ChatDocument) -> Result<()
 }
 
 #[cfg(test)]
-mod tests {
-    use clap::Parser as _;
-    use serde_json::{Value, json};
-
-    use super::super::RunCommand;
-    use super::*;
-    use crate::cli::{Cli, Top};
-
-    fn fixture<T: serde::de::DeserializeOwned>(value: Value) -> T {
-        serde_json::from_value(value).expect("the fixture fits its type")
-    }
-
-    fn parse(args: &[&str]) -> Top {
-        Cli::try_parse_from(args).unwrap().command
-    }
-
-    fn usage(prompt: u64, cache_read: u64) -> Usage {
-        fixture(json!({"uncached_input": prompt.saturating_sub(cache_read),
-            "cache_read": cache_read, "cache_write": 0, "output": 0, "reasoning": 0}))
-    }
-
-    fn run_item(status: RunStatus) -> RunListItem {
-        fixture(
-            json!({"run": Id::new(), "chat": Id::new(), "bot": Id::new(), "message": Id::new(), "origin": "user", "status": status, "action_count": 0, "has_reasoning": false, "has_details": false, "total_tokens": 0}),
-        )
-    }
-
-    fn trace_action(tool: &str, status: ActionStatus) -> TraceAction {
-        fixture(
-            json!({"action": Id::new(), "tool": tool, "status": status, "summary": tool, "arguments": {"inlined": false, "bytes": 0}, "output": {"inlined": false, "bytes": 0}, "truncated": false, "omitted_bytes": 0}),
-        )
-    }
-
-    fn trace_step(step: u32, actions: Vec<TraceAction>, usage: Option<Usage>) -> TraceStep {
-        fixture(json!({"step": step, "omitted_actions": 0, "actions": actions, "usage": usage}))
-    }
-
-    fn context(used: u64, limit: u32) -> RunContextBreakdown {
-        fixture(
-            json!({"step": 2, "used": used, "limit": limit, "fixed": 1000, "memory": 1000, "conversation": 5000, "actions": 2000}),
-        )
-    }
-
-    fn diag(args: &[&str]) -> (Option<Id>, Option<Id>, Option<u32>, bool) {
-        let Top::Run { command } = parse(args) else {
-            panic!("run diag did not parse");
-        };
-        match command {
-            RunCommand::Diag {
-                run,
-                chat,
-                limit,
-                json,
-            } => (run, chat, limit, json),
-            _ => panic!("run diag did not parse"),
-        }
-    }
-
-    #[test]
-    fn run_diag_parses_one_target_and_rejects_conflicts_and_bad_limits() {
-        let run = Id::new();
-        let chat = Id::new();
-        let run_text = run.to_string();
-        let chat_text = chat.to_string();
-        let parsed = diag(&["neha", "run", "diag", &run_text]);
-        assert_eq!(parsed, (Some(run), None, None, false));
-        let parsed = diag(&[
-            "neha", "run", "diag", "--chat", &chat_text, "--limit", "5", "--json",
-        ]);
-        assert_eq!(parsed, (None, Some(chat), Some(5), true));
-        for bad in [
-            &["neha", "run", "diag"][..],
-            &["neha", "run", "diag", &run_text, "--chat", &chat_text][..],
-            &["neha", "run", "diag", &run_text, "--limit", "5"][..],
-            &["neha", "run", "diag", "--chat", &chat_text, "--limit", "0"][..],
-            &["neha", "run", "diag", "--chat", &chat_text, "--limit", "51"][..],
-        ] {
-            assert!(Cli::try_parse_from(bad).is_err(), "{bad:?}");
-        }
-    }
-
-    #[test]
-    fn unfinished_action_flags_only_terminal_runs() {
-        let mut running_action = trace_action("read_file", ActionStatus::Failed);
-        running_action.in_progress = Some(true);
-        let unknown = trace_action("shell", ActionStatus::Unknown);
-        let steps = [trace_step(1, vec![unknown, running_action], None)];
-        let failed = run_item(RunStatus::Failed);
-        assert_eq!(unfinished_actions(&failed, &steps).len(), 2);
-        assert!(unfinished_actions(&run_item(RunStatus::Running), &steps).is_empty());
-        let done_action = trace_action("shell", ActionStatus::Succeeded);
-        let done = trace_step(1, vec![done_action], None);
-        assert!(unfinished_actions(&failed, &[done]).is_empty());
-    }
-
-    #[test]
-    fn cache_hit_drop_uses_exact_forty_point_threshold_and_4096_floor() {
-        let run = run_item(RunStatus::Succeeded);
-        let step = |number, usage| trace_step(number, vec![], Some(usage));
-        let drops = |prev: u64, curr: u64, prompt: u64| {
-            cache_hit_drops(
-                &run,
-                &[step(1, usage(10_000, prev)), step(2, usage(prompt, curr))],
-            )
-        };
-        let exact = drops(8_000, 4_000, 10_000);
-        assert_eq!(exact.len(), 1);
-        assert_eq!(exact[0].rule, "cache_hit_drop");
-        assert_eq!(exact[0].step, Some(2));
-        assert!(exact[0].summary.contains("80.0%") && exact[0].summary.contains("40.0%"));
-        assert!(drops(8_000, 4_010, 10_000).is_empty());
-        assert!(drops(8_000, 0, 4_095).is_empty());
-        assert_eq!(drops(8_000, 0, 4_096).len(), 1);
-    }
-
-    #[test]
-    fn context_pressure_high_requires_85_percent_and_a_limit() {
-        let run = run_item(RunStatus::Succeeded);
-        let high = context_pressure_high(&run, Some(&context(850, 1000))).expect("85% reports");
-        assert_eq!(high.rule, "context_pressure_high");
-        assert!(high.summary.contains("85.0%"));
-        assert!(context_pressure_high(&run, Some(&context(849, 1000))).is_none());
-        assert!(context_pressure_high(&run, Some(&context(0, 0))).is_none());
-        assert!(context_pressure_high(&run, None).is_none());
-    }
-
-    #[test]
-    fn repeated_tool_errors_count_consecutive_failures_per_tool() {
-        let run = run_item(RunStatus::Failed);
-        let failed = |tool| trace_action(tool, ActionStatus::Failed);
-        let ok = |tool| trace_action(tool, ActionStatus::Succeeded);
-        let errors = |actions| repeated_tool_errors(&run, &[trace_step(1, actions, None)]);
-        let found = errors(vec![failed("shell"), failed("shell")]);
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].rule, "repeated_tool_error");
-        assert!(found[0].summary.contains("2 times"));
-        assert!(errors(vec![failed("shell")]).is_empty());
-        assert!(errors(vec![failed("shell"), ok("shell"), failed("shell")]).is_empty());
-        assert!(errors(vec![failed("shell"), failed("read_file")]).is_empty());
-        let interleaved = errors(vec![failed("shell"), ok("read_file"), failed("shell")]);
-        assert_eq!(interleaved.len(), 1);
-        let mut errored = trace_action("shell", ActionStatus::Succeeded);
-        errored.error = Some("boom".to_owned());
-        assert_eq!(errors(vec![failed("shell"), errored]).len(), 1);
-        let timed_out = trace_action("shell", ActionStatus::TimedOut);
-        assert_eq!(errors(vec![failed("shell"), timed_out]).len(), 1);
-    }
-
-    #[test]
-    fn empty_finish_requires_main_succeeded_run_without_steps_actions_or_reply() {
-        let main = run_item(RunStatus::Succeeded);
-        let found = empty_finish(&main, 0, &[]).expect("empty finish reports");
-        assert_eq!(found.rule, "empty_finish");
-        let mut subagent = run_item(RunStatus::Succeeded);
-        subagent.origin = RunOrigin::Subagent;
-        assert!(empty_finish(&subagent, 0, &[]).is_none());
-        let mut replied = run_item(RunStatus::Succeeded);
-        replied.reply = Some(Id::new());
-        assert!(empty_finish(&replied, 0, &[]).is_none());
-        let mut acted = run_item(RunStatus::Succeeded);
-        acted.action_count = 1;
-        assert!(empty_finish(&acted, 0, &[]).is_none());
-        assert!(empty_finish(&main, 1, &[]).is_none());
-        assert!(empty_finish(&run_item(RunStatus::Failed), 0, &[]).is_none());
-    }
-
-    #[test]
-    fn json_documents_stay_metadata_only() {
-        let report = fixture(
-            json!({"overview": {"run": Id::new(), "chat": Id::new(), "bot": Id::new(), "status": "failed", "origin": "user", "model": "test-model", "duration_ms": 1500, "total_tokens": 1234, "action_count": 1, "step_count": 1}, "context": context(9000, 10000), "steps": [{"step": 1, "usage_missing": false, "prompt_tokens": 9000, "uncached_input": 1000, "cache_read": 8000, "cache_write": 0, "output": 100, "cache_hit_percent": 88.9, "action_count": 1}], "anomalies": [{"rule": "cache_hit_drop", "run": Id::new(), "step": 1, "action": null, "summary": "cache hit rate fell"}]}),
-        );
-        let document = RunDocument {
-            schema: DIAG_SCHEMA,
-            kind: "run",
-            report,
-        };
-        let text = serde_json::to_string_pretty(&document).unwrap();
-        assert!(text.contains("\"schema\": \"neha-run-diag/1\""), "{text}");
-        assert!(!text.contains("\n  \"actions\":"), "{text}");
-        for key in "arguments error error_code summary".split(' ') {
-            let expected = usize::from(key == "summary");
-            let count = text.matches(&format!("\"{key}\":")).count();
-            assert_eq!(count, expected, "{key} in {text}");
-        }
-        assert_eq!(text.matches("\"output\":").count(), 1, "{text}");
-        assert!(text.contains("\"output\": 100"), "{text}");
-    }
-}
+mod tests;

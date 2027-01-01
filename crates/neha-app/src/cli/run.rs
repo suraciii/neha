@@ -424,6 +424,9 @@ where
                 subagents: page.subagents,
             });
         }
+        if let Some(trace) = trace.as_mut() {
+            trace.step_count = trace.step_count.max(page.step_count);
+        }
         for page_step in page.steps {
             if let Some(last) = steps.last_mut().filter(|last| last.step == page_step.step) {
                 last.actions.extend(page_step.actions);
@@ -1388,7 +1391,8 @@ mod tests {
         let mut traced = action(action_id, "shell", ActionStatus::Succeeded, "pwd");
         traced.arguments.bytes = 17;
         traced.output.bytes = 5;
-        let second = page(run, vec![step(2, vec![traced])]);
+        let mut second = page(run, vec![step(2, vec![traced])]);
+        second.step_count = 3;
         let detail = RunItemDetailResult {
             run: run_id,
             reasoning: None,
@@ -1451,7 +1455,7 @@ mod tests {
         assert_eq!(trace.approval, Some(approval));
         assert_eq!(trace.question, Some(question));
         assert_eq!(trace.steps.len(), 2);
-        assert_eq!(trace.step_count, 2);
+        assert_eq!(trace.step_count, 3);
         assert_eq!(trace.subagents.len(), 1);
         assert_eq!(trace.subagents[0].run, subagent_id);
         let action = &trace.steps[1].actions[0];

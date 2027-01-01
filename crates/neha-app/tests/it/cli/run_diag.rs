@@ -4,13 +4,26 @@ use super::*;
 
 use neha::id::Id;
 
+const CANARY_RUN_ERROR: &str = "CANARY_RUN_ERROR";
+const CANARY_SUMMARY: &str = "CANARY_ACTION_SUMMARY";
+const CANARY_RESULT_HINT: &str = "CANARY_RESULT_HINT";
+const CANARY_ARGUMENTS: &str = "CANARY_ARGUMENTS";
+const CANARY_OUTPUT: &str = "CANARY_ACTION_OUTPUT";
+const CANARIES: &[&str] = &[
+    CANARY_RUN_ERROR,
+    CANARY_SUMMARY,
+    CANARY_RESULT_HINT,
+    CANARY_ARGUMENTS,
+    CANARY_OUTPUT,
+];
+
 /// One RunListItem fixture for `run_trace` and `run_list` answers.
 fn run_header(run: Id, chat: Id, bot: Id, status: &str, action_count: u32) -> serde_json::Value {
     json!({
         "run": run, "chat": chat, "bot": bot, "message": Id::new(), "origin": "user",
         "status": status, "action_count": action_count, "has_reasoning": false,
         "has_details": action_count > 0, "total_tokens": 12345, "model": "test-model",
-        "duration_ms": 1500
+        "duration_ms": 1500, "error": CANARY_RUN_ERROR
     })
 }
 
@@ -48,9 +61,10 @@ fn action_json(
     extra: serde_json::Value,
 ) -> serde_json::Value {
     let mut view = json!({
-        "action": action, "tool": tool, "status": status, "summary": tool,
-        "arguments": {"inlined": false, "bytes": 0},
-        "output": {"inlined": false, "bytes": 0},
+        "action": action, "tool": tool, "status": status, "summary": CANARY_SUMMARY,
+        "result_hint": CANARY_RESULT_HINT,
+        "arguments": {"text": CANARY_ARGUMENTS, "inlined": true, "bytes": 17},
+        "output": {"text": CANARY_OUTPUT, "inlined": true, "bytes": 19},
         "truncated": false, "omitted_bytes": 0
     });
     if let (Some(base), serde_json::Value::Object(extra)) = (view.as_object_mut(), extra) {
@@ -175,7 +189,7 @@ async fn run_diag_reports_terminal_json_and_never_fetches_action_bodies() {
     ] {
         assert!(rules.contains(&rule), "{rule} missing from {json_text}");
     }
-    for forbidden in ["arguments", "error", "error_code"] {
+    for forbidden in ["arguments", "error", "error_code", "result_hint"] {
         assert!(
             !json_text.contains(&format!("\"{forbidden}\"")),
             "{forbidden} leaked in {json_text}"
@@ -183,6 +197,13 @@ async fn run_diag_reports_terminal_json_and_never_fetches_action_bodies() {
     }
     assert_eq!(json_text.matches("\"output\":").count(), 2, "{json_text}");
     assert!(!json_text.contains("\"output\": \""), "{json_text}");
+    for secret in CANARIES.iter().copied().chain(["exit 1"]) {
+        assert!(!terminal.contains(secret), "{secret} leaked in {terminal}");
+        assert!(
+            !json_text.contains(secret),
+            "{secret} leaked in {json_text}"
+        );
+    }
 
     let recorded = commands.lock().unwrap();
     assert!(
@@ -309,6 +330,19 @@ async fn run_diag_chat_lists_recent_runs_and_aggregates_anomalies() {
     assert_eq!(document["anomalies"].as_array().unwrap().len(), 2);
     assert!(document["runs"][0].get("actions").is_none());
     assert!(document["runs"][1].get("actions").is_none());
+    for forbidden in ["arguments", "error", "error_code", "result_hint"] {
+        assert!(
+            !json_text.contains(&format!("\"{forbidden}\"")),
+            "{forbidden} leaked in {json_text}"
+        );
+    }
+    for secret in CANARIES.iter().copied().chain(["boom"]) {
+        assert!(!terminal.contains(secret), "{secret} leaked in {terminal}");
+        assert!(
+            !json_text.contains(secret),
+            "{secret} leaked in {json_text}"
+        );
+    }
 
     let recorded = commands.lock().unwrap();
     assert_eq!(
@@ -336,6 +370,85 @@ async fn run_diag_chat_lists_recent_runs_and_aggregates_anomalies() {
         command,
         CommandCall::RunItemDetail(_) | CommandCall::RunShow { .. }
     )));
+    drop(recorded);
+    space.abort();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn run_diag_chat_defaults_to_ten_and_reports_missing_usage() {
+    use neha::surface::CommandCall;
+
+    let chat = Id::new();
+    let bot = Id::new();
+    let run_id = Id::new();
+    let (url, commands, space) = fake_space(move |command| match command {
+        CommandCall::RunList(list) => {
+            assert_eq!(list.chat, Some(chat));
+            assert_eq!(list.limit, Some(10));
+            assert_eq!(list.bot, None);
+            assert_eq!(list.thread, None);
+            assert_eq!(list.before_seq, None);
+            Ok(json!({"runs": [run_header(run_id, chat, bot, "succeeded", 0)]}))
+        }
+        CommandCall::RunTrace(request) if request.run == run_id => Ok(json!({
+            "run": run_header(run_id, chat, bot, "succeeded", 0),
+            "step_count": 1,
+            "steps": [step_json(1, None, Vec::new())],
+            "has_earlier": false, "has_later": false
+        })),
+        CommandCall::RunContext { run: asked } if asked == run_id => {
+            Ok(json!({"run": asked, "context": null}))
+        }
+        CommandCall::RunItemDetail(_) | CommandCall::RunShow { .. } => Err((
+            neha::error::ErrorCode::InvalidArgument,
+            format!("the fake Space must not receive {command:?}"),
+        )),
+        other => Err((
+            neha::error::ErrorCode::InvalidArgument,
+            format!("the fake Space did not expect {other:?}"),
+        )),
+    });
+    let directory = tempfile::tempdir().unwrap();
+    let home = directory.path().join("home");
+    let credential = fake_credential(directory.path(), &url);
+
+    let terminal = run(
+        &home,
+        &credential,
+        &["run", "diag", "--chat", &chat.to_string()],
+    );
+    assert!(
+        terminal.starts_with(&format!("Chat {chat}: 1 run(s) (limit 10)\n")),
+        "{terminal}"
+    );
+    assert!(terminal.contains("usage missing (0 actions)"), "{terminal}");
+    let json_text = run(
+        &home,
+        &credential,
+        &["run", "diag", "--chat", &chat.to_string(), "--json"],
+    );
+    let document: serde_json::Value = serde_json::from_str(&json_text).unwrap();
+    assert_eq!(document["overview"]["limit"], 10);
+    assert_eq!(document["runs"][0]["steps"][0]["usage_missing"], true);
+    assert!(
+        document["runs"][0]["steps"][0]["cache_hit_percent"].is_null(),
+        "{json_text}"
+    );
+    for secret in CANARIES.iter().copied() {
+        assert!(!terminal.contains(secret), "{secret} leaked in {terminal}");
+        assert!(
+            !json_text.contains(secret),
+            "{secret} leaked in {json_text}"
+        );
+    }
+    let recorded = commands.lock().unwrap();
+    assert_eq!(
+        recorded
+            .iter()
+            .filter(|command| matches!(command, CommandCall::RunList(_)))
+            .count(),
+        2
+    );
     drop(recorded);
     space.abort();
 }
