@@ -158,12 +158,32 @@ export type RemoteAccessSaveResult =
 export interface SleepBlocker {
   apply(state: {
     remoteEnabled?: boolean;
-    preventSleep?: boolean;
     spaceRunning?: boolean;
+    hasConnectedPairedSpace?: boolean;
+    keepAwake?: boolean;
+    onAc?: boolean;
   }): boolean;
+  applyActive(active: boolean): boolean;
   release(): boolean;
   active(): boolean;
   id(): number | null;
+}
+
+/** The two local desktop power switches and their live state. */
+export interface DesktopPowerState {
+  keepAwake: boolean;
+  preventAutoLock: boolean;
+  onAc: boolean;
+  keepAwakeActive: boolean;
+  preventAutoLockActive: boolean;
+  batteryPaused: boolean;
+}
+
+export interface DesktopPowerSaveResult {
+  ok: boolean;
+  code?: string;
+  message?: string;
+  view?: DesktopPowerState;
 }
 
 /** What the Local Space reports to the launcher about its relay link. */
@@ -245,6 +265,7 @@ export interface ShellContext {
   lastCatalogSync: number;
   relayReporter: RelayReporter;
   sleepBlocker: SleepBlocker;
+  autoLockBlocker: SleepBlocker;
   voiceSleepBlocker?: SleepBlocker;
 
   // --- Windows, views, and navigation (windows.js) ------------------------
@@ -571,7 +592,20 @@ export interface ShellContext {
     | { ok: false; reason: "invalid" | "tls" | "host" | "timeout" | "unreachable" }
   >;
   turnOffRemoteAccess: () => Promise<RemoteAccessSaveResult>;
-  updateSleepPrevention: () => void;
+  updateSleepPrevention: () => DesktopPowerState;
+
+  // --- Desktop power (desktop-power.js) -----------------------------------
+  broadcastDesktopPowerChanged: (view: DesktopPowerState) => void;
+  desktopPowerEnv: () => {
+    NEHA_DESKTOP_KEEP_AWAKE: string;
+    NEHA_DESKTOP_PREVENT_AUTO_LOCK: string;
+  };
+  desktopPowerStatus: () => DesktopPowerState;
+  desktopPowerView: () => DesktopPowerState;
+  sendDesktopEvent: (event: Record<string, unknown>) => boolean;
+  setDesktopPower: (patch: unknown) => DesktopPowerSaveResult;
+  stopDesktopPower: () => void;
+  updateDesktopPower: () => DesktopPowerState;
 
   // --- Remote browser sign-in (remote-login.js) ---------------------------
   beginRemoteConnect: (

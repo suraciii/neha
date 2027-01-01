@@ -3946,6 +3946,8 @@ async fn run_contract(fixture: &Fixture) {
             error: None,
             image: Some(active_image),
             computer: None,
+            refused_reason: None,
+            refused_computer: None,
         });
     }
     assert!(

@@ -49,6 +49,7 @@ wording across consecutive observations and actions on one target.
 
 - macOS `hover` is accessibility-only; it does not move the pointer.
 - Windows actions cover only the client area, not the title bar or system menus.
+- If Local app control is off, `present_action(settings, labs)` opens Experimental features for the User to turn it on.
 
 ## Locked Windows desktop
 

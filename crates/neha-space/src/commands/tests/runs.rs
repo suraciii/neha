@@ -2008,6 +2008,7 @@ fn screen_tools_need_a_worker_and_a_model_that_reads_images() {
         max_background_processes: None,
         max_background_processes_pinned: None,
         desktop_auto_install: None,
+        desktop_power: None,
     };
 
     let workers = ComputerLinks::with_hosted_workers();
@@ -2870,6 +2871,8 @@ fn a_servers_write_is_not_verified_from_the_computers_disk() {
         error: None,
         image: None,
         computer: None,
+        refused_reason: None,
+        refused_computer: None,
     };
     assert!(super::super::a_write_can_be_verified(&action(
         "write_file",
@@ -2925,6 +2928,8 @@ fn a_replayed_step_names_the_tool_as_the_model_did() {
         error: None,
         image: None,
         computer: None,
+        refused_reason: None,
+        refused_computer: None,
     };
     let mut history = Vec::new();
     super::super::append_replay(
@@ -3034,6 +3039,8 @@ fn a_replayed_step_replays_a_servers_plan_named_tool_as_an_action() {
         error: None,
         image: None,
         computer: None,
+        refused_reason: None,
+        refused_computer: None,
     };
     let mut history = Vec::new();
     super::super::append_replay(
@@ -3115,6 +3122,8 @@ fn a_completed_step_replays_the_calls_it_did_not_run() {
         error: None,
         image: None,
         computer: None,
+        refused_reason: None,
+        refused_computer: None,
     };
     let skipped = vec![
         neha::record::SkippedCall {
@@ -3206,6 +3215,8 @@ fn a_replayed_step_replays_a_plan_call_from_before_the_tool_existed() {
         error: Some("the tool \"plan\" is not offered".to_owned()),
         image: None,
         computer: None,
+        refused_reason: None,
+        refused_computer: None,
     };
     let mut history = Vec::new();
     super::super::append_replay(
@@ -7762,6 +7773,8 @@ mod read_details {
             error: None,
             image: None,
             computer: None,
+            refused_reason: None,
+            refused_computer: None,
         }
     }
 

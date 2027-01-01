@@ -2256,6 +2256,7 @@ async fn a_left_members_existing_computer_channel_stops_on_its_next_frame() {
         max_background_processes: None,
         max_background_processes_pinned: None,
         desktop_auto_install: None,
+        desktop_power: None,
     };
     device
         .send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
@@ -2429,6 +2430,7 @@ async fn a_queued_run_ends_instead_of_spinning_after_its_member_leaves() {
             max_background_processes: None,
             max_background_processes_pinned: None,
             desktop_auto_install: None,
+            desktop_power: None,
         };
         device
             .send(Message::Text(serde_json::to_string(&hello).unwrap().into()))

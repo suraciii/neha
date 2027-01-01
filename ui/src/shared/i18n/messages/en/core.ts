@@ -603,6 +603,14 @@ const core = {
   "desktop.remoteAccess.portError": "Enter a whole port number from 1024 to 65535.",
   "desktop.remoteAccess.portInUse":
     "Port {port} is already in use. Choose another port and save again.",
+  "desktop.power.batteryPaused": "Paused on battery",
+  "desktop.power.keepAwake": "Keep this computer awake",
+  "desktop.power.keepAwakeNote":
+    "Prevents automatic sleep so commands, files, and background work stay online. Pauses automatically on battery.",
+  "desktop.power.preventAutoLock": "Keep desktop unlocked while plugged in",
+  "desktop.power.preventAutoLockNote":
+    "Keeps the display from auto-locking while plugged in so you can operate desktop apps from your phone. Manual lock still works immediately. Recommended only in private spaces.",
+  "desktop.power.saveFailed": "Desktop power settings could not be saved.",
   "desktop.remoteAccess.preventSleep": "Keep this computer awake while Remote Access is on",
   "desktop.remoteAccess.proxies": "Trusted proxies",
   "desktop.remoteAccess.proxiesError":

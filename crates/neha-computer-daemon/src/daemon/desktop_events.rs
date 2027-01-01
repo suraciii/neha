@@ -154,6 +154,17 @@ pub enum DesktopInboundEvent {
         #[serde(default)]
         message: Option<String>,
     },
+    /// The interactive desktop session was unlocked.
+    DesktopUnlocked,
+    /// The interactive desktop session locked.
+    DesktopLocked,
+    /// The Desktop shell reported its current device-local power tiers.
+    DesktopPower {
+        /// Whether the keep-awake tier is actively preventing app suspension.
+        keep_awake: bool,
+        /// Whether the prevent-auto-lock tier is keeping the display awake.
+        prevent_auto_lock: bool,
+    },
 }
 
 /// Whether the `NEHA_DESKTOP_MANAGED` value names a Desktop-managed daemon.
@@ -434,6 +445,23 @@ mod tests {
             )
             .is_err(),
             "an unknown stage is refused"
+        );
+        let unlocked: DesktopInboundEvent =
+            serde_json::from_str(r#"{"event":"desktop_unlocked"}"#).unwrap();
+        assert_eq!(unlocked, DesktopInboundEvent::DesktopUnlocked);
+        let locked: DesktopInboundEvent =
+            serde_json::from_str(r#"{"event":"desktop_locked"}"#).unwrap();
+        assert_eq!(locked, DesktopInboundEvent::DesktopLocked);
+        let power: DesktopInboundEvent = serde_json::from_str(
+            r#"{"event":"desktop_power","keep_awake":true,"prevent_auto_lock":false}"#,
+        )
+        .unwrap();
+        assert_eq!(
+            power,
+            DesktopInboundEvent::DesktopPower {
+                keep_awake: true,
+                prevent_auto_lock: false,
+            }
         );
         assert!(
             serde_json::from_str::<DesktopInboundEvent>(r#"{"event":"unknown"}"#).is_err(),

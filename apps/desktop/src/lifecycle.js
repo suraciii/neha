@@ -341,7 +341,9 @@ function createLifecycle({ ctx, electron, electronModule, lib }) {
         // The shutdown path always releases the sleep blocker, even when a start
         // or stop already ended the Space unexpectedly.
         ctx.destroyCompanion?.();
+        ctx.stopDesktopPower?.();
         ctx.sleepBlocker.release();
+        ctx.autoLockBlocker?.release();
         ctx.voiceSleepBlocker?.release();
         ctx.destroyTray();
       });

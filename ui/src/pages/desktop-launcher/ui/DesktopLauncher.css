@@ -274,6 +274,19 @@
     border-top: 1px solid var(--line-soft);
   }
 
+  .desktop__power {
+    margin-top: var(--sp-5);
+    padding-top: var(--sp-4);
+    border-top: 1px solid var(--line-soft);
+  }
+
+  .desktop__power-title {
+    margin-bottom: var(--sp-3);
+    color: var(--ink);
+    font-size: var(--text-sm);
+    font-weight: 600;
+  }
+
   .desktop__nav-row {
     display: flex;
     align-items: center;

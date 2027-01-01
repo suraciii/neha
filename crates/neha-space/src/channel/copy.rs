@@ -817,6 +817,7 @@ pub(crate) fn action_guidance(locale: ChannelLocale, target: &ActionTarget) -> S
                         SettingsSection::Account => "账号与安全",
                         SettingsSection::General => "常规",
                         SettingsSection::Members => "成员",
+                        SettingsSection::Labs => "实验性功能",
                     };
                     if *section == SettingsSection::Computers && *add {
                         format!("设置 → {label} → 添加电脑")
@@ -866,6 +867,7 @@ pub(crate) fn action_guidance(locale: ChannelLocale, target: &ActionTarget) -> S
                         SettingsSection::Account => "Account & security",
                         SettingsSection::General => "General",
                         SettingsSection::Members => "Members",
+                        SettingsSection::Labs => "Experimental features",
                     };
                     if *section == SettingsSection::Computers && *add {
                         format!("Settings -> {label} -> Add computer")
@@ -1529,6 +1531,7 @@ mod tests {
             SettingsSection::Account,
             SettingsSection::General,
             SettingsSection::Members,
+            SettingsSection::Labs,
         ];
         let mut targets = vec![
             ActionTarget::RemoteAccess,

@@ -17,7 +17,7 @@ use zeroize::Zeroize;
 
 use crate::action::{Action, ActionStatus, ToolOutput};
 use neha::coding_conversation::CodingAgentKind;
-use neha::computer::DocumentOperation;
+use neha::computer::{DesktopPowerState, DocumentOperation};
 use neha::folder::PathStyle;
 use neha::record::ScreenGeometry;
 
@@ -1197,11 +1197,20 @@ pub enum DeviceFrame {
         /// Absent for a CLI Local Computer or an older Desktop that does not report it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         desktop_auto_install: Option<bool>,
+        /// The device-local desktop power tiers this Desktop reported.
+        ///
+        /// Absent for a CLI Local Computer, a Hosted Worker, or an older
+        /// Desktop that does not report them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        desktop_power: Option<DesktopPowerState>,
     },
     /// Replaces this channel's permission observations after a query.
     Permissions {
         /// The complete current list, including an empty list.
         permissions: Vec<PlatformPermission>,
+        /// The Desktop's current device-local power tiers, when it reports them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        desktop_power: Option<DesktopPowerState>,
     },
     /// Returns the result of an action.
     Result {
@@ -1637,7 +1646,7 @@ mod tests {
         WirePicture,
     };
     use crate::action::{Action, ActionStatus, ToolOutput};
-    use neha::computer::{DocumentOperation, WindowPreview};
+    use neha::computer::{DesktopPowerState, DocumentOperation, WindowPreview};
     use neha::record::ScreenGeometry;
 
     fn output() -> ToolOutput {
@@ -1928,11 +1937,17 @@ mod tests {
             max_background_processes: Some(25),
             max_background_processes_pinned: Some(false),
             desktop_auto_install: Some(true),
+            desktop_power: Some(DesktopPowerState {
+                keep_awake: true,
+                prevent_auto_lock: false,
+            }),
         };
         let wire = serde_json::to_value(&greeting).unwrap();
         assert_eq!(wire["max_background_processes"], 25);
         assert_eq!(wire["max_background_processes_pinned"], false);
         assert_eq!(wire["desktop_auto_install"], true);
+        assert_eq!(wire["desktop_power"]["keep_awake"], true);
+        assert_eq!(wire["desktop_power"]["prevent_auto_lock"], false);
         assert_eq!(
             serde_json::from_value::<DeviceFrame>(wire).unwrap(),
             greeting
@@ -1956,12 +1971,14 @@ mod tests {
             max_background_processes,
             max_background_processes_pinned,
             desktop_auto_install,
+            desktop_power,
             ..
         } = &mut absent
         {
             *max_background_processes = None;
             *max_background_processes_pinned = None;
             *desktop_auto_install = None;
+            *desktop_power = None;
         }
         let wire = serde_json::to_value(&absent).unwrap();
         assert!(wire.get("max_background_processes").is_none(), "{wire}");
@@ -1970,6 +1987,7 @@ mod tests {
             "{wire}"
         );
         assert!(wire.get("desktop_auto_install").is_none(), "{wire}");
+        assert!(wire.get("desktop_power").is_none(), "{wire}");
 
         // A greeting from an older daemon omits these fields and still decodes.
         let old: DeviceFrame = serde_json::from_value(json!({
@@ -1985,6 +2003,7 @@ mod tests {
             max_background_processes,
             max_background_processes_pinned,
             desktop_auto_install,
+            desktop_power,
             ..
         } = old
         else {
@@ -1993,6 +2012,7 @@ mod tests {
         assert_eq!(max_background_processes, None);
         assert_eq!(max_background_processes_pinned, None);
         assert_eq!(desktop_auto_install, None);
+        assert_eq!(desktop_power, None);
     }
 
     #[test]
@@ -3281,6 +3301,7 @@ mod tests {
                     max_background_processes: None,
                     max_background_processes_pinned: None,
                     desktop_auto_install: None,
+                    desktop_power: None,
                 },
                 json!({
                     "type": "hello",
@@ -3521,6 +3542,7 @@ mod tests {
             (
                 DeviceFrame::Permissions {
                     permissions: vec![],
+                    desktop_power: None,
                 },
                 json!({"type":"permissions", "permissions":[]}),
             ),
@@ -3766,6 +3788,7 @@ mod tests {
             max_background_processes: None,
             max_background_processes_pinned: None,
             desktop_auto_install: None,
+            desktop_power: None,
         };
         let json = serde_json::to_value(&hello).unwrap();
         assert_eq!(json["supports_text_input"], true);
@@ -4455,6 +4478,7 @@ mod working_dir_fallback_tests {
             max_background_processes: None,
             max_background_processes_pinned: None,
             desktop_auto_install: None,
+            desktop_power: None,
         };
         let text = serde_json::to_string(&hello).unwrap();
         assert!(text.contains("\"mcp_servers\""), "{text}");
@@ -4514,6 +4538,7 @@ mod working_dir_fallback_tests {
             max_background_processes: None,
             max_background_processes_pinned: None,
             desktop_auto_install: None,
+            desktop_power: None,
         };
         let json = serde_json::to_value(&hello).unwrap();
         assert_eq!(

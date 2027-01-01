@@ -33,6 +33,11 @@ const CHANNELS = Object.freeze({
   // The shell tells an open trusted launcher that a save or the native
   // Turn off changed the settings; the page re-reads `remoteAccess()`.
   remoteAccessChanged: "desktop:remote-access-changed",
+  // Device-local power switches and the live state the trusted launcher
+  // reads. No Space page or phone can reach these.
+  desktopPower: "desktop:desktop-power",
+  desktopPowerSet: "desktop:desktop-power-set",
+  desktopPowerChanged: "desktop:desktop-power-changed",
   spacesRoot: "desktop:spaces-root",
   spacesOpenRoot: "desktop:spaces-open-root",
   spacesList: "desktop:spaces-list",

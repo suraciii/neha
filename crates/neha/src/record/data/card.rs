@@ -571,6 +571,8 @@ pub enum SettingsSection {
     General,
     /// Space members.
     Members,
+    /// Experimental features.
+    Labs,
 }
 
 impl SettingsSection {
@@ -588,6 +590,7 @@ impl SettingsSection {
             Self::Account => "account",
             Self::General => "general",
             Self::Members => "members",
+            Self::Labs => "labs",
         }
     }
 
@@ -605,6 +608,7 @@ impl SettingsSection {
             "account" => Some(Self::Account),
             "general" => Some(Self::General),
             "members" => Some(Self::Members),
+            "labs" => Some(Self::Labs),
             _ => None,
         }
     }

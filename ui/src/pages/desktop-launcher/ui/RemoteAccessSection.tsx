@@ -208,7 +208,6 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
   const [relayToken, setRelayToken] = createSignal("");
   const [externalOrigin, setExternalOrigin] = createSignal("");
   const [port, setPort] = createSignal(String(DEFAULT_PORT));
-  const [preventSleep, setPreventSleep] = createSignal(true);
   const [trustedProxies, setTrustedProxies] = createSignal(DEFAULT_TRUSTED_PROXIES);
   const [saving, setSaving] = createSignal(false);
   const [saveError, setSaveError] = createSignal<string | null>(null);
@@ -306,7 +305,6 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
       relayToken().trim() !== "" ||
       externalOrigin().trim() !== viewExternalOrigin(current) ||
       port().trim() !== String(current.port) ||
-      preventSleep() !== current.preventSleep ||
       trustedProxies().trim() !== viewTrustedProxies(current)
     );
   };
@@ -325,7 +323,6 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
     setRelayToken("");
     setExternalOrigin(viewExternalOrigin(next));
     setPort(String(next.port));
-    setPreventSleep(next.preventSleep);
     // A list the shell returns is rendered verbatim, including the explicit
     // empty list that trusts no proxy. The default only stands in when a
     // shell omits the field.
@@ -355,7 +352,6 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
       setRelayToken("");
       setExternalOrigin("");
       setPort(String(DEFAULT_PORT));
-      setPreventSleep(true);
       setTrustedProxies(DEFAULT_TRUSTED_PROXIES);
       setPortError(null);
       setRelayUrlError(null);
@@ -717,7 +713,7 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
       relayUrl: relayUrlValue,
       externalOrigin: originValue,
       port: portValue,
-      preventSleep: preventSleep(),
+      preventSleep: view()?.preventSleep !== false,
       trustedProxies: proxiesValue,
     };
     // Send the write-only token only when the User entered a new one.
@@ -1152,19 +1148,9 @@ export default function RemoteAccessSection(props: RemoteAccessSectionProps) {
                   </div>
                 </Show>
 
-                <Field
-                  hint={
-                    view()?.quitOnClose === true ? t("desktop.remoteAccess.quitNote") : undefined
-                  }
-                >
-                  <Checkbox
-                    name="remote_access_prevent_sleep"
-                    checked={preventSleep()}
-                    onChange={setPreventSleep}
-                  >
-                    <span>{t("desktop.remoteAccess.preventSleep")}</span>
-                  </Checkbox>
-                </Field>
+                <Show when={view()?.quitOnClose === true}>
+                  <p class="desktop__remote-hint">{t("desktop.remoteAccess.quitNote")}</p>
+                </Show>
               </Show>
             </Disclosure>
           </Show>

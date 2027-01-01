@@ -833,7 +833,10 @@ async fn a_ping_is_answered_with_a_pong() {
 #[tokio::test]
 async fn a_local_daemon_reports_only_its_platform_permissions() {
     let config = config_at(PathBuf::from("unused"));
-    let DeviceFrame::Permissions { permissions } = execute_frame(
+    let DeviceFrame::Permissions {
+        permissions,
+        desktop_power: _,
+    } = execute_frame(
         &config,
         &[],
         &[],
@@ -1272,6 +1275,7 @@ async fn a_lost_channel_cancels_the_running_action() {
         max_background_processes: None,
         max_background_processes_pinned: None,
         desktop_auto_install: None,
+        desktop_power: None,
     };
     socket
         .send(Message::Text(serde_json::to_string(&hello).unwrap().into()))
@@ -1455,6 +1459,7 @@ async fn connect_daemon(address: std::net::SocketAddr, workspace: &Path) -> Test
         max_background_processes: None,
         max_background_processes_pinned: None,
         desktop_auto_install: None,
+        desktop_power: None,
     };
     socket
         .send(Message::Text(serde_json::to_string(&hello).unwrap().into()))

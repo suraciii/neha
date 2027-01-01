@@ -70,7 +70,22 @@ image: string | null,
  * screenshot and a new decision bind it. A record written before the
  * field existed never owes one.
  */
-observation_required?: boolean, };
+observation_required?: boolean,
+/**
+ * Why the action was refused before it ran, when that refusal is a
+ * structured fact a client may act on.
+ */
+refused_reason?: ActionRefusalReason | null,
+/**
+ * The Computer whose locked desktop caused the refusal.
+ */
+refused_computer?: string | null, };
+
+/**
+ * Why a tool call was refused before it ran, when the refusal is a fact a
+ * client can act on rather than free text.
+ */
+export type ActionRefusalReason = "desktop_locked";
 
 /**
  * The data of `neha.action.started`.

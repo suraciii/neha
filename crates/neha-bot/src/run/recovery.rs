@@ -2241,6 +2241,8 @@ mod tests {
             error: None,
             image: None,
             computer: None,
+            refused_reason: None,
+            refused_computer: None,
         }
     }
 

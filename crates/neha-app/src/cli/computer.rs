@@ -1735,6 +1735,7 @@ mod tests {
             max_background_processes: None,
             max_background_processes_pinned: None,
             desktop_auto_install: None,
+            desktop_power: None,
         }
     }
 

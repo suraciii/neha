@@ -33,6 +33,7 @@ const CHANNELS = __CHANNELS__;
  *   directCaSha256?: unknown,
  * }} RemoteAccessInput
  *
+ * @typedef {{ keepAwake?: unknown, preventAutoLock?: unknown }} DesktopPowerInput
  * @typedef {{ initial?: unknown }} LocaleOptions
  * @typedef {{ title?: unknown, body?: unknown, chat?: unknown, message?: unknown, thread?: unknown }} NotifyPayload
  * @typedef {{ hostRestore?: unknown, backupTimeIso?: unknown, backupFromVersion?: unknown }} LocalRecoveryConfirmationInput
@@ -53,6 +54,9 @@ const CHANNELS = __CHANNELS__;
  *   testRemoteAccess: (origin?: unknown) => Promise<unknown>,
  *   showPhonePairing: () => Promise<unknown>,
  *   onRemoteAccessChanged: (callback: (view: unknown) => void) => () => void,
+ *   desktopPower: () => Promise<unknown>,
+ *   setDesktopPower: (patch: DesktopPowerInput) => Promise<unknown>,
+ *   onDesktopPowerChanged: (callback: (view: unknown) => void) => () => void,
  *   getPreferences: () => Promise<unknown>,
  *   setLocale: (locale: unknown, options?: LocaleOptions) => Promise<unknown>,
  *   setTimeZone: (timeZone: unknown) => Promise<unknown>,
@@ -268,6 +272,23 @@ if (pageKind === "companion" && window.location.protocol === "neha:") {
       const listener = channelListener(callback);
       ipcRenderer.on(CHANNELS.remoteAccessChanged, listener);
       return () => ipcRenderer.removeListener(CHANNELS.remoteAccessChanged, listener);
+    },
+    // Device-local power switches: only the trusted launcher reads or changes
+    // them, and the native tray/menu share the same saved choice.
+    desktopPower: () => ipcRenderer.invoke(CHANNELS.desktopPower),
+    setDesktopPower: (patch) => {
+      /** @type {Record<string, unknown>} */
+      const payload = {};
+      if (typeof patch?.keepAwake === "boolean") payload.keepAwake = patch.keepAwake;
+      if (typeof patch?.preventAutoLock === "boolean") {
+        payload.preventAutoLock = patch.preventAutoLock;
+      }
+      return ipcRenderer.invoke(CHANNELS.desktopPowerSet, payload);
+    },
+    onDesktopPowerChanged: (callback) => {
+      const listener = channelListener(callback);
+      ipcRenderer.on(CHANNELS.desktopPowerChanged, listener);
+      return () => ipcRenderer.removeListener(CHANNELS.desktopPowerChanged, listener);
     },
     // The saved interface language and time zone. `null` means "follow this
     // computer", so it must reach the main process as null, not undefined.

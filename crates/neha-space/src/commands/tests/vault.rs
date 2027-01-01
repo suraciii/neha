@@ -4087,6 +4087,8 @@ async fn a_recovered_action_records_a_value_free_failure_when_the_vault_cannot_b
         error: None,
         image: None,
         computer: None,
+        refused_reason: None,
+        refused_computer: None,
     };
     space
         .record(
@@ -4229,6 +4231,8 @@ async fn a_recovered_read_error_never_enters_the_recorded_failure() {
         error: None,
         image: None,
         computer: None,
+        refused_reason: None,
+        refused_computer: None,
     };
     let start_command = Id::new();
     space

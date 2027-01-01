@@ -551,6 +551,14 @@ const core: Record<CoreKey, string> = {
   "desktop.remoteAccess.port": "本地端口",
   "desktop.remoteAccess.portError": "请输入 1024 到 65535 之间的完整端口号。",
   "desktop.remoteAccess.portInUse": "端口 {port} 已被占用。请更换端口后重新保存。",
+  "desktop.power.batteryPaused": "使用电池时已自动暂停",
+  "desktop.power.keepAwake": "保持电脑在线（防自动睡眠）",
+  "desktop.power.keepAwakeNote":
+    "防止这台电脑自动进入睡眠，让命令行、文件和后台任务保持在线。使用电池时自动暂停。",
+  "desktop.power.preventAutoLock": "保持桌面不自动锁屏",
+  "desktop.power.preventAutoLockNote":
+    "插电时保持屏幕不自动锁屏，方便从手机操作桌面应用；手动锁屏仍会立即生效。仅建议在安全的私人环境开启。",
+  "desktop.power.saveFailed": "无法保存桌面电源设置。",
   "desktop.remoteAccess.preventSleep": "远程访问开启时让这台电脑保持唤醒",
   "desktop.remoteAccess.proxies": "可信代理",
   "desktop.remoteAccess.proxiesError":

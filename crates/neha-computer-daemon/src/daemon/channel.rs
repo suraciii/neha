@@ -24,7 +24,8 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt as _, StreamExt as _};
 use neha::computer::{
-    MAX_BACKGROUND_PROCESSES_CAPABILITY, MAX_MAX_BACKGROUND_PROCESSES, MIN_MAX_BACKGROUND_PROCESSES,
+    DesktopPowerState, MAX_BACKGROUND_PROCESSES_CAPABILITY, MAX_MAX_BACKGROUND_PROCESSES,
+    MIN_MAX_BACKGROUND_PROCESSES,
 };
 use neha::folder::{PathStyle, normalize_recorded_workspace_for, normalize_workspace_for};
 use neha::record::ScreenGeometry;
@@ -400,6 +401,48 @@ fn desktop_auto_install_fact(
     configured: Option<&str>,
 ) -> Option<bool> {
     (!worker && desktop_managed).then(|| configured == Some("1"))
+}
+
+/// The device-local desktop power tiers a greeting declares.
+///
+/// Only a Desktop-managed Local Computer reports them, from the launch
+/// environment its shell set; a CLI Local Computer and a Hosted Worker omit
+/// them. The shell refreshes them over the stdin control pipe when a switch or
+/// power source changes.
+fn desktop_power_fact(
+    worker: bool,
+    desktop_managed: bool,
+    keep_awake: Option<&str>,
+    prevent_auto_lock: Option<&str>,
+) -> Option<DesktopPowerState> {
+    (!worker && desktop_managed).then(|| DesktopPowerState {
+        keep_awake: keep_awake == Some("1"),
+        prevent_auto_lock: prevent_auto_lock == Some("1"),
+    })
+}
+
+/// The launch-time desktop power facts read from this daemon's environment.
+/// Queries the current platform permissions while one work guard is held.
+///
+/// Both the HostFrame::QueryPermissions branch and the desktop session event
+/// branch start the same future, so the reader keeps one probe type.
+async fn permission_probe(
+    work: super::work::WorkGuard,
+    apps: Arc<LocalApps>,
+) -> Vec<PlatformPermission> {
+    let _work = work;
+    apps.permissions().await
+}
+
+fn configured_desktop_power(worker: bool, desktop_managed: bool) -> Option<DesktopPowerState> {
+    desktop_power_fact(
+        worker,
+        desktop_managed,
+        std::env::var("NEHA_DESKTOP_KEEP_AWAKE").ok().as_deref(),
+        std::env::var("NEHA_DESKTOP_PREVENT_AUTO_LOCK")
+            .ok()
+            .as_deref(),
+    )
 }
 
 /// Turns one session event into the frame the Space reads.
@@ -1156,6 +1199,14 @@ pub(super) async fn connect_and_serve(
             worker,
             desktop_managed,
             std::env::var("NEHA_DESKTOP_AUTO_INSTALL").ok().as_deref(),
+        ),
+        desktop_power: desktop_power_fact(
+            worker,
+            desktop_managed,
+            std::env::var("NEHA_DESKTOP_KEEP_AWAKE").ok().as_deref(),
+            std::env::var("NEHA_DESKTOP_PREVENT_AUTO_LOCK")
+                .ok()
+                .as_deref(),
         ),
     };
     let hello_frame = build_hello(CHANNEL_VERSION);
@@ -2421,6 +2472,11 @@ fn spawn_reader(
         let queued_frames = shared.frames.clone();
         let worker = shared.worker;
         let local_control = shared.local_control;
+        let mut desktop_power = configured_desktop_power(worker, shared.desktop_managed);
+        let mut desktop_inbound = shared
+            .desktop_inbound
+            .as_ref()
+            .map(tokio::sync::broadcast::Sender::subscribe);
         // Queue and process state complements the process-wide WorkTracker:
         // it catches work waiting to start as well as Run-bound sessions that
         // outlive one frame. Background sessions never hold an update up.
@@ -2491,7 +2547,38 @@ fn spawn_reader(
                 }
                 permissions = async { probe.as_mut().expect("pending probe").await }, if probe.is_some() => {
                     probe = None;
-                    if let Err(error) = observe(DeviceFrame::Permissions { permissions }) { break Err(error); }
+                    if let Err(error) = observe(DeviceFrame::Permissions {
+                        permissions,
+                        desktop_power,
+                    }) {
+                        break Err(error);
+                    }
+                    continue;
+                }
+                inbound = async { desktop_inbound.as_mut().expect("pending desktop inbound").recv().await }, if desktop_inbound.is_some() => {
+                    let trigger_probe = match inbound {
+                        Ok(DesktopInboundEvent::DesktopUnlocked | DesktopInboundEvent::DesktopLocked) => true,
+                        Ok(DesktopInboundEvent::DesktopPower { keep_awake, prevent_auto_lock }) => {
+                            desktop_power = Some(DesktopPowerState {
+                                keep_awake,
+                                prevent_auto_lock,
+                            });
+                            true
+                        }
+                        Ok(DesktopInboundEvent::DesktopUpdateProgress { .. }) => false,
+                        Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => true,
+                        Err(tokio::sync::broadcast::error::RecvError::Closed) => {
+                            desktop_inbound = None;
+                            false
+                        }
+                    };
+                    if trigger_probe
+                        && probe.is_none()
+                        && let Some(work) = shared.work.try_start()
+                    {
+                        let permissions_apps = Arc::clone(&local_apps);
+                        probe = Some(Box::pin(permission_probe(work, permissions_apps)));
+                    }
                     continue;
                 }
                 // A finished Computer MCP request must leave the JoinSet
@@ -2880,6 +2967,7 @@ fn spawn_reader(
                         Ok(HostFrame::QueryPermissions) if worker => {
                             if let Err(error) = observe(DeviceFrame::Permissions {
                                 permissions: vec![],
+                                desktop_power: None,
                             }) {
                                 break Err(error);
                             }
@@ -2891,6 +2979,7 @@ fn spawn_reader(
                                 None => {
                                     if let Err(error) = observe(DeviceFrame::Permissions {
                                         permissions: vec![],
+                                        desktop_power,
                                     }) {
                                         break Err(error);
                                     }
@@ -2899,10 +2988,7 @@ fn spawn_reader(
                             };
                             let permissions_apps = Arc::clone(&local_apps);
                             probe.get_or_insert_with(|| {
-                                Box::pin(async move {
-                                    let _work = work;
-                                    permissions_apps.permissions().await
-                                })
+                                Box::pin(permission_probe(work, permissions_apps))
                             });
                         }
                         // A screen frame asks for a connection of its own,
@@ -3474,6 +3560,7 @@ async fn push_permission_refresh<F, Fut>(
     if let Some(permissions) = initial {
         let frame = DeviceFrame::Permissions {
             permissions: permissions.clone(),
+            desktop_power: None,
         };
         if !queue_answer(answers, outbound, frame).await {
             return;
@@ -3504,6 +3591,7 @@ async fn push_permission_refresh<F, Fut>(
         }
         let frame = DeviceFrame::Permissions {
             permissions: permissions.clone(),
+            desktop_power: None,
         };
         if !queue_answer(answers, outbound, frame).await {
             return;
@@ -4316,6 +4404,7 @@ pub(super) async fn execute_frame(context: FrameContext<'_>, frame: HostFrame) -
             } else {
                 context.local_apps.permissions().await
             },
+            desktop_power: None,
         },
         HostFrame::PermissionRequest {
             id,
@@ -9395,6 +9484,7 @@ mod permission_tests {
         };
         let snapshot = DeviceFrame::Permissions {
             permissions: permissions("denied"),
+            desktop_power: None,
         };
         assert!(permission_refresh_due(true, false, &succeeded));
         assert!(!permission_refresh_due(true, false, &failed));
@@ -9445,7 +9535,8 @@ mod permission_tests {
         assert_eq!(
             next_frame(&mut queued).await,
             DeviceFrame::Permissions {
-                permissions: denied
+                permissions: denied,
+                desktop_power: None,
             }
         );
 
@@ -9454,7 +9545,8 @@ mod permission_tests {
         assert_eq!(
             next_frame(&mut queued).await,
             DeviceFrame::Permissions {
-                permissions: granted
+                permissions: granted,
+                desktop_power: None,
             }
         );
 
@@ -9526,7 +9618,8 @@ mod permission_tests {
         assert_eq!(
             next_frame(&mut queued).await,
             DeviceFrame::Permissions {
-                permissions: permissions("denied")
+                permissions: permissions("denied"),
+                desktop_power: None,
             }
         );
         stop_tx.send_replace(true);
@@ -9593,5 +9686,182 @@ mod permission_tests {
         let (result, panicked) = super::joined_control_result(panic_task.await);
         assert!(result.is_err());
         assert!(panicked);
+    }
+}
+
+#[cfg(test)]
+mod desktop_inbound_tests {
+    use std::collections::HashSet;
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use futures_util::StreamExt as _;
+    use neha::computer::DesktopPowerState;
+    use tokio::sync::broadcast;
+    use tokio_tungstenite::tungstenite::Message;
+
+    use crate::resident::Runtimes;
+    use crate::{DesktopSettings, Desktops, DeviceFrame, ProcessManager};
+    use neha_computer::local::mcp::McpHost;
+
+    use super::super::desktop_events::DesktopInboundEvent;
+    use super::super::test_support::config as test_config;
+
+    fn config_at(workspace: PathBuf) -> super::super::Config {
+        test_config(workspace)
+    }
+
+    async fn next_device_frame(
+        ws: &mut tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+    ) -> DeviceFrame {
+        loop {
+            let message = tokio::time::timeout(Duration::from_secs(5), ws.next())
+                .await
+                .expect("a device frame arrives")
+                .expect("the socket stays open")
+                .expect("a websocket message");
+            if let Message::Text(text) = message {
+                return serde_json::from_str(&text).expect("a DeviceFrame");
+            }
+        }
+    }
+
+    #[test]
+    fn desktop_power_fact_reports_only_desktop_managed_local_computers() {
+        assert_eq!(
+            super::desktop_power_fact(false, true, Some("1"), Some("0")),
+            Some(DesktopPowerState {
+                keep_awake: true,
+                prevent_auto_lock: false,
+            })
+        );
+        assert_eq!(
+            super::desktop_power_fact(false, true, None, None),
+            Some(DesktopPowerState::default())
+        );
+        assert_eq!(
+            super::desktop_power_fact(true, true, Some("1"), Some("1")),
+            None
+        );
+        assert_eq!(
+            super::desktop_power_fact(false, false, Some("1"), Some("1")),
+            None
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unlock_event_probes_immediately_and_carries_the_latest_power_fact() {
+        let workspace = tempfile::tempdir().expect("a temporary workspace");
+        let config = config_at(workspace.path().to_path_buf());
+        let (inbound, _) = broadcast::channel::<DesktopInboundEvent>(8);
+        let sender = inbound.clone();
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("a listening socket");
+        let address = listener.local_addr().expect("a bound address");
+        let server_config = config.clone();
+        let server = tokio::spawn(async move {
+            let (stream, _) = listener.accept().await.expect("a test connection");
+            let socket =
+                tokio_tungstenite::accept_async(tokio_tungstenite::MaybeTlsStream::Plain(stream))
+                    .await
+                    .expect("the test channel upgrades");
+            let (stop, _) = tokio::sync::watch::channel(false);
+            let processes = Arc::new(ProcessManager::with_scope("desktop-inbound-test"));
+            let mcp = Arc::new(McpHost::from_config(
+                PathBuf::new(),
+                neha_computer::local::mcp::McpConfig::default(),
+            ));
+            super::serve_channel(super::ChannelDeps {
+                config: &server_config,
+                hidden: &[],
+                denied: &[],
+                worker: false,
+                socket,
+                runtimes: Runtimes::default(),
+                processes,
+                local_apps: Arc::new(crate::screen_backend::LocalApps::default()),
+                local_control: false,
+                stop,
+                machine: None,
+                screen_input: None,
+                desktops_override: Some(Arc::new(Desktops::new(
+                    server_config.workspace.clone(),
+                    DesktopSettings::default(),
+                ))),
+                mcp,
+                active_workspace: Arc::new(std::sync::RwLock::new(server_config.workspace.clone())),
+                workspace_history: Arc::new(std::sync::Mutex::new(HashSet::new())),
+                workspace_store: None,
+                work: Arc::new(super::super::work::WorkTracker::default()),
+                space_channel_version: Some(super::CHANNEL_VERSION),
+                timings: super::ChannelTimings::default(),
+                computer_home: None,
+                desktop_managed: true,
+                desktop_inbound: Some(inbound),
+            })
+            .await
+        });
+        let (mut client, _) = tokio_tungstenite::connect_async(format!("ws://{address}"))
+            .await
+            .expect("the test client connects");
+        // The greeting is sent by the connection loop before serve_channel; the
+        // channel's first frame is the background session sync.
+        let first = next_device_frame(&mut client).await;
+        assert!(
+            matches!(first, DeviceFrame::ProcessSync { .. }),
+            "{first:?}"
+        );
+
+        sender
+            .send(DesktopInboundEvent::DesktopPower {
+                keep_awake: true,
+                prevent_auto_lock: true,
+            })
+            .expect("the desktop power event is delivered");
+        let powered = next_device_frame(&mut client).await;
+        assert!(
+            matches!(
+                powered,
+                DeviceFrame::Permissions {
+                    desktop_power: Some(DesktopPowerState {
+                        keep_awake: true,
+                        prevent_auto_lock: true,
+                    }),
+                    ..
+                }
+            ),
+            "{powered:?}"
+        );
+
+        // Unlocking and locking each trigger an immediate probe without
+        // waiting for the Space's next permission query or heartbeat.
+        for event in [
+            DesktopInboundEvent::DesktopUnlocked,
+            DesktopInboundEvent::DesktopLocked,
+        ] {
+            sender.send(event).expect("the session event is delivered");
+            let probed = next_device_frame(&mut client).await;
+            assert!(
+                matches!(
+                    probed,
+                    DeviceFrame::Permissions {
+                        desktop_power: Some(DesktopPowerState {
+                            keep_awake: true,
+                            prevent_auto_lock: true,
+                        }),
+                        ..
+                    }
+                ),
+                "{probed:?}"
+            );
+        }
+
+        let _ = client.close(None).await;
+        server.abort();
+        let _ = server.await;
     }
 }

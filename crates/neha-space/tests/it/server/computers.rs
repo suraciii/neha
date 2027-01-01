@@ -124,6 +124,7 @@ async fn local_screen_observations_belong_to_the_active_channel() {
                 kind: "atspi".into(),
                 state: "denied".into(),
             }],
+            desktop_power: None,
         },
     )
     .await;

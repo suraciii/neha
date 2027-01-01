@@ -1,0 +1,38 @@
+@layer pages {
+  /* A quiet, single-line offer above the composer. It is not a toast and
+     never covers the stream; it leaves with the reply that earned it. */
+  .chat__unlock-hint {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-2);
+    width: fit-content;
+    max-width: min(100%, var(--chat-read));
+    margin: 0 auto var(--sp-2);
+    padding: var(--sp-1) var(--sp-3);
+    border: 1px solid var(--line);
+    border-radius: var(--r-pill);
+    background: var(--raised);
+    color: var(--ink-2);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+  }
+
+  .chat__unlock-hint-text {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  @media (max-width: 900px) {
+    .chat--single .chat__conversation:has(.chat__unlock-hint) {
+      --dock-depth: 108px;
+    }
+
+    .chat--single .dock > .chat__unlock-hint {
+      width: min(100%, var(--chat-read));
+      margin-inline: auto;
+    }
+  }
+}

@@ -984,6 +984,8 @@ where
         omitted_bytes: 0,
         error: None,
         image: None,
+        refused_reason: None,
+        refused_computer: None,
     });
     Ok(())
 }
@@ -1018,6 +1020,8 @@ where
     action.truncated = data.truncated;
     action.omitted_bytes = data.omitted_bytes;
     action.error = data.error;
+    action.refused_reason = data.refused_reason;
+    action.refused_computer = data.refused_computer;
     let recorded_image = data.image.is_some();
     let observed =
         neha::tool::observes_screen_result(&data.tool, &action.arguments, recorded_image);

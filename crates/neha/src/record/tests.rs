@@ -1299,6 +1299,8 @@ fn a_finished_action_round_trips_its_picture() {
             error: None,
             image: Some(image.clone()),
             observation_required: false,
+            refused_reason: None,
+            refused_computer: None,
         })
     );
 
@@ -1321,6 +1323,8 @@ fn a_finished_action_round_trips_its_picture() {
             error: None,
             image: None,
             observation_required: false,
+            refused_reason: None,
+            refused_computer: None,
         })
     );
     let mut absent = older;

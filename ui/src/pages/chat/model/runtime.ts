@@ -797,6 +797,19 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
   const [focus, setFocus] = createSignal<string | null>(null);
   // The Message a notification named, in the Chat it opened.
   const [focusMessage, setFocusMessage] = createSignal<string | null>(null);
+  // Run -> the Computer whose locked desktop refused an action of that Run.
+  // The Chat's unlock hint reads this beside the latest Bot Message; it is
+  // page state, not a record field, and resets with the session.
+  const [desktopRefusals, setDesktopRefusals] = createSignal<Readonly<Record<string, string>>>({});
+  function noteDesktopRefusal(run: string, computer: string) {
+    setDesktopRefusals((current) => {
+      if (current[run] === computer) return current;
+      const next = { ...current, [run]: computer };
+      const keys = Object.keys(next);
+      if (keys.length > 100) delete next[keys[0]!];
+      return next;
+    });
+  }
   // A one-time request to focus the Composer after a Chat opens, bound to the
   // Chat that asked for it so a late answer cannot steal focus elsewhere.
   const [composerFocus, setComposerFocus] = createSignal<{ chat: string; request: number } | null>(
@@ -1050,6 +1063,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     applyPlanRead,
     forgetPlan,
     cachedActionIntent,
+    noteDesktopRefusal,
     recordProcessLabel: runActivity.recordProcessLabel,
     forgetRunProcessLabels: runActivity.forgetRunProcessLabels,
     attachRunState: runActivity.attachRunState,
@@ -2456,6 +2470,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     scheduler.clearAttentionRefresh();
     scheduler.reset();
     runUsage.reset();
+    setDesktopRefusals({});
     groups.reset();
     bots.reset();
     computers.reset();
@@ -2610,6 +2625,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     automation,
     activity: runActivity,
     desktop,
+    noteDesktopRefusal,
     forgetGroup: (group) => forgetGroup(group),
     rememberAnswerable,
     forgetAnswerable,
@@ -2843,6 +2859,7 @@ export function createChatRuntime(deps: ChatRuntimeDeps) {
     subagentList: (chat: string) => listSubagents(commands, chat),
     shownActivity,
     shownActivities,
+    desktopRefusals,
     startFollowing: () => record().startFollowing(),
     stopRun,
     cancelQueuedRun,

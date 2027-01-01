@@ -149,6 +149,24 @@ export interface RemoteAccessView
   relayProbeReason?: RelayProbeReason | null;
 }
 
+/** The device-local desktop power switches and their live state. */
+export interface DesktopPowerView {
+  keepAwake: boolean;
+  preventAutoLock: boolean;
+  onAc: boolean;
+  keepAwakeActive: boolean;
+  preventAutoLockActive: boolean;
+  batteryPaused: boolean;
+}
+
+export interface DesktopPowerPatch {
+  keepAwake?: boolean;
+  preventAutoLock?: boolean;
+}
+
+export type DesktopPowerSave =
+  { ok: true; view: DesktopPowerView } | { ok: false; code?: string; message?: string };
+
 /** Why a Remote Access probe did not reach the Local Space. */
 export type RemoteAccessTest =
   | { ok: true; latencyMs: number }
@@ -270,6 +288,11 @@ export interface LauncherBridge {
   // "Turn off Remote Access", so an open launcher updates without a reload.
   // An older shell omits the method.
   onRemoteAccessChanged?(callback: (view: RemoteAccessView) => void): () => void;
+  // Device-local power switches, readable and writable only from this trusted
+  // launcher. An older shell omits all three methods.
+  desktopPower?(): Promise<DesktopPowerView>;
+  setDesktopPower?(patch: DesktopPowerPatch): Promise<DesktopPowerSave>;
+  onDesktopPowerChanged?(callback: (view: DesktopPowerView) => void): () => void;
   // Opens the shell's phone pairing dialog from the relay-connected view. An
   // older shell omits the method.
   showPhonePairing?(): Promise<PhonePairingResult>;

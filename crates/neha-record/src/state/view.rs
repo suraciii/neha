@@ -768,6 +768,13 @@ pub struct ComputerView {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     #[ts(optional)]
     pub desktop_auto_install: Option<bool>,
+    /// The device-local desktop power tiers this Desktop currently reports.
+    ///
+    /// The record never holds this: commands overlay what the live channel
+    /// reported. Only the owner sees it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[ts(optional)]
+    pub desktop_power: Option<neha::computer::DesktopPowerState>,
     /// The latest stage of the update this Local Computer is applying or
     /// last applied, when its owner may see it.
     ///
@@ -1582,6 +1589,13 @@ pub struct ActionView {
     /// The SHA-256 of the picture the action made, when it made one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image: Option<String>,
+    /// Why the action was refused before it ran, when that refusal is a
+    /// structured fact a client may act on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused_reason: Option<neha::record::ActionRefusalReason>,
+    /// The Computer whose locked desktop caused the refusal.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refused_computer: Option<Id>,
 }
 
 /// The access a run's actions carry, fixed when it starts.

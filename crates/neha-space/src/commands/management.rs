@@ -4826,6 +4826,10 @@ mod tests {
                 kind: "accessibility".to_owned(),
                 state: "granted".to_owned(),
             }],
+            Some(neha::computer::DesktopPowerState {
+                keep_awake: true,
+                prevent_auto_lock: true,
+            }),
         );
         let listed = {
             let state = space.plane.state.read().unwrap();
@@ -4835,8 +4839,26 @@ mod tests {
             listed[0]["permissions"],
             json!([{"kind": "desktop_session", "state": "unlocked"}])
         );
+        assert_eq!(
+            listed[0]["desktop_power"],
+            json!({"keep_awake": true, "prevent_auto_lock": true})
+        );
         assert_eq!(listed[0]["app_control"], json!(true));
         assert!(listed[0].get("app_control_reason").is_none());
+
+        // Another reader of a shared Bot never sees the owner's power tiers.
+        let other = Id::new();
+        let other_view = crate::commands::computer_views::viewed_computer_for(
+            &space.plane.state.read().unwrap().computers[&computer],
+            &space.plane.runtime,
+            &space.plane.links,
+            &space.plane.ssh,
+            None,
+            None,
+            owner,
+            other,
+        );
+        assert!(other_view.desktop_power.is_none());
 
         // The Labs flag gates app control even while the desktop is unlocked.
         {

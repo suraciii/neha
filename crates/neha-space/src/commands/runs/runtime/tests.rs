@@ -139,6 +139,7 @@ async fn list_computers_reports_a_locked_windows_desktop_and_recovers_after_unlo
             kind: "accessibility".to_owned(),
             state: "granted".to_owned(),
         }],
+        None,
     );
     let listed = runtime.list_computers();
     let json: Value = serde_json::from_str(&listed.output.text).unwrap();
@@ -286,6 +287,7 @@ async fn dispatch_refuses_a_locked_windows_desktop_with_the_lock_sentence() {
             kind: "accessibility".to_owned(),
             state: "granted".to_owned(),
         }],
+        None,
     );
     assert_eq!(runtime.app_control_denial(&action, computer), None);
 }
@@ -563,6 +565,7 @@ fn computer_view(id: Id, kind: &str) -> neha_record::state::ComputerView {
         max_background_processes: None,
         max_background_processes_pinned: None,
         desktop_auto_install: None,
+        desktop_power: None,
     }
 }
 
@@ -1579,6 +1582,8 @@ async fn pending(
         omitted_bytes: 0,
         error: None,
         image: None,
+        refused_reason: None,
+        refused_computer: None,
     });
     {
         let mut state = space.state.write().expect("the Space state");
@@ -3048,6 +3053,8 @@ async fn present_card_prewrite_redactor_hides_pinned_workspace_revoked_computer_
             omitted_bytes: 0,
             error: None,
             image: None,
+            refused_reason: None,
+            refused_computer: None,
         });
     }
     // Pin a deeper live workspace path than `computer.workspace` on the ControlPlane.

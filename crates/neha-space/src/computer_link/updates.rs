@@ -5,7 +5,9 @@ use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use neha::computer::{ChannelCapabilities, REMOTE_UPDATE_CAPABILITY, classify_computer_build};
+use neha::computer::{
+    ChannelCapabilities, DesktopPowerState, REMOTE_UPDATE_CAPABILITY, classify_computer_build,
+};
 use neha::id::Id;
 use neha_computer::channel::{CHANNEL_VERSION, HostFrame};
 use neha_computer::{
@@ -36,6 +38,8 @@ pub(crate) struct HelloMetadata {
     pub max_background_processes_pinned: Option<bool>,
     /// Whether a Desktop installs updates automatically when idle.
     pub desktop_auto_install: Option<bool>,
+    /// The Desktop's device-local power tiers, when it reported them.
+    pub desktop_power: Option<DesktopPowerState>,
 }
 
 /// The update state one Local Computer's channel implies for its owner.
@@ -435,6 +439,7 @@ pub(super) fn rejection_update_info(rejection: &ComputerRejection) -> ComputerUp
                     max_background_processes: None,
                     max_background_processes_pinned: None,
                     desktop_auto_install: None,
+                    desktop_power: None,
                 },
                 &capabilities,
             )

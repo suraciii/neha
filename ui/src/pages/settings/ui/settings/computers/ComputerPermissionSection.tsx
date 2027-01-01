@@ -219,6 +219,25 @@ export default function ComputerPermissionSection(props: ComputerPermissionSecti
                   )}
                 </Show>
               </Show>
+              <Show
+                when={
+                  computer().desktop_power?.keep_awake === true ||
+                  computer().desktop_power?.prevent_auto_lock === true
+                }
+              >
+                <ul class="computer-device__permissions">
+                  <Show when={computer().desktop_power?.keep_awake === true}>
+                    <li class="computer-device__permission-row">
+                      <span>{t("computer.desktopPower.keepAwake")}</span>
+                    </li>
+                  </Show>
+                  <Show when={computer().desktop_power?.prevent_auto_lock === true}>
+                    <li class="computer-device__permission-row">
+                      <span>{t("computer.desktopPower.preventAutoLock")}</span>
+                    </li>
+                  </Show>
+                </ul>
+              </Show>
               {/* App policy belongs to the permission detail once local app
                   control is enabled or standing app grants already exist. */}
               <Show
