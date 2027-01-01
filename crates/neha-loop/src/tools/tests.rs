@@ -2512,6 +2512,9 @@ fn task_list_parses_no_argument_or_one_group() {
             group: None,
             activity: None,
             mine_only: false,
+            states: Vec::new(),
+            completed_since_hours: None,
+            limit: 20,
         }))
     );
     let group = Id::new();
@@ -2521,6 +2524,9 @@ fn task_list_parses_no_argument_or_one_group() {
             group: Some(group),
             activity: None,
             mine_only: false,
+            states: Vec::new(),
+            completed_since_hours: None,
+            limit: 20,
         }))
     );
     assert_eq!(
@@ -2537,11 +2543,60 @@ fn task_list_parses_no_argument_or_one_group() {
             group: None,
             activity: Some("idle".to_owned()),
             mine_only: true,
+            states: Vec::new(),
+            completed_since_hours: None,
+            limit: 20,
         }))
     );
     assert!(parse(TASK_LIST, r#"{"unknown":true}"#).is_err());
     assert!(parse(TASK_LIST, r#"{"group":"not-an-id"}"#).is_err());
     assert!(parse(TASK_LIST, r#"{"activity":"stalled"}"#).is_err());
+}
+
+#[test]
+fn task_list_validates_states_completed_window_limit_and_nulls() {
+    let group = Id::new();
+    assert_eq!(
+        parse(
+            TASK_LIST,
+            &serde_json::json!({
+                "group": group,
+                "states": ["completed", "failed"],
+                "completed_since_hours": 24,
+                "limit": 50,
+            })
+            .to_string(),
+        )
+        .unwrap(),
+        Call::Space(SpaceCall::Task(super::TaskCall::List {
+            group: Some(group),
+            activity: None,
+            mine_only: false,
+            states: vec![
+                neha::record::TaskState::Completed,
+                neha::record::TaskState::Failed,
+            ],
+            completed_since_hours: Some(24),
+            limit: 50,
+        }))
+    );
+    for invalid in [
+        r#"{"states":[]}"#,
+        r#"{"states":["completed","completed"]}"#,
+        r#"{"states":["stalled"]}"#,
+        r#"{"states":["completed","completed","completed","completed","completed","completed","completed","completed","completed","completed"]}"#,
+        r#"{"completed_since_hours":0}"#,
+        r#"{"completed_since_hours":721}"#,
+        r#"{"limit":0}"#,
+        r#"{"limit":51}"#,
+        r#"{"limit":null}"#,
+        r#"{"states":null}"#,
+        r#"{"completed_since_hours":null}"#,
+        r#"{"group":null}"#,
+        r#"{"unknown":true}"#,
+    ] {
+        assert!(parse(TASK_LIST, invalid).is_err(), "{invalid}");
+    }
 }
 
 #[test]

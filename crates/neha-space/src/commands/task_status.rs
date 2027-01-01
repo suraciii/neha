@@ -20,6 +20,7 @@ use neha::surface::{
     TaskStatusRefreshResult, TaskStatusTargetKind, TaskStatusThreadTarget, TaskStatusWaitPointer,
     WaitingKind,
 };
+use neha::time::Timestamp;
 use neha_record::state::waits::{ActiveWait, WaitSlots};
 use neha_record::state::{
     ChatStatus, MessageView, State, StateAccess, StateRef, TaskView, derive_live_activity,
@@ -186,14 +187,30 @@ pub(crate) async fn hydrate_task_status_targets(
         waiting_on.insert(task.task, (title, Some(count)));
     }
 
-    let pending_wake_scopes: HashSet<(Id, Option<Id>)> = store
+    let now = Timestamp::now();
+    let pending_wakes = store
         .deferred_wakes()
         .pending_deferred_wakes_all()
         .await
-        .map_err(store_error)?
-        .into_iter()
-        .map(|row| (row.chat_id, row.thread_id))
-        .collect();
+        .map_err(store_error)?;
+    let mut pending_wake_scopes: HashSet<(Id, Option<Id>)> = HashSet::new();
+    let mut next_wake_at_by_scope: HashMap<(Id, Option<Id>), Timestamp> = HashMap::new();
+    for row in pending_wakes {
+        let scope = (row.chat_id, row.thread_id);
+        pending_wake_scopes.insert(scope);
+        if let Some(due_at) = row.due_at.filter(|due| *due > now) {
+            next_wake_at_by_scope
+                .entry(scope)
+                .and_modify(|current| {
+                    if due_at.as_microseconds() < current.as_microseconds() {
+                        *current = due_at;
+                    }
+                })
+                .or_insert(due_at);
+        }
+    }
+    let active_summons =
+        crate::commands::attention::active_summons_for_account(store, state, account).await?;
     let mut metas: Vec<TargetMeta> = Vec::new();
     let mut readable_groups: HashSet<Id> = HashSet::new();
     {
@@ -451,6 +468,35 @@ pub(crate) async fn hydrate_task_status_targets(
                 )
             }
         };
+        let task_id = meta.task.as_ref().map(|task| task.task);
+        let archived = meta
+            .task
+            .as_ref()
+            .is_some_and(|task| task.archived_at.is_some());
+        let next_wake_at = next_wake_at_by_scope
+            .get(&(group_id, Some(thread_id)))
+            .copied();
+        let summon_reason = if activity == LiveActivity::Idle && active_wait.is_none() {
+            active_summons
+                .iter()
+                .filter(|summon| {
+                    summon.kind.is_some()
+                        && summon.conversation == group_id
+                        && (summon.thread == Some(thread_id)
+                            || task_id.is_some_and(|task| summon.tasks.contains(&task)))
+                })
+                .max_by_key(|summon| (summon.created_at, summon.seq))
+                .map(|summon| clean_text(&summon.reason, 80, ""))
+                .filter(|reason| !reason.is_empty())
+        } else {
+            None
+        };
+        let has_active_summon = summon_reason.is_some();
+        let state_reason = if has_active_summon {
+            summon_reason
+        } else {
+            meta.state_reason
+        };
         let entry = TaskStatusEntryHydration {
             kind,
             task,
@@ -463,12 +509,15 @@ pub(crate) async fn hydrate_task_status_targets(
             activity,
             active_wait,
             last_activity,
-            state_reason: meta.state_reason,
+            state_reason,
             waiting_on_title: meta.waiting_on_title,
             waiting_on_count: meta.waiting_on_count,
             assignee_id: meta.assignee.as_ref().map(|(id, _)| *id),
             assignee_name: meta.assignee.as_ref().and_then(|(_, name)| name.clone()),
             no_replies_yet: meta.no_replies_yet,
+            archived,
+            next_wake_at,
+            has_active_summon,
         };
         hydrated.insert(meta.key, entry);
     }
