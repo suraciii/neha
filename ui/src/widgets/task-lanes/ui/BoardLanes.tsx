@@ -1013,6 +1013,45 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
     return undefined;
   }
 
+  function nearestScrollHost(target: HTMLElement): HTMLElement | null {
+    for (let parent = target.parentElement; parent !== null; parent = parent.parentElement) {
+      const style = getComputedStyle(parent);
+      if (/(auto|scroll|overlay)/.test(`${style.overflowX} ${style.overflowY}`)) return parent;
+    }
+    return null;
+  }
+
+  function revealFocusedRow(target: HTMLElement): void {
+    const host = nearestScrollHost(target);
+    if (host === null) return;
+    const rect = target.getBoundingClientRect();
+    const box = host.getBoundingClientRect();
+    const margin = 4;
+    const tall = rect.height > box.height - margin * 2;
+    if (
+      !tall &&
+      rect.top >= box.top + margin &&
+      rect.bottom <= box.bottom - margin &&
+      rect.left >= box.left - 0.5 &&
+      rect.right <= box.right + 0.5
+    ) {
+      return;
+    }
+    if (typeof target.scrollIntoView === "function") {
+      target.scrollIntoView({
+        block: tall ? "start" : "nearest",
+        inline: "nearest",
+      });
+    }
+    const after = target.getBoundingClientRect();
+    const bounds = host.getBoundingClientRect();
+    if (after.top < bounds.top + margin) {
+      host.scrollTop -= bounds.top + margin - after.top;
+    } else if (after.bottom > bounds.bottom - margin) {
+      host.scrollTop += after.bottom - (bounds.bottom - margin);
+    }
+  }
+
   // The Group Board moves focus into Archived and back only for its own
   // explicit enter/return actions, and never when focus has already left the
   // board or a container change reset the view. Standalone Boards keep their
@@ -1266,6 +1305,8 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
   async function restoreArchived(task: TaskView): Promise<void> {
     const commands = props.commands;
     if (archiveBusy() || commands === undefined) return;
+    const scrollHost = root !== undefined ? nearestScrollHost(root) : null;
+    const previousScrollTop = scrollHost?.scrollTop ?? null;
     const restoredIndex = archivedList().findIndex((item) => item.task === task.task);
     const keepFocus = groupReading() && root?.contains(document.activeElement) === true;
     setArchiveBusy(true);
@@ -1277,12 +1318,16 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
       if (keepFocus) {
         queueMicrotask(() => {
           if (!root?.isConnected || !showArchived()) return;
+          if (scrollHost?.isConnected && previousScrollTop !== null) {
+            scrollHost.scrollTop = previousScrollTop;
+          }
           const active = document.activeElement;
           if (active !== null && active !== document.body && active.isConnected) return;
           const rows = [...root.querySelectorAll<HTMLButtonElement>(".board-lanes__archived-open")];
           const next = rows[Math.min(Math.max(restoredIndex, 0), rows.length - 1)];
           if (next !== undefined) {
             next.focus({ preventScroll: true });
+            revealFocusedRow(next);
             return;
           }
           root
@@ -1294,6 +1339,39 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
       setActionError(messageFor(reason));
     } finally {
       setArchiveBusy(false);
+    }
+  }
+
+  async function retryArchived(): Promise<void> {
+    const retryButton = root?.querySelector<HTMLButtonElement>(
+      ".board-lanes__banner .banner__retry",
+    );
+    const keepFocus =
+      groupReading() &&
+      retryButton !== undefined &&
+      retryButton !== null &&
+      document.activeElement === retryButton;
+    try {
+      await props.onLoadArchived?.(true);
+    } catch {
+      // The page reports a failed read through archivedTasksError.
+    } finally {
+      if (keepFocus) {
+        queueMicrotask(() => {
+          if (!root?.isConnected || !showArchived()) return;
+          const active = document.activeElement;
+          if (active !== null && active !== document.body && active.isConnected) return;
+          const first = root.querySelector<HTMLButtonElement>(".board-lanes__archived-open");
+          if (first !== null) {
+            first.focus({ preventScroll: true });
+            revealFocusedRow(first);
+            return;
+          }
+          root
+            .querySelector<HTMLButtonElement>(".board-lanes__archived-head button")
+            ?.focus({ preventScroll: true });
+        });
+      }
     }
   }
 
@@ -2206,7 +2284,7 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
             tone="error"
             class="board-lanes__banner"
             retryLabel={t("group.threads.retry")}
-            onRetry={() => void props.onLoadArchived?.(true)}
+            onRetry={() => void retryArchived()}
           >
             {said()}
           </Banner>
@@ -2268,7 +2346,7 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
 
   return (
     <section
-      class={`board-lanes${sparse() ? " board-lanes--sparse" : ""}${groupReading() ? " board-lanes--group-reading" : ""}`}
+      class={`board-lanes${sparse() ? " board-lanes--sparse" : ""}${groupReading() ? " board-lanes--group-reading" : ""}${blankBoard() ? " board-lanes--empty" : ""}`}
       ref={root}
       tabindex="-1"
       aria-label={t("boards.tab.tasks")}
@@ -2638,7 +2716,7 @@ export default function BoardTaskLanes(props: BoardTaskLanesProps) {
                   onToggle={(open) => setCanceledOpen(open)}
                   summary={
                     <>
-                      <span>{t("boards.lane.canceled")}</span>
+                      <span>{t("boards.lane.canceled")}</span>{" "}
                       <span class="board-lanes__count">{canceled().length}</span>
                     </>
                   }

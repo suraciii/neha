@@ -1713,9 +1713,55 @@ describe("BoardTaskLanes archive controls", () => {
       setLoading(false);
     });
     await waitFor(() => expect(view.getByText("Could not load archived Tasks.")).toBeTruthy());
-    flush(() => fireEvent.click(view.getByRole("button", { name: "Try again" })));
+    const retry = view.getByRole<HTMLButtonElement>("button", { name: "Try again" });
+    retry.focus();
+    flush(() => fireEvent.click(retry));
     await waitFor(() => expect(view.getByText("No archived Tasks yet.")).toBeTruthy());
     expect(onLoadArchived).toHaveBeenCalledWith(true);
+    await waitFor(() =>
+      expect(document.activeElement).toBe(view.getByRole("button", { name: "Back to Tasks" })),
+    );
+  });
+
+  it("returns focus to the first archived row after retrying a failed read", async () => {
+    const [loading, setLoading] = createSignal(false);
+    const [loaded, setLoaded] = createSignal(false);
+    const [error, setError] = createSignal<string | null>("Could not load archived Tasks.");
+    const [archived, setArchived] = createSignal<TaskView[]>([]);
+    const onLoadArchived = vi.fn(async (force?: boolean) => {
+      if (!force) return;
+      setError(null);
+      setArchived([
+        task("archived-a", "completed", {
+          title: "Archive the old rollout plan",
+          archived_at: "2026-12-30T12:34:00.000Z",
+        }),
+      ]);
+      setLoaded(true);
+      setLoading(false);
+    });
+    const view = render(() => (
+      <Harness
+        tasks={[]}
+        groupReading
+        archivedTasks={archived()}
+        archivedTasksLoaded={loaded()}
+        archivedTasksLoading={loading()}
+        archivedTasksError={error()}
+        onLoadArchived={onLoadArchived}
+      />
+    ));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "View archived" })));
+    await waitFor(() => expect(view.getByText("Could not load archived Tasks.")).toBeTruthy());
+    const retry = view.getByRole<HTMLButtonElement>("button", { name: "Try again" });
+    retry.focus();
+    flush(() => fireEvent.click(retry));
+    await waitFor(() => expect(view.getByText("Archive the old rollout plan")).toBeTruthy());
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        view.container.querySelector('[data-archived-task="archived-a"]'),
+      ),
+    );
   });
 
   it("keeps focus in the archived list or Back after restoring a Task", async () => {
@@ -1811,6 +1857,131 @@ describe("BoardTaskLanes archive controls", () => {
     } finally {
       outside.remove();
     }
+  });
+
+  it("scrolls a clipped restored row into view and leaves a visible target alone", async () => {
+    const originalRect = HTMLElement.prototype.getBoundingClientRect;
+    const scrolling = stubScrollIntoView();
+    const [archived, setArchived] = createSignal<TaskView[]>([
+      task("archived-a", "completed", {
+        title: "Archive the old rollout plan",
+        archived_at: "2026-12-30T12:34:00.000Z",
+      }),
+      task("archived-b", "completed", {
+        title: "Export feedback screenshots",
+        archived_at: "2026-12-29T08:05:00.000Z",
+      }),
+    ]);
+    const { commands } = commandSpy((name, args) => {
+      if (name === "task_archive") {
+        setArchived((rows) => rows.filter((row) => row.task !== args.task));
+      }
+      return {};
+    });
+    let clipped = true;
+    vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (
+      this: HTMLElement,
+    ) {
+      if (this.matches("[data-test-scroll]")) {
+        return {
+          top: 100,
+          bottom: 400,
+          left: 0,
+          right: 320,
+          width: 320,
+          height: 300,
+          x: 0,
+          y: 100,
+          toJSON: () => ({}),
+        } as DOMRect;
+      }
+      if (this.matches(".board-lanes__archived-open")) {
+        const top = clipped ? 40 : 120;
+        return {
+          top,
+          bottom: top + 50,
+          left: 16,
+          right: 304,
+          width: 288,
+          height: 50,
+          x: 16,
+          y: top,
+          toJSON: () => ({}),
+        } as DOMRect;
+      }
+      return originalRect.call(this);
+    });
+    const view = render(() => (
+      <Harness
+        tasks={[]}
+        archivedTasks={archived()}
+        archivedTasksLoaded
+        onLoadArchived={vi.fn(async () => {})}
+        commands={commands}
+        permissionsOf={() => ({ canUnarchive: true }) as TaskPermissions}
+        account={owner}
+        groupReading
+      />
+    ));
+    flush(() => fireEvent.click(view.getByRole("button", { name: "View archived" })));
+    await waitFor(() => expect(view.getAllByRole("button", { name: "Restore" })).toHaveLength(2));
+    const scrollHost = view.container.querySelector<HTMLElement>("[data-test-scroll]");
+    if (scrollHost) scrollHost.scrollTop = 120;
+    const restore = view.getAllByRole<HTMLButtonElement>("button", { name: "Restore" })[0]!;
+    restore.focus();
+    flush(() => fireEvent.click(restore));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        view.container.querySelector('[data-archived-task="archived-b"]'),
+      ),
+    );
+    expect(scrolling.targets.at(-1)).toBe(document.activeElement);
+    expect(scrolling.mock.mock.calls.at(-1)?.[0]).toEqual({
+      block: "nearest",
+      inline: "nearest",
+    });
+    expect(scrollHost?.scrollTop).toBeGreaterThan(0);
+    expect(scrollHost?.scrollTop).toBeLessThan(120);
+    cleanup();
+    clipped = false;
+    scrolling.mock.mockClear();
+    setArchived([
+      task("archived-a", "completed", {
+        title: "Archive the old rollout plan",
+        archived_at: "2026-12-30T12:34:00.000Z",
+      }),
+      task("archived-b", "completed", {
+        title: "Export feedback screenshots",
+        archived_at: "2026-12-29T08:05:00.000Z",
+      }),
+    ]);
+    const visibleView = render(() => (
+      <Harness
+        tasks={[]}
+        archivedTasks={archived()}
+        archivedTasksLoaded
+        onLoadArchived={vi.fn(async () => {})}
+        commands={commands}
+        permissionsOf={() => ({ canUnarchive: true }) as TaskPermissions}
+        account={owner}
+        groupReading
+      />
+    ));
+    flush(() => fireEvent.click(visibleView.getByRole("button", { name: "View archived" })));
+    await waitFor(() =>
+      expect(visibleView.getAllByRole("button", { name: "Restore" })).toHaveLength(2),
+    );
+    const visibleRestore = visibleView.getAllByRole<HTMLButtonElement>("button", {
+      name: "Restore",
+    })[0]!;
+    visibleRestore.focus();
+    flush(() => fireEvent.click(visibleRestore));
+    await waitFor(() =>
+      expect(document.activeElement).toBe(
+        visibleView.container.querySelector('[data-archived-task="archived-b"]'),
+      ),
+    );
+    expect(scrolling.mock).not.toHaveBeenCalled();
   });
 
   it("resets archived and expanded done views when the container changes", async () => {
@@ -2923,6 +3094,9 @@ describe("BoardTaskLanes Group reading variant", () => {
       />
     ));
     await waitFor(() => expect(view.getByText("No Tasks yet.")).toBeTruthy());
+    expect(
+      view.container.querySelector(".board-lanes")?.classList.contains("board-lanes--empty"),
+    ).toBe(true);
     expect(view.container.querySelector("[data-current]")).toBeNull();
     expect(view.container.querySelector("[data-group-bar]")).toBeNull();
     expect(view.container.querySelector("[data-test-bar-action]")).toBeNull();
@@ -3464,6 +3638,9 @@ describe("BoardTaskLanes Group reading variant", () => {
       />
     ));
     expect(view.getByText("No Tasks match these filters.")).toBeTruthy();
+    expect(
+      view.container.querySelector(".board-lanes")?.classList.contains("board-lanes--empty"),
+    ).toBe(false);
     expect(view.queryByRole("button", { name: "New Task" })).toBeNull();
     const empty = view.container.querySelector<HTMLElement>(".board-lanes__empty");
     if (!empty) throw new Error("no filtered empty state");
@@ -3559,6 +3736,7 @@ describe("BoardTaskLanes Group reading variant", () => {
       const summary = details?.querySelector("summary");
       expect(summary?.textContent).toContain("Canceled");
       expect(summary?.textContent).toContain(String(count));
+      expect(summary?.textContent?.replace(/\s+/g, " ").trim()).toBe(`Canceled ${count}`);
       expect(view.container.querySelector(".board-lanes__current-visual")).toBeNull();
       expect(view.getByRole("button", { name: "View archived" })).toBeTruthy();
       expect(view.container.querySelector("[data-test-bar-action]")).toBeTruthy();
